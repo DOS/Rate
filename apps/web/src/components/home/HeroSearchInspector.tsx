@@ -96,8 +96,13 @@ import {
   BsXLg,
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
+import ProductImage from '@/components/elementary/ProductImage';
 import SpecText from '@/components/elementary/SpecText';
-import { firstImageUrl, productImageUrl } from '@/lib/rate-domain-core';
+import {
+  firstImageUrl,
+  productImageUrl,
+  usableImageUrls,
+} from '@/lib/rate-domain-core';
 import {
   formatListingPrice,
   formatNumber,
@@ -1298,17 +1303,14 @@ export default function HeroSearchInspector({
                             className="flex min-w-0 flex-[1_1_12rem] items-center gap-[16px] text-fg-primary no-underline"
                           >
                             <div className="flex h-[48px] w-[48px] shrink-0 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated">
-                              {thumb ? (
-                                <img
-                                  loading="lazy"
-                                  decoding="async"
-                                  src={thumb}
-                                  alt={itemDisplayName}
-                                  className="max-h-[40px] max-w-[40px] object-contain"
-                                />
-                              ) : (
-                                renderHeroCategoryIcon(categorySlug)
-                              )}
+                              <ProductImage
+                                loading="lazy"
+                                decoding="async"
+                                src={thumb}
+                                alt={itemDisplayName}
+                                className="max-h-[40px] max-w-[40px] object-contain"
+                                fallback={renderHeroCategoryIcon(categorySlug)}
+                              />
                             </div>
                             <div className="min-w-0">
                               <div className="text-[13px] font-bold text-fg-primary">
@@ -1567,12 +1569,16 @@ export default function HeroSearchInspector({
                     <div className="min-w-0 lg:col-span-7">
                       <div className="flex items-start gap-[16px]">
                         {firstImageUrl(inspectResult.masterProduct.images) && (
-                          <img
+                          <ProductImage
                             src={
                               firstImageUrl(
                                 inspectResult.masterProduct.images
                               ) ?? undefined
                             }
+                            fallbackSrcs={usableImageUrls(
+                              inspectResult.masterProduct.images
+                            )}
+                            fallback={null}
                             alt={resolveHeroProductDisplayName(
                               inspectResult.masterProduct,
                               locale,

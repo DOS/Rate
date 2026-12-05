@@ -2919,25 +2919,26 @@ export async function ProductDetailView({
                             className="flex shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-subtle bg-surface p-[8px]"
                             style={{ width: '68px', height: '68px' }}
                           >
-                            {peerThumb ? (
-                              <img
-                                loading="lazy"
-                                decoding="async"
-                                srcSet={
-                                  deviceImageSrcSet(peerThumb) ?? undefined
-                                }
-                                // 68 px box less padding and border.
-                                sizes="50px"
-                                src={peerThumb}
-                                alt={peerDisplayName}
-                                style={{
-                                  maxWidth: '100%',
-                                  maxHeight: '100%',
-                                  objectFit: 'contain',
-                                }}
-                              />
-                            ) : (
-                              (() => {
+                            {/* A dropped store image gives way to the category icon
+                                (DOS/Rate#2915), like the main image above. */}
+                            <ProductImage
+                              loading="lazy"
+                              decoding="async"
+                              srcSet={
+                                peerThumb
+                                  ? (deviceImageSrcSet(peerThumb) ?? undefined)
+                                  : undefined
+                              }
+                              // 68 px box less padding and border.
+                              sizes="50px"
+                              src={peerThumb}
+                              alt={peerDisplayName}
+                              style={{
+                                maxWidth: '100%',
+                                maxHeight: '100%',
+                                objectFit: 'contain',
+                              }}
+                              fallback={(() => {
                                 const iconProps = {
                                   'aria-hidden': true as const,
                                   className: 'text-fg-secondary',
@@ -3015,8 +3016,8 @@ export async function ProductDetailView({
                                   default:
                                     return <BsPhone {...iconProps} />;
                                 }
-                              })()
-                            )}
+                              })()}
+                            />
                           </div>
                           <div className="rate-pdv-peer-body">
                             <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
