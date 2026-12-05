@@ -118,6 +118,7 @@ import {
   resolveTvScreenSizeInch,
 } from '@/lib/product-display-title';
 import ContentText from '@/components/elementary/ContentText';
+import { localizeSpecValue } from '@/lib/spec-localizer';
 import { contentLang } from '@/lib/content-lang';
 import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
@@ -1257,13 +1258,20 @@ export default async function Home({
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
 
+  const siteLd = siteJsonLd(locale, tRate('seo.siteDescription'), [
+    tRate('seo.knowsAbout1'),
+    tRate('seo.knowsAbout2'),
+    tRate('seo.knowsAbout3'),
+    tRate('seo.knowsAbout4'),
+  ]);
+
   return (
     <ClientMessages scope="home">
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedExtraCategories}
       >
-        <JsonLd data={siteJsonLd(locale, tRate('seo.siteDescription'))} />
+        <JsonLd data={siteLd} />
 
         {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
         <div
@@ -1521,7 +1529,7 @@ export default async function Home({
                       ? resolveTvScreenSizeInch(item)
                       : null;
                   const screenSpecLabel = keySpecs.screen
-                    ? String(keySpecs.screen)
+                    ? localizeSpecValue(String(keySpecs.screen), locale)
                     : tvSizeInch !== null
                       ? `${formatPlainNumber(tvSizeInch, locale)}"`
                       : '';
@@ -1543,14 +1551,17 @@ export default async function Home({
                     specs.push({
                       key: 'chip',
                       icon: <BsCpu />,
-                      label: String(keySpecs.chip),
+                      label: localizeSpecValue(String(keySpecs.chip), locale),
                     });
                   }
                   if (keySpecs.battery) {
                     specs.push({
                       key: 'battery',
                       icon: <BsBatteryHalf />,
-                      label: String(keySpecs.battery),
+                      label: localizeSpecValue(
+                        String(keySpecs.battery),
+                        locale
+                      ),
                     });
                   }
 

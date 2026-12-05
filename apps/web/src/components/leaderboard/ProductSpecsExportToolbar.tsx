@@ -19,7 +19,7 @@ import {
   radarExportFields,
   radarMarkdownCell,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-format';
 import { escapeCsvCell } from '@/lib/csv-safe';
 
 const SPEC_CONTROL_CHARS_RE = /\p{Cc}+/gu;

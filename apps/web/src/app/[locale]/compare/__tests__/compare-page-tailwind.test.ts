@@ -39,6 +39,13 @@ const mockRouter: AppRouterInstance = {
   bfcacheId: 'test-compare-page-tailwind',
 };
 
+/** The localized breadcrumb landmark label of `compare` (DOS/Rate#2797). */
+function breadcrumbLabel(locale: string): string {
+  return { en: enMessages, cs: csMessages, vi: viMessages }[
+    locale as 'en' | 'cs' | 'vi'
+  ].compare.breadcrumbAriaLabel;
+}
+
 function messagesForLocale(locale: Locale) {
   return locale === 'vi'
     ? viMessages
@@ -322,8 +329,8 @@ async function main() {
       );
 
       assert.ok(
-        html.includes('<nav aria-label="breadcrumb"'),
-        `${locale}: rendered compare page must include <nav aria-label="breadcrumb">`
+        html.includes(`<nav aria-label="${breadcrumbLabel(locale)}"`),
+        `${locale}: rendered compare page must include the localized breadcrumb <nav aria-label>`
       );
       assert.ok(
         html.includes('aria-current="page"'),

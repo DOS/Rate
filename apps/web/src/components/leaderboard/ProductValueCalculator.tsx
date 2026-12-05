@@ -7,7 +7,7 @@ import {
   radarCsvCells,
   radarExportFields,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-format';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
 import {

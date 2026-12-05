@@ -15,6 +15,13 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
+
+/** The localized breadcrumb landmark label of `leaderboard` (DOS/Rate#2797). */
+function breadcrumbLabel(locale: string): string {
+  return { en: enMessages, cs: csMessages, vi: viMessages }[
+    locale as 'en' | 'cs' | 'vi'
+  ].leaderboard.breadcrumbAriaLabel;
+}
 import { pickClientMessages } from '../../../lib/client-messages';
 import { EMPTY_RADAR_SIGNAL } from '../../../lib/deal-radar';
 
@@ -609,7 +616,7 @@ async function main() {
       const lbHtml = renderWithIntl(locale, lbEl, '/leaderboard');
       for (const hook of [
         'rate-surface-dark rate-ink-on-dark',
-        'aria-label="breadcrumb"',
+        `aria-label="${breadcrumbLabel(locale)}"`,
         'aria-current="page"',
         'data-slot="link"',
         'rate-hero-kicker',

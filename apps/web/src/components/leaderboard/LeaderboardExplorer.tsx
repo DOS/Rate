@@ -127,7 +127,7 @@ import {
   BsWifi,
   BsWind,
 } from 'react-icons/bs';
-import ContentText from '@/components/elementary/ContentText';
+import SpecText from '@/components/elementary/SpecText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
@@ -2884,7 +2884,7 @@ export default function LeaderboardExplorer({
                             variant="secondary"
                             className="max-w-full whitespace-normal"
                           >
-                            <ContentText text={keySpecs.chip} locale={locale} />
+                            <SpecText text={keySpecs.chip} locale={locale} />
                           </Badge>
                         )}
                         {keySpecs.ram && (
@@ -3136,7 +3136,7 @@ export default function LeaderboardExplorer({
                       <div className="flex flex-wrap gap-[4px]">
                         {keySpecs.chip && (
                           <span className="rate-spec-pill">
-                            <ContentText text={keySpecs.chip} locale={locale} />
+                            <SpecText text={keySpecs.chip} locale={locale} />
                           </span>
                         )}
                         {keySpecs.ram && (
@@ -3147,10 +3147,7 @@ export default function LeaderboardExplorer({
                         )}
                         {keySpecs.battery && (
                           <span className="rate-spec-pill rate-tabular">
-                            <ContentText
-                              text={keySpecs.battery}
-                              locale={locale}
-                            />
+                            <SpecText text={keySpecs.battery} locale={locale} />
                           </span>
                         )}
                       </div>

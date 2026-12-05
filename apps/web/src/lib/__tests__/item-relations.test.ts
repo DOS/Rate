@@ -23,6 +23,25 @@ const ORG_MASTER_ID = '44444444-4444-4444-8444-444444442082';
 const ORG_ITEM_ID = '55555555-5555-4555-8555-555555552082';
 const PROD_MASTER_ID = '66666666-6666-4666-8666-666666662082';
 const PROD_LISTING_ID = '77777777-7777-4777-8777-777777772082';
+const ARRAY_PAYLOAD_ITEM_ID = '88888888-8888-4888-8888-888888882789';
+
+function toNullProtoRecord<T extends Record<string, unknown>>(obj: T): T {
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (Array.isArray(v)) {
+      out[k] = v.map((item) =>
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? toNullProtoRecord(item as Record<string, unknown>)
+          : item
+      );
+    } else if (v && typeof v === 'object') {
+      out[k] = toNullProtoRecord(v as Record<string, unknown>);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
 
 async function main() {
   console.warn(
@@ -267,7 +286,7 @@ async function main() {
   assert.equal(outOfRange.forward[0]!.item.user_rating_weighted, null);
   assert.equal(outOfRange.forward[0]!.item.rating_score, null);
 
-  const normalizedFacets = normalizeCategoryRelationFacets([
+  const rawFacetsInput = [
     {
       relation_type: 'built_by',
       forward_label_vi: 'Nhà thầu xây dựng',
@@ -302,13 +321,259 @@ async function main() {
         },
       ],
     },
-  ]);
+  ];
+  const normalizedFacets = normalizeCategoryRelationFacets(rawFacetsInput);
   assert.equal(normalizedFacets.length, 2);
   assert.equal(normalizedFacets[0]!.relation_type, 'developed_by');
   assert.equal(normalizedFacets[0]!.targets[0]!.item_id, DEV_ITEM_ID);
   assert.equal(normalizedFacets[0]!.targets[0]!.count, 8);
   assert.equal(normalizedFacets[0]!.targets[0]!.rating_score, 4.3);
   assert.equal(normalizedFacets[1]!.relation_type, 'built_by');
+
+  // 4b. Plain-record and own-property hardening (#2789).
+  assert.equal(isItemRelationsMissingSchemaError([]), false);
+  assert.equal(
+    isItemRelationsMissingSchemaError(Object.assign([], { code: 'PGRST202' })),
+    false
+  );
+  assert.equal(isItemRelationsMissingSchemaError(null), false);
+  assert.equal(isItemRelationsMissingSchemaError(undefined), false);
+  assert.equal(isItemRelationsMissingSchemaError('PGRST202'), false);
+  assert.equal(
+    isItemRelationsMissingSchemaError(Object.create({ code: 'PGRST202' })),
+    false
+  );
+  assert.equal(
+    isItemRelationsMissingSchemaError(
+      Object.assign(Object.create({ code: 'PGRST202' }), { code: undefined })
+    ),
+    false
+  );
+  for (const code of ITEM_RELATIONS_MISSING_SCHEMA_CODES) {
+    assert.equal(
+      isItemRelationsMissingSchemaError(
+        Object.assign(Object.create(null), { code })
+      ),
+      true,
+      `null-prototype error with ${code} must be recognized`
+    );
+  }
+
+  // Array-shaped & prototype-inherited payloads/entries/summaries are rejected.
+  assert.deepEqual(normalizeItemRelationsPayload([]), EMPTY_ITEM_RELATIONS);
+  assert.deepEqual(
+    normalizeItemRelationsPayload(Object.assign([], rawPayload)),
+    EMPTY_ITEM_RELATIONS
+  );
+  assert.deepEqual(
+    normalizeItemRelationsPayload(Object.create(rawPayload)),
+    EMPTY_ITEM_RELATIONS
+  );
+
+  const validForwardEntry = rawPayload.forward[2]!;
+  const validReverseEntry = rawPayload.reverse[0]!;
+  const validStatsEntry = rawPayload.reverse_stats[0]!;
+
+  assert.deepEqual(
+    normalizeItemRelationsPayload({
+      forward: [
+        Object.assign([], validForwardEntry),
+        Object.create(validForwardEntry),
+        {
+          ...validForwardEntry,
+          item: Object.assign([], validForwardEntry.item),
+        },
+        {
+          ...validForwardEntry,
+          item: Object.create(validForwardEntry.item),
+        },
+      ],
+      reverse: [
+        Object.assign([], validReverseEntry),
+        Object.create(validReverseEntry),
+        {
+          ...validReverseEntry,
+          item: Object.assign([], validReverseEntry.item),
+        },
+        {
+          ...validReverseEntry,
+          item: Object.create(validReverseEntry.item),
+        },
+      ],
+      reverse_stats: [
+        Object.assign([], validStatsEntry),
+        Object.create(validStatsEntry),
+      ],
+    }),
+    EMPTY_ITEM_RELATIONS
+  );
+
+  // Own entries ignore prototype-inherited optional fields and fall back cleanly.
+  const inheritedOptionalForward = Object.assign(
+    Object.create({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8',
+      role_label: 'Inherited Role',
+      phase_or_scope: 'Inherited Scope',
+      forward_label_vi: 'Inherited VI',
+      forward_label_en: 'Inherited EN',
+      is_clickable_field: false,
+      display_order: 99,
+      is_primary: true,
+      sort_order: 77,
+      confidence: 0.4,
+      source_url: 'https://inherited.example/forward',
+    }),
+    {
+      relation_type: 'developed_by',
+      item: Object.assign(
+        Object.create({
+          item_key: 'inherited:key',
+          brand: 'Inherited Brand',
+          category_slug: 'banks',
+          category_name: 'Inherited Cat',
+          entity_type: 'place',
+          thumbnail: 'https://inherited.example/thumb.png',
+          expert_rating: 4.9,
+          user_rating_weighted: 4.8,
+          rating_score: 4.7,
+          authentic_review_count: 99,
+        }),
+        {
+          id: DEV_ITEM_ID,
+          slug: 'vinhomes',
+          name: 'Vinhomes',
+        }
+      ),
+    }
+  );
+  const inheritedOptionalReverse = Object.assign(
+    Object.create({
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb8',
+      role_label: 'Inherited Reverse Role',
+      phase_or_scope: 'Inherited Reverse Scope',
+      reverse_label_vi: 'Inherited Rev VI',
+      reverse_label_en: 'Inherited Rev EN',
+      display_order: 88,
+      is_primary: true,
+      sort_order: 66,
+      confidence: 0.3,
+      source_url: 'https://inherited.example/reverse',
+    }),
+    {
+      relation_type: 'developed_by',
+      item: Object.assign(
+        Object.create({
+          min_price: 1_000_000,
+          max_price: 2_000_000,
+        }),
+        {
+          id: PROJECT_ITEM_A,
+          slug: 'vinhomes-grand-park',
+          name: 'Vinhomes Grand Park',
+        }
+      ),
+    }
+  );
+  const inheritedOptionalStats = Object.assign(
+    Object.create({
+      reverse_label_vi: 'Inherited Stats VI',
+      reverse_label_en: 'Inherited Stats EN',
+      display_order: 77,
+      relation_count: 99,
+      avg_expert_rating: 4.6,
+      avg_user_rating: 4.4,
+      total_authentic_reviews: 500,
+    }),
+    {
+      relation_type: 'developed_by',
+      item_count: 2,
+    }
+  );
+
+  const ownOnlyNormalized = normalizeItemRelationsPayload({
+    forward: [inheritedOptionalForward],
+    reverse: [inheritedOptionalReverse],
+    reverse_stats: [inheritedOptionalStats],
+  });
+  assert.equal(ownOnlyNormalized.forward.length, 1);
+  assert.equal(ownOnlyNormalized.forward[0]!.role_label, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.phase_or_scope, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.is_primary, false);
+  assert.equal(ownOnlyNormalized.forward[0]!.sort_order, 0);
+  assert.equal(ownOnlyNormalized.forward[0]!.confidence, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.source_url, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.item.brand, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.item.category_slug, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.item.entity_type, 'product');
+  assert.equal(ownOnlyNormalized.forward[0]!.item.expert_rating, null);
+  assert.equal(ownOnlyNormalized.forward[0]!.item.authentic_review_count, 0);
+
+  assert.equal(ownOnlyNormalized.reverse.length, 1);
+  assert.equal(ownOnlyNormalized.reverse[0]!.role_label, null);
+  assert.equal(ownOnlyNormalized.reverse[0]!.source_url, null);
+  assert.equal(ownOnlyNormalized.reverse[0]!.item.min_price, null);
+  assert.equal(ownOnlyNormalized.reverse[0]!.item.max_price, null);
+
+  assert.equal(ownOnlyNormalized.reverse_stats.length, 1);
+  assert.equal(ownOnlyNormalized.reverse_stats[0]!.relation_count, 2);
+  assert.equal(ownOnlyNormalized.reverse_stats[0]!.avg_expert_rating, null);
+  assert.equal(ownOnlyNormalized.reverse_stats[0]!.avg_user_rating, null);
+  assert.equal(ownOnlyNormalized.reverse_stats[0]!.total_authentic_reviews, 0);
+
+  // Null-prototype payload, entries, and summaries normalize with exact parity.
+  const nullProtoPayload = toNullProtoRecord(rawPayload);
+  assert.deepEqual(normalizeItemRelationsPayload(nullProtoPayload), normalized);
+
+  // Facets: array-shaped, prototype-inherited, and null-prototype parity.
+  assert.deepEqual(
+    normalizeCategoryRelationFacets([
+      Object.assign([], rawFacetsInput[0]!),
+      Object.create(rawFacetsInput[0]!),
+      {
+        ...rawFacetsInput[0]!,
+        targets: [
+          Object.assign([], rawFacetsInput[0]!.targets[0]!),
+          Object.create(rawFacetsInput[0]!.targets[0]!),
+        ],
+      },
+    ]),
+    []
+  );
+  const nullProtoFacets = rawFacetsInput.map((entry) =>
+    toNullProtoRecord(entry)
+  );
+  assert.deepEqual(
+    normalizeCategoryRelationFacets(nullProtoFacets),
+    normalizedFacets
+  );
+
+  // Search/filter record guards.
+  assert.deepEqual(
+    parseActiveRelationFilters(
+      Object.assign([], {
+        rel_developed_by: 'vinhomes',
+      }) as unknown as Record<string, string | string[] | undefined>
+    ),
+    {}
+  );
+  assert.deepEqual(
+    parseActiveRelationFilters(
+      Object.create({ rel_developed_by: 'vinhomes' }) as Record<
+        string,
+        string | string[] | undefined
+      >
+    ),
+    {}
+  );
+  assert.deepEqual(
+    parseActiveRelationFilters(
+      Object.assign(Object.create(null), {
+        rel_developed_by: 'vinhomes,masterise-homes,bad/slug',
+        rel_built_by: [CONTRACTOR_ITEM_ID, 'coteccons'],
+      }) as Record<string, string | string[] | undefined>
+    ),
+    parsedFilters
+  );
 
   // 5. Live RPC + relation filter + item-direct community reviews via stubbed fetch.
   const {
@@ -319,11 +584,15 @@ async function main() {
 
   let rpcErrorMode: { status: number; code: string; message: string } | null =
     null;
+  let rpcArrayErrorMode = false;
+  let rpcArrayPayloadMode = false;
   let itemRelationsTableError: {
     status: number;
     code: string;
     message: string;
   } | null = null;
+  let itemRelationsArrayErrorMode = false;
+  let mixedArrayRowsMode = false;
   let reviewsItemIdMissingSchema = false;
   let masterProductsOutage = false;
 
@@ -344,6 +613,18 @@ async function main() {
       });
 
     if (parsed.pathname === '/rest/v1/rpc/get_item_relations') {
+      if (rpcArrayErrorMode) {
+        return new Response(
+          JSON.stringify([{ code: 'PGRST202', message: 'array error' }]),
+          {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
+      if (rpcArrayPayloadMode) {
+        return okJson([]);
+      }
       if (rpcErrorMode) {
         return new Response(
           JSON.stringify({
@@ -360,6 +641,15 @@ async function main() {
     }
 
     if (parsed.pathname === '/rest/v1/rpc/get_category_relation_facets') {
+      if (rpcArrayErrorMode) {
+        return new Response(
+          JSON.stringify([{ code: 'PGRST202', message: 'array error' }]),
+          {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
       if (rpcErrorMode) {
         return new Response(
           JSON.stringify({
@@ -371,6 +661,29 @@ async function main() {
             headers: { 'content-type': 'application/json' },
           }
         );
+      }
+      if (mixedArrayRowsMode) {
+        return okJson([
+          ['bad-facet-row'],
+          {
+            relation_type: 'developed_by',
+            forward_label_vi: 'Chủ đầu tư',
+            forward_label_en: 'Developer',
+            display_order: 1,
+            targets: [
+              ['bad-target-row'],
+              {
+                item_id: DEV_ITEM_ID,
+                slug: 'vinhomes',
+                name: 'Vinhomes',
+                category_slug: 'real-estate-developers',
+                expert_rating: 4.5,
+                rating_score: 4.3,
+                count: 8,
+              },
+            ],
+          },
+        ]);
       }
       return okJson([
         {
@@ -398,6 +711,13 @@ async function main() {
       if (idFilter === `eq.${ORG_ITEM_ID}`) {
         return okJson({ id: ORG_ITEM_ID, slug: 'vinhomes' });
       }
+      if (mixedArrayRowsMode) {
+        return okJson([
+          ['bad-item-row'],
+          { id: DEV_ITEM_ID, slug: 'vinhomes' },
+          { id: CONTRACTOR_ITEM_ID, slug: 'coteccons' },
+        ]);
+      }
       return okJson([
         { id: DEV_ITEM_ID, slug: 'vinhomes' },
         { id: CONTRACTOR_ITEM_ID, slug: 'coteccons' },
@@ -405,6 +725,15 @@ async function main() {
     }
 
     if (parsed.pathname === '/rest/v1/item_relations') {
+      if (itemRelationsArrayErrorMode) {
+        return new Response(
+          JSON.stringify([{ code: 'PGRST202', message: 'array error' }]),
+          {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
       if (itemRelationsTableError) {
         return new Response(
           JSON.stringify({
@@ -419,12 +748,22 @@ async function main() {
       }
       const relType = parsed.searchParams.get('relation_type');
       if (relType === 'eq.developed_by') {
+        if (mixedArrayRowsMode) {
+          return okJson([
+            ['bad-rel-row'],
+            { source_item_id: PROJECT_ITEM_A },
+            { source_item_id: PROJECT_ITEM_B },
+          ]);
+        }
         return okJson([
           { source_item_id: PROJECT_ITEM_A },
           { source_item_id: PROJECT_ITEM_B },
         ]);
       }
       if (relType === 'eq.built_by') {
+        if (mixedArrayRowsMode) {
+          return okJson([['bad-rel-row'], { source_item_id: PROJECT_ITEM_A }]);
+        }
         return okJson([{ source_item_id: PROJECT_ITEM_A }]);
       }
       return okJson([]);
@@ -796,6 +1135,77 @@ async function main() {
       itemOnlyTags.includes(masterReviewsCacheTag(PROD_MASTER_ID)),
       'must flush second sibling master review cache tag'
     );
+
+    // 5j. Array-shaped RPC/DB errors & rows, prototype-inherited filter objects,
+    //     and null-prototype filter objects (#2789).
+    assert.deepEqual(
+      await getItemIdsByRelationFilters(
+        Object.assign([], { developed_by: ['vinhomes'] }) as unknown as Record<
+          string,
+          readonly string[]
+        >
+      ),
+      []
+    );
+    assert.deepEqual(
+      await getItemIdsByRelationFilters(
+        Object.create({ developed_by: ['vinhomes'] }) as Record<
+          string,
+          readonly string[]
+        >
+      ),
+      []
+    );
+    assert.deepEqual(
+      await getItemIdsByRelationFilters(
+        Object.assign(Object.create(null), {
+          developed_by: ['vinhomes'],
+          built_by: ['coteccons'],
+        }) as Record<string, readonly string[]>
+      ),
+      [PROJECT_ITEM_A]
+    );
+
+    rpcArrayErrorMode = true;
+    await assert.rejects(
+      () => getCachedItemRelations(ARRAY_PAYLOAD_ITEM_ID),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getCachedCategoryRelationFacets('real-estate-developers'),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    rpcArrayErrorMode = false;
+
+    itemRelationsArrayErrorMode = true;
+    await assert.rejects(
+      () => getItemIdsByRelationFilters({ developed_by: ['vinhomes'] }),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+    itemRelationsArrayErrorMode = false;
+
+    rpcArrayPayloadMode = true;
+    assert.deepEqual(
+      await getCachedItemRelations(ARRAY_PAYLOAD_ITEM_ID),
+      EMPTY_ITEM_RELATIONS
+    );
+    rpcArrayPayloadMode = false;
+
+    mixedArrayRowsMode = true;
+    assert.deepEqual(
+      await getItemIdsByRelationFilters({
+        developed_by: ['vinhomes'],
+        built_by: ['coteccons'],
+      }),
+      [PROJECT_ITEM_A]
+    );
+    const mixedFacets = await getCachedCategoryRelationFacets(
+      'real-estate-contractors'
+    );
+    assert.equal(mixedFacets.length, 1);
+    assert.equal(mixedFacets[0]!.targets.length, 1);
+    assert.equal(mixedFacets[0]!.targets[0]!.slug, 'vinhomes');
+    mixedArrayRowsMode = false;
   } finally {
     globalThis.fetch = prevFetch;
   }

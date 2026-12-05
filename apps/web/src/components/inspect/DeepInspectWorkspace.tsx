@@ -81,6 +81,7 @@ import {
   BsShop,
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
+import SpecText from '@/components/elementary/SpecText';
 import { contentLang } from '@/lib/content-lang';
 import { trimOuterChars } from '@/lib/string-trim';
 import { SAMPLE_AUDIT_URLS } from '@/lib/inspect-samples';
@@ -2870,7 +2871,7 @@ export default function DeepInspectWorkspace({
                             className="mr-[4px] inline-block text-ink-primary"
                           />
                           <strong>{t('specChip')}:</strong>{' '}
-                          <ContentText text={chipSpec} locale={locale} />
+                          <SpecText text={chipSpec} locale={locale} />
                         </div>
                       </div>
                     )}
@@ -2886,7 +2887,7 @@ export default function DeepInspectWorkspace({
                       <div>
                         <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
                           <strong>{t('specBattery')}:</strong>{' '}
-                          <ContentText text={batterySpec} locale={locale} />
+                          <SpecText text={batterySpec} locale={locale} />
                         </div>
                       </div>
                     )}

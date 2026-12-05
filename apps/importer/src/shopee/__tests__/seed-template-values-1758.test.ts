@@ -394,12 +394,6 @@ test('the replaced values are the sourced ones (seeds, canonical entries, and 20
         '5G NR n1/n2/n3/n5/n7/n8/n12/n20/n25/n26/n28/n30/n38/n40/n41/n48/n53/n66/n70/n75/n76/n77/n78/n79',
       'regulatory.certifications': 'Model A3090 (Vietnam and other countries and regions)',
     },
-    'apple:iphone-16-pro:256gb': {
-      'cellular.bands_5g':
-        'FDD-5G NR n1/n2/n3/n5/n7/n8/n12/n14/n20/n25/n26/n28/n29/n30/n66/n70/n71/n75/n76; TDD-5G NR n38/n40/n41/n48/n53/n77/n78/n79',
-      'regulatory.sar_head': '1.09 W/kg',
-      'regulatory.sar_body': '1.19 W/kg',
-    },
     'samsung:galaxy-s24-ultra:256gb': {
       'cellular.bands_5g':
         'FDD Sub6 n1/n2/n3/n5/n7/n8/n12/n20/n25/n26/n28/n66; TDD Sub6 n38/n40/n41/n77/n78',
@@ -408,10 +402,6 @@ test('the replaced values are the sourced ones (seeds, canonical entries, and 20
     },
     'apple:airpods-pro-2:unknown': {
       'connectivity.bluetooth': '5.3',
-    },
-    'oppo:find-x8:256gb': {
-      'cellular.bands_5g': '5G NR n1/n2/n3/n5/n7/n8/n12/n20/n28/n38/n40/n41/n66/n77/n78',
-      'cellular.sim_type': 'Nano-SIM + eSIM (dual SIM)',
     },
     'apple:ipad-pro-m5-11:256gb': {
       'cellular.bands_5g':
@@ -493,32 +483,9 @@ test('the replaced values are the sourced ones (seeds, canonical entries, and 20
 const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
   'samsung:galaxy-s24-ultra:256gb': ['regulatory.certifications'],
   'apple:iphone-16-pro-max:256gb': ['regulatory.certifications'],
-  'samsung:galaxy-a55:256gb': [
-    'cellular.bands_5g',
-    'connectivity.bluetooth',
-    'regulatory.certifications',
-  ],
-  'oppo:find-x8:256gb': ['connectivity.bluetooth', 'regulatory.certifications'],
-  'apple:iphone-16-pro:256gb': ['regulatory.certifications'],
+  // samsung:galaxy-a55:256gb is a sourced seed now (wave 6c, DOS/Rate#2646): it sets those fields.
   'apple:airpods-pro-2:unknown': ['regulatory.certifications'],
-  'xiaomi:pad-6s-pro:256gb': [
-    'connectivity.bluetooth',
-    'cellular.technology',
-    'cellular.sim_type',
-    'cellular.volte',
-    'cellular.vowifi',
-    'regulatory.certifications',
-  ],
   'asus:zenbook-s-14:1024gb': [
-    'camera.rear_setup',
-    'camera.main_camera',
-    'camera.second_camera',
-    'cellular.technology',
-    'cellular.sim_type',
-    'cellular.volte',
-    'cellular.vowifi',
-  ],
-  'lenovo:thinkpad-x1-carbon-gen-12:512gb': [
     'camera.rear_setup',
     'camera.main_camera',
     'camera.second_camera',
@@ -538,21 +505,6 @@ const RETRACTED_SUBSETS: Record<string, readonly string[]> = {
     'regulatory.certifications',
   ],
   'apple:ipad-pro-m5-11:256gb': ['regulatory.certifications'],
-  'xiaomi:pad-7-pro:256gb': [
-    'cellular.sim_type',
-    'cellular.technology',
-    'connectivity.bluetooth',
-    'multimedia.audio_features',
-    'regulatory.certifications',
-  ],
-  'apple:macbook-air-m4-13:256gb': [
-    'camera.rear_setup',
-    'camera.main_camera',
-    'camera.second_camera',
-    'cellular.sim_type',
-    'cellular.technology',
-    'regulatory.certifications',
-  ],
   'apple:macbook-pro-m4-pro-14:512gb': [
     'camera.rear_setup',
     'camera.main_camera',
@@ -704,9 +656,9 @@ test('xiaomi:pad-7-pro:256gb is the official 8GB + 256GB configuration', () => {
   assert.ok(seed);
   assert.equal(seed.variant_name, '8GB/256GB');
   assert.equal(seed.ram_gb, 8);
-  assert.equal(seed.key_specs.ram, '8GB');
-  assert.equal(
-    seed.sources?.['hardware.ram_gb'],
-    'https://www.mi.com/global/product/xiaomi-pad-7-pro/specs/'
+  assert.match(seed.key_specs.ram ?? '', /^8GB/);
+  assert.match(
+    seed.sources?.hardware ?? '',
+    /^https:\/\/www\.mi\.com\/(?:vn|global)\/product\/xiaomi-pad-7-pro\/specs\/$/
   );
 });

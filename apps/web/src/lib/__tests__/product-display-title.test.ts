@@ -4,10 +4,12 @@ import {
   formatProductDisplayTitle,
   inferTvInchFromModelCode,
   inferTvPanelTechFromModelCode,
+  resolveDisplayTitleCategorySlug,
   resolveTvScreenSizeInch,
   withFormattedDisplayName,
   buildLocalizedDisplayNames,
   localizedDealProductName,
+  type ProductDisplayTitleInput,
 } from '../product-display-title';
 import {
   toHeroProductSuggestions,
@@ -4016,6 +4018,661 @@ function runTests() {
       `Expected ${label} to run in < 50 ms, took ${elapsedMs.toFixed(1)} ms`
     );
   }
+
+  // 24. Plain-record and own-property hardening (#2791)
+  const nullProto = <T extends Record<string, unknown>>(obj: T): T =>
+    Object.assign(Object.create(null) as Record<string, unknown>, obj) as T;
+
+  // 24a. Array-shaped inputs ([], expando arrays) handled safely
+  const expandoProductArray = Object.assign([], {
+    name: 'Samsung QA65QN70H',
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    category_slug: 'tvs',
+    screen_size_inch: 65,
+    metadata: Object.assign([], { category_slug: 'tvs' }),
+    specifications: Object.assign([], {
+      category_slug: 'tvs',
+      custom_fields: Object.assign([], {
+        panel_tech: 'OLED',
+        resolution: '4K',
+      }),
+    }),
+    key_specs: Object.assign([], { panel: 'OLED' }),
+  }) as unknown as ProductDisplayTitleInput;
+
+  assert.equal(resolveDisplayTitleCategorySlug([] as never), null);
+  assert.equal(resolveDisplayTitleCategorySlug(expandoProductArray), null);
+  assert.equal(resolveTvScreenSizeInch([] as never), null);
+  assert.equal(resolveTvScreenSizeInch(expandoProductArray), null);
+  assert.equal(formatProductDisplayTitle([] as never, 'vi'), '');
+  assert.equal(formatProductDisplayTitle(expandoProductArray, 'vi'), '');
+  assert.equal(buildLocalizedDisplayNames([] as never), undefined);
+  assert.equal(buildLocalizedDisplayNames(expandoProductArray), undefined);
+  assert.equal(
+    withFormattedDisplayName(expandoProductArray, 'vi'),
+    expandoProductArray
+  );
+
+  // Expando options array ignored safely
+  const expandoOptionsArray = Object.assign([], {
+    categorySlug: 'tvs',
+  }) as unknown as Parameters<typeof formatProductDisplayTitle>[2];
+  assert.equal(
+    formatProductDisplayTitle(
+      { name: 'Generic Item' },
+      'vi',
+      expandoOptionsArray
+    ),
+    'Generic Item'
+  );
+  assert.equal(
+    buildLocalizedDisplayNames({ name: 'Generic Item' }, expandoOptionsArray),
+    undefined
+  );
+
+  // Expando nested metadata, specifications, custom_fields, and key_specs arrays
+  const expandoNestedMeta = Object.assign([], {
+    category_slug: 'tvs',
+    term_months: 12,
+    custom_fields: Object.assign([], { panel_tech: 'OLED' }),
+  });
+  const expandoNestedSpecs = Object.assign([], {
+    category_slug: 'tvs',
+    custom_fields: Object.assign([], {
+      panel_tech: 'OLED',
+      resolution: '4K',
+      screen_size_inch: 65,
+    }),
+    display: Object.assign([], { size_inch: 65, resolution: '4K' }),
+  });
+  const expandoNestedKeySpecs = Object.assign([], { panel: 'OLED' });
+  const productWithExpandoNested = {
+    name: 'Sony Bravia',
+    brand: 'Sony',
+    metadata: expandoNestedMeta as unknown as Record<string, unknown>,
+    specifications: expandoNestedSpecs as unknown as Record<string, unknown>,
+    key_specs: expandoNestedKeySpecs as unknown as Record<string, unknown>,
+  };
+  assert.equal(resolveDisplayTitleCategorySlug(productWithExpandoNested), null);
+  assert.equal(buildLocalizedDisplayNames(productWithExpandoNested), undefined);
+  assert.equal(
+    formatProductDisplayTitle(productWithExpandoNested, 'vi'),
+    'Sony Bravia'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sony Bravia',
+        brand: 'Sony',
+        category_slug: 'tvs',
+        specifications: {
+          category_slug: 'tvs',
+          custom_fields: Object.assign([], {
+            panel_tech: 'OLED',
+            resolution: '4K',
+            screen_size_inch: 65,
+          }) as unknown as Record<string, unknown>,
+          display: Object.assign([], {
+            size_inch: 65,
+            resolution: '4K',
+          }) as unknown as Record<string, unknown>,
+        },
+        key_specs: expandoNestedKeySpecs,
+      } as Parameters<typeof formatProductDisplayTitle>[0],
+      'vi'
+    ),
+    'Tivi Sony Bravia'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'ASUS Zenbook 14',
+        brand: 'ASUS',
+        category_slug: 'laptops',
+        specifications: {
+          category_slug: 'laptops',
+          hardware: Object.assign([], {
+            ram_gb: 32,
+            storage_gb: 1024,
+            chipset: 'Core Ultra 9',
+            gpu: 'RTX 4070',
+          }) as unknown as Record<string, unknown>,
+        },
+      },
+      'en'
+    ),
+    'ASUS Zenbook 14'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Galaxy Tab S10',
+        brand: 'Samsung',
+        category_slug: 'tablets',
+        specifications: {
+          category_slug: 'tablets',
+          display: Object.assign([], {
+            size_inch: 12.4,
+          }) as unknown as Record<string, unknown>,
+          hardware: Object.assign([], {
+            ram_gb: 12,
+            storage_gb: 256,
+          }) as unknown as Record<string, unknown>,
+          cellular: Object.assign([], {
+            has_5g: true,
+          }) as unknown as Record<string, unknown>,
+        },
+      },
+      'en'
+    ),
+    'Samsung Galaxy Tab S10'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Vietcombank Savings',
+        brand: 'Vietcombank',
+        category_slug: 'bank-savings',
+        metadata: Object.assign([], {
+          term_months: 12,
+        }) as unknown as Record<string, unknown>,
+      },
+      'en'
+    ),
+    'Vietcombank Savings'
+  );
+
+  assert.equal(
+    localizedDealProductName(
+      Object.assign([], {
+        productName: 'Expando Deal',
+        displayNames: { vi: 'Expando VI' },
+      }) as unknown as Parameters<typeof localizedDealProductName>[0],
+      'vi'
+    ),
+    ''
+  );
+  assert.equal(
+    localizedDealProductName(
+      {
+        productName: 'Plain Deal',
+        displayNames: Object.assign([], {
+          vi: 'Expando VI',
+        }) as unknown as Record<'vi', string>,
+      },
+      'vi'
+    ),
+    'Plain Deal'
+  );
+
+  // 24b. Prototype-inherited properties ignored cleanly
+  const protoProduct = Object.create({
+    name: 'Samsung QA65QN70H',
+    brand: 'Samsung',
+    model: 'QA65QN70H',
+    slug: 'samsung-qa65qn70h',
+    category_slug: 'tvs',
+    screen_size_inch: 65,
+    ram_gb: 16,
+    storage_gb: 512,
+    has_5g: true,
+    metadata: {
+      category_slug: 'tvs',
+      term_months: 12,
+      custom_fields: { panel_tech: 'OLED' },
+    },
+    specifications: {
+      category_slug: 'tvs',
+      custom_fields: {
+        panel_tech: 'OLED',
+        resolution: '4K',
+        screen_size_inch: 65,
+      },
+      display: { size_inch: 65, resolution: '4K' },
+    },
+    key_specs: { panel: 'OLED' },
+  }) as ProductDisplayTitleInput;
+
+  assert.equal(resolveDisplayTitleCategorySlug(protoProduct), null);
+  assert.equal(resolveTvScreenSizeInch(protoProduct), null);
+  assert.equal(formatProductDisplayTitle(protoProduct, 'vi'), '');
+  assert.equal(buildLocalizedDisplayNames(protoProduct), undefined);
+  assert.equal(withFormattedDisplayName(protoProduct, 'vi'), protoProduct);
+
+  const protoMetadata = Object.create({
+    category_slug: 'tvs',
+    term_months: 12,
+    custom_fields: { panel_tech: 'OLED', resolution: '4K' },
+  }) as Record<string, unknown>;
+  const protoSpecs = Object.create({
+    category_slug: 'tvs',
+    custom_fields: {
+      panel_tech: 'OLED',
+      resolution: '4K',
+      screen_size_inch: 65,
+    },
+    display: { size_inch: 65, resolution: '4K' },
+  }) as Record<string, unknown>;
+  const protoKeySpecs = Object.create({
+    panel: 'OLED',
+    ram: '16GB',
+  }) as Record<string, unknown>;
+
+  assert.equal(
+    resolveDisplayTitleCategorySlug({
+      name: 'Sony Bravia',
+      metadata: protoMetadata,
+      specifications: protoSpecs,
+      key_specs: protoKeySpecs,
+    } as Parameters<typeof resolveDisplayTitleCategorySlug>[0]),
+    null
+  );
+  assert.equal(
+    buildLocalizedDisplayNames({
+      name: 'Sony Bravia',
+      metadata: protoMetadata,
+      specifications: protoSpecs,
+      key_specs: protoKeySpecs,
+    } as Parameters<typeof buildLocalizedDisplayNames>[0]),
+    undefined
+  );
+
+  const protoCustomFields = Object.create({
+    panel_tech: 'OLED',
+    resolution: '4K',
+    screen_size_inch: 65,
+    inverter: true,
+    hp_rating: 2,
+    two_way: true,
+    tenor_months: 12,
+    channel: 'online',
+  }) as Record<string, unknown>;
+  const protoDisplay = Object.create({
+    size_inch: 65,
+    resolution: '4K',
+    panel_type: 'OLED',
+    refresh_rate_hz: 240,
+  }) as Record<string, unknown>;
+  const protoHardware = Object.create({
+    ram_gb: 32,
+    storage_gb: 1024,
+    chipset: 'M4 Max',
+    gpu: 'RTX 4090',
+  }) as Record<string, unknown>;
+  const protoCellular = Object.create({
+    has_5g: true,
+  }) as Record<string, unknown>;
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Sony Bravia',
+        brand: 'Sony',
+        category_slug: 'tvs',
+        metadata: protoMetadata,
+        specifications: {
+          category_slug: 'tvs',
+          custom_fields: protoCustomFields,
+          display: protoDisplay,
+        },
+        key_specs: protoKeySpecs,
+      } as Parameters<typeof formatProductDisplayTitle>[0],
+      'vi'
+    ),
+    'Tivi Sony Bravia'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'LG UltraGear',
+        brand: 'LG',
+        category_slug: 'monitors',
+        specifications: {
+          category_slug: 'monitors',
+          custom_fields: protoCustomFields,
+          display: protoDisplay,
+        },
+      },
+      'en'
+    ),
+    'LG UltraGear'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'MacBook Pro',
+        brand: 'Apple',
+        category_slug: 'laptops',
+        specifications: {
+          category_slug: 'laptops',
+          custom_fields: protoCustomFields,
+          hardware: protoHardware,
+        },
+      },
+      'en'
+    ),
+    'Apple MacBook Pro'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Galaxy Tab S10',
+        brand: 'Samsung',
+        category_slug: 'tablets',
+        specifications: {
+          category_slug: 'tablets',
+          custom_fields: protoCustomFields,
+          display: protoDisplay,
+          hardware: protoHardware,
+          cellular: protoCellular,
+        },
+      },
+      'en'
+    ),
+    'Samsung Galaxy Tab S10'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      {
+        name: 'Vietcombank Savings',
+        brand: 'Vietcombank',
+        category_slug: 'bank-savings',
+        metadata: protoMetadata,
+        specifications: {
+          category_slug: 'bank-savings',
+          custom_fields: protoCustomFields,
+        },
+      },
+      'en'
+    ),
+    'Vietcombank Savings'
+  );
+
+  assert.equal(
+    formatProductDisplayTitle(
+      { name: 'Generic Item' },
+      'vi',
+      Object.create({ categorySlug: 'tvs' }) as Parameters<
+        typeof formatProductDisplayTitle
+      >[2]
+    ),
+    'Generic Item'
+  );
+  assert.equal(
+    localizedDealProductName(
+      Object.create({
+        productName: 'Proto Deal',
+        displayNames: { vi: 'Proto VI' },
+      }) as Parameters<typeof localizedDealProductName>[0],
+      'vi'
+    ),
+    ''
+  );
+  assert.equal(
+    localizedDealProductName(
+      {
+        productName: 'Own Deal',
+        displayNames: Object.create({ vi: 'Proto VI' }) as Record<'vi', string>,
+      },
+      'vi'
+    ),
+    'Own Deal'
+  );
+
+  // 24c. Valid Object.create(null) objects produce exact output parity
+  const nullProtoFixtures: ReadonlyArray<
+    readonly [string, ProductDisplayTitleInput, ProductDisplayTitleInput]
+  > = [
+    [
+      'tvs',
+      qa65qn70h,
+      nullProto({
+        name: 'Samsung QA65QN70H',
+        brand: 'Samsung',
+        model: 'QA65QN70H',
+        slug: 'samsung-qa65qn70h',
+        category_slug: 'tvs',
+        metadata: nullProto({ category_slug: 'tvs' }),
+        specifications: nullProto({
+          category_slug: 'tvs',
+          custom_fields: nullProto({
+            panel_tech: 'Neo QLED',
+            resolution: '4K',
+            screen_size_inch: 65,
+          }),
+        }),
+        key_specs: nullProto({ panel_tech: 'Neo QLED' }),
+      }) as ProductDisplayTitleInput,
+    ],
+    [
+      'tvs display fallback',
+      tvWithDisplayRes,
+      nullProto({
+        name: 'Sony KD-75X85L',
+        brand: 'Sony',
+        model: 'KD-75X85L',
+        metadata: nullProto({ category_slug: 'tvs' }),
+        specifications: nullProto({
+          category_slug: 'tvs',
+          display: nullProto({
+            size_inch: 75,
+            resolution: '8K',
+            refresh_rate_hz: 120,
+          }),
+        }),
+        key_specs: nullProto({ size_inch: 75 }),
+      }) as ProductDisplayTitleInput,
+    ],
+    [
+      'air-conditioners',
+      daikin2Way,
+      nullProto({
+        name: 'Daikin FTKZ35VVMV',
+        brand: 'Daikin',
+        model: 'FTKZ35VVMV',
+        specifications: nullProto({
+          category_slug: 'air-conditioners',
+          custom_fields: nullProto({
+            inverter: true,
+            two_way: true,
+            hp_rating: 1.5,
+          }),
+        }),
+      }),
+    ],
+    [
+      'laptops',
+      {
+        name: 'MacBook Pro 14',
+        brand: 'Apple',
+        model: 'MacBook Pro 14',
+        category_slug: 'laptops',
+        specifications: {
+          category_slug: 'laptops',
+          hardware: {
+            chipset: 'Apple M4 Pro',
+            gpu: 'Apple M4 Pro 20-core GPU',
+            ram_gb: 24,
+            storage_gb: 512,
+          },
+        },
+      },
+      nullProto({
+        name: 'MacBook Pro 14',
+        brand: 'Apple',
+        model: 'MacBook Pro 14',
+        category_slug: 'laptops',
+        specifications: nullProto({
+          category_slug: 'laptops',
+          hardware: nullProto({
+            chipset: 'Apple M4 Pro',
+            gpu: 'Apple M4 Pro 20-core GPU',
+            ram_gb: 24,
+            storage_gb: 512,
+          }),
+        }),
+        key_specs: nullProto({ ram_gb: 24 }),
+      }) as ProductDisplayTitleInput,
+    ],
+    [
+      'tablets',
+      {
+        name: 'iPad Air M2',
+        brand: 'Apple',
+        model: 'iPad Air M2',
+        category_slug: 'tablets',
+        specifications: {
+          category_slug: 'tablets',
+          display: { size_inch: 11 },
+          hardware: { ram_gb: 8, storage_gb: 256 },
+          cellular: { has_5g: true },
+        },
+      },
+      nullProto({
+        name: 'iPad Air M2',
+        brand: 'Apple',
+        model: 'iPad Air M2',
+        category_slug: 'tablets',
+        specifications: nullProto({
+          category_slug: 'tablets',
+          display: nullProto({ size_inch: 11 }),
+          hardware: nullProto({ ram_gb: 8, storage_gb: 256 }),
+          cellular: nullProto({ has_5g: true }),
+        }),
+      }),
+    ],
+    [
+      'cosmetics',
+      {
+        name: 'La Roche-Posay Anthelios UVMune 400 Fluid',
+        brand: 'La Roche-Posay',
+        category_slug: 'cosmetics',
+        specifications: {
+          category_slug: 'cosmetics',
+          custom_fields: {
+            product_form: 'sunscreen',
+            spf_pa: 'SPF50+ PA++++',
+            volume_ml_g: '50ml',
+          },
+        },
+      },
+      nullProto({
+        name: 'La Roche-Posay Anthelios UVMune 400 Fluid',
+        brand: 'La Roche-Posay',
+        category_slug: 'cosmetics',
+        specifications: nullProto({
+          category_slug: 'cosmetics',
+          custom_fields: nullProto({
+            product_form: 'sunscreen',
+            spf_pa: 'SPF50+ PA++++',
+            volume_ml_g: '50ml',
+          }),
+        }),
+      }),
+    ],
+    [
+      'bank-savings',
+      {
+        name: 'Vietcombank Tiết kiệm VND',
+        brand: 'Vietcombank',
+        category_slug: 'bank-savings',
+        metadata: { category_slug: 'bank-savings', term_months: 12 },
+        specifications: {
+          category_slug: 'bank-savings',
+          custom_fields: { account_type: 'online' },
+        },
+      },
+      nullProto({
+        name: 'Vietcombank Tiết kiệm VND',
+        brand: 'Vietcombank',
+        category_slug: 'bank-savings',
+        metadata: nullProto({
+          category_slug: 'bank-savings',
+          term_months: 12,
+        }),
+        specifications: nullProto({
+          category_slug: 'bank-savings',
+          custom_fields: nullProto({ account_type: 'online' }),
+        }),
+      }),
+    ],
+  ];
+
+  for (const [label, plainProduct, nullProtoProduct] of nullProtoFixtures) {
+    assert.equal(
+      resolveDisplayTitleCategorySlug(nullProtoProduct),
+      resolveDisplayTitleCategorySlug(plainProduct),
+      `null-proto category parity (${label})`
+    );
+    assert.deepEqual(
+      buildLocalizedDisplayNames(nullProtoProduct),
+      buildLocalizedDisplayNames(plainProduct),
+      `null-proto localized names parity (${label})`
+    );
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      assert.equal(
+        formatProductDisplayTitle(nullProtoProduct, locale),
+        formatProductDisplayTitle(plainProduct, locale),
+        `null-proto format parity (${label}, ${locale})`
+      );
+    }
+  }
+
+  // Phone category (unsupported display category) parity with Object.create(null)
+  const nullProtoPhone = nullProto({
+    name: 'Apple iPhone 16 Pro Max 256GB',
+    brand: 'Apple',
+    category_slug: 'smartphones',
+    metadata: nullProto({ category_slug: 'smartphones' }),
+    specifications: nullProto({ category_slug: 'smartphones' }),
+    key_specs: nullProto({ storage: '256GB' }),
+  }) as ProductDisplayTitleInput;
+  assert.equal(resolveDisplayTitleCategorySlug(nullProtoPhone), null);
+  assert.equal(buildLocalizedDisplayNames(nullProtoPhone), undefined);
+  assert.equal(
+    formatProductDisplayTitle(nullProtoPhone, 'vi'),
+    'Apple iPhone 16 Pro Max 256GB'
+  );
+
+  // withFormattedDisplayName & localizedDealProductName with Object.create(null)
+  const nullProtoFormatted = withFormattedDisplayName(
+    nullProto({
+      name: 'Samsung 55M77H',
+      brand: 'Samsung',
+      model: '55M77H',
+      slug: 'samsung-55m77h',
+      specifications: nullProto({
+        category_slug: 'tvs',
+        custom_fields: nullProto({ panel_tech: 'Mini LED', resolution: '4K' }),
+      }),
+    }),
+    'vi'
+  );
+  assert.equal(
+    nullProtoFormatted.name,
+    'Tivi Samsung Mini LED 4K 55 inch 55M77H'
+  );
+  assert.equal(
+    localizedDealProductName(
+      nullProto({
+        productName: 'Samsung QA65QN70H',
+        displayNames: nullProto({
+          vi: 'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H',
+        }),
+      }),
+      'vi'
+    ),
+    'Tivi Samsung Neo QLED 4K 65 inch QA65QN70H'
+  );
 
   console.warn('✅ product-display-title suite passed');
 }
