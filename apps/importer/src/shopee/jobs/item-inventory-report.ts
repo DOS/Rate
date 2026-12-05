@@ -18,11 +18,238 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-seed-data.js';
 import { createImporterLogger } from '../logger.js';
-import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
+import { PAGE_ROWS, resolveBackfillSupabaseTarget } from '../paging.js';
 import { ProductNormalizer, SIZELESS_CATEGORY_SLUGS } from '../product-normalizer.js';
 import { scopeSupabaseToRate, type RateSupabaseClient, type ShopeeProduct } from '../types.js';
 
 const logger = createImporterLogger('ItemInventoryReport');
+
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
+const MAX_CLI_ARG_LENGTH = 1024;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  return typeof process !== 'undefined' && value === process.env;
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'string') return null;
+  if (!value || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+    return null;
+  }
+  return value;
+}
+
+function readEnvString(env: unknown, key: string): string {
+  if (!isEnvRecord(env)) return '';
+  const value = ownProp(env, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function parseFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    if (/\p{Cc}/u.test(raw)) return null;
+    const cleaned = raw.trim();
+    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+      return null;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase client method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null || rawError === false) return null;
+  if (rawError === OWN_PROP_THREW) return 'unknown error';
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorMessage,
+  };
+}
 
 export interface InventoryMaster {
   id: string;
@@ -61,20 +288,48 @@ const SIZELESS_CATEGORIES: ReadonlySet<string> = SIZELESS_CATEGORY_SLUGS;
 
 /** `split_part(k, ':', 1) || ':' || split_part(k, ':', 2)`, as the M2 backfill groups. */
 export const itemKeyOf = (modelKey: string): string => {
-  const [brand = '', model = ''] = modelKey.split(':');
-  return `${brand}:${model}`;
+  if (typeof modelKey !== 'string') return ':';
+  const firstColon = modelKey.indexOf(':');
+  if (firstColon === -1) return `${modelKey}:`;
+  const secondColon = modelKey.indexOf(':', firstColon + 1);
+  return secondColon === -1 ? modelKey : modelKey.slice(0, secondColon);
 };
-export const variantKeyOf = (modelKey: string): string => modelKey.split(':')[2] ?? '';
-export const itemSlugOf = (slug: string): string => slug.replace(VARIANT_SLUG_SUFFIX, '');
-export const itemNameOf = (name: string): string => name.replace(VARIANT_NAME_SUFFIX, '');
+export const variantKeyOf = (modelKey: string): string => {
+  if (typeof modelKey !== 'string') return '';
+  const firstColon = modelKey.indexOf(':');
+  if (firstColon === -1) return '';
+  const secondColon = modelKey.indexOf(':', firstColon + 1);
+  if (secondColon === -1) return '';
+  const thirdColon = modelKey.indexOf(':', secondColon + 1);
+  return thirdColon === -1
+    ? modelKey.slice(secondColon + 1)
+    : modelKey.slice(secondColon + 1, thirdColon);
+};
+export const itemSlugOf = (slug: string): string =>
+  typeof slug === 'string' ? slug.replace(VARIANT_SLUG_SUFFIX, '') : '';
+export const itemNameOf = (name: string): string =>
+  typeof name === 'string' ? name.replace(VARIANT_NAME_SUFFIX, '') : '';
 
 /** What the normalizer keys a bare title as, with no marketplace SKUs to help it. */
 export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): string {
-  const raw: ShopeeProduct = {
+  const normalizeFn = resolveObjectMethod<(product: ShopeeProduct) => unknown>(
+    normalizer,
+    'normalize'
+  );
+  if (!normalizeFn) {
+    throw new Error('ProductNormalizer.normalize is not available');
+  }
+  const safeTitle = typeof title === 'string' ? title : '';
+  const shop = Object.assign(Object.create(null) as object, {
+    shopId: 'inventory',
+    name: 'inventory',
+    isMall: false,
+  }) as ShopeeProduct['shop'];
+  const raw = Object.assign(Object.create(null) as object, {
     itemId: 'inventory',
     shopId: 'inventory',
     url: 'https://rate.vn',
-    title,
+    title: safeTitle,
     priceMin: 0,
     priceMax: 0,
     currency: 'VND',
@@ -84,10 +339,125 @@ export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): s
     images: [],
     models: [],
     attributes: [],
-    shop: { shopId: 'inventory', name: 'inventory', isMall: false },
+    shop,
     reviews: [],
-  };
-  return normalizer.normalize(raw).model_key;
+  }) as ShopeeProduct;
+  const result = normalizeFn(raw);
+  const modelKey = readOwnString(result, 'model_key');
+  return modelKey ?? '';
+}
+
+function sanitizeCategories(raw: unknown): InventoryCategory[] {
+  const out: InventoryCategory[] = [];
+  for (const row of denseArrayElements(raw, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    const slug = readOwnString(row, 'slug');
+    if (!id || slug === null) continue;
+    out.push({ id, slug });
+  }
+  return out;
+}
+
+function sanitizeMasters(raw: unknown): InventoryMaster[] {
+  const out: InventoryMaster[] = [];
+  for (const row of denseArrayElements(raw, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    const modelKey = readOwnNonEmptyId(row, 'model_key');
+    const rawSlug = readOwnPropStrict(row, 'slug');
+    const rawName = readOwnPropStrict(row, 'name');
+    const rawBrand = readOwnPropStrict(row, 'brand');
+    const rawStatus = readOwnPropStrict(row, 'status');
+    const rawCategoryId = readOwnPropStrict(row, 'category_id');
+    const rawStorageGb = readOwnPropStrict(row, 'storage_gb');
+    if (
+      !id ||
+      !modelKey ||
+      rawSlug === OWN_PROP_THREW ||
+      typeof rawSlug !== 'string' ||
+      rawName === OWN_PROP_THREW ||
+      typeof rawName !== 'string' ||
+      rawBrand === OWN_PROP_THREW ||
+      rawStatus === OWN_PROP_THREW ||
+      rawCategoryId === OWN_PROP_THREW ||
+      rawStorageGb === OWN_PROP_THREW
+    ) {
+      continue;
+    }
+    const categoryId = readOwnNonEmptyId(row, 'category_id');
+    out.push({
+      id,
+      model_key: modelKey,
+      slug: rawSlug,
+      name: rawName,
+      brand: typeof rawBrand === 'string' ? rawBrand : null,
+      status: typeof rawStatus === 'string' ? rawStatus : null,
+      category_id: categoryId,
+      storage_gb:
+        typeof rawStorageGb === 'number' && Number.isFinite(rawStorageGb) ? rawStorageGb : null,
+    });
+  }
+  return out;
+}
+
+interface SanitizedListing {
+  id: string;
+  cluster_id: string | null;
+  title: string | null;
+  platform: string | null;
+  platform_item_id: string | null;
+  price_min: number | null;
+  price_max: number | null;
+}
+
+function sanitizeListings(raw: unknown): SanitizedListing[] {
+  const out: SanitizedListing[] = [];
+  for (const row of denseArrayElements(raw, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    const rawClusterId = readOwnPropStrict(row, 'cluster_id');
+    const rawTitle = readOwnPropStrict(row, 'title');
+    const rawPlatform = readOwnPropStrict(row, 'platform');
+    const rawPlatformItemId = readOwnPropStrict(row, 'platform_item_id');
+    const rawPriceMin = readOwnPropStrict(row, 'price_min');
+    const rawPriceMax = readOwnPropStrict(row, 'price_max');
+    if (
+      !id ||
+      rawClusterId === OWN_PROP_THREW ||
+      rawTitle === OWN_PROP_THREW ||
+      rawPlatform === OWN_PROP_THREW ||
+      rawPlatformItemId === OWN_PROP_THREW ||
+      rawPriceMin === OWN_PROP_THREW ||
+      rawPriceMax === OWN_PROP_THREW
+    ) {
+      continue;
+    }
+    out.push({
+      id,
+      cluster_id: readOwnNonEmptyId(row, 'cluster_id'),
+      title: typeof rawTitle === 'string' ? rawTitle : null,
+      platform: typeof rawPlatform === 'string' ? rawPlatform : null,
+      platform_item_id: typeof rawPlatformItemId === 'string' ? rawPlatformItemId : null,
+      price_min: parseFiniteNumber(rawPriceMin),
+      price_max: parseFiniteNumber(rawPriceMax),
+    });
+  }
+  return out;
+}
+
+function sanitizeSeeds(raw: unknown): Array<{ model_key: string; name: string }> {
+  const out: Array<{ model_key: string; name: string }> = [];
+  for (const row of denseArrayElements(raw, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const modelKey = readOwnNonEmptyId(row, 'model_key');
+    const rawName = readOwnPropStrict(row, 'name');
+    if (!modelKey || rawName === OWN_PROP_THREW || typeof rawName !== 'string') {
+      continue;
+    }
+    out.push({ model_key: modelKey, name: rawName });
+  }
+  return out;
 }
 
 export function buildInventoryReport(input: {
@@ -97,10 +467,40 @@ export function buildInventoryReport(input: {
   seeds?: FlagshipDeviceSeed[];
   normalizer?: ProductNormalizer;
 }) {
-  const normalizer = input.normalizer ?? new ProductNormalizer();
-  const seeds = input.seeds ?? FLAGSHIP_DEVICES_TO_SEED;
-  const categorySlug = new Map(input.categories.map(c => [c.id, c.slug]));
-  const masters = input.masters;
+  if (!isPlainRecord(input)) {
+    throw new Error('buildInventoryReport requires a plain input object');
+  }
+  const rawCategories = readOwnPropStrict(input, 'categories');
+  const rawMasters = readOwnPropStrict(input, 'masters');
+  const rawListings = readOwnPropStrict(input, 'listings');
+  const rawSeeds = readOwnPropStrict(input, 'seeds');
+  const rawNormalizer = readOwnPropStrict(input, 'normalizer');
+  if (
+    rawCategories === OWN_PROP_THREW ||
+    rawMasters === OWN_PROP_THREW ||
+    rawListings === OWN_PROP_THREW ||
+    rawSeeds === OWN_PROP_THREW ||
+    rawNormalizer === OWN_PROP_THREW
+  ) {
+    throw new Error('buildInventoryReport could not read input properties');
+  }
+
+  let normalizer: ProductNormalizer;
+  if (rawNormalizer === undefined) {
+    normalizer = new ProductNormalizer();
+  } else {
+    if (!resolveObjectMethod(rawNormalizer, 'normalize')) {
+      throw new Error('ProductNormalizer.normalize is not available');
+    }
+    normalizer = rawNormalizer as ProductNormalizer;
+  }
+
+  const categories = sanitizeCategories(rawCategories);
+  const masters = sanitizeMasters(rawMasters);
+  const listings = sanitizeListings(rawListings);
+  const seeds = sanitizeSeeds(rawSeeds === undefined ? FLAGSHIP_DEVICES_TO_SEED : rawSeeds);
+
+  const categorySlug = new Map(categories.map(c => [c.id, c.slug]));
   const byId = new Map(masters.map(m => [m.id, m]));
   const byKey = new Map(masters.map(m => [m.model_key, m]));
 
@@ -123,10 +523,9 @@ export function buildInventoryReport(input: {
     standard_masters: masters.filter(m => variantKeyOf(m.model_key) === 'standard').length,
     items: items.size,
     multi_variant_items: [...items.values()].filter(v => v.length > 1).length,
-    listings: input.listings.length,
-    listings_without_master: input.listings.filter(p => !p.cluster_id).length,
-    listings_on_missing_master: input.listings.filter(p => p.cluster_id && !byId.has(p.cluster_id))
-      .length,
+    listings: listings.length,
+    listings_without_master: listings.filter(p => !p.cluster_id).length,
+    listings_on_missing_master: listings.filter(p => p.cluster_id && !byId.has(p.cluster_id)).length,
   };
 
   const legacyKeys = masters
@@ -173,7 +572,7 @@ export function buildInventoryReport(input: {
 
   // Listings whose own title keys elsewhere: another Item, the same Item at another size, or
   // the same Item with no size stated (the listings that lose their variant on multi-size Items).
-  const listingDrift = input.listings.flatMap(p => {
+  const listingDrift = listings.flatMap(p => {
     const master = p.cluster_id ? byId.get(p.cluster_id) : undefined;
     if (!master || !p.title) return [];
     const normalized = normalizedKeyOf(normalizer, p.title);
@@ -239,17 +638,14 @@ export function buildInventoryReport(input: {
     })
     .map(m => ({ model_key: m.model_key, storage_gb: m.storage_gb }));
 
-  const multiSkuListings = input.listings
-    .filter(
-      p =>
-        p.price_min !== null && p.price_max !== null && Number(p.price_min) !== Number(p.price_max)
-    )
+  const multiSkuListings = listings
+    .filter(p => p.price_min !== null && p.price_max !== null && p.price_min !== p.price_max)
     .map(p => ({
       master_key: p.cluster_id ? (byId.get(p.cluster_id)?.model_key ?? null) : null,
       platform: p.platform,
       platform_item_id: p.platform_item_id,
-      price_min: Number(p.price_min),
-      price_max: Number(p.price_max),
+      price_min: p.price_min as number,
+      price_max: p.price_max as number,
     }));
 
   return {
@@ -268,20 +664,131 @@ export function buildInventoryReport(input: {
 }
 
 export function parseItemInventoryArgs(argv: readonly string[]): void {
-  if (argv.length > 0) {
-    throw new Error(`Unknown CLI argument: ${JSON.stringify(argv[0])}.`);
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    throw new Error(`Unknown CLI argument: ${JSON.stringify(item)}.`);
+  }
+}
+
+async function fetchCatalogByKey<T>(
+  supabase: RateSupabaseClient,
+  table: string,
+  columns: string,
+  key: string
+): Promise<T[]> {
+  const rawTable = typeof table === 'string' ? table.trim() : '';
+  if (!rawTable || /[\s\p{Cc}]/u.test(rawTable) || isUnsafeObjectKey(rawTable)) {
+    throw new Error('fetchCatalogByKey: table must be a non-empty table name');
+  }
+  const safeKey = typeof key === 'string' ? key.trim() : '';
+  if (!safeKey || /[\s\p{Cc}]/u.test(safeKey) || isUnsafeObjectKey(safeKey)) {
+    throw new Error(`${rawTable}: key must be a non-empty column name`);
+  }
+  if (typeof columns !== 'string' || !columns.trim() || /\p{Cc}/u.test(columns)) {
+    throw new Error(`${rawTable}: columns must be a non-empty string`);
+  }
+
+  const out: T[] = [];
+  const seenCursors = new Set<string>();
+  let totalRawRows = 0;
+  let last: string | null = null;
+
+  for (;;) {
+    const tableBuilder = callClientMethod(supabase, 'from', rawTable);
+    const selected = callClientMethod(tableBuilder, 'select', columns);
+    const gtQuery = last !== null ? callClientMethod(selected, 'gt', safeKey, last) : selected;
+    const ordered = callClientMethod(gtQuery, 'order', safeKey);
+    const limited = callClientMethod(ordered, 'limit', PAGE_ROWS);
+    const rawRes = await awaitQueryResult(limited);
+    const { data, errorMessage } = readSupabaseResponse(rawRes);
+    if (errorMessage !== null) {
+      throw new Error(`Failed to read ${rawTable}: ${errorMessage}`);
+    }
+    const rawRows = denseArrayElements<unknown>(data, MAX_CATALOG_ARRAY_ITEMS, true);
+    if (rawRows.length === 0) {
+      return out;
+    }
+    totalRawRows += rawRows.length;
+    if (totalRawRows > MAX_CATALOG_ARRAY_ITEMS) {
+      throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+    }
+    for (const row of rawRows) {
+      if (isPlainRecord(row)) {
+        out.push(row as T);
+      }
+    }
+    let nextCursor = '';
+    for (let i = rawRows.length - 1; i >= 0; i -= 1) {
+      const candidate = rawRows[i];
+      if (!isPlainRecord(candidate)) continue;
+      const rawCursor = readOwnPropStrict(candidate, safeKey);
+      if (rawCursor === OWN_PROP_THREW) continue;
+      if (
+        typeof rawCursor === 'string' &&
+        rawCursor.trim().length > 0 &&
+        !/\p{Cc}/u.test(rawCursor) &&
+        !isUnsafeObjectKey(rawCursor)
+      ) {
+        nextCursor = rawCursor;
+        break;
+      }
+      if (typeof rawCursor === 'number' && Number.isFinite(rawCursor)) {
+        nextCursor = String(rawCursor);
+        break;
+      }
+    }
+    if (!nextCursor) {
+      throw new Error(`${rawTable}: missing key "${safeKey}" on page tail row`);
+    }
+    if (seenCursors.has(nextCursor)) {
+      throw new Error(`${rawTable}: keyset cursor "${safeKey}" did not advance past "${nextCursor}"`);
+    }
+    seenCursors.add(nextCursor);
+    last = nextCursor;
   }
 }
 
 export async function loadInventory(supabase: RateSupabaseClient) {
-  const categories = await fetchByKey<InventoryCategory>(supabase, 'categories', 'id, slug', 'id');
-  const masters = await fetchByKey<InventoryMaster>(
+  const categories = await fetchCatalogByKey<InventoryCategory>(
+    supabase,
+    'categories',
+    'id, slug',
+    'id'
+  );
+  const masters = await fetchCatalogByKey<InventoryMaster>(
     supabase,
     'master_products',
     'id, model_key, slug, name, brand, status, category_id, storage_gb',
     'id'
   );
-  const listings = await fetchByKey<InventoryListing>(
+  const listings = await fetchCatalogByKey<InventoryListing>(
     supabase,
     'products',
     'id, cluster_id, title, platform, platform_item_id, price_min, price_max',
@@ -290,42 +797,52 @@ export async function loadInventory(supabase: RateSupabaseClient) {
   return { categories, masters, listings };
 }
 
-const isDirectExecution =
+async function createRateSupabaseClientFromEnv(
+  env: Record<string, string | undefined> = process.env
+): Promise<{ supabase: RateSupabaseClient; host: string }> {
+  const rawUrl =
+    readEnvString(env, 'SUPABASE_URL') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_URL');
+  // The anon key on purpose: the report must see what any visitor sees, and nothing more.
+  const key = (
+    readEnvString(env, 'SUPABASE_ANON_KEY') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_ANON_KEY')
+  ).trim();
+  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_ANON_KEY in environment.');
+  }
+  const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
+  const { createClient } = await import('@supabase/supabase-js');
+  return {
+    supabase: scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } })),
+    host,
+  };
+}
+
+const entryArg =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+  Object.prototype.hasOwnProperty.call(process.argv, 1)
+    ? process.argv[1]
+    : undefined;
+const isDirectExecution =
+  typeof entryArg === 'string' &&
+  entryArg.length > 0 &&
+  import.meta.url === pathToFileURL(entryArg).href;
 
 if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
-  (async () => {
-    parseItemInventoryArgs(process.argv.slice(2));
-    const { createClient } = await import('@supabase/supabase-js');
-    const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-    // The anon key on purpose: the report must see what any visitor sees, and nothing more.
-    const key = (
-      process.env.SUPABASE_ANON_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      ''
-    ).trim();
-    if (!rawUrl.trim() || !key) {
-      throw new Error('Missing SUPABASE_URL or SUPABASE_ANON_KEY in environment.');
-    }
-    const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
-    const supabase = scopeSupabaseToRate(
-      createClient(url, key, { auth: { persistSession: false } })
-    );
+  void (async () => {
+    const rawArgv = Array.isArray(process.argv) ? process.argv : [];
+    parseItemInventoryArgs(rawArgv.slice(2));
+    const { supabase, host } = await createRateSupabaseClientFromEnv(process.env);
     // stderr, so stdout stays one JSON document.
-    process.stderr.write(`Target: ${host} (read-only)
-`);
+    process.stderr.write(`Target: ${host} (read-only)\n`);
     const report = buildInventoryReport(await loadInventory(supabase));
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   })().catch((err: unknown) => {
-    logger.error(
-      'inventory.fatal',
-      `Item inventory report failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeMsg = rawMsg.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 500);
+    logger.error('inventory.fatal', `Item inventory report failed: ${safeMsg}`);
     process.exit(1);
   });
 }
