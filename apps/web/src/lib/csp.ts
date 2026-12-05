@@ -387,8 +387,8 @@ export function buildContentSecurityPolicy(
 
   const cached = safeOptions ? ownProp(safeOptions, 'cached') === true : false;
   const safeNonce = sanitizeCspNonce(nonce);
-  // The theme script in <head> runs before paint on cached pages too, which
-  // carry no nonce, so it is allowed by its hash (DOS/Rate#1435).
+  // On a per-request page the theme script in <head> runs before paint and is
+  // allowed by its hash (DOS/Rate#1435). A cached page has no hash: `'unsafe-inline'`.
   const script = ["'self'"];
   if (cached) {
     // A cached page is rendered once, without a nonce: its inline Next.js flight scripts

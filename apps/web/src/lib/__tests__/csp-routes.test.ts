@@ -25,6 +25,9 @@ const isForceDynamic = (file: string) =>
  * (`revalidate = 0`, `fetchCache = 'force-no-store'`), or exports a `dynamic` or
  * `revalidate` this check cannot read as a literal. Fails closed: anything it cannot
  * prove cached is reported, and then the route does not belong in the cached lists.
+ * Limit: it reads one file at a time, so a request read hidden in an imported
+ * component or helper is not seen (today only `lib/i18n.ts` uses `next/headers`, and
+ * only when the locale segment is missing). Review such imports by hand.
  */
 export function dynamicSignals(source: string): string[] {
   const found: string[] = [];
@@ -34,6 +37,18 @@ export function dynamicSignals(source: string): string[] {
     )
   ) {
     found.push('imports cookies, headers or draftMode from next/headers');
+  }
+  if (
+    /import\s*\*\s*as\s+\w+\s*from\s*['"]next\/headers['"]|import\s*\(\s*['"]next\/headers['"]\s*\)|require\s*\(\s*['"]next\/headers['"]\s*\)/.test(
+      source
+    )
+  ) {
+    found.push('imports next/headers as a namespace or dynamically');
+  }
+  if (
+    /export\s*\{[^}]*\b(?:dynamic|revalidate|fetchCache)\b[^}]*\}/.test(source)
+  ) {
+    found.push('re-exports dynamic, revalidate or fetchCache');
   }
   if (/\bconnection\s*\(\s*\)/.test(source)) found.push('calls connection()');
   if (/\b(?:unstable_)?noStore\s*\(\s*\)/.test(source))
@@ -214,6 +229,9 @@ function main() {
     "import { cookies } from 'next/headers';",
     "import { headers, cookies } from 'next/headers';",
     "import {\n  draftMode,\n} from 'next/headers';",
+    "import * as h from 'next/headers';",
+    "const { cookies } = await import('next/headers');",
+    "export { dynamic } from './config';",
     "import { connection } from 'next/server';\nawait connection();",
     "import { unstable_noStore as x } from 'next/cache';\nunstable_noStore();",
     'export const revalidate = 0;',
@@ -231,9 +249,13 @@ function main() {
   // Fail closed: no page or layout of a cached route may read the request or leave
   // the cache, or the strict-free policy would be sent to HTML that has a nonce.
   const layoutChain = (dir: string) =>
-    [join(localeDir, 'layout.tsx'), join(localeDir, dir, 'layout.tsx')].filter(
-      (f) => existsSync(f)
-    );
+    [
+      join(localeDir, '..', 'layout.tsx'),
+      join(localeDir, 'layout.tsx'),
+      join(localeDir, 'template.tsx'),
+      join(localeDir, dir, 'layout.tsx'),
+      join(localeDir, dir, 'template.tsx'),
+    ].filter((f) => existsSync(f));
   const cachedFiles = new Map<string, string[]>();
   cachedFiles.set('home', [
     join(localeDir, 'page.tsx'),
