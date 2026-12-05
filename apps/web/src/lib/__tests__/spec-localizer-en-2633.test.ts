@@ -57,10 +57,10 @@ function main() {
   for (const [vi] of CASES.filter(([v]) => !v.includes('link-removed'))) {
     assert.equal(localizeSpecValue(vi, 'vi'), vi, `vi unchanged: ${vi}`);
   }
-  // The Czech page does not get half English phrases.
+  // The Czech page does not get the English phrases (it has its own, #2799).
   assert.equal(
     localizeSpecValue('5000 mAh, 45W có dây', 'cs'),
-    '5000 mAh, 45W có dây'
+    '5000 mAh, 45W kabelem'
   );
 
   // The crawler fragment goes for every locale, the real text stays.
