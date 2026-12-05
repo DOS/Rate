@@ -10,6 +10,8 @@
  * - anything else (403 from hotlink protection, 429, 5xx, a timeout, a network error): unknown.
  *   An unknown URL stays: a CDN that throttles the importer must not empty a master's gallery.
  */
+import http from 'node:http';
+import https from 'node:https';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
@@ -19,10 +21,13 @@ export type ImageProbe = (url: string) => Promise<ImageProbeVerdict>;
 export type HostLookup = (hostname: string) => Promise<string[]>;
 
 export interface ProbeImageOptions {
+  /** Replaces the pinned transport; the default connects only to the addresses it validated. */
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   /** Resolves a host name to its addresses; defaults to the system resolver. */
   lookup?: HostLookup;
+  /** Replaces `http.request` / `https.request` in the pinned transport (tests). */
+  requestImpl?: typeof http.request;
 }
 
 const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; RateImageProbe/1.0; +https://rate.vn)';
@@ -113,49 +118,139 @@ const systemLookup: HostLookup = async hostname =>
   (await dnsLookup(hostname, { all: true, verbatim: true })).map(r => r.address);
 
 export type ProbeTarget = 'public' | 'blocked' | 'unresolved';
+export type ResolvedProbeTarget =
+  { kind: 'public'; addresses: string[] } | { kind: 'blocked' } | { kind: 'unresolved' };
 
 /**
  * A probe URL must be http(s), carry no credentials, and name a host whose every address is public.
  * The repair job probes URLs read from the database, so a poisoned row must not reach an internal
  * host. `blocked` is a definite no; `unresolved` is a DNS failure, which says nothing about the file.
+ * The addresses are returned so the connection can be pinned to them.
  */
-export async function classifyProbeTarget(
+export async function resolveProbeTarget(
   rawUrl: string,
   lookup: HostLookup = systemLookup
-): Promise<ProbeTarget> {
+): Promise<ResolvedProbeTarget> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return 'blocked';
+    return { kind: 'blocked' };
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'blocked';
-  if (parsed.username || parsed.password) return 'blocked';
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { kind: 'blocked' };
+  if (parsed.username || parsed.password) return { kind: 'blocked' };
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (isIP(host)) return isPublicAddress(host) ? 'public' : 'blocked';
+  if (isIP(host)) {
+    return isPublicAddress(host) ? { kind: 'public', addresses: [host] } : { kind: 'blocked' };
+  }
   let addresses: string[];
   try {
     addresses = await lookup(host);
   } catch {
-    return 'unresolved';
+    return { kind: 'unresolved' };
   }
-  if (addresses.length === 0) return 'unresolved';
-  return addresses.every(isPublicAddress) ? 'public' : 'blocked';
+  if (addresses.length === 0) return { kind: 'unresolved' };
+  return addresses.every(isPublicAddress)
+    ? { kind: 'public', addresses: [...new Set(addresses)] }
+    : { kind: 'blocked' };
+}
+
+export async function classifyProbeTarget(
+  rawUrl: string,
+  lookup: HostLookup = systemLookup
+): Promise<ProbeTarget> {
+  return (await resolveProbeTarget(rawUrl, lookup)).kind;
+}
+
+type PinnedLookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | { address: string; family: number }[],
+  family?: number
+) => void;
+
+/**
+ * A `lookup` for `http.request` that answers only with the addresses already checked, whatever the
+ * host name. The socket therefore connects to a validated IP: a resolver that answers differently
+ * the second time (DNS rebinding) is never asked.
+ */
+export function createPinnedLookup(addresses: readonly string[]) {
+  const entries = addresses.map(address => ({ address, family: isIP(address) === 6 ? 6 : 4 }));
+  return (
+    _hostname: string,
+    options: { all?: boolean } | undefined,
+    callback: PinnedLookupCallback
+  ) => {
+    if (options?.all) {
+      callback(
+        null,
+        entries.map(e => ({ ...e }))
+      );
+      return;
+    }
+    const first = entries[0]!;
+    callback(null, first.address, first.family);
+  };
+}
+
+/**
+ * A fetch-shaped GET that connects only to `addresses`. The URL keeps its host name, so the Host
+ * header and TLS SNI/certificate check are unchanged. It never follows a redirect: a 3xx comes back
+ * as a response with that status.
+ */
+export function createPinnedFetch(
+  addresses: readonly string[],
+  requestImpl: typeof http.request = http.request
+): typeof fetch {
+  const lookup = createPinnedLookup(addresses);
+  return ((input: string | URL, init?: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const target = new URL(String(input));
+      const request =
+        target.protocol === 'https:' && requestImpl === http.request ? https.request : requestImpl;
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((value, key) => {
+        headers[key] = value;
+      });
+      const req = request(
+        target,
+        {
+          method: init?.method ?? 'GET',
+          headers,
+          lookup: lookup as never,
+          signal: init?.signal ?? undefined,
+        },
+        res => {
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (value !== undefined) responseHeaders.set(key, String(value));
+          }
+          // Only the status and headers matter; drop the body and the socket.
+          res.destroy();
+          try {
+            resolve(new Response(null, { status: res.statusCode ?? 0, headers: responseHeaders }));
+          } catch (error) {
+            reject(error);
+          }
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    })) as typeof fetch;
 }
 
 export async function probeImageUrl(
   url: string,
   options: ProbeImageOptions = {}
 ): Promise<ImageProbeVerdict> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? 8000;
   // A URL aimed at an internal host is never fetched and is not a usable picture.
-  const target = await classifyProbeTarget(url, options.lookup);
-  if (target === 'blocked') return 'dead';
-  if (target === 'unresolved') return 'unknown';
+  const target = await resolveProbeTarget(url, options.lookup);
+  if (target.kind === 'blocked') return 'dead';
+  if (target.kind === 'unresolved') return 'unknown';
+  // The connection goes to the addresses checked above, not to a second DNS answer.
+  const fetchImpl = options.fetchImpl ?? createPinnedFetch(target.addresses, options.requestImpl);
   try {
-    // redirect: 'error': a redirecting image throws and stays unknown, so no hop can leave the
-    // address check above.
+    // redirect: 'error': a redirecting image stays unknown, so no hop can leave the address check.
     const res = await fetchImpl(url, {
       method: 'GET',
       redirect: 'error',
