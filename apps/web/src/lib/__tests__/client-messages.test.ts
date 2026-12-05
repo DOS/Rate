@@ -150,6 +150,99 @@ function main() {
   }
   assert.deepEqual([...missing], [], 'client namespaces without a scope');
 
+  // DOS/Rate#2838: a category page sends only its own filter copy, and every
+  // category still localizes its schema from what it gets.
+  const catalogAll = pickClientMessages(en, 'catalog');
+  const allSchemas = (catalogAll.catalog as Record<string, unknown>)
+    .schemas as Record<string, unknown>;
+  assert.ok(Object.keys(allSchemas).length > 10, 'full schemas without a slug');
+  for (const slug of Object.keys(allSchemas).filter(
+    (k) => !k.startsWith('directory')
+  )) {
+    const picked = pickClientMessages(en, 'catalog', { categorySlug: slug });
+    const schemas = (picked.catalog as Record<string, unknown>)
+      .schemas as Record<string, unknown>;
+    const own = getCategoryFilterSchema(slug).categorySlug;
+    assert.deepEqual(
+      Object.keys(schemas).filter((k) => !k.startsWith('directory')),
+      [own],
+      `${slug} sends only its own schema`
+    );
+    assert.ok(
+      Object.keys(allSchemas)
+        .filter((k) => k.startsWith('directory'))
+        .every((k) => k in schemas),
+      `${slug} keeps the directory names`
+    );
+    const read = (key: string): string => {
+      let node: unknown = picked.catalog;
+      for (const part of key.split('.')) {
+        assert.ok(
+          typeof node === 'object' && node !== null && part in node,
+          `${slug}: missing catalog.${key}`
+        );
+        node = (node as Record<string, unknown>)[part];
+      }
+      return String(node);
+    };
+    localizeCategoryFilterSchema(getCategoryFilterSchema(slug), read);
+  }
+  const unknownCategory = pickClientMessages(en, 'catalog', {
+    categorySlug: 'no-such-category',
+  });
+  assert.deepEqual(
+    Object.keys(
+      (unknownCategory.catalog as Record<string, unknown>).schemas as object
+    ).filter((k) => !k.startsWith('directory')),
+    ['smartphones']
+  );
+
+  // A merchant profile sends only the `merchants` keys its client button reads.
+  const merchantKeys = Object.keys(
+    pickClientMessages(en, 'merchantProfile').merchants as object
+  );
+  assert.ok(
+    merchantKeys.every(
+      (k) =>
+        k.startsWith('md') ||
+        k.startsWith('share') ||
+        [
+          'officialMallLabel',
+          'standardShopLabel',
+          'riskReviewLabel',
+          'reviewRiskNoDataShort',
+        ].includes(k)
+    )
+  );
+  for (const key of [
+    'mdHeading',
+    'mdCategoryLine',
+    'officialMallLabel',
+    'standardShopLabel',
+    'mdTrustLineNoData',
+    'mdTrustLine',
+    'mdDosafeLineNoData',
+    'mdDosafeLine',
+    'mdSeedingLine',
+    'mdSeedingLineNoReviews',
+    'riskReviewLabel',
+    'reviewRiskNoDataShort',
+    'mdRadarLine',
+    'mdAuthenticLine',
+    'mdAuthenticLineNoReviews',
+    'mdProductsLine',
+    'mdUrlLine',
+    'shareBtnTitle',
+    'shareCopiedMd',
+    'shareCopyMd',
+    'shareCopyUrlTitle',
+    'shareCopiedUrl',
+    'shareCopyUrl',
+  ]) {
+    assert.ok(merchantKeys.includes(key), `merchant profile needs ${key}`);
+  }
+  assert.equal(merchantKeys.includes('dirMetaDesc'), false);
+
   // Prototype-key & invalid input guards (#852)
   assert.deepEqual(
     pickClientMessages(null as unknown as Record<string, unknown>),

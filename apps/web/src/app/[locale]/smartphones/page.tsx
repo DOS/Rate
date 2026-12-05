@@ -1093,7 +1093,7 @@ export async function CategoryCatalogContent({
     .map((cat) => cat.slug);
 
   return (
-    <ClientMessages scope="catalog">
+    <ClientMessages scope="catalog" categorySlug={categorySlug}>
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedExtraCategories}

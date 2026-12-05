@@ -2,16 +2,18 @@ import 'server-only';
 import { cache } from 'react';
 import {
   MAX_VALID_VND_PRICE,
+  RateDataUnavailableError,
   getMasterProductCategorySlug,
   getMasterProductOffersBatch,
   getMasterProducts,
   isCanonicalCategorySlug,
   normalizeOfferOriginalPrice,
-  resolveProductImageUrl,
   type CanonicalCategorySlug,
   type MasterItemLink,
   type MasterProduct,
   type MerchantOffer,
+  type RateItem,
+  type RateItemVariant,
 } from '../../lib/rate-api';
 import { resolveCanonicalItemTarget } from '../../lib/item-page';
 import {
@@ -26,10 +28,15 @@ import {
   sanitizeCurrencyPriceValue,
 } from '../../lib/locale-format';
 import {
+  KNOWN_LOCAL_DEVICE_IMAGES,
   isNonRetailCategoryOrEntity,
   resolveListingPriceCurrency,
+  usableImageUrls,
 } from '../../lib/rate-domain-core';
-import { isOfferCurrent } from '../../lib/product-market-stats';
+import {
+  isOfferCurrent,
+  toOfferAvailability,
+} from '../../lib/product-market-stats';
 import {
   buildLocalizedDisplayNames,
   type LocalizedDisplayNames,
@@ -126,10 +133,285 @@ export interface CrossPlatformDealRadarResponse {
 
 /** Offers needed before a deal can be called the multi-platform floor. */
 const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
+const MAX_SAFE_COPY_DEPTH = 4;
+const MISSING_SCHEMA_CODES = new Set([
+  '42P01',
+  '42703',
+  'PGRST204',
+  'PGRST205',
+]);
+const MISSING_RPC_CODES = new Set(['PGRST202', '42883', '42P01', 'PGRST205']);
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
+]);
+const META_POLLUTION_GUARD_KEYS = ['category_slug', 'currency'] as const;
+
+export interface DealRadarSupabaseClient {
+  from?: (table: string) => unknown;
+  rpc?: (fn: string, params?: unknown) => unknown;
+}
+
+export interface DealRadarDeps {
+  readonly getMasterProducts?: (params?: {
+    categorySlug?: CanonicalCategorySlug;
+    limit?: number;
+  }) => Promise<MasterProduct[]>;
+  readonly getMasterProductOffersBatch?: (
+    masterIds: readonly string[]
+  ) => Promise<ReadonlyMap<string, MerchantOffer[]>>;
+  readonly getItemLinksForMasters?: (
+    masterIds: readonly string[]
+  ) => Promise<ReadonlyMap<string, MasterItemLink>>;
+  readonly getCategorySlugById?: () => Promise<ReadonlyMap<string, string>>;
+  readonly client?: DealRadarSupabaseClient | null;
+  readonly supabase?: DealRadarSupabaseClient | null;
+}
+
+interface ResolvedDealRadarDeps {
+  hasCustomClient: boolean;
+  readClient: () => DealRadarSupabaseClient | null;
+  customGetMasterProducts: DealRadarDeps['getMasterProducts'] | null;
+  customGetMasterProductOffersBatch:
+    DealRadarDeps['getMasterProductOffersBatch'] | null;
+  customGetItemLinksForMasters: DealRadarDeps['getItemLinksForMasters'] | null;
+  customGetCategorySlugById: DealRadarDeps['getCategorySlugById'] | null;
+}
+
+type AnyFn = (...args: never[]) => unknown;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown, maxItems?: number): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.min(value.length, maxItems)
+      : value.length;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends AnyFn>(
+  target: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof target !== 'object' ||
+    target === null ||
+    Array.isArray(target) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  if (Object.prototype.hasOwnProperty.call(target, methodName)) {
+    const candidate = (target as Record<string, unknown>)[methodName];
+    return typeof candidate === 'function'
+      ? (candidate.bind(target) as T)
+      : null;
+  }
+  let cur: object | null = Object.getPrototypeOf(target);
+  while (cur && cur !== Object.prototype) {
+    const hasClassConstructor =
+      Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
+      typeof (cur as Record<string, unknown>).constructor === 'function' &&
+      (cur as Record<string, unknown>).constructor !== Object;
+    if (
+      hasClassConstructor &&
+      Object.prototype.hasOwnProperty.call(cur, methodName)
+    ) {
+      const candidate = (cur as Record<string, unknown>)[methodName];
+      return typeof candidate === 'function'
+        ? (candidate.bind(target) as T)
+        : null;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return null;
+}
+
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  hasError: boolean;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null, hasError: false };
+  }
+  const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
+  return {
+    data: ownProp(raw, 'data'),
+    error: hasError ? rawError : null,
+    hasError,
+  };
+}
+
+function readErrorDetails(error: unknown): {
+  code?: string;
+  message: string;
+} {
+  if (error instanceof Error) {
+    const ownCode = Object.prototype.hasOwnProperty.call(error, 'code')
+      ? (error as unknown as Record<string, unknown>).code
+      : undefined;
+    return {
+      ...(typeof ownCode === 'string' && ownCode.length > 0
+        ? { code: ownCode }
+        : {}),
+      message: error.message || error.name || 'Error',
+    };
+  }
+  if (isPlainRecord(error)) {
+    const rawCode = ownProp(error, 'code');
+    const rawMessage = ownProp(error, 'message');
+    const code =
+      typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : undefined;
+    const message =
+      typeof rawMessage === 'string' && rawMessage.length > 0
+        ? rawMessage
+        : (code ?? 'Unknown error');
+    return {
+      ...(code ? { code } : {}),
+      message,
+    };
+  }
+  return {
+    message:
+      typeof error === 'string' && error.length > 0 ? error : 'Unknown error',
+  };
+}
+
+function readStringOrEmpty(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function readNullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readSafeEntityKey(value: unknown): string | null {
+  const clean = readNonEmptyString(value);
+  if (!clean || isUnsafeObjectKey(clean)) return null;
+  return clean;
+}
+
+function readFiniteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readNonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function copySafeOwnValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_SAFE_COPY_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (const item of denseArrayElements(value)) {
+      const copied = copySafeOwnValue(item, depth + 1);
+      if (copied !== undefined) out.push(copied);
+    }
+    return out;
+  }
+  if (isPlainRecord(value)) {
+    const entries = new Map<string, unknown>();
+    for (const key of Object.keys(value)) {
+      if (isUnsafeObjectKey(key)) continue;
+      const copied = copySafeOwnValue(ownProp(value, key), depth + 1);
+      if (copied !== undefined) {
+        entries.set(key, copied);
+      }
+    }
+    return Object.fromEntries(entries);
+  }
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function normalizeMetadataOrSpecsRecord(
+  value: unknown,
+  includeCurrencyKey: boolean
+): Record<string, unknown> | null {
+  if (!isPlainRecord(value)) return null;
+  const entries = new Map<string, unknown>();
+  for (const key of Object.keys(value)) {
+    if (isUnsafeObjectKey(key)) continue;
+    const copied = copySafeOwnValue(ownProp(value, key), 1);
+    if (copied !== undefined) {
+      entries.set(key, copied);
+    }
+  }
+  const guardKeys = includeCurrencyKey
+    ? META_POLLUTION_GUARD_KEYS
+    : (['category_slug'] as const);
+  for (const key of guardKeys) {
+    if (!entries.has(key) && key in Object.prototype) {
+      entries.set(key, undefined);
+    }
+  }
+  return Object.fromEntries(entries);
+}
 
 function computeMedian(values: number[], currency?: string | null): number {
-  const valid = values
-    .filter((v) => Number.isFinite(v) && v > 0 && v <= MAX_VALID_VND_PRICE)
+  const valid = denseArrayElements(values)
+    .filter(
+      (v): v is number =>
+        typeof v === 'number' &&
+        Number.isFinite(v) &&
+        v > 0 &&
+        v <= MAX_VALID_VND_PRICE
+    )
     .sort((a, b) => a - b);
   if (valid.length === 0) return 0;
   const mid = Math.floor(valid.length / 2);
@@ -150,24 +432,17 @@ function computeMedian(values: number[], currency?: string | null): number {
 function resolveEffectiveMerchantRisk(
   merchant: MerchantOffer['merchant'] | undefined
 ): number | null {
-  if (!merchant) return null;
-  if (
-    typeof merchant.risk_score !== 'number' ||
-    !Number.isFinite(merchant.risk_score)
-  ) {
+  if (!isPlainRecord(merchant)) return null;
+  const risk = ownProp(merchant, 'risk_score');
+  if (typeof risk !== 'number' || !Number.isFinite(risk)) {
     return null;
   }
-  const risk = merchant.risk_score;
+  const rawDosafe = ownProp(merchant, 'dosafe_risk_score');
   const dosafe =
-    typeof merchant.dosafe_risk_score === 'number' &&
-    Number.isFinite(merchant.dosafe_risk_score)
-      ? merchant.dosafe_risk_score
-      : 0;
+    typeof rawDosafe === 'number' && Number.isFinite(rawDosafe) ? rawDosafe : 0;
+  const rawReview = ownProp(merchant, 'review_risk_score');
   const review =
-    typeof merchant.review_risk_score === 'number' &&
-    Number.isFinite(merchant.review_risk_score)
-      ? merchant.review_risk_score
-      : 0;
+    typeof rawReview === 'number' && Number.isFinite(rawReview) ? rawReview : 0;
   const rawMax = Math.max(risk, dosafe, review);
   return Math.min(100, Math.max(0, rawMax));
 }
@@ -190,7 +465,51 @@ export const MAX_DEAL_RADAR_CLUSTERS = 500;
 function sanitizeDealEntityId(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length > 512) return '';
   const id = normalizeOfferId(raw);
-  return id.length <= MAX_DEAL_ENTITY_ID_LEN ? id : '';
+  if (!id || id.length > MAX_DEAL_ENTITY_ID_LEN || isUnsafeObjectKey(id)) {
+    return '';
+  }
+  return id;
+}
+
+function sanitizeSafeMasterSlug(raw: unknown): string {
+  const rawMasterSlug =
+    typeof raw === 'string'
+      ? raw
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .slice(0, 200)
+      : '';
+  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(rawMasterSlug) &&
+    !rawMasterSlug.endsWith('.') &&
+    !rawMasterSlug.includes('..') &&
+    !isUnsafeObjectKey(rawMasterSlug) &&
+    !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(
+      rawMasterSlug
+    )
+    ? rawMasterSlug
+    : '';
+}
+
+function sanitizePlatformToken(raw: unknown, fallback: string): string {
+  const cleaned =
+    typeof raw === 'string'
+      ? raw
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .toLowerCase()
+          .slice(0, 40)
+      : '';
+  if (
+    cleaned &&
+    cleaned !== 'all' &&
+    SAFE_PLATFORM_FILTER_REGEX.test(cleaned) &&
+    /[a-z0-9]/.test(cleaned) &&
+    !isUnsafeObjectKey(cleaned) &&
+    !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(cleaned)
+  ) {
+    return cleaned;
+  }
+  return fallback;
 }
 
 function computeFakeMarkupPct(
@@ -250,6 +569,286 @@ function sanitizeDealOfferHttpUrl(rawUrl: unknown): string {
   }
 }
 
+function resolveSafeProductImageUrl(
+  master: NormalizedMasterProduct
+): string | null {
+  const localSlug = master.slug
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
+  if (localSlug && KNOWN_LOCAL_DEVICE_IMAGES.has(localSlug)) {
+    return `/img/devices/${localSlug}.jpg`;
+  }
+  const candidates = [
+    ...(master.thumbnail ? [master.thumbnail] : []),
+    ...master.images,
+  ];
+  if (candidates.length === 0) return null;
+  const usable = usableImageUrls(candidates);
+  return usable.length > 0 && hasOwnIndex(usable, 0) ? usable[0]! : null;
+}
+
+type NormalizedMasterProduct = MasterProduct & {
+  item_slug?: string | null;
+  variant_key?: string | null;
+  item_variants?: unknown[] | null;
+};
+
+function normalizeMasterProductRecord(
+  raw: unknown
+): NormalizedMasterProduct | null {
+  if (!isPlainRecord(raw)) return null;
+  const safeSlug = sanitizeSafeMasterSlug(ownProp(raw, 'slug'));
+  if (!safeSlug) return null;
+
+  const id = readSafeEntityKey(ownProp(raw, 'id')) ?? '';
+  const rawImages = denseArrayElements(ownProp(raw, 'images')).filter(
+    (entry): entry is string => typeof entry === 'string'
+  );
+  const rawItemVariants = ownProp(raw, 'item_variants');
+  const has5g = ownProp(raw, 'has_5g');
+
+  return {
+    id,
+    slug: safeSlug,
+    name: readStringOrEmpty(ownProp(raw, 'name')),
+    brand: readStringOrEmpty(ownProp(raw, 'brand')),
+    model: readStringOrEmpty(ownProp(raw, 'model')),
+    model_key: readStringOrEmpty(ownProp(raw, 'model_key')),
+    category_id: readSafeEntityKey(ownProp(raw, 'category_id')),
+    category_slug: readNullableString(ownProp(raw, 'category_slug')),
+    entity_type: readNullableString(ownProp(raw, 'entity_type')),
+    status: readNullableString(ownProp(raw, 'status')) ?? 'published',
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
+    rating_score: readFiniteNumberOrNull(ownProp(raw, 'rating_score')),
+    user_rating_weighted: readFiniteNumberOrNull(
+      ownProp(raw, 'user_rating_weighted')
+    ),
+    average_rating: readFiniteNumberOrNull(ownProp(raw, 'average_rating')),
+    expert_rating: readFiniteNumberOrNull(ownProp(raw, 'expert_rating')),
+    screen_size_inch: readFiniteNumberOrNull(ownProp(raw, 'screen_size_inch')),
+    ram_gb: readFiniteNumberOrNull(ownProp(raw, 'ram_gb')),
+    storage_gb: readFiniteNumberOrNull(ownProp(raw, 'storage_gb')),
+    has_5g: typeof has5g === 'boolean' ? has5g : null,
+    thumbnail: readNullableString(ownProp(raw, 'thumbnail')),
+    images: rawImages,
+    metadata: normalizeMetadataOrSpecsRecord(ownProp(raw, 'metadata'), true),
+    specifications: normalizeMetadataOrSpecsRecord(
+      ownProp(raw, 'specifications'),
+      false
+    ),
+    item_slug: readNullableString(ownProp(raw, 'item_slug')),
+    variant_key: readNullableString(ownProp(raw, 'variant_key')),
+    item_variants: Array.isArray(rawItemVariants)
+      ? denseArrayElements(rawItemVariants)
+      : null,
+  } as unknown as NormalizedMasterProduct;
+}
+
+function normalizeMerchantRecord(
+  rawMerchant: unknown,
+  safePlatform: string
+): MerchantOffer['merchant'] {
+  if (!isPlainRecord(rawMerchant)) {
+    return {
+      id: '',
+      name: safePlatform.toUpperCase(),
+      platform: safePlatform,
+      is_official: false,
+      rating_star: null,
+      follower_count: 0,
+      location: null,
+      risk_score: null,
+      dosafe_risk_score: null,
+      review_risk_score: null,
+      review_risk_breakdown: null,
+    } as unknown as MerchantOffer['merchant'];
+  }
+  const rawName = ownProp(rawMerchant, 'name');
+  const safeMerchantName =
+    typeof rawName === 'string'
+      ? rawName
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 160) || safePlatform.toUpperCase()
+      : safePlatform.toUpperCase();
+  const safeMerchantId = sanitizeDealEntityId(ownProp(rawMerchant, 'id'));
+  const followerCount = ownProp(rawMerchant, 'follower_count');
+  const rawBreakdown = ownProp(rawMerchant, 'review_risk_breakdown');
+
+  return {
+    id: safeMerchantId,
+    name: safeMerchantName,
+    platform: safePlatform,
+    is_official: Boolean(ownProp(rawMerchant, 'is_official')),
+    rating_star: readFiniteNumberOrNull(ownProp(rawMerchant, 'rating_star')),
+    follower_count:
+      typeof followerCount === 'number' && Number.isFinite(followerCount)
+        ? followerCount
+        : 0,
+    location: readNullableString(ownProp(rawMerchant, 'location')),
+    risk_score: readFiniteNumberOrNull(ownProp(rawMerchant, 'risk_score')),
+    dosafe_risk_score: readFiniteNumberOrNull(
+      ownProp(rawMerchant, 'dosafe_risk_score')
+    ),
+    review_risk_score: readFiniteNumberOrNull(
+      ownProp(rawMerchant, 'review_risk_score')
+    ),
+    review_risk_breakdown: isPlainRecord(rawBreakdown)
+      ? (copySafeOwnValue(rawBreakdown) as Record<string, unknown>)
+      : null,
+  } as unknown as MerchantOffer['merchant'];
+}
+
+function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
+  if (!isPlainRecord(raw)) return null;
+  const priceCurrent = ownProp(raw, 'price_current');
+  if (
+    typeof priceCurrent !== 'number' ||
+    !Number.isFinite(priceCurrent) ||
+    priceCurrent <= 0 ||
+    priceCurrent > MAX_VALID_VND_PRICE
+  ) {
+    return null;
+  }
+
+  const safePlatform = sanitizePlatformToken(
+    ownProp(raw, 'platform'),
+    'shopee'
+  );
+  const rawAvailability = ownProp(raw, 'availability');
+  const availability = toOfferAvailability(rawAvailability) ?? undefined;
+  const observedAt = readNullableString(ownProp(raw, 'observed_at'));
+  const rawCurrency = ownProp(raw, 'currency');
+  const currency = typeof rawCurrency === 'string' ? rawCurrency : undefined;
+  const rawOriginal = ownProp(raw, 'price_original');
+  const priceOriginal =
+    typeof rawOriginal === 'number' || typeof rawOriginal === 'string'
+      ? rawOriginal
+      : null;
+
+  const normalized = {
+    id: sanitizeDealEntityId(ownProp(raw, 'id')),
+    platform: safePlatform,
+    url: sanitizeDealOfferHttpUrl(ownProp(raw, 'url')),
+    price_current: priceCurrent,
+    price_original: priceOriginal,
+    availability,
+    observed_at: observedAt,
+    currency,
+    merchant: normalizeMerchantRecord(ownProp(raw, 'merchant'), safePlatform),
+  } as unknown as MerchantOffer;
+
+  if (!isOfferCurrent(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
+function normalizeCategorySlugMap(raw: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!(raw instanceof Map)) return out;
+  for (const [rawId, rawSlug] of raw.entries()) {
+    const id = readSafeEntityKey(rawId);
+    const slug = readSafeEntityKey(rawSlug);
+    if (!id || !slug) continue;
+    out.set(id, slug);
+  }
+  return out;
+}
+
+function normalizeRateItemRecord(raw: unknown): RateItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = readSafeEntityKey(ownProp(raw, 'id'));
+  const slug = readSafeEntityKey(ownProp(raw, 'slug'));
+  if (!id || !slug) return null;
+  return {
+    id,
+    item_key: readStringOrEmpty(ownProp(raw, 'item_key')),
+    slug,
+    name: readStringOrEmpty(ownProp(raw, 'name')),
+    brand: readStringOrEmpty(ownProp(raw, 'brand')),
+    model: readStringOrEmpty(ownProp(raw, 'model')),
+    category_id: readSafeEntityKey(ownProp(raw, 'category_id')),
+    default_variant_id: readSafeEntityKey(ownProp(raw, 'default_variant_id')),
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    price_variant_count: readNonNegativeNumber(
+      ownProp(raw, 'price_variant_count')
+    ),
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
+    listing_count: readNonNegativeNumber(ownProp(raw, 'listing_count')),
+    unknown_variant_listing_count: readNonNegativeNumber(
+      ownProp(raw, 'unknown_variant_listing_count')
+    ),
+    updated_at: readNullableString(ownProp(raw, 'updated_at')),
+  };
+}
+
+function normalizeRateItemVariantRecord(
+  raw: unknown,
+  fallbackItemId: string
+): RateItemVariant | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = readSafeEntityKey(ownProp(raw, 'id'));
+  const slug = readSafeEntityKey(ownProp(raw, 'slug'));
+  const variantKey = readSafeEntityKey(ownProp(raw, 'variant_key'));
+  if (!id || !slug || !variantKey) return null;
+  const itemId = readSafeEntityKey(ownProp(raw, 'item_id')) ?? fallbackItemId;
+  return {
+    id,
+    item_id: itemId,
+    slug,
+    name: readStringOrEmpty(ownProp(raw, 'name')),
+    variant_key: variantKey,
+    variant_name: readNullableString(ownProp(raw, 'variant_name')),
+    sort_order: readFiniteNumberOrNull(ownProp(raw, 'sort_order')),
+    storage_gb: readFiniteNumberOrNull(ownProp(raw, 'storage_gb')),
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
+  };
+}
+
+function normalizeItemLinksMap(raw: unknown): Map<string, MasterItemLink> {
+  const out = new Map<string, MasterItemLink>();
+  if (!(raw instanceof Map)) return out;
+  for (const [rawMasterId, rawLink] of raw.entries()) {
+    const masterId = readSafeEntityKey(rawMasterId);
+    if (!masterId || !isPlainRecord(rawLink)) continue;
+    const item = normalizeRateItemRecord(ownProp(rawLink, 'item'));
+    if (!item) continue;
+    const variants: RateItemVariant[] = [];
+    for (const rawVariant of denseArrayElements(ownProp(rawLink, 'variants'))) {
+      const variant = normalizeRateItemVariantRecord(rawVariant, item.id);
+      if (variant) variants.push(variant);
+    }
+    out.set(masterId, { item, variants });
+  }
+  return out;
+}
+
+function normalizeOffersByMasterMap(
+  raw: unknown
+): Map<string, MerchantOffer[]> {
+  const out = new Map<string, MerchantOffer[]>();
+  if (!(raw instanceof Map)) return out;
+  for (const [rawMasterId, rawOffers] of raw.entries()) {
+    const masterId = readSafeEntityKey(rawMasterId);
+    if (!masterId) continue;
+    const list: MerchantOffer[] = [];
+    for (const candidate of denseArrayElements(rawOffers)) {
+      if (isPlainRecord(candidate)) {
+        list.push(candidate as unknown as MerchantOffer);
+      }
+    }
+    out.set(masterId, list);
+  }
+  return out;
+}
+
 export function normalizeDealRadarOptions(options?: {
   categorySlug?: string | null;
   platform?: string | null;
@@ -259,13 +858,13 @@ export function normalizeDealRadarOptions(options?: {
   platformFilter: string;
   limit: number;
 } {
-  const safeOptions =
-    options && typeof options === 'object' && !Array.isArray(options)
-      ? options
-      : undefined;
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawCategory = safeOptions
+    ? ownProp(safeOptions, 'categorySlug')
+    : undefined;
   const rawCat =
-    typeof safeOptions?.categorySlug === 'string'
-      ? safeOptions.categorySlug
+    typeof rawCategory === 'string'
+      ? rawCategory
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toLowerCase()
@@ -273,24 +872,14 @@ export function normalizeDealRadarOptions(options?: {
   const categoryFilter: CanonicalCategorySlug | 'all' =
     rawCat && isCanonicalCategorySlug(rawCat) ? rawCat : 'all';
 
-  const rawPlat =
-    typeof safeOptions?.platform === 'string'
-      ? safeOptions.platform
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-      : '';
-  const platformFilter =
-    rawPlat &&
-    rawPlat !== 'all' &&
-    SAFE_PLATFORM_FILTER_REGEX.test(rawPlat) &&
-    /[a-z0-9]/.test(rawPlat) &&
-    !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(rawPlat)
-      ? rawPlat
-      : 'all';
+  const platformFilter = sanitizePlatformToken(
+    safeOptions ? ownProp(safeOptions, 'platform') : undefined,
+    'all'
+  );
 
+  const rawLimitValue = safeOptions ? ownProp(safeOptions, 'limit') : undefined;
   const rawLimit =
-    typeof safeOptions?.limit === 'number' ? safeOptions.limit : Number.NaN;
+    typeof rawLimitValue === 'number' ? rawLimitValue : Number.NaN;
   const limit =
     Number.isFinite(rawLimit) && rawLimit >= 1
       ? Math.min(Math.floor(rawLimit), 50)
@@ -312,8 +901,16 @@ export function computeCrossPlatformDealRadarFromData(
     categorySlugById?: ReadonlyMap<string, string>;
   }
 ): CrossPlatformDealRadarResponse {
-  const { categoryFilter, platformFilter, limit } =
-    normalizeDealRadarOptions(options);
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const { categoryFilter, platformFilter, limit } = normalizeDealRadarOptions(
+    safeOptions ?? undefined
+  );
+  const safeItemLinks = normalizeItemLinksMap(
+    safeOptions ? ownProp(safeOptions, 'itemLinks') : undefined
+  );
+  const safeCategorySlugById = normalizeCategorySlugMap(
+    safeOptions ? ownProp(safeOptions, 'categorySlugById') : undefined
+  );
 
   const genuineDeals: CrossPlatformDealRadarItem[] = [];
   const fakeSaleTraps: CrossPlatformDealRadarItem[] = [];
@@ -322,44 +919,20 @@ export function computeCrossPlatformDealRadarFromData(
   let totalOffersAnalyzed = 0;
   const analyzedMerchantKeys = new Set<string>();
 
-  const boundedClusters = Array.isArray(clusters)
-    ? clusters.slice(0, MAX_DEAL_RADAR_CLUSTERS)
-    : [];
+  const boundedClusters = denseArrayElements(clusters, MAX_DEAL_RADAR_CLUSTERS);
 
   for (const cluster of boundedClusters) {
-    if (
-      !cluster ||
-      typeof cluster !== 'object' ||
-      Array.isArray(cluster) ||
-      !cluster.master ||
-      typeof cluster.master !== 'object' ||
-      Array.isArray(cluster.master)
-    ) {
+    if (!isPlainRecord(cluster)) {
       continue;
     }
-    const { master, offers } = cluster;
-    const rawMasterSlug =
-      typeof master.slug === 'string'
-        ? master.slug
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .slice(0, 200)
-        : '';
-    const safeMasterSlug =
-      /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/.test(rawMasterSlug) &&
-      !rawMasterSlug.endsWith('.') &&
-      !rawMasterSlug.includes('..') &&
-      !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(
-        rawMasterSlug
-      )
-        ? rawMasterSlug
-        : '';
-    if (!safeMasterSlug) {
+    const master = normalizeMasterProductRecord(ownProp(cluster, 'master'));
+    if (!master) {
       continue;
     }
+    const safeMasterSlug = master.slug;
     const categorySlug = getMasterProductCategorySlug(
       master,
-      options?.categorySlugById
+      safeCategorySlugById
     );
     if (isNonRetailCategoryOrEntity(categorySlug, master.entity_type)) {
       continue;
@@ -370,70 +943,22 @@ export function computeCrossPlatformDealRadarFromData(
 
     // Every offer counts: offers arrive sorted by price, so a slice would keep
     // only the cheapest and understate the spread (DOS/Rate#867, #333).
-    const clusterOffers = Array.isArray(offers) ? offers : [];
+    const clusterOffers = denseArrayElements(ownProp(cluster, 'offers'));
 
     // Bait-price listings (far below every other store) set no market floor,
     // spread, deal or trap (DOS/Rate#797), and neither do sold-out or
     // discontinued listings, which keep their last price (DOS/Rate#1170).
-    const validOffers = plausibleOffers(
-      clusterOffers
-        .filter(
-          (o): o is MerchantOffer =>
-            Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-            isOfferCurrent(o) &&
-            typeof o.price_current === 'number' &&
-            Number.isFinite(o.price_current) &&
-            o.price_current > 0 &&
-            o.price_current <= MAX_VALID_VND_PRICE
-        )
-        .map((o, idx) => {
-          const cleanedPlat =
-            typeof o.platform === 'string'
-              ? o.platform
-                  .replace(/\p{Cc}+/gu, '')
-                  .trim()
-                  .toLowerCase()
-                  .slice(0, 40)
-              : '';
-          const safePlatform =
-            cleanedPlat &&
-            SAFE_PLATFORM_FILTER_REGEX.test(cleanedPlat) &&
-            /[a-z0-9]/.test(cleanedPlat) &&
-            !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(
-              cleanedPlat
-            )
-              ? cleanedPlat
-              : 'shopee';
-          const rawMerchant =
-            o.merchant &&
-            typeof o.merchant === 'object' &&
-            !Array.isArray(o.merchant)
-              ? o.merchant
-              : ({} as MerchantOffer['merchant']);
-          const safeMerchantName =
-            typeof rawMerchant.name === 'string'
-              ? rawMerchant.name
-                  .replace(/\p{Cc}+/gu, ' ')
-                  .trim()
-                  .slice(0, 160) || safePlatform.toUpperCase()
-              : safePlatform.toUpperCase();
-          const safeMerchantId = sanitizeDealEntityId(rawMerchant.id);
-          const safeOfferId = sanitizeDealEntityId(o.id) || `offer-${idx + 1}`;
-          return {
-            ...o,
-            id: safeOfferId,
-            platform: safePlatform,
-            url: sanitizeDealOfferHttpUrl(o.url),
-            merchant: {
-              ...rawMerchant,
-              id: safeMerchantId,
-              name: safeMerchantName,
-              platform: safePlatform,
-              is_official: Boolean(rawMerchant.is_official),
-            },
-          };
-        })
-    );
+    const normalizedOffers: MerchantOffer[] = [];
+    for (const rawOffer of clusterOffers) {
+      const normalized = normalizeOfferRecord(rawOffer);
+      if (normalized) {
+        normalizedOffers.push({
+          ...normalized,
+          id: normalized.id || `offer-${normalizedOffers.length + 1}`,
+        });
+      }
+    }
+    const validOffers = plausibleOffers(normalizedOffers);
     if (validOffers.length < 2) continue;
 
     totalClustersAnalyzed++;
@@ -454,6 +979,9 @@ export function computeCrossPlatformDealRadarFromData(
     }
 
     const offerCurrency = resolveListingPriceCurrency({
+      currency: undefined,
+      categorySlug: undefined,
+      metadata: undefined,
       master,
       offers: validOffers,
     });
@@ -477,13 +1005,8 @@ export function computeCrossPlatformDealRadarFromData(
       Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10
         ? roundScore(rawExpert <= 5 ? rawExpert * 2 : rawExpert, 1)
         : null;
-    const imageUrl = resolveProductImageUrl(master);
-    const itemLink = options?.itemLinks?.get(master.id);
-    const inlineMaster = master as MasterProduct & {
-      item_slug?: unknown;
-      variant_key?: unknown;
-      item_variants?: unknown;
-    };
+    const imageUrl = resolveSafeProductImageUrl(master);
+    const itemLink = master.id ? safeItemLinks.get(master.id) : undefined;
     const matchedVariant = itemLink
       ? (itemLink.variants.find((v) => v.id === master.id) ??
         itemLink.variants.find((v) => v.slug === safeMasterSlug))
@@ -493,24 +1016,21 @@ export function computeCrossPlatformDealRadarFromData(
       categorySlug,
       itemSlug:
         itemLink?.item.slug ??
-        (typeof inlineMaster.item_slug === 'string'
-          ? inlineMaster.item_slug
-          : null),
+        (typeof master.item_slug === 'string' ? master.item_slug : null),
       itemCategorySlug: itemLink?.item.category_id
-        ? options?.categorySlugById?.get(itemLink.item.category_id)
+        ? safeCategorySlugById.get(itemLink.item.category_id)
         : null,
       variantKey:
         matchedVariant?.variant_key ??
-        (typeof inlineMaster.variant_key === 'string'
-          ? inlineMaster.variant_key
-          : null),
+        (typeof master.variant_key === 'string' ? master.variant_key : null),
       variantCount: itemLink
         ? itemLink.variants.length
-        : Array.isArray(inlineMaster.item_variants)
-          ? inlineMaster.item_variants.length
+        : Array.isArray(master.item_variants)
+          ? master.item_variants.length
           : null,
     });
     const productHref = canonicalTarget.href;
+    const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
     const canonicalItemFields = {
       ...(canonicalTarget.itemSlug
         ? {
@@ -518,11 +1038,7 @@ export function computeCrossPlatformDealRadarFromData(
             variantKey: canonicalTarget.variantKey,
           }
         : {}),
-      ...(buildLocalizedDisplayNames(master, { categorySlug })
-        ? {
-            displayNames: buildLocalizedDisplayNames(master, { categorySlug }),
-          }
-        : {}),
+      ...(displayNames ? { displayNames } : {}),
     };
 
     // 1. Identify best genuine deal for this Master Product
@@ -780,17 +1296,488 @@ export function computeProductRadarSignal(
   master: MasterProduct,
   offers: MerchantOffer[]
 ): RadarSignal {
-  if (!master || typeof master !== 'object' || Array.isArray(master)) {
+  if (!isPlainRecord(master)) {
     return EMPTY_RADAR_SIGNAL;
   }
-  const radar = computeCrossPlatformDealRadarFromData([{ master, offers }], {
-    categorySlug: 'all',
-    limit: 50,
-  });
-  return getRadarSignal(
-    buildRadarIndex(radar),
-    typeof master.slug === 'string' ? master.slug : ''
+  const safeSlug = sanitizeSafeMasterSlug(ownProp(master, 'slug'));
+  if (!safeSlug) {
+    return EMPTY_RADAR_SIGNAL;
+  }
+  const radar = computeCrossPlatformDealRadarFromData(
+    [
+      {
+        master,
+        offers: denseArrayElements(offers) as MerchantOffer[],
+      },
+    ],
+    {
+      categorySlug: 'all',
+      limit: 50,
+    }
   );
+  return getRadarSignal(buildRadarIndex(radar), safeSlug);
+}
+
+function readDepFn<T extends AnyFn>(
+  deps: Record<string, unknown> | null,
+  key: string
+): T | null {
+  if (!deps) return null;
+  const candidate = ownProp(deps, key);
+  return typeof candidate === 'function' ? (candidate as T) : null;
+}
+
+function resolveDealRadarDeps(deps: unknown): ResolvedDealRadarDeps | null {
+  if (!isPlainRecord(deps)) return null;
+  const hasOwnClient = Object.prototype.hasOwnProperty.call(deps, 'client');
+  const hasOwnSupabase = Object.prototype.hasOwnProperty.call(deps, 'supabase');
+  const hasCustomClient = hasOwnClient || hasOwnSupabase;
+  const customGetMasterProducts = readDepFn<
+    NonNullable<DealRadarDeps['getMasterProducts']>
+  >(deps, 'getMasterProducts');
+  const customGetMasterProductOffersBatch = readDepFn<
+    NonNullable<DealRadarDeps['getMasterProductOffersBatch']>
+  >(deps, 'getMasterProductOffersBatch');
+  const customGetItemLinksForMasters = readDepFn<
+    NonNullable<DealRadarDeps['getItemLinksForMasters']>
+  >(deps, 'getItemLinksForMasters');
+  const customGetCategorySlugById = readDepFn<
+    NonNullable<DealRadarDeps['getCategorySlugById']>
+  >(deps, 'getCategorySlugById');
+
+  if (
+    !hasCustomClient &&
+    !customGetMasterProducts &&
+    !customGetMasterProductOffersBatch &&
+    !customGetItemLinksForMasters &&
+    !customGetCategorySlugById
+  ) {
+    return null;
+  }
+
+  return {
+    hasCustomClient,
+    readClient: () => {
+      const candidate = hasOwnClient
+        ? ownProp(deps, 'client')
+        : ownProp(deps, 'supabase');
+      return resolveObjectMethod(candidate, 'from')
+        ? (candidate as DealRadarSupabaseClient)
+        : null;
+    },
+    customGetMasterProducts,
+    customGetMasterProductOffersBatch,
+    customGetItemLinksForMasters,
+    customGetCategorySlugById,
+  };
+}
+
+async function runBuilderChain(
+  initialBuilder: unknown,
+  steps: Array<{ method: string; args: unknown[] }>
+): Promise<{ data: unknown; error: unknown; hasError: boolean }> {
+  let current = initialBuilder;
+  for (const step of steps) {
+    const fn = resolveObjectMethod<(...args: unknown[]) => unknown>(
+      current,
+      step.method
+    );
+    if (fn) {
+      current = fn(...step.args);
+    }
+  }
+  const rawResponse = await (current as PromiseLike<unknown>);
+  return readDbResponse(rawResponse);
+}
+
+async function fetchMasterProductsFromClient(
+  client: DealRadarSupabaseClient,
+  cat: CanonicalCategorySlug | 'all',
+  limit: number,
+  categorySlugById: ReadonlyMap<string, string>
+): Promise<MasterProduct[]> {
+  const fromMethod = resolveObjectMethod<(table: string) => unknown>(
+    client,
+    'from'
+  );
+  if (!fromMethod) {
+    throw new RateDataUnavailableError('deal radar', {
+      message: 'Deal radar client is unavailable',
+    });
+  }
+
+  let categoryId: string | undefined;
+  if (cat !== 'all') {
+    for (const [id, slug] of categorySlugById.entries()) {
+      if (slug.toLowerCase() === cat) {
+        categoryId = id;
+        break;
+      }
+    }
+  }
+
+  const rpcMethod = resolveObjectMethod<
+    (fn: string, params?: Record<string, unknown>) => PromiseLike<unknown>
+  >(client, 'rpc');
+  if (rpcMethod) {
+    const rawRpc = await rpcMethod('search_master_products', {
+      p_category_id: categoryId,
+      p_limit: limit,
+    });
+    const { data, error, hasError } = readDbResponse(rawRpc);
+    if (!hasError) {
+      const out: MasterProduct[] = [];
+      for (const row of denseArrayElements(data)) {
+        const normalized = normalizeMasterProductRecord(row);
+        if (normalized) out.push(normalized);
+      }
+      return out;
+    }
+    const details = readErrorDetails(error);
+    if (!details.code || !MISSING_RPC_CODES.has(details.code)) {
+      throw new RateDataUnavailableError('master products', details);
+    }
+  }
+
+  const query = fromMethod('master_products');
+  const selectMethod = resolveObjectMethod<(cols: string) => unknown>(
+    query,
+    'select'
+  );
+  if (!selectMethod) {
+    throw new RateDataUnavailableError('master products', {
+      message: 'Master products query builder is invalid',
+    });
+  }
+  const steps: Array<{ method: string; args: unknown[] }> = [
+    { method: 'eq', args: ['status', 'published'] },
+    ...(categoryId
+      ? [{ method: 'eq', args: ['category_id', categoryId] }]
+      : []),
+    { method: 'limit', args: [limit] },
+  ];
+  const { data, error, hasError } = await runBuilderChain(
+    selectMethod('*'),
+    steps
+  );
+  if (hasError) {
+    throw new RateDataUnavailableError(
+      'master products',
+      readErrorDetails(error)
+    );
+  }
+  const out: MasterProduct[] = [];
+  for (const row of denseArrayElements(data)) {
+    const normalized = normalizeMasterProductRecord(row);
+    if (normalized) out.push(normalized);
+  }
+  return out;
+}
+
+function normalizeClientOfferRow(raw: unknown): {
+  clusterId: string;
+  offer: MerchantOffer;
+} | null {
+  if (!isPlainRecord(raw)) return null;
+  const clusterId = readSafeEntityKey(ownProp(raw, 'cluster_id'));
+  if (!clusterId) return null;
+
+  const rawMerchant = ownProp(raw, 'merchant');
+  if (isPlainRecord(rawMerchant)) {
+    return {
+      clusterId,
+      offer: raw as unknown as MerchantOffer,
+    };
+  }
+
+  const platform = readNullableString(ownProp(raw, 'platform')) ?? 'shopee';
+  const threatRisk = readFiniteNumberOrNull(ownProp(raw, 'threat_risk_score'));
+  const directRisk = readFiniteNumberOrNull(ownProp(raw, 'risk_score'));
+  const dosafeRisk = readFiniteNumberOrNull(ownProp(raw, 'dosafe_risk_score'));
+  const reviewRisk = readFiniteNumberOrNull(ownProp(raw, 'review_risk_score'));
+  const riskScore = directRisk ?? threatRisk;
+
+  const offer = {
+    id: readNullableString(ownProp(raw, 'id')) ?? '',
+    platform,
+    url: readNullableString(ownProp(raw, 'url')) ?? '',
+    price_current: ownProp(raw, 'price_current'),
+    price_original: ownProp(raw, 'price_original'),
+    availability: ownProp(raw, 'availability'),
+    observed_at:
+      readNullableString(ownProp(raw, 'observed_at')) ??
+      readNullableString(ownProp(raw, 'last_crawled_at')),
+    currency: ownProp(raw, 'currency'),
+    merchant: {
+      id: readNullableString(ownProp(raw, 'merchant_id')) ?? '',
+      name: readNullableString(ownProp(raw, 'merchant_name')) ?? '',
+      platform,
+      is_official: Boolean(ownProp(raw, 'merchant_is_official')),
+      risk_score: riskScore,
+      dosafe_risk_score: dosafeRisk,
+      review_risk_score: reviewRisk,
+    },
+  } as unknown as MerchantOffer;
+
+  return { clusterId, offer };
+}
+
+async function fetchOffersBatchFromClient(
+  client: DealRadarSupabaseClient,
+  masterIds: readonly string[]
+): Promise<Map<string, MerchantOffer[]>> {
+  const fromMethod = resolveObjectMethod<(table: string) => unknown>(
+    client,
+    'from'
+  );
+  if (!fromMethod) {
+    throw new RateDataUnavailableError('deal radar offers', {
+      message: 'Deal radar client is unavailable',
+    });
+  }
+
+  const queryOffersTable = async (tableName: string) => {
+    const query = fromMethod(tableName);
+    const selectMethod = resolveObjectMethod<(cols: string) => unknown>(
+      query,
+      'select'
+    );
+    if (!selectMethod) {
+      throw new RateDataUnavailableError('deal radar offers', {
+        message: 'Offers query builder is invalid',
+      });
+    }
+    return runBuilderChain(selectMethod('*'), [
+      { method: 'in', args: ['cluster_id', [...masterIds]] },
+      { method: 'order', args: ['price_current', { ascending: true }] },
+    ]);
+  };
+
+  let res = await queryOffersTable('v_products_with_merchant_trust');
+  if (res.hasError) {
+    const details = readErrorDetails(res.error);
+    if (details.code && MISSING_SCHEMA_CODES.has(details.code)) {
+      res = await queryOffersTable('products');
+    } else {
+      throw new RateDataUnavailableError('deal radar offers', details);
+    }
+  }
+  if (res.hasError) {
+    throw new RateDataUnavailableError(
+      'deal radar offers',
+      readErrorDetails(res.error)
+    );
+  }
+
+  const byMaster = new Map<string, MerchantOffer[]>();
+  for (const row of denseArrayElements(res.data)) {
+    const parsed = normalizeClientOfferRow(row);
+    if (!parsed) continue;
+    const list = byMaster.get(parsed.clusterId) ?? [];
+    list.push(parsed.offer);
+    byMaster.set(parsed.clusterId, list);
+  }
+  return byMaster;
+}
+
+async function fetchItemLinksFromClient(
+  client: DealRadarSupabaseClient,
+  masterIds: readonly string[]
+): Promise<Map<string, MasterItemLink>> {
+  const out = new Map<string, MasterItemLink>();
+  const fromMethod = resolveObjectMethod<(table: string) => unknown>(
+    client,
+    'from'
+  );
+  if (!fromMethod || masterIds.length === 0) return out;
+
+  try {
+    const masterQuery = fromMethod('master_products');
+    const masterSelect = resolveObjectMethod<(cols: string) => unknown>(
+      masterQuery,
+      'select'
+    );
+    if (!masterSelect) return out;
+    const masterRes = await runBuilderChain(masterSelect('id, item_id'), [
+      { method: 'in', args: ['id', [...masterIds]] },
+    ]);
+    if (masterRes.hasError) return out;
+
+    const itemIdByMasterId = new Map<string, string>();
+    const itemIds = new Set<string>();
+    for (const row of denseArrayElements(masterRes.data)) {
+      if (!isPlainRecord(row)) continue;
+      const mId = readSafeEntityKey(ownProp(row, 'id'));
+      const iId = readSafeEntityKey(ownProp(row, 'item_id'));
+      if (!mId || !iId) continue;
+      itemIdByMasterId.set(mId, iId);
+      itemIds.add(iId);
+    }
+    if (itemIds.size === 0) return out;
+
+    const itemQuery = fromMethod('items');
+    const itemSelect = resolveObjectMethod<(cols: string) => unknown>(
+      itemQuery,
+      'select'
+    );
+    const variantQuery = fromMethod('master_products');
+    const variantSelect = resolveObjectMethod<(cols: string) => unknown>(
+      variantQuery,
+      'select'
+    );
+    if (!itemSelect || !variantSelect) return out;
+
+    const itemIdList = Array.from(itemIds);
+    const [itemsRes, variantsRes] = await Promise.all([
+      runBuilderChain(itemSelect('*'), [
+        { method: 'in', args: ['id', itemIdList] },
+      ]),
+      runBuilderChain(variantSelect('*'), [
+        { method: 'in', args: ['item_id', itemIdList] },
+      ]),
+    ]);
+    if (itemsRes.hasError || variantsRes.hasError) return out;
+
+    const itemsById = new Map<string, RateItem>();
+    for (const row of denseArrayElements(itemsRes.data)) {
+      const item = normalizeRateItemRecord(row);
+      if (item) itemsById.set(item.id, item);
+    }
+    const variantsByItemId = new Map<string, RateItemVariant[]>();
+    for (const row of denseArrayElements(variantsRes.data)) {
+      if (!isPlainRecord(row)) continue;
+      const itemId = readSafeEntityKey(ownProp(row, 'item_id'));
+      if (!itemId) continue;
+      const variant = normalizeRateItemVariantRecord(row, itemId);
+      if (!variant) continue;
+      const list = variantsByItemId.get(itemId) ?? [];
+      list.push(variant);
+      variantsByItemId.set(itemId, list);
+    }
+
+    for (const [masterId, itemId] of itemIdByMasterId.entries()) {
+      const item = itemsById.get(itemId);
+      if (!item) continue;
+      out.set(masterId, {
+        item,
+        variants: variantsByItemId.get(itemId) ?? [],
+      });
+    }
+  } catch {
+    return new Map<string, MasterItemLink>();
+  }
+  return out;
+}
+
+async function loadCrossPlatformDealRadarData(
+  cat: CanonicalCategorySlug | 'all',
+  plat: string,
+  lim: number,
+  resolvedDeps: ResolvedDealRadarDeps | null
+): Promise<CrossPlatformDealRadarResponse> {
+  if (cat !== 'all' && isNonRetailCategoryOrEntity(cat)) {
+    return computeCrossPlatformDealRadarFromData([], {
+      categorySlug: cat,
+      platform: plat,
+      limit: lim,
+    });
+  }
+
+  const client = resolvedDeps?.hasCustomClient
+    ? resolvedDeps.readClient()
+    : null;
+  if (
+    resolvedDeps?.hasCustomClient &&
+    !client &&
+    !resolvedDeps.customGetMasterProducts
+  ) {
+    throw new RateDataUnavailableError('deal radar', {
+      message: 'Deal radar client is unavailable',
+    });
+  }
+
+  const categorySlugByIdRaw = resolvedDeps?.customGetCategorySlugById
+    ? await resolvedDeps
+        .customGetCategorySlugById()
+        .catch(() => new Map<string, string>())
+    : client
+      ? await getCachedCategorySlugById({
+          client: client as never,
+        }).catch(() => new Map<string, string>())
+      : await getCachedCategorySlugById().catch(
+          () => new Map<string, string>()
+        );
+  const categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
+
+  const rawMasters = resolvedDeps?.customGetMasterProducts
+    ? await resolvedDeps.customGetMasterProducts({
+        categorySlug: cat === 'all' ? undefined : cat,
+        limit: Math.max(36, lim * 2),
+      })
+    : client
+      ? await fetchMasterProductsFromClient(
+          client,
+          cat,
+          Math.max(36, lim * 2),
+          categorySlugById
+        )
+      : await getMasterProducts({
+          categorySlug: cat === 'all' ? undefined : cat,
+          limit: Math.max(36, lim * 2),
+        });
+
+  const masters: MasterProduct[] = [];
+  for (const candidate of denseArrayElements(rawMasters)) {
+    const normalized = normalizeMasterProductRecord(candidate);
+    if (normalized) masters.push(normalized);
+  }
+
+  const retailMasters = masters.filter(
+    (m) =>
+      !isNonRetailCategoryOrEntity(
+        getMasterProductCategorySlug(m, categorySlugById),
+        m.entity_type
+      )
+  );
+  const retailMasterIdSet = new Set<string>();
+  for (const m of retailMasters) {
+    if (m.id && !isUnsafeObjectKey(m.id)) {
+      retailMasterIdSet.add(m.id);
+    }
+  }
+  const retailMasterIds = Array.from(retailMasterIdSet);
+
+  const [rawOffersByMaster, rawItemLinks] =
+    retailMasterIds.length > 0
+      ? await Promise.all([
+          resolvedDeps?.customGetMasterProductOffersBatch
+            ? resolvedDeps.customGetMasterProductOffersBatch(retailMasterIds)
+            : client
+              ? fetchOffersBatchFromClient(client, retailMasterIds)
+              : getMasterProductOffersBatch(retailMasterIds),
+          resolvedDeps?.customGetItemLinksForMasters
+            ? resolvedDeps.customGetItemLinksForMasters(retailMasterIds)
+            : client
+              ? fetchItemLinksFromClient(client, retailMasterIds)
+              : getCachedItemLinksForMasters(retailMasterIds),
+        ])
+      : [new Map<string, MerchantOffer[]>(), new Map<string, MasterItemLink>()];
+
+  const offersByMaster = normalizeOffersByMasterMap(rawOffersByMaster);
+  const itemLinks = normalizeItemLinksMap(rawItemLinks);
+
+  const clusters = retailMasters.map((master) => ({
+    master,
+    offers: master.id ? (offersByMaster.get(master.id) ?? []) : [],
+  }));
+
+  return computeCrossPlatformDealRadarFromData(clusters, {
+    categorySlug: cat,
+    platform: plat,
+    limit: lim,
+    itemLinks,
+    categorySlugById,
+  });
 }
 
 const _getCrossPlatformDealRadarByKey = cache(
@@ -800,56 +1787,8 @@ const _getCrossPlatformDealRadarByKey = cache(
     limit: number
   ): Promise<CrossPlatformDealRadarResponse> =>
     withRateDataCache(
-      async (cat: CanonicalCategorySlug | 'all', plat: string, lim: number) => {
-        if (cat !== 'all' && isNonRetailCategoryOrEntity(cat)) {
-          return computeCrossPlatformDealRadarFromData([], {
-            categorySlug: cat,
-            platform: plat,
-            limit: lim,
-          });
-        }
-
-        const [masters, categorySlugById] = await Promise.all([
-          getMasterProducts({
-            categorySlug: cat === 'all' ? undefined : cat,
-            limit: Math.max(36, lim * 2),
-          }),
-          getCachedCategorySlugById().catch(() => new Map<string, string>()),
-        ]);
-
-        const retailMasters = masters.filter(
-          (m) =>
-            !isNonRetailCategoryOrEntity(
-              getMasterProductCategorySlug(m, categorySlugById),
-              m.entity_type
-            )
-        );
-        const retailMasterIds = retailMasters.map((m) => m.id);
-
-        const [offersByMaster, itemLinks] =
-          retailMasterIds.length > 0
-            ? await Promise.all([
-                getMasterProductOffersBatch(retailMasterIds),
-                getCachedItemLinksForMasters(retailMasterIds),
-              ])
-            : [
-                new Map<string, MerchantOffer[]>(),
-                new Map<string, MasterItemLink>(),
-              ];
-
-        const clusters = retailMasters.map((master) => ({
-          master,
-          offers: offersByMaster.get(master.id) ?? [],
-        }));
-
-        return computeCrossPlatformDealRadarFromData(clusters, {
-          categorySlug: cat,
-          platform: plat,
-          limit: lim,
-          itemLinks,
-          categorySlugById,
-        });
-      },
+      async (cat: CanonicalCategorySlug | 'all', plat: string, lim: number) =>
+        loadCrossPlatformDealRadarData(cat, plat, lim, null),
       [
         // v2: the response gained totalMerchantsAnalyzed and marketOfferCount.
         // v3: genuine_all_time_low needs 3+ offers (DOS/Rate#1145).
@@ -873,12 +1812,24 @@ const _getCrossPlatformDealRadarByKey = cache(
     )(categorySlug, platformFilter, limit)
 );
 
-export function getCrossPlatformDealRadar(options?: {
-  categorySlug?: CanonicalCategorySlug | 'all';
-  platform?: string;
-  limit?: number;
-}): Promise<CrossPlatformDealRadarResponse> {
+export function getCrossPlatformDealRadar(
+  options?: {
+    categorySlug?: CanonicalCategorySlug | 'all';
+    platform?: string;
+    limit?: number;
+  },
+  deps?: DealRadarDeps
+): Promise<CrossPlatformDealRadarResponse> {
   const { categoryFilter, platformFilter, limit } =
     normalizeDealRadarOptions(options);
+  const resolvedDeps = resolveDealRadarDeps(deps);
+  if (resolvedDeps) {
+    return loadCrossPlatformDealRadarData(
+      categoryFilter,
+      platformFilter,
+      limit,
+      resolvedDeps
+    );
+  }
   return _getCrossPlatformDealRadarByKey(categoryFilter, platformFilter, limit);
 }

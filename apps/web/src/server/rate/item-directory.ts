@@ -8,6 +8,8 @@ import {
   getItemLinksForMasters as _getItemLinksForMasters,
   getItemSlugByVariantSlug as _getItemSlugByVariantSlug,
   type MasterItemLink,
+  type RateItem,
+  type RateItemVariant,
 } from '../../lib/rate-api';
 import {
   groupRowsByItem,
@@ -23,21 +25,404 @@ import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 
 const log = createLogger('server.item-directory');
 
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
+const UNSAFE_OBJECT_KEYS_LOWER = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+]);
+const CATALOG_POLLUTION_GUARD_KEYS = [
+  'id',
+  'slug',
+  'name',
+  'min_price',
+  'max_price',
+  'merchant_count',
+  'item_slug',
+  'item_variants',
+] as const;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return (
+    UNSAFE_OBJECT_KEYS.has(key) ||
+    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const out: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function readStringOrEmpty(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function readNullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readNonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function readNullableFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readPositiveFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return typeof err.message === 'string' && err.message.length > 0
+      ? err.message
+      : err.name || 'Error';
+  }
+  if (isPlainRecord(err)) {
+    const msg = ownProp(err, 'message');
+    if (typeof msg === 'string' && msg.length > 0) return msg;
+    const code = ownProp(err, 'code');
+    if (typeof code === 'string' && code.length > 0) return code;
+    return 'Unknown error object';
+  }
+  if (
+    typeof err === 'string' ||
+    typeof err === 'number' ||
+    typeof err === 'boolean' ||
+    typeof err === 'bigint' ||
+    err === null ||
+    err === undefined
+  ) {
+    return String(err);
+  }
+  return 'Unknown error';
+}
+
+export interface ItemDirectoryDeps {
+  readonly getItemLinksForMasters?: (
+    masterIds: readonly string[]
+  ) => Promise<Map<string, MasterItemLink>>;
+  readonly getCategoryItemBrandFacets?: (
+    categoryId: string,
+    categorySlug?: string
+  ) => Promise<{ name: string; count: number }[]>;
+  readonly countPublishedItems?: () => Promise<number>;
+  readonly getItemSlugByVariantSlug?: () => Promise<Map<string, string>>;
+}
+
+interface ResolvedItemDirectoryDeps {
+  customGetItemLinksForMasters:
+    ItemDirectoryDeps['getItemLinksForMasters'] | null;
+  customGetCategoryItemBrandFacets:
+    ItemDirectoryDeps['getCategoryItemBrandFacets'] | null;
+  customCountPublishedItems: ItemDirectoryDeps['countPublishedItems'] | null;
+  customGetItemSlugByVariantSlug:
+    ItemDirectoryDeps['getItemSlugByVariantSlug'] | null;
+}
+
+function readDepFn<T extends (...args: never[]) => unknown>(
+  deps: Record<string, unknown> | null,
+  key: string
+): T | null {
+  if (!deps) return null;
+  const candidate = ownProp(deps, key);
+  return typeof candidate === 'function' ? (candidate as T) : null;
+}
+
+function resolveDeps(deps?: ItemDirectoryDeps): ResolvedItemDirectoryDeps {
+  const safeDeps = isPlainRecord(deps) ? deps : null;
+  return {
+    customGetItemLinksForMasters: readDepFn<
+      NonNullable<ItemDirectoryDeps['getItemLinksForMasters']>
+    >(safeDeps, 'getItemLinksForMasters'),
+    customGetCategoryItemBrandFacets: readDepFn<
+      NonNullable<ItemDirectoryDeps['getCategoryItemBrandFacets']>
+    >(safeDeps, 'getCategoryItemBrandFacets'),
+    customCountPublishedItems: readDepFn<
+      NonNullable<ItemDirectoryDeps['countPublishedItems']>
+    >(safeDeps, 'countPublishedItems'),
+    customGetItemSlugByVariantSlug: readDepFn<
+      NonNullable<ItemDirectoryDeps['getItemSlugByVariantSlug']>
+    >(safeDeps, 'getItemSlugByVariantSlug'),
+  };
+}
+
+function normalizeRateItem(raw: unknown): RateItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = readNonEmptyString(ownProp(raw, 'id'));
+  const slug = readNonEmptyString(ownProp(raw, 'slug'));
+  if (!id || !slug) return null;
+  return {
+    id,
+    item_key: readStringOrEmpty(ownProp(raw, 'item_key')),
+    slug,
+    name: readStringOrEmpty(ownProp(raw, 'name')),
+    brand: readStringOrEmpty(ownProp(raw, 'brand')),
+    model: readStringOrEmpty(ownProp(raw, 'model')),
+    category_id: readNonEmptyString(ownProp(raw, 'category_id')),
+    default_variant_id: readNonEmptyString(ownProp(raw, 'default_variant_id')),
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    price_variant_count: readNonNegativeNumber(
+      ownProp(raw, 'price_variant_count')
+    ),
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
+    listing_count: readNonNegativeNumber(ownProp(raw, 'listing_count')),
+    unknown_variant_listing_count: readNonNegativeNumber(
+      ownProp(raw, 'unknown_variant_listing_count')
+    ),
+    updated_at: readNullableString(ownProp(raw, 'updated_at')),
+  };
+}
+
+function normalizeRateItemVariant(
+  raw: unknown,
+  fallbackItemId: string
+): RateItemVariant | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = readNonEmptyString(ownProp(raw, 'id'));
+  const variantKey = readNonEmptyString(ownProp(raw, 'variant_key'));
+  if (!id || !variantKey) return null;
+  const rawItemId = ownProp(raw, 'item_id');
+  const itemId =
+    rawItemId === undefined ? fallbackItemId : readNonEmptyString(rawItemId);
+  const rawSlug = ownProp(raw, 'slug');
+  const slug = rawSlug === undefined ? id : readNonEmptyString(rawSlug);
+  if (!itemId || !slug) return null;
+  return {
+    id,
+    item_id: itemId,
+    slug,
+    name: readStringOrEmpty(ownProp(raw, 'name')),
+    variant_key: variantKey,
+    variant_name: readNullableString(ownProp(raw, 'variant_name')),
+    sort_order: readNullableFiniteNumber(ownProp(raw, 'sort_order')),
+    storage_gb: readPositiveFiniteNumber(ownProp(raw, 'storage_gb')),
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
+  };
+}
+
+function normalizeMasterItemLink(raw: unknown): MasterItemLink | null {
+  if (!isPlainRecord(raw)) return null;
+  const item = normalizeRateItem(ownProp(raw, 'item'));
+  if (!item) return null;
+  const rawVariants = ownProp(raw, 'variants');
+  if (!Array.isArray(rawVariants)) return null;
+  const variants: RateItemVariant[] = [];
+  for (const candidate of denseArrayElements(rawVariants)) {
+    const variant = normalizeRateItemVariant(candidate, item.id);
+    if (variant) variants.push(variant);
+  }
+  return { item, variants };
+}
+
+function normalizeItemLinkEntries(
+  raw: unknown
+): Array<[string, MasterItemLink]> {
+  const out = new Map<string, MasterItemLink>();
+  const candidates: unknown[] =
+    raw instanceof Map ? Array.from(raw.entries()) : denseArrayElements(raw);
+  for (const entry of candidates) {
+    if (
+      !Array.isArray(entry) ||
+      !hasOwnIndex(entry, 0) ||
+      !hasOwnIndex(entry, 1)
+    ) {
+      continue;
+    }
+    const masterId = readNonEmptyString(entry[0]);
+    if (!masterId) continue;
+    const link = normalizeMasterItemLink(entry[1]);
+    if (!link) continue;
+    out.set(masterId, link);
+  }
+  return Array.from(out.entries());
+}
+
+function normalizeMasterIds(masterIds: unknown): string[] {
+  const idSet = new Set<string>();
+  for (const candidate of denseArrayElements(masterIds)) {
+    const clean = readNonEmptyString(candidate);
+    if (clean) idSet.add(clean);
+  }
+  return Array.from(idSet).sort();
+}
+
+function cloneSafeCatalogRow<T extends MasterProduct>(
+  raw: Record<string, unknown>
+): { row: T; hadUnsafeKeys: boolean } | null {
+  const id = readNonEmptyString(ownProp(raw, 'id'));
+  if (!id) return null;
+  const entries = new Map<string, unknown>();
+  let hadUnsafeKeys = false;
+  for (const key of Object.keys(raw)) {
+    if (isUnsafeObjectKey(key)) {
+      hadUnsafeKeys = true;
+      continue;
+    }
+    entries.set(key, ownProp(raw, key));
+  }
+  for (const key of CATALOG_POLLUTION_GUARD_KEYS) {
+    if (!entries.has(key) && key in Object.prototype) {
+      entries.set(key, undefined);
+      hadUnsafeKeys = true;
+    }
+  }
+  return {
+    row: Object.fromEntries(entries) as T,
+    hadUnsafeKeys,
+  };
+}
+
+function sanitizeCatalogRows<T extends MasterProduct>(
+  rows: unknown
+): {
+  safeRows: T[];
+  allPlainExact: boolean;
+} {
+  if (!Array.isArray(rows)) {
+    return { safeRows: [], allPlainExact: false };
+  }
+  const dense = denseArrayElements(rows);
+  const safeRows: T[] = [];
+  let allPlainExact = dense.length === rows.length;
+  for (let i = 0; i < dense.length; i += 1) {
+    const raw = dense[i];
+    if (!isPlainRecord(raw)) {
+      allPlainExact = false;
+      continue;
+    }
+    if (Object.getPrototypeOf(raw) !== Object.prototype) {
+      allPlainExact = false;
+    }
+    const cloned = cloneSafeCatalogRow<T>(raw);
+    if (!cloned) {
+      allPlainExact = false;
+      continue;
+    }
+    if (cloned.hadUnsafeKeys) {
+      allPlainExact = false;
+    }
+    safeRows.push(cloned.row);
+  }
+  return { safeRows, allPlainExact };
+}
+
+function normalizeBrandFacets(
+  raw: unknown
+): Array<{ name: string; count: number }> {
+  const out: Array<{ name: string; count: number }> = [];
+  for (const candidate of denseArrayElements(raw)) {
+    if (!isPlainRecord(candidate)) continue;
+    const name = readNonEmptyString(ownProp(candidate, 'name'));
+    const rawCount = ownProp(candidate, 'count');
+    const count =
+      typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+        ? Math.trunc(rawCount)
+        : null;
+    if (!name || count === null) continue;
+    out.push({ name, count });
+  }
+  return out;
+}
+
+function normalizeSlugEntries(raw: unknown): Array<[string, string]> {
+  const out = new Map<string, string>();
+  const candidates: unknown[] =
+    raw instanceof Map ? Array.from(raw.entries()) : denseArrayElements(raw);
+  for (const entry of candidates) {
+    if (
+      !Array.isArray(entry) ||
+      !hasOwnIndex(entry, 0) ||
+      !hasOwnIndex(entry, 1)
+    ) {
+      continue;
+    }
+    const variantSlug = readNonEmptyString(entry[0]);
+    const itemSlug = readNonEmptyString(entry[1]);
+    if (!variantSlug || !itemSlug) continue;
+    out.set(variantSlug, itemSlug);
+  }
+  return Array.from(out.entries());
+}
+
 /** Runs `read` under the Item model; null when unavailable or failed. */
 export async function whenItemModel<T>(
   what: string,
   read: () => Promise<T>
 ): Promise<T | null> {
+  const safeWhat = readNonEmptyString(what) ?? 'item model';
+  if (typeof read !== 'function') {
+    log.error('item read failed, showing variants', {
+      what: safeWhat,
+      message: 'read callback must be a function',
+    });
+    return null;
+  }
   try {
     return await read();
   } catch (err) {
     // Any failed Item read shows the variant pages, which still work: a
     // listing, facet or stats outage must not follow from the Item layer.
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatErrorMessage(err);
     if (err instanceof ItemModelUnavailableError) {
-      log.warn('item model unavailable, showing variants', { what, message });
+      log.warn('item model unavailable, showing variants', {
+        what: safeWhat,
+        message,
+      });
     } else {
-      log.error('item read failed, showing variants', { what, message });
+      log.error('item read failed, showing variants', {
+        what: safeWhat,
+        message,
+      });
     }
     return null;
   }
@@ -46,17 +431,23 @@ export async function whenItemModel<T>(
 // Keyed by the master ids (hashed: a page holds up to 500), refreshed with
 // the product data the rows came from.
 const getCachedItemLinks = async (
-  masterIds: readonly string[]
+  masterIds: readonly string[],
+  resolvedDeps: ResolvedItemDirectoryDeps
 ): Promise<Map<string, MasterItemLink>> => {
-  const ids = Array.from(new Set(masterIds.filter(Boolean))).sort();
+  const ids = normalizeMasterIds(masterIds);
   if (ids.length === 0) return new Map();
+  if (resolvedDeps.customGetItemLinksForMasters) {
+    const raw = await resolvedDeps.customGetItemLinksForMasters(ids);
+    return new Map(normalizeItemLinkEntries(raw));
+  }
   const key = createHash('sha256').update(ids.join(',')).digest('hex');
   const entries = await withRateDataCache(
-    async (list: string[]) => [...(await _getItemLinksForMasters(list))],
+    async (list: string[]) =>
+      normalizeItemLinkEntries(await _getItemLinksForMasters(list)),
     ['rate-item-links', key],
     { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
   )(ids);
-  return new Map(entries);
+  return new Map(normalizeItemLinkEntries(entries));
 };
 
 /**
@@ -65,12 +456,16 @@ const getCachedItemLinks = async (
  * degrade cleanly without failing.
  */
 export async function getCachedItemLinksForMasters(
-  masterIds: readonly string[]
+  masterIds: readonly string[],
+  deps?: ItemDirectoryDeps
 ): Promise<Map<string, MasterItemLink>> {
-  if (!Array.isArray(masterIds) || masterIds.length === 0) return new Map();
+  const ids = normalizeMasterIds(masterIds);
+  if (ids.length === 0) return new Map();
+  const resolvedDeps = resolveDeps(deps);
   return (
-    (await whenItemModel('item links', () => getCachedItemLinks(masterIds))) ??
-    new Map()
+    (await whenItemModel('item links', () =>
+      getCachedItemLinks(ids, resolvedDeps)
+    )) ?? new Map()
   );
 }
 
@@ -91,26 +486,40 @@ export interface CatalogItemGroupingResult<T extends MasterProduct> {
  * (DOS/Rate#1834).
  */
 export async function groupCatalogRowsByItemWithStatus<T extends MasterProduct>(
-  rows: readonly T[]
+  rows: readonly T[],
+  deps?: ItemDirectoryDeps
 ): Promise<CatalogItemGroupingResult<T>> {
-  try {
-    const links = await getCachedItemLinks(
-      rows.map((r) => r.id).filter(Boolean)
-    );
+  const { safeRows, allPlainExact } = sanitizeCatalogRows<T>(rows);
+  if (safeRows.length === 0) {
     return {
-      rows: groupRowsByItem(rows, links),
+      rows: [],
+      itemModelActive: true,
+      degraded: false,
+    };
+  }
+  const fallbackRows = (allPlainExact ? rows : safeRows) as Array<
+    T & ItemCatalogRow
+  >;
+  const resolvedDeps = resolveDeps(deps);
+  const masterIds = safeRows
+    .map((r) => readNonEmptyString(ownProp(r as Record<string, unknown>, 'id')))
+    .filter((id): id is string => id !== null);
+  try {
+    const links = await getCachedItemLinks(masterIds, resolvedDeps);
+    return {
+      rows: groupRowsByItem(safeRows, links),
       itemModelActive: true,
       degraded: false,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatErrorMessage(err);
     if (err instanceof ItemModelUnavailableError) {
       log.warn('item model unavailable, showing variants', {
         what: 'catalogue rows',
         message,
       });
       return {
-        rows: rows as Array<T & ItemCatalogRow>,
+        rows: fallbackRows,
         itemModelActive: false,
         degraded: false,
       };
@@ -120,7 +529,7 @@ export async function groupCatalogRowsByItemWithStatus<T extends MasterProduct>(
       message,
     });
     return {
-      rows: rows as Array<T & ItemCatalogRow>,
+      rows: fallbackRows,
       itemModelActive: true,
       degraded: true,
     };
@@ -132,9 +541,10 @@ export async function groupCatalogRowsByItemWithStatus<T extends MasterProduct>(
  * slot); the rows unchanged while the Item model is off.
  */
 export async function groupCatalogRowsByItem<T extends MasterProduct>(
-  rows: readonly T[]
+  rows: readonly T[],
+  deps?: ItemDirectoryDeps
 ): Promise<Array<T & ItemCatalogRow>> {
-  const { rows: grouped } = await groupCatalogRowsByItemWithStatus(rows);
+  const { rows: grouped } = await groupCatalogRowsByItemWithStatus(rows, deps);
   return grouped;
 }
 
@@ -154,8 +564,20 @@ export async function getItemCatalogPage<T extends MasterProduct>(
   readBatch: (offset: number, limit: number) => Promise<T[]>,
   offset: number,
   limit: number,
-  sort?: string
+  sort?: string,
+  deps?: ItemDirectoryDeps
 ): Promise<Array<T & ItemCatalogRow> | null> {
+  if (typeof readBatch !== 'function') return null;
+  const safeOffset =
+    typeof offset === 'number' && Number.isFinite(offset) && offset >= 0
+      ? Math.trunc(offset)
+      : 0;
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) && limit >= 0
+      ? Math.trunc(limit)
+      : 0;
+  const safeSort = typeof sort === 'string' ? sort : undefined;
+  const resolvedDeps = resolveDeps(deps);
   return whenItemModel('catalogue page', async () => {
     const rows: T[] = [];
     for (let batch = 0; ; batch++) {
@@ -172,66 +594,109 @@ export async function getItemCatalogPage<T extends MasterProduct>(
         batch * CATALOG_BATCH_SIZE,
         CATALOG_BATCH_SIZE
       );
-      rows.push(...page);
+      if (!Array.isArray(page)) break;
+      for (const candidate of denseArrayElements(page)) {
+        if (!isPlainRecord(candidate)) continue;
+        const cloned = cloneSafeCatalogRow<T>(candidate);
+        if (cloned) rows.push(cloned.row);
+      }
       if (page.length < CATALOG_BATCH_SIZE) break;
     }
     // The variants are read already: if the Item links fail, this page is
     // the variant page the caller would read again (same filters, sort and
     // window), so it is cut from them instead (#1275).
-    const links = await getCachedItemLinks(
-      rows.map((r) => r.id).filter(Boolean)
-    ).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof ItemModelUnavailableError) {
-        log.warn('item links unavailable, showing variants', { message });
-      } else {
-        log.error('item links read failed, showing variants', { message });
+    const masterIds = rows
+      .map((r) =>
+        readNonEmptyString(ownProp(r as Record<string, unknown>, 'id'))
+      )
+      .filter((id): id is string => id !== null);
+    const links = await getCachedItemLinks(masterIds, resolvedDeps).catch(
+      (err: unknown) => {
+        const message = formatErrorMessage(err);
+        if (err instanceof ItemModelUnavailableError) {
+          log.warn('item links unavailable, showing variants', { message });
+        } else {
+          log.error('item links read failed, showing variants', { message });
+        }
+        return null;
       }
-      return null;
-    });
+    );
     if (!links) {
-      return rows.slice(offset, offset + limit) as Array<T & ItemCatalogRow>;
+      return rows.slice(safeOffset, safeOffset + safeLimit) as Array<
+        T & ItemCatalogRow
+      >;
     }
-    return sortItemRows(groupRowsByItem(rows, links), sort).slice(
-      offset,
-      offset + limit
+    return sortItemRows(groupRowsByItem(rows, links), safeSort).slice(
+      safeOffset,
+      safeOffset + safeLimit
     );
   });
 }
 
 /** Brand facets counted in Items for a category, or null when off. */
-export function getItemBrandFacets(categoryId: string, categorySlug: string) {
-  return whenItemModel('brand facets', () =>
-    withRateDataCache(
-      _getCategoryItemBrandFacets,
-      ['rate-item-brand-facets', categoryId, categorySlug],
-      {
-        revalidate: 600,
-        tags: [RATE_CACHE_TAGS.PRODUCTS, RATE_CACHE_TAGS.CATEGORIES],
-      }
-    )(categoryId, categorySlug).then((brands) => ({ brands, categorySlug }))
-  );
+export function getItemBrandFacets(
+  categoryId: string,
+  categorySlug: string,
+  deps?: ItemDirectoryDeps
+) {
+  const safeCategoryId = readNonEmptyString(categoryId);
+  const safeCategorySlug =
+    typeof categorySlug === 'string' ? categorySlug.trim() : '';
+  const resolvedDeps = resolveDeps(deps);
+  return whenItemModel('brand facets', async () => {
+    if (!safeCategoryId || isUnsafeObjectKey(safeCategoryId)) {
+      return { brands: [], categorySlug: safeCategorySlug };
+    }
+    const rawBrands = resolvedDeps.customGetCategoryItemBrandFacets
+      ? await resolvedDeps.customGetCategoryItemBrandFacets(
+          safeCategoryId,
+          safeCategorySlug
+        )
+      : await withRateDataCache(
+          _getCategoryItemBrandFacets,
+          ['rate-item-brand-facets', safeCategoryId, safeCategorySlug],
+          {
+            revalidate: 600,
+            tags: [RATE_CACHE_TAGS.PRODUCTS, RATE_CACHE_TAGS.CATEGORIES],
+          }
+        )(safeCategoryId, safeCategorySlug);
+    return {
+      brands: normalizeBrandFacets(rawBrands),
+      categorySlug: safeCategorySlug,
+    };
+  });
 }
 
 /** Published Items ("products tracked"), or null when off. */
-export function getItemCount() {
-  return whenItemModel('item count', () =>
-    withRateDataCache(_countPublishedItems, ['rate-item-count'], {
-      revalidate: 600,
-      tags: [RATE_CACHE_TAGS.STATS, RATE_CACHE_TAGS.PRODUCTS],
-    })()
-  );
+export function getItemCount(deps?: ItemDirectoryDeps) {
+  const resolvedDeps = resolveDeps(deps);
+  return whenItemModel('item count', async () => {
+    const raw = resolvedDeps.customCountPublishedItems
+      ? await resolvedDeps.customCountPublishedItems()
+      : await withRateDataCache(_countPublishedItems, ['rate-item-count'], {
+          revalidate: 600,
+          tags: [RATE_CACHE_TAGS.STATS, RATE_CACHE_TAGS.PRODUCTS],
+        })();
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+      ? Math.trunc(raw)
+      : 0;
+  });
 }
 
 /** Variant slug to Item slug for the sitemap, or null when off. */
-export function getItemSlugByVariantSlug() {
+export function getItemSlugByVariantSlug(deps?: ItemDirectoryDeps) {
+  const resolvedDeps = resolveDeps(deps);
   return whenItemModel('sitemap item slugs', async () => {
-    const entries = await withRateDataCache(
-      async () => [...(await _getItemSlugByVariantSlug())],
-      ['rate-item-slug-by-variant'],
-      { revalidate: 3600, tags: [RATE_CACHE_TAGS.PRODUCTS] }
-    )();
-    return new Map(entries);
+    const entries = resolvedDeps.customGetItemSlugByVariantSlug
+      ? normalizeSlugEntries(
+          await resolvedDeps.customGetItemSlugByVariantSlug()
+        )
+      : await withRateDataCache(
+          async () => normalizeSlugEntries(await _getItemSlugByVariantSlug()),
+          ['rate-item-slug-by-variant'],
+          { revalidate: 3600, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+        )();
+    return new Map(normalizeSlugEntries(entries));
   });
 }
 
@@ -242,12 +707,21 @@ export function getItemSlugByVariantSlug() {
  */
 export async function getItemSlugsFor(
   slugs: readonly string[],
-  resolvedSelection?: readonly string[] | null
+  resolvedSelection?: readonly string[] | null,
+  deps?: ItemDirectoryDeps
 ): Promise<Record<string, string> | null> {
   if (resolvedSelection === null) return null;
-  const map = await getItemSlugByVariantSlug();
+  const map = await getItemSlugByVariantSlug(deps);
   if (!map) return resolvedSelection === undefined ? null : {};
+  const out = new Map<string, string>();
+  for (const candidate of denseArrayElements(slugs)) {
+    const slug = readNonEmptyString(candidate);
+    if (!slug || isUnsafeObjectKey(slug)) continue;
+    const mapped = map.get(slug);
+    const safeTarget = mapped && !isUnsafeObjectKey(mapped) ? mapped : slug;
+    out.set(slug, safeTarget);
+  }
   // A slug with no Item maps to itself: it is resolved, so the compare
   // workspace does not read it again on the client (#1294).
-  return Object.fromEntries(slugs.map((slug) => [slug, map.get(slug) ?? slug]));
+  return Object.fromEntries(out);
 }

@@ -1,5 +1,5 @@
 import { localizeBankTenorLabel } from './bank-savings-locale';
-import { toFormatLocale } from './locale-format';
+import { localizeMeasuredDecimals, toFormatLocale } from './locale-format';
 
 // The variant chips of a real-estate project carry the unit type the data
 // stores in Vietnamese (`Căn hộ 2 phòng ngủ`). On en and cs pages the known
@@ -38,5 +38,7 @@ export function localizeVariantLabel(
       ? `${n}-bedroom apartment`
       : `Byt s ${n} ${n === 1 ? 'ložnicí' : 'ložnicemi'}`;
   }
-  return label;
+  // A size or plan the data stores with a dot (`VPS B (1.5GB)`) reads with
+  // the Czech decimal comma (DOS/Rate#2800).
+  return localizeMeasuredDecimals(label, loc);
 }

@@ -40,7 +40,7 @@ function main() {
     ],
     [
       'Snapdragon 6 Gen 5 (4 nm), CPU 8 nhân tối đa 2.6GHz',
-      'Snapdragon 6 Gen 5 (4 nm), CPU 8 jader až 2.6GHz',
+      'Snapdragon 6 Gen 5 (4 nm), CPU 8 jader až 2,6GHz',
     ],
     [
       '6,3" OLED Super Retina XDR, ProMotion 120Hz, 3000 nit (ngoài trời)',
@@ -121,9 +121,13 @@ function main() {
     );
   }
 
-  // A value the glossary does not cover whole stays as the older flow made
-  // it (never a half-Czech glossary result), and null from the module says so.
-  assert.equal(localizeCsSpecText('Apple A18 Pro (3 nm)'), null);
+  // A value the glossary does not cover whole stays as stored (never a
+  // half-Czech result, DOS/Rate#2800), and null from the module says so. A
+  // value with only names and units has nothing to translate and is whole.
+  assert.equal(
+    localizeCsSpecText('Apple A18 Pro (3 nm)'),
+    'Apple A18 Pro (3 nm)'
+  );
   assert.equal(localizeCsSpecText('Sạc nhanh 45W, pin trâu'), null);
   assert.equal(cs('Sạc nhanh 45W, pin trâu'), 'Sạc nhanh 45W, pin trâu');
   assert.ok(csSpecLeftovers('inner display, Dung lượng').includes('inner'));

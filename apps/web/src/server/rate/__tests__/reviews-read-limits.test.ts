@@ -98,6 +98,132 @@ async function main() {
   // First pages are not affected by the cursor ceiling.
   assert.equal(checkReviewsReadLimit('fresh-client', false).allowed, true);
 
+  // DOS/Rate#2859: prototype pollution, throwing headers, huge headers, and runtime args.
+  assert.equal(reviewsRateLimitKey(null), 'anon');
+  assert.equal(reviewsRateLimitKey(undefined), 'anon');
+  assert.equal(
+    reviewsRateLimitKey('not-headers' as unknown as Headers),
+    'anon'
+  );
+
+  let pollutedCalled = false;
+  Object.defineProperty(Object.prototype, 'get', {
+    value: () => {
+      pollutedCalled = true;
+      return '203.0.113.99';
+    },
+    configurable: true,
+  });
+  try {
+    assert.equal(reviewsRateLimitKey({} as unknown as Headers), 'anon');
+    assert.equal(pollutedCalled, false);
+  } finally {
+    delete (Object.prototype as Record<string, unknown>).get;
+  }
+
+  const throwingGetterHeaders = Object.defineProperty({}, 'get', {
+    get() {
+      throw new Error('getter exploded');
+    },
+    configurable: true,
+  }) as unknown as Headers;
+  assert.equal(reviewsRateLimitKey(throwingGetterHeaders), 'anon');
+
+  const throwingMethodHeaders = {
+    get() {
+      throw new Error('method exploded');
+    },
+  } as unknown as Headers;
+  const nonStringHeaders = {
+    get() {
+      return 12345 as unknown as string;
+    },
+  } as unknown as Headers;
+  const emptyHeadersKey = reviewsRateLimitKey(new Headers());
+  assert.match(emptyHeadersKey, /^anon:[0-9a-f]{16}$/);
+  assert.equal(reviewsRateLimitKey(throwingMethodHeaders), emptyHeadersKey);
+  assert.equal(reviewsRateLimitKey(nonStringHeaders), emptyHeadersKey);
+
+  // Real Headers and Headers subclasses preserve inherited `get` bound to the instance.
+  class CustomHeaders extends Headers {}
+  const subA = new CustomHeaders({
+    'user-agent': 'sub-agent-a',
+    'accept-language': 'vi-VN',
+  });
+  const subB = new CustomHeaders({
+    'user-agent': 'sub-agent-b',
+    'accept-language': 'en-US',
+  });
+  const realA = new Headers({
+    'user-agent': 'sub-agent-a',
+    'accept-language': 'vi-VN',
+  });
+  const subKeyA = reviewsRateLimitKey(subA);
+  const subKeyB = reviewsRateLimitKey(subB);
+  assert.match(subKeyA, /^anon:[0-9a-f]{16}$/);
+  assert.match(subKeyB, /^anon:[0-9a-f]{16}$/);
+  assert.notEqual(subKeyA, subKeyB);
+  assert.equal(subKeyA, reviewsRateLimitKey(realA));
+
+  // Plain `{ get }` object works with IP headers and fingerprinting.
+  const plainWithIp = {
+    get(name: string) {
+      return name.toLowerCase() === 'x-forwarded-for' ? '198.51.100.42' : null;
+    },
+  };
+  assert.equal(reviewsRateLimitKey(plainWithIp), '198.51.100.42');
+
+  // Huge headers (> 1024 chars) are capped at 1024 chars and control chars are stripped.
+  const prefix1024 = 'x'.repeat(1024);
+  const hugeA = new Headers({
+    'user-agent': `${prefix1024}${'A'.repeat(50_000)}`,
+    'accept-language': `${'y'.repeat(1024)}${'B'.repeat(50_000)}`,
+  });
+  const hugeB = new Headers({
+    'user-agent': `${prefix1024}${'Z'.repeat(50_000)}`,
+    'accept-language': `${'y'.repeat(1024)}${'W'.repeat(50_000)}`,
+  });
+  const exact1024 = new Headers({
+    'user-agent': prefix1024,
+    'accept-language': 'y'.repeat(1024),
+  });
+  assert.equal(reviewsRateLimitKey(hugeA), reviewsRateLimitKey(exact1024));
+  assert.equal(reviewsRateLimitKey(hugeA), reviewsRateLimitKey(hugeB));
+
+  const controlHeaders = {
+    get(name: string) {
+      if (name === 'user-agent') return 'ua\x00\x07-clean';
+      if (name === 'accept-language') return 'en\u007f-US';
+      return null;
+    },
+  };
+  assert.equal(
+    reviewsRateLimitKey(controlHeaders),
+    reviewsRateLimitKey(
+      new Headers({ 'user-agent': 'ua-clean', 'accept-language': 'en-US' })
+    )
+  );
+
+  // Non-string clientKey and non-boolean cursor runtime values are handled safely.
+  assert.equal(
+    checkReviewsReadLimit(null as unknown as string, false).allowed,
+    true
+  );
+  assert.equal(
+    checkReviewsReadLimit(undefined as unknown as string, false).allowed,
+    true
+  );
+  assert.equal(
+    checkReviewsReadLimit(123 as unknown as string, 0 as unknown as boolean)
+      .allowed,
+    true
+  );
+  assert.equal(
+    checkReviewsReadLimit({} as unknown as string, 'yes' as unknown as boolean)
+      .allowed,
+    false
+  );
+
   console.warn('✅ Review read limits & cursor bounds suite passed (#1961)');
 }
 

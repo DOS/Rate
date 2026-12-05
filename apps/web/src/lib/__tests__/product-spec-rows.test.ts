@@ -321,7 +321,8 @@ function testValueLanguage() {
   assert.equal(rowOf('LTPO OLED')?.lang, undefined);
   assert.equal(rowOf('Sạc nhanh 35W, pin trâu')?.lang, 'vi');
   // Values from the key specs fallback and a reverse-charging sentence too.
-  assert.equal(rowOf('Reverse wireless charging 4.5W')?.lang, 'en');
+  // The kept English sentence only gains the Czech decimal comma.
+  assert.equal(rowOf('Reverse wireless charging 4,5W')?.lang, 'en');
   assert.equal(rowOf('Up to 20 hours of video playback')?.lang, 'en');
   // Each row keeps its own language: the translated loudspeaker row is not
   // marked because another row's source text reads the same.

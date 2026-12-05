@@ -1,3 +1,5 @@
+import { getCategoryFilterSchema } from './category-filters';
+
 /**
  * Which messages each route sends to Client Components (DOS/Rate#736).
  * Server Components read the full catalog through getTranslations; the
@@ -17,6 +19,19 @@ const PRICE_WATCH_BUTTON_PICKS = [
   'watchlist.unwatchBtn',
   'watchlist.viewWatchlistLink',
   'watchlist.saveTargetBtn',
+] as const;
+
+// The only `merchants` keys a Client Component reads on a merchant profile:
+// MerchantShareAuditButton (labels, share buttons, Markdown audit lines).
+// The rest of the namespace (meta, directory and section copy) is read by
+// Server Components, so the profile page does not ship it (DOS/Rate#2838).
+const MERCHANT_PROFILE_PICKS = [
+  'merchants.md*',
+  'merchants.share*',
+  'merchants.officialMallLabel',
+  'merchants.standardShopLabel',
+  'merchants.riskReviewLabel',
+  'merchants.reviewRiskNoDataShort',
 ] as const;
 
 const PRODUCT_DETAIL_PICKS = [
@@ -72,7 +87,7 @@ export const CLIENT_MESSAGE_SCOPES = {
     'productDetail.offersDiscontinued*',
   ],
   merchants: ['merchants'],
-  merchantProfile: ['merchants', 'analyzerCopy'],
+  merchantProfile: [...MERCHANT_PROFILE_PICKS, 'analyzerCopy'],
   watchlist: ['watchlist'],
   developers: ['developers'],
   auth: ['authPortal'],
@@ -103,10 +118,21 @@ function mergeInto(target: Messages, path: string[], value: unknown) {
       : value;
 }
 
+/**
+ * The category sidebar reads `catalog.schemas.<slug>` of the category it
+ * shows, plus the shared directory names; the other categories' filter copy
+ * (about 13 KB of Vietnamese) stays on the server (DOS/Rate#2838).
+ */
+function catalogSchemaPicks(categorySlug: string): string[] {
+  const slug = getCategoryFilterSchema(categorySlug).categorySlug;
+  return ['catalog.schemas.directory*', `catalog.schemas.${slug}`];
+}
+
 /** The messages a scope needs on the client, always including `shared`. */
 export function pickClientMessages(
   messages: Messages,
-  scope: ClientMessageScope = 'shared'
+  scope: ClientMessageScope = 'shared',
+  options: { categorySlug?: string } = {}
 ): Messages {
   if (!isRecord(messages)) return {};
   const safeScope: ClientMessageScope = Object.hasOwn(
@@ -115,9 +141,14 @@ export function pickClientMessages(
   )
     ? scope
     : 'shared';
+  const scoped: string[] = [...CLIENT_MESSAGE_SCOPES[safeScope]];
   const picks = new Set<string>([
     ...CLIENT_MESSAGE_SCOPES.shared,
-    ...CLIENT_MESSAGE_SCOPES[safeScope],
+    ...(safeScope === 'catalog' && typeof options.categorySlug === 'string'
+      ? scoped
+          .filter((pick) => pick !== 'catalog.schemas')
+          .concat(catalogSchemaPicks(options.categorySlug))
+      : scoped),
   ]);
   const out: Messages = {};
   for (const pick of picks) {
