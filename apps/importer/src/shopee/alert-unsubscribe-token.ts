@@ -20,8 +20,48 @@ const DOMAIN_LABEL_RE = /^[a-z0-9-]+$/;
 const TLD_ALPHA_RE = /^[a-z]{2,63}$/;
 const TLD_PUNYCODE_RE = /^xn--[a-z0-9-]{2,59}$/;
 const EXPECTED_PAYLOAD_KEYS = new Set(['v', 'aid', 'email', 'mid', 'iat', 'exp']);
-const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'toLocaleString',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+]);
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
 
 export interface AlertUnsubscribeTokenPayload {
   readonly v: 1;
@@ -73,7 +113,15 @@ function isWellFormedUtf16(value: string): boolean {
  * Returns `null` if malformed, oversized, or containing control characters / lone surrogates.
  */
 export function normalizeAlertSubscriberEmail(raw: unknown): string | null {
-  if (typeof raw !== 'string' || raw.length > 320 || !isWellFormedUtf16(raw)) return null;
+  if (
+    typeof raw !== 'string' ||
+    raw.length < 3 ||
+    raw.length > 320 ||
+    /\p{Cc}/u.test(raw) ||
+    !isWellFormedUtf16(raw)
+  ) {
+    return null;
+  }
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed || trimmed.length < 3 || trimmed.length > 254) return null;
   if (/[\s\p{Cc}]/u.test(trimmed)) return null;
@@ -163,21 +211,22 @@ export function signAlertUnsubscribeToken(
   secret: string
 ): string {
   const keyBytes = assertValidAlertUnsubscribeSecret(secret);
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('Token input must be an object.');
+  if (!isPlainRecord(input)) {
+    throw new Error('Token input must be a plain object.');
   }
 
-  const aid = normalizeStrictUuid(input.alertId, 'alertId');
-  const mid = normalizeStrictUuid(input.masterProductId, 'masterProductId');
-  const normalizedLowerEmail = normalizeAlertSubscriberEmail(input.email);
+  const aid = normalizeStrictUuid(ownProp(input, 'alertId'), 'alertId');
+  const mid = normalizeStrictUuid(ownProp(input, 'masterProductId'), 'masterProductId');
+  const normalizedLowerEmail = normalizeAlertSubscriberEmail(ownProp(input, 'email'));
   if (!normalizedLowerEmail) {
     throw new Error('Invalid subscriber email for alert unsubscribe token.');
   }
 
-  const issuedAtUnixSec =
-    input.issuedAtUnixSec === undefined ? Math.floor(Date.now() / 1000) : input.issuedAtUnixSec;
+  const rawIssuedAt = ownProp(input, 'issuedAtUnixSec');
+  const issuedAtUnixSec = rawIssuedAt === undefined ? Math.floor(Date.now() / 1000) : rawIssuedAt;
   if (
     typeof issuedAtUnixSec !== 'number' ||
+    !Number.isFinite(issuedAtUnixSec) ||
     !Number.isSafeInteger(issuedAtUnixSec) ||
     issuedAtUnixSec <= 0 ||
     issuedAtUnixSec + ALERT_UNSUBSCRIBE_TTL_SECONDS > Number.MAX_SAFE_INTEGER
@@ -214,8 +263,11 @@ export function verifyAlertUnsubscribeToken(
 ): VerifyAlertUnsubscribeTokenResult {
   const keyBytes = assertValidAlertUnsubscribeSecret(secret);
 
-  const nowUnixSec =
-    options?.nowUnixSec === undefined ? Math.floor(Date.now() / 1000) : options.nowUnixSec;
+  if (!isPlainRecord(options)) {
+    throw new Error('Verify options must be a plain object.');
+  }
+  const rawNowUnixSec = ownProp(options, 'nowUnixSec');
+  const nowUnixSec = rawNowUnixSec === undefined ? Math.floor(Date.now() / 1000) : rawNowUnixSec;
   if (typeof nowUnixSec !== 'number' || !Number.isFinite(nowUnixSec)) {
     throw new Error('nowUnixSec must be a finite number.');
   }
@@ -224,6 +276,7 @@ export function verifyAlertUnsubscribeToken(
     typeof token !== 'string' ||
     token.length === 0 ||
     token.length > MAX_ALERT_UNSUBSCRIBE_TOKEN_LENGTH ||
+    /[\s\p{Cc}]/u.test(token) ||
     !isWellFormedUtf16(token)
   ) {
     return { ok: false, reason: 'malformed_token' };
@@ -257,75 +310,96 @@ export function verifyAlertUnsubscribeToken(
   }
 
   const payloadBytes = Buffer.from(payloadB64, 'base64url');
-  if (payloadBytes.toString('base64url') !== payloadB64) {
+  if (payloadBytes.byteLength === 0 || payloadBytes.toString('base64url') !== payloadB64) {
     return { ok: false, reason: 'invalid_payload' };
   }
 
+  let rawJson: string;
   let parsed: unknown;
+  let hasUnsafeKey = false;
+  let parsedMemberCount = 0;
   try {
-    const rawJson = FATAL_UTF8_DECODER.decode(payloadBytes);
-    let hasUnsafeKey = false;
+    rawJson = FATAL_UTF8_DECODER.decode(payloadBytes);
+    if (!rawJson || rawJson.length > MAX_ALERT_UNSUBSCRIBE_TOKEN_LENGTH) {
+      return { ok: false, reason: 'invalid_payload' };
+    }
     parsed = JSON.parse(rawJson, (key, value: unknown) => {
-      if (UNSAFE_JSON_KEYS.has(key)) {
+      if (key !== '') {
+        parsedMemberCount += 1;
+      }
+      if (isUnsafeObjectKey(key)) {
         hasUnsafeKey = true;
         return undefined;
       }
       return value;
     });
-    if (hasUnsafeKey) {
-      return { ok: false, reason: 'invalid_payload' };
-    }
   } catch {
     return { ok: false, reason: 'invalid_payload' };
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (hasUnsafeKey || parsedMemberCount !== EXPECTED_PAYLOAD_KEYS.size || !isPlainRecord(parsed)) {
     return { ok: false, reason: 'invalid_payload' };
   }
 
-  const obj = parsed as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (keys.length !== EXPECTED_PAYLOAD_KEYS.size || keys.some(k => !EXPECTED_PAYLOAD_KEYS.has(k))) {
-    return { ok: false, reason: 'invalid_payload' };
-  }
-
-  if (obj.v !== ALERT_UNSUBSCRIBE_TOKEN_VERSION) {
-    return { ok: false, reason: 'invalid_payload' };
-  }
-  if (typeof obj.aid !== 'string' || !STRICT_UUID_REGEX.test(obj.aid)) {
-    return { ok: false, reason: 'invalid_payload' };
-  }
-  if (typeof obj.mid !== 'string' || !STRICT_UUID_REGEX.test(obj.mid)) {
-    return { ok: false, reason: 'invalid_payload' };
-  }
-  const normalizedEmail = normalizeAlertSubscriberEmail(obj.email);
-  if (!normalizedEmail || obj.email !== normalizedEmail) {
-    return { ok: false, reason: 'invalid_payload' };
-  }
+  const keys = Object.keys(parsed);
   if (
-    typeof obj.iat !== 'number' ||
-    !Number.isSafeInteger(obj.iat) ||
-    obj.iat <= 0 ||
-    typeof obj.exp !== 'number' ||
-    !Number.isSafeInteger(obj.exp) ||
-    obj.exp <= obj.iat
+    keys.length !== EXPECTED_PAYLOAD_KEYS.size ||
+    keys.some(k => isUnsafeObjectKey(k) || !EXPECTED_PAYLOAD_KEYS.has(k))
   ) {
     return { ok: false, reason: 'invalid_payload' };
   }
 
-  if (nowUnixSec > obj.exp) {
+  const v = ownProp(parsed, 'v');
+  const aid = ownProp(parsed, 'aid');
+  const mid = ownProp(parsed, 'mid');
+  const email = ownProp(parsed, 'email');
+  const iat = ownProp(parsed, 'iat');
+  const exp = ownProp(parsed, 'exp');
+
+  if (v !== ALERT_UNSUBSCRIBE_TOKEN_VERSION) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  if (typeof aid !== 'string' || !STRICT_UUID_REGEX.test(aid)) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  if (typeof mid !== 'string' || !STRICT_UUID_REGEX.test(mid)) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  const normalizedEmail = normalizeAlertSubscriberEmail(email);
+  if (!normalizedEmail || email !== normalizedEmail) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  if (
+    typeof iat !== 'number' ||
+    !Number.isFinite(iat) ||
+    !Number.isSafeInteger(iat) ||
+    iat <= 0 ||
+    typeof exp !== 'number' ||
+    !Number.isFinite(exp) ||
+    !Number.isSafeInteger(exp) ||
+    exp <= iat
+  ) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+
+  const canonicalPayload: AlertUnsubscribeTokenPayload = {
+    v: 1,
+    aid: aid.toLowerCase(),
+    email: normalizedEmail,
+    mid: mid.toLowerCase(),
+    iat,
+    exp,
+  };
+  if (rawJson.replace(/[\t\n\r ]+/g, '').length !== JSON.stringify(canonicalPayload).length) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+
+  if (nowUnixSec > exp) {
     return { ok: false, reason: 'expired_token' };
   }
 
   return {
     ok: true,
-    payload: {
-      v: 1,
-      aid: obj.aid.toLowerCase(),
-      email: normalizedEmail,
-      mid: obj.mid.toLowerCase(),
-      iat: obj.iat,
-      exp: obj.exp,
-    },
+    payload: canonicalPayload,
   };
 }
