@@ -19,11 +19,111 @@ export const ITEM_MODEL_ENV = 'RATE_ITEM_MODEL';
 
 export type WebItemModelMode = 'item' | 'nullable_variant';
 
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
+const UNSAFE_OBJECT_KEYS_LOWER = new Set(
+  [...UNSAFE_OBJECT_KEYS].map((key) => key.toLowerCase())
+);
+
+function isUnsafeObjectKey(key: string): boolean {
+  return (
+    UNSAFE_OBJECT_KEYS.has(key) ||
+    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  if (isUnsafeObjectKey(key)) return undefined;
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
+  return Object.prototype.hasOwnProperty.call(arr, index);
+}
+
+function denseArrayElements(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const out: unknown[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (hasOwnIndex(value, i)) {
+      out.push(value[i]);
+    }
+  }
+  return out;
+}
+
+function copyPlainRecord(
+  record: Record<string, unknown>
+): Record<string, unknown> {
+  const entries = new Map<string, unknown>();
+  for (const key of Object.keys(record)) {
+    if (isUnsafeObjectKey(key)) continue;
+    entries.set(key, ownProp(record, key));
+  }
+  return Object.fromEntries(entries);
+}
+
+function readSafeNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || isUnsafeObjectKey(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function readFiniteNumberOrZero(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function readOwnEnv(key: string, envSource?: unknown): string | undefined {
+  let env: unknown = envSource;
+  if (env === undefined) {
+    if (typeof process === 'undefined' || process === null) {
+      return undefined;
+    }
+    env = process.env;
+  } else if (
+    (typeof process === 'undefined' ||
+      process === null ||
+      env !== process.env) &&
+    !isPlainRecord(env)
+  ) {
+    return undefined;
+  }
+  if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, key)) {
+    return undefined;
+  }
+  const value = (env as Record<string, unknown>)[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
 export function resolveWebItemModelMode(
-  raw: unknown = process.env[ITEM_MODEL_ENV]
+  raw?: unknown,
+  env?: unknown
 ): WebItemModelMode {
-  if (typeof raw !== 'string') return 'item';
-  const value = raw.trim().toLowerCase().replace(/-/g, '_');
+  const candidate = raw === undefined ? readOwnEnv(ITEM_MODEL_ENV, env) : raw;
+  if (typeof candidate !== 'string') return 'item';
+  const value = candidate.trim().toLowerCase().replace(/-/g, '_');
   return value === 'nullable_variant' ? 'nullable_variant' : 'item';
 }
 
@@ -32,9 +132,14 @@ export function resolveWebItemModelMode(
 const VARIANT_PARAM_REGEX = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 export function sanitizeVariantParam(raw: unknown): string | null {
-  const value = Array.isArray(raw) ? raw[0] : raw;
+  const value = Array.isArray(raw)
+    ? hasOwnIndex(raw, 0)
+      ? raw[0]
+      : undefined
+    : raw;
   if (typeof value !== 'string') return null;
   const clean = value.trim().toLowerCase();
+  if (isUnsafeObjectKey(clean)) return null;
   return VARIANT_PARAM_REGEX.test(clean) ? clean : null;
 }
 
@@ -62,6 +167,18 @@ function trimTrailingSlashes(value: string): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
+function normalizeRouteVariant(raw: unknown): RateItemVariant | null {
+  if (!isPlainRecord(raw)) return null;
+  const slug = readSafeNonEmptyString(ownProp(raw, 'slug'));
+  const variantKey = readSafeNonEmptyString(ownProp(raw, 'variant_key'));
+  if (!slug || !variantKey) return null;
+  const rawId = ownProp(raw, 'id');
+  if (typeof rawId === 'string' && isUnsafeObjectKey(rawId.trim())) {
+    return null;
+  }
+  return copyPlainRecord(raw) as unknown as RateItemVariant;
+}
+
 /**
  * What a product URL does under the Item model (Q1):
  * - an old variant slug 308s to `/{category}/{item-slug}?v={variant_key}`,
@@ -82,71 +199,175 @@ export function planItemRoute(input: {
    */
   itemCategoryPath?: string | null | false;
 }): ItemRoutePlan {
-  const { resolution, requestedSlug, requestedVariant, categoryBasePath } =
-    input;
-  if (!resolution) return { kind: 'not_found' };
-  if (resolution.kind === 'unlinked') return { kind: 'legacy' };
-  const { item } = resolution;
-  if (input.itemCategoryPath === false) return { kind: 'not_found' };
+  if (!isPlainRecord(input)) return { kind: 'not_found' };
+  const rawResolution = ownProp(input, 'resolution');
+  const rawRequestedSlug = ownProp(input, 'requestedSlug');
+  const rawRequestedVariant = ownProp(input, 'requestedVariant');
+  const rawCategoryBasePath = ownProp(input, 'categoryBasePath');
+  const rawItemCategoryPath = ownProp(input, 'itemCategoryPath');
+  const rawVariants = ownProp(input, 'variants');
+
+  if (
+    typeof rawRequestedSlug !== 'string' ||
+    !readSafeNonEmptyString(rawRequestedSlug)
+  ) {
+    return { kind: 'not_found' };
+  }
+  const requestedSlug = rawRequestedSlug;
+  if (typeof rawCategoryBasePath !== 'string') {
+    return { kind: 'not_found' };
+  }
+  const categoryBasePath = rawCategoryBasePath;
+  if (rawItemCategoryPath === false) return { kind: 'not_found' };
+  if (
+    rawItemCategoryPath !== undefined &&
+    rawItemCategoryPath !== null &&
+    typeof rawItemCategoryPath !== 'string'
+  ) {
+    return { kind: 'not_found' };
+  }
+  const requestedVariant =
+    typeof rawRequestedVariant === 'string' &&
+    readSafeNonEmptyString(rawRequestedVariant) !== null
+      ? rawRequestedVariant
+      : null;
+
+  if (!isPlainRecord(rawResolution)) return { kind: 'not_found' };
+  const resolutionKind = ownProp(rawResolution, 'kind');
+  if (resolutionKind === 'unlinked') return { kind: 'legacy' };
+  if (resolutionKind !== 'item' && resolutionKind !== 'variant') {
+    return { kind: 'not_found' };
+  }
+
+  const rawItem = ownProp(rawResolution, 'item');
+  if (!isPlainRecord(rawItem)) return { kind: 'not_found' };
+  const itemSlug = readSafeNonEmptyString(ownProp(rawItem, 'slug'));
+  if (!itemSlug) return { kind: 'not_found' };
+  const defaultVariantId = readSafeNonEmptyString(
+    ownProp(rawItem, 'default_variant_id')
+  );
+  const item = copyPlainRecord(rawItem) as unknown as RateItem;
+
+  const retired =
+    resolutionKind === 'variant' && ownProp(rawResolution, 'retired') === true;
+  const resolutionVariant =
+    resolutionKind === 'variant'
+      ? normalizeRouteVariant(ownProp(rawResolution, 'variant'))
+      : null;
+  if (resolutionKind === 'variant' && !resolutionVariant) {
+    return { kind: 'not_found' };
+  }
+
   // An Item lives under its own category: `/tablets/<phone-item>` and an old
   // variant URL under another category 308 there (design doc 5.1,
   // DOS/Rate#1281). Without a category the requested one is kept.
-  const ownBase = trimTrailingSlashes(
-    input.itemCategoryPath || categoryBasePath
-  );
+  const itemCategoryStr =
+    typeof rawItemCategoryPath === 'string' ? rawItemCategoryPath : '';
+  const ownBase = trimTrailingSlashes(itemCategoryStr || categoryBasePath);
   // An Item asked for by a slug it had before a re-key (`metadata.previous_slugs`,
   // DOS/Rate#2279): its current URL, without `?v=` (the old slug named the whole
   // Item). A current Item slug always equals the requested one.
-  if (resolution.kind === 'item' && item.slug !== requestedSlug) {
+  if (resolutionKind === 'item' && itemSlug !== requestedSlug) {
     return {
       kind: 'redirect',
-      to: `${ownBase}/${encodeURIComponent(item.slug)}`,
+      to: `${ownBase}/${encodeURIComponent(itemSlug)}`,
     };
   }
-  if (resolution.kind === 'variant' && item.slug !== requestedSlug) {
-    const base = ownBase;
-    const itemUrl = `${base}/${encodeURIComponent(item.slug)}`;
+  if (
+    resolutionKind === 'variant' &&
+    resolutionVariant &&
+    itemSlug !== requestedSlug
+  ) {
+    const itemUrl = `${ownBase}/${encodeURIComponent(itemSlug)}`;
     // A retired size (an archived `unknown`) is no size to preselect.
+    const variantKey = readSafeNonEmptyString(
+      ownProp(
+        resolutionVariant as unknown as Record<string, unknown>,
+        'variant_key'
+      )
+    );
+    if (!retired && !variantKey) return { kind: 'not_found' };
     return {
       kind: 'redirect',
-      to: resolution.retired
-        ? itemUrl
-        : `${itemUrl}?v=${encodeURIComponent(resolution.variant.variant_key)}`,
+      to: retired ? itemUrl : `${itemUrl}?v=${encodeURIComponent(variantKey!)}`,
     };
   }
   if (ownBase !== trimTrailingSlashes(categoryBasePath)) {
     // The server never reads `?v=`, so a wrong-category Item URL keeps the
     // size it names only when it was an old variant slug.
-    const keepSize = resolution.kind === 'variant' && !resolution.retired;
+    const keepSize = resolutionKind === 'variant' && !retired;
+    const variantKey =
+      keepSize && resolutionVariant
+        ? readSafeNonEmptyString(
+            ownProp(
+              resolutionVariant as unknown as Record<string, unknown>,
+              'variant_key'
+            )
+          )
+        : null;
+    if (keepSize && !variantKey) return { kind: 'not_found' };
     return {
       kind: 'redirect',
-      to: `${ownBase}/${encodeURIComponent(item.slug)}${
-        keepSize
-          ? `?v=${encodeURIComponent(resolution.variant.variant_key)}`
-          : ''
+      to: `${ownBase}/${encodeURIComponent(itemSlug)}${
+        keepSize && variantKey ? `?v=${encodeURIComponent(variantKey)}` : ''
       }`,
     };
   }
-  const variants = input.variants;
+
+  if (!Array.isArray(rawVariants)) {
+    return { kind: 'not_found' };
+  }
+  const variants: RateItemVariant[] = [];
+  for (const entry of denseArrayElements(rawVariants)) {
+    const normalized = normalizeRouteVariant(entry);
+    if (normalized) {
+      variants.push(normalized);
+    }
+  }
+
   const chosen =
-    (resolution.kind === 'variant' && !resolution.retired
-      ? resolution.variant
-      : null) ??
+    (resolutionKind === 'variant' && !retired ? resolutionVariant : null) ??
     (requestedVariant
-      ? variants.find((v) => v.variant_key === requestedVariant)
+      ? variants.find(
+          (v) =>
+            ownProp(v as unknown as Record<string, unknown>, 'variant_key') ===
+            requestedVariant
+        )
       : undefined) ??
     // The Item's default size while it has a price, else the first priced
     // size, so the first view never says "sold out" beside a "from" price.
-    variants.find((v) => v.id === item.default_variant_id && v.min_price > 0) ??
-    variants.find((v) => v.min_price > 0) ??
-    variants.find((v) => v.id === item.default_variant_id) ??
-    variants[0];
+    variants.find((v) => {
+      const rec = v as unknown as Record<string, unknown>;
+      const vid = readSafeNonEmptyString(ownProp(rec, 'id'));
+      const minPrice = readFiniteNumberOrZero(ownProp(rec, 'min_price'));
+      return (
+        defaultVariantId !== null && vid === defaultVariantId && minPrice > 0
+      );
+    }) ??
+    variants.find((v) => {
+      const rec = v as unknown as Record<string, unknown>;
+      return readFiniteNumberOrZero(ownProp(rec, 'min_price')) > 0;
+    }) ??
+    variants.find((v) => {
+      const rec = v as unknown as Record<string, unknown>;
+      const vid = readSafeNonEmptyString(ownProp(rec, 'id'));
+      return defaultVariantId !== null && vid === defaultVariantId;
+    }) ??
+    (hasOwnIndex(variants, 0) ? variants[0] : undefined);
   if (!chosen) return { kind: 'not_found' };
+
+  const chosenRecord = chosen as unknown as Record<string, unknown>;
+  const chosenSlug = readSafeNonEmptyString(ownProp(chosenRecord, 'slug'));
+  const chosenKey = readSafeNonEmptyString(
+    ownProp(chosenRecord, 'variant_key')
+  );
+  if (!chosenSlug || !chosenKey) return { kind: 'not_found' };
+
   return {
     kind: 'render',
-    variantSlug: chosen.slug,
-    itemSlug: item.slug,
-    variantKey: chosen.variant_key,
+    variantSlug: chosenSlug,
+    itemSlug,
+    variantKey: chosenKey,
     item,
     variants,
   };
@@ -163,7 +384,10 @@ const trailingVariant = new RegExp(ITEM_VARIANT_SLUG_SUFFIX + '$', 'i');
  * revalidation.
  */
 export function itemSlugFromVariantSlug(slug: string): string {
-  const clean = String(slug ?? '').trim();
+  if (typeof slug !== 'string') return '';
+  const clean = slug.trim();
+  if (!clean || isUnsafeObjectKey(clean)) return '';
   const stripped = clean.replace(trailingVariant, '');
-  return stripped || clean;
+  const result = stripped || clean;
+  return isUnsafeObjectKey(result) ? '' : result;
 }
