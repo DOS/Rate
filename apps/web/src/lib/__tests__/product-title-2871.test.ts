@@ -148,6 +148,18 @@ function main() {
   assert.match(bio, /\bBio\b/, bio);
   assert.notEqual(bio, fish);
 
+  // Unaccented Vietnamese tokens left behind by a dropped accented phrase go too.
+  assert.equal(
+    sib('Nature Made Bio Sữa ong chúa Hộp 100 viên', 'Nature Made').includes(
+      'ong'
+    ),
+    false
+  );
+  assert.equal(
+    sib('Nature Made Bio Sữa ong chúa Hộp 100 viên', 'Nature Made'),
+    'Nature Made Bio 100 pcs'
+  );
+
   // Linear on long adversarial names (< 300 ms).
   for (const run of [
     'viên '.repeat(20_000),
