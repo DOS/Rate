@@ -7,36 +7,227 @@ import type { RateSupabaseClient } from './types.js';
 
 const logger = createImporterLogger('PlaceIdentity');
 const PAGE_SIZE = 1000;
+const MAX_PAGES = 10_000;
 const ID_BATCH = 100;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
 
 type Row = Record<string, unknown>;
-type Page = PromiseLike<{ data: Row[] | null; error: { message: string } | null }>;
 
-async function readAll(label: string, page: (from: number, to: number) => Page): Promise<Row[]> {
-  const out: Row[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await page(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Failed to read ${label}: ${error.message}`);
-    const rows = data ?? [];
-    out.push(...rows);
-    if (rows.length < PAGE_SIZE) return out;
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
   }
 }
 
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callChainMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase query builder method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(query: unknown): Promise<unknown> {
+  if (query instanceof Promise) {
+    return await query;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (value: unknown) => unknown, onRejected: (reason: unknown) => unknown) => unknown
+  >(query, 'then');
+  if (!thenFn) {
+    throw new Error('Supabase query builder method "then" is not available');
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (!rawError) return null;
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function normalizeQueryResponse(rawRes: unknown): {
+  data: Row[];
+  rawLength: number;
+  error: { message: string } | null;
+} {
+  if (typeof rawRes !== 'object' || rawRes === null || Array.isArray(rawRes)) {
+    return { data: [], rawLength: 0, error: { message: 'invalid Supabase response' } };
+  }
+  const errorMessage = readSupabaseErrorMessage(ownProp(rawRes, 'error'));
+  if (errorMessage !== null) {
+    return { data: [], rawLength: 0, error: { message: errorMessage } };
+  }
+  const rawElements = denseArrayElements(ownProp(rawRes, 'data'));
+  return {
+    data: rawElements.filter(isPlainRecord),
+    rawLength: rawElements.length,
+    error: null,
+  };
+}
+
+async function readAll(label: string, page: (from: number, to: number) => unknown): Promise<Row[]> {
+  const out: Row[] = [];
+  for (let pageIndex = 0, from = 0; pageIndex < MAX_PAGES; pageIndex += 1, from += PAGE_SIZE) {
+    const rawRes = await awaitQueryResult(page(from, from + PAGE_SIZE - 1));
+    const { data, rawLength, error } = normalizeQueryResponse(rawRes);
+    if (error) throw new Error(`Failed to read ${label}: ${error.message}`);
+    out.push(...data);
+    if (rawLength < PAGE_SIZE) return out;
+  }
+  throw new Error(`Failed to read ${label}: exceeded maximum page limit (${MAX_PAGES})`);
+}
+
+const strProp = (row: unknown, key: string): string => {
+  const value = ownProp(row, key);
+  return typeof value === 'string' && !/\p{Cc}/u.test(value) ? value : '';
+};
+
+const textProp = (row: unknown, key: string): string => {
+  const value = ownProp(row, key);
+  return typeof value === 'string' ? value.replace(/\p{Cc}+/gu, '') : '';
+};
+
+const strOrNullProp = (row: unknown, key: string): string | null => {
+  const value = ownProp(row, key);
+  return typeof value === 'string' && !/\p{Cc}/u.test(value) && value !== '' ? value : null;
+};
+
+const textOrNullProp = (row: unknown, key: string): string | null => {
+  const value = ownProp(row, key);
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/\p{Cc}+/gu, '');
+  return cleaned !== '' ? cleaned : null;
+};
 
 function toIdentityRow(master: Row, detail: Row): PlaceIdentityRow {
   return {
-    id: str(master.id),
-    modelKey: str(master.model_key),
-    slug: str(master.slug),
-    name: str(master.name),
-    categoryId: str(master.category_id),
-    provinceCode: str(detail.province_code),
-    address: strOrNull(detail.address),
-    geohash7: strOrNull(detail.geohash7),
-    createdAt: str(master.created_at),
+    id: strProp(master, 'id'),
+    modelKey: strProp(master, 'model_key'),
+    slug: strProp(master, 'slug'),
+    name: textProp(master, 'name'),
+    categoryId: strProp(master, 'category_id'),
+    provinceCode: strProp(detail, 'province_code'),
+    address: textOrNullProp(detail, 'address'),
+    geohash7: strOrNullProp(detail, 'geohash7'),
+    createdAt: strProp(master, 'created_at'),
   };
 }
 
@@ -47,23 +238,31 @@ const DETAIL_COLUMNS = 'master_id, province_code, address, geohash7';
 export async function readPublishedPlaceIdentityRows(
   supabase: RateSupabaseClient
 ): Promise<PlaceIdentityRow[]> {
-  const masters = await readAll('place masters', (from, to) =>
-    supabase
-      .from('master_products')
-      .select(MASTER_COLUMNS)
-      .eq('status', 'published')
-      .eq('entity_type', 'place')
-      .order('id')
-      .range(from, to)
-  );
-  const details = await readAll('place_details', (from, to) =>
-    supabase.from('place_details').select(DETAIL_COLUMNS).order('master_id').range(from, to)
-  );
-  const detailByMaster = new Map(details.map(d => [str(d.master_id), d]));
+  const masters = await readAll('place masters', (from, to) => {
+    const q1 = callChainMethod(supabase, 'from', 'master_products');
+    const q2 = callChainMethod(q1, 'select', MASTER_COLUMNS);
+    const q3 = callChainMethod(q2, 'eq', 'status', 'published');
+    const q4 = callChainMethod(q3, 'eq', 'entity_type', 'place');
+    const q5 = callChainMethod(q4, 'order', 'id');
+    return callChainMethod(q5, 'range', from, to);
+  });
+  const details = await readAll('place_details', (from, to) => {
+    const q1 = callChainMethod(supabase, 'from', 'place_details');
+    const q2 = callChainMethod(q1, 'select', DETAIL_COLUMNS);
+    const q3 = callChainMethod(q2, 'order', 'master_id');
+    return callChainMethod(q3, 'range', from, to);
+  });
+  const detailByMaster = new Map<string, Row>();
+  for (const detail of details) {
+    const masterId = strProp(detail, 'master_id');
+    if (masterId !== '') detailByMaster.set(masterId, detail);
+  }
   const rows: PlaceIdentityRow[] = [];
-  for (const m of masters) {
-    const d = detailByMaster.get(str(m.id));
-    if (d) rows.push(toIdentityRow(m, d));
+  for (const master of masters) {
+    const id = strProp(master, 'id');
+    if (id === '') continue;
+    const detail = detailByMaster.get(id);
+    if (detail) rows.push(toIdentityRow(master, detail));
   }
   return rows;
 }
@@ -78,32 +277,46 @@ export async function warnPlaceIdentityDuplicates(
   masterId: string,
   address: string | null | undefined
 ): Promise<string[]> {
-  if (!address || address.trim() === '') return [];
+  if (typeof masterId !== 'string' || masterId.trim() === '' || /\p{Cc}/u.test(masterId)) {
+    return [];
+  }
+  if (typeof address !== 'string' || address.replace(/\p{Cc}+/gu, '').trim() === '') {
+    return [];
+  }
   try {
-    const siblings = await readAll('place_details by address', (from, to) =>
-      supabase
-        .from('place_details')
-        .select(DETAIL_COLUMNS)
-        .eq('address', address)
-        .order('master_id')
-        .range(from, to)
-    );
-    const ids = [...new Set(siblings.map(s => str(s.master_id)))];
+    const siblings = await readAll('place_details by address', (from, to) => {
+      const q1 = callChainMethod(supabase, 'from', 'place_details');
+      const q2 = callChainMethod(q1, 'select', DETAIL_COLUMNS);
+      const q3 = callChainMethod(q2, 'eq', 'address', address);
+      const q4 = callChainMethod(q3, 'order', 'master_id');
+      return callChainMethod(q4, 'range', from, to);
+    });
+    const ids = [...new Set(siblings.map(s => strProp(s, 'master_id')).filter(id => id !== ''))];
     if (!ids.includes(masterId) || ids.length < 2) return [];
     const masters: Row[] = [];
     for (let i = 0; i < ids.length; i += ID_BATCH) {
       const batch = ids.slice(i, i + ID_BATCH);
-      const { data, error } = await supabase
-        .from('master_products')
-        .select(`${MASTER_COLUMNS}, status`)
-        .in('id', batch);
+      const q1 = callChainMethod(supabase, 'from', 'master_products');
+      const q2 = callChainMethod(q1, 'select', `${MASTER_COLUMNS}, status`);
+      const q3 = callChainMethod(q2, 'in', 'id', batch);
+      const rawRes = await awaitQueryResult(q3);
+      const { data, error } = normalizeQueryResponse(rawRes);
       if (error) throw new Error(error.message);
-      masters.push(...((data ?? []) as Row[]));
+      masters.push(...data);
     }
-    const detailByMaster = new Map(siblings.map(d => [str(d.master_id), d]));
+    const detailByMaster = new Map<string, Row>();
+    for (const detail of siblings) {
+      const id = strProp(detail, 'master_id');
+      if (id !== '') detailByMaster.set(id, detail);
+    }
+    const emptyDetail = Object.create(null) as Row;
     const rows = masters
-      .filter(m => str(m.status) === 'published' || str(m.id) === masterId)
-      .map(m => toIdentityRow(m, detailByMaster.get(str(m.id)) ?? {}));
+      .filter(m => {
+        const id = strProp(m, 'id');
+        if (id === '') return false;
+        return strProp(m, 'status') === 'published' || id === masterId;
+      })
+      .map(m => toIdentityRow(m, detailByMaster.get(strProp(m, 'id')) ?? emptyDetail));
     const subject = rows.find(r => r.id === masterId);
     if (!subject) return [];
     const matches = findPlaceIdentityMatches(subject, rows);

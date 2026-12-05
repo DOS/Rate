@@ -15,6 +15,82 @@
 
 import { resolveProvinceCodeFromAddress, UNRESOLVED_PLACE_PROVINCE } from './place-province.js';
 
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
 export interface PlaceIdentityRow {
   readonly id: string;
   readonly modelKey: string;
@@ -30,11 +106,78 @@ export interface PlaceIdentityRow {
 /** The province code of a place whose province was not resolved. */
 export const UNRESOLVED_PROVINCE_CODE = UNRESOLVED_PLACE_PROVINCE;
 
-const foldForIdentity = (text: string | null | undefined): string =>
-  (text ?? '')
+const foldForIdentity = (text: unknown): string => {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/\p{Cc}+/gu, '')
     .normalize('NFC')
     .toLowerCase()
     .replace(/[^a-z0-9à-ỹ]+/g, '');
+};
+
+function readPlaceIdentityRow(raw: unknown): PlaceIdentityRow | null {
+  if (!isPlainRecord(raw)) return null;
+
+  const rawId = ownProp(raw, 'id');
+  if (typeof rawId !== 'string' || rawId.trim() === '' || /\p{Cc}/u.test(rawId)) {
+    return null;
+  }
+
+  const rawModelKey = ownProp(raw, 'modelKey');
+  const rawSlug = ownProp(raw, 'slug');
+  const rawName = ownProp(raw, 'name');
+  const rawCategoryId = ownProp(raw, 'categoryId');
+  const rawProvinceCode = ownProp(raw, 'provinceCode');
+  const rawAddress = ownProp(raw, 'address');
+  const rawGeohash7 = ownProp(raw, 'geohash7');
+  const rawCreatedAt = ownProp(raw, 'createdAt');
+
+  if (
+    typeof rawModelKey !== 'string' ||
+    /\p{Cc}/u.test(rawModelKey) ||
+    typeof rawSlug !== 'string' ||
+    /\p{Cc}/u.test(rawSlug) ||
+    typeof rawName !== 'string' ||
+    typeof rawCategoryId !== 'string' ||
+    /\p{Cc}/u.test(rawCategoryId) ||
+    typeof rawProvinceCode !== 'string' ||
+    /\p{Cc}/u.test(rawProvinceCode) ||
+    typeof rawCreatedAt !== 'string' ||
+    /\p{Cc}/u.test(rawCreatedAt)
+  ) {
+    return null;
+  }
+
+  let address: string | null;
+  if (rawAddress === null || rawAddress === undefined) {
+    address = null;
+  } else if (typeof rawAddress === 'string') {
+    address = rawAddress.replace(/\p{Cc}+/gu, '');
+  } else {
+    return null;
+  }
+
+  let geohash7: string | null;
+  if (rawGeohash7 === null || rawGeohash7 === undefined) {
+    geohash7 = null;
+  } else if (typeof rawGeohash7 === 'string' && !/\p{Cc}/u.test(rawGeohash7)) {
+    geohash7 = rawGeohash7 === '' ? null : rawGeohash7;
+  } else {
+    return null;
+  }
+
+  return {
+    id: rawId,
+    modelKey: rawModelKey,
+    slug: rawSlug,
+    name: rawName.replace(/\p{Cc}+/gu, ''),
+    categoryId: rawCategoryId,
+    provinceCode: rawProvinceCode,
+    address,
+    geohash7,
+    createdAt: rawCreatedAt,
+  };
+}
 
 /**
  * `<normalised name>|<normalised address>`, or null when the name or the address is empty:
@@ -82,8 +225,11 @@ const isResolved = (row: PlaceIdentityRow): boolean =>
 
 /** The master that stays: a resolved province first, then the oldest, then the slug. */
 export function pickPlaceSurvivor(rows: readonly PlaceIdentityRow[]): PlaceIdentityRow {
-  if (rows.length === 0) throw new Error('pickPlaceSurvivor needs at least one row');
-  return [...rows].sort(
+  const validRows = denseArrayElements(rows)
+    .map(readPlaceIdentityRow)
+    .filter((row): row is PlaceIdentityRow => row !== null);
+  if (validRows.length === 0) throw new Error('pickPlaceSurvivor needs at least one row');
+  return [...validRows].sort(
     (a, b) =>
       Number(isResolved(b)) - Number(isResolved(a)) ||
       (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) ||
@@ -97,21 +243,25 @@ export function pickPlaceSurvivor(rows: readonly PlaceIdentityRow[]): PlaceIdent
  * two different geohashes: same text, but not provably the same place.
  */
 export function planPlaceDuplicateMerges(rows: readonly PlaceIdentityRow[]): PlaceMergePlan {
-  const byIdentity = new Map<string, PlaceIdentityRow[]>();
-  for (const row of rows) {
+  const validRows = denseArrayElements(rows)
+    .map(readPlaceIdentityRow)
+    .filter((row): row is PlaceIdentityRow => row !== null);
+  const byIdentity = new Map<string, { identity: string; members: PlaceIdentityRow[] }>();
+  for (const row of validRows) {
     const identity = placeIdentityKey(row.name, row.address);
     if (identity === null) continue;
     const key = `${row.categoryId}|${identity}`;
-    const list = byIdentity.get(key);
-    if (list) list.push(row);
-    else byIdentity.set(key, [row]);
+    const entry = byIdentity.get(key);
+    if (entry) entry.members.push(row);
+    else byIdentity.set(key, { identity, members: [row] });
   }
   const groups: PlaceDuplicateGroup[] = [];
   const pairs: PlaceMergePair[] = [];
   const skipped: SkippedPlaceGroup[] = [];
-  for (const [key, members] of [...byIdentity.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  for (const [, { identity, members }] of [...byIdentity.entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )) {
     if (members.length < 2) continue;
-    const identity = key.slice(key.indexOf('|') + 1);
     const slugs = members.map(m => m.slug).sort();
     const provinces = new Set(members.filter(isResolved).map(m => m.provinceCode));
     if (provinces.size > 1) {
@@ -148,7 +298,7 @@ export function planPlaceDuplicateMerges(rows: readonly PlaceIdentityRow[]): Pla
     const survivor = pickPlaceSurvivor(members);
     const duplicates = members
       .filter(m => m.id !== survivor.id)
-      .sort((a, b) => (a.slug < b.slug ? -1 : 1));
+      .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
     groups.push({ identity, survivor, duplicates });
     for (const dup of duplicates) {
       pairs.push({
@@ -171,13 +321,18 @@ export function findPlaceIdentityMatches(
   subject: PlaceIdentityRow,
   others: readonly PlaceIdentityRow[]
 ): PlaceIdentityRow[] {
-  const identity = placeIdentityKey(subject.name, subject.address);
+  const validSubject = readPlaceIdentityRow(subject);
+  if (!validSubject) return [];
+  const identity = placeIdentityKey(validSubject.name, validSubject.address);
   if (identity === null) return [];
-  return others.filter(
+  const validOthers = denseArrayElements(others)
+    .map(readPlaceIdentityRow)
+    .filter((row): row is PlaceIdentityRow => row !== null);
+  return validOthers.filter(
     o =>
-      o.id !== subject.id &&
-      o.categoryId === subject.categoryId &&
+      o.id !== validSubject.id &&
+      o.categoryId === validSubject.categoryId &&
       placeIdentityKey(o.name, o.address) === identity &&
-      !(o.geohash7 && subject.geohash7 && o.geohash7 !== subject.geohash7)
+      !(o.geohash7 && validSubject.geohash7 && o.geohash7 !== validSubject.geohash7)
   );
 }
