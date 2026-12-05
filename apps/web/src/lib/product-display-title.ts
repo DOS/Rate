@@ -99,6 +99,27 @@ export type LocalizedDisplayNames = Readonly<Record<FormatLocale, string>>;
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function readOwnProp(container: unknown, key: string): unknown {
+  return isPlainRecord(container) ? ownProp(container, key) : undefined;
+}
+
+function readOwnRecord(
+  container: unknown,
+  key: string
+): Record<string, unknown> | undefined {
+  const value = readOwnProp(container, key);
+  return isPlainRecord(value) ? value : undefined;
+}
+
+function readOwnString(container: unknown, key: string): string {
+  const value = readOwnProp(container, key);
+  return typeof value === 'string' ? value : '';
+}
+
 function lookupOwn<T>(
   table: Readonly<Record<string, T>>,
   key: string
@@ -341,15 +362,13 @@ function resolveCategorySlugByPredicate<T extends string>(
   categorySlugOverride: string | null | undefined,
   predicate: (slug: string) => slug is T
 ): T | null {
+  const specs = readOwnRecord(product, 'specifications');
+  const meta = readOwnRecord(product, 'metadata');
   const candidates: unknown[] = [
     categorySlugOverride,
-    product?.category_slug,
-    isPlainRecord(product?.specifications)
-      ? product?.specifications.category_slug
-      : undefined,
-    isPlainRecord(product?.metadata)
-      ? product?.metadata.category_slug
-      : undefined,
+    readOwnProp(product, 'category_slug'),
+    specs ? ownProp(specs, 'category_slug') : undefined,
+    meta ? ownProp(meta, 'category_slug') : undefined,
   ];
   for (const candidate of candidates) {
     const clean = normalizeCategorySlug(candidate);
@@ -428,11 +447,14 @@ export function inferTvInchFromModelCode(
 function readMergedCustomFields(
   product: ProductDisplayTitleInput
 ): CustomFields {
-  const specCustom = isPlainRecord(product.specifications)
-    ? sanitizeCustomFields(product.specifications.custom_fields)
+  if (!isPlainRecord(product)) return {};
+  const specs = readOwnRecord(product, 'specifications');
+  const meta = readOwnRecord(product, 'metadata');
+  const specCustom = specs
+    ? sanitizeCustomFields(ownProp(specs, 'custom_fields'))
     : undefined;
-  const metaCustom = isPlainRecord(product.metadata)
-    ? sanitizeCustomFields(product.metadata.custom_fields)
+  const metaCustom = meta
+    ? sanitizeCustomFields(ownProp(meta, 'custom_fields'))
     : undefined;
   return {
     ...(metaCustom ?? {}),
@@ -511,16 +533,17 @@ function toTwoWayBool(raw: unknown): boolean | null {
 export function resolveTvScreenSizeInch(
   product: ProductDisplayTitleInput
 ): number | null {
+  if (!isPlainRecord(product)) return null;
   const custom = readMergedCustomFields(product);
-  const displaySize =
-    isPlainRecord(product.specifications) &&
-    isPlainRecord(product.specifications.display)
-      ? product.specifications.display.size_inch
-      : undefined;
+  const display = readOwnRecord(
+    readOwnRecord(product, 'specifications'),
+    'display'
+  );
+  const displaySize = display ? ownProp(display, 'size_inch') : undefined;
 
   for (const raw of [
-    custom.screen_size_inch,
-    product.screen_size_inch,
+    ownProp(custom, 'screen_size_inch'),
+    readOwnProp(product, 'screen_size_inch'),
     displaySize,
   ]) {
     const parsed = toPositiveFinite(raw);
@@ -530,9 +553,9 @@ export function resolveTvScreenSizeInch(
   }
 
   return (
-    inferTvInchFromModelCode(product.model) ??
-    inferTvInchFromModelCode(product.name) ??
-    inferTvInchFromModelCode(product.slug)
+    inferTvInchFromModelCode(readOwnString(product, 'model')) ??
+    inferTvInchFromModelCode(readOwnString(product, 'name')) ??
+    inferTvInchFromModelCode(readOwnString(product, 'slug'))
   );
 }
 
@@ -702,12 +725,10 @@ function resolveComputingImagingModelSegment(
   prefixPatterns: readonly RegExp[],
   noisePatterns: readonly RegExp[]
 ): string {
-  const rawName = typeof product.name === 'string' ? product.name.trim() : '';
+  const rawName = readOwnString(product, 'name').trim();
+  const modelText = readOwnString(product, 'model').trim();
   const rawModel =
-    typeof product.model === 'string' &&
-    !UNKNOWN_BRAND_RE.test(product.model.trim())
-      ? product.model.trim()
-      : '';
+    modelText && !UNKNOWN_BRAND_RE.test(modelText) ? modelText : '';
 
   const nameRemainder = cleanComputingImagingSegment(
     rawName,
@@ -732,10 +753,10 @@ function resolveComputingImagingModelSegment(
 }
 
 function resolveBrand(product: ProductDisplayTitleInput): string {
-  const raw =
-    typeof product.brand === 'string'
-      ? product.brand.normalize('NFC').replace(/\s+/g, ' ').trim()
-      : '';
+  const raw = readOwnString(product, 'brand')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!raw || raw.length > 120 || UNKNOWN_BRAND_RE.test(raw)) return '';
   return raw;
 }
@@ -771,14 +792,13 @@ function resolveModelSegment(
   brand: string,
   knownSpecTokens: readonly string[]
 ): string {
-  const explicitModel =
-    typeof product.model === 'string' ? product.model.trim() : '';
+  const explicitModel = readOwnString(product, 'model').trim();
   if (explicitModel && !UNKNOWN_BRAND_RE.test(explicitModel)) {
     const withoutBrand = stripLeadingBrand(explicitModel, brand);
     return cleanModelSegmentWithFallback(withoutBrand || explicitModel);
   }
 
-  const rawName = typeof product.name === 'string' ? product.name.trim() : '';
+  const rawName = readOwnString(product, 'name').trim();
   if (!rawName) return '';
 
   let remainder = stripPromoWords(rawName);
@@ -877,12 +897,14 @@ function resolveWashingStyleLabel(
   custom: CustomFields,
   locale: FormatLocale
 ): string {
+  const rawDrumProp = ownProp(custom, 'drum_type');
   const rawDrum =
-    typeof custom.drum_type === 'string'
-      ? normalizeUnderscoreLookupKey(custom.drum_type)
+    typeof rawDrumProp === 'string'
+      ? normalizeUnderscoreLookupKey(rawDrumProp)
       : '';
   const isWasherDryer =
-    toOptionalBool(custom.washer_dryer) === true || rawDrum === 'washer_dryer';
+    toOptionalBool(ownProp(custom, 'washer_dryer')) === true ||
+    rawDrum === 'washer_dryer';
 
   if (rawDrum === 'mini') {
     return locale === 'en' ? 'Mini' : 'mini';
@@ -1047,7 +1069,7 @@ function cleanNameForDescriptors(
   product: ProductDisplayTitleInput,
   includeApplianceNoise = true
 ): string {
-  const raw = typeof product.name === 'string' ? product.name.trim() : '';
+  const raw = readOwnString(product, 'name').trim();
   if (!raw) return '';
   return stripPromoWords(
     raw.normalize('NFC').replace(/\s+/g, ' ').trim(),
@@ -1109,7 +1131,7 @@ function resolveInverterWithFallback(
   custom: CustomFields,
   cleanName: string
 ): boolean {
-  const explicit = toOptionalBool(custom.inverter);
+  const explicit = toOptionalBool(ownProp(custom, 'inverter'));
   if (explicit !== null) return explicit;
   if (!cleanName || INVERTER_NEGATIVE_RE.test(cleanName)) return false;
   return INVERTER_POSITIVE_RE.test(cleanName);
@@ -1166,24 +1188,28 @@ function formatTvTitle(
   custom: CustomFields
 ): string {
   const cleanName = cleanNameForDescriptors(product);
-  const explicitPanelTech = cleanSpecToken(custom.panel_tech);
+  const explicitPanelTech = cleanSpecToken(ownProp(custom, 'panel_tech'));
   const panelNameMatch = matchFirstRule(cleanName, TV_PANEL_TECH_RULES);
   const inferredPanelTech =
     !explicitPanelTech && !panelNameMatch
-      ? ([product.model, product.name, product.slug]
+      ? ([
+          readOwnString(product, 'model'),
+          readOwnString(product, 'name'),
+          readOwnString(product, 'slug'),
+        ]
           .map((code) => inferTvPanelTechFromModelCode(code, brand))
           .find(Boolean) ?? '')
       : '';
   const panelTech =
     explicitPanelTech || panelNameMatch?.value || inferredPanelTech;
 
-  const displayRes =
-    isPlainRecord(product.specifications) &&
-    isPlainRecord(product.specifications.display)
-      ? product.specifications.display.resolution
-      : undefined;
+  const display = readOwnRecord(
+    readOwnRecord(product, 'specifications'),
+    'display'
+  );
+  const displayRes = display ? ownProp(display, 'resolution') : undefined;
   const explicitResolution = normalizeTvResolution(
-    custom.resolution ?? displayRes
+    ownProp(custom, 'resolution') ?? displayRes
   );
   const resolutionNameMatch = matchFirstRule(cleanName, TV_RESOLUTION_RULES);
   const resolution = explicitResolution || resolutionNameMatch?.value || '';
@@ -1245,7 +1271,9 @@ function formatAirConditionerTitle(
 ): string {
   const cleanName = cleanNameForDescriptors(product);
   const isInverter = resolveInverterWithFallback(custom, cleanName);
-  const explicitTwoWay = toTwoWayBool(custom.cooling_ways ?? custom.two_way);
+  const explicitTwoWay = toTwoWayBool(
+    ownProp(custom, 'cooling_ways') ?? ownProp(custom, 'two_way')
+  );
   const twoWayMatch =
     explicitTwoWay === null &&
     cleanName &&
@@ -1255,8 +1283,10 @@ function formatAirConditionerTitle(
   const isTwoWay =
     explicitTwoWay !== null ? explicitTwoWay === true : twoWayMatch !== null;
 
-  const explicitHp = toPositiveFinite(custom.hp_rating);
-  const explicitBtu = toPositiveFinite(custom.btu ?? custom.capacity_btu);
+  const explicitHp = toPositiveFinite(ownProp(custom, 'hp_rating'));
+  const explicitBtu = toPositiveFinite(
+    ownProp(custom, 'btu') ?? ownProp(custom, 'capacity_btu')
+  );
   const hpFallback =
     explicitHp === null && explicitBtu === null
       ? extractNumberMeasure(
@@ -1359,7 +1389,7 @@ function formatRefrigeratorTitle(
 ): string {
   const cleanName = cleanNameForDescriptors(product);
   const isInverter = resolveInverterWithFallback(custom, cleanName);
-  const explicitLiters = toPositiveFinite(custom.capacity_liters);
+  const explicitLiters = toPositiveFinite(ownProp(custom, 'capacity_liters'));
   const litersFallback =
     explicitLiters === null
       ? extractNumberMeasure(
@@ -1378,7 +1408,8 @@ function formatRefrigeratorTitle(
         ? `${litersNum}L`
         : `${litersNum} l`
     : '';
-  const explicitRawStyle = custom.fridge_style ?? custom.door_style;
+  const explicitRawStyle =
+    ownProp(custom, 'fridge_style') ?? ownProp(custom, 'door_style');
   const explicitStyleToken = resolveDoorStyleLabel(explicitRawStyle, locale);
   const styleFallback = !explicitStyleToken
     ? matchFirstRule(cleanName, FRIDGE_STYLE_RULES)
@@ -1434,7 +1465,7 @@ function formatWashingMachineTitle(
 ): string {
   const cleanName = cleanNameForDescriptors(product);
   const isInverter = resolveInverterWithFallback(custom, cleanName);
-  const explicitKg = toPositiveFinite(custom.capacity_kg);
+  const explicitKg = toPositiveFinite(ownProp(custom, 'capacity_kg'));
   const kgFallback =
     explicitKg === null
       ? extractNumberMeasure(
@@ -1516,8 +1547,8 @@ function formatAirPurifierTitle(
 ): string {
   const cleanName = cleanNameForDescriptors(product);
   const explicitM2 =
-    toPositiveFinite(custom.coverage_m2) ??
-    toPositiveFinite(custom.room_area_m2);
+    toPositiveFinite(ownProp(custom, 'coverage_m2')) ??
+    toPositiveFinite(ownProp(custom, 'room_area_m2'));
   const m2Fallback =
     explicitM2 === null
       ? extractNumberMeasure(
@@ -1962,17 +1993,20 @@ function formatLaptopTitle(
   custom: CustomFields
 ): string {
   const cleanName = cleanNameForDescriptors(product, false);
-  const hardware =
-    isPlainRecord(product.specifications) &&
-    isPlainRecord(product.specifications.hardware)
-      ? product.specifications.hardware
-      : undefined;
+  const hardware = readOwnRecord(
+    readOwnRecord(product, 'specifications'),
+    'hardware'
+  );
 
   const { memoryToken, knownTokens: memoryKnownTokens } = resolveMemoryTokens({
     cleanName,
-    explicitRam: toPositiveFinite(custom.ram_gb ?? hardware?.ram_gb),
+    explicitRam: toPositiveFinite(
+      ownProp(custom, 'ram_gb') ??
+        (hardware ? ownProp(hardware, 'ram_gb') : undefined)
+    ),
     explicitStorage: toPositiveFinite(
-      custom.storage_gb ?? hardware?.storage_gb
+      ownProp(custom, 'storage_gb') ??
+        (hardware ? ownProp(hardware, 'storage_gb') : undefined)
     ),
     validRamGb: VALID_LAPTOP_RAM_GB,
     minStorageGb: 64,
@@ -1991,17 +2025,19 @@ function formatLaptopTitle(
     : null;
   const sizeToken = sizeFormatted?.sizeToken ?? '';
 
+  const rawChipVal = hardware
+    ? (ownProp(hardware, 'chipset') ?? ownProp(hardware, 'cpu'))
+    : undefined;
   const rawChipset =
-    typeof (hardware?.chipset ?? hardware?.cpu) === 'string'
-      ? compactHardwareToken(String(hardware?.chipset ?? hardware?.cpu))
-      : '';
+    typeof rawChipVal === 'string' ? compactHardwareToken(rawChipVal) : '';
   const chipToken =
     rawChipset && !UNKNOWN_BRAND_RE.test(rawChipset)
       ? stripLeadingBrand(rawChipset, brand) || rawChipset
       : '';
 
+  const rawGpuVal = hardware ? ownProp(hardware, 'gpu') : undefined;
   const rawGpu =
-    typeof hardware?.gpu === 'string' ? compactHardwareToken(hardware.gpu) : '';
+    typeof rawGpuVal === 'string' ? compactHardwareToken(rawGpuVal) : '';
   const gpuToken =
     rawGpu && !UNKNOWN_BRAND_RE.test(rawGpu)
       ? stripLeadingBrand(rawGpu, brand) || rawGpu
@@ -2075,10 +2111,10 @@ function resolveInchScreenSize(
 ): ResolvedInchScreenSize {
   let explicitSize: number | null = null;
   for (const raw of [
-    custom.size_inch,
-    custom.screen_size_inch,
-    product.screen_size_inch,
-    display?.size_inch,
+    ownProp(custom, 'size_inch'),
+    ownProp(custom, 'screen_size_inch'),
+    readOwnProp(product, 'screen_size_inch'),
+    isPlainRecord(display) ? ownProp(display, 'size_inch') : undefined,
   ]) {
     const parsed = toPositiveFinite(raw);
     if (parsed !== null && parsed >= minInch && parsed <= maxInch) {
@@ -2110,17 +2146,19 @@ function formatMonitorTitle(
   custom: CustomFields
 ): string {
   const cleanName = cleanNameForDescriptors(product, false);
-  const display =
-    isPlainRecord(product.specifications) &&
-    isPlainRecord(product.specifications.display)
-      ? product.specifications.display
-      : undefined;
+  const display = readOwnRecord(
+    readOwnRecord(product, 'specifications'),
+    'display'
+  );
 
   const { sizeInch, sizeNum, sizeToken, fallbackMatchedText } =
     resolveInchScreenSize(product, custom, display, cleanName, locale, 13, 65);
 
   const explicitPanelRaw = cleanSpecToken(
-    custom.panel_type ?? display?.panel_type ?? display?.type
+    ownProp(custom, 'panel_type') ??
+      (display
+        ? (ownProp(display, 'panel_type') ?? ownProp(display, 'type'))
+        : undefined)
   );
   const explicitPanelMatched = explicitPanelRaw
     ? (matchFirstRule(explicitPanelRaw, MONITOR_PANEL_RULES)?.value ??
@@ -2130,7 +2168,8 @@ function formatMonitorTitle(
   const panelType = explicitPanelMatched || panelNameMatch?.value || '';
 
   const explicitResolution = normalizeMonitorResolution(
-    custom.resolution ?? display?.resolution
+    ownProp(custom, 'resolution') ??
+      (display ? ownProp(display, 'resolution') : undefined)
   );
   const resolutionNameMatch = matchFirstRule(
     cleanName,
@@ -2139,7 +2178,8 @@ function formatMonitorTitle(
   const resolution = explicitResolution || resolutionNameMatch?.value || '';
 
   const explicitHz = toPositiveFinite(
-    custom.refresh_rate_hz ?? display?.refresh_rate_hz
+    ownProp(custom, 'refresh_rate_hz') ??
+      (display ? ownProp(display, 'refresh_rate_hz') : undefined)
   );
   const hzFallback = extractNumberMeasure(
     cleanName,
@@ -2283,12 +2323,10 @@ function formatTabletTitle(
   custom: CustomFields
 ): string {
   const cleanName = cleanNameForDescriptors(product, false);
-  const specs = isPlainRecord(product.specifications)
-    ? product.specifications
-    : undefined;
-  const display = isPlainRecord(specs?.display) ? specs.display : undefined;
-  const hardware = isPlainRecord(specs?.hardware) ? specs.hardware : undefined;
-  const cellular = isPlainRecord(specs?.cellular) ? specs.cellular : undefined;
+  const specs = readOwnRecord(product, 'specifications');
+  const display = specs ? readOwnRecord(specs, 'display') : undefined;
+  const hardware = specs ? readOwnRecord(specs, 'hardware') : undefined;
+  const cellular = specs ? readOwnRecord(specs, 'cellular') : undefined;
 
   const { sizeInch, sizeNum, sizeToken, fallbackMatchedText } =
     resolveInchScreenSize(product, custom, display, cleanName, locale, 6, 20);
@@ -2298,18 +2336,25 @@ function formatTabletTitle(
     TABLET_CONNECTIVITY_RULES
   );
   const explicitHas5g =
-    toOptionalBool(custom.has_5g ?? cellular?.has_5g ?? product.has_5g) ===
-    true;
+    toOptionalBool(
+      ownProp(custom, 'has_5g') ??
+        (cellular ? ownProp(cellular, 'has_5g') : undefined) ??
+        readOwnProp(product, 'has_5g')
+    ) === true;
   const connectivityToken =
     connectivityMatch?.value ?? (explicitHas5g ? '5G' : '');
 
   const { memoryToken, knownTokens: memoryKnownTokens } = resolveMemoryTokens({
     cleanName,
     explicitRam: toPositiveFinite(
-      custom.ram_gb ?? hardware?.ram_gb ?? product.ram_gb
+      ownProp(custom, 'ram_gb') ??
+        (hardware ? ownProp(hardware, 'ram_gb') : undefined) ??
+        readOwnProp(product, 'ram_gb')
     ),
     explicitStorage: toPositiveFinite(
-      custom.storage_gb ?? hardware?.storage_gb ?? product.storage_gb
+      ownProp(custom, 'storage_gb') ??
+        (hardware ? ownProp(hardware, 'storage_gb') : undefined) ??
+        readOwnProp(product, 'storage_gb')
     ),
     validRamGb: VALID_TABLET_RAM_GB,
     minStorageGb: 32,
@@ -2372,7 +2417,7 @@ function formatSmartwatchTitle(
 ): string {
   const cleanName = cleanNameForDescriptors(product, false);
 
-  const explicitCase = toPositiveFinite(custom.case_size_mm);
+  const explicitCase = toPositiveFinite(ownProp(custom, 'case_size_mm'));
   const validExplicitCase =
     explicitCase !== null && explicitCase >= 36 && explicitCase <= 56
       ? explicitCase
@@ -2392,7 +2437,7 @@ function formatSmartwatchTitle(
 
   const materialMatch =
     brand.toLowerCase() !== 'titan' ? WATCH_MATERIAL_RE.exec(cleanName) : null;
-  const explicitMaterial = cleanSpecToken(custom.case_material);
+  const explicitMaterial = cleanSpecToken(ownProp(custom, 'case_material'));
   const materialToken =
     materialMatch || /^titanium$/i.test(explicitMaterial) ? 'Titanium' : '';
 
@@ -2483,10 +2528,9 @@ const MAX_CONSUMABLE_MODEL_LEN = 200;
 const MAX_CONSUMABLE_SERVING_LEN = 40;
 
 function cleanConsumableName(product: ProductDisplayTitleInput): string {
-  const raw =
-    typeof product.name === 'string'
-      ? product.name.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
-      : '';
+  const raw = readOwnString(product, 'name')
+    .trim()
+    .slice(0, MAX_CONSUMABLE_INPUT_LEN);
   if (!raw) return '';
   return stripPromoWords(
     raw.normalize('NFC').replace(/\s+/g, ' ').trim(),
@@ -2604,14 +2648,13 @@ function resolveConsumableModelSegment(
   prefixPatterns: readonly RegExp[],
   noisePatterns: readonly RegExp[]
 ): string {
-  const rawName =
-    typeof product.name === 'string'
-      ? product.name.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
-      : '';
+  const rawName = readOwnString(product, 'name')
+    .trim()
+    .slice(0, MAX_CONSUMABLE_INPUT_LEN);
+  const modelText = readOwnString(product, 'model').trim();
   const rawModel =
-    typeof product.model === 'string' &&
-    !UNKNOWN_BRAND_RE.test(product.model.trim())
-      ? product.model.trim().slice(0, MAX_CONSUMABLE_INPUT_LEN)
+    modelText && !UNKNOWN_BRAND_RE.test(modelText)
+      ? modelText.slice(0, MAX_CONSUMABLE_INPUT_LEN)
       : '';
 
   const nameRemainder = cleanConsumableSegment(
@@ -3155,7 +3198,7 @@ function formatCosmeticsTitle(
 
   const explicitFormCode = lookupOwn(
     COSMETICS_FORM_CODE_ALIASES,
-    normalizeConsumableLookupKey(custom.product_form)
+    normalizeConsumableLookupKey(ownProp(custom, 'product_form'))
   );
   const fallbackFormCode =
     !explicitFormCode && !isFaceMask
@@ -3167,7 +3210,7 @@ function formatCosmeticsTitle(
       ? undefined
       : (explicitFormCode ?? fallbackFormCode);
 
-  const parsedCustomSpf = parseSpfPa(custom.spf_pa);
+  const parsedCustomSpf = parseSpfPa(ownProp(custom, 'spf_pa'));
   const parsedNameSpf = parseSpfPa(cleanName);
   const spfVal = parsedCustomSpf?.spfVal ?? parsedNameSpf?.spfVal ?? null;
   const spfPlus =
@@ -3179,7 +3222,7 @@ function formatCosmeticsTitle(
   const paToken = parsedCustomSpf?.paToken || parsedNameSpf?.paToken || '';
 
   const parsedMeasure =
-    parseConsumableMeasure(custom.volume_ml_g, locale) ??
+    parseConsumableMeasure(ownProp(custom, 'volume_ml_g'), locale) ??
     extractConsumableMeasure(cleanName, locale);
 
   const knownTokens = [
@@ -3560,7 +3603,7 @@ function formatSupplementsTitle(
 
   const explicitDosageCode = lookupOwn(
     SUPPLEMENTS_DOSAGE_CODE_ALIASES,
-    normalizeConsumableLookupKey(custom.dosage_form)
+    normalizeConsumableLookupKey(ownProp(custom, 'dosage_form'))
   );
   const fallbackDosageCode = !explicitDosageCode
     ? matchFirstRule(cleanName, SUPPLEMENTS_DOSAGE_RULES)?.value
@@ -3570,7 +3613,7 @@ function formatSupplementsTitle(
     !dosageCode && SUPPLEMENTS_GENERIC_PILL_PREFIX_RE.test(cleanName);
 
   const servingSize =
-    parseServingSize(custom.serving_size) ||
+    parseServingSize(ownProp(custom, 'serving_size')) ||
     extractSupplementsServingSize(cleanName);
   const servingVariants = servingSize
     ? [servingSize, servingSize.replace(/\//g, ' / ')]
@@ -3938,7 +3981,7 @@ function formatMotherBabyTitle(
 
   const explicitTypeCode = lookupOwn(
     MOTHER_BABY_TYPE_CODE_ALIASES,
-    normalizeConsumableLookupKey(custom.product_type)
+    normalizeConsumableLookupKey(ownProp(custom, 'product_type'))
   );
   const fallbackTypeCode = !explicitTypeCode
     ? matchFirstRule(cleanName, MOTHER_BABY_TYPE_RULES)?.value
@@ -3947,7 +3990,7 @@ function formatMotherBabyTitle(
 
   const isDiaper = typeCode === 'diaper';
   const stageFromCustom = !isDiaper
-    ? parseFormulaStageDigit(custom.formula_stage)
+    ? parseFormulaStageDigit(ownProp(custom, 'formula_stage'))
     : '';
   const stageFromName =
     !isDiaper && !stageFromCustom
@@ -3956,9 +3999,10 @@ function formatMotherBabyTitle(
   const stageDigit = stageFromCustom || stageFromName?.digit || '';
   const stageToken = formatFormulaStageToken(stageDigit, locale);
 
-  const sizeFromCustom = parseClothingOrDiaperSize(custom.weight_or_size);
+  const rawWeightOrSize = ownProp(custom, 'weight_or_size');
+  const sizeFromCustom = parseClothingOrDiaperSize(rawWeightOrSize);
   const measureFromCustom = !sizeFromCustom
-    ? parseConsumableMeasure(custom.weight_or_size, locale)
+    ? parseConsumableMeasure(rawWeightOrSize, locale)
     : null;
   const sizeFromNameMatch =
     !sizeFromCustom && !measureFromCustom
@@ -3975,7 +4019,7 @@ function formatMotherBabyTitle(
     : null;
 
   const shorthand = isDiaper ? extractDiaperShorthand(cleanName) : null;
-  const countFromCustom = parseDiaperCount(custom.diaper_count);
+  const countFromCustom = parseDiaperCount(ownProp(custom, 'diaper_count'));
   const countFromName =
     isDiaper && countFromCustom === null
       ? extractDiaperCountFromText(cleanName)
@@ -4140,11 +4184,11 @@ function buildServiceTitleBase(
   brand: string,
   fallbackLine?: unknown
 ): string {
-  const rawName = boundServiceText(product.name);
+  const rawName = boundServiceText(readOwnProp(product, 'name'));
+  const rawModelProp = readOwnString(product, 'model');
   const rawModel =
-    typeof product.model === 'string' &&
-    !UNKNOWN_BRAND_RE.test(product.model.trim())
-      ? boundServiceText(product.model)
+    rawModelProp && !UNKNOWN_BRAND_RE.test(rawModelProp.trim())
+      ? boundServiceText(rawModelProp)
       : '';
   const rawFallback =
     typeof fallbackLine === 'string' &&
@@ -4228,10 +4272,13 @@ function parseBankTermMonths(
   product: ProductDisplayTitleInput,
   custom: CustomFields
 ): number | null {
-  const metaTerm = isPlainRecord(product.metadata)
-    ? product.metadata.term_months
-    : undefined;
-  for (const candidate of [custom.tenor_months, custom.term_months, metaTerm]) {
+  const meta = readOwnRecord(product, 'metadata');
+  const metaTerm = meta ? ownProp(meta, 'term_months') : undefined;
+  for (const candidate of [
+    ownProp(custom, 'tenor_months'),
+    ownProp(custom, 'term_months'),
+    metaTerm,
+  ]) {
     const parsed = toPositiveFinite(candidate);
     if (
       parsed !== null &&
@@ -4242,8 +4289,9 @@ function parseBankTermMonths(
       return parsed;
     }
   }
-  if (typeof custom.tenor_label === 'string') {
-    const clean = boundServiceText(custom.tenor_label, 64);
+  const rawTenorLabel = ownProp(custom, 'tenor_label');
+  if (typeof rawTenorLabel === 'string') {
+    const clean = boundServiceText(rawTenorLabel, 64);
     const monthsMatch = /^(\d{1,3})\s{0,2}(?:th[aá]ng|months?|m)$/iu.exec(
       clean
     );
@@ -4302,7 +4350,7 @@ function formatBankSavingsTitle(
   // (`Tiết kiệm VND 12 tháng`) read in the page language like the tenor and
   // channel added below (DOS/Rate#2635).
   const base = localizeBankSavingsText(
-    buildServiceTitleBase(product, brand, custom.product_line),
+    buildServiceTitleBase(product, brand, ownProp(custom, 'product_line')),
     locale
   );
   if (!base) return '';
@@ -4310,7 +4358,9 @@ function formatBankSavingsTitle(
   const termMonths = parseBankTermMonths(product, custom);
   const channelCode = lookupOwn(
     BANK_SAVINGS_CHANNEL_ALIASES,
-    normalizeConsumableLookupKey(custom.account_type ?? custom.channel)
+    normalizeConsumableLookupKey(
+      ownProp(custom, 'account_type') ?? ownProp(custom, 'channel')
+    )
   );
 
   const trailing: string[] = [];
@@ -4334,12 +4384,13 @@ const TELECOM_SPEED_STR_RE =
   /^(\d{1,6}(?:[.,]\d{1,2})?)\s{0,2}(gbps|gb\/s|mbps|mb\/s|kbps|kb\/s)$/iu;
 
 function resolveTelecomDownloadMbps(custom: CustomFields): number | null {
-  const explicitMbps = toPositiveFinite(custom.download_mbps);
+  const explicitMbps = toPositiveFinite(ownProp(custom, 'download_mbps'));
   if (explicitMbps !== null && explicitMbps >= 1 && explicitMbps <= 1_000_000) {
     return explicitMbps;
   }
-  if (typeof custom.speed === 'string') {
-    const clean = boundServiceText(custom.speed, 64);
+  const rawSpeed = ownProp(custom, 'speed');
+  if (typeof rawSpeed === 'string') {
+    const clean = boundServiceText(rawSpeed, 64);
     const match = TELECOM_SPEED_STR_RE.exec(clean);
     if (match?.[1] && match[2]) {
       const val = toPositiveFinite(match[1]);
@@ -4435,7 +4486,7 @@ function formatInternetTelecomTitle(
   custom: CustomFields
 ): string {
   const base = cleanUnclosedServiceParenthesis(
-    buildServiceTitleBase(product, brand, custom.package_code)
+    buildServiceTitleBase(product, brand, ownProp(custom, 'package_code'))
   );
   if (!base) return '';
 
@@ -4510,11 +4561,11 @@ function formatIssuerOfferTitle(
 
   const network = lookupOwn(
     ISSUER_NETWORK_LABELS,
-    normalizeConsumableLookupKey(custom.card_network)
+    normalizeConsumableLookupKey(ownProp(custom, 'card_network'))
   );
   const tier = lookupOwn(
     BANK_TIER_LABELS,
-    normalizeConsumableLookupKey(custom.card_tier)
+    normalizeConsumableLookupKey(ownProp(custom, 'card_tier'))
   );
 
   const trailing: string[] = [];
@@ -4607,7 +4658,7 @@ function formatVpsHostingTitle(
   const base = buildServiceTitleBase(product, brand);
   if (!base) return '';
 
-  const rawVcpu = toPositiveFinite(custom.vcpu);
+  const rawVcpu = toPositiveFinite(ownProp(custom, 'vcpu'));
   const vcpu =
     rawVcpu !== null &&
     Number.isInteger(rawVcpu) &&
@@ -4616,16 +4667,16 @@ function formatVpsHostingTitle(
       ? rawVcpu
       : null;
 
-  const rawRam = toPositiveFinite(custom.ram_gb);
+  const rawRam = toPositiveFinite(ownProp(custom, 'ram_gb'));
   const ramGb =
     rawRam !== null && rawRam >= 0.25 && rawRam <= 2048 ? rawRam : null;
 
-  const rawStorage = toPositiveFinite(custom.storage_gb);
+  const rawStorage = toPositiveFinite(ownProp(custom, 'storage_gb'));
   const storageGb =
     rawStorage !== null && rawStorage >= 1 && rawStorage <= 65536
       ? rawStorage
       : null;
-  const storageType = normalizeVpsStorageType(custom.storage_type);
+  const storageType = normalizeVpsStorageType(ownProp(custom, 'storage_type'));
 
   const trailing: string[] = [];
   if (vcpu !== null && !hasVpsVcpuToken(base, vcpu)) {
@@ -4660,12 +4711,17 @@ export function formatProductDisplayTitle(
   locale?: string | null,
   options?: FormatProductDisplayTitleOptions
 ): string {
-  const rawName = typeof product?.name === 'string' ? product.name : '';
-  if (!product || typeof product !== 'object') return rawName;
+  if (!isPlainRecord(product)) return '';
+  const rawName = readOwnString(product, 'name');
+  const rawCategorySlugOverride = readOwnProp(options, 'categorySlug');
+  const categorySlugOverride =
+    typeof rawCategorySlugOverride === 'string'
+      ? rawCategorySlugOverride
+      : undefined;
 
   const categorySlug = resolveDisplayTitleCategorySlug(
     product,
-    options?.categorySlug
+    categorySlugOverride
   );
   if (!categorySlug) return rawName;
 
@@ -4742,8 +4798,10 @@ export function withFormattedDisplayName<T extends ProductDisplayTitleInput>(
   locale?: string | null,
   options?: FormatProductDisplayTitleOptions
 ): T {
+  if (!isPlainRecord(product)) return product;
   const formatted = formatProductDisplayTitle(product, locale, options);
-  if (!formatted || formatted === product.name) return product;
+  const currentName = ownProp(product, 'name');
+  if (!formatted || formatted === currentName) return product;
   return { ...product, name: formatted };
 }
 
@@ -4756,9 +4814,15 @@ export function buildLocalizedDisplayNames(
   product: ProductDisplayTitleInput,
   options?: FormatProductDisplayTitleOptions
 ): LocalizedDisplayNames | undefined {
+  if (!isPlainRecord(product)) return undefined;
+  const rawCategorySlugOverride = readOwnProp(options, 'categorySlug');
+  const categorySlugOverride =
+    typeof rawCategorySlugOverride === 'string'
+      ? rawCategorySlugOverride
+      : undefined;
   const categorySlug = resolveDisplayTitleCategorySlug(
     product,
-    options?.categorySlug
+    categorySlugOverride
   );
   if (!categorySlug) return undefined;
   return {
@@ -4778,6 +4842,10 @@ export function localizedDealProductName(
   },
   locale?: string | null
 ): string {
+  if (!isPlainRecord(deal)) return '';
   const loc = toFormatLocale(locale);
-  return deal.displayNames?.[loc] || deal.productName;
+  const displayNames = readOwnRecord(deal, 'displayNames');
+  const localized = displayNames ? ownProp(displayNames, loc) : undefined;
+  const fallback = readOwnString(deal, 'productName');
+  return (typeof localized === 'string' && localized) || fallback;
 }
