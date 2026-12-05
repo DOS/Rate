@@ -67,4 +67,4 @@ const shell = readFileSync(
 );
 assert.match(shell, /<CompareTraySkipLink label=\{tCompare\('trayJump'\)\}/);
 
-console.log('tray a11y: ok');
+console.log('✅ tray-a11y passed');

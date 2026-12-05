@@ -226,7 +226,7 @@ function main() {
   );
 
   console.warn(
-    `public-img-prune: ok (preserved=${remainingNonDeviceFiles.length} root assets + devices/, verifiedRefs=${verifiedRefs.length})`
+    `✅ public-img-prune passed (preserved=${remainingNonDeviceFiles.length} root assets + devices/, verifiedRefs=${verifiedRefs.length})`
   );
 }
 

@@ -2079,4 +2079,4 @@ assert.equal(sanitizePriceHistoryMarkdownCell(null, '-', 'cs'), '-');
   );
 }
 
-console.log('display-truth: ok');
+console.log('✅ display-truth passed');

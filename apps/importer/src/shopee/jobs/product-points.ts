@@ -55,6 +55,209 @@ const logger = createImporterLogger('ProductPointsJob');
 
 /** IDs per `in` filter, so a request URL stays short. */
 const IN_CHUNK = 150;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
+const MAX_EMBED_ARRAY_ITEMS = 100;
+const MAX_CLI_ARG_LENGTH = 1024;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  return typeof process !== 'undefined' && value === process.env;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase client method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (!rawError) return null;
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorMessage,
+  };
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : null;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'string') return null;
+  if (!value || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+    return null;
+  }
+  return value;
+}
+
+function sanitizePlainRows<T>(rows: unknown): T[] {
+  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  ) as unknown as T[];
+}
 
 export interface ReviewPointRow {
   id: string;
@@ -70,6 +273,9 @@ const SWITCH_ON = new Set(['true', '1', 'yes', 'on']);
 const SWITCH_OFF = new Set(['false', '0', 'no', 'off']);
 
 function parseBooleanSwitch(raw: string, from: string): boolean {
+  if (typeof raw !== 'string' || /\p{Cc}/u.test(raw) || raw.length > 64) {
+    throw new Error(`${from} must be true or false, not ${JSON.stringify(raw)}.`);
+  }
   const value = raw.trim().toLowerCase();
   if (SWITCH_ON.has(value)) return true;
   if (SWITCH_OFF.has(value)) return false;
@@ -85,9 +291,27 @@ export function hideAiLinesFrom(
   argv: readonly string[],
   env: Record<string, string | undefined>
 ): boolean {
-  const rawEnv = (env.PRODUCT_POINTS_HIDE_AI ?? '').trim();
-  let hide = rawEnv === '' ? false : parseBooleanSwitch(rawEnv, 'PRODUCT_POINTS_HIDE_AI');
-  for (const arg of argv) {
+  const rawEnvVal = isEnvRecord(env) ? ownProp(env, 'PRODUCT_POINTS_HIDE_AI') : undefined;
+  let hide = false;
+  if (rawEnvVal !== undefined && rawEnvVal !== null) {
+    if (typeof rawEnvVal !== 'string') {
+      throw new Error('PRODUCT_POINTS_HIDE_AI must be true or false.');
+    }
+    if (/\p{Cc}/u.test(rawEnvVal) || rawEnvVal.length > 64) {
+      throw new Error(
+        `PRODUCT_POINTS_HIDE_AI must be true or false, not ${JSON.stringify(rawEnvVal)}.`
+      );
+    }
+    const rawEnv = rawEnvVal.trim();
+    hide = rawEnv === '' ? false : parseBooleanSwitch(rawEnv, 'PRODUCT_POINTS_HIDE_AI');
+  }
+  for (const arg of denseArrayElements(argv)) {
+    if (typeof arg !== 'string' || arg.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(arg)) {
+      if (typeof arg === 'string' && arg.startsWith('--hide-ai=')) {
+        throw new Error(`--hide-ai must be true or false, not ${JSON.stringify(arg.slice(10))}.`);
+      }
+      continue;
+    }
     if (arg === '--hide-ai') hide = true;
     else if (arg.startsWith('--hide-ai=')) {
       hide = parseBooleanSwitch(arg.slice('--hide-ai='.length), '--hide-ai');
@@ -111,13 +335,46 @@ export function parseProductPointsArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env
 ): ProductPointsCliArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    args.push(item);
+  }
+
   let apply = false;
   let masterId: string | null = null;
   let hideAiSeen = false;
   let hideAiLines = hideAiLinesFrom([], env);
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated.');
       apply = true;
@@ -125,7 +382,7 @@ export function parseProductPointsArgs(
     }
     if (arg === '--master') {
       if (masterId !== null) throw new Error('--master is repeated.');
-      const next = argv[i + 1];
+      const next = args[i + 1];
       if (next === undefined || next === '' || next.startsWith('-')) {
         throw new Error('--master requires a valid UUID.');
       }
@@ -201,10 +458,33 @@ export interface ProductPointInsert {
   updated_at: string;
 }
 
-const flagOf = (
-  review: PointReviewRow
-): { include_in_rating: boolean | null; verdict: string | null } | null =>
-  Array.isArray(review.review_flags) ? (review.review_flags[0] ?? null) : review.review_flags;
+function flagOf(review: Record<string, unknown>): Record<string, unknown> | null {
+  const rawFlags = ownProp(review, 'review_flags');
+  if (Array.isArray(rawFlags)) {
+    for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
+      if (isPlainRecord(item)) {
+        return item;
+      }
+    }
+    return null;
+  }
+  return isPlainRecord(rawFlags) ? rawFlags : null;
+}
+
+function parseFiniteNonNegativeWeight(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+      return 0;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
 
 /** Reviews whose lines may count: crawled or community, never seed or test data. */
 const COUNTED_REVIEW_ORIGINS = new Set(['crawl', 'community']);
@@ -217,17 +497,19 @@ const COUNTED_REVIEW_ORIGINS = new Set(['crawl', 'community']);
  * it after looking at it (D9: one expert shows a point).
  */
 export function reviewPointWeight(review: PointReviewRow): number {
+  if (!isPlainRecord(review)) return 0;
   const flag = flagOf(review);
-  const stored = Number(review.helpfulness_weight ?? 0);
-  const weight = Number.isFinite(stored) && stored > 0 ? stored : 0;
-  if (review.reviewer_type === 'expert') {
-    const excluded =
-      flag !== null &&
-      flag.include_in_rating === false &&
-      (flag.verdict ?? 'unanalyzed') !== 'unanalyzed';
+  const weight = parseFiniteNonNegativeWeight(ownProp(review, 'helpfulness_weight'));
+  const reviewerType = ownProp(review, 'reviewer_type');
+  if (reviewerType === 'expert') {
+    const includeInRating = flag !== null ? ownProp(flag, 'include_in_rating') : undefined;
+    const rawVerdict = flag !== null ? ownProp(flag, 'verdict') : undefined;
+    const verdict = typeof rawVerdict === 'string' ? rawVerdict : 'unanalyzed';
+    const excluded = flag !== null && includeInRating === false && verdict !== 'unanalyzed';
     return excluded ? 0 : Math.max(1, weight);
   }
-  return flag !== null && flag.include_in_rating !== false ? weight : 0;
+  const includeInRating = flag !== null ? ownProp(flag, 'include_in_rating') : undefined;
+  return flag !== null && includeInRating !== false ? weight : 0;
 }
 
 /**
@@ -246,45 +528,113 @@ export function buildProductPoints(
   now: Date,
   options: { hideAiLines?: boolean } = {}
 ): Map<string, ProductPointInsert[]> {
-  const hideAiLines = options.hideAiLines === true;
-  const reviewById = new Map(input.reviews.map(r => [r.id, r]));
-  const masterByListing = new Map(
-    input.listings
-      .filter(l => typeof l.cluster_id === 'string' && l.cluster_id && l.origin === 'crawl')
-      .map(l => [l.id, l.cluster_id as string])
-  );
-  const slugByCategory = new Map(input.categories.map(c => [c.id, c.slug]));
-  const categoryByMaster = new Map(
-    input.masters.map(m => [
-      m.id,
-      m.category_id ? (slugByCategory.get(m.category_id) ?? null) : null,
-    ])
-  );
+  if (!isPlainRecord(input)) {
+    return new Map();
+  }
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new Error('buildProductPoints requires a valid Date.');
+  }
+  const hideAiLines = isPlainRecord(options) && ownProp(options, 'hideAiLines') === true;
+
+  const reviewById = new Map<string, PointReviewRow>();
+  for (const row of denseArrayElements(ownProp(input, 'reviews'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    if (!id) continue;
+    reviewById.set(id, row as unknown as PointReviewRow);
+  }
+
+  const masterByListing = new Map<string, string>();
+  for (const row of denseArrayElements(ownProp(input, 'listings'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    const clusterId = readOwnNonEmptyId(row, 'cluster_id');
+    const origin = ownProp(row, 'origin');
+    if (!id || !clusterId || origin !== 'crawl') continue;
+    masterByListing.set(id, clusterId);
+  }
+
+  const slugByCategory = new Map<string, string>();
+  for (const row of denseArrayElements(
+    ownProp(input, 'categories'),
+    MAX_CATALOG_ARRAY_ITEMS,
+    true
+  )) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    const slug = readOwnString(row, 'slug');
+    if (!id || slug === null) continue;
+    slugByCategory.set(id, slug);
+  }
+
+  const categoryByMaster = new Map<string, string | null>();
+  for (const row of denseArrayElements(ownProp(input, 'masters'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(row)) continue;
+    const id = readOwnNonEmptyId(row, 'id');
+    if (!id) continue;
+    const categoryId = readOwnNonEmptyId(row, 'category_id');
+    categoryByMaster.set(id, categoryId ? (slugByCategory.get(categoryId) ?? null) : null);
+  }
 
   const linesByMaster = new Map<string, PointLine[]>();
-  for (const point of input.points) {
-    const review = reviewById.get(point.review_id);
-    if (!review || !COUNTED_REVIEW_ORIGINS.has(review.origin ?? '')) continue;
-    const masterId = masterByListing.get(review.product_id);
+  for (const point of denseArrayElements(ownProp(input, 'points'), MAX_CATALOG_ARRAY_ITEMS, true)) {
+    if (!isPlainRecord(point)) continue;
+    const pointId = readOwnNonEmptyId(point, 'id');
+    const reviewId = readOwnNonEmptyId(point, 'review_id');
+    const kind = ownProp(point, 'kind');
+    const body = ownProp(point, 'body');
+    if (!pointId || !reviewId || (kind !== 'pro' && kind !== 'con') || typeof body !== 'string') {
+      continue;
+    }
+    const rawCriterionKey = ownProp(point, 'criterion_key');
+    let criterionKey: string | null = null;
+    if (rawCriterionKey !== undefined && rawCriterionKey !== null) {
+      if (
+        typeof rawCriterionKey !== 'string' ||
+        /\p{Cc}/u.test(rawCriterionKey) ||
+        isUnsafeObjectKey(rawCriterionKey)
+      ) {
+        continue;
+      }
+      criterionKey = rawCriterionKey;
+    }
+
+    const review = reviewById.get(reviewId);
+    if (!review) continue;
+    const reviewOrigin = ownProp(review, 'origin');
+    if (typeof reviewOrigin !== 'string' || !COUNTED_REVIEW_ORIGINS.has(reviewOrigin)) continue;
+    const productId = readOwnNonEmptyId(review, 'product_id');
+    if (!productId) continue;
+    const masterId = masterByListing.get(productId);
     if (!masterId || !categoryByMaster.has(masterId)) continue;
-    if (point.kind !== 'pro' && point.kind !== 'con') continue;
+
     // Only the writer's lines and AI's; any other method is not a review line.
-    const method = point.method ?? 'writer';
+    const rawMethod = ownProp(point, 'method');
+    const method = rawMethod === undefined || rawMethod === null ? 'writer' : rawMethod;
     if (method !== 'writer' && method !== 'ai') continue;
     if (hideAiLines && method === 'ai') continue;
+
+    const rawPlatformCreated = readOwnString(review, 'platform_created_at');
+    const rawCreated = readOwnString(review, 'created_at');
+    const rawCriteriaVersion = ownProp(review, 'criteria_version');
+    const criteriaVersion =
+      typeof rawCriteriaVersion === 'number' && Number.isSafeInteger(rawCriteriaVersion)
+        ? rawCriteriaVersion
+        : null;
+
     const lines = linesByMaster.get(masterId) ?? [];
     lines.push({
-      id: point.id,
-      reviewId: review.id,
-      writerId: review.id,
-      kind: point.kind,
-      criterionKey: point.criterion_key,
-      body: point.body,
+      id: pointId,
+      reviewId,
+      writerId: reviewId,
+      kind,
+      criterionKey,
+      body,
       weight: reviewPointWeight(review),
-      isExpert: review.reviewer_type === 'expert',
-      writtenAt: review.platform_created_at ?? review.created_at ?? '',
+      isExpert: ownProp(review, 'reviewer_type') === 'expert',
+      writtenAt: rawPlatformCreated ?? rawCreated ?? '',
       method,
-      criteriaVersion: review.criteria_version ?? null,
+      criteriaVersion,
     });
     linesByMaster.set(masterId, lines);
   }
@@ -297,8 +647,20 @@ export function buildProductPoints(
     });
     // What a page shows: the top points of each criterion and the summary.
     const shown = new Map<string, PointCluster>();
-    for (const sides of [...Object.values(result.byCriterion), result.summary])
-      for (const cluster of [...sides.pros, ...sides.cons]) shown.set(cluster.key, cluster);
+    const criterionValues = isPlainRecord(result.byCriterion)
+      ? Object.entries(result.byCriterion)
+          .filter(([key]) => !isUnsafeObjectKey(key))
+          .map(([, val]) => val)
+      : [];
+    for (const sides of [...criterionValues, result.summary]) {
+      if (!isPlainRecord(sides)) continue;
+      for (const cluster of [
+        ...denseArrayElements<PointCluster>(ownProp(sides, 'pros')),
+        ...denseArrayElements<PointCluster>(ownProp(sides, 'cons')),
+      ]) {
+        shown.set(cluster.key, cluster);
+      }
+    }
     out.set(
       masterId,
       [...shown.values()].map(c => ({
@@ -355,13 +717,20 @@ export async function runProductPointsJob(
   inserted: number;
   deleted: number;
 }> {
-  const apply = options.apply === true;
-  const now = options.now ?? new Date();
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const apply = ownProp(safeOptions, 'apply') === true;
+  const rawNow = ownProp(safeOptions, 'now');
+  const now = rawNow === undefined ? new Date() : rawNow;
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new Error('runProductPointsJob requires a valid Date for options.now.');
+  }
+  const rawMasterId = ownProp(safeOptions, 'masterId');
   const only =
-    options.masterId === undefined || options.masterId === null
+    rawMasterId === undefined || rawMasterId === null
       ? null
-      : parseStrictMasterUuid(options.masterId, '--master');
-  const allowedMethods = options.hideAiLines === true ? ['writer'] : ['writer', 'ai'];
+      : parseStrictMasterUuid(rawMasterId, '--master');
+  const hideAiLines = ownProp(safeOptions, 'hideAiLines') === true;
+  const allowedMethods = hideAiLines ? ['writer'] : ['writer', 'ai'];
   const reviewColumns =
     'id, product_id, origin, reviewer_type, helpfulness_weight, created_at, platform_created_at, criteria_version, review_flags(include_in_rating, verdict)';
   const pointColumns = 'id, review_id, criterion_key, kind, body, method';
@@ -373,109 +742,144 @@ export async function runProductPointsJob(
   let activeListings: PointListingRow[];
 
   if (only !== null) {
-    listings = await fetchByKey<PointListingRow>(
-      supabase,
-      'products',
-      'id, cluster_id, origin',
-      'id',
-      query => query.eq('cluster_id', only)
+    listings = sanitizePlainRows<PointListingRow>(
+      await fetchByKey<PointListingRow>(
+        supabase,
+        'products',
+        'id, cluster_id, origin',
+        'id',
+        query => query.eq('cluster_id', only)
+      )
     );
     const crawledListingIds = listings
-      .filter(l => l.origin === 'crawl' && typeof l.cluster_id === 'string' && l.cluster_id)
-      .map(l => l.id);
-    reviews = await selectIn<PointReviewRow>(
-      supabase,
-      'reviews',
-      reviewColumns,
-      'product_id',
-      crawledListingIds
+      .filter(l => ownProp(l, 'origin') === 'crawl' && readOwnNonEmptyId(l, 'cluster_id') !== null)
+      .map(l => readOwnNonEmptyId(l, 'id'))
+      .filter((id): id is string => id !== null);
+    reviews = sanitizePlainRows<PointReviewRow>(
+      await selectIn<PointReviewRow>(
+        supabase,
+        'reviews',
+        reviewColumns,
+        'product_id',
+        crawledListingIds
+      )
     );
     const countedReviewIds = reviews
-      .filter(r => COUNTED_REVIEW_ORIGINS.has(r.origin ?? ''))
-      .map(r => r.id);
-    points = await selectIn<ReviewPointRow>(
-      supabase,
-      'review_points',
-      pointColumns,
-      'review_id',
-      countedReviewIds,
-      'id',
-      query => query.in('method', allowedMethods)
+      .filter(r => {
+        const origin = ownProp(r, 'origin');
+        return typeof origin === 'string' && COUNTED_REVIEW_ORIGINS.has(origin);
+      })
+      .map(r => readOwnNonEmptyId(r, 'id'))
+      .filter((id): id is string => id !== null);
+    points = sanitizePlainRows<ReviewPointRow>(
+      await selectIn<ReviewPointRow>(
+        supabase,
+        'review_points',
+        pointColumns,
+        'review_id',
+        countedReviewIds,
+        'id',
+        query => query.in('method', allowedMethods)
+      )
     );
-    existing = await fetchByKey<{ id: string; master_id: string }>(
-      supabase,
-      'product_points',
-      'id, master_id',
-      'id',
-      query => query.eq('method', 'code').eq('master_id', only)
+    existing = sanitizePlainRows<{ id: string; master_id: string }>(
+      await fetchByKey<{ id: string; master_id: string }>(
+        supabase,
+        'product_points',
+        'id, master_id',
+        'id',
+        query => query.eq('method', 'code').eq('master_id', only)
+      )
     );
-    const pointReviewIds = new Set(points.map(p => p.review_id));
+    const pointReviewIds = new Set(
+      points.map(p => readOwnNonEmptyId(p, 'review_id')).filter((id): id is string => id !== null)
+    );
     const activeProductIds = new Set(
-      reviews.filter(r => pointReviewIds.has(r.id)).map(r => r.product_id)
+      reviews
+        .filter(r => {
+          const id = readOwnNonEmptyId(r, 'id');
+          return id !== null && pointReviewIds.has(id);
+        })
+        .map(r => readOwnNonEmptyId(r, 'product_id'))
+        .filter((id): id is string => id !== null)
     );
-    activeListings = listings.filter(l => activeProductIds.has(l.id));
+    activeListings = listings.filter(l => {
+      const id = readOwnNonEmptyId(l, 'id');
+      return id !== null && activeProductIds.has(id);
+    });
   } else {
-    points = await fetchByKey<ReviewPointRow>(
-      supabase,
-      'review_points',
-      pointColumns,
-      'id',
-      query => query.in('method', allowedMethods)
+    points = sanitizePlainRows<ReviewPointRow>(
+      await fetchByKey<ReviewPointRow>(supabase, 'review_points', pointColumns, 'id', query =>
+        query.in('method', allowedMethods)
+      )
     );
-    reviews = await selectIn<PointReviewRow>(
-      supabase,
-      'reviews',
-      reviewColumns,
-      'id',
-      points.map(p => p.review_id)
+    reviews = sanitizePlainRows<PointReviewRow>(
+      await selectIn<PointReviewRow>(
+        supabase,
+        'reviews',
+        reviewColumns,
+        'id',
+        points.map(p => readOwnNonEmptyId(p, 'review_id')).filter((id): id is string => id !== null)
+      )
     );
-    listings = await selectIn<PointListingRow>(
-      supabase,
-      'products',
-      'id, cluster_id, origin',
-      'id',
-      reviews.map(r => r.product_id)
+    listings = sanitizePlainRows<PointListingRow>(
+      await selectIn<PointListingRow>(
+        supabase,
+        'products',
+        'id, cluster_id, origin',
+        'id',
+        reviews
+          .map(r => readOwnNonEmptyId(r, 'product_id'))
+          .filter((id): id is string => id !== null)
+      )
     );
     // Masters that have 'code' rows now: they are rewritten or cleared too.
-    existing = await fetchByKey<{ id: string; master_id: string }>(
-      supabase,
-      'product_points',
-      'id, master_id',
-      'id',
-      query => query.eq('method', 'code')
+    existing = sanitizePlainRows<{ id: string; master_id: string }>(
+      await fetchByKey<{ id: string; master_id: string }>(
+        supabase,
+        'product_points',
+        'id, master_id',
+        'id',
+        query => query.eq('method', 'code')
+      )
     );
     activeListings = listings;
   }
 
   const masterIds = [
     ...new Set([
-      ...activeListings.map(l => l.cluster_id).filter((id): id is string => !!id),
-      ...existing.map(row => row.master_id),
+      ...activeListings
+        .map(l => readOwnNonEmptyId(l, 'cluster_id'))
+        .filter((id): id is string => id !== null),
+      ...existing
+        .map(row => readOwnNonEmptyId(row, 'master_id'))
+        .filter((id): id is string => id !== null),
     ]),
   ]
     .filter(id => only === null || id === only)
     .sort();
-  const masters = await selectIn<PointMasterRow>(
-    supabase,
-    'master_products',
-    'id, category_id',
-    'id',
-    masterIds
+  const masters = sanitizePlainRows<PointMasterRow>(
+    await selectIn<PointMasterRow>(supabase, 'master_products', 'id, category_id', 'id', masterIds)
   );
   const categories =
     masterIds.length === 0
       ? []
-      : await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id');
+      : sanitizePlainRows<CategoryRow>(
+          await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id')
+        );
 
   const built = buildProductPoints({ points, reviews, listings, masters, categories }, now, {
-    hideAiLines: options.hideAiLines === true,
+    hideAiLines,
   });
   for (const id of masterIds) if (!built.has(id)) built.set(id, []);
   const oldIdsByMaster = new Map<string, string[]>();
   for (const row of existing) {
-    const ids = oldIdsByMaster.get(row.master_id) ?? [];
-    ids.push(row.id);
-    oldIdsByMaster.set(row.master_id, ids);
+    const masterId = readOwnNonEmptyId(row, 'master_id');
+    const rowId = readOwnNonEmptyId(row, 'id');
+    if (!masterId || !rowId) continue;
+    const ids = oldIdsByMaster.get(masterId) ?? [];
+    ids.push(rowId);
+    oldIdsByMaster.set(masterId, ids);
   }
 
   let inserted = 0;
@@ -492,13 +896,24 @@ export async function runProductPointsJob(
     );
     if (!apply) continue;
     if (rows.length > 0) {
-      const { error } = await supabase.from('product_points').insert(rows);
-      if (error) throw new Error(`product_points insert for ${id}: ${error.message}`);
+      const tableQuery = callClientMethod(supabase, 'from', 'product_points');
+      const insertOp = callClientMethod(tableQuery, 'insert', rows);
+      const insertRes = await awaitQueryResult(insertOp);
+      const { errorMessage } = readSupabaseResponse(insertRes);
+      if (errorMessage !== null) {
+        throw new Error(`product_points insert for ${id}: ${errorMessage}`);
+      }
       inserted += rows.length;
     }
     for (const part of chunks(oldIds)) {
-      const { error } = await supabase.from('product_points').delete().in('id', part);
-      if (error) throw new Error(`product_points delete for ${id}: ${error.message}`);
+      const tableQuery = callClientMethod(supabase, 'from', 'product_points');
+      const deleteBuilder = callClientMethod(tableQuery, 'delete');
+      const deleteOp = callClientMethod(deleteBuilder, 'in', 'id', part);
+      const deleteRes = await awaitQueryResult(deleteOp);
+      const { errorMessage } = readSupabaseResponse(deleteRes);
+      if (errorMessage !== null) {
+        throw new Error(`product_points delete for ${id}: ${errorMessage}`);
+      }
       deleted += part.length;
     }
   }

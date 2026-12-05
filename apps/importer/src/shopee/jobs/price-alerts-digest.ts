@@ -72,9 +72,202 @@ export const ALERT_ATL_WINDOW_DAYS = 90;
 export const ALERT_ATL_WINDOW_MS = ALERT_ATL_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 const FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const IN_QUERY_CHUNK_SIZE = 150;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
 
 const SAFE_PRODUCT_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/;
 const RESERVED_SLUG_RE = /^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownStringProp(obj: unknown, key: string): string {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function isProcessEnvOrPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  if (typeof process !== 'undefined' && value === process.env) {
+    return true;
+  }
+  return isPlainRecord(value);
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+  bindToObj = true
+): T | undefined {
+  let hasOwn = false;
+  try {
+    hasOwn = Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    throw new Error(`${label} could not be inspected.`);
+  }
+  if (!hasOwn) {
+    return undefined;
+  }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(obj, key);
+  } catch {
+    throw new Error(`${label} could not be read.`);
+  }
+  if (!desc || !('value' in desc)) {
+    throw new Error(`${label} must be a plain data property.`);
+  }
+  if (desc.value === undefined) {
+    return undefined;
+  }
+  if (typeof desc.value !== 'function') {
+    throw new Error(`${label} must be a function.`);
+  }
+  if (bindToObj) {
+    return resolveObjectMethod<T>(obj, key) ?? undefined;
+  }
+  return desc.value as unknown as T;
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => unknown, onRejected: (reason: unknown) => unknown) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string {
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || rawError === null || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
 
 export interface PriceAlertsDigestArgs {
   readonly apply: boolean;
@@ -223,7 +416,7 @@ function validateStrictLimit(raw: unknown): number {
     return raw;
   }
   if (typeof raw === 'string') {
-    if (!/^[1-9]\d*$/.test(raw)) {
+    if (/\p{Cc}/u.test(raw) || !/^[1-9]\d{0,15}$/.test(raw)) {
       throw new Error(
         `--limit must be an integer between 1 and ${MAX_ALERT_DIGEST_LIMIT} (got ${JSON.stringify(raw)}).`
       );
@@ -247,12 +440,46 @@ export function parsePriceAlertsDigestArgs(argv: readonly string[]): PriceAlerts
   if (!Array.isArray(argv)) {
     throw new Error('CLI argv must be an array.');
   }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI argv length could not be read.');
+  }
+  if (!Number.isSafeInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI argv must be a valid bounded array.');
+  }
+
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    let hasOwnIndex = false;
+    let rawArg: unknown;
+    try {
+      hasOwnIndex = Object.prototype.hasOwnProperty.call(argv, i);
+      if (hasOwnIndex) {
+        rawArg = argv[i];
+      }
+    } catch {
+      throw new Error(`CLI argument at index ${i} could not be read.`);
+    }
+    if (!hasOwnIndex) {
+      throw new Error(`CLI argv must not contain sparse holes (missing index ${i}).`);
+    }
+    if (typeof rawArg !== 'string') {
+      throw new Error(`CLI argument at index ${i} must be a string.`);
+    }
+    if (/\p{Cc}/u.test(rawArg)) {
+      throw new Error(`CLI argument at index ${i} contains control characters.`);
+    }
+    args.push(rawArg);
+  }
+
   let applySeen = false;
   let dryRunSeen = false;
   let limitRaw: string | undefined;
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
     if (arg === '--apply') {
       if (applySeen) throw new Error('--apply is repeated.');
       applySeen = true;
@@ -265,7 +492,13 @@ export function parsePriceAlertsDigestArgs(argv: readonly string[]): PriceAlerts
     }
     if (arg === '--limit' || arg.startsWith('--limit=')) {
       if (limitRaw !== undefined) throw new Error('--limit is repeated.');
-      const val = arg === '--limit' ? argv[++i] : arg.slice('--limit='.length);
+      let val: string | undefined;
+      if (arg === '--limit') {
+        i += 1;
+        val = i < args.length ? args[i] : undefined;
+      } else {
+        val = arg.slice('--limit='.length);
+      }
       if (val === undefined || val === '' || (arg === '--limit' && val.startsWith('--'))) {
         throw new Error(`--limit requires an integer between 1 and ${MAX_ALERT_DIGEST_LIMIT}.`);
       }
@@ -299,16 +532,22 @@ export async function getWorkerRateClient(
   env: NodeJS.ProcessEnv = process.env,
   deps: WorkerClientDeps = {}
 ): Promise<WorkerRateClient> {
-  const safeEnv = env && typeof env === 'object' ? env : {};
-  const rawUrl = safeEnv.SUPABASE_URL || safeEnv.NEXT_PUBLIC_SUPABASE_URL || '';
+  if (!isProcessEnvOrPlainRecord(env)) {
+    throw new Error('Worker env must be a plain object.');
+  }
+  if (!isPlainRecord(deps)) {
+    throw new Error('Worker client deps must be a plain object.');
+  }
+
+  const rawUrl =
+    ownStringProp(env, 'SUPABASE_URL') || ownStringProp(env, 'NEXT_PUBLIC_SUPABASE_URL');
   const publishableKey = (
-    safeEnv.SUPABASE_PUBLISHABLE_KEY ||
-    safeEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    safeEnv.SUPABASE_ANON_KEY ||
-    ''
+    ownStringProp(env, 'SUPABASE_PUBLISHABLE_KEY') ||
+    ownStringProp(env, 'NEXT_PUBLIC_SUPABASE_ANON_KEY') ||
+    ownStringProp(env, 'SUPABASE_ANON_KEY')
   ).trim();
-  const email = (safeEnv.RATE_WORKER_EMAIL || '').trim();
-  const password = safeEnv.RATE_WORKER_PASSWORD || '';
+  const email = ownStringProp(env, 'RATE_WORKER_EMAIL').trim();
+  const password = ownStringProp(env, 'RATE_WORKER_PASSWORD');
 
   if (!rawUrl.trim() || !publishableKey || !email || !password) {
     throw new Error(
@@ -317,7 +556,10 @@ export async function getWorkerRateClient(
   }
 
   const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
-  const factory = deps.createSupabaseClient ?? (await import('@supabase/supabase-js')).createClient;
+  const injectedFactory = readOptionalOwnFunction<
+    NonNullable<WorkerClientDeps['createSupabaseClient']>
+  >(deps, 'createSupabaseClient', 'deps.createSupabaseClient');
+  const factory = injectedFactory ?? (await import('@supabase/supabase-js')).createClient;
 
   const client = factory(url, publishableKey, {
     auth: {
@@ -326,30 +568,72 @@ export async function getWorkerRateClient(
       detectSessionInUrl: false,
     },
   });
+  if (typeof client !== 'object' || client === null || Array.isArray(client)) {
+    throw new Error('Supabase client factory returned an invalid client.');
+  }
 
-  const { data: auth, error: authError } = await client.auth.signInWithPassword({
+  const authClient = ownProp(client, 'auth');
+  if (typeof authClient !== 'object' || authClient === null || Array.isArray(authClient)) {
+    throw new Error('Supabase client auth module is missing.');
+  }
+
+  const signInFn = resolveObjectMethod<
+    (credentials: { email: string; password: string }) => Promise<unknown>
+  >(authClient, 'signInWithPassword');
+  if (!signInFn) {
+    throw new Error('Supabase auth.signInWithPassword method is not available.');
+  }
+  const signOutFn = resolveObjectMethod<() => Promise<unknown>>(authClient, 'signOut');
+
+  const authResponse = await signInFn({
     email,
     password,
   });
-  if (authError || !auth?.session) {
-    throw new Error(
-      `Sign-in as rate_worker failed: ${authError?.message ?? 'no session returned'}`
-    );
+  if (!isPlainRecord(authResponse)) {
+    throw new Error('Sign-in as rate_worker failed: invalid auth response.');
+  }
+  const authError = ownProp(authResponse, 'error');
+  if (authError) {
+    throw new Error(`Sign-in as rate_worker failed: ${readSupabaseErrorMessage(authError)}`);
+  }
+  const authData = ownProp(authResponse, 'data');
+  const authSession = isPlainRecord(authData) ? ownProp(authData, 'session') : undefined;
+  if (!isPlainRecord(authData) || !authSession) {
+    throw new Error('Sign-in as rate_worker failed: no session returned');
   }
 
   const signOut = async (): Promise<void> => {
-    await client.auth.signOut().catch(() => undefined);
+    if (signOutFn) {
+      await Promise.resolve(signOutFn()).catch(() => undefined);
+    }
   };
 
   try {
-    const role = typeof auth.user?.role === 'string' ? auth.user.role.trim() : '';
+    const authUser = ownProp(authData, 'user');
+    const rawRole =
+      typeof authUser === 'object' && authUser !== null && !Array.isArray(authUser)
+        ? ownProp(authUser, 'role')
+        : undefined;
+    const role = typeof rawRole === 'string' ? rawRole.trim() : '';
     if (role !== 'rate_worker') {
       throw new Error(
         `Signed-in user has role '${role || 'unknown'}', expected 'rate_worker'; refusing to run.`
       );
     }
 
+    const schemaFn = resolveObjectMethod<(schemaName: 'rate') => RateSupabaseClient>(
+      client,
+      'schema'
+    );
+    if (!schemaFn) {
+      throw new Error(
+        'scopeSupabaseToRate requires a valid SupabaseClient with a .schema() method'
+      );
+    }
     const scoped = scopeSupabaseToRate(client);
+    if (typeof scoped !== 'object' || scoped === null || Array.isArray(scoped)) {
+      throw new Error('scopeSupabaseToRate returned an invalid scoped client.');
+    }
     Object.defineProperties(scoped, {
       host: { value: host, enumerable: false, configurable: true },
       signOut: { value: signOut, enumerable: false, configurable: true },
@@ -368,7 +652,10 @@ function parseSafeVndNumber(raw: unknown): number {
     return rounded >= 1 && rounded <= MAX_VALID_VND_PRICE ? parsedToSafe(raw) : NaN;
   }
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+    if (raw.length > 64 || /\p{Cc}/u.test(raw)) {
+      return NaN;
+    }
+    const cleaned = raw.trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return NaN;
     }
@@ -392,43 +679,66 @@ export function isAlertPastCooldown(
   lastTriggeredAt: string | null | undefined,
   now: Date
 ): boolean {
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) return false;
+  if (!(now instanceof Date)) return false;
+  let nowMs: number;
+  try {
+    nowMs = Date.prototype.getTime.call(now);
+  } catch {
+    return false;
+  }
+  if (!Number.isFinite(nowMs)) return false;
   if (lastTriggeredAt === null || lastTriggeredAt === undefined) return true;
-  if (typeof lastTriggeredAt !== 'string' || !lastTriggeredAt.trim()) return false;
-  const triggeredMs = Date.parse(lastTriggeredAt);
+  if (typeof lastTriggeredAt !== 'string' || lastTriggeredAt.length > 128) return false;
+  if (/\p{Cc}/u.test(lastTriggeredAt)) return false;
+  const trimmed = lastTriggeredAt.trim();
+  if (!trimmed || isUnsafeObjectKey(trimmed)) return false;
+  const triggeredMs = Date.parse(trimmed);
   if (!Number.isFinite(triggeredMs)) return false;
-  return triggeredMs <= now.getTime() - ALERT_COOLDOWN_MS;
+  return triggeredMs <= nowMs - ALERT_COOLDOWN_MS;
 }
 
 function extractCategoryHint(value: unknown): CanonicalCategorySlug | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = (value as { category_slug?: unknown }).category_slug;
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase() as CanonicalCategorySlug;
-  return CANONICAL_CATEGORY_SLUGS.has(cleaned) ? cleaned : null;
+  if (!isPlainRecord(value)) return null;
+  const raw = ownProp(value, 'category_slug');
+  if (typeof raw !== 'string' || /\p{Cc}/u.test(raw)) return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || isUnsafeObjectKey(cleaned)) return null;
+  return CANONICAL_CATEGORY_SLUGS.has(cleaned as CanonicalCategorySlug)
+    ? (cleaned as CanonicalCategorySlug)
+    : null;
 }
 
 function resolveMasterCategorySlug(
-  master: AlertMasterProductRow,
+  master: Record<string, unknown>,
   categorySlugById: ReadonlyMap<string, string>
 ): CanonicalCategorySlug {
-  const fromCategoryTable = master.category_id
-    ? categorySlugById.get(master.category_id)?.trim().toLowerCase()
-    : undefined;
-  if (
-    fromCategoryTable &&
-    CANONICAL_CATEGORY_SLUGS.has(fromCategoryTable as CanonicalCategorySlug)
-  ) {
-    return fromCategoryTable as CanonicalCategorySlug;
+  const rawCategoryId = ownProp(master, 'category_id');
+  const fromCategoryTable =
+    typeof rawCategoryId === 'string' &&
+    rawCategoryId.length > 0 &&
+    !/\p{Cc}/u.test(rawCategoryId) &&
+    !isUnsafeObjectKey(rawCategoryId) &&
+    categorySlugById instanceof Map
+      ? Map.prototype.get.call(categorySlugById, rawCategoryId)
+      : undefined;
+  if (typeof fromCategoryTable === 'string' && !/\p{Cc}/u.test(fromCategoryTable)) {
+    const normalizedCategory = fromCategoryTable.trim().toLowerCase();
+    if (
+      normalizedCategory &&
+      !isUnsafeObjectKey(normalizedCategory) &&
+      CANONICAL_CATEGORY_SLUGS.has(normalizedCategory as CanonicalCategorySlug)
+    ) {
+      return normalizedCategory as CanonicalCategorySlug;
+    }
   }
-  const fromMeta = extractCategoryHint(master.metadata);
+  const fromMeta = extractCategoryHint(ownProp(master, 'metadata'));
   if (fromMeta) return fromMeta;
-  const fromSpecs = extractCategoryHint(master.specifications);
+  const fromSpecs = extractCategoryHint(ownProp(master, 'specifications'));
   if (fromSpecs) return fromSpecs;
-  return detectCategorySlug(`${master.name ?? ''} ${master.model ?? ''} ${master.slug ?? ''}`);
+  const masterName = ownStringProp(master, 'name').replace(/\p{Cc}+/gu, '');
+  const masterModel = ownStringProp(master, 'model').replace(/\p{Cc}+/gu, '');
+  const masterSlug = ownStringProp(master, 'slug').replace(/\p{Cc}+/gu, '');
+  return detectCategorySlug(`${masterName} ${masterModel} ${masterSlug}`);
 }
 
 function stripLeadingAndTrailingSlashesLinear(value: string): string {
@@ -453,17 +763,22 @@ export function buildCanonicalAlertProductUrl(
   siteOrigin = DEFAULT_RATE_SITE_ORIGIN
 ): string | null {
   const validatedOrigin = validateHttpsSiteOrigin(siteOrigin);
-  if (typeof master.slug !== 'string' || master.slug.length > 300) {
+  if (!isPlainRecord(master)) {
     return null;
   }
-  const rawSlug = stripLeadingAndTrailingSlashesLinear(master.slug.replace(/\p{Cc}+/gu, '').trim());
+  const rawSlugProp = ownProp(master, 'slug');
+  if (typeof rawSlugProp !== 'string' || rawSlugProp.length > 300 || /\p{Cc}/u.test(rawSlugProp)) {
+    return null;
+  }
+  const rawSlug = stripLeadingAndTrailingSlashesLinear(rawSlugProp.trim());
   if (
     !rawSlug ||
     rawSlug.length > 256 ||
     !SAFE_PRODUCT_SLUG_RE.test(rawSlug) ||
     rawSlug.endsWith('.') ||
     rawSlug.includes('..') ||
-    RESERVED_SLUG_RE.test(rawSlug)
+    RESERVED_SLUG_RE.test(rawSlug) ||
+    isUnsafeObjectKey(rawSlug)
   ) {
     return null;
   }
@@ -503,15 +818,17 @@ async function selectInByKey<T>(
   return out;
 }
 
-function isInStockOfferRow(offer: AlertProductOfferRow): boolean {
-  if (offer.availability !== 'in_stock') return false;
-  if ((offer.origin ?? 'crawl') !== 'crawl') return false;
-  if (offer.stock !== null && offer.stock !== undefined) {
+function isInStockOfferRow(offer: Record<string, unknown>): boolean {
+  if (ownProp(offer, 'availability') !== 'in_stock') return false;
+  const origin = ownProp(offer, 'origin');
+  if ((origin ?? 'crawl') !== 'crawl') return false;
+  const stock = ownProp(offer, 'stock');
+  if (stock !== null && stock !== undefined) {
     const stockNum =
-      typeof offer.stock === 'number'
-        ? offer.stock
-        : typeof offer.stock === 'string' && offer.stock.trim() !== ''
-          ? Number(offer.stock.trim())
+      typeof stock === 'number'
+        ? stock
+        : typeof stock === 'string' && !/\p{Cc}/u.test(stock) && stock.trim() !== ''
+          ? Number(stock.trim())
           : NaN;
     if (!Number.isFinite(stockNum) || stockNum <= 0) return false;
   }
@@ -534,25 +851,25 @@ function formatPlatformFallbackName(platform: unknown): string {
 }
 
 function evaluatePublishedMasterOffers(input: {
-  readonly master: AlertMasterProductRow;
-  readonly offers: readonly AlertProductOfferRow[];
-  readonly merchantById: ReadonlyMap<string, AlertMerchantRow>;
-  readonly historyByProductId: ReadonlyMap<string, readonly AlertPriceHistoryRow[]>;
+  readonly master: Record<string, unknown>;
+  readonly offers: readonly Record<string, unknown>[];
+  readonly merchantById: ReadonlyMap<string, Record<string, unknown>>;
+  readonly historyByProductId: ReadonlyMap<string, readonly Record<string, unknown>[]>;
   readonly categorySlugById: ReadonlyMap<string, string>;
   readonly siteOrigin: string;
   readonly nowMs: number;
 }): MasterBestOfferEvaluation | null {
   const { master } = input;
-  if (master.status !== 'published') return null;
+  if (!isPlainRecord(master) || ownProp(master, 'status') !== 'published') return null;
 
   const productUrl = buildCanonicalAlertProductUrl(
-    master,
+    master as unknown as AlertMasterProductRow,
     input.categorySlugById,
     input.siteOrigin
   );
   if (!productUrl) return null;
 
-  const productName = stripHeaderCrLf(master.name, 180);
+  const productName = stripHeaderCrLf(ownProp(master, 'name'), 180);
   if (!productName) return null;
 
   interface PricedOfferCandidate {
@@ -569,34 +886,55 @@ function evaluatePublishedMasterOffers(input: {
   }> = [];
   const inStockCandidates: PricedOfferCandidate[] = [];
 
-  for (const row of input.offers) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
-    if (typeof row.id !== 'string' || !row.id.trim()) continue;
-    if ((row.origin ?? 'crawl') !== 'crawl') continue;
-    const price = parseSafeVndNumber(row.price_current);
-    if (!Number.isFinite(price)) continue;
-
-    const merchant = row.merchant_id ? input.merchantById.get(row.merchant_id) : undefined;
-    if (merchant && merchant.archived_at !== null && merchant.archived_at !== undefined) {
+  for (const row of denseArrayElements(input.offers)) {
+    if (!isPlainRecord(row)) continue;
+    const rowId = ownProp(row, 'id');
+    if (
+      typeof rowId !== 'string' ||
+      !rowId.trim() ||
+      /\p{Cc}/u.test(rowId) ||
+      isUnsafeObjectKey(rowId)
+    ) {
       continue;
     }
+    const rowOrigin = ownProp(row, 'origin');
+    if ((rowOrigin ?? 'crawl') !== 'crawl') continue;
+    const price = parseSafeVndNumber(ownProp(row, 'price_current'));
+    if (!Number.isFinite(price)) continue;
 
+    const rawMerchantId = ownProp(row, 'merchant_id');
+    const merchant =
+      typeof rawMerchantId === 'string' &&
+      rawMerchantId.length > 0 &&
+      !isUnsafeObjectKey(rawMerchantId)
+        ? input.merchantById.get(rawMerchantId)
+        : undefined;
+    if (merchant) {
+      const archivedAt = ownProp(merchant, 'archived_at');
+      if (archivedAt !== null && archivedAt !== undefined) {
+        continue;
+      }
+    }
+
+    const rawAvailability = ownProp(row, 'availability');
     allClusterOffers.push({
-      id: row.id,
+      id: rowId,
       price_current: price,
-      availability: row.availability,
+      availability: typeof rawAvailability === 'string' ? rawAvailability : null,
     });
 
     if (!isInStockOfferRow(row)) continue;
 
     const merchantName =
-      stripHeaderCrLf(merchant?.name, 140) ||
-      formatPlatformFallbackName(merchant?.platform ?? row.platform);
+      stripHeaderCrLf(merchant ? ownProp(merchant, 'name') : undefined, 140) ||
+      formatPlatformFallbackName(
+        (merchant ? ownProp(merchant, 'platform') : undefined) ?? ownProp(row, 'platform')
+      );
     inStockCandidates.push({
-      id: row.id,
+      id: rowId,
       price_current: price,
       merchantName,
-      isOfficial: merchant?.is_official === true,
+      isOfficial: merchant ? ownProp(merchant, 'is_official') === true : false,
     });
   }
 
@@ -628,12 +966,17 @@ function evaluatePublishedMasterOffers(input: {
   for (const productId of nonBaitListingIds) {
     const historyRows = input.historyByProductId.get(productId);
     if (!historyRows) continue;
-    for (const obs of historyRows) {
-      if (!obs || typeof obs !== 'object') continue;
-      if ((obs.origin ?? 'crawl') !== 'crawl') continue;
-      const obsPrice = parseSafeVndNumber(obs.price);
+    for (const obs of denseArrayElements(historyRows)) {
+      if (!isPlainRecord(obs)) continue;
+      const obsOrigin = ownProp(obs, 'origin');
+      if ((obsOrigin ?? 'crawl') !== 'crawl') continue;
+      const obsPrice = parseSafeVndNumber(ownProp(obs, 'price'));
       if (!Number.isFinite(obsPrice)) continue;
-      const recordedMs = typeof obs.recorded_at === 'string' ? Date.parse(obs.recorded_at) : NaN;
+      const rawRecordedAt = ownProp(obs, 'recorded_at');
+      const recordedMs =
+        typeof rawRecordedAt === 'string' && !/\p{Cc}/u.test(rawRecordedAt)
+          ? Date.parse(rawRecordedAt)
+          : NaN;
       if (!Number.isFinite(recordedMs) || recordedMs < windowStartMs || recordedMs > windowEndMs) {
         continue;
       }
@@ -661,6 +1004,28 @@ function evaluatePublishedMasterOffers(input: {
   };
 }
 
+function collectUnsubscribedEmails(
+  rawSource: unknown,
+  target: Set<string>,
+  errorMessage: string
+): void {
+  if (rawSource instanceof Set) {
+    for (const addr of Set.prototype.values.call(rawSource)) {
+      const normalized = normalizeAlertSubscriberEmail(addr);
+      if (normalized) target.add(normalized);
+    }
+    return;
+  }
+  if (Array.isArray(rawSource)) {
+    for (const addr of denseArrayElements(rawSource)) {
+      const normalized = normalizeAlertSubscriberEmail(addr);
+      if (normalized) target.add(normalized);
+    }
+    return;
+  }
+  throw new Error(errorMessage);
+}
+
 /**
  * Evaluates active price alerts past the 7-day cooldown and dispatches localized emails
  * when `apply === true` (`--apply`), or logs a read-only structured summary in `--dry-run` mode.
@@ -669,69 +1034,122 @@ export async function runPriceAlertsDigest(
   supabase: RateSupabaseClient,
   options: PriceAlertsDigestOptions = {}
 ): Promise<PriceAlertsDigestSummary> {
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new Error('Digest options must be an object.');
+  if (typeof supabase !== 'object' || supabase === null || Array.isArray(supabase)) {
+    throw new Error('Supabase client must be an object.');
   }
-  if (options.apply === true && options.dryRun === true) {
+  if (!resolveObjectMethod(supabase, 'from')) {
+    throw new Error('Supabase client method "from" is not available.');
+  }
+  if (!isPlainRecord(options)) {
+    throw new Error('Digest options must be a plain object.');
+  }
+
+  const rawApply = ownProp(options, 'apply');
+  const rawDryRun = ownProp(options, 'dryRun');
+  if (rawApply !== undefined && typeof rawApply !== 'boolean') {
+    throw new Error('options.apply must be a boolean.');
+  }
+  if (rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
+    throw new Error('options.dryRun must be a boolean.');
+  }
+  if (rawApply === true && rawDryRun === true) {
     throw new Error('--dry-run does not combine with --apply.');
   }
 
-  const apply = options.apply === true;
+  const apply = rawApply === true;
   const mode: 'dry-run' | 'apply' = apply ? 'apply' : 'dry-run';
-  const limit =
-    options.limit === undefined ? DEFAULT_ALERT_DIGEST_LIMIT : validateStrictLimit(options.limit);
+  const rawLimit = ownProp(options, 'limit');
+  const limit = rawLimit === undefined ? DEFAULT_ALERT_DIGEST_LIMIT : validateStrictLimit(rawLimit);
 
-  const now = options.now ?? new Date();
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+  const rawNow = ownProp(options, 'now');
+  const now = rawNow === undefined ? new Date() : rawNow;
+  let nowMs = NaN;
+  if (now instanceof Date) {
+    try {
+      nowMs = Date.prototype.getTime.call(now);
+    } catch {
+      nowMs = NaN;
+    }
+  }
+  if (!(now instanceof Date) || !Number.isFinite(nowMs)) {
     throw new Error('options.now must be a valid Date.');
   }
-  const nowMs = now.getTime();
-  const siteOrigin = validateHttpsSiteOrigin(options.siteOrigin ?? DEFAULT_RATE_SITE_ORIGIN);
+  const rawSiteOrigin = ownProp(options, 'siteOrigin');
+  const siteOrigin = validateHttpsSiteOrigin(
+    rawSiteOrigin === undefined ? DEFAULT_RATE_SITE_ORIGIN : rawSiteOrigin
+  );
 
   let unsubscribeSecret = '';
   let resendApiKey = '';
   let fromEmail = '';
-  const rawAudienceId = typeof options.audienceId === 'string' ? options.audienceId.trim() : '';
-  const audienceId = rawAudienceId ? validateResendAudienceId(options.audienceId) : '';
+  const rawAudienceIdProp = ownProp(options, 'audienceId');
+  if (rawAudienceIdProp !== undefined && typeof rawAudienceIdProp !== 'string') {
+    validateResendAudienceId(rawAudienceIdProp);
+  }
+  const rawAudienceId = typeof rawAudienceIdProp === 'string' ? rawAudienceIdProp.trim() : '';
+  const audienceId = rawAudienceId ? validateResendAudienceId(rawAudienceIdProp) : '';
+
+  const rawUnsubscribeSecret = ownProp(options, 'unsubscribeSecret');
+  const rawResendApiKey = ownProp(options, 'resendApiKey');
+  const rawFromEmail = ownProp(options, 'fromEmail');
 
   if (apply) {
-    assertValidAlertUnsubscribeSecret(options.unsubscribeSecret);
-    unsubscribeSecret = options.unsubscribeSecret!;
-    resendApiKey = validateResendApiKey(options.resendApiKey);
-    fromEmail = validateSenderFromAddress(options.fromEmail);
+    assertValidAlertUnsubscribeSecret(rawUnsubscribeSecret);
+    unsubscribeSecret = rawUnsubscribeSecret as string;
+    resendApiKey = validateResendApiKey(rawResendApiKey);
+    fromEmail = validateSenderFromAddress(rawFromEmail);
   }
+
+  const fetchImplOpt = readOptionalOwnFunction<typeof fetch>(
+    options,
+    'fetchImpl',
+    'options.fetchImpl',
+    false
+  );
+  const sendEmailOpt = readOptionalOwnFunction<NonNullable<PriceAlertsDigestOptions['sendEmail']>>(
+    options,
+    'sendEmail',
+    'options.sendEmail'
+  );
+  const fetchUnsubOpt = readOptionalOwnFunction<
+    NonNullable<PriceAlertsDigestOptions['fetchUnsubscribed']>
+  >(options, 'fetchUnsubscribed', 'options.fetchUnsubscribed');
 
   // Build lowercase suppression Set<string> before sending any email.
   const unsubscribedSet = new Set<string>();
-  if (options.unsubscribedEmails) {
-    for (const addr of options.unsubscribedEmails) {
-      const normalized = normalizeAlertSubscriberEmail(addr);
-      if (normalized) unsubscribedSet.add(normalized);
-    }
+  const rawUnsubscribedEmails = ownProp(options, 'unsubscribedEmails');
+  if (rawUnsubscribedEmails !== undefined) {
+    collectUnsubscribedEmails(
+      rawUnsubscribedEmails,
+      unsubscribedSet,
+      'options.unsubscribedEmails must be a Set or array of strings.'
+    );
   }
   if (audienceId) {
-    const fetchUnsubFn = options.fetchUnsubscribed ?? fetchResendUnsubscribedEmails;
+    const fetchUnsubFn = fetchUnsubOpt ?? fetchResendUnsubscribedEmails;
     if (apply) {
       const remoteUnsub = await fetchUnsubFn({
         resendApiKey,
         audienceId,
-        fetchImpl: options.fetchImpl,
+        fetchImpl: fetchImplOpt,
       });
-      for (const addr of remoteUnsub) {
-        const normalized = normalizeAlertSubscriberEmail(addr);
-        if (normalized) unsubscribedSet.add(normalized);
-      }
-    } else if (typeof options.resendApiKey === 'string' && options.resendApiKey.trim()) {
+      collectUnsubscribedEmails(
+        remoteUnsub,
+        unsubscribedSet,
+        'fetchUnsubscribed must return a Set or array of strings.'
+      );
+    } else if (typeof rawResendApiKey === 'string' && rawResendApiKey.trim()) {
       try {
         const remoteUnsub = await fetchUnsubFn({
-          resendApiKey: validateResendApiKey(options.resendApiKey),
+          resendApiKey: validateResendApiKey(rawResendApiKey),
           audienceId,
-          fetchImpl: options.fetchImpl,
+          fetchImpl: fetchImplOpt,
         });
-        for (const addr of remoteUnsub) {
-          const normalized = normalizeAlertSubscriberEmail(addr);
-          if (normalized) unsubscribedSet.add(normalized);
-        }
+        collectUnsubscribedEmails(
+          remoteUnsub,
+          unsubscribedSet,
+          'fetchUnsubscribed must return a Set or array of strings.'
+        );
       } catch (err) {
         logger.warn(
           'alerts_digest.suppression_dry_run_warn',
@@ -753,6 +1171,7 @@ export async function runPriceAlertsDigest(
         .not('subscriber_email', 'is', null)
         .or(`last_triggered_at.is.null,last_triggered_at.lte.${cooldownCutoffIso}`)
   );
+  const alertRows = denseArrayElements(rawAlerts);
 
   let skippedInactiveOrInvalid = 0;
   let skippedCooldown = 0;
@@ -767,43 +1186,47 @@ export async function runPriceAlertsDigest(
   }
 
   const readyAlerts: ValidAlertRow[] = [];
-  for (const row of rawAlerts) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+  for (const row of alertRows) {
+    if (!isPlainRecord(row)) {
       skippedInactiveOrInvalid += 1;
       continue;
     }
-    if (row.is_active !== true) {
+    if (ownProp(row, 'is_active') !== true) {
       skippedInactiveOrInvalid += 1;
       continue;
     }
+    const rowId = ownProp(row, 'id');
+    const rowMasterId = ownProp(row, 'master_product_id');
     if (
-      typeof row.id !== 'string' ||
-      !STRICT_UUID_REGEX.test(row.id) ||
-      typeof row.master_product_id !== 'string' ||
-      !STRICT_UUID_REGEX.test(row.master_product_id)
+      typeof rowId !== 'string' ||
+      !STRICT_UUID_REGEX.test(rowId) ||
+      typeof rowMasterId !== 'string' ||
+      !STRICT_UUID_REGEX.test(rowMasterId)
     ) {
       skippedInactiveOrInvalid += 1;
       continue;
     }
-    const email = normalizeAlertSubscriberEmail(row.subscriber_email);
-    const targetPrice = parseSafeVndNumber(row.target_price);
+    const email = normalizeAlertSubscriberEmail(ownProp(row, 'subscriber_email'));
+    const targetPrice = parseSafeVndNumber(ownProp(row, 'target_price'));
     if (!email || !Number.isFinite(targetPrice)) {
       skippedInactiveOrInvalid += 1;
       continue;
     }
-    if (!isAlertPastCooldown(row.last_triggered_at, now)) {
+    const rawLastTriggeredAt = ownProp(row, 'last_triggered_at');
+    if (!isAlertPastCooldown(rawLastTriggeredAt as string | null | undefined, now)) {
       skippedCooldown += 1;
       continue;
     }
+    const rawCreatedAt = ownProp(row, 'created_at');
     const parsedCreatedAt =
-      typeof row.created_at === 'string' && row.created_at.trim()
-        ? Date.parse(row.created_at)
+      typeof rawCreatedAt === 'string' && !/\p{Cc}/u.test(rawCreatedAt) && rawCreatedAt.trim()
+        ? Date.parse(rawCreatedAt.trim())
         : NaN;
     readyAlerts.push({
-      id: row.id.toLowerCase(),
-      masterProductId: row.master_product_id.toLowerCase(),
+      id: rowId.toLowerCase(),
+      masterProductId: rowMasterId.toLowerCase(),
       email,
-      locale: normalizeAlertLocale(row.locale),
+      locale: normalizeAlertLocale(ownProp(row, 'locale')),
       targetPrice: Math.round(targetPrice),
       createdAtMs: Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : Number.POSITIVE_INFINITY,
     });
@@ -817,7 +1240,7 @@ export async function runPriceAlertsDigest(
 
   const candidateMasterIds = [...new Set(readyAlerts.map(a => a.masterProductId))];
 
-  const [masters, categories, rawOffers] =
+  const [rawMasters, rawCategories, rawOffers] =
     candidateMasterIds.length > 0
       ? await Promise.all([
           selectInByKey<AlertMasterProductRow>(
@@ -842,29 +1265,63 @@ export async function runPriceAlertsDigest(
         ])
       : [[], [], []];
 
-  const publishedMasterIds = new Set(
-    masters
-      .filter(m => m && typeof m.id === 'string' && m.status === 'published')
-      .map(m => m.id.toLowerCase())
-  );
+  const masterRows = denseArrayElements(rawMasters).filter(isPlainRecord);
+  const categoryRows = denseArrayElements(rawCategories).filter(isPlainRecord);
+  const offerRows = denseArrayElements(rawOffers).filter(isPlainRecord);
 
-  const relevantOffers = rawOffers.filter(
-    o => o && typeof o.cluster_id === 'string' && publishedMasterIds.has(o.cluster_id.toLowerCase())
-  );
+  const publishedMasterIds = new Set<string>();
+  for (const m of masterRows) {
+    const mId = ownProp(m, 'id');
+    if (
+      typeof mId === 'string' &&
+      mId.length > 0 &&
+      !/\p{Cc}/u.test(mId) &&
+      !isUnsafeObjectKey(mId) &&
+      ownProp(m, 'status') === 'published'
+    ) {
+      publishedMasterIds.add(mId.toLowerCase());
+    }
+  }
 
-  const merchantIds = [
-    ...new Set(
-      relevantOffers
-        .map(o => (typeof o.merchant_id === 'string' ? o.merchant_id : ''))
-        .filter(Boolean)
-    ),
-  ];
-  const offerProductIds = [
-    ...new Set(relevantOffers.map(o => (typeof o.id === 'string' ? o.id : '')).filter(Boolean)),
-  ];
+  const relevantOffers: Record<string, unknown>[] = [];
+  const merchantIdSet = new Set<string>();
+  const offerProductIdSet = new Set<string>();
+  for (const o of offerRows) {
+    const clusterId = ownProp(o, 'cluster_id');
+    if (
+      typeof clusterId !== 'string' ||
+      /\p{Cc}/u.test(clusterId) ||
+      isUnsafeObjectKey(clusterId) ||
+      !publishedMasterIds.has(clusterId.toLowerCase())
+    ) {
+      continue;
+    }
+    relevantOffers.push(o);
+    const merchantId = ownProp(o, 'merchant_id');
+    if (
+      typeof merchantId === 'string' &&
+      merchantId.length > 0 &&
+      !/\p{Cc}/u.test(merchantId) &&
+      !isUnsafeObjectKey(merchantId)
+    ) {
+      merchantIdSet.add(merchantId);
+    }
+    const offerId = ownProp(o, 'id');
+    if (
+      typeof offerId === 'string' &&
+      offerId.length > 0 &&
+      !/\p{Cc}/u.test(offerId) &&
+      !isUnsafeObjectKey(offerId)
+    ) {
+      offerProductIdSet.add(offerId);
+    }
+  }
+
+  const merchantIds = [...merchantIdSet];
+  const offerProductIds = [...offerProductIdSet];
 
   const ninetyDaysAgoIso = new Date(nowMs - ALERT_ATL_WINDOW_MS).toISOString();
-  const [merchants, historyRows] = await Promise.all([
+  const [rawMerchants, rawHistoryRows] = await Promise.all([
     merchantIds.length > 0
       ? selectInByKey<AlertMerchantRow>(
           supabase,
@@ -893,39 +1350,74 @@ export async function runPriceAlertsDigest(
   ]);
 
   const categorySlugById = new Map<string, string>();
-  for (const cat of categories) {
-    if (cat && typeof cat.id === 'string' && typeof cat.slug === 'string') {
-      categorySlugById.set(cat.id, cat.slug);
+  for (const cat of categoryRows) {
+    const catId = ownProp(cat, 'id');
+    const catSlug = ownProp(cat, 'slug');
+    if (
+      typeof catId === 'string' &&
+      catId.length > 0 &&
+      !/\p{Cc}/u.test(catId) &&
+      !isUnsafeObjectKey(catId) &&
+      typeof catSlug === 'string' &&
+      !/\p{Cc}/u.test(catSlug)
+    ) {
+      categorySlugById.set(catId, catSlug);
     }
   }
 
-  const merchantById = new Map<string, AlertMerchantRow>();
-  for (const m of merchants) {
-    if (m && typeof m.id === 'string') {
-      merchantById.set(m.id, m);
+  const merchantById = new Map<string, Record<string, unknown>>();
+  for (const m of denseArrayElements(rawMerchants)) {
+    if (!isPlainRecord(m)) continue;
+    const mId = ownProp(m, 'id');
+    if (
+      typeof mId === 'string' &&
+      mId.length > 0 &&
+      !/\p{Cc}/u.test(mId) &&
+      !isUnsafeObjectKey(mId)
+    ) {
+      merchantById.set(mId, m);
     }
   }
 
-  const offersByMasterId = new Map<string, AlertProductOfferRow[]>();
+  const offersByMasterId = new Map<string, Record<string, unknown>[]>();
   for (const offer of relevantOffers) {
-    const key = offer.cluster_id!.toLowerCase();
+    const clusterId = ownProp(offer, 'cluster_id');
+    if (typeof clusterId !== 'string') continue;
+    const key = clusterId.toLowerCase();
     const list = offersByMasterId.get(key) ?? [];
     list.push(offer);
     offersByMasterId.set(key, list);
   }
 
-  const historyByProductId = new Map<string, AlertPriceHistoryRow[]>();
-  for (const obs of historyRows) {
-    if (!obs || typeof obs.product_id !== 'string') continue;
-    const list = historyByProductId.get(obs.product_id) ?? [];
+  const historyByProductId = new Map<string, Record<string, unknown>[]>();
+  for (const obs of denseArrayElements(rawHistoryRows)) {
+    if (!isPlainRecord(obs)) continue;
+    const productId = ownProp(obs, 'product_id');
+    if (
+      typeof productId !== 'string' ||
+      productId.length === 0 ||
+      /\p{Cc}/u.test(productId) ||
+      isUnsafeObjectKey(productId)
+    ) {
+      continue;
+    }
+    const list = historyByProductId.get(productId) ?? [];
     list.push(obs);
-    historyByProductId.set(obs.product_id, list);
+    historyByProductId.set(productId, list);
   }
 
   const evaluationByMasterId = new Map<string, MasterBestOfferEvaluation | null>();
-  for (const master of masters) {
-    if (!master || typeof master.id !== 'string') continue;
-    const masterKey = master.id.toLowerCase();
+  for (const master of masterRows) {
+    const masterId = ownProp(master, 'id');
+    if (
+      typeof masterId !== 'string' ||
+      masterId.length === 0 ||
+      /\p{Cc}/u.test(masterId) ||
+      isUnsafeObjectKey(masterId)
+    ) {
+      continue;
+    }
+    const masterKey = masterId.toLowerCase();
     evaluationByMasterId.set(
       masterKey,
       evaluatePublishedMasterOffers({
@@ -984,9 +1476,13 @@ export async function runPriceAlertsDigest(
   let dbUpdatesFailed = 0;
 
   if (apply) {
-    const sendFn = options.sendEmail ?? sendPriceAlertEmail;
+    const sendFn = sendEmailOpt ?? sendPriceAlertEmail;
     const issuedAtUnixSec = Math.floor(nowMs / 1000);
     const triggeredIso = now.toISOString();
+    const fromFn = resolveObjectMethod<(tableName: string) => unknown>(supabase, 'from');
+    if (!fromFn) {
+      throw new Error('Supabase client method "from" is not available.');
+    }
 
     for (const candidate of planned) {
       const token = signAlertUnsubscribeToken(
@@ -1014,7 +1510,7 @@ export async function runPriceAlertsDigest(
           unsubscribeToken: token,
           siteOrigin,
           isAllTimeLow90d: candidate.isAllTimeLow90d,
-          fetchImpl: options.fetchImpl,
+          fetchImpl: fetchImplOpt,
         });
         sentOk = true;
         emailsSent += 1;
@@ -1033,19 +1529,35 @@ export async function runPriceAlertsDigest(
       // Update last_triggered_at + updated_at ONLY after Resend confirms 2xx delivery.
       if (!sentOk) continue;
 
-      const { error: updateErr } = await supabase
-        .from('price_alerts')
-        .update({
-          last_triggered_at: triggeredIso,
-          updated_at: triggeredIso,
-        })
-        .eq('id', candidate.alertId);
+      const tableBuilder = fromFn('price_alerts');
+      const updateFn = resolveObjectMethod<(payload: Record<string, unknown>) => unknown>(
+        tableBuilder,
+        'update'
+      );
+      if (!updateFn) {
+        throw new Error('Supabase query builder method "update" is not available.');
+      }
+      const updateBuilder = updateFn({
+        last_triggered_at: triggeredIso,
+        updated_at: triggeredIso,
+      });
+      const eqFn = resolveObjectMethod<(column: string, value: string) => unknown>(
+        updateBuilder,
+        'eq'
+      );
+      if (!eqFn) {
+        throw new Error('Supabase query builder method "eq" is not available.');
+      }
+      const updateRes = await awaitQueryResult(eqFn('id', candidate.alertId));
+      const updateErr = isPlainRecord(updateRes)
+        ? ownProp(updateRes, 'error')
+        : { message: 'invalid update response' };
 
       if (updateErr) {
         dbUpdatesFailed += 1;
         logger.error(
           'alerts_digest.db_update_failed',
-          `Resend accepted email for alert ${candidate.alertId}, but updating last_triggered_at failed: ${updateErr.message}`,
+          `Resend accepted email for alert ${candidate.alertId}, but updating last_triggered_at failed: ${readSupabaseErrorMessage(updateErr)}`,
           {
             alertId: candidate.alertId,
             masterProductId: candidate.masterProductId,
@@ -1061,7 +1573,7 @@ export async function runPriceAlertsDigest(
     mode,
     apply,
     limit,
-    scannedAlerts: rawAlerts.length,
+    scannedAlerts: alertRows.length,
     skippedInactiveOrInvalid,
     skippedCooldown,
     skippedUnpublishedOrNoOffer,
@@ -1121,22 +1633,56 @@ export async function runPriceAlertsDigestCli(
   runners: PriceAlertsDigestCliRunners = {}
 ): Promise<PriceAlertsDigestSummary> {
   const args = parsePriceAlertsDigestArgs(argv);
-  const env = runners.env ?? process.env;
+  if (!isPlainRecord(runners)) {
+    throw new Error('CLI runners must be a plain object.');
+  }
+
+  let hasOwnEnv = false;
+  try {
+    hasOwnEnv = Object.prototype.hasOwnProperty.call(runners, 'env');
+  } catch {
+    throw new Error('CLI runners.env could not be inspected.');
+  }
+  let env: NodeJS.ProcessEnv = process.env;
+  if (hasOwnEnv) {
+    let envDesc: PropertyDescriptor | undefined;
+    try {
+      envDesc = Object.getOwnPropertyDescriptor(runners, 'env');
+    } catch {
+      throw new Error('CLI runners.env could not be read.');
+    }
+    if (!envDesc || !('value' in envDesc)) {
+      throw new Error('CLI runners.env must be a plain data property.');
+    }
+    if (envDesc.value !== undefined) {
+      if (!isProcessEnvOrPlainRecord(envDesc.value)) {
+        throw new Error('CLI runners.env must be a plain object.');
+      }
+      env = envDesc.value as NodeJS.ProcessEnv;
+    }
+  }
+  if (!isProcessEnvOrPlainRecord(env)) {
+    throw new Error('CLI env must be a plain object.');
+  }
 
   const rawSiteOrigin =
-    env.RATE_SITE_ORIGIN ||
-    env.APP_PUBLIC_URL ||
-    env.NEXT_PUBLIC_SITE_URL ||
+    ownStringProp(env, 'RATE_SITE_ORIGIN') ||
+    ownStringProp(env, 'APP_PUBLIC_URL') ||
+    ownStringProp(env, 'NEXT_PUBLIC_SITE_URL') ||
     DEFAULT_RATE_SITE_ORIGIN;
   const siteOrigin = validateHttpsSiteOrigin(rawSiteOrigin);
 
   // Pass raw RATE_ALERT_UNSUBSCRIBE_SECRET without trimming so padded/newline-terminated
   // values fail closed identically to apps/web (#1875).
-  const rawSecret = env.RATE_ALERT_UNSUBSCRIBE_SECRET ?? '';
-  const rawResendKey = (env.RESEND_API_KEY || '').trim();
-  const rawFrom = (env.ALERT_EMAIL_FROM || '').trim();
-  const rawAudienceId = (env.RESEND_AUDIENCE_ID || '').trim();
-  const audienceId = rawAudienceId ? validateResendAudienceId(env.RESEND_AUDIENCE_ID) : '';
+  const rawSecret = ownStringProp(env, 'RATE_ALERT_UNSUBSCRIBE_SECRET');
+  const rawResendKey = ownStringProp(env, 'RESEND_API_KEY').trim();
+  const rawFrom = ownStringProp(env, 'ALERT_EMAIL_FROM').trim();
+  const rawAudienceIdProp = ownProp(env, 'RESEND_AUDIENCE_ID');
+  if (rawAudienceIdProp !== undefined && typeof rawAudienceIdProp !== 'string') {
+    validateResendAudienceId(rawAudienceIdProp);
+  }
+  const rawAudienceId = typeof rawAudienceIdProp === 'string' ? rawAudienceIdProp.trim() : '';
+  const audienceId = rawAudienceId ? validateResendAudienceId(rawAudienceIdProp) : '';
 
   if (args.apply) {
     assertValidAlertUnsubscribeSecret(rawSecret);
@@ -1144,16 +1690,33 @@ export async function runPriceAlertsDigestCli(
     validateSenderFromAddress(rawFrom);
   }
 
-  const getClient = runners.getClient ?? getWorkerRateClient;
-  const runDigest = runners.runDigest ?? runPriceAlertsDigest;
+  const getClient =
+    readOptionalOwnFunction<NonNullable<PriceAlertsDigestCliRunners['getClient']>>(
+      runners,
+      'getClient',
+      'runners.getClient'
+    ) ?? getWorkerRateClient;
+  const runDigest =
+    readOptionalOwnFunction<NonNullable<PriceAlertsDigestCliRunners['runDigest']>>(
+      runners,
+      'runDigest',
+      'runners.runDigest'
+    ) ?? runPriceAlertsDigest;
 
   const workerClient = await getClient(env);
+  if (typeof workerClient !== 'object' || workerClient === null || Array.isArray(workerClient)) {
+    throw new Error('getClient returned an invalid worker client.');
+  }
+  const signOutFn = resolveObjectMethod<() => Promise<void>>(workerClient, 'signOut');
+  const rawHost = ownProp(workerClient, 'host');
+  const safeHost = typeof rawHost === 'string' && !/\p{Cc}/u.test(rawHost) ? rawHost : 'unknown';
+
   try {
     logger.info(
       'alerts_digest.target',
-      `Target: ${workerClient.host} [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}, limit=${args.limit}]`,
+      `Target: ${safeHost} [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}, limit=${args.limit}]`,
       {
-        host: workerClient.host,
+        host: safeHost,
         apply: args.apply,
         limit: args.limit,
         suppressionConfigured: Boolean(audienceId),
@@ -1175,14 +1738,30 @@ export async function runPriceAlertsDigestCli(
       ...(audienceId ? { audienceId } : {}),
     });
 
-    if (summary.emailsFailed > 0 || summary.dbUpdatesFailed > 0) {
+    if (!isPlainRecord(summary)) {
+      throw new Error('runDigest returned an invalid summary.');
+    }
+    const emailsFailed = ownProp(summary, 'emailsFailed');
+    const dbUpdatesFailed = ownProp(summary, 'dbUpdatesFailed');
+    if (
+      typeof emailsFailed !== 'number' ||
+      !Number.isFinite(emailsFailed) ||
+      typeof dbUpdatesFailed !== 'number' ||
+      !Number.isFinite(dbUpdatesFailed)
+    ) {
+      throw new Error('runDigest returned an invalid summary.');
+    }
+
+    if (emailsFailed > 0 || dbUpdatesFailed > 0) {
       throw new Error(
-        `Price alerts digest finished with ${summary.emailsFailed} failed email(s) and ${summary.dbUpdatesFailed} failed DB update(s).`
+        `Price alerts digest finished with ${emailsFailed} failed email(s) and ${dbUpdatesFailed} failed DB update(s).`
       );
     }
-    return summary;
+    return summary as unknown as PriceAlertsDigestSummary;
   } finally {
-    await workerClient.signOut();
+    if (signOutFn) {
+      await signOutFn();
+    }
   }
 }
 

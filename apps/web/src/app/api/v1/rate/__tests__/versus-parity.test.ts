@@ -981,7 +981,7 @@ async function main() {
     );
   }
 
-  console.log('versus-parity: page and API agree on every case');
+  console.log('✅ versus-parity passed');
 }
 
 main().catch((err) => {

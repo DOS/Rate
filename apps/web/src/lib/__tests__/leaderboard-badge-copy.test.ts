@@ -75,4 +75,4 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   }
 }
 
-console.log('leaderboard-badge-copy: ok');
+console.log('✅ leaderboard-badge-copy passed');

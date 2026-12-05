@@ -80,6 +80,7 @@ import {
 } from '@/lib/locale-format';
 import { localizedDealProductName } from '@/lib/product-display-title';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
+import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1414,8 +1415,10 @@ export default async function MerchantProfilePage({
                                   // A local device photo loads its pre-sized
                                   // WebP, not the full JPEG (DOS/Rate#1500,
                                   // #1332). srcSet and sizes come before src,
-                                  // so the JPEG never starts (#1413).
-                                  <img
+                                  // so the JPEG never starts (#1413). A store
+                                  // CDN that refuses the image leaves no
+                                  // broken icon (DOS/Rate#2915, #887).
+                                  <ProductImage
                                     loading="lazy"
                                     decoding="async"
                                     srcSet={
@@ -1427,6 +1430,7 @@ export default async function MerchantProfilePage({
                                     alt={item.title}
                                     lang={contentLang(item.title, locale)}
                                     className={styles.img}
+                                    fallback={null}
                                   />
                                 )}
                                 <div className="min-w-0">

@@ -48,4 +48,4 @@ try {
   rmSync(root, { recursive: true, force: true });
 }
 
-console.log('run-unit-tests-stale-dist: ok');
+console.log('✅ run-unit-tests-stale-dist passed');

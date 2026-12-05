@@ -382,7 +382,7 @@ async function main() {
     )._load = origLoad;
   }
 
-  console.warn('compare-page-tailwind: ok');
+  console.warn('✅ compare-page-tailwind passed');
 }
 
 main().catch((err) => {

@@ -82,4 +82,4 @@ for (const locale of ['vi', 'en', 'cs']) {
   );
 }
 
-console.log('compare phone cards: ok');
+console.log('✅ compare-phone-cards passed');

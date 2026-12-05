@@ -342,7 +342,9 @@ function main() {
     'compiled CSS must omit pruned selectors'
   );
 
-  console.warn(`style-scss-prune: ok (compiled compressed ${compiledBytes} B)`);
+  console.warn(
+    `✅ style-scss-prune passed (compiled compressed ${compiledBytes} B)`
+  );
 }
 
 main();
