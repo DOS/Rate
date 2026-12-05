@@ -23,14 +23,14 @@ const viWord = (phrase: string, lookahead = ''): RegExp =>
  * in English. Longer phrases first. The `en` locale only rewrites what it
  * knows: a value with any other Vietnamese stays as it is stored.
  */
-const RECURRING_VI_TO_EN: Array<[RegExp, string]> = [
+export const RECURRING_VI_TO_EN: Array<[RegExp, string]> = [
   [viWord('xem video đến'), 'video playback up to'],
   // A decimal comma reads as a point in English: "1,5 giờ" is "1.5 hours".
   [/(?<![\p{L}\p{M}\d])(\d+),(\d+)\s*giờ(?![\p{L}\p{M}])/giu, '$1.$2 hours'],
   [/(?<![\p{L}\p{M}\d.,])1\s*giờ(?![\p{L}\p{M}])/giu, '1 hour'],
-  [/(?<![\p{L}\p{M}])(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 hours'],
-  [/(?<![\p{L}\p{M}])(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
-  [/(?<![\p{L}\p{M}])(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1-core'],
+  [/(?<![\p{L}\p{M}\d])(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 hours'],
+  [/(?<![\p{L}\p{M}\d])(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
+  [/(?<![\p{L}\p{M}\d])(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1-core'],
   [viWord('sạc không dây'), 'wireless charging'],
   [viWord('sạc ngược'), 'reverse charging'],
   [viWord('sạc nhanh'), 'fast charging'],
@@ -85,7 +85,7 @@ export function stripSourceMarkup(raw: string): string {
  * components bundle it.
  */
 export const CS_KEY_SPEC_RULES: Array<[RegExp, string]> = [
-  [/(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1 jader'],
+  [/(?<!\d)(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1 jader'],
   [/(?<![\p{L}\p{M}])tối\s+đa(?![\p{L}\p{M}])/giu, 'až'],
   [/\(ngoài trời\)/giu, '(venku)'],
   [/\(ngoài\)/giu, '(vnější)'],
@@ -99,8 +99,8 @@ export const CS_KEY_SPEC_RULES: Array<[RegExp, string]> = [
     /(?<![\p{L}\p{M}])xem\s+video\s+đến(?![\p{L}\p{M}])/giu,
     'přehrávání videa až',
   ],
-  [/(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 h'],
-  [/(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
+  [/(?<!\d)(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 h'],
+  [/(?<!\d)(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
   [
     /(?<![\p{L}\p{M}])sạc\s+(\d+)\s*%\s+trong\s+(\d+ min)/giu,
     'nabití na $1 % za $2',

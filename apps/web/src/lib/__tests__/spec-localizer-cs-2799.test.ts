@@ -5,9 +5,17 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import SpecText from '../../components/elementary/SpecText';
-import { localizeKeySpecText } from '../key-spec-text';
+import {
+  CS_KEY_SPEC_RULES,
+  RECURRING_VI_TO_EN,
+  localizeKeySpecText,
+} from '../key-spec-text';
 import { localizeSpecValue } from '../spec-localizer';
-import { csSpecLeftovers, localizeCsSpecText } from '../spec-localizer-cs';
+import {
+  CS_GLOSSARY,
+  csSpecLeftovers,
+  localizeCsSpecText,
+} from '../spec-localizer-cs';
 import { CS_SPEC_FIXTURE } from './fixtures-cs-2799';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -189,6 +197,35 @@ function main() {
     localizeKeySpecText(input, 'cs');
     const ms = performance.now() - t0;
     assert.ok(ms < 50, `cs adversarial input took ${ms.toFixed(1)} ms`);
+  }
+
+  // Every rule, run alone, stays linear on long digit runs: a `(\d+)` group
+  // must not restart at each digit of the run (< 50 ms on 40k characters).
+  const runs = [
+    '1'.repeat(40_000),
+    `${'1'.repeat(40_000)}x`,
+    '1 '.repeat(20_000),
+    '1.'.repeat(20_000),
+    '1,'.repeat(20_000),
+    '1 %'.repeat(13_000),
+    `${'1'.repeat(20_000)}${' '.repeat(20_000)}`,
+  ];
+  const rules = [
+    ...RECURRING_VI_TO_EN,
+    ...CS_KEY_SPEC_RULES,
+    ...CS_GLOSSARY,
+  ].map(([re]) => re);
+  assert.ok(rules.length > 200);
+  for (const re of rules) {
+    for (const run of runs) {
+      const t0 = performance.now();
+      run.replace(re, '');
+      const ms = performance.now() - t0;
+      assert.ok(
+        ms < 50,
+        `${re.source.slice(0, 80)} took ${ms.toFixed(0)} ms on ${run.slice(0, 6)}...`
+      );
+    }
   }
 
   console.log('✅ Czech spec values suite passed (DOS/Rate#2799)');

@@ -98,7 +98,7 @@ export const CS_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
  * Longest and most specific first: a later rule never sees the text an
  * earlier one rewrote as a phrase of its own.
  */
-const CS_GLOSSARY: CsRule[] = [
+export const CS_GLOSSARY: CsRule[] = [
   // Release dates: "Released 2026, October 23" is "Vydáno 23. října 2026".
   [
     new RegExp(`(\\d{4}),\\s+(${MONTHS})\\s+(\\d{1,2})(?!\\d)`, 'gi'),
@@ -159,7 +159,7 @@ const CS_GLOSSARY: CsRule[] = [
   phrase('cảm ứng lực sapphire', 'silově citlivý safír'),
   phrase('Side Power button', 'boční tlačítko napájení'),
   phrase('Chính hãng', 'oficiální'),
-  [/(\d+)\s+camera sau/giu, '$1 zadní fotoaparáty'],
+  [/(?<!\d)(\d+)\s+camera sau/giu, '$1 zadní fotoaparáty'],
   phrase('camera dưới màn hình', 'fotoaparát pod displejem'),
   phrase('Sau', 'Zadní'),
   phrase('trước', 'přední'),
@@ -172,8 +172,8 @@ const CS_GLOSSARY: CsRule[] = [
   phrase('anti-reflective coating', 'antireflexní vrstva'),
   phrase('oleophobic and', 'oleofobní a'),
   phrase('on both displays', 'na obou displejích'),
-  [/(\d[\d,.]*:\d+)\s+contrast/giu, 'kontrast $1'],
-  [/(\d+(?:\.\d+)?:\d+)\s+ratio/giu, 'poměr $1'],
+  [/(?<![\d,.])(\d[\d,.]*:\d+)\s+contrast/giu, 'kontrast $1'],
+  [/(?<!\d)(\d+(?:\.\d+)?:\d+)\s+ratio/giu, 'poměr $1'],
   phrase('Apple Pencil (USB-C) support', 'podpora Apple Pencil (USB-C)'),
   phrase('(outer display)', '(vnější displej)'),
   phrase('(inner display)', '(vnitřní displej)'),
@@ -187,7 +187,7 @@ const CS_GLOSSARY: CsRule[] = [
   [/(?<![\p{L}\p{M}])Inner(?=\s+\d)/gu, 'Vnitřní'],
   [/(?<![\p{L}\p{M}])outer(?=\s+\d)/gu, 'vnější'],
   phrase('both', 'oba'),
-  [/(\d+(?:\.\d+)?)[ -]inch/giu, '$1"'],
+  [/(?<!\d)(\d+(?:\.\d+)?)[ -]inch/giu, '$1"'],
   phrase('foldable OLED', 'skládací OLED'),
   phrase('Foldable (Folder)', 'Skládací (Folder)'),
   phrase('Foldable design in titanium', 'Skládací konstrukce z titanu'),
@@ -231,12 +231,12 @@ const CS_GLOSSARY: CsRule[] = [
   phrase('major OS updates', 'hlavních aktualizací OS'),
   [/(?<![\p{L}\p{M}\d])(\d+)-core GPU/gu, '$1jádrové GPU'],
   [/(?<![\p{L}\p{M}\d])(\d+)-core (CPU|Neural Engine)/gu, '$1jádrový $2'],
-  [/(\d+)-core graphics/giu, '$1jádrová grafika'],
+  [/(?<!\d)(\d+)-core graphics/giu, '$1jádrová grafika'],
   [/(?<![\p{L}\p{M}])dual (?=\d+jádrový)/giu, 'dvojitý '],
   phrase('Hexa-core', 'Šestijádrový'),
   phrase('Octa-core', 'Osmijádrový'),
   [
-    /(\d+) performance \+ (\d+) efficiency cores/giu,
+    /(?<!\d)(\d+) performance \+ (\d+) efficiency cores/giu,
     '$1 výkonná + $2 úsporná jádra',
   ],
   phrase('GHz performance', 'GHz výkonná'),
@@ -272,14 +272,14 @@ const CS_GLOSSARY: CsRule[] = [
     'OIS s posuvem senzoru 2. generace'
   ),
   phrase('second-gen', '2. generace'),
-  [/(\d+) degree field of view/giu, 'zorný úhel $1 stupňů'],
+  [/(?<!\d)(\d+) degree field of view/giu, 'zorný úhel $1 stupňů'],
   phrase('from the same sensor', 'ze stejného senzoru'),
   phrase('LiDAR scanner', 'LiDAR skener'),
   phrase('multi-directional PDAF', 'vícesměrový PDAF'),
   phrase('Cinematic mode', 'Filmový režim'),
   phrase('Action mode', 'Režim Action'),
   phrase('slo-mo', 'zpomalený záběr'),
-  [/(\d+fps) and (?=\d)/giu, '$1 a '],
+  [/(?<!\d)(\d+fps) and (?=\d)/giu, '$1 a '],
   phrase('Spatial Audio and stereo recording', 'Spatial Audio a stereo záznam'),
   phrase('stereo sound rec.', 'stereo záznam zvuku'),
   phrase('4-mic studio array', 'studiové pole 4 mikrofonů'),
