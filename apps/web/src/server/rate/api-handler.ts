@@ -122,7 +122,11 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
       const desc = Object.getOwnPropertyDescriptor(cur, methodName);
       if (desc) {
         if ('value' in desc && typeof desc.value === 'function') {
-          return desc.value.bind(obj) as T;
+          // DOS/Rate#2986: read through the receiver so Proxy-wrapped native
+          // objects (such as Next.js `Headers` / `Request`) keep their target
+          // binding from the Proxy `get` trap instead of throwing ERR_INVALID_THIS.
+          const fn = (obj as Record<string, unknown>)[methodName];
+          return typeof fn === 'function' ? (fn.bind(obj) as T) : null;
         }
         return null;
       }
