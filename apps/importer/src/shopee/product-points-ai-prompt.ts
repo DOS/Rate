@@ -33,6 +33,180 @@ import { sanitizeAiGeneratedText } from './logger.js';
 const NEGATED_PREFIX = 'không_';
 const DIGITS_RE = /\p{N}+/gu;
 const REDACTED_MARKER_RE = /\[(?:link|phone)-removed\]/iu;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_LLM_RESPONSE_CHARS = 1_000_000;
+const MAX_AI_TEXT_SCAN_CHARS = 16_384;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function defineOwnDataProperty(target: object, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProperty(arr, arr.length, value);
+}
+
+function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        appendArrayElement(out, value[i] as T);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function safeMapGet<V>(map: unknown, key: string): V | undefined {
+  if (typeof map !== 'object' || map === null) return undefined;
+  try {
+    if (map instanceof Map) {
+      return Map.prototype.get.call(map, key) as V | undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  const getFn = resolveObjectMethod<(k: string) => unknown>(map, 'get');
+  if (!getFn) return undefined;
+  try {
+    return getFn(key) as V | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function isValidDate(value: unknown): value is Date {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (!(value instanceof Date)) return false;
+    return Number.isFinite(Date.prototype.getTime.call(value));
+  } catch {
+    return false;
+  }
+}
+
 const SAFE_CONNECTIVE_TOKENS = new Set([
   'nhưng',
   'tuy',
@@ -65,7 +239,14 @@ function validateGroundedSentence(
   rawLines: readonly string[],
   kind: PointKind
 ): string | null {
-  if (typeof aiSentence !== 'string' || REDACTED_MARKER_RE.test(aiSentence)) return null;
+  if (kind !== 'pro' && kind !== 'con') return null;
+  if (
+    typeof aiSentence !== 'string' ||
+    aiSentence.length > MAX_AI_TEXT_SCAN_CHARS ||
+    REDACTED_MARKER_RE.test(aiSentence)
+  ) {
+    return null;
+  }
   const cleaned = storedPoint(sanitizeAiGeneratedText(aiSentence, 200));
   if (REDACTED_MARKER_RE.test(cleaned)) return null;
   const length = [...cleaned].length;
@@ -79,9 +260,14 @@ function validateGroundedSentence(
 
   const rawTokenSet = new Set<string>();
   const rawDigits = new Set<string>();
-  for (const line of rawLines) {
-    for (const tok of pointTokens(line)) rawTokenSet.add(tok);
-    for (const num of extractNumbers(line)) rawDigits.add(num);
+  for (const line of denseArrayElements(rawLines)) {
+    if (typeof line !== 'string' || !line) continue;
+    const bounded =
+      line.length > MAX_AI_TEXT_SCAN_CHARS
+        ? toWellFormedUtf16(line.slice(0, MAX_AI_TEXT_SCAN_CHARS))
+        : toWellFormedUtf16(line);
+    for (const tok of pointTokens(bounded)) rawTokenSet.add(tok);
+    for (const num of extractNumbers(bounded)) rawDigits.add(num);
   }
   if (rawTokenSet.size === 0) return null;
 
@@ -127,7 +313,9 @@ export function resolveGroundedClusterLabel(
   rawLines: readonly string[],
   kind: PointKind
 ): string {
-  const fallback = storedPoint(rawClusterLabel) || rawClusterLabel.trim();
+  const safeRawLabel =
+    typeof rawClusterLabel === 'string' ? toWellFormedUtf16(rawClusterLabel) : '';
+  const fallback = safeRawLabel ? storedPoint(safeRawLabel) || safeRawLabel.trim() : '';
   return validateGroundedSentence(aiSentence, rawLines, kind) ?? fallback;
 }
 
@@ -142,23 +330,147 @@ export interface MergedAiProductPoints {
   summary: { pros: PointCluster[]; cons: PointCluster[] };
 }
 
-function clampDate(value: string | Date, now: Date): Date | null {
-  const d = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.getTime() > now.getTime() ? now : d;
+function clampDate(value: unknown, now: Date): Date | null {
+  if (!isValidDate(now)) return null;
+  let d: Date;
+  if (isValidDate(value)) {
+    d = value;
+  } else if (typeof value === 'string') {
+    if (!value.trim() || /\p{Cc}/u.test(value)) return null;
+    d = new Date(value);
+  } else {
+    return null;
+  }
+  if (!isValidDate(d)) return null;
+  const ts = Date.prototype.getTime.call(d);
+  const nowTs = Date.prototype.getTime.call(now);
+  return ts > nowTs ? now : d;
 }
 
 function rankClusters(a: PointCluster, b: PointCluster): number {
   const ownA = Number(a.reviewerCount > a.aiReviewerCount);
   const ownB = Number(b.reviewerCount > b.aiReviewerCount);
+  const supportA = Number.isFinite(a.support) ? a.support : 0;
+  const supportB = Number.isFinite(b.support) ? b.support : 0;
+  const countA = Number.isFinite(a.reviewerCount) ? a.reviewerCount : 0;
+  const countB = Number.isFinite(b.reviewerCount) ? b.reviewerCount : 0;
+  const timeA = isValidDate(a.lastSeen) ? Date.prototype.getTime.call(a.lastSeen) : 0;
+  const timeB = isValidDate(b.lastSeen) ? Date.prototype.getTime.call(b.lastSeen) : 0;
   return (
     ownB - ownA ||
-    b.support - a.support ||
-    b.reviewerCount - a.reviewerCount ||
-    Number(b.hasExpert) - Number(a.hasExpert) ||
-    b.lastSeen.getTime() - a.lastSeen.getTime() ||
+    supportB - supportA ||
+    countB - countA ||
+    Number(Boolean(b.hasExpert)) - Number(Boolean(a.hasExpert)) ||
+    timeB - timeA ||
     (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
   );
+}
+
+function sanitizePointCluster(raw: unknown): PointCluster | null {
+  if (!isPlainRecord(raw)) return null;
+  if (ownProp(raw, 'visible') !== true) return null;
+  const rawKey = ownProp(raw, 'key');
+  const rawKind = ownProp(raw, 'kind');
+  const rawLabel = ownProp(raw, 'label');
+  if (
+    typeof rawKey !== 'string' ||
+    !rawKey ||
+    (rawKind !== 'pro' && rawKind !== 'con') ||
+    typeof rawLabel !== 'string'
+  ) {
+    return null;
+  }
+  const rawCrit = ownProp(raw, 'criterionKey');
+  let criterionKey: string | null;
+  if (rawCrit === null || rawCrit === undefined) {
+    criterionKey = null;
+  } else if (typeof rawCrit === 'string') {
+    criterionKey = rawCrit;
+  } else {
+    return null;
+  }
+  const lineIds: string[] = [];
+  for (const id of denseArrayElements(ownProp(raw, 'lineIds'))) {
+    if (typeof id === 'string' && id) {
+      appendArrayElement(lineIds, id);
+    }
+  }
+  const rawSupport = ownProp(raw, 'support');
+  const rawReviewerCount = ownProp(raw, 'reviewerCount');
+  const rawAiReviewerCount = ownProp(raw, 'aiReviewerCount');
+  const rawFirstSeen = ownProp(raw, 'firstSeen');
+  const rawLastSeen = ownProp(raw, 'lastSeen');
+  return {
+    key: rawKey,
+    criterionKey,
+    kind: rawKind,
+    label: toWellFormedUtf16(rawLabel),
+    support: typeof rawSupport === 'number' && Number.isFinite(rawSupport) ? rawSupport : 0,
+    reviewerCount:
+      typeof rawReviewerCount === 'number' && Number.isFinite(rawReviewerCount)
+        ? rawReviewerCount
+        : 0,
+    aiReviewerCount:
+      typeof rawAiReviewerCount === 'number' && Number.isFinite(rawAiReviewerCount)
+        ? rawAiReviewerCount
+        : 0,
+    hasExpert: ownProp(raw, 'hasExpert') === true,
+    firstSeen: isValidDate(rawFirstSeen) ? rawFirstSeen : new Date(0),
+    lastSeen: isValidDate(rawLastSeen) ? rawLastSeen : new Date(0),
+    lineIds,
+    visible: true,
+  };
+}
+
+function sanitizePointLine(raw: unknown, now: Date): PointLine | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawId = ownProp(raw, 'id');
+  const rawWriterId = ownProp(raw, 'writerId');
+  const rawBody = ownProp(raw, 'body');
+  const rawWeight = ownProp(raw, 'weight');
+  const rawKind = ownProp(raw, 'kind');
+  if (
+    typeof rawId !== 'string' ||
+    !rawId ||
+    typeof rawWriterId !== 'string' ||
+    !rawWriterId.trim() ||
+    typeof rawBody !== 'string' ||
+    typeof rawWeight !== 'number' ||
+    !Number.isFinite(rawWeight) ||
+    rawWeight <= 0 ||
+    (rawKind !== 'pro' && rawKind !== 'con')
+  ) {
+    return null;
+  }
+  const writtenAt = clampDate(ownProp(raw, 'writtenAt'), now);
+  if (!writtenAt) return null;
+  const rawMethod = ownProp(raw, 'method');
+  if (
+    rawMethod !== undefined &&
+    rawMethod !== null &&
+    rawMethod !== 'writer' &&
+    rawMethod !== 'ai'
+  ) {
+    return null;
+  }
+  const rawCrit = ownProp(raw, 'criterionKey');
+  const rawRevId = ownProp(raw, 'reviewId');
+  const boundedBody =
+    rawBody.length > MAX_AI_TEXT_SCAN_CHARS
+      ? toWellFormedUtf16(rawBody.slice(0, MAX_AI_TEXT_SCAN_CHARS))
+      : toWellFormedUtf16(rawBody);
+  return {
+    id: rawId,
+    reviewId: typeof rawRevId === 'string' ? rawRevId : '',
+    writerId: rawWriterId.trim(),
+    kind: rawKind,
+    criterionKey: typeof rawCrit === 'string' ? rawCrit : null,
+    body: boundedBody,
+    weight: rawWeight,
+    isExpert: ownProp(raw, 'isExpert') === true,
+    writtenAt,
+    method: rawMethod === 'ai' ? 'ai' : 'writer',
+  };
 }
 
 /**
@@ -173,29 +485,52 @@ export function mergeAndSelectAiProductPoints(
   rewrites: readonly AiClusterRewrite[],
   now: Date
 ): MergedAiProductPoints {
-  const visibleByKey = new Map(clusters.filter(c => c.visible).map(c => [c.key, c]));
-  const lineById = new Map(lines.map(l => [l.id, l]));
+  const emptyByCriterion = Object.create(null) as Record<
+    string,
+    { pros: PointCluster[]; cons: PointCluster[] }
+  >;
+  if (!isValidDate(now)) {
+    return { shown: [], byCriterion: emptyByCriterion, summary: { pros: [], cons: [] } };
+  }
+  const nowTs = Date.prototype.getTime.call(now);
+
+  const visibleByKey = new Map<string, PointCluster>();
+  for (const rawCluster of denseArrayElements(clusters)) {
+    const cluster = sanitizePointCluster(rawCluster);
+    if (cluster) {
+      visibleByKey.set(cluster.key, cluster);
+    }
+  }
+  const lineById = new Map<string, PointLine>();
+  for (const rawLine of denseArrayElements(lines)) {
+    const line = sanitizePointLine(rawLine, now);
+    if (line) {
+      lineById.set(line.id, line);
+    }
+  }
   const claimed = new Set<string>();
   const groups: { members: PointCluster[]; sentence: unknown }[] = [];
 
-  for (const item of rewrites) {
+  for (const item of denseArrayElements(rewrites)) {
+    if (!isPlainRecord(item)) continue;
     const byBucket = new Map<string, PointCluster[]>();
-    for (const key of item.clusterKeys ?? []) {
-      if (claimed.has(key)) continue;
+    for (const key of denseArrayElements(ownProp(item, 'clusterKeys'))) {
+      if (typeof key !== 'string' || !key || claimed.has(key)) continue;
       const cluster = visibleByKey.get(key);
       if (!cluster) continue;
       claimed.add(key);
       const bucketKey = `${cluster.criterionKey ?? GENERAL_POINTS}:${cluster.kind}`;
       const list = byBucket.get(bucketKey) ?? [];
-      list.push(cluster);
+      appendArrayElement(list, cluster);
       byBucket.set(bucketKey, list);
     }
     const buckets = [...byBucket.values()].sort((a, b) => b.length - a.length);
     const hasClearMajority =
       buckets.length === 1 ||
       (buckets.length > 1 && buckets[0]!.length > (buckets[1]?.length ?? 0));
+    const itemSentence = ownProp(item, 'sentence');
     buckets.forEach((members, idx) => {
-      const candidateSentence = idx === 0 && hasClearMajority ? item.sentence : null;
+      const candidateSentence = idx === 0 && hasClearMajority ? itemSentence : null;
       if (members.length > 1) {
         const memberInfos = members.map(m => {
           const toks = new Set<string>();
@@ -245,17 +580,21 @@ export function mergeAndSelectAiProductPoints(
               [...info.toks].filter(t => vTokens.has(t)).length >= Math.min(2, info.toks.size)
           );
         if (overlapsEveryMember) {
-          groups.push({ members, sentence: validated });
+          appendArrayElement(groups, { members, sentence: validated });
         } else {
-          for (const single of members) groups.push({ members: [single], sentence: null });
+          for (const single of members) {
+            appendArrayElement(groups, { members: [single], sentence: null });
+          }
         }
       } else {
-        groups.push({ members, sentence: candidateSentence });
+        appendArrayElement(groups, { members, sentence: candidateSentence });
       }
     });
   }
   for (const cluster of visibleByKey.values()) {
-    if (!claimed.has(cluster.key)) groups.push({ members: [cluster], sentence: null });
+    if (!claimed.has(cluster.key)) {
+      appendArrayElement(groups, { members: [cluster], sentence: null });
+    }
   }
 
   const rebuilt: PointCluster[] = [];
@@ -279,31 +618,36 @@ export function mergeAndSelectAiProductPoints(
       const isAi = line.method === 'ai';
       if (!isAi) ownWords.add(writer);
       const decayed = decayedWeight(line.weight, writtenAt, now);
+      if (!Number.isFinite(decayed) || decayed <= 0) continue;
       const eff = isAi
         ? POINT_AI_WEIGHT_SHARE * Math.min(decayed, POINT_WRITER_SHARE_CAP)
         : decayed;
+      if (!Number.isFinite(eff) || eff <= 0) continue;
       writers.set(writer, Math.max(writers.get(writer) ?? 0, eff));
-      if (line.isExpert && !isAi && now.getTime() - writtenAt.getTime() <= POINT_SILENT_MS) {
+      const writtenTs = Date.prototype.getTime.call(writtenAt);
+      if (line.isExpert && !isAi && nowTs - writtenTs <= POINT_SILENT_MS) {
         hasExpert = true;
       }
-      if (!firstSeen || writtenAt.getTime() < firstSeen.getTime()) firstSeen = writtenAt;
-      if (!lastSeen || writtenAt.getTime() > lastSeen.getTime()) lastSeen = writtenAt;
-      rawBodies.push(line.body);
+      if (!firstSeen || writtenTs < Date.prototype.getTime.call(firstSeen)) firstSeen = writtenAt;
+      if (!lastSeen || writtenTs > Date.prototype.getTime.call(lastSeen)) lastSeen = writtenAt;
+      appendArrayElement(rawBodies, line.body);
     }
     if (!firstSeen || !lastSeen || writers.size === 0) continue;
 
     let rawSupport = 0;
     let shownSupport = 0;
     for (const w of writers.values()) {
+      if (!Number.isFinite(w) || w <= 0) continue;
       rawSupport += w;
       shownSupport += Math.min(w, POINT_WRITER_SHARE_CAP);
     }
-    const fresh = now.getTime() - lastSeen.getTime() <= POINT_SILENT_MS;
+    if (!Number.isFinite(rawSupport) || !Number.isFinite(shownSupport)) continue;
+    const fresh = nowTs - Date.prototype.getTime.call(lastSeen) <= POINT_SILENT_MS;
     const passes =
       (writers.size >= POINT_MIN_WRITERS && shownSupport >= POINT_MIN_SUPPORT) || hasExpert;
     if (!passes || !fresh) continue;
 
-    rebuilt.push({
+    appendArrayElement(rebuilt, {
       key: leader.key,
       criterionKey: leader.criterionKey,
       kind: leader.kind,
@@ -328,9 +672,13 @@ export function mergeAndSelectAiProductPoints(
     null
   ) as Record<string, { pros: PointCluster[]; cons: PointCluster[] }>;
   for (const key of new Set(rebuilt.map(c => c.criterionKey ?? GENERAL_POINTS))) {
-    byCriterion[key] = pickSides(
-      rebuilt.filter(c => (c.criterionKey ?? GENERAL_POINTS) === key),
-      PRODUCT_CRITERION_POINTS_MAX
+    defineOwnDataProperty(
+      byCriterion,
+      key,
+      pickSides(
+        rebuilt.filter(c => (c.criterionKey ?? GENERAL_POINTS) === key),
+        PRODUCT_CRITERION_POINTS_MAX
+      )
     );
   }
   const summary = pickSides(rebuilt, PRODUCT_POINTS_MAX);
@@ -342,9 +690,9 @@ export function mergeAndSelectAiProductPoints(
 }
 
 function formatUtcDdMmYyyy(date: Date): string {
-  const dd = String(date.getUTCDate()).padStart(2, '0');
-  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const yyyy = String(date.getUTCFullYear());
+  const dd = String(Date.prototype.getUTCDate.call(date)).padStart(2, '0');
+  const mm = String(Date.prototype.getUTCMonth.call(date) + 1).padStart(2, '0');
+  const yyyy = String(Date.prototype.getUTCFullYear.call(date));
   return `${dd}/${mm}/${yyyy}`;
 }
 
@@ -398,6 +746,19 @@ function countVerdictSentences(text: string): number {
   return count;
 }
 
+function extractSummaryLabels(rawList: unknown): string[] {
+  const out: string[] = [];
+  for (const item of denseArrayElements(rawList)) {
+    if (!isPlainRecord(item)) continue;
+    const rawLabel = ownProp(item, 'label');
+    if (typeof rawLabel !== 'string') continue;
+    const label = toWellFormedUtf16(rawLabel);
+    if (!label.trim()) continue;
+    appendArrayElement(out, label);
+  }
+  return out;
+}
+
 /**
  * Formats a grounded 1-2 sentence product verdict from kept pros/cons, always
  * carrying the `DD/MM/YYYY` update date and ending `"Tóm tắt từ <N> review"`.
@@ -408,22 +769,37 @@ export function formatGroundedProductVerdict(input: {
   reviewCount: number;
   updatedAt: Date;
 }): string | null {
-  const { summary, reviewCount, updatedAt } = input;
-  if (!Number.isInteger(reviewCount) || reviewCount <= 0) return null;
-  const shownLabels = [...summary.pros, ...summary.cons].map(c => c.label).filter(Boolean);
+  if (!isPlainRecord(input)) return null;
+  const reviewCount = ownProp(input, 'reviewCount');
+  if (typeof reviewCount !== 'number' || !Number.isSafeInteger(reviewCount) || reviewCount <= 0) {
+    return null;
+  }
+  const updatedAt = ownProp(input, 'updatedAt');
+  if (!isValidDate(updatedAt)) return null;
+
+  const rawSummary = ownProp(input, 'summary');
+  if (!isPlainRecord(rawSummary)) return null;
+  const prosLabels = extractSummaryLabels(ownProp(rawSummary, 'pros'));
+  const consLabels = extractSummaryLabels(ownProp(rawSummary, 'cons'));
+  const shownLabels = [...prosLabels, ...consLabels];
   if (shownLabels.length === 0) return null;
 
   const dateStr = formatUtcDdMmYyyy(updatedAt);
   const footer = `Cập nhật ${dateStr} - Tóm tắt từ ${reviewCount} review`;
 
   const defaultLeadParts: string[] = [];
-  if (summary.pros[0]) defaultLeadParts.push(`Điểm cộng: ${summary.pros[0].label}`);
-  if (summary.cons[0]) defaultLeadParts.push(`Điểm trừ: ${summary.cons[0].label}`);
+  if (prosLabels.length > 0) appendArrayElement(defaultLeadParts, `Điểm cộng: ${prosLabels[0]!}`);
+  if (consLabels.length > 0) appendArrayElement(defaultLeadParts, `Điểm trừ: ${consLabels[0]!}`);
   const fallbackBody = `${trimTrailingDots(defaultLeadParts.join('. '))}.`;
 
   let body = fallbackBody;
-  if (typeof input.aiVerdict === 'string' && !REDACTED_MARKER_RE.test(input.aiVerdict)) {
-    const cleaned = stripTrailingVerdictFooter(sanitizeAiGeneratedText(input.aiVerdict, 320));
+  const aiVerdict = ownProp(input, 'aiVerdict');
+  if (
+    typeof aiVerdict === 'string' &&
+    aiVerdict.length <= MAX_AI_TEXT_SCAN_CHARS &&
+    !REDACTED_MARKER_RE.test(aiVerdict)
+  ) {
+    const cleaned = stripTrailingVerdictFooter(sanitizeAiGeneratedText(aiVerdict, 320));
     const len = [...cleaned].length;
     const sentenceCount = countVerdictSentences(cleaned);
     if (
@@ -495,19 +871,38 @@ export function buildProductPointsAiMessages(
   clusters: readonly PointCluster[],
   linesById: ReadonlyMap<string, PointLine>
 ): [{ role: 'system'; content: string }, { role: 'user'; content: string }] {
-  const criteria = getRatingCriteria(categorySlug).map(c => `${c.key}: ${c.label.vi}`);
-  const payload = clusters
-    .filter(c => c.visible)
-    .map(c => ({
-      key: c.key,
-      criterion: c.criterionKey ?? 'general',
+  const safeSlug = typeof categorySlug === 'string' ? toWellFormedUtf16(categorySlug) : null;
+  const criteria = getRatingCriteria(safeSlug).map(c => `${c.key}: ${c.label.vi}`);
+  const payload: Array<{
+    key: string;
+    criterion: string;
+    kind: PointKind;
+    label: string;
+    samples: string[];
+  }> = [];
+  for (const rawCluster of denseArrayElements(clusters)) {
+    const c = sanitizePointCluster(rawCluster);
+    if (!c) continue;
+    const samples: string[] = [];
+    for (const id of c.lineIds.slice(0, 5)) {
+      const line = safeMapGet<PointLine>(linesById, id);
+      if (!isPlainRecord(line)) continue;
+      const rawBody = ownProp(line, 'body');
+      if (typeof rawBody !== 'string' || !rawBody) continue;
+      const bounded =
+        rawBody.length > MAX_AI_TEXT_SCAN_CHARS
+          ? toWellFormedUtf16(rawBody.slice(0, MAX_AI_TEXT_SCAN_CHARS))
+          : toWellFormedUtf16(rawBody);
+      appendArrayElement(samples, bounded);
+    }
+    appendArrayElement(payload, {
+      key: toWellFormedUtf16(c.key),
+      criterion: toWellFormedUtf16(c.criterionKey ?? 'general'),
       kind: c.kind,
       label: c.label,
-      samples: c.lineIds
-        .slice(0, 5)
-        .map(id => linesById.get(id)?.body ?? '')
-        .filter(Boolean),
-    }));
+      samples,
+    });
+  }
   return [
     {
       role: 'system',
@@ -524,14 +919,6 @@ export function buildProductPointsAiMessages(
   ];
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-}
-
 export function parseProductPointsAiResponse(raw: string): {
   rewrites: AiClusterRewrite[];
   verdict: string | null;
@@ -539,35 +926,44 @@ export function parseProductPointsAiResponse(raw: string): {
   if (typeof raw !== 'string') {
     throw new Error('Invalid product-points AI response: expected a JSON string.');
   }
+  if (raw.length > MAX_LLM_RESPONSE_CHARS) {
+    throw new Error('Invalid product-points AI response: response exceeds maximum allowed size.');
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error('Invalid product-points AI response: empty response.');
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(trimmed, (key, value) =>
+      key !== '' && isUnsafeObjectKey(key) ? undefined : value
+    );
   } catch (err) {
     throw new Error('Invalid product-points AI response: malformed JSON.', { cause: err });
   }
   if (!isPlainRecord(parsed)) {
     throw new Error('Invalid product-points AI response: expected a JSON object.');
   }
-  const rawGroups = getOwnProp(parsed, 'groups');
-  const rawVerdict = getOwnProp(parsed, 'verdict');
-  const rewrites: AiClusterRewrite[] = Array.isArray(rawGroups)
-    ? rawGroups.filter(isPlainRecord).map(g => {
-        const rawKeys = getOwnProp(g, 'cluster_keys');
-        const rawSentence = getOwnProp(g, 'sentence');
-        return {
-          clusterKeys: Array.isArray(rawKeys)
-            ? rawKeys.filter((k): k is string => typeof k === 'string')
-            : [],
-          sentence: typeof rawSentence === 'string' ? rawSentence : null,
-        };
-      })
-    : [];
+  const rawGroups = ownProp(parsed, 'groups');
+  const rawVerdict = ownProp(parsed, 'verdict');
+  const rewrites: AiClusterRewrite[] = [];
+  for (const g of denseArrayElements(rawGroups)) {
+    if (!isPlainRecord(g)) continue;
+    const rawKeys = ownProp(g, 'cluster_keys');
+    const rawSentence = ownProp(g, 'sentence');
+    const clusterKeys: string[] = [];
+    for (const k of denseArrayElements(rawKeys)) {
+      if (typeof k === 'string') {
+        appendArrayElement(clusterKeys, toWellFormedUtf16(k));
+      }
+    }
+    appendArrayElement(rewrites, {
+      clusterKeys,
+      sentence: typeof rawSentence === 'string' ? toWellFormedUtf16(rawSentence) : null,
+    });
+  }
   return {
     rewrites,
-    verdict: typeof rawVerdict === 'string' ? rawVerdict : null,
+    verdict: typeof rawVerdict === 'string' ? toWellFormedUtf16(rawVerdict) : null,
   };
 }

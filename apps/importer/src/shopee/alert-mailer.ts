@@ -199,7 +199,8 @@ function isDisallowedHostname(hostname: string): boolean {
   if (labels.length < 2) {
     return true;
   }
-  for (const label of labels) {
+  for (let i = 0; i < labels.length; i += 1) {
+    const label = labels[i]!;
     if (
       !label ||
       label.length > 63 ||
@@ -490,19 +491,20 @@ function clampTimeoutMs(timeoutMs: unknown): number {
  * Builds the localized HTML + plain-text alert email and RFC 8058 unsubscribe headers.
  */
 export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): RenderedPriceAlertEmail {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+  if (!isPlainRecord(input)) {
     throw new Error('Email render input must be an object.');
   }
-  const locale = normalizeAlertLocale(input.locale);
+  const locale = normalizeAlertLocale(ownProp(input, 'locale'));
   const copy = COPY_BY_LOCALE[locale];
 
+  const rawSiteOrigin = ownProp(input, 'siteOrigin');
   const siteOrigin =
-    input.siteOrigin === undefined
-      ? DEFAULT_RATE_SITE_ORIGIN
-      : validateHttpsSiteOrigin(input.siteOrigin);
-  const productUrl = validateHttpsUrl(input.productUrl, 'productUrl');
+    rawSiteOrigin === undefined ? DEFAULT_RATE_SITE_ORIGIN : validateHttpsSiteOrigin(rawSiteOrigin);
+  const productUrl = validateHttpsUrl(ownProp(input, 'productUrl'), 'productUrl');
 
-  const rawToken = typeof input.unsubscribeToken === 'string' ? input.unsubscribeToken.trim() : '';
+  const rawTokenProp = ownProp(input, 'unsubscribeToken');
+  const rawToken =
+    typeof rawTokenProp === 'string' && rawTokenProp.length <= 4096 ? rawTokenProp.trim() : '';
   if (!rawToken || rawToken.length > 2048 || !UNSUBSCRIBE_TOKEN_WIRE_RE.test(rawToken)) {
     throw new Error('unsubscribeToken is missing or malformed.');
   }
@@ -512,12 +514,13 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
     'unsubscribeUrl'
   );
 
-  const cleanProductName = stripHeaderCrLf(input.productName, 180) || 'Rate.vn Product';
-  const cleanMerchantName = stripHeaderCrLf(input.merchantName, 140) || 'Verified Merchant';
-  const bestPrice = validatePositiveVndAmount(input.bestPrice, 'bestPrice');
-  const targetPrice = validatePositiveVndAmount(input.targetPrice, 'targetPrice');
+  const cleanProductName = stripHeaderCrLf(ownProp(input, 'productName'), 180) || 'Rate.vn Product';
+  const cleanMerchantName =
+    stripHeaderCrLf(ownProp(input, 'merchantName'), 140) || 'Verified Merchant';
+  const bestPrice = validatePositiveVndAmount(ownProp(input, 'bestPrice'), 'bestPrice');
+  const targetPrice = validatePositiveVndAmount(ownProp(input, 'targetPrice'), 'targetPrice');
   const savingsVnd = Math.max(0, targetPrice - bestPrice);
-  const isAtl = input.isAllTimeLow90d === true;
+  const isAtl = ownProp(input, 'isAllTimeLow90d') === true;
 
   const bestPriceText = formatAlertVndPrice(bestPrice, locale);
   const targetPriceText = formatAlertVndPrice(targetPrice, locale);
@@ -579,9 +582,11 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
     '</html>',
   ].join('\n');
 
-  const textLines = [
-    copy.badgeBrand,
-    ...(isAtl ? [`[${copy.badgeAtl}]`] : []),
+  const textLines: string[] = [copy.badgeBrand];
+  if (isAtl) {
+    appendArrayElement(textLines, `[${copy.badgeAtl}]`);
+  }
+  const restTextLines = [
     '',
     copy.heading,
     copy.intro(cleanProductName),
@@ -597,6 +602,9 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
     copy.footerReason,
     `${copy.unsubLabel}: ${unsubscribeUrl}`,
   ];
+  for (let i = 0; i < restTextLines.length; i += 1) {
+    appendArrayElement(textLines, restTextLines[i]!);
+  }
   const text = textLines.join('\n');
 
   const listUnsubscribeHeader = stripHeaderCrLf(`<${unsubscribeUrl}>`, 2200);
@@ -617,12 +625,319 @@ export function renderPriceAlertEmail(input: RenderPriceAlertEmailInput): Render
   };
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const MAX_RESEND_RESPONSE_CHARS = 4_000_000;
+const MAX_RESEND_CONTACTS_ITEMS = 50_000;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  Object.defineProperty(arr, arr.length, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_RESEND_CONTACTS_ITEMS): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_RESEND_CONTACTS_ITEMS)
+      : MAX_RESEND_CONTACTS_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        appendArrayElement(out, value[i]);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string,
+  bindToObj = true
+): T | undefined {
+  let hasOwn = false;
+  try {
+    hasOwn = Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    throw new Error(`${label} could not be inspected.`);
+  }
+  if (!hasOwn) {
+    return undefined;
+  }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(obj, key);
+  } catch {
+    throw new Error(`${label} could not be read.`);
+  }
+  if (!desc || !('value' in desc)) {
+    throw new Error(`${label} must be a plain data property.`);
+  }
+  if (desc.value === undefined) {
+    return undefined;
+  }
+  if (typeof desc.value !== 'function') {
+    throw new Error(`${label} must be a function.`);
+  }
+  if (bindToObj) {
+    return resolveObjectMethod<T>(obj, key) ?? undefined;
+  }
+  return desc.value as unknown as T;
+}
+
+function readProtoChainProp(
+  obj: unknown,
+  propName: string
+): { readonly found: boolean; readonly value: unknown; readonly threw: boolean } {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(propName)
+  ) {
+    return { found: false, value: undefined, threw: false };
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, propName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, propName);
+        if (!desc) {
+          return { found: false, value: undefined, threw: false };
+        }
+        if ('get' in desc && typeof desc.get === 'function') {
+          return { found: true, value: desc.get.call(obj), threw: false };
+        }
+        if ('value' in desc) {
+          return { found: true, value: desc.value, threw: false };
+        }
+        return { found: false, value: undefined, threw: false };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { found: false, value: undefined, threw: false };
+  } catch {
+    return { found: true, value: undefined, threw: true };
+  }
+}
+
+function releaseResponseBody(response: unknown): void {
+  try {
+    const bodyProp = readProtoChainProp(response, 'body');
+    if (bodyProp.threw || !bodyProp.found) return;
+    const body = bodyProp.value;
+    if (typeof body !== 'object' || body === null) return;
+    const cancelFn = resolveObjectMethod<() => unknown>(body, 'cancel');
+    if (!cancelFn) return;
+    const result = cancelFn();
+    if (result instanceof Promise) {
+      void result.catch(() => {});
+      return;
+    }
+    if (typeof result === 'object' && result !== null) {
+      const thenFn = resolveObjectMethod<
+        (onFulfilled: () => void, onRejected: () => void) => unknown
+      >(result, 'then');
+      if (thenFn) {
+        thenFn(
+          () => {},
+          () => {}
+        );
+      }
+    }
+  } catch {
+    // Ignore stream cleanup failures on unread or malformed responses.
+  }
+}
+
+function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error {
+  if (err instanceof Error) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(err, 'message');
+      if (!desc || 'value' in desc) {
+        void err.message;
+        return err;
+      }
+    } catch {
+      return new Error(fallbackMessage);
+    }
+  }
+  if (typeof err === 'string') {
+    const clean = stripHeaderCrLf(err, 240);
+    return new Error(clean || fallbackMessage);
+  }
+  if (typeof err === 'object' && err !== null && !Array.isArray(err)) {
+    const msg = ownProp(err, 'message');
+    if (typeof msg === 'string') {
+      const clean = stripHeaderCrLf(msg, 240);
+      return new Error(clean || fallbackMessage);
+    }
+  }
+  return new Error(fallbackMessage);
+}
+
+async function readResendResponseBody(
+  response: unknown,
+  endpointLabel: string
+): Promise<{ readonly status: number; readonly rawBody: string }> {
+  if (typeof response !== 'object' || response === null || Array.isArray(response)) {
+    throw new Error(`Resend ${endpointLabel} returned non-object HTTP response.`);
+  }
+
+  const statusProp = readProtoChainProp(response, 'status');
+  if (statusProp.threw) {
+    releaseResponseBody(response);
+    throw new Error(`Resend ${endpointLabel} response status could not be read.`);
+  }
+  if (
+    !statusProp.found ||
+    typeof statusProp.value !== 'number' ||
+    !Number.isInteger(statusProp.value) ||
+    statusProp.value < 100 ||
+    statusProp.value > 599
+  ) {
+    releaseResponseBody(response);
+    throw new Error(`Resend ${endpointLabel} response returned an invalid status code.`);
+  }
+  const status = statusProp.value;
+
+  const okProp = readProtoChainProp(response, 'ok');
+  const isExplicitNotOk = !okProp.threw && okProp.found && okProp.value === false;
+  const textFn = resolveObjectMethod<() => unknown>(response, 'text');
+
+  if (status < 200 || status >= 300 || isExplicitNotOk) {
+    let rawErrBody = '';
+    try {
+      if (textFn) {
+        const maybeText = await textFn();
+        if (typeof maybeText === 'string') {
+          rawErrBody = maybeText.slice(0, 2048);
+        }
+      }
+    } catch {
+      rawErrBody = '';
+    } finally {
+      releaseResponseBody(response);
+    }
+    const safeSnippet = stripHeaderCrLf(rawErrBody, 240);
+    throw new Error(
+      `Resend ${endpointLabel} failed with HTTP ${status}${safeSnippet ? `: ${safeSnippet}` : ''}`
+    );
+  }
+
+  if (!textFn) {
+    releaseResponseBody(response);
+    throw new Error(`Resend ${endpointLabel} response is missing a text() method.`);
+  }
+
+  let rawBodyUnknown: unknown;
+  try {
+    rawBodyUnknown = await textFn();
+  } catch {
+    throw new Error(`Resend ${endpointLabel} response body could not be read.`);
+  } finally {
+    releaseResponseBody(response);
+  }
+
+  if (typeof rawBodyUnknown !== 'string') {
+    throw new Error(`Resend ${endpointLabel} response text() must return a string.`);
+  }
+  if (rawBodyUnknown.length > MAX_RESEND_RESPONSE_CHARS) {
+    throw new Error(`Resend ${endpointLabel} response body exceeds maximum allowed size.`);
+  }
+  return { status, rawBody: rawBodyUnknown };
 }
 
 export interface ParsedResendContactsPage {
@@ -636,7 +951,11 @@ export interface ParsedResendContactsPage {
  * Returns `null` for empty/non-JSON 2xx bodies, non-record payloads, or missing/non-string own `id`.
  */
 export function parseResendSendEmailId(rawBody: string): string | null {
-  if (typeof rawBody !== 'string' || !rawBody.trim()) {
+  if (
+    typeof rawBody !== 'string' ||
+    rawBody.length > MAX_RESEND_RESPONSE_CHARS ||
+    !rawBody.trim()
+  ) {
     return null;
   }
   let parsed: unknown;
@@ -649,7 +968,7 @@ export function parseResendSendEmailId(rawBody: string): string | null {
   if (!isPlainRecord(parsed)) {
     return null;
   }
-  const rawId = getOwnProp(parsed, 'id');
+  const rawId = ownProp(parsed, 'id');
   if (typeof rawId !== 'string') {
     return null;
   }
@@ -662,6 +981,9 @@ export function parseResendSendEmailId(rawBody: string): string | null {
  * Fails closed on invalid JSON, non-object roots, missing `data` array, or missing boolean `has_more`.
  */
 export function parseResendContactsPage(rawBody: string): ParsedResendContactsPage {
+  if (typeof rawBody !== 'string' || rawBody.length > MAX_RESEND_RESPONSE_CHARS) {
+    throw new Error('Resend GET /audiences/contacts returned invalid JSON.');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawBody);
@@ -673,30 +995,46 @@ export function parseResendContactsPage(rawBody: string): ParsedResendContactsPa
     throw new Error('Resend GET /audiences/contacts returned non-object payload.');
   }
 
-  const data = getOwnProp(parsed, 'data');
+  const data = ownProp(parsed, 'data');
   if (!Array.isArray(data)) {
     throw new Error('Resend GET /audiences/contacts payload is missing data array.');
   }
 
-  const hasMore = getOwnProp(parsed, 'has_more');
+  const hasMore = ownProp(parsed, 'has_more');
   if (typeof hasMore !== 'boolean') {
     throw new Error('Resend GET /audiences/contacts payload is missing boolean has_more.');
   }
 
+  const safeItems = denseArrayElements(data, MAX_RESEND_CONTACTS_ITEMS);
   const unsubscribedEmails: string[] = [];
-  for (const item of data) {
+  for (let i = 0; i < safeItems.length; i += 1) {
+    const item = safeItems[i];
     if (!isPlainRecord(item)) continue;
-    if (getOwnProp(item, 'unsubscribed') !== true) continue;
-    const rawEmail = getOwnProp(item, 'email');
+    if (ownProp(item, 'unsubscribed') !== true) continue;
+    const rawEmail = ownProp(item, 'email');
     if (typeof rawEmail !== 'string') continue;
     const normalized = normalizeAlertSubscriberEmail(rawEmail);
     if (normalized) {
-      unsubscribedEmails.push(normalized);
+      appendArrayElement(unsubscribedEmails, normalized);
     }
   }
 
-  const tail = data.length > 0 ? data[data.length - 1] : undefined;
-  const rawTailId = isPlainRecord(tail) ? getOwnProp(tail, 'id') : undefined;
+  let tail: unknown;
+  try {
+    const len = data.length;
+    if (
+      typeof len === 'number' &&
+      Number.isInteger(len) &&
+      len > 0 &&
+      len <= MAX_RESEND_CONTACTS_ITEMS &&
+      Object.prototype.hasOwnProperty.call(data, len - 1)
+    ) {
+      tail = data[len - 1];
+    }
+  } catch {
+    tail = undefined;
+  }
+  const rawTailId = isPlainRecord(tail) ? ownProp(tail, 'id') : undefined;
   const trimmedLastId = typeof rawTailId === 'string' ? rawTailId.trim() : '';
 
   return {
@@ -713,46 +1051,63 @@ export function parseResendContactsPage(rawBody: string): ParsedResendContactsPa
 export async function sendPriceAlertEmail(
   input: SendPriceAlertEmailInput
 ): Promise<SendPriceAlertEmailResult> {
-  const apiKey = validateResendApiKey(input?.resendApiKey);
-  const from = validateSenderFromAddress(input?.fromEmail);
-  const to = normalizeAlertSubscriberEmail(input?.toEmail);
+  if (!isPlainRecord(input)) {
+    throw new Error('Email send input must be a plain object.');
+  }
+  const apiKey = validateResendApiKey(ownProp(input, 'resendApiKey'));
+  const from = validateSenderFromAddress(ownProp(input, 'fromEmail'));
+  const to = normalizeAlertSubscriberEmail(ownProp(input, 'toEmail'));
   if (!to) {
     throw new Error('Recipient subscriber email is invalid.');
   }
 
   const rendered = renderPriceAlertEmail(input);
-  const fetchFn = input.fetchImpl ?? fetch;
-  const timeoutMs = clampTimeoutMs(input.timeoutMs);
+  const fetchFn =
+    readOptionalOwnFunction<typeof fetch>(input, 'fetchImpl', 'input.fetchImpl', false) ??
+    globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    throw new Error('fetch implementation must be a function.');
+  }
+  const timeoutMs = clampTimeoutMs(ownProp(input, 'timeoutMs'));
 
-  const response = await fetchFn(`${RESEND_API_BASE_URL}/emails`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from,
-      to: [to],
-      subject: rendered.subject,
-      html: rendered.html,
-      text: rendered.text,
-      headers: rendered.headers,
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-    redirect: 'error',
+  const toList = [to];
+  Object.defineProperty(toList, 'toJSON', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+    enumerable: false,
   });
 
-  const rawBody = await response.text();
-  if (response.status < 200 || response.status >= 300) {
-    const safeSnippet = stripHeaderCrLf(rawBody, 240);
-    throw new Error(
-      `Resend POST /emails failed with HTTP ${response.status}${safeSnippet ? `: ${safeSnippet}` : ''}`
-    );
+  let response: unknown;
+  try {
+    response = await fetchFn(`${RESEND_API_BASE_URL}/emails`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(
+        Object.assign(Object.create(null), {
+          from,
+          to: toList,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          headers: Object.assign(Object.create(null), rendered.headers),
+        })
+      ),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
+    });
+  } catch (err) {
+    throw normalizeThrownFetchError(err, 'Resend POST /emails request failed.');
   }
+
+  const { status, rawBody } = await readResendResponseBody(response, 'POST /emails');
 
   return {
     id: parseResendSendEmailId(rawBody),
-    status: response.status,
+    status,
   };
 }
 
@@ -765,15 +1120,22 @@ export async function sendPriceAlertEmail(
 export async function fetchResendUnsubscribedEmails(
   options: FetchResendUnsubscribedOptions
 ): Promise<Set<string>> {
-  const apiKey = validateResendApiKey(options?.resendApiKey);
-  const audienceId = validateResendAudienceId(options?.audienceId);
-  const fetchFn = options.fetchImpl ?? fetch;
-  const timeoutMs = clampTimeoutMs(options.timeoutMs);
+  if (!isPlainRecord(options)) {
+    throw new Error('Resend unsubscribe fetch options must be a plain object.');
+  }
+  const apiKey = validateResendApiKey(ownProp(options, 'resendApiKey'));
+  const audienceId = validateResendAudienceId(ownProp(options, 'audienceId'));
+  const fetchFn =
+    readOptionalOwnFunction<typeof fetch>(options, 'fetchImpl', 'options.fetchImpl', false) ??
+    globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    throw new Error('fetch implementation must be a function.');
+  }
+  const timeoutMs = clampTimeoutMs(ownProp(options, 'timeoutMs'));
+  const rawMaxPages = ownProp(options, 'maxPages');
   const maxPages =
-    typeof options.maxPages === 'number' &&
-    Number.isSafeInteger(options.maxPages) &&
-    options.maxPages >= 1
-      ? Math.min(options.maxPages, MAX_RESEND_SUPPRESSION_PAGES)
+    typeof rawMaxPages === 'number' && Number.isSafeInteger(rawMaxPages) && rawMaxPages >= 1
+      ? Math.min(rawMaxPages, MAX_RESEND_SUPPRESSION_PAGES)
       : MAX_RESEND_SUPPRESSION_PAGES;
 
   const unsubscribed = new Set<string>();
@@ -791,27 +1153,26 @@ export async function fetchResendUnsubscribedEmails(
       afterCursor === null ? '?limit=100' : `?limit=100&after=${encodeURIComponent(afterCursor)}`;
     const url = `${RESEND_API_BASE_URL}/audiences/${encodeURIComponent(audienceId)}/contacts${query}`;
 
-    const response = await fetchFn(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-      redirect: 'error',
-    });
-
-    const rawBody = await response.text();
-    if (response.status < 200 || response.status >= 300) {
-      const safeSnippet = stripHeaderCrLf(rawBody, 240);
-      throw new Error(
-        `Resend GET /audiences/contacts failed with HTTP ${response.status}${safeSnippet ? `: ${safeSnippet}` : ''}`
-      );
+    let response: unknown;
+    try {
+      response = await fetchFn(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'error',
+      });
+    } catch (err) {
+      throw normalizeThrownFetchError(err, 'Resend GET /audiences/contacts request failed.');
     }
 
+    const { rawBody } = await readResendResponseBody(response, 'GET /audiences/contacts');
+
     const page = parseResendContactsPage(rawBody);
-    for (const email of page.unsubscribedEmails) {
-      unsubscribed.add(email);
+    for (let i = 0; i < page.unsubscribedEmails.length; i += 1) {
+      unsubscribed.add(page.unsubscribedEmails[i]!);
     }
 
     if (!page.hasMore) {
@@ -823,6 +1184,7 @@ export async function fetchResendUnsubscribedEmails(
       !rawNextCursor ||
       rawNextCursor.length > 128 ||
       /[\s\p{Cc}\p{Cf}]/u.test(rawNextCursor) ||
+      toWellFormedUtf16(rawNextCursor) !== rawNextCursor ||
       seenCursors.has(rawNextCursor)
     ) {
       throw new Error(

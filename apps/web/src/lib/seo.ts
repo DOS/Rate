@@ -82,7 +82,8 @@ const GENERIC_NAME_PREFIX_RE =
   /^(?:đồng hồ thông minh|smart ?watch|tai nghe(?: không dây)?|laptop|máy tính bảng|tablet|điện thoại(?: thông minh)?|smartphone|màn hình|smart ?tivi|tivi|tủ lạnh|máy giặt|điều hòa|máy lọc không khí|máy ảnh)\s+/iu;
 // A trailing token that tells two variants apart: a size, a storage or a refresh rate.
 const VARIANT_UNIT_TOKEN_RE =
-  /^(?:\d+(?:[.,]\d+)?(?:gb|tb|mm|cm|hz|w|l|kg|"|″)|inch|in)$/iu;
+  /^(?:\d+(?:[.,]\d+)?(?:gb|tb|mm|cm|hz|w|l|kg|"|″)|\d+(?:gb|tb)(?:\/\d+(?:gb|tb))+|inch|in)$/iu;
+const MIN_HEAD_WITH_TAIL = 14;
 const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/u;
 
 /**
@@ -123,6 +124,13 @@ export function shortenName(
   }
   let tailText = tail.join(' ');
   let headBudget = limit - (tailText ? tailText.length + 2 : 1);
+  // A tail that leaves the head too little room loses its last tokens (the storage after the
+  // screen size), so "14 inch" still tells "… 14 inch 36GB/2TB" from "… 16 inch 36GB/2TB".
+  while (tail.length > 1 && headBudget < MIN_HEAD_WITH_TAIL) {
+    tail.pop();
+    tailText = tail.join(' ');
+    headBudget = limit - (tailText.length + 2);
+  }
   if (headBudget < 8) {
     // No room for both: the head, the name, wins.
     tokens.push(...tail);
