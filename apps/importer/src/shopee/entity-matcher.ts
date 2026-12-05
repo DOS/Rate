@@ -28,6 +28,7 @@ import { createImporterLogger, errorDetail } from './logger.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
 import { detectFuzzyIdentityConflict } from './model-code-conflict.js';
 import { conflictingVariantAttributes } from './variant-attributes.js';
+import { selectWorkingImages, type ImageProbe } from './image-probe.js';
 import type { RateSupabaseClient } from './types.js';
 
 const logger = createImporterLogger('EntityMatcher');
@@ -235,6 +236,11 @@ export function toBoundedPositiveNumber(value: unknown, max: number): number | n
 export interface EntityMatcherOptions {
   /** Item model rollout mode; defaults to the `RATE_ITEM_MODEL` env (see item-model-flag.ts). */
   itemModel?: ItemModelMode;
+  /**
+   * Asks the image CDN whether a picture still loads (DOS/Rate#2868). A new master drops the
+   * pictures it reports dead, so the next one becomes its thumbnail. Unset, nothing is probed.
+   */
+  imageProbe?: ImageProbe;
 }
 
 export interface ItemMatchResult {
@@ -329,6 +335,7 @@ export class EntityMatcher {
   private enricher: AiSpecEnricher;
   private categorySlugCache = new Map<string, CanonicalCategorySlug | null>();
   public readonly itemModel: ItemModelMode;
+  private readonly imageProbe: ImageProbe | undefined;
 
   constructor(
     private supabase: RateSupabaseClient,
@@ -337,6 +344,7 @@ export class EntityMatcher {
   ) {
     this.enricher = enricher ?? new AiSpecEnricher();
     this.itemModel = options?.itemModel ?? resolveItemModelMode();
+    this.imageProbe = options?.imageProbe;
   }
 
   /**
@@ -1084,7 +1092,10 @@ export class EntityMatcher {
     // Insert-only with ignoreDuplicates: the LOSING worker must refetch the
     // winner WITHOUT overwriting its canonical metadata or status (Codex
     // blocker: a re-asserting upsert could re-publish a draft/archived master).
-    const safeImages = sanitizeHttpUrlList(candidate.images);
+    const candidateImages = sanitizeHttpUrlList(candidate.images);
+    const safeImages = this.imageProbe
+      ? (await selectWorkingImages(candidateImages, this.imageProbe)).images
+      : candidateImages;
     const safeColors = Array.isArray(candidate.colors)
       ? candidate.colors
           .filter((c): c is string => typeof c === 'string')
