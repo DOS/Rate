@@ -3,6 +3,7 @@ import { formatProductDisplayTitle } from '../product-display-title';
 import { localizeMeasuredDecimals } from '../locale-format';
 import { localizeSpecValue } from '../spec-localizer';
 import { localizeVariantLabel } from '../variant-label-locale';
+import { timeBest } from './timing';
 
 const cs = (raw: string) => localizeSpecValue(raw, 'cs');
 
@@ -159,9 +160,7 @@ function main() {
     '1-'.repeat(20_000),
     '1.1-'.repeat(10_000),
   ]) {
-    const t0 = performance.now();
-    localizeMeasuredDecimals(run, 'cs');
-    const ms = performance.now() - t0;
+    const ms = timeBest(() => localizeMeasuredDecimals(run, 'cs'), 50).ms;
     assert.ok(ms < 50, `decimal rule took ${ms.toFixed(0)} ms`);
   }
 

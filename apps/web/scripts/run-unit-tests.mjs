@@ -75,8 +75,19 @@ export function sharedDataStaleReason(root = sharedDataRoot) {
  * `pnpm` on PATH is used, through `sh` when it is a shim without a shebang
  * (ENOEXEC when spawned directly).
  */
-function runPnpm(args) {
-  const options = { cwd: webRoot, stdio: 'inherit' };
+function runPnpm(args, { piped = false } = {}) {
+  // `piped`: the child writes to pipes this process relays, never straight to
+  // our stdout/stderr. When those are files (`npm test > log`, nohup, a CI
+  // redirect) Node writes them with `fs.writeSync`, which reads `error` off an
+  // internal object, so a test that pollutes `Object.prototype` kills itself
+  // on its first log line (DOS/Rate#2863). A pipe has no such path.
+  const options = piped
+    ? {
+        cwd: webRoot,
+        stdio: ['inherit', 'pipe', 'pipe'],
+        maxBuffer: 512 * 1024 * 1024,
+      }
+    : { cwd: webRoot, stdio: 'inherit' };
   const entry = process.env.npm_execpath;
   if (entry && /pnpm/i.test(entry) && /\.[cm]?js$/.test(entry)) {
     return spawnSync(process.execPath, [entry, ...args], options);
@@ -125,15 +136,20 @@ function main(argv) {
   for (const [index, file] of files.entries()) {
     out(`\n[${index + 1}/${files.length}] ${file}`);
     // tsx lives in @repo/crawlers; its cwd is apps/importer, hence ../web.
-    const result = runPnpm([
-      '--filter',
-      '@repo/crawlers',
-      'exec',
-      'tsx',
-      '--tsconfig',
-      '../web/tsconfig.test.json',
-      `../web/${file}`,
-    ]);
+    const result = runPnpm(
+      [
+        '--filter',
+        '@repo/crawlers',
+        'exec',
+        'tsx',
+        '--tsconfig',
+        '../web/tsconfig.test.json',
+        `../web/${file}`,
+      ],
+      { piped: true }
+    );
+    if (result.stdout?.length) process.stdout.write(result.stdout);
+    if (result.stderr?.length) process.stderr.write(result.stderr);
     if (result.error)
       console.error(`could not start pnpm: ${result.error.message}`);
     if (result.status !== 0) failed.push(file);

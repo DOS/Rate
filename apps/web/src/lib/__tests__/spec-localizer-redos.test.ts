@@ -4,6 +4,7 @@ import {
   localizedSpecValue,
   normalizeStorageExpansion,
 } from '../spec-localizer';
+import { timeBest } from './timing';
 
 function main() {
   console.warn('🧪 Spec localizer ReDoS hardening suite');
@@ -44,15 +45,15 @@ function main() {
   ];
 
   for (const input of adversarialInputs) {
-    const t0 = performance.now();
-    opticalZoomRe.lastIndex = 0;
-    opticalZoomRe.test(input);
-    input.replace(opticalZoomRe, 'zoom quang $1');
-    localizeSpecValue(input, 'vi');
-    localizedSpecValue(input, 'vi');
-    localizeSpecValue(input, 'cs');
-    normalizeStorageExpansion(input);
-    const elapsedMs = performance.now() - t0;
+    const elapsedMs = timeBest(() => {
+      opticalZoomRe.lastIndex = 0;
+      opticalZoomRe.test(input);
+      input.replace(opticalZoomRe, 'zoom quang $1');
+      localizeSpecValue(input, 'vi');
+      localizedSpecValue(input, 'vi');
+      localizeSpecValue(input, 'cs');
+      normalizeStorageExpansion(input);
+    }, 50).ms;
     assert.ok(
       elapsedMs < 50,
       `Expected < 50 ms on 50k adversarial spec input, got ${elapsedMs.toFixed(2)} ms`

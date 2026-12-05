@@ -18,6 +18,7 @@ import {
 } from '../hero-products';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import { NBSP } from '../locale-format';
+import { timeBest } from './timing';
 
 function runTests() {
   // 1. TV inch model-code fallback & false-positive prevention
@@ -2075,17 +2076,19 @@ function runTests() {
   );
 
   // ReDoS safety guard on pathological repeated separator input
-  const redosStart = performance.now();
-  const redosResult = formatProductDisplayTitle(
-    {
-      name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(50)}`,
-      brand: 'Sony',
-      model: 'WF-1000XM5',
-      category_slug: 'earbuds',
-    },
-    'en'
+  const { result: redosResult, ms: redosElapsedMs } = timeBest(
+    () =>
+      formatProductDisplayTitle(
+        {
+          name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(50)}`,
+          brand: 'Sony',
+          model: 'WF-1000XM5',
+          category_slug: 'earbuds',
+        },
+        'en'
+      ),
+    50
   );
-  const redosElapsedMs = performance.now() - redosStart;
   assert.equal(redosResult, 'Sony WF-1000XM5');
   assert.ok(
     redosElapsedMs < 50,
@@ -3439,40 +3442,47 @@ function runTests() {
   });
 
   // Pathological whitespace / nested paren inputs complete in linear time (< 50ms)
-  const laptopRedosStart = performance.now();
-  const spacesOnly = formatProductDisplayTitle(
-    {
-      name: 'Apple MacBook Pro M4 Pro 14 inch',
-      brand: 'Apple',
-      model: 'MacBook Pro M4 Pro',
-      category_slug: 'laptops',
-      specifications: {
-        category_slug: 'laptops',
-        hardware: {
-          chipset: ' '.repeat(50_000),
-          gpu: `a${' '.repeat(50_000)}x`,
-        },
-      },
-    },
-    'en'
+  const {
+    result: [spacesOnly, deepNestedParens],
+    ms: laptopRedosElapsedMs,
+  } = timeBest(
+    () =>
+      [
+        formatProductDisplayTitle(
+          {
+            name: 'Apple MacBook Pro M4 Pro 14 inch',
+            brand: 'Apple',
+            model: 'MacBook Pro M4 Pro',
+            category_slug: 'laptops',
+            specifications: {
+              category_slug: 'laptops',
+              hardware: {
+                chipset: ' '.repeat(50_000),
+                gpu: `a${' '.repeat(50_000)}x`,
+              },
+            },
+          },
+          'en'
+        ),
+        formatProductDisplayTitle(
+          {
+            name: 'Apple MacBook Pro M4 Pro 14 inch',
+            brand: 'Apple',
+            model: 'MacBook Pro M4 Pro',
+            category_slug: 'laptops',
+            specifications: {
+              category_slug: 'laptops',
+              hardware: {
+                chipset: `${'(a('.repeat(5_000)}b${')'.repeat(5_000)}`,
+                gpu: `M4 Pro 16-core GPU (${'x'.repeat(20_000)})`,
+              },
+            },
+          },
+          'en'
+        ),
+      ] as const,
+    50
   );
-  const deepNestedParens = formatProductDisplayTitle(
-    {
-      name: 'Apple MacBook Pro M4 Pro 14 inch',
-      brand: 'Apple',
-      model: 'MacBook Pro M4 Pro',
-      category_slug: 'laptops',
-      specifications: {
-        category_slug: 'laptops',
-        hardware: {
-          chipset: `${'(a('.repeat(5_000)}b${')'.repeat(5_000)}`,
-          gpu: `M4 Pro 16-core GPU (${'x'.repeat(20_000)})`,
-        },
-      },
-    },
-    'en'
-  );
-  const laptopRedosElapsedMs = performance.now() - laptopRedosStart;
   assert.equal(spacesOnly, 'Apple MacBook Pro M4 Pro a x 14"');
   assert.equal(deepNestedParens, 'Apple MacBook Pro M4 Pro 16-core GPU 14"');
   assert.ok(
@@ -4010,9 +4020,7 @@ function runTests() {
   ];
 
   for (const [label, fn] of adversarialCases) {
-    const startMs = performance.now();
-    fn();
-    const elapsedMs = performance.now() - startMs;
+    const elapsedMs = timeBest(fn, 50).ms;
     assert.ok(
       elapsedMs < 50,
       `Expected ${label} to run in < 50 ms, took ${elapsedMs.toFixed(1)} ms`

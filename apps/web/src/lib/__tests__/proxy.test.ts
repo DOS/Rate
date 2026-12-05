@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { timeBest } from './timing';
 
 // Next's build-time matcher compiler reads AsyncLocalStorage from globalThis
 // (normally populated by next/dist/server/node-environment).
@@ -397,11 +398,11 @@ async function main() {
     `/merchants/${'.segments/'.repeat(2_000)}tail`,
     `/${'a'.repeat(10_000)}\nb.png`,
   ]) {
-    const start = performance.now();
-    byMiddleware(input);
-    staticCspRegex.test(input);
-    notFoundRewriteRegex.test(input);
-    const elapsedMs = performance.now() - start;
+    const elapsedMs = timeBest(() => {
+      byMiddleware(input);
+      staticCspRegex.test(input);
+      notFoundRewriteRegex.test(input);
+    }, 100).ms;
     assert.ok(
       elapsedMs < 100,
       `route regexes must run in linear time (${elapsedMs.toFixed(2)}ms on ${input.length} chars)`

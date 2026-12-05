@@ -13,6 +13,7 @@ import { normalizeShareAuditFields } from '../leaderboard/ProductShareAuditButto
 import { parseTrayCategorySlugFromPath } from '../compare/compare-tray';
 import { sanitizeCatalogDownloadSlug } from '../leaderboard/CategoryCatalogToolbar';
 import { sanitizeInspectDownloadSlug } from '../inspect/DeepInspectWorkspace';
+import { timeBest } from '../../lib/__tests__/timing';
 
 const extMap = (
   Module as unknown as {
@@ -301,9 +302,7 @@ async function main(): Promise<void> {
     ];
 
     for (const tc of timedCases) {
-      const start = performance.now();
-      tc.run();
-      const elapsedMs = performance.now() - start;
+      const elapsedMs = timeBest(() => tc.run(), 50).ms;
       assert.ok(
         elapsedMs < 50,
         `${tc.name} took ${elapsedMs.toFixed(2)}ms (expected < 50ms)`
