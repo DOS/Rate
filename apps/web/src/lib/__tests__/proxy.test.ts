@@ -300,6 +300,82 @@ async function main() {
     );
   }
 
+  // DOS/Rate#1348: pages that render per request keep the strict nonce policy, cached
+  // pages get the one their HTML satisfies.
+  // Every view is in the report sample here, so the report endpoints are present.
+  const previousRate = process.env.CSP_REPORT_SAMPLE_RATE;
+  process.env.CSP_REPORT_SAMPLE_RATE = '1';
+  for (const [p, cached] of [
+    ['/', true],
+    ['/about-us', true],
+    ['/smartphones/apple-iphone-17-pro-max', true],
+    ['/merchants/anker.vn', true],
+    ['/compare/a-vs-b', true],
+    ['/smartphones', false],
+    ['/inspect', false],
+    ['/deals', false],
+    ['/compare', false],
+    ['/login', false],
+    ['/register', false],
+    ['/forgot-password', false],
+    ['/two-factor-auth', false],
+    ['/not-a-known-page', false],
+  ] as const) {
+    const res = localeProxy(
+      new NextRequest(`https://rate.vn${p}`, {
+        headers: { host: 'rate.vn', 'x-forwarded-proto': 'https' },
+      })
+    );
+    const policy = res.headers.get(CSP_HEADER) ?? '';
+    const scriptSrc = /script-src ([^;]*);/.exec(policy)?.[1] ?? '';
+    const endpoints = res.headers.get('Reporting-Endpoints');
+    if (cached) {
+      assert.equal(scriptSrc, "'self' 'unsafe-inline'", `${p} is cached`);
+      assert.doesNotMatch(policy, /nonce-|strict-dynamic/, `${p} has no nonce`);
+      // Inline scripts are allowed, event-handler attributes are not (DOS/Rate#1348).
+      assert.match(
+        policy,
+        /script-src 'self' 'unsafe-inline'; script-src-attr 'none'; /
+      );
+      // Its reports are tagged apart from the strict policy's.
+      assert.match(
+        policy,
+        /report-uri \/api\/csp-report\?policy=cached; report-to csp-cached, /
+      );
+      assert.equal(
+        endpoints,
+        'csp-cached="/api/csp-report?policy=cached", csp-inline="/api/csp-report?policy=inline"',
+        `${p} names the cached report group`
+      );
+    } else {
+      assert.doesNotMatch(
+        policy,
+        /script-src-attr/,
+        `${p} falls back to script-src`
+      );
+      assert.match(policy, /report-uri \/api\/csp-report; report-to csp, /);
+      assert.equal(
+        endpoints,
+        'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"',
+        `${p} names the strict report group`
+      );
+      assert.match(
+        scriptSrc,
+        /^'self' 'nonce-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic'$/,
+        `${p} renders per request: the strict nonce policy`
+      );
+    }
+    assert.equal(
+      res.headers.get(`x-middleware-request-${CSP_HEADER.toLowerCase()}`),
+      policy,
+      `${p} forwards the same policy to Next.js`
+    );
+    // The measured inline-script policy follows on every page (DOS/Rate#1323).
+    assert.match(policy, /, script-src 'self' 'unsafe-inline'; worker-src /);
+  }
+  if (previousRate === undefined) delete process.env.CSP_REPORT_SAMPLE_RATE;
+  else process.env.CSP_REPORT_SAMPLE_RATE = previousRate;
+
   // Runtime localeProxy behavior on unprefixed dotted dynamic routes.
   for (const [p, cookieLocale, expectedLocale] of [
     ['/merchants/anker.vn', undefined, 'vi'],
@@ -326,14 +402,22 @@ async function main() {
     );
     const reportOnly = res.headers.get(CSP_HEADER);
     assert.ok(reportOnly, `${p} carries report-only CSP header`);
+    // These are cached (ISR) pages: their HTML has no nonce, so the policy must not
+    // demand one (DOS/Rate#1348).
     assert.match(
       reportOnly,
-      /script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic'/
+      /^default-src 'self'; script-src 'self' 'unsafe-inline'; /,
+      `${p} is cached: the policy its HTML satisfies`
+    );
+    assert.doesNotMatch(
+      reportOnly,
+      /nonce-|strict-dynamic/,
+      `${p} has no nonce`
     );
     assert.equal(
       res.headers.get(`x-middleware-request-${CSP_HEADER.toLowerCase()}`),
       reportOnly,
-      `${p} forwards the same report-only CSP nonce to Next.js`
+      `${p} forwards the same report-only CSP to Next.js`
     );
     assert.equal(
       res.headers.get('content-security-policy'),

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { CSP_INLINE_POLICY_TAG } from '@/lib/csp';
+import { CSP_CACHED_POLICY_TAG, CSP_INLINE_POLICY_TAG } from '@/lib/csp';
 import { parseCspViolations } from '@/lib/csp-report-parser';
 import { createLogger } from '@/lib/logger';
 
@@ -106,11 +106,13 @@ export async function POST(request: Request) {
     if (violations.length === 0) return noContentResponse();
     const url = new URL(request.url);
     const origin = url.origin;
-    // Which report-only policy sent it: the measured inline-script one tags its
-    // report endpoint; any other value, or none, is the strict nonce policy (DOS/Rate#1323).
+    // Which report-only policy sent it: the measured inline-script one and the cached-page one
+    // tag their report endpoints; any other value, or none, is the strict nonce policy
+    // (DOS/Rate#1323, #1348).
+    const tag = url.searchParams.get('policy');
     const policy =
-      url.searchParams.get('policy') === CSP_INLINE_POLICY_TAG
-        ? CSP_INLINE_POLICY_TAG
+      tag === CSP_INLINE_POLICY_TAG || tag === CSP_CACHED_POLICY_TAG
+        ? tag
         : 'strict';
     const now = Date.now();
     for (const { directive, page, blocked, source, line } of violations) {

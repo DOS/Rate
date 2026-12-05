@@ -10,6 +10,7 @@ import {
   cspReportSampleRate,
   shouldSendCspReports,
 } from './lib/csp';
+import { isCachedPagePath } from './lib/csp-routes';
 import { isDevelopment } from './lib/general-helpers';
 import {
   isMarkdownNegotiablePath,
@@ -174,10 +175,15 @@ export function localeProxy(req: NextRequest): NextResponse {
   const report = shouldSendCspReports(
     cspReportSampleRate(process.env.CSP_REPORT_SAMPLE_RATE)
   );
-  const csp = buildReportOnlyCsp(createCspNonce(), {
+  // A cached (ISR or static) page is rendered once without a nonce, so a nonce policy would
+  // flag every one of its scripts: it gets the policy its HTML satisfies instead, and no nonce
+  // is minted (DOS/Rate#1348, src/lib/csp-routes.ts).
+  const cached = isCachedPagePath(pathname);
+  const csp = buildReportOnlyCsp(cached ? '' : createCspNonce(), {
     dev: isDevelopment(),
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
     report,
+    cached,
   });
   req.headers.set(CSP_HEADER, csp);
   // Next.js reads an enforcing policy before the report-only one, so one sent
@@ -186,7 +192,10 @@ export function localeProxy(req: NextRequest): NextResponse {
   const response = intlMiddleware(req);
   response.headers.set(CSP_HEADER, csp);
   if (report) {
-    response.headers.set(REPORTING_ENDPOINTS_HEADER, buildReportingEndpoints());
+    response.headers.set(
+      REPORTING_ENDPOINTS_HEADER,
+      buildReportingEndpoints({ cached })
+    );
   }
   if (response.status < 300 || response.status >= 400) {
     if (isMarkdownNegotiablePath(pathname)) {
