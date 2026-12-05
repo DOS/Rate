@@ -597,6 +597,8 @@ export function capSitemapEntries<T>(
 
 export interface SitemapProductRowInput {
   readonly slug: string;
+  readonly name?: string | null;
+  readonly model?: string | null;
   readonly category_id: string | null;
   readonly metadata: Record<string, unknown> | null;
   readonly specifications?: Record<string, unknown> | null;
@@ -612,6 +614,100 @@ export interface BuildSitemapProductEntriesOptions {
   readonly baseUrl?: string;
 }
 
+const UNSAFE_SITEMAP_SLUG_TOKENS = new Set([
+  'null',
+  'undefined',
+  'nan',
+  'na',
+  'none',
+  'infinity',
+  '-infinity',
+  'true',
+  'false',
+  '__proto__',
+  'constructor',
+  'prototype',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnProp<T = unknown>(
+  obj: Record<string, unknown>,
+  key: string
+): T | undefined {
+  if (!Object.hasOwn(obj, key)) return undefined;
+  try {
+    return obj[key] as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function isValidSitemapProductSlug(rawSlug: unknown): rawSlug is string {
+  if (typeof rawSlug !== 'string') return false;
+  if (!rawSlug || rawSlug.length > 256 || /[\s\p{Cc}\p{Cf}]/u.test(rawSlug)) {
+    return false;
+  }
+  if (
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(rawSlug) ||
+    rawSlug.endsWith('.') ||
+    rawSlug.includes('..') ||
+    /^0+$/u.test(rawSlug)
+  ) {
+    return false;
+  }
+  return !UNSAFE_SITEMAP_SLUG_TOKENS.has(rawSlug.toLowerCase());
+}
+
+function cleanCategoryHintObject(
+  rawHintContainer: unknown
+): { category_slug: string } | null {
+  if (!isPlainRecord(rawHintContainer)) return null;
+  const rawSlug = safeOwnProp(rawHintContainer, 'category_slug');
+  if (typeof rawSlug !== 'string') return null;
+  return { category_slug: rawSlug };
+}
+
+function sanitizeCandidateProduct(rawCandidate: unknown): {
+  slug: string;
+  thumbnail: string | null;
+  images: string[] | null;
+} | null {
+  if (!isPlainRecord(rawCandidate)) return null;
+  const slug = safeOwnProp(rawCandidate, 'slug');
+  if (!isValidSitemapProductSlug(slug)) return null;
+  const rawThumbnail = safeOwnProp(rawCandidate, 'thumbnail');
+  const thumbnail = typeof rawThumbnail === 'string' ? rawThumbnail : null;
+  const rawImages = safeOwnProp(rawCandidate, 'images');
+  let images: string[] | null = null;
+  if (Array.isArray(rawImages)) {
+    const cleanImages: string[] = [];
+    for (let i = 0; i < rawImages.length; i += 1) {
+      if (!Object.hasOwn(rawImages, i)) continue;
+      let entry: unknown;
+      try {
+        entry = rawImages[i];
+      } catch {
+        continue;
+      }
+      if (typeof entry === 'string') {
+        cleanImages.push(entry);
+      }
+    }
+    images = cleanImages;
+  }
+  return { slug, thumbnail, images };
+}
+
 /**
  * Validates and normalizes a product or place image URL to an HTTPS first-party
  * `baseUrl` URL safe for Next.js `<image:loc>` XML serialization.
@@ -620,9 +716,11 @@ export function sanitizeSitemapImageUrl(
   rawUrl: unknown,
   rawBaseUrl: string = baseUrl
 ): string | null {
-  if (typeof rawUrl !== 'string') return null;
+  if (typeof rawUrl !== 'string' || typeof rawBaseUrl !== 'string') return null;
+  const cleanedBase = rawBaseUrl.trim().replace(/\/+$/, '');
   const cleaned = rawUrl.trim();
   if (
+    !cleanedBase ||
     !cleaned ||
     cleaned.length > 2048 ||
     /[\s\p{Cc}\p{Cf}<>'"\\]/u.test(cleaned) ||
@@ -632,11 +730,12 @@ export function sanitizeSitemapImageUrl(
     return null;
   }
   try {
-    const baseParsed = new URL(rawBaseUrl.replace(/\/$/, ''));
+    const baseParsed = new URL(cleanedBase);
     if (baseParsed.protocol !== 'https:') return null;
-    const parsed = cleaned.startsWith('/')
-      ? new URL(cleaned, baseParsed.origin)
-      : new URL(cleaned);
+    const normalizedInput = cleaned.replace(/&amp;/g, '&');
+    const parsed = normalizedInput.startsWith('/')
+      ? new URL(normalizedInput, baseParsed.origin)
+      : new URL(normalizedInput);
     if (
       parsed.protocol !== 'https:' ||
       parsed.origin !== baseParsed.origin ||
@@ -653,6 +752,39 @@ export function sanitizeSitemapImageUrl(
   }
 }
 
+function resolveCandidateLocalImage(
+  candidate: {
+    slug: string;
+    thumbnail: string | null;
+    images: string[] | null;
+  },
+  cleanBaseUrl: string
+): string | null {
+  const knownLocal = sanitizeSitemapImageUrl(
+    resolveProductImageUrl(candidate.slug),
+    cleanBaseUrl
+  );
+  if (knownLocal) return knownLocal;
+
+  const fromThumbnail = sanitizeSitemapImageUrl(
+    candidate.thumbnail,
+    cleanBaseUrl
+  );
+  if (fromThumbnail) return fromThumbnail;
+
+  if (candidate.images) {
+    for (let i = 0; i < candidate.images.length; i += 1) {
+      if (!Object.hasOwn(candidate.images, i)) continue;
+      const fromImage = sanitizeSitemapImageUrl(
+        candidate.images[i],
+        cleanBaseUrl
+      );
+      if (fromImage) return fromImage;
+    }
+  }
+  return null;
+}
+
 function buildLocalCandidateImageLookup(
   candidateProducts: readonly MasterProduct[] | null | undefined,
   itemSlugs: ReadonlyMap<string, string> | null | undefined,
@@ -660,21 +792,27 @@ function buildLocalCandidateImageLookup(
 ): Map<string, string> {
   const imageBySlug = new Map<string, string>();
   if (!Array.isArray(candidateProducts)) return imageBySlug;
-  for (const candidate of candidateProducts) {
-    if (!candidate || typeof candidate !== 'object' || !candidate.slug) {
+  const safeItemSlugs = itemSlugs instanceof Map ? itemSlugs : null;
+  for (let i = 0; i < candidateProducts.length; i += 1) {
+    if (!Object.hasOwn(candidateProducts, i)) continue;
+    let rawCandidate: unknown;
+    try {
+      rawCandidate = candidateProducts[i];
+    } catch {
       continue;
     }
-    const resolved = sanitizeSitemapImageUrl(
-      resolveProductImageUrl(candidate),
-      cleanBaseUrl
-    );
+    const candidate = sanitizeCandidateProduct(rawCandidate);
+    if (!candidate) continue;
+    const resolved = resolveCandidateLocalImage(candidate, cleanBaseUrl);
     if (!resolved) continue;
     const variantKey = candidate.slug.toLowerCase();
     if (!imageBySlug.has(variantKey)) {
       imageBySlug.set(variantKey, resolved);
     }
-    const mappedItemSlug = itemSlugs?.get(candidate.slug);
-    if (mappedItemSlug) {
+    const mappedItemSlug = safeItemSlugs
+      ? Map.prototype.get.call(safeItemSlugs, candidate.slug)
+      : undefined;
+    if (typeof mappedItemSlug === 'string' && mappedItemSlug) {
       const itemKey = mappedItemSlug.toLowerCase();
       if (!imageBySlug.has(itemKey)) {
         imageBySlug.set(itemKey, resolved);
@@ -696,9 +834,20 @@ function resolveSitemapProductImage(
   );
   if (directLocal) return directLocal;
 
-  const variantSlugs = variantsByItemSlug?.get(slug);
-  if (variantSlugs) {
-    for (const variantSlug of variantSlugs) {
+  const variantSlugs =
+    variantsByItemSlug instanceof Map
+      ? Map.prototype.get.call(variantsByItemSlug, slug)
+      : undefined;
+  if (Array.isArray(variantSlugs)) {
+    for (let i = 0; i < variantSlugs.length; i += 1) {
+      if (!Object.hasOwn(variantSlugs, i)) continue;
+      let variantSlug: unknown;
+      try {
+        variantSlug = variantSlugs[i];
+      } catch {
+        continue;
+      }
+      if (typeof variantSlug !== 'string' || !variantSlug) continue;
       const variantLocal = sanitizeSitemapImageUrl(
         resolveProductImageUrl(variantSlug),
         cleanBaseUrl
@@ -723,38 +872,83 @@ function resolveSitemapProductImage(
 export function buildSitemapProductEntries(
   options: BuildSitemapProductEntriesOptions
 ): MetadataRoute.Sitemap {
-  if (!Array.isArray(options.products) || options.products.length === 0) {
+  if (!isPlainRecord(options)) {
     return [];
   }
-  const cleanBaseUrl = (options.baseUrl || baseUrl).replace(/\/$/, '');
+  const rawProducts = safeOwnProp(options, 'products');
+  if (!Array.isArray(rawProducts) || rawProducts.length === 0) {
+    return [];
+  }
+  const rawBaseUrl = safeOwnProp(options, 'baseUrl');
+  const cleanBaseUrl = (
+    typeof rawBaseUrl === 'string' && rawBaseUrl.trim()
+      ? rawBaseUrl.trim()
+      : baseUrl
+  ).replace(/\/+$/, '');
+  const rawCategorySlugById = safeOwnProp(options, 'categorySlugById');
+  const categorySlugById =
+    rawCategorySlugById instanceof Map ? rawCategorySlugById : undefined;
+  const rawVariantsByItemSlug = safeOwnProp(options, 'variantsByItemSlug');
+  const variantsByItemSlug =
+    rawVariantsByItemSlug instanceof Map ? rawVariantsByItemSlug : null;
+  const rawCandidateProducts = safeOwnProp(options, 'candidateProducts');
+  const candidateProducts = Array.isArray(rawCandidateProducts)
+    ? rawCandidateProducts
+    : null;
+  const rawItemSlugs = safeOwnProp(options, 'itemSlugs');
+  const itemSlugs = rawItemSlugs instanceof Map ? rawItemSlugs : null;
+
   const localImageBySlug = buildLocalCandidateImageLookup(
-    options.candidateProducts,
-    options.itemSlugs,
+    candidateProducts,
+    itemSlugs,
     cleanBaseUrl
   );
 
-  return options.products.map((product) => {
-    const lastModified = rowLastModified(product.updated_at);
-    const imageUrl =
-      typeof product.slug === 'string' && product.slug
-        ? resolveSitemapProductImage(
-            product.slug,
-            options.variantsByItemSlug,
-            localImageBySlug,
-            cleanBaseUrl
-          )
-        : null;
-    return {
-      url: `${cleanBaseUrl}${getMasterProductHref(
-        product,
-        options.categorySlugById ?? undefined
-      )}`,
+  const out: MetadataRoute.Sitemap = [];
+  for (let i = 0; i < rawProducts.length; i += 1) {
+    if (!Object.hasOwn(rawProducts, i)) continue;
+    let rawProduct: unknown;
+    try {
+      rawProduct = rawProducts[i];
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(rawProduct)) continue;
+    const slug = safeOwnProp(rawProduct, 'slug');
+    if (!isValidSitemapProductSlug(slug)) continue;
+
+    const rawName = safeOwnProp(rawProduct, 'name');
+    const rawModel = safeOwnProp(rawProduct, 'model');
+    const rawCategoryId = safeOwnProp(rawProduct, 'category_id');
+    const rawUpdatedAt = safeOwnProp(rawProduct, 'updated_at');
+    const cleanProduct: SitemapProductRowInput = {
+      slug,
+      name: typeof rawName === 'string' ? rawName : null,
+      model: typeof rawModel === 'string' ? rawModel : null,
+      category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
+      metadata: cleanCategoryHintObject(safeOwnProp(rawProduct, 'metadata')),
+      specifications: cleanCategoryHintObject(
+        safeOwnProp(rawProduct, 'specifications')
+      ),
+      updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
+    };
+
+    const lastModified = rowLastModified(cleanProduct.updated_at);
+    const imageUrl = resolveSitemapProductImage(
+      slug,
+      variantsByItemSlug,
+      localImageBySlug,
+      cleanBaseUrl
+    );
+    out.push({
+      url: `${cleanBaseUrl}${getMasterProductHref(cleanProduct, categorySlugById)}`,
       ...(lastModified ? { lastModified } : {}),
       ...(imageUrl ? { images: [imageUrl] } : {}),
       changeFrequency: 'daily',
       priority: 0.85,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
