@@ -5317,6 +5317,43 @@ const CONSUMABLE_ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> 
   ],
 ];
 
+/**
+ * The country a marketplace "Made in" attribute value names (`Việt Nam`, `Nhật Bản`, `Pháp`),
+ * in the English name `custom_fields.origin_country` stores, or undefined for a value that
+ * names no known country (`Đang cập nhật`, `Khác`). Reads the value alone, never a title.
+ */
+export function originCountryFromMarketplaceValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const text = value.normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!text) return undefined;
+  return extractConsumableOriginCountry(text);
+}
+
+const MARKETPLACE_MADE_IN_NAME_RE = /^xu[aấ]t\s{1,2}x[uứ]\s{0,2}\(\s{0,2}made\s{1,2}in\s{0,2}\)$/iu;
+
+/**
+ * The `custom_fields` a listing's marketplace attributes state for a consumable category:
+ * today `origin_country` from the Tiki "Xuất xứ (Made in)" attribute. The brand's own
+ * country (`Xuất xứ thương hiệu`) is not the product's origin and is never read
+ * (DOS/Rate#2870). Attribute entries are `{ name, value }` pairs.
+ */
+export function extractConsumableAttributeCustomFields(
+  attributes: unknown
+): Record<string, string> {
+  const fields: Record<string, string> = {};
+  if (!Array.isArray(attributes)) return fields;
+  for (const attr of attributes.slice(0, 200)) {
+    if (!attr || typeof attr !== 'object') continue;
+    const { name, value } = attr as { name?: unknown; value?: unknown };
+    if (typeof name !== 'string' || !MARKETPLACE_MADE_IN_NAME_RE.test(name.trim().slice(0, 60))) {
+      continue;
+    }
+    const country = originCountryFromMarketplaceValue(value);
+    if (country && fields.origin_country === undefined) fields.origin_country = country;
+  }
+  return fields;
+}
+
 function extractConsumableOriginCountry(title: string): string | undefined {
   const direct = matchFirstRule(title, CONSUMABLE_ORIGIN_COUNTRY_RULES);
   if (direct) return direct;
@@ -5802,6 +5839,9 @@ function extractMotherBabyCustomFields(title: string): ServiceCustomFields {
       ) {
         continue;
       }
+      // `5G` is a product line (Similac 5G), not five grams: a single digit before an
+      // upper-case G is never a pack weight (DOS/Rate#2870).
+      if (/^\d$/.test(m[1]!) && m[2] === 'G') continue;
       const formatted = formatBoundedVolumeOrWeight(m[1]!, m[2]!);
       if (formatted) {
         fields.weight_or_size = formatted;
@@ -10336,9 +10376,19 @@ export class ProductNormalizer {
             : undefined
         )
       : specCustomFields;
-    const missingExtractedFields = extractedTitleCustomFields
+    // A marketplace "Made in" attribute states the origin outright, so it outranks the
+    // title guess for the same key (DOS/Rate#2870).
+    const attributeCustomFields = isWaveE3
+      ? extractConsumableAttributeCustomFields(safeRaw.attributes)
+      : undefined;
+    const sourcedCustomFields =
+      extractedTitleCustomFields ||
+      (attributeCustomFields && Object.keys(attributeCustomFields).length > 0)
+        ? { ...extractedTitleCustomFields, ...attributeCustomFields }
+        : undefined;
+    const missingExtractedFields = sourcedCustomFields
       ? Object.fromEntries(
-          Object.entries(extractedTitleCustomFields).filter(
+          Object.entries(sourcedCustomFields).filter(
             ([key]) => !preservedCustomFields || !Object.hasOwn(preservedCustomFields, key)
           )
         )
