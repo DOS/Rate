@@ -56,6 +56,7 @@ const logger = createImporterLogger('ProductPointsJob');
 /** IDs per `in` filter, so a request URL stays short. */
 const IN_CHUNK = 150;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 const MAX_CLI_ARG_LENGTH = 1024;
 
@@ -109,7 +110,11 @@ function ownProp(obj: unknown, key: string): unknown {
   }
 }
 
-function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
   if (!Array.isArray(value)) {
     return [];
   }
@@ -121,8 +126,11 @@ function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_AR
   }
   const safeMax =
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
-      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
   const limit =
     typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
       ? Math.min(rawLength, safeMax)
@@ -246,7 +254,9 @@ function readOwnNonEmptyId(obj: unknown, key: string): string | null {
 }
 
 function sanitizePlainRows<T>(rows: unknown): T[] {
-  return denseArrayElements(rows).filter(isPlainRecord) as unknown as T[];
+  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  ) as unknown as T[];
 }
 
 export interface ReviewPointRow {
@@ -527,7 +537,7 @@ export function buildProductPoints(
   const hideAiLines = isPlainRecord(options) && ownProp(options, 'hideAiLines') === true;
 
   const reviewById = new Map<string, PointReviewRow>();
-  for (const row of denseArrayElements(ownProp(input, 'reviews'))) {
+  for (const row of denseArrayElements(ownProp(input, 'reviews'), MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(row)) continue;
     const id = readOwnNonEmptyId(row, 'id');
     if (!id) continue;
@@ -535,7 +545,7 @@ export function buildProductPoints(
   }
 
   const masterByListing = new Map<string, string>();
-  for (const row of denseArrayElements(ownProp(input, 'listings'))) {
+  for (const row of denseArrayElements(ownProp(input, 'listings'), MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(row)) continue;
     const id = readOwnNonEmptyId(row, 'id');
     const clusterId = readOwnNonEmptyId(row, 'cluster_id');
@@ -545,7 +555,11 @@ export function buildProductPoints(
   }
 
   const slugByCategory = new Map<string, string>();
-  for (const row of denseArrayElements(ownProp(input, 'categories'))) {
+  for (const row of denseArrayElements(
+    ownProp(input, 'categories'),
+    MAX_CATALOG_ARRAY_ITEMS,
+    true
+  )) {
     if (!isPlainRecord(row)) continue;
     const id = readOwnNonEmptyId(row, 'id');
     const slug = readOwnString(row, 'slug');
@@ -554,7 +568,7 @@ export function buildProductPoints(
   }
 
   const categoryByMaster = new Map<string, string | null>();
-  for (const row of denseArrayElements(ownProp(input, 'masters'))) {
+  for (const row of denseArrayElements(ownProp(input, 'masters'), MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(row)) continue;
     const id = readOwnNonEmptyId(row, 'id');
     if (!id) continue;
@@ -563,7 +577,7 @@ export function buildProductPoints(
   }
 
   const linesByMaster = new Map<string, PointLine[]>();
-  for (const point of denseArrayElements(ownProp(input, 'points'))) {
+  for (const point of denseArrayElements(ownProp(input, 'points'), MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(point)) continue;
     const pointId = readOwnNonEmptyId(point, 'id');
     const reviewId = readOwnNonEmptyId(point, 'review_id');

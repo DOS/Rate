@@ -881,3 +881,106 @@ test('runProductPointsJob supports class-based SupabaseClient mocks and real cre
     }
   );
 });
+
+test('buildProductPoints and runProductPointsJob handle > 50_000 catalog items without truncation and fail closed above MAX_CATALOG_ARRAY_ITEMS', async () => {
+  const categories: CategoryRow[] = [{ id: CAT_PHONES, slug: 'smartphones' }];
+  const masters: PointMasterRow[] = [{ id: MASTER_PHONE, category_id: CAT_PHONES }];
+  const listings: PointListingRow[] = [
+    { id: 'l-phone', cluster_id: MASTER_PHONE, origin: 'crawl' },
+  ];
+  const reviews: PointReviewRow[] = [
+    makeReview('r1', 'l-phone', { helpfulness_weight: 1 }),
+    makeReview('r2', 'l-phone', { helpfulness_weight: 0.8 }),
+  ];
+
+  // Put valid point rows past index 50_000 so silent 50_000 truncation would drop them.
+  const largePoints = new Array<ReviewPointRow>(50_005);
+  largePoints[50_001] = {
+    id: 'p-tail-1',
+    review_id: 'r1',
+    criterion_key: 'battery',
+    kind: 'pro',
+    body: 'Pin trâu, dùng cả ngày',
+    method: 'writer',
+  };
+  largePoints[50_002] = {
+    id: 'p-tail-2',
+    review_id: 'r2',
+    criterion_key: 'battery',
+    kind: 'pro',
+    body: 'pin rất trâu dùng cả ngày',
+    method: 'writer',
+  };
+
+  const built = buildProductPoints(
+    {
+      points: largePoints,
+      reviews,
+      listings,
+      masters,
+      categories,
+    },
+    NOW
+  );
+  const phonePoints = built.get(MASTER_PHONE) ?? [];
+  assert.equal(phonePoints.length, 1);
+  assert.equal(phonePoints[0]!.criterion_key, 'battery');
+  assert.equal(phonePoints[0]!.support, 1.8);
+
+  // Oversized catalog array (> 2_000_000) fails closed instead of silently truncating.
+  const oversizedPoints = new Array<ReviewPointRow>(2_000_001);
+  assert.throws(
+    () =>
+      buildProductPoints(
+        {
+          points: oversizedPoints,
+          reviews,
+          listings,
+          masters,
+          categories,
+        },
+        NOW
+      ),
+    /Catalog array exceeds maximum length 2000000/
+  );
+
+  // runProductPointsJob also processes > 50_000 concatenated rows across keyset pages via sanitizePlainRows.
+  const pagedReviewPoints: ReviewPointRow[] = Array.from({ length: 50_005 }, (_, i) => ({
+    id: `rp-${String(i + 1).padStart(6, '0')}`,
+    review_id: i === 50_004 ? 'r2' : i === 50_003 ? 'r1' : 'r-unmatched',
+    criterion_key: 'battery',
+    kind: 'pro',
+    body: 'Pin trâu, dùng cả ngày',
+    method: 'writer',
+  }));
+  const largeClient = new MockClassSupabaseClient(op => {
+    if (op.op === 'insert' || op.op === 'delete') {
+      return { data: null, error: null };
+    }
+    if (op.table === 'review_points') {
+      const gtFilter = op.filters.find(([kind]) => kind === 'gt');
+      const cursor = gtFilter ? String(gtFilter[2]) : '';
+      const remaining = pagedReviewPoints.filter(row => row.id > cursor);
+      return { data: remaining.slice(0, op.limitN ?? 1000), error: null };
+    }
+    if (op.table === 'reviews') {
+      return { data: op.filters.some(([k]) => k === 'gt') ? [] : reviews, error: null };
+    }
+    if (op.table === 'products') {
+      return { data: op.filters.some(([k]) => k === 'gt') ? [] : listings, error: null };
+    }
+    if (op.table === 'master_products') {
+      return { data: op.filters.some(([k]) => k === 'gt') ? [] : masters, error: null };
+    }
+    if (op.table === 'categories') {
+      return { data: op.filters.some(([k]) => k === 'gt') ? [] : categories, error: null };
+    }
+    return { data: [], error: null };
+  });
+
+  const jobRes = await runProductPointsJob(largeClient as unknown as RateSupabaseClient, {
+    apply: true,
+    now: NOW,
+  });
+  assert.deepEqual(jobRes, { apply: true, masters: 1, points: 1, inserted: 1, deleted: 0 });
+});
