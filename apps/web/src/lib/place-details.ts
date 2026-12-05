@@ -377,6 +377,17 @@ const VIETNAM_PROVINCE_EN_OVERRIDES: Readonly<Record<string, string>> = {
   hue: 'Hue',
 };
 
+/** Czech exonyms. Any other province falls back to the English name. */
+const VIETNAM_PROVINCE_CS_OVERRIDES: Readonly<Record<string, string>> = {
+  'ho-chi-minh': 'Ho Či Minovo Město',
+  'tp-ho-chi-minh': 'Ho Či Minovo Město',
+  'tp-hcm': 'Ho Či Minovo Město',
+  tphcm: 'Ho Či Minovo Město',
+  hcm: 'Ho Či Minovo Město',
+  'ha-noi': 'Hanoj',
+  hn: 'Hanoj',
+};
+
 const VIETNAM_DISTRICT_LABELS: Readonly<Record<string, string>> = {
   'thu-duc': 'TP. Thủ Đức',
   'binh-thanh': 'Bình Thạnh',
@@ -549,12 +560,45 @@ export function formatVietnamProvinceLabel(
     ? VIETNAM_PROVINCE_LABELS[clean]!
     : humanizeAdminCode(clean);
   if (lang === 'vi') return viLabel;
+  if (lang === 'cs' && Object.hasOwn(VIETNAM_PROVINCE_CS_OVERRIDES, clean)) {
+    return VIETNAM_PROVINCE_CS_OVERRIDES[clean]!;
+  }
   if (Object.hasOwn(VIETNAM_PROVINCE_EN_OVERRIDES, clean)) {
-    const override = VIETNAM_PROVINCE_EN_OVERRIDES[clean]!;
-    if (lang === 'cs' && clean === 'ha-noi') return 'Hanoj';
-    return override;
+    return VIETNAM_PROVINCE_EN_OVERRIDES[clean]!;
   }
   return stripVietnameseDiacritics(viLabel);
+}
+
+/**
+ * City names inside a stored free-text field (a hosting provider's datacenter
+ * location is `Hà Nội / TP.HCM`). vi keeps the stored text; en and cs read the
+ * two big cities and Da Nang, and leave every other word as stored.
+ */
+const CITY_TEXT_PATTERNS: ReadonlyArray<{
+  re: RegExp;
+  en: string;
+  cs: string;
+}> = [
+  {
+    re: /\b(?:TP\.?\s*HCM|TP\.?\s*Hồ Chí Minh|Hồ Chí Minh|Sài Gòn|Sai Gon|Saigon)\b/giu,
+    en: 'Ho Chi Minh City',
+    cs: 'Ho Či Minovo Město',
+  },
+  { re: /Hà Nội/giu, en: 'Hanoi', cs: 'Hanoj' },
+  { re: /Đà Nẵng/giu, en: 'Da Nang', cs: 'Da Nang' },
+];
+
+export function localizeVietnamCityNames(
+  text: string,
+  locale?: string | null
+): string {
+  const lang = resolvePlaceAdminLocale(locale);
+  if (lang === 'vi' || text.length > 400) return text;
+  let out = text;
+  for (const { re, en, cs } of CITY_TEXT_PATTERNS) {
+    out = out.replace(re, lang === 'cs' ? cs : en);
+  }
+  return out;
 }
 
 export function formatVietnamDistrictLabel(
@@ -582,7 +626,17 @@ export function formatVietnamDistrictLabel(
   const viLabel = Object.hasOwn(VIETNAM_DISTRICT_LABELS, clean)
     ? VIETNAM_DISTRICT_LABELS[clean]!
     : humanizeAdminCode(clean);
-  return lang === 'vi' ? viLabel : stripVietnameseDiacritics(viLabel);
+  if (lang === 'vi') return viLabel;
+  const plain = stripVietnameseDiacritics(viLabel);
+  // The Vietnamese `TP.` prefix marks a city under a province (TP. Thủ Đức).
+  const cityMatch = /^TP\.\s*(.+)$/.exec(plain);
+  if (cityMatch) {
+    return lang === 'cs' ? `Město ${cityMatch[1]}` : `${cityMatch[1]} City`;
+  }
+  // One rule per locale: cs names the unit for every district (`Obvod 1`,
+  // `Obvod Ba Dinh`); en shows a bare name for a named district and
+  // `District n` for a numbered one, where a bare number says nothing.
+  return lang === 'cs' ? `Obvod ${plain}` : plain;
 }
 
 export function formatPlaceLocationDisplay(

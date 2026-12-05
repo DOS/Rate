@@ -9,6 +9,7 @@ import {
 } from './bank-savings-locale';
 import { isVietnamese } from './content-lang';
 import { NBSP } from './locale-format';
+import { localizeVietnamCityNames } from './place-details';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 import { trimOuterChars } from './string-trim';
 
@@ -3917,8 +3918,14 @@ function formatCustomFieldValue(
 
   // The product line of a bank-savings account is stored in Vietnamese
   // (`Tiết kiệm tại quầy`); en and cs read its known words (DOS/Rate#2635).
+  // A hosting provider's datacenter location is stored as `Hà Nội / TP.HCM`;
+  // en and cs read the city names (DOS/Rate#2798).
   const shownText =
-    key === 'product_line' ? localizeBankSavingsText(textOut, locale) : textOut;
+    key === 'product_line'
+      ? localizeBankSavingsText(textOut, locale)
+      : key === 'datacenter_location'
+        ? localizeVietnamCityNames(textOut, locale)
+        : textOut;
   const lang = detectRawStringLang(shownText, locale);
   return lang ? { value: shownText, lang } : { value: shownText };
 }

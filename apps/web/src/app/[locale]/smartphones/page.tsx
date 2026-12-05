@@ -10,6 +10,7 @@ import {
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
+  formatPlaceBrandLabel,
   formatPlaceLocationDisplay,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
@@ -1370,8 +1371,14 @@ export async function CategoryCatalogContent({
                       >
                         <BsArrowLeftRight aria-hidden="true" />
                         {t('page.versus1v1Badge', {
-                          brandA: versusPairA.brand,
-                          brandB: versusPairB.brand,
+                          brandA: formatPlaceBrandLabel(
+                            versusPairA.brand,
+                            locale
+                          ),
+                          brandB: formatPlaceBrandLabel(
+                            versusPairB.brand,
+                            locale
+                          ),
                         })}
                       </IntentLink>
                     )}
