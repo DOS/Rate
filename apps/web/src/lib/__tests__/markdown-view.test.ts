@@ -795,8 +795,8 @@ async function runTests() {
     'merchant canonical URL must use profile.id instead of profile.slug'
   );
   assert.ok(
-    merchantDefaultCanonicalMd.includes(
-      'https://rate.vn/smartphones/apple-iphone-16-pro-max)'
+    extractMarkdownUrls(merchantDefaultCanonicalMd).has(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max'
     ),
     'merchant active listing must resolve to canonical Item URL'
   );
@@ -880,8 +880,9 @@ async function runTests() {
     1,
     'itemSlugs lookup must deduplicate multi-variant Item'
   );
+  const mappedCatUrls = extractMarkdownUrls(mappedCatMd);
   assert.ok(
-    mappedCatMd.includes(
+    mappedCatUrls.has(
       'https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb'
     ),
     'inherited prototype entries on itemSlugs must be ignored'
@@ -905,14 +906,15 @@ async function runTests() {
     unsafeItemSlugCatMd,
     'renderCategoryMarkdown #2988 unsafe item_slug fallback'
   );
+  const unsafeItemSlugCatUrls = extractMarkdownUrls(unsafeItemSlugCatMd);
   assert.ok(
-    unsafeItemSlugCatMd.includes(
+    unsafeItemSlugCatUrls.has(
       'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
     ),
     'unsafe item_slug must fall back safely to product.slug'
   );
   assert.equal(
-    unsafeItemSlugCatMd.includes('https://rate.vn/smartphones/constructor'),
+    unsafeItemSlugCatUrls.has('https://rate.vn/smartphones/constructor'),
     false
   );
 
@@ -950,13 +952,14 @@ async function runTests() {
         'Canonical URL: https://rate.vn/smartphones/apple-iphone-16-pro-max?v=512gb'
       )
   );
+  const multiVariantProductUrls = extractMarkdownUrls(multiVariantProductMd);
   assert.ok(
-    multiVariantProductMd.includes(
+    multiVariantProductUrls.has(
       'https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb'
     )
   );
   assert.ok(
-    multiVariantProductMd.includes(
+    multiVariantProductUrls.has(
       'https://rate.vn/smartphones/apple-iphone-16-pro-max?v=512gb'
     )
   );
@@ -1021,7 +1024,7 @@ async function runTests() {
   });
   assertCleanMarkdown(dirMd, 'renderMerchantsDirectoryMarkdown');
   assert.ok(
-    dirMd.includes('https://rate.vn/merchants/m-unanalyzed'),
+    extractMarkdownUrls(dirMd).has('https://rate.vn/merchants/m-unanalyzed'),
     'merchants directory links must use canonical merchant.id'
   );
 
@@ -1786,9 +1789,9 @@ async function runTests() {
     const merchBody = await merchRes.text();
     assertCleanMarkdown(merchBody, 'canonical merchant path');
     assert.ok(
-      merchBody.includes(
-        'Canonical URL: https://rate.vn/merchants/m-unanalyzed'
-      )
+      merchBody
+        .split('\n')
+        .includes('Canonical URL: https://rate.vn/merchants/m-unanalyzed')
     );
 
     const vsRes = await getMarkdownRoute(
@@ -2335,13 +2338,14 @@ async function runTests() {
             'Canonical URL: https://rate.vn/smartphones/apple-iphone-16'
           )
       );
+      const itemDefaultUrls = extractMarkdownUrls(itemDefaultBody);
       assert.ok(
-        itemDefaultBody.includes(
+        itemDefaultUrls.has(
           'https://rate.vn/smartphones/apple-iphone-16?v=256gb'
         )
       );
       assert.ok(
-        itemDefaultBody.includes(
+        itemDefaultUrls.has(
           'https://rate.vn/smartphones/apple-iphone-16?v=512gb'
         )
       );
@@ -2421,8 +2425,8 @@ async function runTests() {
         'merchant route must canonicalize to profile.id'
       );
       assert.ok(
-        merchantItemBody.includes(
-          'https://rate.vn/smartphones/apple-iphone-16)'
+        extractMarkdownUrls(merchantItemBody).has(
+          'https://rate.vn/smartphones/apple-iphone-16'
         ),
         'merchant route active listing must resolve canonical Item slug'
       );
