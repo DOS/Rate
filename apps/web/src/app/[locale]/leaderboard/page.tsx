@@ -195,7 +195,11 @@ export default async function LeaderboardPage({ params }: PageProps) {
             }}
           >
             <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-              <nav aria-label={t('breadcrumbAriaLabel')} className="mb-[12px]">
+              <nav
+                aria-label={t('breadcrumbAriaLabel')}
+                data-testid="breadcrumb"
+                className="mb-[12px]"
+              >
                 <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                   <li>
                     <Link

@@ -165,7 +165,11 @@ export default async function ComparePhonesPage({
             {/* Header & Breadcrumb */}
             <div className="mb-[24px] flex flex-wrap items-end justify-between gap-[16px]">
               <div>
-                <nav aria-label={t('breadcrumbAriaLabel')} className="mb-[8px]">
+                <nav
+                  aria-label={t('breadcrumbAriaLabel')}
+                  data-testid="breadcrumb"
+                  className="mb-[8px]"
+                >
                   <ol className="m-[0px]! flex list-none! flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                     <li>
                       <Link
