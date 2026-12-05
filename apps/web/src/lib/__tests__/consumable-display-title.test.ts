@@ -198,11 +198,11 @@ function runTests() {
   );
   assert.equal(
     formatProductDisplayTitle(blackmoresOmega, 'en'),
-    'Blackmores Omega 3 Fish Oil 1000mg Softgel 2 viên/ngày'
+    'Blackmores Omega 3 Fish Oil 1000mg Softgel 2 pcs/day'
   );
   assert.equal(
     formatProductDisplayTitle(blackmoresOmega, 'cs'),
-    'Viên nang mềm Blackmores Omega 3 Fish Oil 1000mg 2 viên/ngày'
+    'Měkká tobolka Blackmores Omega 3 Fish Oil 1000mg 2 ks/den'
   );
 
   // Supplements: raw title already contains "60 viên" (both NFC and NFD)

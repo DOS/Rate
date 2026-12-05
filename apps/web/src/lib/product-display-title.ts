@@ -4698,28 +4698,266 @@ function formatVpsHostingTitle(
 }
 
 // Vietnamese words without diacritics that a name can carry (`2 trong 1`).
-const VI_UNACCENTED_WORD_RE =
-  /(?<![\p{L}\p{M}])(?:trong|voi|hop|goi|vien|mieng|chai|tui)(?![\p{L}\p{M}])/iu;
+const VI_UNACCENTED_WORDS = new Set([
+  'trong',
+  'voi',
+  'hop',
+  'goi',
+  'vien',
+  'mieng',
+  'chai',
+  'tui',
+  'lon',
+  'cho',
+  'va',
+  'bao',
+  'da',
+  'nam',
+  'tpbvsk',
+]);
+
+// Count plus unit: `30 viên` reads `30 pcs` / `30 ks` off the page.
+const VI_COUNT_UNIT_RE =
+  /(?<![\p{L}\p{M}\d.,])(\d+(?:\s?\+\s?\d+)?(?:[.,]\d+)?)\s?(viên|ống|gói|miếng|tờ|túi|bao|chai|lon|tuổi|v)(?![\p{L}\p{M}\d])/giu;
+
+const VI_COUNT_UNIT_LABELS: Readonly<
+  Record<string, Readonly<Record<'en' | 'cs', string>>>
+> = {
+  viên: { en: 'pcs', cs: 'ks' },
+  v: { en: 'pcs', cs: 'ks' },
+  ống: { en: 'ampoules', cs: 'ampulí' },
+  gói: { en: 'sachets', cs: 'sáčků' },
+  miếng: { en: 'pcs', cs: 'ks' },
+  tờ: { en: 'sheets', cs: 'listů' },
+  túi: { en: 'bags', cs: 'sáčků' },
+  bao: { en: 'pcs', cs: 'ks' },
+  chai: { en: 'bottles', cs: 'lahví' },
+  lon: { en: 'cans', cs: 'plechovek' },
+  tuổi: { en: 'years', cs: 'let' },
+};
+
+// Colour words in camera names (`Combo Đen`).
+const VI_CAMERA_COLORS: Readonly<
+  Record<string, Readonly<Record<'en' | 'cs', string>>>
+> = {
+  đen: { en: 'Black', cs: 'Černá' },
+  trắng: { en: 'White', cs: 'Bílá' },
+  xám: { en: 'Gray', cs: 'Šedá' },
+  đỏ: { en: 'Red', cs: 'Červená' },
+  xanh: { en: 'Blue', cs: 'Modrá' },
+  vàng: { en: 'Yellow', cs: 'Žlutá' },
+  hồng: { en: 'Pink', cs: 'Růžová' },
+  tím: { en: 'Purple', cs: 'Fialová' },
+  bạc: { en: 'Silver', cs: 'Stříbrná' },
+  nâu: { en: 'Brown', cs: 'Hnědá' },
+  cam: { en: 'Orange', cs: 'Oranžová' },
+};
+
+// Czech words the unit table writes that have an acute vowel only, so a second
+// pass over a finished title does not take them for Vietnamese.
+const CS_KEPT_WORDS = new Set(['ampulí', 'lahví']);
+
+// One Vietnamese syllable written without diacritics (`hoa`, `tinh`, `sua`).
+// Syllables of English words (`oil`, `plus`, `for`) do not fit this shape.
+const VI_ASCII_SYLLABLE_RE =
+  /^(?:ngh|ng|nh|ph|th|tr|ch|gh|gi|kh|qu|[bcdghklmnpqrstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?$/i;
+
+function foldVietnamese(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFC');
+}
+
+/** True when a title still has a Vietnamese letter or a Vietnamese word. */
+function hasVietnameseWord(text: string): boolean {
+  if (isVietnamese(text)) return true;
+  // `gói` and `túi` have acute vowels only, which Czech uses too.
+  if (new RegExp(VI_COUNT_UNIT_RE.source, 'iu').test(text)) return true;
+  for (const m of text.matchAll(/[\p{L}\p{M}]+/gu)) {
+    if (VI_UNACCENTED_WORDS.has(m[0].toLowerCase())) return true;
+  }
+  return false;
+}
 
 /**
- * Consumable product names are a brand plus a Vietnamese description. On cs
- * the category noun is swapped in front of that description, which leaves a
- * Czech word spliced into Vietnamese text (`Čisticí přípravek Acnes ngăn ngừa
- * mụn ...`). A title that still holds Vietnamese after the swap is not
- * translated, so the cleaned Vietnamese title stands whole (DOS/Rate#2800).
- * The en titles keep their own rules.
+ * The words of a name that are not Vietnamese. A word is Vietnamese when it
+ * holds any accented letter, is a known unaccented word, or is a one-syllable
+ * unaccented word next to one (`Tinh dầu hoa anh thảo`).
  */
-function keepNameWhenHalfTranslated(
+function dropVietnameseWords(text: string, colors: boolean, lang: 'en' | 'cs') {
+  const words: Array<{ word: string; start: number; end: number }> = [];
+  for (const m of text.matchAll(/[\p{L}\p{M}]+/gu)) {
+    words.push({
+      word: m[0],
+      start: m.index ?? 0,
+      end: (m.index ?? 0) + m[0].length,
+    });
+  }
+  const color = (w: string): string | null => {
+    if (!colors) return null;
+    const hit = ownProp(VI_CAMERA_COLORS, w.toLowerCase());
+    return typeof hit === 'object' && hit
+      ? ((hit as Record<string, string>)[lang] ?? null)
+      : null;
+  };
+  const vi = words.map(
+    ({ word }) =>
+      color(word) === null &&
+      !CS_KEPT_WORDS.has(word.toLowerCase()) &&
+      (isVietnamese(word) ||
+        // An acute-only word (`gói`) is Vietnamese unless it holds a Czech letter.
+        (/\P{ASCII}/u.test(word) && !/[ěščřžůďťň]/i.test(word)) ||
+        VI_UNACCENTED_WORDS.has(word.toLowerCase()))
+  );
+  const near = (a: number, b: number) =>
+    /^[\s|/,;:+&-]*$/.test(text.slice(words[a]!.end, words[b]!.start));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let i = 0; i < words.length; i++) {
+      if (
+        vi[i] ||
+        color(words[i]!.word) !== null ||
+        !VI_ASCII_SYLLABLE_RE.test(words[i]!.word)
+      ) {
+        continue;
+      }
+      if (
+        (i > 0 && vi[i - 1] && near(i - 1, i)) ||
+        (i + 1 < words.length && vi[i + 1] && near(i, i + 1))
+      ) {
+        vi[i] = true;
+        changed = true;
+      }
+    }
+  }
+  let out = '';
+  let at = 0;
+  words.forEach(({ word, start, end }, i) => {
+    out += text.slice(at, start);
+    const c = color(word);
+    out += c ?? (vi[i] ? '' : word);
+    at = end;
+  });
+  return out + text.slice(at);
+}
+
+/**
+ * Consumable and camera names are a brand plus a Vietnamese description. On en
+ * and cs the page title may not hold Vietnamese (DOS/Rate#2871): the brand
+ * (diacritics folded), the category noun the builder wrote (before the brand),
+ * the Latin words of the name (`Amfagold Cordy Plus`) and the size
+ * (`30 pcs`) stay, and the Vietnamese words go. A name with no Vietnamese is
+ * returned untouched, and vi is never changed.
+ */
+function withoutVietnamese(
+  title: string,
   locale: FormatLocale,
-  format: (locale: FormatLocale) => string
+  brand: string,
+  colors: boolean
 ): string {
-  const formatted = format(locale);
-  if (locale !== 'cs' || !formatted) return formatted;
-  // The same title as en has no category noun swapped in, so no Czech word.
-  return (isVietnamese(formatted) || VI_UNACCENTED_WORD_RE.test(formatted)) &&
-    formatted !== format('en')
-    ? format('vi')
-    : formatted;
+  if (locale === 'vi' || !title || !hasVietnameseWord(title)) return title;
+  const lang = locale === 'cs' ? 'cs' : 'en';
+  const text = title.normalize('NFC');
+  const cleanBrand = brand.normalize('NFC');
+  // A brand with Vietnamese letters is found with or without its diacritics, so
+  // a title that was already folded is read the same way.
+  const foldedBrand = foldVietnamese(cleanBrand).toLowerCase();
+  const at = cleanBrand
+    ? isVietnamese(cleanBrand)
+      ? foldVietnamese(text).toLowerCase().indexOf(foldedBrand)
+      : text.toLowerCase().indexOf(cleanBrand.toLowerCase())
+    : -1;
+  const head = at >= 0 ? text.slice(0, at) : '';
+  const rawBrand = at >= 0 ? text.slice(at, at + cleanBrand.length) : '';
+  // Only Vietnamese letters are folded: `Nestlé` and `Värna` stay as they are.
+  const shownBrand = isVietnamese(rawBrand)
+    ? foldVietnamese(rawBrand)
+    : rawBrand;
+  let rest = at >= 0 ? text.slice(at + cleanBrand.length) : text;
+  // The brand written twice in a row (`An Tam An Tam UV`) stands once.
+  const leading = rest.length - rest.trimStart().length;
+  if (
+    at >= 0 &&
+    foldedBrand &&
+    foldVietnamese(
+      rest.slice(leading, leading + cleanBrand.length)
+    ).toLowerCase() === foldedBrand
+  ) {
+    rest = rest.slice(leading + cleanBrand.length);
+  }
+  // Sizes first, so the unit words are not taken for Vietnamese. Each one is
+  // parked as a private-use marker while the words are dropped.
+  const units: string[] = [];
+  rest = rest.replace(VI_COUNT_UNIT_RE, (_m, count: string, unit: string) => {
+    const label = ownProp(VI_COUNT_UNIT_LABELS, unit.toLowerCase());
+    const word =
+      typeof label === 'object' && label
+        ? ((label as Record<string, string>)[lang] ?? '')
+        : '';
+    units.push(`${count} ${word}`.trim());
+    return `\uE000${units.length - 1}\uE000`;
+  });
+  // `2 trong 1` is "2 in 1".
+  rest = rest.replace(
+    /(?<![\p{L}\p{M}\d.,])(\d{1,3}) trong (\d{1,3})(?![\p{L}\p{M}\d])/giu,
+    (_m, a: string, b: string) => (lang === 'cs' ? `${a}v${b}` : `${a}-in-${b}`)
+  );
+  // `Số 1` is the formula stage.
+  rest = rest.replace(
+    /(?<![\p{L}\p{M}])số(?= \d)/giu,
+    lang === 'cs' ? 'Stupeň' : 'Stage'
+  );
+  rest = rest.replace(
+    /(?<![\p{L}\p{M}])ngày(?![\p{L}\p{M}])/giu,
+    lang === 'cs' ? 'den' : 'day'
+  );
+  rest = dropVietnameseWords(rest, colors, lang)
+    .replace(/\uE000(\d+)\uE000/g, (_m, i: string) => units[Number(i)] ?? '')
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/(?<=^|\s)[|/&+,;:-]+(?=\s|$)/g, ' ')
+    .replace(/(?<=^|\s)\/+(?=[\p{L}\d])/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return collapseWhitespace(
+    `${head}${shownBrand} ${dropRepeatedTail(dropRepeatedSize(rest))}`,
+    locale
+  ).trim();
+}
+
+const TRANSLATED_SIZE_RE =
+  /(?<![\p{L}\p{M}\d.,])\d+(?:[.,]\d+)? (?:pcs|ks|ampoules|ampulí|sachets|sáčků|bags|sheets|listů|bottles|lahví|cans|plechovek|years|let)(?:\/(?:day|den))?(?![\p{L}\p{M}])/giu;
+
+/** The same size twice (`120 pcs ... 120 pcs`) keeps its first mention. */
+function dropRepeatedSize(text: string): string {
+  const seen = new Set<string>();
+  return text
+    .replace(TRANSLATED_SIZE_RE, (size) => {
+      const key = size.toLowerCase();
+      if (seen.has(key)) return '';
+      seen.add(key);
+      return size;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * A size the builder already wrote reads twice once its unit is translated
+ * (`2 pcs/day 2 pcs/day`), so a tail of up to four words that repeats the
+ * words before it is dropped. Re-formatting a title stays stable.
+ */
+function dropRepeatedTail(text: string): string {
+  const words = text.split(' ');
+  for (let k = Math.min(4, Math.floor(words.length / 2)); k >= 1; k--) {
+    const tail = words.slice(-k).join(' ');
+    if (tail && tail === words.slice(-2 * k, -k).join(' ')) {
+      return words.slice(0, -k).join(' ');
+    }
+  }
+  return text;
 }
 
 /**
@@ -4779,7 +5017,12 @@ export function formatProductDisplayTitle(
       formatted = formatMonitorTitle(product, loc, brand, custom);
       break;
     case 'cameras':
-      formatted = formatCameraTitle(product, loc, brand);
+      formatted = withoutVietnamese(
+        formatCameraTitle(product, loc, brand),
+        loc,
+        brand,
+        true
+      );
       break;
     case 'tablets':
       formatted = formatTabletTitle(product, loc, brand, custom);
@@ -4791,18 +5034,27 @@ export function formatProductDisplayTitle(
       formatted = formatEarbudsTitle(product, loc, brand);
       break;
     case 'cosmetics':
-      formatted = keepNameWhenHalfTranslated(loc, (l) =>
-        formatCosmeticsTitle(product, l, brand, custom)
+      formatted = withoutVietnamese(
+        formatCosmeticsTitle(product, loc, brand, custom),
+        loc,
+        brand,
+        false
       );
       break;
     case 'supplements':
-      formatted = keepNameWhenHalfTranslated(loc, (l) =>
-        formatSupplementsTitle(product, l, brand, custom)
+      formatted = withoutVietnamese(
+        formatSupplementsTitle(product, loc, brand, custom),
+        loc,
+        brand,
+        false
       );
       break;
     case 'mother-baby':
-      formatted = keepNameWhenHalfTranslated(loc, (l) =>
-        formatMotherBabyTitle(product, l, brand, custom)
+      formatted = withoutVietnamese(
+        formatMotherBabyTitle(product, loc, brand, custom),
+        loc,
+        brand,
+        false
       );
       break;
     case 'bank-savings':
