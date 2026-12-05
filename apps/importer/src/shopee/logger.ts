@@ -6,14 +6,129 @@ export interface ImporterAlgorithmMetadata {
   paramsHash: string;
 }
 
+const MAX_DENSE_ARRAY_ITEMS = 1000;
+
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnSafe(obj: unknown, key: string): boolean {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return false;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) return [];
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.min(Math.floor(maxItems), MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isFinite(rawLength) && rawLength > 0
+      ? Math.min(Math.floor(rawLength), safeMax)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Skip elements whose index getter or Proxy trap throws.
+    }
+  }
+  return out;
+}
+
+function isInstanceOf(value: unknown, ctor: abstract new (...args: never[]) => unknown): boolean {
+  try {
+    return value instanceof ctor;
+  } catch {
+    return false;
+  }
+}
+
+function safeErrorProtoProp(err: Error, key: 'name' | 'message' | 'code'): unknown {
+  if (isUnsafeObjectKey(key)) return undefined;
+  try {
+    let cur: object | null = err;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, key)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, key);
+        if (!desc) return undefined;
+        if ('value' in desc) return desc.value;
+        if (typeof desc.get === 'function') {
+          return desc.get.call(err);
+        }
+        return undefined;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const DISALLOWED_IMPORTER_IDENTIFIER_REGEX =
   /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
 
-export function sanitizeImporterIdentifier(value: unknown, maxLen: number): string {
+export function sanitizeImporterIdentifier(value: unknown, maxLen = 128): string {
   if (typeof value !== 'string') return '';
   const safeMaxLen =
-    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
-      ? Math.min(Math.trunc(maxLen), 256)
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen >= 1
+      ? Math.min(Math.floor(maxLen), 256)
       : 128;
   const cleaned = value
     .replace(/\p{Cc}+/gu, '')
@@ -23,7 +138,8 @@ export function sanitizeImporterIdentifier(value: unknown, maxLen: number): stri
     !cleaned ||
     /^0+$/.test(cleaned) ||
     /^[-_.]+$/.test(cleaned) ||
-    DISALLOWED_IMPORTER_IDENTIFIER_REGEX.test(cleaned)
+    DISALLOWED_IMPORTER_IDENTIFIER_REGEX.test(cleaned) ||
+    isUnsafeObjectKey(cleaned)
   ) {
     return '';
   }
@@ -38,8 +154,6 @@ function sanitizeImporterMetaKey(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-const UNSAFE_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 function canonicalizeParamValue(
   value: unknown,
   depth = 0,
@@ -49,20 +163,45 @@ function canonicalizeParamValue(
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'bigint') return value.toString();
   if (typeof value === 'string') return value.slice(0, 1000);
-  if (typeof value !== 'object') return String(value).slice(0, 200);
+  if (typeof value !== 'object') {
+    try {
+      return String(value).slice(0, 200);
+    } catch {
+      return '';
+    }
+  }
   if (seen.has(value)) return '[Circular]';
   if (depth > 8) return '[MaxDepth]';
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.slice(0, 100).map(item => canonicalizeParamValue(item, depth + 1, seen));
+      return denseArrayElements(value, 100).map(item =>
+        canonicalizeParamValue(item, depth + 1, seen)
+      );
     }
-    const obj = value as Record<string, unknown>;
-    return Object.keys(obj)
-      .filter(k => !UNSAFE_PARAM_KEYS.has(k))
+    if (isInstanceOf(value, Date)) {
+      try {
+        const ts = (value as Date).getTime();
+        return Number.isFinite(ts) ? (value as Date).toISOString() : '[InvalidDate]';
+      } catch {
+        return '[Date]';
+      }
+    }
+    if (isInstanceOf(value, Map)) return '[Map]';
+    if (isInstanceOf(value, Set)) return '[Set]';
+    if (isInstanceOf(value, Error)) return '[Error]';
+    if (!isPlainRecord(value)) return '[NonPlainObject]';
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return [];
+    }
+    return keys
+      .filter(k => !isUnsafeObjectKey(k) && !isUnsafeObjectKey(k.slice(0, 128)))
       .sort()
       .slice(0, 100)
-      .map(k => [k.slice(0, 128), canonicalizeParamValue(obj[k], depth + 1, seen)]);
+      .map(k => [k.slice(0, 128), canonicalizeParamValue(ownProp(value, k), depth + 1, seen)]);
   } finally {
     seen.delete(value);
   }
@@ -75,12 +214,13 @@ function canonicalizeParamValue(
 export function computeImporterAlgorithmMetadata(
   algo: string,
   version: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown> = {}
 ): ImporterAlgorithmMetadata {
   const safeAlgo = sanitizeImporterIdentifier(algo, 128) || 'unknown';
   const safeVersion = sanitizeImporterIdentifier(version, 64) || '0.0.0';
-  const sortedEntries = canonicalizeParamValue(params, 0);
-  const canonicalJson = JSON.stringify(sortedEntries);
+  const safeParams = isPlainRecord(params) ? params : {};
+  const sortedEntries = canonicalizeParamValue(safeParams, 0);
+  const canonicalJson = JSON.stringify(sortedEntries) ?? '[]';
   const paramsHash = crypto
     .createHash('sha256')
     .update(`${safeAlgo}@${safeVersion}:${canonicalJson}`)
@@ -100,9 +240,22 @@ export const MAX_LOG_META_KEYS = 60;
  * ": message (code X)" for a Supabase error, so a run log names what failed and how
  * (DOS/Rate#1432). A missing error reads as a missing row.
  */
-export function errorDetail(err: { message?: string; code?: string } | null | undefined): string {
+export function errorDetail(err: unknown): string {
   if (!err) return ': no row returned';
-  return `: ${err.message ?? 'unknown error'}${err.code ? ` (code ${err.code})` : ''}`;
+  if (typeof err !== 'object' || Array.isArray(err)) return ': unknown error';
+  const isErr = isInstanceOf(err, Error);
+  const rawMessage =
+    ownProp(err, 'message') ?? (isErr ? safeErrorProtoProp(err as Error, 'message') : undefined);
+  const rawCode =
+    ownProp(err, 'code') ?? (isErr ? safeErrorProtoProp(err as Error, 'code') : undefined);
+  const message = typeof rawMessage === 'string' ? rawMessage : 'unknown error';
+  const code =
+    typeof rawCode === 'string' && rawCode.length > 0
+      ? rawCode
+      : typeof rawCode === 'number' && Number.isFinite(rawCode)
+        ? String(rawCode)
+        : '';
+  return `: ${message}${code ? ` (code ${code})` : ''}`;
 }
 
 /**
@@ -114,17 +267,32 @@ export function computeRetryDelayMs(
   maxDelayMs = 5000,
   randomFn: () => number = Math.random
 ): number {
-  const safeAttempt = Number.isFinite(attempt) ? Math.max(0, Math.min(10, Math.floor(attempt))) : 0;
+  const safeAttempt =
+    typeof attempt === 'number' && Number.isFinite(attempt)
+      ? Math.max(0, Math.min(10, Math.floor(attempt)))
+      : 0;
   const safeBaseDelayMs =
-    Number.isFinite(baseDelayMs) && baseDelayMs >= 1 ? Math.floor(baseDelayMs) : 400;
+    typeof baseDelayMs === 'number' && Number.isFinite(baseDelayMs) && baseDelayMs >= 1
+      ? Math.min(Math.floor(baseDelayMs), 3_600_000)
+      : 400;
   const safeMaxDelayMs =
-    Number.isFinite(maxDelayMs) && maxDelayMs >= safeBaseDelayMs
-      ? Math.floor(maxDelayMs)
+    typeof maxDelayMs === 'number' && Number.isFinite(maxDelayMs) && maxDelayMs >= safeBaseDelayMs
+      ? Math.min(Math.floor(maxDelayMs), 3_600_000)
       : Math.max(5000, safeBaseDelayMs);
   const exp = Math.min(safeMaxDelayMs, safeBaseDelayMs * Math.pow(2, safeAttempt));
   const half = Math.floor(exp / 2);
-  const rawRand = randomFn();
-  const clampedRand = Number.isFinite(rawRand) ? Math.max(0, Math.min(0.999999999, rawRand)) : 0.5;
+  let rawRand = 0.5;
+  if (typeof randomFn === 'function') {
+    try {
+      rawRand = randomFn();
+    } catch {
+      rawRand = 0.5;
+    }
+  }
+  const clampedRand =
+    typeof rawRand === 'number' && Number.isFinite(rawRand)
+      ? Math.max(0, Math.min(0.999999999, rawRand))
+      : 0.5;
   const jitter = Math.floor(clampedRand * (exp - half + 1));
   return Math.min(safeMaxDelayMs, half + jitter);
 }
@@ -180,43 +348,35 @@ export function sanitizeAiGeneratedText(raw: unknown, maxLen = 400): string {
  * Redacts PII (emails), proxy credentials (`user:pass@`), Bearer/JWT tokens, and API keys
  * from log strings and metadata values (Audit Low).
  */
-export function redactSensitiveString(raw: string): string {
+export function redactSensitiveString(raw: unknown): string {
   if (typeof raw !== 'string' || !raw) return '';
   const maxScanLen = MAX_LOG_STRING_LENGTH + 512;
   const bounded = raw.length > maxScanLen ? raw.slice(0, maxScanLen) : raw;
-  return (
-    bounded
-      // Proxy credentials in URLs: http://user:pass@host -> http://u***:p***@host
-      .replace(/(\bhttps?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1u***:p***@')
-      // Query-parameter secrets: ?api_key=... / &token=... -> ?api_key=[REDACTED]
-      .replace(
-        /([?&](?:api_?key|token|secret|password|access_token|service_role_key)=)[^&\s#]+/gi,
-        '$1[REDACTED]'
-      )
-      // Bearer / eyJ JWT tokens
-      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
-      .replace(
-        /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-        '[REDACTED_JWT]'
-      )
-      // API keys (sk-..., sbp_..., sb_secret_..., AIza..., ghp_..., github_pat_...)
-      .replace(
-        /\b(?:sk-[A-Za-z0-9_-]{12,}|sbp_[A-Za-z0-9_-]{12,}|sb_secret_[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
-        '[REDACTED_KEY]'
-      )
-      // Email addresses: alice@example.com -> a***@example.com
-      .replace(
-        /\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g,
-        '$1***@$2'
-      )
-      .slice(0, MAX_LOG_STRING_LENGTH)
-  );
+  const redacted = bounded
+    // Proxy credentials in URLs: http://user:pass@host -> http://u***:p***@host
+    .replace(/(\bhttps?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1u***:p***@')
+    // Query-parameter secrets: ?api_key=... / &token=... -> ?api_key=[REDACTED]
+    .replace(
+      /([?&](?:api_?key|token|secret|password|access_token|service_role_key)=)[^&\s#]+/gi,
+      '$1[REDACTED]'
+    )
+    // Bearer / eyJ JWT tokens
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+    // API keys (sk-..., sbp_..., sb_secret_..., AIza..., ghp_..., github_pat_...)
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{12,}|sbp_[A-Za-z0-9_-]{12,}|sb_secret_[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+      '[REDACTED_KEY]'
+    )
+    // Email addresses: alice@example.com -> a***@example.com
+    .replace(/\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, '$1***@$2');
+  return redacted.length > MAX_LOG_STRING_LENGTH
+    ? sliceUtf16WellFormed(redacted, MAX_LOG_STRING_LENGTH)
+    : redacted;
 }
 
 const SENSITIVE_META_KEY_RE =
   /(password|secret|token|api_?key|service_role|authorization|cookie|credential|jwt|publishable_?key)/i;
-
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function sanitizeLogMeta(
   value: unknown,
@@ -227,32 +387,68 @@ export function sanitizeLogMeta(
   if (typeof value === 'string') return redactSensitiveString(value);
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (value instanceof Error) {
-    return {
-      name: sanitizeImporterIdentifier(value.name, 128) || 'Error',
-      message: redactSensitiveString(value.message || ''),
-    };
+  if (typeof value === 'bigint') return value.toString().slice(0, MAX_LOG_STRING_LENGTH);
+  if (typeof value === 'symbol') {
+    try {
+      return redactSensitiveString(String(value));
+    } catch {
+      return '[Symbol]';
+    }
   }
+  if (typeof value === 'function') return '[Function]';
   if (typeof value === 'object') {
     if (seen.has(value)) return '[Circular]';
     if (depth > 4) return '[MaxDepth]';
     seen.add(value);
     try {
+      if (isInstanceOf(value, Error)) {
+        const rawName = ownProp(value, 'name') ?? safeErrorProtoProp(value as Error, 'name');
+        const rawMessage =
+          ownProp(value, 'message') ?? safeErrorProtoProp(value as Error, 'message');
+        return {
+          name: sanitizeImporterIdentifier(rawName, 128) || 'Error',
+          message: redactSensitiveString(typeof rawMessage === 'string' ? rawMessage : ''),
+        };
+      }
       if (Array.isArray(value)) {
-        return value.slice(0, 50).map(item => sanitizeLogMeta(item, depth + 1, seen));
+        return denseArrayElements(value, 50).map(item => sanitizeLogMeta(item, depth + 1, seen));
+      }
+      if (isInstanceOf(value, Date)) {
+        try {
+          const ts = (value as Date).getTime();
+          return Number.isFinite(ts) ? (value as Date).toISOString() : '[InvalidDate]';
+        } catch {
+          return '[Date]';
+        }
+      }
+      if (isInstanceOf(value, Map)) return '[Map]';
+      if (isInstanceOf(value, Set)) return '[Set]';
+      if (isInstanceOf(value, RegExp)) {
+        try {
+          return redactSensitiveString(String(value));
+        } catch {
+          return '[RegExp]';
+        }
+      }
+      if (!isPlainRecord(value)) return '[NonPlainObject]';
+      let keys: string[];
+      try {
+        keys = Object.keys(value);
+      } catch {
+        return {};
       }
       const out: Record<string, unknown> = {};
       let count = 0;
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+      for (const k of keys) {
+        if (isUnsafeObjectKey(k)) continue;
         const safeKey = sanitizeImporterMetaKey(k, 128);
-        if (!safeKey || UNSAFE_OBJECT_KEYS.has(safeKey)) continue;
+        if (!safeKey || isUnsafeObjectKey(safeKey)) continue;
         if (count >= MAX_LOG_META_KEYS) break;
         count += 1;
         if (SENSITIVE_META_KEY_RE.test(safeKey)) {
           out[safeKey] = '[REDACTED]';
         } else {
-          out[safeKey] = sanitizeLogMeta(v, depth + 1, seen);
+          out[safeKey] = sanitizeLogMeta(ownProp(value, k), depth + 1, seen);
         }
       }
       return out;
@@ -260,7 +456,7 @@ export function sanitizeLogMeta(
       seen.delete(value);
     }
   }
-  return redactSensitiveString(String(value));
+  return '';
 }
 
 export type ImporterLogLevel = 'info' | 'warn' | 'error';
@@ -285,6 +481,30 @@ export interface ImporterLogEntry {
   meta?: Record<string, unknown>;
 }
 
+function cleanLogField(val: unknown, fallback = ''): string {
+  if (typeof val !== 'string') return fallback;
+  const cleaned = val
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  if (
+    !cleaned ||
+    /^0+$/.test(cleaned) ||
+    /^[-_.]+$/.test(cleaned) ||
+    DISALLOWED_IMPORTER_IDENTIFIER_REGEX.test(cleaned) ||
+    isUnsafeObjectKey(cleaned)
+  ) {
+    return fallback;
+  }
+  return cleaned;
+}
+
+function cleanNullableLogField(val: unknown): string | null {
+  const cleaned = cleanLogField(val, '');
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 /**
  * Structured JSON logger for `@repo/crawlers` (`apps/importer`) with secret/PII redaction (Audit Low).
  */
@@ -292,19 +512,34 @@ export class ImporterStructuredLogger {
   private context: ImporterLogContext;
 
   constructor(context: ImporterLogContext) {
-    const safeCtx =
-      context && typeof context === 'object' && !Array.isArray(context)
-        ? context
-        : { component: 'Importer' };
-    this.context = { ...safeCtx };
+    const safeCtx = isPlainRecord(context) ? context : null;
+    this.context = {
+      component: cleanLogField(safeCtx ? ownProp(safeCtx, 'component') : undefined, 'Importer'),
+      runId: cleanNullableLogField(safeCtx ? ownProp(safeCtx, 'runId') : undefined),
+      jobId: cleanNullableLogField(safeCtx ? ownProp(safeCtx, 'jobId') : undefined),
+      platform: cleanNullableLogField(safeCtx ? ownProp(safeCtx, 'platform') : undefined),
+    };
   }
 
   public child(overrides: Partial<ImporterLogContext>): ImporterStructuredLogger {
-    const safeOverrides =
-      overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
+    const safeOverrides = isPlainRecord(overrides) ? overrides : null;
     return new ImporterStructuredLogger({
-      ...this.context,
-      ...safeOverrides,
+      component:
+        safeOverrides && hasOwnSafe(safeOverrides, 'component')
+          ? (ownProp(safeOverrides, 'component') as string)
+          : this.context.component,
+      runId:
+        safeOverrides && hasOwnSafe(safeOverrides, 'runId')
+          ? (ownProp(safeOverrides, 'runId') as string | null | undefined)
+          : this.context.runId,
+      jobId:
+        safeOverrides && hasOwnSafe(safeOverrides, 'jobId')
+          ? (ownProp(safeOverrides, 'jobId') as string | null | undefined)
+          : this.context.jobId,
+      platform:
+        safeOverrides && hasOwnSafe(safeOverrides, 'platform')
+          ? (ownProp(safeOverrides, 'platform') as string | null | undefined)
+          : this.context.platform,
     });
   }
 
@@ -314,43 +549,24 @@ export class ImporterStructuredLogger {
     message: string,
     meta?: Record<string, unknown>
   ): ImporterLogEntry {
-    const cleanField = (val: unknown, fallback = ''): string => {
-      if (typeof val !== 'string') return fallback;
-      const cleaned = val
-        .replace(/\p{Cc}+/gu, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 120);
-      if (
-        !cleaned ||
-        /^0+$/.test(cleaned) ||
-        /^[-_.]+$/.test(cleaned) ||
-        DISALLOWED_IMPORTER_IDENTIFIER_REGEX.test(cleaned)
-      ) {
-        return fallback;
-      }
-      return cleaned;
-    };
-    const cleanNullableField = (val: unknown): string | null => {
-      const cleaned = cleanField(val, '');
-      return cleaned.length > 0 ? cleaned : null;
-    };
-    const rawMeta =
-      meta && typeof meta === 'object' && !Array.isArray(meta) ? sanitizeLogMeta(meta) : undefined;
-    const sanitizedMeta =
-      rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
-        ? (rawMeta as Record<string, unknown>)
-        : undefined;
+    const safeLevel: ImporterLogLevel =
+      level === 'info' || level === 'warn' || level === 'error' ? level : 'info';
+    const envRunId =
+      typeof process !== 'undefined' && process.env && hasOwnSafe(process.env, 'RATE_RUN_ID')
+        ? ownProp(process.env, 'RATE_RUN_ID')
+        : null;
+    const rawMeta = isPlainRecord(meta) ? sanitizeLogMeta(meta) : undefined;
+    const sanitizedMeta = isPlainRecord(rawMeta) ? rawMeta : undefined;
     return {
       timestamp: new Date().toISOString(),
-      level,
+      level: safeLevel,
       service: '@repo/crawlers',
-      component: cleanField(this.context.component, 'Importer'),
-      run_id: cleanNullableField(this.context.runId ?? process.env.RATE_RUN_ID ?? null),
-      job_id: cleanNullableField(this.context.jobId ?? null),
-      platform: cleanNullableField(this.context.platform ?? null),
-      event: cleanField(event, 'importer.event'),
-      message: redactSensitiveString(typeof message === 'string' ? message : String(message ?? '')),
+      component: cleanLogField(ownProp(this.context, 'component'), 'Importer'),
+      run_id: cleanNullableLogField(ownProp(this.context, 'runId') ?? envRunId ?? null),
+      job_id: cleanNullableLogField(ownProp(this.context, 'jobId') ?? null),
+      platform: cleanNullableLogField(ownProp(this.context, 'platform') ?? null),
+      event: cleanLogField(event, 'importer.event'),
+      message: typeof message === 'string' ? redactSensitiveString(message) : '',
       ...(sanitizedMeta && Object.keys(sanitizedMeta).length > 0 ? { meta: sanitizedMeta } : {}),
     };
   }
@@ -378,10 +594,13 @@ export function createImporterLogger(
   component: string,
   overrides: Omit<ImporterLogContext, 'component'> = {}
 ): ImporterStructuredLogger {
-  const safeOverrides =
-    overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
+  const safeOverrides = isPlainRecord(overrides) ? overrides : null;
   return new ImporterStructuredLogger({
-    ...safeOverrides,
     component,
+    runId: safeOverrides ? (ownProp(safeOverrides, 'runId') as string | null | undefined) : null,
+    jobId: safeOverrides ? (ownProp(safeOverrides, 'jobId') as string | null | undefined) : null,
+    platform: safeOverrides
+      ? (ownProp(safeOverrides, 'platform') as string | null | undefined)
+      : null,
   });
 }
