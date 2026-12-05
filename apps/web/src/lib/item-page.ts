@@ -24,6 +24,55 @@ import {
 /** The `?v=` value shape the redirects write (a literal `variant_key`). */
 const VARIANT_KEY_REGEX = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
+const DANGEROUS_RECORD_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(obj)) {
+    if (DANGEROUS_RECORD_KEYS.has(key)) continue;
+    copy[key] = ownProp(obj, key);
+  }
+  return copy;
+}
+
+function copyNonEmptyOwnRecord(value: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(value)) return null;
+  const copy = copyOwnRecord(value);
+  return Object.keys(copy).length > 0 ? copy : null;
+}
+
+function readFiniteNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : Number.NaN;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+function isIterableCollection(value: unknown): value is Iterable<unknown> {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    Symbol.iterator in (value as object) &&
+    typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function'
+  );
+}
+
 export function cleanVariantKey(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const clean = raw.trim().toLowerCase();
@@ -39,20 +88,24 @@ export function itemVariantLabel(variant: {
   variant_name?: string | null;
   storage_gb?: number | null;
 }): string {
-  const name = variant.variant_name?.trim();
+  if (!isPlainRecord(variant)) return '';
+  const rawName = ownProp(variant, 'variant_name');
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
   if (name) return name;
-  const gb = Number(variant.storage_gb);
+  const gb = readFiniteNumber(ownProp(variant, 'storage_gb'));
   if (Number.isFinite(gb) && gb > 0) {
     return gb >= 1024 && gb % 1024 === 0 ? `${gb / 1024}TB` : `${gb}GB`;
   }
-  const sized = /^(\d+)(gb|tb)$/i.exec(variant.variant_key);
+  const rawVariantKey = ownProp(variant, 'variant_key');
+  const variantKey = typeof rawVariantKey === 'string' ? rawVariantKey : '';
+  const sized = /^(\d+)(gb|tb)$/i.exec(variantKey);
   if (sized) {
     const n = Number(sized[1]);
     return sized[2]!.toLowerCase() === 'gb' && n >= 1024 && n % 1024 === 0
       ? `${n / 1024}TB`
       : `${n}${sized[2]!.toUpperCase()}`;
   }
-  return variant.variant_key;
+  return variantKey;
 }
 
 /**
@@ -68,17 +121,31 @@ export function itemFromStats(
     merchant_count?: number | null;
   }[]
 ): { minPrice: number; maxPrice: number; sellerCount: number } {
-  const priced = variants.filter((v) => Number(v.min_price) > 0);
+  if (!Array.isArray(variants)) {
+    return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  }
+  const priced = variants.filter((v): v is Record<string, unknown> => {
+    if (!isPlainRecord(v)) return false;
+    const minPrice = readFiniteNumber(ownProp(v, 'min_price'));
+    return Number.isFinite(minPrice) && minPrice > 0;
+  });
   if (priced.length === 0) return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
-  const minPrice = Math.min(...priced.map((v) => Number(v.min_price)));
+  const minPrice = Math.min(
+    ...priced.map((v) => readFiniteNumber(ownProp(v, 'min_price')))
+  );
   const maxPrice = Math.max(
-    ...priced.map((v) =>
-      Math.max(Number(v.max_price) || 0, Number(v.min_price))
-    )
+    ...priced.map((v) => {
+      const min = readFiniteNumber(ownProp(v, 'min_price'));
+      const max = readFiniteNumber(ownProp(v, 'max_price'));
+      return Math.max(Number.isFinite(max) ? max : 0, min);
+    })
   );
   const sellerCount = Math.max(
     1,
-    ...priced.map((v) => Math.max(0, Math.floor(Number(v.merchant_count) || 0)))
+    ...priced.map((v) => {
+      const count = readFiniteNumber(ownProp(v, 'merchant_count'));
+      return Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
+    })
   );
   return { minPrice, maxPrice, sellerCount };
 }
@@ -95,9 +162,25 @@ export function freshItemFromStats(
   }[],
   now: number = Date.now()
 ): { minPrice: number; maxPrice: number; sellerCount: number } {
+  if (!Array.isArray(variants)) {
+    return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  }
   return itemFromStats(
     variants.map((v) => {
-      const s = freshMarketStats(productMarketStats(v.product), v.offers, now);
+      if (!isPlainRecord(v)) {
+        return { min_price: 0, max_price: 0, merchant_count: 0 };
+      }
+      const rawProduct = ownProp(v, 'product');
+      const rawOffers = ownProp(v, 'offers');
+      const product = isPlainRecord(rawProduct)
+        ? (copyOwnRecord(rawProduct) as Parameters<
+            typeof productMarketStats
+          >[0])
+        : null;
+      const offers = Array.isArray(rawOffers)
+        ? (rawOffers as Parameters<typeof freshMarketStats>[1])
+        : [];
+      const s = freshMarketStats(productMarketStats(product), offers, now);
       return {
         min_price: s.minPrice,
         max_price: s.maxPrice,
@@ -125,16 +208,28 @@ export async function freshItemGroupStats(
   } | null>,
   now: number = Date.now()
 ): Promise<{ minPrice: number; maxPrice: number; sellerCount: number }> {
+  if (!Array.isArray(variants)) {
+    return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  }
   const stats = await Promise.all(
     variants.map(async (variant) => {
+      if (!isPlainRecord(variant)) {
+        return { min_price: 0, max_price: 0, merchant_count: 0 };
+      }
       try {
         const size = await read(variant as never);
-        if (!size) return variant;
-        const s = freshMarketStats(
-          productMarketStats(size.product),
-          size.offers,
-          now
-        );
+        if (!isPlainRecord(size)) return variant;
+        const rawProduct = ownProp(size, 'product');
+        const rawOffers = ownProp(size, 'offers');
+        const product = isPlainRecord(rawProduct)
+          ? (copyOwnRecord(rawProduct) as Parameters<
+              typeof productMarketStats
+            >[0])
+          : null;
+        const offers = Array.isArray(rawOffers)
+          ? (rawOffers as Parameters<typeof freshMarketStats>[1])
+          : [];
+        const s = freshMarketStats(productMarketStats(product), offers, now);
         return {
           min_price: s.minPrice,
           max_price: s.maxPrice,
@@ -153,8 +248,18 @@ export function withoutItemSiblings<T extends { slug: string }>(
   peers: readonly T[],
   siblingSlugs: Iterable<string>
 ): T[] {
-  const skip = new Set(siblingSlugs);
-  return peers.filter((peer) => !skip.has(peer.slug));
+  if (!Array.isArray(peers)) return [];
+  const skip = new Set<string>();
+  if (isIterableCollection(siblingSlugs)) {
+    for (const slug of siblingSlugs) {
+      if (typeof slug === 'string') skip.add(slug);
+    }
+  }
+  return peers.filter((peer) => {
+    if (!isPlainRecord(peer)) return false;
+    const slug = ownProp(peer, 'slug');
+    return typeof slug === 'string' && !skip.has(slug);
+  });
 }
 
 export interface ItemPeerCurrentContext {
@@ -255,10 +360,10 @@ function getOwnSlugEntry(
   map: Readonly<Record<string, string>> | null | undefined,
   key: string
 ): string | undefined {
-  if (!map || !key || !Object.prototype.hasOwnProperty.call(map, key)) {
+  if (!isPlainRecord(map) || !key) {
     return undefined;
   }
-  const clean = stripControlAndTrim(map[key]);
+  const clean = stripControlAndTrim(ownProp(map, key));
   return clean.length > 0 ? clean : undefined;
 }
 
@@ -273,11 +378,12 @@ export function resolveCanonicalPeerSlug(row: {
   slug: string;
   item_slug?: string | null;
 }): string {
-  const rawFallback = stripControlAndTrim(row?.slug);
+  if (!isPlainRecord(row)) return '';
+  const rawFallback = stripControlAndTrim(ownProp(row, 'slug'));
   const safeFallback = isRoutableDetailSlugToken(rawFallback)
     ? rawFallback
     : '';
-  const rawItemSlug = stripControlAndTrim(row?.item_slug);
+  const rawItemSlug = stripControlAndTrim(ownProp(row, 'item_slug'));
   const candidate = stripControlAndTrim(
     catalogRowSlug({
       slug: safeFallback,
@@ -337,10 +443,20 @@ export interface CanonicalItemTarget {
 export function resolveCanonicalItemTarget(
   input: CanonicalItemHrefInput
 ): CanonicalItemTarget {
+  if (!isPlainRecord(input)) {
+    return {
+      href: '/smartphones',
+      categorySlug: 'smartphones',
+      itemSlug: null,
+      variantKey: null,
+    };
+  }
   const rawItemCategory = stripControlAndTrim(
-    input.itemCategorySlug
+    ownProp(input, 'itemCategorySlug')
   ).toLowerCase();
-  const rawCategory = stripControlAndTrim(input.categorySlug).toLowerCase();
+  const rawCategory = stripControlAndTrim(
+    ownProp(input, 'categorySlug')
+  ).toLowerCase();
   const categorySlug: CanonicalCategorySlug = isCanonicalCategorySlug(
     rawItemCategory
   )
@@ -349,18 +465,18 @@ export function resolveCanonicalItemTarget(
       ? rawCategory
       : 'smartphones';
 
-  const rawSlug = stripControlAndTrim(input.slug);
+  const rawSlug = stripControlAndTrim(ownProp(input, 'slug'));
   const safeFallbackSlug = isSafeCanonicalRouteSlug(rawSlug) ? rawSlug : '';
-  const rawItemSlug = stripControlAndTrim(input.itemSlug);
+  const rawItemSlug = stripControlAndTrim(ownProp(input, 'itemSlug'));
   const safeItemSlug = isSafeCanonicalRouteSlug(rawItemSlug) ? rawItemSlug : '';
   const targetSlug = safeItemSlug || safeFallbackSlug;
 
-  const rawVariantKey = cleanVariantKey(input.variantKey);
+  const rawVariantKey = cleanVariantKey(ownProp(input, 'variantKey'));
+  const rawVariantCount = ownProp(input, 'variantCount');
   const hasExplicitVariantCount =
-    typeof input.variantCount === 'number' &&
-    Number.isFinite(input.variantCount);
+    typeof rawVariantCount === 'number' && Number.isFinite(rawVariantCount);
   const isMultiVariant = hasExplicitVariantCount
-    ? (input.variantCount as number) > 1
+    ? (rawVariantCount as number) > 1
     : Boolean(
         safeItemSlug &&
         safeFallbackSlug &&
@@ -412,50 +528,50 @@ export function withoutCurrentItemPeers<
 >(peers: readonly T[], current: ItemPeerCurrentContext): T[] {
   if (!Array.isArray(peers)) return [];
   const skipSlugs = new Set<string>();
-  const addSlug = (raw: string | null | undefined) => {
+  const addSlug = (raw: unknown) => {
     const clean = stripControlAndTrim(raw).toLowerCase();
     if (clean) skipSlugs.add(clean);
   };
-  addSlug(current.productSlug);
-  addSlug(current.itemSlug);
-  if (current.siblingSlugs) {
-    for (const s of current.siblingSlugs) addSlug(s);
-  }
-
   const skipIds = new Set<string>();
-  const addId = (raw: string | null | undefined) => {
+  const addId = (raw: unknown) => {
     const clean = stripControlAndTrim(raw);
     if (clean) skipIds.add(clean);
   };
-  addId(current.productId);
-  if (current.siblingIds) {
-    for (const id of current.siblingIds) addId(id);
+  if (isPlainRecord(current)) {
+    addSlug(ownProp(current, 'productSlug'));
+    addSlug(ownProp(current, 'itemSlug'));
+    const siblingSlugs = ownProp(current, 'siblingSlugs');
+    if (isIterableCollection(siblingSlugs)) {
+      for (const s of siblingSlugs) addSlug(s);
+    }
+    addId(ownProp(current, 'productId'));
+    const siblingIds = ownProp(current, 'siblingIds');
+    if (isIterableCollection(siblingIds)) {
+      for (const id of siblingIds) addId(id);
+    }
   }
 
   const seenRivals = new Set<string>();
   const out: T[] = [];
   for (const peer of peers) {
-    if (
-      !peer ||
-      typeof peer !== 'object' ||
-      Array.isArray(peer) ||
-      typeof peer.slug !== 'string'
-    ) {
-      continue;
-    }
-    const rawSlug = stripControlAndTrim(peer.slug);
+    const peerRecord: unknown = peer;
+    if (!isPlainRecord(peerRecord)) continue;
+    const rawPeerSlug = ownProp(peerRecord, 'slug');
+    if (typeof rawPeerSlug !== 'string') continue;
+    const rawSlug = stripControlAndTrim(rawPeerSlug);
     if (!rawSlug) continue;
-    const peerId = stripControlAndTrim(peer.id);
+    const peerId = stripControlAndTrim(ownProp(peerRecord, 'id'));
     if (peerId && skipIds.has(peerId)) continue;
     if (skipSlugs.has(rawSlug.toLowerCase())) continue;
 
-    const rawItemSlug = stripControlAndTrim(peer.item_slug);
+    const rawItemSlug = stripControlAndTrim(ownProp(peerRecord, 'item_slug'));
     if (rawItemSlug && skipSlugs.has(rawItemSlug.toLowerCase())) continue;
-    const rawVariants = peer.item_variants;
+    const rawVariants = ownProp(peerRecord, 'item_variants');
     if (
       Array.isArray(rawVariants) &&
-      rawVariants.some((v: { id?: unknown }) => {
-        const vid = v ? stripControlAndTrim(v.id) : '';
+      rawVariants.some((v) => {
+        if (!isPlainRecord(v)) return false;
+        const vid = stripControlAndTrim(ownProp(v, 'id'));
         return Boolean(vid) && skipIds.has(vid);
       })
     ) {
@@ -480,17 +596,21 @@ export function buildPeerItemSlugMap(
 ): Record<string, string> | null {
   const map = Object.create(null) as Record<string, string>;
   let count = 0;
-  const currentSlug = stripControlAndTrim(current.slug);
-  const currentItem = stripControlAndTrim(current.itemSlug);
-  if (currentSlug && currentItem) {
-    setOwnSlugEntry(map, currentSlug, currentItem);
-    count++;
+  if (isPlainRecord(current)) {
+    const currentSlug = stripControlAndTrim(ownProp(current, 'slug'));
+    const currentItem = stripControlAndTrim(ownProp(current, 'itemSlug'));
+    if (currentSlug && currentItem) {
+      setOwnSlugEntry(map, currentSlug, currentItem);
+      count++;
+    }
   }
   if (Array.isArray(peers)) {
     for (const peer of peers) {
-      if (!peer || typeof peer.slug !== 'string') continue;
-      const slug = stripControlAndTrim(peer.slug);
-      const itemSlug = stripControlAndTrim(peer.item_slug);
+      if (!isPlainRecord(peer)) continue;
+      const rawSlug = ownProp(peer, 'slug');
+      if (typeof rawSlug !== 'string') continue;
+      const slug = stripControlAndTrim(rawSlug);
+      const itemSlug = stripControlAndTrim(ownProp(peer, 'item_slug'));
       if (slug && itemSlug && !getOwnSlugEntry(map, slug)) {
         setOwnSlugEntry(map, slug, itemSlug);
         count++;
@@ -519,10 +639,11 @@ export function isPeerItemGroupingDegraded(input: {
   itemModelActive: boolean;
   degraded: boolean;
 }): boolean {
+  if (!isPlainRecord(input)) return false;
   return (
-    Boolean(input.degraded) ||
-    (Boolean(stripControlAndTrim(input.currentItemSlug)) &&
-      !input.itemModelActive)
+    Boolean(ownProp(input, 'degraded')) ||
+    (Boolean(stripControlAndTrim(ownProp(input, 'currentItemSlug'))) &&
+      !ownProp(input, 'itemModelActive'))
   );
 }
 
@@ -538,7 +659,7 @@ export function resolvePeerVersusHref(
   itemSlugBySlug?: Readonly<Record<string, string>> | null,
   options?: ResolvePeerVersusOptions
 ): string | null {
-  if (options?.degraded) {
+  if (isPlainRecord(options) && Boolean(ownProp(options, 'degraded'))) {
     return null;
   }
   const cleanA = stripControlAndTrim(slugA);
@@ -546,8 +667,11 @@ export function resolvePeerVersusHref(
   if (!cleanA || !cleanB || cleanA.toLowerCase() === cleanB.toLowerCase()) {
     return null;
   }
-  const rawItemA = getOwnSlugEntry(itemSlugBySlug, cleanA);
-  const rawItemB = getOwnSlugEntry(itemSlugBySlug, cleanB);
+  const safeItemSlugMap = isPlainRecord(itemSlugBySlug)
+    ? (itemSlugBySlug as Readonly<Record<string, string>>)
+    : null;
+  const rawItemA = getOwnSlugEntry(safeItemSlugMap, cleanA);
+  const rawItemB = getOwnSlugEntry(safeItemSlugMap, cleanB);
   if (
     rawItemA &&
     rawItemB &&
@@ -588,8 +712,8 @@ export function resolvePeerVersusHref(
   ) {
     return null;
   }
-  return itemSlugBySlug
-    ? versusHref(cleanA, cleanB, itemSlugBySlug)
+  return safeItemSlugMap
+    ? versusHref(cleanA, cleanB, safeItemSlugMap)
     : versusHref(cleanA, cleanB);
 }
 
@@ -609,23 +733,33 @@ export interface PeerCompareRowInput {
  * syntax (#1819, #1834).
  */
 export function resolvePeerCompareToken(row: PeerCompareRowInput): string {
-  const rawSlug = stripControlAndTrim(row?.slug);
+  if (!isPlainRecord(row)) return '';
+  const rawSlug = stripControlAndTrim(ownProp(row, 'slug'));
   const safeCompareSlug = isValidCompareSlugToken(rawSlug) ? rawSlug : '';
-  const rawItemSlug = stripControlAndTrim(row?.item_slug);
+  const rawItemSlug = stripControlAndTrim(ownProp(row, 'item_slug'));
   const compareItemSlug =
     rawItemSlug && isValidCompareSlugToken(rawItemSlug) ? rawItemSlug : '';
+  const itemVariants = ownProp(row, 'item_variants');
+  const rowVariantKey = cleanVariantKey(ownProp(row, 'variant_key'));
   if (
     compareItemSlug &&
-    ((Array.isArray(row.item_variants) && row.item_variants.length > 1) ||
-      Boolean(cleanVariantKey(row.variant_key)))
+    ((Array.isArray(itemVariants) && itemVariants.length > 1) ||
+      Boolean(rowVariantKey))
   ) {
-    const cleanId = stripControlAndTrim(row.id);
+    const cleanId = stripControlAndTrim(ownProp(row, 'id'));
+    const matchedVariant =
+      cleanId && Array.isArray(itemVariants)
+        ? itemVariants.find(
+            (v) =>
+              isPlainRecord(v) &&
+              stripControlAndTrim(ownProp(v, 'id')) === cleanId
+          )
+        : undefined;
     const matchedKey =
-      cleanVariantKey(row.variant_key) ??
+      rowVariantKey ??
       cleanVariantKey(
-        cleanId && Array.isArray(row.item_variants)
-          ? row.item_variants.find((v) => stripControlAndTrim(v.id) === cleanId)
-              ?.variant_key
+        isPlainRecord(matchedVariant)
+          ? ownProp(matchedVariant, 'variant_key')
           : null
       );
     const pinned = matchedKey ? `${compareItemSlug}@${matchedKey}` : '';
@@ -662,8 +796,11 @@ export function buildPeerCompareLink(
   const seenVariants = new Set<string>();
   if (Array.isArray(rows)) {
     for (const row of rows) {
-      if (!row || typeof row.slug !== 'string') continue;
-      const rawVariantSlug = stripControlAndTrim(row.slug);
+      const rowRecord: unknown = row;
+      if (!isPlainRecord(rowRecord)) continue;
+      const rawRowSlug = ownProp(rowRecord, 'slug');
+      if (typeof rawRowSlug !== 'string') continue;
+      const rawVariantSlug = stripControlAndTrim(rawRowSlug);
       if (!isSafeCatalogSlugToken(rawVariantSlug)) continue;
       const token = resolvePeerCompareToken(row);
       if (!token) continue;
@@ -739,7 +876,7 @@ function normalizeItemJsonLdImage(
     const trimmed = entry.trim();
     return trimmed.length > 0 ? trimmed : null;
   }
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+  if (!isPlainRecord(entry)) {
     return null;
   }
   const hasContentUrl = Object.prototype.hasOwnProperty.call(
@@ -747,15 +884,15 @@ function normalizeItemJsonLdImage(
     'contentUrl'
   );
   const hasUrl = Object.prototype.hasOwnProperty.call(entry, 'url');
-  const rawContentUrl = hasContentUrl ? entry.contentUrl : undefined;
-  const rawUrl = hasUrl ? entry.url : undefined;
+  const rawContentUrl = ownProp(entry, 'contentUrl');
+  const rawUrl = ownProp(entry, 'url');
   const contentUrl =
     typeof rawContentUrl === 'string' ? rawContentUrl.trim() : '';
   const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (!contentUrl && !url) {
     return null;
   }
-  const copy: Record<string, unknown> = { ...entry };
+  const copy = copyOwnRecord(entry);
   if (hasContentUrl) {
     if (contentUrl) copy.contentUrl = contentUrl;
     else delete copy.contentUrl;
@@ -764,25 +901,24 @@ function normalizeItemJsonLdImage(
     if (url) copy.url = url;
     else delete copy.url;
   }
-  if (
-    copy.creator &&
-    typeof copy.creator === 'object' &&
-    !Array.isArray(copy.creator)
-  ) {
-    copy.creator = { ...(copy.creator as Record<string, unknown>) };
+  const copiedCreator = copyNonEmptyOwnRecord(ownProp(entry, 'creator'));
+  if (copiedCreator) {
+    copy.creator = copiedCreator;
+  } else if (Object.prototype.hasOwnProperty.call(copy, 'creator')) {
+    delete copy.creator;
   }
   return copy;
 }
 
 function cloneItemJsonLdImage(entry: ItemJsonLdImage): ItemJsonLdImage {
   if (typeof entry === 'string') return entry;
-  const copy: Record<string, unknown> = { ...entry };
-  if (
-    copy.creator &&
-    typeof copy.creator === 'object' &&
-    !Array.isArray(copy.creator)
-  ) {
-    copy.creator = { ...(copy.creator as Record<string, unknown>) };
+  if (!isPlainRecord(entry)) return {};
+  const copy = copyOwnRecord(entry);
+  const copiedCreator = copyNonEmptyOwnRecord(ownProp(entry, 'creator'));
+  if (copiedCreator) {
+    copy.creator = copiedCreator;
+  } else if (Object.prototype.hasOwnProperty.call(copy, 'creator')) {
+    delete copy.creator;
   }
   return copy;
 }
@@ -822,50 +958,107 @@ export function buildItemProductGroupNode(input: {
   negativeNotes?: ProductNotesItemList | Record<string, unknown>;
   review?: readonly (VerifiedReviewJsonLdNode | Record<string, unknown>)[];
 }): Record<string, unknown> {
+  if (!isPlainRecord(input)) {
+    return {
+      '@type': 'ProductGroup',
+      name: '',
+      brand: { '@type': 'Brand', name: '' },
+      productGroupID: '',
+      url: '',
+      description: '',
+      variesBy: ['https://schema.org/size'],
+    };
+  }
+  const rawItemKey = ownProp(input, 'itemKey');
+  const itemKey = typeof rawItemKey === 'string' ? rawItemKey : '';
+  const rawName = ownProp(input, 'name');
+  const name = typeof rawName === 'string' ? rawName : '';
+  const rawBrand = ownProp(input, 'brand');
+  const brand = typeof rawBrand === 'string' ? rawBrand : '';
+  const rawCanonicalUrl = ownProp(input, 'canonicalUrl');
+  const canonicalUrl =
+    typeof rawCanonicalUrl === 'string' ? rawCanonicalUrl : '';
+  const rawDescription = ownProp(input, 'description');
+  const description = typeof rawDescription === 'string' ? rawDescription : '';
+  const rawIsPhysical = ownProp(input, 'isPhysicalProduct');
+  const rawCategorySlug = ownProp(input, 'categorySlug');
   const isPhysicalProduct =
-    typeof input.isPhysicalProduct === 'boolean'
-      ? input.isPhysicalProduct
-      : input.categorySlug !== undefined && input.categorySlug !== null
-        ? isPhysicalProductCategory(input.categorySlug)
+    typeof rawIsPhysical === 'boolean'
+      ? rawIsPhysical
+      : typeof rawCategorySlug === 'string'
+        ? isPhysicalProductCategory(rawCategorySlug)
         : false;
-  const images = normalizeItemJsonLdImages(input.images);
-  const pricedVariants = input.variants
-    .filter((v) => Number.isFinite(v.minPrice) && v.minPrice > 0)
-    .map((v) => ({
-      variant: v,
-      variantImages: normalizeItemJsonLdImages(v.images),
-    }));
+  const rawImages = ownProp(input, 'images');
+  const images = normalizeItemJsonLdImages(
+    Array.isArray(rawImages)
+      ? (rawImages as readonly ItemJsonLdImage[])
+      : undefined
+  );
+  const rawVariants = ownProp(input, 'variants');
+  const pricedVariants: Array<{
+    variantKey: string;
+    label: string;
+    minPrice: number;
+    maxPrice: number;
+    sellerCount: number;
+    variantImages: ItemJsonLdImage[];
+  }> = [];
+  if (Array.isArray(rawVariants)) {
+    for (const v of rawVariants) {
+      if (!isPlainRecord(v)) continue;
+      const minPrice = readFiniteNumber(ownProp(v, 'minPrice'));
+      if (!Number.isFinite(minPrice) || minPrice <= 0) continue;
+      const rawVariantKey = ownProp(v, 'variantKey');
+      const variantKey = typeof rawVariantKey === 'string' ? rawVariantKey : '';
+      if (!variantKey.trim()) continue;
+      const rawLabel = ownProp(v, 'label');
+      const label = typeof rawLabel === 'string' ? rawLabel : '';
+      const maxPriceRaw = readFiniteNumber(ownProp(v, 'maxPrice'));
+      const sellerCountRaw = readFiniteNumber(ownProp(v, 'sellerCount'));
+      const rawVariantImages = ownProp(v, 'images');
+      const variantImages = normalizeItemJsonLdImages(
+        Array.isArray(rawVariantImages)
+          ? (rawVariantImages as readonly ItemJsonLdImage[])
+          : undefined
+      );
+      pricedVariants.push({
+        variantKey,
+        label,
+        minPrice,
+        maxPrice:
+          Number.isFinite(maxPriceRaw) && maxPriceRaw > minPrice
+            ? maxPriceRaw
+            : minPrice,
+        sellerCount: Number.isFinite(sellerCountRaw)
+          ? Math.max(1, Math.floor(sellerCountRaw))
+          : 1,
+        variantImages,
+      });
+    }
+  }
   const fallbackGroupImages =
     pricedVariants.find((entry) => entry.variantImages.length > 0)
       ?.variantImages ?? [];
   const groupImages = images.length > 0 ? images : fallbackGroupImages;
-  const hasVariant = pricedVariants.map(({ variant: v, variantImages }) => {
-    const rawSellers = Number(v.sellerCount);
-    const offerCount = Number.isFinite(rawSellers)
-      ? Math.max(1, Math.floor(rawSellers))
-      : 1;
-    const highPrice =
-      Number.isFinite(v.maxPrice) && v.maxPrice > v.minPrice
-        ? v.maxPrice
-        : v.minPrice;
+  const hasVariant = pricedVariants.map((entry) => {
     const effectiveImages =
-      variantImages.length > 0 ? variantImages : groupImages;
+      entry.variantImages.length > 0 ? entry.variantImages : groupImages;
     return {
       '@type': 'Product',
-      name: `${input.name} ${v.label}`,
-      sku: `${input.itemKey}:${v.variantKey}`,
-      inProductGroupWithID: input.itemKey,
-      size: v.label,
-      url: `${input.canonicalUrl}?v=${encodeURIComponent(v.variantKey)}`,
+      name: `${name} ${entry.label}`,
+      sku: `${itemKey}:${entry.variantKey}`,
+      inProductGroupWithID: itemKey,
+      size: entry.label,
+      url: `${canonicalUrl}?v=${encodeURIComponent(entry.variantKey)}`,
       ...(effectiveImages.length > 0
         ? { image: effectiveImages.map(cloneItemJsonLdImage) }
         : {}),
       offers: {
         '@type': 'AggregateOffer',
         priceCurrency: 'VND',
-        lowPrice: v.minPrice,
-        highPrice,
-        offerCount,
+        lowPrice: entry.minPrice,
+        highPrice: entry.maxPrice,
+        offerCount: entry.sellerCount,
         availability: 'https://schema.org/InStock',
         ...(isPhysicalProduct
           ? { itemCondition: 'https://schema.org/NewCondition' }
@@ -873,26 +1066,33 @@ export function buildItemProductGroupNode(input: {
       },
     };
   });
+  const aggregateRating = copyNonEmptyOwnRecord(
+    ownProp(input, 'aggregateRating')
+  );
+  const positiveNotes = copyNonEmptyOwnRecord(ownProp(input, 'positiveNotes'));
+  const negativeNotes = copyNonEmptyOwnRecord(ownProp(input, 'negativeNotes'));
+  const rawReview = ownProp(input, 'review');
+  const review = Array.isArray(rawReview)
+    ? rawReview
+        .map((entry) => copyNonEmptyOwnRecord(entry))
+        .filter((entry): entry is Record<string, unknown> => entry !== null)
+    : [];
   return {
     '@type': 'ProductGroup',
-    name: input.name,
-    brand: { '@type': 'Brand', name: input.brand },
-    productGroupID: input.itemKey,
-    url: input.canonicalUrl,
-    description: input.description,
+    name,
+    brand: { '@type': 'Brand', name: brand },
+    productGroupID: itemKey,
+    url: canonicalUrl,
+    description,
     ...(groupImages.length > 0
       ? { image: groupImages.map(cloneItemJsonLdImage) }
       : {}),
     variesBy: ['https://schema.org/size'],
     ...(hasVariant.length > 0 ? { hasVariant } : {}),
-    ...(input.aggregateRating
-      ? { aggregateRating: input.aggregateRating }
-      : {}),
-    ...(input.positiveNotes ? { positiveNotes: input.positiveNotes } : {}),
-    ...(input.negativeNotes ? { negativeNotes: input.negativeNotes } : {}),
-    ...(Array.isArray(input.review) && input.review.length > 0
-      ? { review: input.review }
-      : {}),
+    ...(aggregateRating ? { aggregateRating } : {}),
+    ...(positiveNotes ? { positiveNotes } : {}),
+    ...(negativeNotes ? { negativeNotes } : {}),
+    ...(review.length > 0 ? { review } : {}),
   };
 }
 
@@ -917,19 +1117,45 @@ export function buildCanonicalMasterHrefs(
   links: ReadonlyMap<string, MasterItemLinkLike>
 ): Record<string, string> {
   const out: Record<string, string> = {};
+  if (!Array.isArray(masters) || typeof links?.get !== 'function') {
+    return out;
+  }
   for (const master of masters) {
-    const link = links.get(master.id);
-    if (!link) continue;
+    if (!isPlainRecord(master)) continue;
+    const rawId = ownProp(master, 'id');
+    const rawSlug = ownProp(master, 'slug');
+    const rawCategorySlug = ownProp(master, 'categorySlug');
+    if (
+      typeof rawId !== 'string' ||
+      typeof rawSlug !== 'string' ||
+      typeof rawCategorySlug !== 'string'
+    ) {
+      continue;
+    }
+    const link = links.get(rawId);
+    if (!isPlainRecord(link)) continue;
+    const linkItem = ownProp(link, 'item');
+    if (!isPlainRecord(linkItem)) continue;
+    const linkItemSlug = ownProp(linkItem, 'slug');
+    if (typeof linkItemSlug !== 'string') continue;
+    const rawVariants = ownProp(link, 'variants');
+    const variants = Array.isArray(rawVariants)
+      ? rawVariants.filter(isPlainRecord)
+      : [];
     const variant =
-      link.variants.find((v) => v.id === master.id) ??
-      link.variants.find((v) => v.slug === master.slug);
-    out[master.id] = resolveCanonicalItemTarget({
-      slug: master.slug,
-      categorySlug: master.categorySlug,
-      itemSlug: link.item.slug,
-      variantKey: variant?.variant_key ?? null,
-      variantCount: link.variants.length,
+      variants.find((v) => ownProp(v, 'id') === rawId) ??
+      variants.find((v) => ownProp(v, 'slug') === rawSlug);
+    const rawVariantKey = variant ? ownProp(variant, 'variant_key') : null;
+    const href = resolveCanonicalItemTarget({
+      slug: rawSlug,
+      categorySlug: rawCategorySlug,
+      itemSlug: linkItemSlug,
+      variantKey: typeof rawVariantKey === 'string' ? rawVariantKey : null,
+      variantCount: variants.length,
     }).href;
+    if (!DANGEROUS_RECORD_KEYS.has(rawId)) {
+      out[rawId] = href;
+    }
   }
   return out;
 }
@@ -948,28 +1174,48 @@ export function canonicalizeMasterRouteHrefs<
     readonly masterRouteHref?: string | null;
   },
 >(rows: readonly T[], links: ReadonlyMap<string, MasterItemLinkLike>): T[] {
+  if (!Array.isArray(rows)) return [];
   const masters = new Map<
     string,
     { id: string; slug: string; categorySlug: string }
   >();
   for (const row of rows) {
-    const category = /^\/([^/?#]+)\//.exec(row.masterRouteHref ?? '')?.[1];
-    if (!row.masterId || !row.masterSlug || !category) continue;
-    masters.set(row.masterId, {
-      id: row.masterId,
-      slug: row.masterSlug,
+    if (!isPlainRecord(row)) continue;
+    const rawMasterId = ownProp(row, 'masterId');
+    const rawMasterSlug = ownProp(row, 'masterSlug');
+    const rawMasterRouteHref = ownProp(row, 'masterRouteHref');
+    const masterId = typeof rawMasterId === 'string' ? rawMasterId : '';
+    const masterSlug = typeof rawMasterSlug === 'string' ? rawMasterSlug : '';
+    const masterRouteHref =
+      typeof rawMasterRouteHref === 'string' ? rawMasterRouteHref : '';
+    const category = /^\/([^/?#]+)\//.exec(masterRouteHref)?.[1];
+    if (!masterId || !masterSlug || !category) continue;
+    masters.set(masterId, {
+      id: masterId,
+      slug: masterSlug,
       categorySlug: category,
     });
   }
   const hrefs = buildCanonicalMasterHrefs([...masters.values()], links);
   return rows.map((row) => {
+    if (!isPlainRecord(row)) return row;
+    const rawMasterId = ownProp(row, 'masterId');
+    const rawMasterRouteHref = ownProp(row, 'masterRouteHref');
+    const masterId = typeof rawMasterId === 'string' ? rawMasterId : '';
+    const masterRouteHref =
+      typeof rawMasterRouteHref === 'string' ? rawMasterRouteHref : '';
     // Only a row that has its own `/{category}/{slug}` href is rewritten.
     const href =
-      row.masterId && /^\/[^/?#]+\//.test(row.masterRouteHref ?? '')
-        ? hrefs[row.masterId]
+      masterId &&
+      /^\/[^/?#]+\//.test(masterRouteHref) &&
+      Object.prototype.hasOwnProperty.call(hrefs, masterId)
+        ? hrefs[masterId]
         : undefined;
-    return href && href !== row.masterRouteHref
-      ? { ...row, masterRouteHref: href }
-      : row;
+    if (href && href !== masterRouteHref) {
+      const next = copyOwnRecord(row);
+      next.masterRouteHref = href;
+      return next as T;
+    }
+    return row;
   });
 }
