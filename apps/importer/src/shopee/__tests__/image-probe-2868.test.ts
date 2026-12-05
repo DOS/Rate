@@ -6,6 +6,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  classifyProbeTarget,
+  isPublicAddress,
   planMasterImages,
   probeImageUrl,
   selectWorkingImages,
@@ -25,6 +27,7 @@ const probeFrom =
 test('probeImageUrl: only a definite answer is dead', async () => {
   const verdict = (r: Response | Error) =>
     probeImageUrl('https://cdn.example/a.png', {
+      lookup: async () => ['93.184.216.34'],
       fetchImpl: (async () => {
         if (r instanceof Error) throw r;
         return r;
@@ -226,4 +229,110 @@ test('repair job arguments', () => {
   assert.throws(() => parseDeadImageArgs(['--apply']), /--apply needs --expect/);
   assert.throws(() => parseDeadImageArgs(['--expect=3']), /Unknown argument/);
   assert.throws(() => parseDeadImageArgs(['--expect', 'x']), /whole number/);
+});
+
+const publicLookup = async () => ['93.184.216.34'];
+
+test('probeImageUrl sets redirect error and never follows a redirect', async () => {
+  let seen: RequestInit | undefined;
+  const verdict = await probeImageUrl('https://cdn.example/a.png', {
+    lookup: publicLookup,
+    fetchImpl: (async (_url: string, init?: RequestInit) => {
+      seen = init;
+      return res(200);
+    }) as typeof fetch,
+  });
+  assert.equal(verdict, 'ok');
+  assert.equal(seen?.redirect, 'error');
+  const redirected = await probeImageUrl('https://cdn.example/a.png', {
+    lookup: publicLookup,
+    fetchImpl: (async () => {
+      throw new TypeError('fetch failed: unexpected redirect');
+    }) as typeof fetch,
+  });
+  assert.equal(redirected, 'unknown', 'a redirect is not proof the file is gone');
+});
+
+test('isPublicAddress rejects private, loopback, link-local and metadata addresses', () => {
+  for (const ip of [
+    '127.0.0.1',
+    '10.1.2.3',
+    '172.16.0.1',
+    '172.31.255.255',
+    '192.168.1.1',
+    '169.254.169.254',
+    '100.64.0.1',
+    '0.0.0.0',
+    '224.0.0.1',
+    '255.255.255.255',
+    '::',
+    '::1',
+    'fe80::1',
+    'fd00:ec2::254',
+    'fc00::1',
+    'ff02::1',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+    '::ffff:169.254.169.254',
+    '64:ff9b::a00:1',
+    '2002:c0a8:101::1',
+    '2001:db8::1',
+    'not-an-ip',
+  ]) {
+    assert.equal(isPublicAddress(ip), false, ip);
+  }
+  for (const ip of [
+    '93.184.216.34',
+    '8.8.8.8',
+    '172.32.0.1',
+    '2606:4700:4700::1111',
+    '::ffff:8.8.8.8',
+  ]) {
+    assert.equal(isPublicAddress(ip), true, ip);
+  }
+});
+
+test('probeImageUrl refuses non-http schemes, credentials and internal hosts without fetching', async () => {
+  let fetched = 0;
+  const fetchImpl = (async () => {
+    fetched += 1;
+    return res(200);
+  }) as typeof fetch;
+  const probe = (url: string, addresses: string[] = ['93.184.216.34']) =>
+    probeImageUrl(url, { fetchImpl, lookup: async () => addresses });
+
+  assert.equal(await probe('file:///etc/passwd'), 'dead');
+  assert.equal(await probe('ftp://cdn.example/a.png'), 'dead');
+  assert.equal(await probe('https://user:pw@cdn.example/a.png'), 'dead');
+  assert.equal(await probe('http://169.254.169.254/latest/meta-data/'), 'dead');
+  assert.equal(await probe('http://127.0.0.1:8080/a.png'), 'dead');
+  assert.equal(await probe('http://[::1]/a.png'), 'dead');
+  assert.equal(await probe('http://[fd00:ec2::254]/a.png'), 'dead');
+  assert.equal(await probe('https://internal.example/a.png', ['10.0.0.5']), 'dead');
+  assert.equal(
+    await probe('https://mixed.example/a.png', ['93.184.216.34', '192.168.0.9']),
+    'dead',
+    'one private address is enough to refuse the host'
+  );
+  assert.equal(fetched, 0, 'no request left the process');
+  assert.equal(await probe('https://cdn.example/a.png'), 'ok');
+  assert.equal(fetched, 1);
+});
+
+test('a DNS failure is unknown, not dead', async () => {
+  assert.equal(
+    await classifyProbeTarget('https://cdn.example/a.png', async () => {
+      throw new Error('ENOTFOUND');
+    }),
+    'unresolved'
+  );
+  assert.equal(
+    await probeImageUrl('https://cdn.example/a.png', {
+      lookup: async () => {
+        throw new Error('EAI_AGAIN');
+      },
+      fetchImpl: (async () => res(200)) as typeof fetch,
+    }),
+    'unknown'
+  );
 });
