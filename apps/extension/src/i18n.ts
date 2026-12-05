@@ -13,7 +13,137 @@ export interface CatalogueEntry {
   placeholders?: Record<string, { content: string }>;
 }
 
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'toLocaleString',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+]);
+
+const MAX_I18N_SUBSTITUTIONS = 128;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(key)
+  ) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveObjectProp(obj: unknown, propName: string): unknown {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(propName)
+  ) {
+    return undefined;
+  }
+  try {
+    let current: object | null = obj as object;
+    let depth = 0;
+    while (current && current !== Object.prototype && depth < 16) {
+      const desc = Object.getOwnPropertyDescriptor(current, propName);
+      if (desc) {
+        if ('value' in desc) return desc.value;
+        if (typeof desc.get === 'function') return desc.get.call(obj);
+        return undefined;
+      }
+      current = Object.getPrototypeOf(current) as object | null;
+      depth += 1;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  const fn = resolveObjectProp(obj, methodName);
+  if (typeof fn !== 'function') return null;
+  try {
+    return Function.prototype.bind.call(fn, obj) as T;
+  } catch {
+    return null;
+  }
+}
+
+function safeStringifySubstitution(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint'
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return '';
+  try {
+    return String(val);
+  } catch {
+    return '';
+  }
+}
+
+function safeArrayAt(arr: readonly unknown[], index: number): unknown {
+  if (index < 0 || !Object.prototype.hasOwnProperty.call(arr, index)) {
+    return undefined;
+  }
+  try {
+    return arr[index];
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeSubstitutions(substitutions: unknown): string[] {
+  if (!Array.isArray(substitutions)) return [];
+  const len = Math.min(substitutions.length, MAX_I18N_SUBSTITUTIONS);
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    out.push(safeStringifySubstitution(safeArrayAt(substitutions, i)));
+  }
+  return out;
+}
+
 export function escapeHtml(raw: string): string {
+  if (typeof raw !== 'string') return '';
   return raw
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -27,16 +157,31 @@ export function formatCatalogueEntry(
   entry: CatalogueEntry,
   substitutions: readonly string[] = []
 ): string {
+  if (!isPlainRecord(entry)) return '';
+  const message = ownProp(entry, 'message');
+  if (typeof message !== 'string') return '';
+
+  const safeSubs = sanitizeSubstitutions(substitutions);
+  const rawPlaceholders = ownProp(entry, 'placeholders');
+  const placeholders = isPlainRecord(rawPlaceholders) ? rawPlaceholders : null;
+
   const fill = (text: string) =>
     text.replace(/\$(\d)/g, (_, digit: string) => {
-      return substitutions[Number(digit) - 1] ?? '';
+      const idx = Number(digit) - 1;
+      return idx >= 0 && Object.prototype.hasOwnProperty.call(safeSubs, idx)
+        ? safeSubs[idx]!
+        : '';
     });
-  return entry.message.replace(
+
+  return message.replace(
     /\$([A-Za-z0-9_@]+)\$|\$\$/g,
     (whole, name: string | undefined) => {
       if (!name) return '$';
-      const placeholder = entry.placeholders?.[name.toLowerCase()];
-      return placeholder ? fill(placeholder.content) : whole;
+      if (!placeholders) return whole;
+      const placeholder = ownProp(placeholders, name.toLowerCase());
+      if (!isPlainRecord(placeholder)) return whole;
+      const content = ownProp(placeholder, 'content');
+      return typeof content === 'string' ? fill(content) : whole;
     }
   );
 }
@@ -46,17 +191,32 @@ export function t(
   key: MessageKey,
   substitutions: ReadonlyArray<string | number> = []
 ): string {
-  const subs = substitutions.map(String);
+  if (typeof key !== 'string' || key.length === 0) return '';
+  const subs = sanitizeSubstitutions(substitutions);
   try {
-    const translated =
-      typeof chrome === 'undefined'
-        ? ''
-        : chrome.i18n?.getMessage(key, subs.length > 0 ? subs : undefined);
-    if (translated) return translated;
+    if (typeof chrome !== 'undefined') {
+      const i18nObj = resolveObjectProp(chrome, 'i18n');
+      const getMessage = resolveObjectMethod<
+        (messageName: string, substitutions?: string | string[]) => unknown
+      >(i18nObj, 'getMessage');
+      if (getMessage) {
+        const translated = getMessage(key, subs.length > 0 ? subs : undefined);
+        if (typeof translated === 'string' && translated.length > 0) {
+          return translated;
+        }
+      }
+    }
   } catch {
     // Fall through to the bundled Vietnamese text.
   }
-  return formatCatalogueEntry(viMessages[key] as CatalogueEntry, subs);
+  if (
+    isUnsafeObjectKey(key) ||
+    !Object.prototype.hasOwnProperty.call(viMessages, key)
+  ) {
+    return '';
+  }
+  const entry = (viMessages as Record<string, unknown>)[key];
+  return formatCatalogueEntry(entry as CatalogueEntry, subs);
 }
 
 /**
@@ -67,7 +227,18 @@ export function resolveExtensionMasterDisplayName(
   master:
     { name?: string | null; display_name?: string | null } | null | undefined
 ): string {
-  return master?.display_name?.trim() || master?.name?.trim() || '';
+  if (!isPlainRecord(master)) return '';
+  const rawDisplayName = ownProp(master, 'display_name');
+  if (typeof rawDisplayName === 'string') {
+    const trimmed = rawDisplayName.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  const rawName = ownProp(master, 'name');
+  if (typeof rawName === 'string') {
+    const trimmed = rawName.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return '';
 }
 
 /**
@@ -75,11 +246,18 @@ export function resolveExtensionMasterDisplayName(
  * HTML the caller built and escaped already.
  */
 export function tHtml(key: MessageKey, htmlParts: readonly string[]): string {
+  if (typeof key !== 'string' || key.length === 0) return '';
+  const safeParts = sanitizeSubstitutions(htmlParts);
   // Private-use marks survive escaping and never occur in a message.
-  const tokens = htmlParts.map((_, i) => `${i}`);
+  const tokens = safeParts.map((_, i) => `\uE000${i}\uE001`);
   return escapeHtml(t(key, tokens)).replace(
-    /(\d+)/g,
-    (_, index: string) => htmlParts[Number(index)] ?? ''
+    /\uE000(\d+)\uE001/g,
+    (_, index: string) => {
+      const idx = Number(index);
+      return idx >= 0 && Object.prototype.hasOwnProperty.call(safeParts, idx)
+        ? safeParts[idx]!
+        : '';
+    }
   );
 }
 
@@ -120,6 +298,7 @@ function vietnameseEvidence(text: string): { marks: number; word: boolean } {
  * never decides what is shown.
  */
 export function isVietnameseText(text: string): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false;
   const { marks, word } = vietnameseEvidence(text);
   return marks > 0 || word;
 }
@@ -134,33 +313,106 @@ export function contentLangAttr(text: string): string {
 
 /** Vietnamese server text in a panel shown in another language. */
 export function isForeignVietnamese(text: string): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false;
   return t('langCode') !== 'vi' && isVietnameseText(text);
 }
 
 /** Server text as escaped HTML, in a `lang="vi"` span when it needs one. */
 export function contentTextHtml(text: string): string {
+  if (typeof text !== 'string') return '';
   const html = escapeHtml(text);
   return isForeignVietnamese(text) ? `<span lang="vi">${html}</span>` : html;
 }
 
 /** Fills `data-i18n*` attributes of a static page (DOS/Rate#1304). */
 export function applyDocumentMessages(root: Document): void {
-  root.documentElement.lang = t('langCode');
-  root.title = t('panelTitle');
-  const bindings: Array<[string, (el: HTMLElement, text: string) => void]> = [
-    ['data-i18n', (el, text) => (el.textContent = text)],
-    [
-      'data-i18n-placeholder',
-      (el, text) => el.setAttribute('placeholder', text),
-    ],
-    ['data-i18n-aria-label', (el, text) => el.setAttribute('aria-label', text)],
-  ];
-  for (const [attribute, apply] of bindings) {
-    root.querySelectorAll<HTMLElement>(`[${attribute}]`).forEach((el) => {
-      const key = el.getAttribute(attribute);
-      if (key && Object.prototype.hasOwnProperty.call(viMessages, key)) {
-        apply(el, t(key as MessageKey));
+  if (!root || typeof root !== 'object') return;
+  const docEl = resolveObjectProp(root, 'documentElement');
+  if (docEl && typeof docEl === 'object') {
+    try {
+      (docEl as HTMLElement).lang = t('langCode');
+    } catch {
+      // Ignore read-only documentElement mocks.
+    }
+  }
+  try {
+    root.title = t('panelTitle');
+  } catch {
+    // Ignore read-only title mocks.
+  }
+
+  const queryAll = resolveObjectMethod<(selector: string) => unknown>(
+    root,
+    'querySelectorAll'
+  );
+  if (!queryAll) return;
+
+  const setAttr = (el: unknown, attr: string, value: string): void => {
+    const setAttribute = resolveObjectMethod<
+      (name: string, val: string) => void
+    >(el, 'setAttribute');
+    if (setAttribute) {
+      try {
+        setAttribute(attr, value);
+      } catch {
+        // Ignore DOM write errors on malformed elements.
       }
-    });
+    }
+  };
+
+  const bindings: Array<[string, (el: HTMLElement, text: string) => void]> = [
+    [
+      'data-i18n',
+      (el, text) => {
+        try {
+          el.textContent = text;
+        } catch {
+          // Ignore read-only textContent mocks.
+        }
+      },
+    ],
+    ['data-i18n-placeholder', (el, text) => setAttr(el, 'placeholder', text)],
+    ['data-i18n-aria-label', (el, text) => setAttr(el, 'aria-label', text)],
+  ];
+
+  for (const [attribute, apply] of bindings) {
+    let nodes: unknown;
+    try {
+      nodes = queryAll(`[${attribute}]`);
+    } catch {
+      continue;
+    }
+    if (!nodes || typeof nodes !== 'object') continue;
+    let list: unknown[];
+    try {
+      list = Array.isArray(nodes)
+        ? nodes
+        : typeof (nodes as Iterable<unknown>)[Symbol.iterator] === 'function'
+          ? Array.from(nodes as Iterable<unknown>)
+          : [];
+    } catch {
+      continue;
+    }
+    for (const el of list) {
+      if (!el || typeof el !== 'object') continue;
+      const getAttribute = resolveObjectMethod<(name: string) => unknown>(
+        el,
+        'getAttribute'
+      );
+      if (!getAttribute) continue;
+      let key: unknown;
+      try {
+        key = getAttribute(attribute);
+      } catch {
+        continue;
+      }
+      if (
+        typeof key === 'string' &&
+        !isUnsafeObjectKey(key) &&
+        Object.prototype.hasOwnProperty.call(viMessages, key)
+      ) {
+        apply(el as HTMLElement, t(key as MessageKey));
+      }
+    }
   }
 }
