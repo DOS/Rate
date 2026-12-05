@@ -31,6 +31,7 @@ import {
   KNOWN_LOCAL_DEVICE_IMAGES,
   isNonRetailCategoryOrEntity,
   resolveListingPriceCurrency,
+  resolveMarketplaceAverageRating5,
   usableImageUrls,
 } from '../../lib/rate-domain-core';
 import {
@@ -627,6 +628,7 @@ function normalizeMasterProductRecord(
       ownProp(raw, 'user_rating_weighted')
     ),
     average_rating: readFiniteNumberOrNull(ownProp(raw, 'average_rating')),
+    total_reviews: readFiniteNumberOrNull(ownProp(raw, 'total_reviews')),
     expert_rating: readFiniteNumberOrNull(ownProp(raw, 'expert_rating')),
     screen_size_inch: readFiniteNumberOrNull(ownProp(raw, 'screen_size_inch')),
     ram_gb: readFiniteNumberOrNull(ownProp(raw, 'ram_gb')),
@@ -999,7 +1001,7 @@ export function computeCrossPlatformDealRadarFromData(
       pickPositiveRating(master.expert_rating) ||
       pickPositiveRating(master.rating_score) ||
       pickPositiveRating(master.user_rating_weighted) ||
-      pickPositiveRating(master.average_rating);
+      pickPositiveRating(resolveMarketplaceAverageRating5(master));
     // No expert or user rating yet: leave the score empty instead of inventing one.
     const jreviewsScore10 =
       Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10
