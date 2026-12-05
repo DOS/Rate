@@ -10,30 +10,31 @@ import {
   type VerifiedReviewJsonLdNode,
 } from './seo';
 import {
-  isCanonicalCategorySlug,
-  type CanonicalCategorySlug,
-} from './rate-domain-core';
-import {
   canonicalVersusOrder,
   isParseableVersusPair,
   itemSlugFromProductAnswer,
   parseCompareToken,
   versusHref,
 } from './item-compare';
+import {
+  isPlainRecord,
+  isUnsafeCatalogSlugKey,
+  ownProp,
+  resolveCanonicalItemTarget,
+  stripControlAndTrim,
+} from './item-canonical-href';
 import { cleanVariantKey } from './variant-key';
 
 export { cleanVariantKey } from './variant-key';
+export {
+  resolveCanonicalItemHref,
+  resolveCanonicalItemTarget,
+  type CanonicalItemHrefInput,
+  type CanonicalItemTarget,
+} from './item-canonical-href';
 
 function isDangerousRecordKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
@@ -265,34 +266,6 @@ export interface ItemPeerCurrentContext {
 const COMPARE_PIN_TOKEN_REGEX =
   /^[a-z0-9][a-z0-9._-]{0,159}@[a-z0-9][a-z0-9-]{0,40}$/i;
 const SAFE_CATALOG_SLUG_REGEX = /^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]{1,120}$/;
-const UNSAFE_CATALOG_SLUG_KEYS = new Set([
-  '0',
-  'null',
-  'undefined',
-  'nan',
-  'none',
-  'na',
-  'infinity',
-  '-infinity',
-  'false',
-  'true',
-  '__proto__',
-  'constructor',
-  'prototype',
-  'tostring',
-  'tolocalestring',
-  'valueof',
-  'hasownproperty',
-  'isprototypeof',
-  'propertyisenumerable',
-  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
-    key.toLowerCase()
-  ),
-]);
-
-function stripControlAndTrim(raw: unknown): string {
-  return typeof raw === 'string' ? raw.replace(/\p{Cc}+/gu, '').trim() : '';
-}
 
 function isSafeCatalogSlugToken(slug: string): boolean {
   return (
@@ -303,7 +276,7 @@ function isSafeCatalogSlugToken(slug: string): boolean {
     !slug.endsWith('.') &&
     !slug.includes('..') &&
     !(slug in Object.prototype) &&
-    !UNSAFE_CATALOG_SLUG_KEYS.has(slug.toLowerCase())
+    !isUnsafeCatalogSlugKey(slug)
   );
 }
 
@@ -386,124 +359,6 @@ export function resolveCanonicalPeerSlug(row: {
     return candidate;
   }
   return safeFallback;
-}
-
-const CANONICAL_ITEM_SLUG_REGEX = /^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]{1,256}$/;
-
-function isSafeCanonicalRouteSlug(slug: string): boolean {
-  return (
-    Boolean(slug) &&
-    CANONICAL_ITEM_SLUG_REGEX.test(slug) &&
-    !/^0+$/.test(slug) &&
-    !slug.startsWith('.') &&
-    !slug.endsWith('.') &&
-    !slug.includes('..') &&
-    (!slug.includes('.') || /^[a-zA-Z0-9]/.test(slug)) &&
-    !(slug in Object.prototype) &&
-    !UNSAFE_CATALOG_SLUG_KEYS.has(slug.toLowerCase())
-  );
-}
-
-export interface CanonicalItemHrefInput {
-  /** Fallback master or variant slug when no linked Item slug exists. */
-  slug: string;
-  /** Master or listing category slug. */
-  categorySlug?: string | null;
-  /** Linked Item slug, when known. */
-  itemSlug?: string | null;
-  /** Linked Item's own category slug (overrides categorySlug when canonical). */
-  itemCategorySlug?: string | null;
-  /** Variant key of this master or offer (e.g. '256gb', 'unknown', 'standard'). */
-  variantKey?: string | null;
-  /** Published variant count for the Item (> 1 means multi-variant Item). */
-  variantCount?: number | null;
-}
-
-export interface CanonicalItemTarget {
-  href: string;
-  categorySlug: CanonicalCategorySlug;
-  itemSlug: string | null;
-  variantKey: string | null;
-}
-
-/**
- * Resolve the canonical Item URL for a product or Deal Radar entry:
- * - Multi-variant Item -> `/{category}/{item-slug}?v={variant_key}` (omitting `?v=` for `unknown`).
- * - Single-variant / sizeless Item -> `/{category}/{item-slug}` without `?v=`.
- * - Unlinked master -> `/{category}/{master-slug}`.
- */
-export function resolveCanonicalItemTarget(
-  input: CanonicalItemHrefInput
-): CanonicalItemTarget {
-  if (!isPlainRecord(input)) {
-    return {
-      href: '/smartphones',
-      categorySlug: 'smartphones',
-      itemSlug: null,
-      variantKey: null,
-    };
-  }
-  const rawItemCategory = stripControlAndTrim(
-    ownProp(input, 'itemCategorySlug')
-  ).toLowerCase();
-  const rawCategory = stripControlAndTrim(
-    ownProp(input, 'categorySlug')
-  ).toLowerCase();
-  const categorySlug: CanonicalCategorySlug = isCanonicalCategorySlug(
-    rawItemCategory
-  )
-    ? rawItemCategory
-    : isCanonicalCategorySlug(rawCategory)
-      ? rawCategory
-      : 'smartphones';
-
-  const rawSlug = stripControlAndTrim(ownProp(input, 'slug'));
-  const safeFallbackSlug = isSafeCanonicalRouteSlug(rawSlug) ? rawSlug : '';
-  const rawItemSlug = stripControlAndTrim(ownProp(input, 'itemSlug'));
-  const safeItemSlug = isSafeCanonicalRouteSlug(rawItemSlug) ? rawItemSlug : '';
-  const targetSlug = safeItemSlug || safeFallbackSlug;
-
-  const rawVariantKey = cleanVariantKey(ownProp(input, 'variantKey'));
-  const rawVariantCount = ownProp(input, 'variantCount');
-  const hasExplicitVariantCount =
-    typeof rawVariantCount === 'number' && Number.isFinite(rawVariantCount);
-  const isMultiVariant = hasExplicitVariantCount
-    ? (rawVariantCount as number) > 1
-    : Boolean(
-        safeItemSlug &&
-        safeFallbackSlug &&
-        safeItemSlug.toLowerCase() !== safeFallbackSlug.toLowerCase() &&
-        rawVariantKey &&
-        rawVariantKey !== 'standard' &&
-        rawVariantKey !== 'default'
-      );
-
-  const variantKey =
-    safeItemSlug &&
-    isMultiVariant &&
-    rawVariantKey &&
-    rawVariantKey !== 'unknown'
-      ? rawVariantKey
-      : null;
-
-  const baseHref = targetSlug
-    ? `/${categorySlug}/${encodeURIComponent(targetSlug)}`
-    : `/${categorySlug}`;
-
-  return {
-    href: variantKey
-      ? `${baseHref}?v=${encodeURIComponent(variantKey)}`
-      : baseHref,
-    categorySlug,
-    itemSlug: safeItemSlug || null,
-    variantKey,
-  };
-}
-
-export function resolveCanonicalItemHref(
-  input: CanonicalItemHrefInput
-): string {
-  return resolveCanonicalItemTarget(input).href;
 }
 
 /**

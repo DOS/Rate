@@ -6,7 +6,8 @@
  * of re-implementing fetch, slug lookup, labels or export columns.
  */
 import { normalizeOfferId } from '@repo/shared-data/rules';
-import { cleanVariantKey, resolveCanonicalItemHref } from './item-page';
+import { resolveCanonicalItemHref } from './item-canonical-href';
+import { cleanVariantKey } from './variant-key';
 import { formatPercent } from './locale-format';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from './rate-domain-core';
 import type {
