@@ -57,6 +57,139 @@ export {
   type ReviewReportReason,
 };
 
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'toLocaleString',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+]);
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(key)
+  ) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+      if (desc) {
+        if ('value' in desc && typeof desc.value === 'function') {
+          return desc.value.bind(obj) as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resolveObjectProp(obj: unknown, propName: string): unknown {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(propName)
+  ) {
+    return undefined;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      const desc = Object.getOwnPropertyDescriptor(cur, propName);
+      if (desc) {
+        if ('value' in desc) {
+          return desc.value;
+        }
+        if (typeof desc.get === 'function') {
+          return desc.get.call(obj);
+        }
+        return undefined;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function copyOwnPlainProps(
+  obj: Record<string, unknown>,
+  skipKeys?: ReadonlySet<string>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(obj);
+  } catch {
+    return out;
+  }
+  for (const key of keys) {
+    if (isUnsafeObjectKey(key) || skipKeys?.has(key)) {
+      continue;
+    }
+    out[key] = ownProp(obj, key);
+  }
+  return out;
+}
+
+const PUBLIC_MERCHANT_OMIT_KEYS = new Set([
+  'review_risk_score',
+  'dosafe_risk_score',
+  'dosafe_risk_known',
+]);
+
 /**
  * A merchant as public payloads carry it: `review_risk_score` is null when
  * the store has no analysed review, so no client reads a platform baseline
@@ -75,14 +208,44 @@ export function withPublicReviewRisk<
   review_risk_score: number | null;
   dosafe_risk_score: T['dosafe_risk_score'] | null;
 } {
+  if (!isPlainRecord(merchant)) {
+    return {
+      review_risk_score: null,
+      dosafe_risk_score: null,
+    } as Omit<
+      T,
+      'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'
+    > & {
+      review_risk_score: number | null;
+      dosafe_risk_score: T['dosafe_risk_score'] | null;
+    };
+  }
   // A seller with no known DOSafe score answers null, never the column's default 0,
   // the lowest risk (DOS/Rate#1465). The flag itself stays internal.
-  const { dosafe_risk_known: dosafeKnown, ...rest } = merchant;
+  const rest = copyOwnPlainProps(merchant, PUBLIC_MERCHANT_OMIT_KEYS);
+  const dosafeKnown = ownProp(merchant, 'dosafe_risk_known');
+  const rawDosafeScore = ownProp(merchant, 'dosafe_risk_score');
+  const rawReviewRiskScore = ownProp(merchant, 'review_risk_score');
+  const rawBreakdown = ownProp(merchant, 'review_risk_breakdown');
+  const safeBreakdown = isPlainRecord(rawBreakdown)
+    ? { total_reviews: ownProp(rawBreakdown, 'total_reviews') }
+    : null;
+  const safeReviewRiskScore =
+    typeof rawReviewRiskScore === 'number' ||
+    typeof rawReviewRiskScore === 'string'
+      ? rawReviewRiskScore
+      : null;
+
   return {
     ...rest,
-    review_risk_score: reviewRiskScoreOrNull(merchant),
+    review_risk_score: reviewRiskScoreOrNull({
+      review_risk_score: safeReviewRiskScore,
+      review_risk_breakdown: safeBreakdown,
+    }),
     dosafe_risk_score:
-      dosafeKnown === false ? null : merchant.dosafe_risk_score,
+      dosafeKnown === false
+        ? null
+        : (rawDosafeScore as T['dosafe_risk_score'] | null),
   } as Omit<
     T,
     'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'
@@ -106,9 +269,18 @@ export function withPublicOfferReviewRisk<
     } | null;
   },
 >(offer: T): T {
-  return offer?.merchant
-    ? ({ ...offer, merchant: withPublicReviewRisk(offer.merchant) } as T)
-    : offer;
+  if (!isPlainRecord(offer)) {
+    return offer;
+  }
+  const rawMerchant = ownProp(offer, 'merchant');
+  if (!isPlainRecord(rawMerchant)) {
+    return offer;
+  }
+  const safeOffer = copyOwnPlainProps(offer, new Set(['merchant']));
+  safeOffer.merchant = withPublicReviewRisk(
+    rawMerchant as NonNullable<T['merchant']>
+  );
+  return safeOffer as T;
 }
 
 export const PUBLIC_API_CORS_HEADERS: Record<string, string> = {
@@ -142,17 +314,55 @@ export function sanitizePublicApiError(
   err: unknown,
   fallbackMessage = 'Internal server error'
 ): string {
-  if (!(err instanceof PublicApiError) || typeof err.message !== 'string') {
-    return fallbackMessage;
+  const safeFallback =
+    typeof fallbackMessage === 'string'
+      ? fallbackMessage
+      : 'Internal server error';
+  let isPublicError = false;
+  try {
+    isPublicError = err instanceof PublicApiError;
+  } catch {
+    return safeFallback;
   }
-  const msg = err.message
+  if (!isPublicError) {
+    return safeFallback;
+  }
+  const rawMessage = resolveObjectProp(err, 'message');
+  if (typeof rawMessage !== 'string') {
+    return safeFallback;
+  }
+  const msg = rawMessage
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!msg || msg.length > 240 || DB_INTERNAL_ERROR_REGEX.test(msg)) {
-    return fallbackMessage;
+    return safeFallback;
   }
   return msg;
+}
+
+function copySafeHeaderEntries(
+  source: unknown,
+  target: Record<string, string>,
+  onCacheControl: (key: string, value: string) => void
+): void {
+  if (!isPlainRecord(source)) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    if (isUnsafeObjectKey(key)) continue;
+    const value = ownProp(source, key);
+    if (typeof value !== 'string') continue;
+    if (key.toLowerCase() === 'cache-control') {
+      onCacheControl(key, value);
+      continue;
+    }
+    target[key] = value;
+  }
 }
 
 /**
@@ -161,23 +371,24 @@ export function sanitizePublicApiError(
  * duplicating keys.
  */
 function withDefaultNoStoreHeader(
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  baseHeaders?: Record<string, string>
 ): Record<string, string> {
   const merged: Record<string, string> = {};
-  let hasCacheControl = false;
-  if (headers) {
-    for (const [key, value] of Object.entries(headers)) {
-      if (key.toLowerCase() === 'cache-control') {
-        if (typeof value === 'string' && value.trim() !== '') {
-          merged[key] = value;
-          hasCacheControl = true;
-        }
-        continue;
-      }
-      merged[key] = value;
+  let cacheControlKey: string | null = null;
+  let cacheControlValue: string | null = null;
+  const recordCacheControl = (key: string, value: string) => {
+    if (value.trim() === '') return;
+    if (cacheControlKey && cacheControlKey !== key) {
+      delete merged[cacheControlKey];
     }
-  }
-  if (!hasCacheControl) {
+    cacheControlKey = key;
+    cacheControlValue = value;
+    merged[key] = value;
+  };
+  copySafeHeaderEntries(baseHeaders, merged, recordCacheControl);
+  copySafeHeaderEntries(headers, merged, recordCacheControl);
+  if (!cacheControlValue) {
     merged['Cache-Control'] = 'no-store';
   }
   return merged;
@@ -189,22 +400,30 @@ export function jsonApiError(
   err?: unknown,
   extraHeaders?: Record<string, string>
 ) {
+  const safeStatus =
+    typeof status === 'number' &&
+    Number.isSafeInteger(status) &&
+    status >= 200 &&
+    status <= 599
+      ? status
+      : 500;
+  const safeFallback =
+    typeof fallbackMessage === 'string' && fallbackMessage.trim() !== ''
+      ? fallbackMessage
+      : 'Internal server error';
   // A 5xx always answers with the fixed message: its cause is never the client's.
   const safeError =
-    err && status < 500
-      ? sanitizePublicApiError(err, fallbackMessage)
-      : fallbackMessage;
+    err && safeStatus < 500
+      ? sanitizePublicApiError(err, safeFallback)
+      : safeFallback;
   return NextResponse.json(
     {
       ok: false,
       error: safeError,
     },
     {
-      status,
-      headers: withDefaultNoStoreHeader({
-        ...PUBLIC_API_CORS_HEADERS,
-        ...extraHeaders,
-      }),
+      status: safeStatus,
+      headers: withDefaultNoStoreHeader(extraHeaders, PUBLIC_API_CORS_HEADERS),
     }
   );
 }
@@ -221,33 +440,52 @@ export function specFiltersOutsideCategory(
   categorySlug: string,
   filters: MasterProductFilterParams
 ): string[] {
-  const template = getCategorySpecTemplate(categorySlug);
+  const safeCategorySlug = typeof categorySlug === 'string' ? categorySlug : '';
+  const safeFilters = isPlainRecord(filters) ? filters : null;
+  const ramGb = safeFilters ? ownProp(safeFilters, 'ramGb') : undefined;
+  const storageGb = safeFilters ? ownProp(safeFilters, 'storageGb') : undefined;
+  const has5g = safeFilters ? ownProp(safeFilters, 'has5g') : undefined;
+  const maxScreenSizeInch = safeFilters
+    ? ownProp(safeFilters, 'maxScreenSizeInch')
+    : undefined;
+  const minRefreshRateHz = safeFilters
+    ? ownProp(safeFilters, 'minRefreshRateHz')
+    : undefined;
+  const hasNfc = safeFilters ? ownProp(safeFilters, 'hasNfc') : undefined;
+  const minBatteryMah = safeFilters
+    ? ownProp(safeFilters, 'minBatteryMah')
+    : undefined;
+  const minFastChargingW = safeFilters
+    ? ownProp(safeFilters, 'minFastChargingW')
+    : undefined;
+
+  const template = getCategorySpecTemplate(safeCategorySlug);
   const used: [boolean, boolean, string][] = [
-    [Boolean(filters.ramGb?.length), template.ram, 'ramGb'],
-    [Boolean(filters.storageGb?.length), template.storage, 'storageGb'],
-    [filters.has5g === true, template.has5g, 'has5g'],
+    [Boolean(Array.isArray(ramGb) && ramGb.length), template.ram, 'ramGb'],
     [
-      typeof filters.maxScreenSizeInch === 'number',
-      template.screen,
-      'compactScreen',
+      Boolean(Array.isArray(storageGb) && storageGb.length),
+      template.storage,
+      'storageGb',
     ],
+    [has5g === true, template.has5g, 'has5g'],
+    [typeof maxScreenSizeInch === 'number', template.screen, 'compactScreen'],
     [
-      typeof filters.minRefreshRateHz === 'number',
+      typeof minRefreshRateHz === 'number',
       specFieldApplies(template, 'display', 'refresh_rate_hz'),
       'minRefreshHz',
     ],
     [
-      filters.hasNfc === true,
+      hasNfc === true,
       specFieldApplies(template, 'connectivity', 'nfc'),
       'hasNfc',
     ],
     [
-      typeof filters.minBatteryMah === 'number',
+      typeof minBatteryMah === 'number',
       specFieldApplies(template, 'battery', 'capacity_mah'),
       'minBatteryMah',
     ],
     [
-      typeof filters.minFastChargingW === 'number',
+      typeof minFastChargingW === 'number',
       specFieldApplies(template, 'battery', 'fast_charging_w'),
       'minFastChargeW',
     ],
@@ -429,10 +667,10 @@ export function resolveWatchlistMasterPriceBounds(
     typeof maxVnd === 'number' && Number.isFinite(maxVnd) && maxVnd > 0
       ? Math.round(maxVnd)
       : 1_000_000_000;
-  const rawMin =
-    !master || typeof master !== 'object'
-      ? Number.NaN
-      : parseFiniteDecimalInput(master.min_price);
+  const safeMaster = isPlainRecord(master) ? master : null;
+  const rawMin = safeMaster
+    ? parseFiniteDecimalInput(ownProp(safeMaster, 'min_price'))
+    : Number.NaN;
   const safeBestOffer =
     typeof bestOfferPrice === 'number' &&
     Number.isFinite(bestOfferPrice) &&
@@ -444,10 +682,9 @@ export function resolveWatchlistMasterPriceBounds(
     Number.isFinite(rawMin) && rawMin > 0 && rawMin <= safeMaxVnd
       ? rawMin
       : safeBestOffer;
-  const rawMax =
-    !master || typeof master !== 'object'
-      ? Number.NaN
-      : parseFiniteDecimalInput(master.max_price);
+  const rawMax = safeMaster
+    ? parseFiniteDecimalInput(ownProp(safeMaster, 'max_price'))
+    : Number.NaN;
   const currentMaxPrice =
     currentMinPrice > 0 &&
     Number.isFinite(rawMax) &&
@@ -485,6 +722,32 @@ export interface WatchlistCandidateOffer {
   } | null;
 }
 
+function sanitizeCandidateOfferSnapshot(raw: unknown): {
+  price_current: number;
+  availability?: OfferAvailability | null;
+  platform?: string | null;
+  observed_at?: string | null;
+  source: Record<string, unknown>;
+} | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawPrice = ownProp(raw, 'price_current');
+  const rawAvailability = ownProp(raw, 'availability');
+  const rawPlatform = ownProp(raw, 'platform');
+  const rawObservedAt = ownProp(raw, 'observed_at');
+  return {
+    price_current: rawPrice as number,
+    availability:
+      rawAvailability === 'in_stock' ||
+      rawAvailability === 'out_of_stock' ||
+      rawAvailability === 'discontinued'
+        ? rawAvailability
+        : null,
+    platform: typeof rawPlatform === 'string' ? rawPlatform : null,
+    observed_at: typeof rawObservedAt === 'string' ? rawObservedAt : null,
+    source: raw,
+  };
+}
+
 // The stored min_price can be a bait-price listing; target checks use the
 // lowest plausible offer instead (DOS/Rate#797, #1699).
 export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
@@ -494,34 +757,87 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
     availability?: OfferAvailability | null;
   }[]
 ): T {
-  const rawMin =
-    !master || typeof master !== 'object'
-      ? 0
-      : parseFiniteDecimalInput(master.min_price);
-  const safeOffers = (Array.isArray(offers) ? offers : []).filter(
-    (o) =>
-      Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      isOfferCurrent(o)
-  );
+  const safeMaster = isPlainRecord(master) ? master : null;
+  const rawMin = safeMaster
+    ? parseFiniteDecimalInput(ownProp(safeMaster, 'min_price'))
+    : 0;
+  const safeOffers: {
+    price_current: number;
+    availability?: OfferAvailability | null;
+  }[] = [];
+  if (Array.isArray(offers)) {
+    for (let i = 0; i < offers.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(offers, i)) continue;
+      const snap = sanitizeCandidateOfferSnapshot(offers[i]);
+      if (!snap) continue;
+      if (isOfferCurrent(snap)) {
+        safeOffers.push({
+          price_current: snap.price_current,
+          availability: snap.availability,
+        });
+      }
+    }
+  }
+  const copiedMaster = safeMaster
+    ? copyOwnPlainProps(safeMaster, new Set(['min_price']))
+    : {};
   return {
-    ...master,
+    ...copiedMaster,
     min_price: plausibleMinPrice(
       Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
       safeOffers
     ),
-  };
+  } as T;
+}
+
+interface SanitizedCandidateOffer {
+  id: unknown;
+  title: unknown;
+  price_current: number;
+  price_original: unknown;
+  availability: OfferAvailability | null;
+  url: unknown;
+  platform: unknown;
+  observed_at: string | null;
+  merchant: {
+    name: unknown;
+    platform: unknown;
+    is_official: unknown;
+  } | null;
 }
 
 function getPlausibleInStockOffers(
   offers: readonly WatchlistCandidateOffer[]
-): WatchlistCandidateOffer[] {
+): SanitizedCandidateOffer[] {
   // A sold-out or discontinued listing is never the best offer. stock is no
   // signal: the crawlers report 0 when they read no count (DOS/Rate#1171).
-  const safeOffers = (Array.isArray(offers) ? offers : []).filter(
-    (o) =>
-      Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      isOfferCurrent(o)
-  );
+  const safeOffers: SanitizedCandidateOffer[] = [];
+  if (Array.isArray(offers)) {
+    for (let i = 0; i < offers.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(offers, i)) continue;
+      const snap = sanitizeCandidateOfferSnapshot(offers[i]);
+      if (!snap || !isOfferCurrent(snap)) continue;
+      const rawMerchant = ownProp(snap.source, 'merchant');
+      const safeMerchant = isPlainRecord(rawMerchant)
+        ? {
+            name: ownProp(rawMerchant, 'name'),
+            platform: ownProp(rawMerchant, 'platform'),
+            is_official: ownProp(rawMerchant, 'is_official'),
+          }
+        : null;
+      safeOffers.push({
+        id: ownProp(snap.source, 'id'),
+        title: ownProp(snap.source, 'title'),
+        price_current: snap.price_current,
+        price_original: ownProp(snap.source, 'price_original'),
+        availability: snap.availability ?? null,
+        url: ownProp(snap.source, 'url'),
+        platform: ownProp(snap.source, 'platform'),
+        observed_at: snap.observed_at ?? null,
+        merchant: safeMerchant,
+      });
+    }
+  }
   // A bait-price listing is never the best offer (DOS/Rate#797).
   return plausibleOffers(safeOffers).filter((o) => {
     const price = parseFiniteDecimalInput(o.price_current);
@@ -539,12 +855,19 @@ export function selectBestOfferFromListings(
   offers: readonly WatchlistCandidateOffer[]
 ): { bestOffer: WatchlistBestOffer | null; offerPlatforms: string[] } {
   const valid = getPlausibleInStockOffers(offers);
-  const normalizeOfferPlatform = (o: WatchlistCandidateOffer): string =>
-    String(o.merchant?.platform || o.platform || 'shopee')
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .toLowerCase()
-      .slice(0, 32) || 'shopee';
+  const normalizeOfferPlatform = (o: SanitizedCandidateOffer): string => {
+    const merchantPlatform =
+      typeof o.merchant?.platform === 'string' ? o.merchant.platform : '';
+    const offerPlatform = typeof o.platform === 'string' ? o.platform : '';
+    const raw = merchantPlatform || offerPlatform || 'shopee';
+    return (
+      raw
+        .replace(/\p{Cc}+/gu, '')
+        .trim()
+        .toLowerCase()
+        .slice(0, 32) || 'shopee'
+    );
+  };
   const platforms = Array.from(new Set(valid.map(normalizeOfferPlatform)));
   if (valid.length === 0) {
     return { bestOffer: null, offerPlatforms: platforms };
@@ -555,8 +878,8 @@ export function selectBestOfferFromListings(
       parseFiniteDecimalInput(a.price_current) -
       parseFiniteDecimalInput(b.price_current);
     if (diff !== 0) return diff;
-    const mallA = a.merchant?.is_official ? 1 : 0;
-    const mallB = b.merchant?.is_official ? 1 : 0;
+    const mallA = a.merchant?.is_official === true ? 1 : 0;
+    const mallB = b.merchant?.is_official === true ? 1 : 0;
     return mallB - mallA;
   });
 
@@ -567,11 +890,15 @@ export function selectBestOfferFromListings(
     bestPrice,
     Number.isFinite(rawOrig) ? rawOrig : 0
   );
-  const cleanTitle = String(best.title || '')
+  const cleanTitle = (typeof best.title === 'string' ? best.title : '')
     .replace(/\p{Cc}+/gu, ' ')
     .trim()
     .slice(0, 320);
-  const cleanMerchantName = String(best.merchant?.name || 'Official Store')
+  const rawMerchantName =
+    typeof best.merchant?.name === 'string' && best.merchant.name.length > 0
+      ? best.merchant.name
+      : 'Official Store';
+  const cleanMerchantName = rawMerchantName
     .replace(/\p{Cc}+/gu, ' ')
     .trim()
     .slice(0, 120);
@@ -583,12 +910,16 @@ export function selectBestOfferFromListings(
           .slice(0, 2048)
       : '';
   const safeBestUrl = isSafeHttpOfferUrl(rawBestUrl, 2048) ? rawBestUrl : '';
+  const safeId =
+    typeof best.id === 'string' || typeof best.id === 'number'
+      ? String(best.id)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .slice(0, 128)
+      : '';
   return {
     bestOffer: {
-      id: String(best.id || '')
-        .replace(/\p{Cc}+/gu, '')
-        .trim()
-        .slice(0, 128),
+      id: safeId,
       title: cleanTitle,
       price: bestPrice,
       original_price: validOrig ?? bestPrice,
@@ -657,15 +988,19 @@ export function resolveInspectObservedPrices(input: {
   categorySlug?: string | null;
   maxVnd?: number;
 }): { observedPrice: number; observedOriginalPrice: number } {
+  if (!isPlainRecord(input)) {
+    return { observedPrice: 0, observedOriginalPrice: 0 };
+  }
+  const rawMaxVnd = ownProp(input, 'maxVnd');
   const safeMaxVnd =
-    typeof input.maxVnd === 'number' &&
-    Number.isFinite(input.maxVnd) &&
-    input.maxVnd > 0
-      ? Math.round(input.maxVnd)
+    typeof rawMaxVnd === 'number' && Number.isFinite(rawMaxVnd) && rawMaxVnd > 0
+      ? Math.round(rawMaxVnd)
       : MAX_VALID_VND_PRICE;
+  const rawCategorySlug = ownProp(input, 'categorySlug');
+  const rawCurrency = ownProp(input, 'currency');
   const resolvedCurrency = resolveListingPriceCurrency({
-    categorySlug: input.categorySlug,
-    currency: input.currency,
+    categorySlug: typeof rawCategorySlug === 'string' ? rawCategorySlug : null,
+    currency: typeof rawCurrency === 'string' ? rawCurrency : null,
   });
   const toPositiveBoundedPrice = (val: unknown): number => {
     const n = parseFiniteDecimalInput(val);
@@ -673,21 +1008,25 @@ export function resolveInspectObservedPrices(input: {
     return sanitizeCurrencyPriceValue(n, resolvedCurrency);
   };
 
-  const queryPriceVal = toPositiveBoundedPrice(input.queryPrice);
-  const matchedOfferPriceVal = toPositiveBoundedPrice(
-    input.matchedOfferPriceCurrent
-  );
+  const queryPrice = ownProp(input, 'queryPrice');
+  const queryOriginalPrice = ownProp(input, 'queryOriginalPrice');
+  const matchedOfferPriceCurrent = ownProp(input, 'matchedOfferPriceCurrent');
+  const matchedOfferPriceOriginal = ownProp(input, 'matchedOfferPriceOriginal');
+  const masterMinPrice = ownProp(input, 'masterMinPrice');
+
+  const queryPriceVal = toPositiveBoundedPrice(queryPrice);
+  const matchedOfferPriceVal = toPositiveBoundedPrice(matchedOfferPriceCurrent);
   const observedPrice =
     queryPriceVal ||
     matchedOfferPriceVal ||
-    toPositiveBoundedPrice(input.masterMinPrice) ||
+    toPositiveBoundedPrice(masterMinPrice) ||
     0;
 
   const rawOrigCandidate =
-    input.queryOriginalPrice ??
-    ((input.queryPrice === null || input.queryPrice === undefined) &&
+    queryOriginalPrice ??
+    ((queryPrice === null || queryPrice === undefined) &&
     matchedOfferPriceVal > 0
-      ? input.matchedOfferPriceOriginal
+      ? matchedOfferPriceOriginal
       : null);
   const candidateOrig = toPositiveBoundedPrice(rawOrigCandidate);
   const observedOriginalPrice =
@@ -841,21 +1180,24 @@ export class BoundedSlidingWindowRateLimiter {
   private readonly maxBuckets: number;
 
   constructor(options: SlidingWindowRateLimiterOptions) {
-    const safeOpts =
-      options && typeof options === 'object'
-        ? options
-        : ({} as SlidingWindowRateLimiterOptions);
-    const rawWindowMs = parseFiniteDecimalInput(safeOpts.windowMs);
+    const safeOpts = isPlainRecord(options) ? options : null;
+    const rawWindowMs = parseFiniteDecimalInput(
+      safeOpts ? ownProp(safeOpts, 'windowMs') : undefined
+    );
     this.windowMs =
       Number.isFinite(rawWindowMs) && rawWindowMs >= 1_000
         ? Math.min(86_400_000, Math.floor(rawWindowMs))
         : 60_000;
-    const rawMaxRequests = parseFiniteDecimalInput(safeOpts.maxRequests);
+    const rawMaxRequests = parseFiniteDecimalInput(
+      safeOpts ? ownProp(safeOpts, 'maxRequests') : undefined
+    );
     this.maxRequests =
       Number.isFinite(rawMaxRequests) && rawMaxRequests >= 1
         ? Math.min(100_000, Math.floor(rawMaxRequests))
         : 30;
-    const rawMaxBuckets = parseFiniteDecimalInput(safeOpts.maxBuckets ?? 2_000);
+    const rawMaxBuckets = parseFiniteDecimalInput(
+      safeOpts ? (ownProp(safeOpts, 'maxBuckets') ?? 2_000) : 2_000
+    );
     this.maxBuckets =
       Number.isFinite(rawMaxBuckets) && rawMaxBuckets >= 1
         ? Math.min(50_000, Math.floor(rawMaxBuckets))
@@ -921,7 +1263,19 @@ export class BoundedSlidingWindowRateLimiter {
 export function extractClientRateLimitKey(
   headers: Pick<Headers, 'get'> | null | undefined
 ): string {
-  if (!headers || typeof headers.get !== 'function') return 'anon';
+  const getHeader = resolveObjectMethod<(name: string) => unknown>(
+    headers,
+    'get'
+  );
+  if (!getHeader) return 'anon';
+  const readHeader = (name: string): string | null => {
+    try {
+      const value = getHeader(name);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  };
   const sanitizeIpCandidate = (raw: string | null | undefined): string => {
     if (typeof raw !== 'string') return '';
     return raw
@@ -934,16 +1288,16 @@ export function extractClientRateLimitKey(
   // (DOS/Rate#1307).
   if (process.env.VERCEL === '1') {
     const platformIp = sanitizeIpCandidate(
-      headers.get('x-vercel-forwarded-for')?.split(',')[0]
+      readHeader('x-vercel-forwarded-for')?.split(',')[0]
     );
     if (platformIp) return platformIp;
   }
-  const forwardedFor = headers.get('x-forwarded-for');
+  const forwardedFor = readHeader('x-forwarded-for');
   if (forwardedFor) {
     const firstIp = sanitizeIpCandidate(forwardedFor.split(',')[0]);
     if (firstIp) return firstIp;
   }
-  const realIp = sanitizeIpCandidate(headers.get('x-real-ip'));
+  const realIp = sanitizeIpCandidate(readHeader('x-real-ip'));
   if (realIp) return realIp;
   return 'anon';
 }
@@ -990,34 +1344,118 @@ export async function readBoundedJsonBody(
   request: Request,
   maxBytes = MAX_JSON_BODY_BYTES
 ): Promise<{ tooLarge: true } | { tooLarge: false; value: unknown }> {
-  const declared = Number(request.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    return { tooLarge: true };
+  if (
+    typeof request !== 'object' ||
+    request === null ||
+    Array.isArray(request)
+  ) {
+    return { tooLarge: false, value: null };
   }
-  if (!request.body) return { tooLarge: false, value: null };
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      return { tooLarge: true };
+  const safeMaxBytes =
+    typeof maxBytes === 'number' &&
+    Number.isSafeInteger(maxBytes) &&
+    maxBytes >= 1
+      ? maxBytes
+      : MAX_JSON_BODY_BYTES;
+
+  const reqHeaders = resolveObjectProp(request, 'headers');
+  const getHeader = resolveObjectMethod<(name: string) => unknown>(
+    reqHeaders,
+    'get'
+  );
+  if (getHeader) {
+    try {
+      const rawContentLength = getHeader('content-length');
+      const declared =
+        typeof rawContentLength === 'string' && rawContentLength.trim() !== ''
+          ? Number(rawContentLength)
+          : Number.NaN;
+      if (Number.isFinite(declared) && declared > safeMaxBytes) {
+        return { tooLarge: true };
+      }
+    } catch {
+      return { tooLarge: false, value: null };
     }
-    chunks.push(value);
   }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
+
+  const body = resolveObjectProp(request, 'body');
+  if (body != null) {
+    let reader: unknown;
+    let readChunk: (() => Promise<{ done?: unknown; value?: unknown }>) | null;
+    let cancelReader: (() => Promise<unknown>) | null;
+    try {
+      const getReader = resolveObjectMethod<() => unknown>(body, 'getReader');
+      if (!getReader) {
+        return { tooLarge: false, value: null };
+      }
+      reader = getReader();
+      readChunk = resolveObjectMethod<
+        () => Promise<{ done?: unknown; value?: unknown }>
+      >(reader, 'read');
+      cancelReader = resolveObjectMethod<() => Promise<unknown>>(
+        reader,
+        'cancel'
+      );
+    } catch {
+      return { tooLarge: false, value: null };
+    }
+    if (!readChunk) {
+      return { tooLarge: false, value: null };
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const step = await readChunk();
+      if (typeof step !== 'object' || step === null) {
+        return { tooLarge: false, value: null };
+      }
+      const done = resolveObjectProp(step, 'done');
+      if (done) break;
+      const value = resolveObjectProp(step, 'value');
+      if (!(value instanceof Uint8Array)) {
+        return { tooLarge: false, value: null };
+      }
+      size += value.byteLength;
+      if (size > safeMaxBytes) {
+        if (cancelReader) {
+          await Promise.resolve(cancelReader()).catch(() => undefined);
+        }
+        return { tooLarge: true };
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, at);
+      at += chunk.byteLength;
+    }
+    try {
+      return {
+        tooLarge: false,
+        value: JSON.parse(new TextDecoder().decode(bytes)) as unknown,
+      };
+    } catch {
+      return { tooLarge: false, value: null };
+    }
+  }
+
+  const readText = resolveObjectMethod<() => Promise<unknown>>(request, 'text');
+  if (!readText) {
+    return { tooLarge: false, value: null };
   }
   try {
+    const rawText = await readText();
+    if (typeof rawText !== 'string') {
+      return { tooLarge: false, value: null };
+    }
+    const byteLength = new TextEncoder().encode(rawText).byteLength;
+    if (byteLength > safeMaxBytes) {
+      return { tooLarge: true };
+    }
     return {
       tooLarge: false,
-      value: JSON.parse(new TextDecoder().decode(bytes)) as unknown,
+      value: JSON.parse(rawText) as unknown,
     };
   } catch {
     return { tooLarge: false, value: null };
@@ -1056,15 +1494,30 @@ export function rateLimitExceededResponse(
   /** The limit's window: the longest wait before a retry can pass. */
   retryAfterSeconds = 60
 ): NextResponse {
+  const safeMessage =
+    typeof message === 'string' && message.trim() !== ''
+      ? message
+      : 'Rate limit exceeded';
+  const safeRetryAfterSeconds =
+    typeof retryAfterSeconds === 'number' &&
+    Number.isSafeInteger(retryAfterSeconds) &&
+    retryAfterSeconds >= 1
+      ? Math.min(86_400, retryAfterSeconds)
+      : 60;
+  const mergedHeaders = withDefaultNoStoreHeader(headers);
+  for (const key of Object.keys(mergedHeaders)) {
+    const lower = key.toLowerCase();
+    if (lower === 'retry-after' || lower === 'access-control-expose-headers') {
+      delete mergedHeaders[key];
+    }
+  }
+  mergedHeaders['Retry-After'] = String(safeRetryAfterSeconds);
+  mergedHeaders['Access-Control-Expose-Headers'] = 'Retry-After';
   return NextResponse.json(
-    { ok: false, error: message, code: 'RATE_LIMIT_EXCEEDED' },
+    { ok: false, error: safeMessage, code: 'RATE_LIMIT_EXCEEDED' },
     {
       status: 429,
-      headers: withDefaultNoStoreHeader({
-        ...headers,
-        'Retry-After': String(retryAfterSeconds),
-        'Access-Control-Expose-Headers': 'Retry-After',
-      }),
+      headers: mergedHeaders,
     }
   );
 }
@@ -1108,19 +1561,21 @@ export function resolveReviewVoteInput(rawBody: unknown):
     }
   | { error: 'INVALID_REPORT_REASON' }
   | null {
-  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+  if (!isPlainRecord(rawBody)) {
     return null;
   }
-  const body = rawBody as Record<string, unknown>;
   let voteType: ReviewVoteAction | null = null;
+  const rawVoteType = ownProp(rawBody, 'voteType');
+  const rawVote = ownProp(rawBody, 'vote');
+  const rawHelpful = ownProp(rawBody, 'helpful');
   const rawAction =
-    typeof body.voteType === 'string'
-      ? body.voteType
+    typeof rawVoteType === 'string'
+      ? rawVoteType
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toLowerCase()
-      : typeof body.vote === 'string'
-        ? body.vote
+      : typeof rawVote === 'string'
+        ? rawVote
             .replace(/\p{Cc}+/gu, '')
             .trim()
             .toLowerCase()
@@ -1131,8 +1586,8 @@ export function resolveReviewVoteInput(rawBody: unknown):
     VALID_REVIEW_VOTE_ACTIONS.has(rawAction as ReviewVoteAction)
   ) {
     voteType = rawAction as ReviewVoteAction;
-  } else if (rawAction === null && typeof body.helpful === 'boolean') {
-    voteType = body.helpful ? 'up' : 'down';
+  } else if (rawAction === null && typeof rawHelpful === 'boolean') {
+    voteType = rawHelpful ? 'up' : 'down';
   }
 
   if (!voteType) {
@@ -1141,10 +1596,12 @@ export function resolveReviewVoteInput(rawBody: unknown):
 
   // `reportReason` wins over the legacy `reason`; null and undefined count as
   // absent, anything else must be a known reason.
+  const rawReportReason = ownProp(rawBody, 'reportReason');
+  const rawLegacyReason = ownProp(rawBody, 'reason');
   const providedReason =
-    body.reportReason !== undefined && body.reportReason !== null
-      ? body.reportReason
-      : body.reason;
+    rawReportReason !== undefined && rawReportReason !== null
+      ? rawReportReason
+      : rawLegacyReason;
   if (providedReason === undefined || providedReason === null) {
     return { voteType, reportReason: 'spam' };
   }
@@ -1163,6 +1620,24 @@ export function resolveReviewVoteInput(rawBody: unknown):
     : { voteType, reportReason: 'spam' };
 }
 
+function resolveSearchParamsGet(
+  searchParams: unknown
+): ((name: string) => string | null) | null {
+  const getter = resolveObjectMethod<(name: string) => unknown>(
+    searchParams,
+    'get'
+  );
+  if (!getter) return null;
+  return (name: string): string | null => {
+    try {
+      const value = getter(name);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 /**
  * Parses and validates a 1v1 versus pair (`?pair=<slugA>-vs-<slugB>` or `?slugA=...&slugB=...`).
  * Rejects missing, identical, overlong (`> 120` chars per slug), or malformed product/Item slugs (`null`).
@@ -1172,6 +1647,8 @@ export function parseVersusQueryParams(
   maxSlugLength = 120,
   keepCase = false
 ): [string, string] | null {
+  const getParam = resolveSearchParamsGet(searchParams);
+  if (!getParam) return null;
   const safeMaxSlugLength =
     typeof maxSlugLength === 'number' &&
     Number.isFinite(maxSlugLength) &&
@@ -1186,7 +1663,7 @@ export function parseVersusQueryParams(
     return keepCase ? trimmed : trimmed.toLowerCase();
   };
 
-  const rawPairParam = searchParams.get('pair');
+  const rawPairParam = getParam('pair');
   const trimmedPair =
     typeof rawPairParam === 'string'
       ? trimEdgeControlAndWhitespace(rawPairParam)
@@ -1211,8 +1688,8 @@ export function parseVersusQueryParams(
     }
   }
 
-  const rawA = searchParams.get('slugA') ?? searchParams.get('a') ?? '';
-  const rawB = searchParams.get('slugB') ?? searchParams.get('b') ?? '';
+  const rawA = getParam('slugA') ?? getParam('a') ?? '';
+  const rawB = getParam('slugB') ?? getParam('b') ?? '';
   const slugA = normalizeSide(rawA);
   const slugB = normalizeSide(rawB);
 
@@ -1245,14 +1722,17 @@ export function parseReviewsQueryParams(
   limit: number;
   cursor: ReviewKeysetCursor | null;
 } | null {
-  const hideFakeRaw = searchParams.get('hideFake');
+  const getParam = resolveSearchParamsGet(searchParams);
+  if (!getParam) return null;
+
+  const hideFakeRaw = getParam('hideFake');
   const cleanedHideFake =
     typeof hideFakeRaw === 'string'
       ? trimEdgeControlAndWhitespace(hideFakeRaw).toLowerCase()
       : '';
   const hideFake = cleanedHideFake === '1' || cleanedHideFake === 'true';
 
-  const rawStar = searchParams.get('star');
+  const rawStar = getParam('star');
   let star: ReviewStarTier | null = null;
   if (rawStar != null) {
     const cleanedStar = trimEdgeControlAndWhitespace(rawStar);
@@ -1264,7 +1744,7 @@ export function parseReviewsQueryParams(
     }
   }
 
-  const rawLimit = searchParams.get('limit');
+  const rawLimit = getParam('limit');
   let limit = 50;
   if (rawLimit != null && trimEdgeControlAndWhitespace(rawLimit) !== '') {
     const parsedLimit = parseFiniteDecimalInput(rawLimit);
@@ -1278,7 +1758,7 @@ export function parseReviewsQueryParams(
     limit = parsedLimit;
   }
 
-  const rawCursor = searchParams.get('cursor');
+  const rawCursor = getParam('cursor');
   let cursor: ReviewKeysetCursor | null = null;
   if (rawCursor != null && trimEdgeControlAndWhitespace(rawCursor) !== '') {
     const parsedCursor = parseReviewCursor(rawCursor);
@@ -1288,8 +1768,7 @@ export function parseReviewsQueryParams(
     cursor = parsedCursor;
   }
 
-  const rawMasterId =
-    searchParams.get('masterProductId') ?? searchParams.get('productId');
+  const rawMasterId = getParam('masterProductId') ?? getParam('productId');
   const trimmedId =
     rawMasterId != null ? trimEdgeControlAndWhitespace(rawMasterId) : '';
   if (trimmedId !== '') {
@@ -1309,7 +1788,7 @@ export function parseReviewsQueryParams(
     };
   }
 
-  const rawSlug = searchParams.get('slug');
+  const rawSlug = getParam('slug');
   const trimmedSlug =
     rawSlug != null ? trimEdgeControlAndWhitespace(rawSlug) : '';
   if (trimmedSlug !== '') {
@@ -1388,13 +1867,15 @@ export function parseProductsFilterBounds(
   minPrice: number | undefined;
   maxPrice: number | undefined;
 } | null {
+  const getParam = resolveSearchParamsGet(searchParams);
+  if (!getParam) return null;
   const safeMaxBrands =
     typeof maxBrands === 'number' &&
     Number.isFinite(maxBrands) &&
     maxBrands >= 1
       ? Math.min(50, Math.floor(maxBrands))
       : 15;
-  const rawCategory = searchParams.get('category');
+  const rawCategory = getParam('category');
   const cleanedCategory =
     typeof rawCategory === 'string'
       ? trimEdgeControlAndWhitespace(rawCategory)
@@ -1406,7 +1887,7 @@ export function parseProductsFilterBounds(
   }
 
   const rawBrands = parseBoundedStringParam(
-    searchParams.get('brands') || searchParams.get('brand'),
+    getParam('brands') || getParam('brand'),
     400
   );
   let brands: string[] | undefined;
@@ -1439,9 +1920,9 @@ export function parseProductsFilterBounds(
   }
 
   const minPrice =
-    parseOptionalVndPriceParam(searchParams.get('minPrice')) ?? undefined;
+    parseOptionalVndPriceParam(getParam('minPrice')) ?? undefined;
   const maxPrice =
-    parseOptionalVndPriceParam(searchParams.get('maxPrice')) ?? undefined;
+    parseOptionalVndPriceParam(getParam('maxPrice')) ?? undefined;
   if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
     return null;
   }
@@ -1481,9 +1962,18 @@ export function parseCatalogLocationSectorFilters(
     readonly bankType?: string | null;
   }
 ): CatalogLocationSectorParseResult {
+  if (typeof categorySlug !== 'string') {
+    return { ok: false, error: 'Invalid category parameter' };
+  }
+  const safeRaw = isPlainRecord(raw) ? raw : null;
+  const rawProvince = safeRaw ? ownProp(safeRaw, 'province') : undefined;
+  const rawDistrict = safeRaw ? ownProp(safeRaw, 'district') : undefined;
+  const rawSector = safeRaw ? ownProp(safeRaw, 'sector') : undefined;
+  const rawBankType = safeRaw ? ownProp(safeRaw, 'bankType') : undefined;
+
   let provinceCode: string | null = null;
-  if (typeof raw.province === 'string') {
-    const trimmed = trimEdgeControlAndWhitespace(raw.province);
+  if (typeof rawProvince === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(rawProvince);
     if (trimmed.length > 0) {
       const cleaned = sanitizePlaceAdminCode(trimmed.toLowerCase());
       if (!cleaned) {
@@ -1494,8 +1984,8 @@ export function parseCatalogLocationSectorFilters(
   }
 
   let districtCode: string | null = null;
-  if (typeof raw.district === 'string') {
-    const trimmed = trimEdgeControlAndWhitespace(raw.district);
+  if (typeof rawDistrict === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(rawDistrict);
     if (trimmed.length > 0) {
       const cleaned = sanitizePlaceAdminCode(trimmed.toLowerCase());
       if (!cleaned) {
@@ -1506,8 +1996,8 @@ export function parseCatalogLocationSectorFilters(
   }
 
   let sectorSlug: string | null = null;
-  if (typeof raw.sector === 'string') {
-    const trimmed = trimEdgeControlAndWhitespace(raw.sector);
+  if (typeof rawSector === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(rawSector);
     if (trimmed.length > 0) {
       const lower = trimmed.toLowerCase();
       const cleaned = sanitizeRelationCategorySlug(trimmed);
@@ -1519,8 +2009,8 @@ export function parseCatalogLocationSectorFilters(
   }
 
   let bankType: BankTypeCode | null = null;
-  if (typeof raw.bankType === 'string') {
-    const trimmed = trimEdgeControlAndWhitespace(raw.bankType);
+  if (typeof rawBankType === 'string') {
+    const trimmed = trimEdgeControlAndWhitespace(rawBankType);
     if (trimmed.length > 0) {
       const cleaned = sanitizeBankType(trimmed);
       if (!cleaned) {
@@ -1576,6 +2066,19 @@ export function parseCatalogLocationSectorFilters(
   };
 }
 
+function sanitizeStringIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) continue;
+    const item = raw[i];
+    if (typeof item === 'string' && item.length > 0) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 /**
  * Resolves an intersected item-ID allowlist for active `province`/`district`,
  * `sector`, and/or `bankType` filters. Returns `undefined` when no filter is
@@ -1596,25 +2099,63 @@ export async function resolveCatalogLocationSectorItemIds(
     readonly getBankItemIdsByType?: (bankType: string) => Promise<string[]>;
   }
 ): Promise<string[] | undefined> {
-  if (!filters.provinceCode && !filters.sectorSlug && !filters.bankType) {
+  if (typeof categorySlug !== 'string' || !isPlainRecord(filters)) {
+    return undefined;
+  }
+  const rawProvinceCode = ownProp(filters, 'provinceCode');
+  const rawDistrictCode = ownProp(filters, 'districtCode');
+  const rawSectorSlug = ownProp(filters, 'sectorSlug');
+  const rawBankType = ownProp(filters, 'bankType');
+  const provinceCode =
+    typeof rawProvinceCode === 'string' && rawProvinceCode.length > 0
+      ? rawProvinceCode
+      : null;
+  const districtCode =
+    typeof rawDistrictCode === 'string' && rawDistrictCode.length > 0
+      ? rawDistrictCode
+      : null;
+  const sectorSlug =
+    typeof rawSectorSlug === 'string' && rawSectorSlug.length > 0
+      ? rawSectorSlug
+      : null;
+  const bankType =
+    typeof rawBankType === 'string' && rawBankType.length > 0
+      ? rawBankType
+      : null;
+
+  if (!provinceCode && !sectorSlug && !bankType) {
     return undefined;
   }
 
   const readPlaceIds =
-    deps?.getPlaceItemIdsByLocation ?? getPlaceItemIdsByLocation;
-  const readChainIds = deps?.getChainItemIdsBySector ?? getChainItemIdsBySector;
-  const readBankIds = deps?.getBankItemIdsByType ?? getBankItemIdsByType;
+    resolveObjectMethod<
+      (
+        categorySlug: string,
+        provinceCode: string,
+        districtCode?: string | null
+      ) => Promise<string[]>
+    >(deps, 'getPlaceItemIdsByLocation') ?? getPlaceItemIdsByLocation;
+  const readChainIds =
+    resolveObjectMethod<(sectorSlug: string) => Promise<string[]>>(
+      deps,
+      'getChainItemIdsBySector'
+    ) ?? getChainItemIdsBySector;
+  const readBankIds =
+    resolveObjectMethod<(bankType: string) => Promise<string[]>>(
+      deps,
+      'getBankItemIdsByType'
+    ) ?? getBankItemIdsByType;
 
-  const locationIdsPromise: Promise<string[] | undefined> = filters.provinceCode
+  const locationIdsPromise: Promise<string[] | undefined> = provinceCode
     ? isPlaceCategorySlug(categorySlug)
-      ? readPlaceIds(categorySlug, filters.provinceCode, filters.districtCode)
+      ? Promise.resolve(
+          readPlaceIds(categorySlug, provinceCode, districtCode)
+        ).then(sanitizeStringIdList)
       : Promise.all(
           ALL_PLACE_CATEGORY_SLUGS.map((placeCategory) =>
-            readPlaceIds(
-              placeCategory,
-              filters.provinceCode!,
-              filters.districtCode
-            )
+            Promise.resolve(
+              readPlaceIds(placeCategory, provinceCode, districtCode)
+            ).then(sanitizeStringIdList)
           )
         ).then((lists) => {
           const merged = new Set<string>();
@@ -1627,12 +2168,12 @@ export async function resolveCatalogLocationSectorItemIds(
         })
     : Promise.resolve(undefined);
 
-  const sectorIdsPromise: Promise<string[] | undefined> = filters.sectorSlug
-    ? readChainIds(filters.sectorSlug)
+  const sectorIdsPromise: Promise<string[] | undefined> = sectorSlug
+    ? Promise.resolve(readChainIds(sectorSlug)).then(sanitizeStringIdList)
     : Promise.resolve(undefined);
 
-  const bankTypeIdsPromise: Promise<string[] | undefined> = filters.bankType
-    ? readBankIds(filters.bankType)
+  const bankTypeIdsPromise: Promise<string[] | undefined> = bankType
+    ? Promise.resolve(readBankIds(bankType)).then(sanitizeStringIdList)
     : Promise.resolve(undefined);
 
   const [locationIds, sectorIds, bankTypeIds] = await Promise.all([

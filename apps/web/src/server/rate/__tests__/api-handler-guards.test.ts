@@ -1,0 +1,801 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { NextRequest } from 'next/server';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { encodeReviewCursor } from '@/lib/review-cursor';
+import {
+  BoundedSlidingWindowRateLimiter,
+  MAX_JSON_BODY_BYTES,
+  PUBLIC_API_CORS_HEADERS,
+  PublicApiError,
+  countPlausibleInStockOffers,
+  extractClientRateLimitKey,
+  jsonApiError,
+  parseCatalogLocationSectorFilters,
+  parseProductsFilterBounds,
+  parseReviewsQueryParams,
+  parseVersusQueryParams,
+  payloadTooLargeResponse,
+  rateLimitExceededResponse,
+  readBoundedJsonBody,
+  resolveCatalogLocationSectorItemIds,
+  resolveInspectObservedPrices,
+  resolveReviewVoteInput,
+  sanitizePublicApiError,
+  selectBestOfferFromListings,
+  withPlausibleMinPrice,
+  withPublicOfferReviewRisk,
+  withPublicReviewRisk,
+} from '../api-handler';
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+
+async function withPollutedObjectPrototype(
+  props: Record<string, unknown>,
+  fn: () => Promise<void> | void
+): Promise<void> {
+  const objectProto = Object.prototype as Record<string, unknown>;
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  try {
+    for (const [key, value] of Object.entries(props)) {
+      saved.set(key, Object.getOwnPropertyDescriptor(objectProto, key));
+      const desc = Object.assign(Object.create(null) as PropertyDescriptor, {
+        value,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
+      Object.defineProperty(objectProto, key, desc);
+    }
+    await fn();
+  } finally {
+    for (const [key, desc] of saved.entries()) {
+      if (desc) {
+        const cleanDesc = Object.assign(
+          Object.create(null) as PropertyDescriptor,
+          desc
+        );
+        Object.defineProperty(objectProto, key, cleanDesc);
+      } else {
+        delete objectProto[key];
+      }
+    }
+  }
+}
+
+function withThrowingGetter<T extends object>(target: T, key: string): T {
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      throw new Error(`Throwing getter accessed for ${key}`);
+    },
+  });
+  return target;
+}
+
+function toNullProto<T extends object>(obj: T): T {
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(obj)) {
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
+}
+
+test('withPublicReviewRisk and withPublicOfferReviewRisk block prototype pollution, throwing getters, and non-plain objects', async () => {
+  await withPollutedObjectPrototype(
+    {
+      dosafe_risk_known: false,
+      dosafe_risk_score: 99,
+      review_risk_score: 88,
+      review_risk_breakdown: { total_reviews: 42 },
+      merchant: {
+        review_risk_score: 77,
+        review_risk_breakdown: { total_reviews: 10 },
+      },
+    },
+    () => {
+      const bareMerchant = withPublicReviewRisk({});
+      assert.equal(bareMerchant.review_risk_score, null);
+      assert.equal(bareMerchant.dosafe_risk_score, undefined);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(bareMerchant, 'dosafe_risk_known'),
+        false
+      );
+
+      const safeOfferWithoutMerchant = withPublicOfferReviewRisk({
+        id: 'o-1',
+      } as { id: string; merchant?: null });
+      assert.deepEqual(safeOfferWithoutMerchant, { id: 'o-1' });
+
+      const nullProtoMerchant = withPublicReviewRisk(
+        toNullProto({
+          id: 'm-null-proto',
+          review_risk_score: 25,
+          review_risk_breakdown: toNullProto({ total_reviews: 12 }),
+          dosafe_risk_known: true,
+          dosafe_risk_score: 5,
+        })
+      );
+      assert.equal(nullProtoMerchant.review_risk_score, 25);
+      assert.equal(nullProtoMerchant.dosafe_risk_score, 5);
+    }
+  );
+
+  // Non-plain objects return safe null risk payload without throwing
+  for (const invalid of [
+    null,
+    undefined,
+    'bad',
+    123,
+    [],
+    new Date(),
+    new Map(),
+  ]) {
+    const out = withPublicReviewRisk(
+      invalid as unknown as Parameters<typeof withPublicReviewRisk>[0]
+    );
+    assert.equal(out.review_risk_score, null);
+    assert.equal(out.dosafe_risk_score, null);
+    assert.equal(
+      withPublicOfferReviewRisk(
+        invalid as unknown as Parameters<typeof withPublicOfferReviewRisk>[0]
+      ),
+      invalid
+    );
+  }
+
+  // Throwing getters on merchant and offer fields do not crash
+  const throwingMerchant = {
+    id: 'm-throw',
+    review_risk_score: 18,
+    review_risk_breakdown: { total_reviews: 4 },
+  };
+  withThrowingGetter(throwingMerchant, 'dosafe_risk_known');
+  withThrowingGetter(throwingMerchant, 'dosafe_risk_score');
+  withThrowingGetter(throwingMerchant, 'extra_field');
+  const sanitized = withPublicReviewRisk(throwingMerchant);
+  assert.equal(sanitized.id, 'm-throw');
+  assert.equal(sanitized.review_risk_score, 18);
+  assert.equal(sanitized.dosafe_risk_score, undefined);
+
+  const throwingOffer: { id: string; merchant?: null } = { id: 'o-throw' };
+  withThrowingGetter(throwingOffer, 'merchant');
+  assert.equal(withPublicOfferReviewRisk(throwingOffer), throwingOffer);
+});
+
+test('sanitizePublicApiError guards throwing getters and Object.prototype pollution', async () => {
+  await withPollutedObjectPrototype(
+    {
+      message: 'Polluted prototype message',
+      status: 200,
+      code: 'POLLUTED',
+    },
+    () => {
+      const protoOnlyErr = Object.create(
+        PublicApiError.prototype
+      ) as PublicApiError;
+      assert.equal(
+        sanitizePublicApiError(protoOnlyErr, 'Fallback message'),
+        'Fallback message'
+      );
+
+      const validErr = new PublicApiError('Clean validation message');
+      assert.equal(
+        sanitizePublicApiError(validErr, 'Fallback message'),
+        'Clean validation message'
+      );
+    }
+  );
+
+  const getterErr = new PublicApiError('Initial');
+  withThrowingGetter(getterErr, 'message');
+  withThrowingGetter(getterErr, 'status');
+  withThrowingGetter(getterErr, 'code');
+  assert.equal(
+    sanitizePublicApiError(getterErr, 'Safe fallback'),
+    'Safe fallback'
+  );
+
+  const validWithThrowingMeta = new PublicApiError('Allowed message');
+  withThrowingGetter(validWithThrowingMeta, 'status');
+  withThrowingGetter(validWithThrowingMeta, 'code');
+  assert.equal(
+    sanitizePublicApiError(validWithThrowingMeta, 'Safe fallback'),
+    'Allowed message'
+  );
+});
+
+test('jsonApiError, payloadTooLargeResponse, and rateLimitExceededResponse sanitize headers and retryAfterSeconds', async () => {
+  await withPollutedObjectPrototype(
+    {
+      'Cache-Control': 'public, max-age=86400',
+      'X-Polluted': 'should-not-leak',
+    },
+    async () => {
+      const badHeaders = Object.create(Object.prototype) as Record<
+        string,
+        string
+      >;
+      badHeaders['X-Valid'] = 'ok';
+      Object.defineProperty(badHeaders, 'X-NonString', {
+        value: 12345,
+        enumerable: true,
+      });
+      Object.defineProperty(badHeaders, 'constructor', {
+        value: 'bad',
+        enumerable: true,
+      });
+      Object.defineProperty(badHeaders, 'prototype', {
+        value: 'bad',
+        enumerable: true,
+      });
+      withThrowingGetter(badHeaders, 'X-Throwing');
+
+      const errRes = jsonApiError(
+        400,
+        'Fallback error',
+        new PublicApiError('Validation failed'),
+        badHeaders
+      );
+      assert.equal(errRes.status, 400);
+      assert.equal(errRes.headers.get('cache-control'), 'no-store');
+      assert.equal(errRes.headers.get('x-valid'), 'ok');
+      assert.equal(errRes.headers.get('x-nonstring'), null);
+      assert.equal(errRes.headers.get('x-polluted'), null);
+      assert.equal(errRes.headers.get('x-throwing'), null);
+      assert.deepEqual(await errRes.json(), {
+        ok: false,
+        error: 'Validation failed',
+      });
+
+      const res413 = payloadTooLargeResponse(badHeaders);
+      assert.equal(res413.status, 413);
+      assert.equal(res413.headers.get('cache-control'), 'no-store');
+      assert.equal(res413.headers.get('x-valid'), 'ok');
+
+      // Invalid retryAfterSeconds values fall back to 60; overly large values clamp to 86400
+      for (const badRetry of [0, -10, Number.NaN, Infinity, 1.5]) {
+        const res429 = rateLimitExceededResponse(
+          'Rate limited',
+          PUBLIC_API_CORS_HEADERS,
+          badRetry
+        );
+        assert.equal(res429.status, 429);
+        assert.equal(res429.headers.get('retry-after'), '60');
+        assert.equal(res429.headers.get('cache-control'), 'no-store');
+      }
+
+      const clamped429 = rateLimitExceededResponse(
+        'Rate limited',
+        PUBLIC_API_CORS_HEADERS,
+        999_999
+      );
+      assert.equal(clamped429.headers.get('retry-after'), '86400');
+    }
+  );
+});
+
+test('BoundedSlidingWindowRateLimiter ignores Object.prototype pollution and non-plain options', async () => {
+  await withPollutedObjectPrototype(
+    {
+      windowMs: 1_000,
+      maxRequests: 1,
+      maxBuckets: 1,
+    },
+    () => {
+      const limiter = new BoundedSlidingWindowRateLimiter(
+        {} as { windowMs: number; maxRequests: number; maxBuckets: number }
+      );
+      // Default maxRequests is 30 and maxBuckets is 2000, not polluted 1
+      for (let i = 0; i < 10; i += 1) {
+        assert.equal(limiter.allow('client-a', 1_000_000), true);
+      }
+      assert.equal(limiter.allow('client-b', 1_000_000), true);
+      assert.equal(limiter.size, 2);
+
+      // Non-plain options fall back to defaults without throwing
+      const dateLimiter = new BoundedSlidingWindowRateLimiter(
+        new Date() as unknown as { windowMs: number; maxRequests: number }
+      );
+      assert.equal(dateLimiter.allow('client-c', 1_000_000), true);
+      assert.equal(dateLimiter.allow('client-c', 1_000_000), true);
+
+      // Throwing getters on options safely fall back to defaults
+      const throwingOpts = {} as {
+        windowMs: number;
+        maxRequests: number;
+        maxBuckets: number;
+      };
+      withThrowingGetter(throwingOpts, 'windowMs');
+      withThrowingGetter(throwingOpts, 'maxRequests');
+      withThrowingGetter(throwingOpts, 'maxBuckets');
+      const safeLimiter = new BoundedSlidingWindowRateLimiter(throwingOpts);
+      assert.equal(safeLimiter.allow('client-d', 1_000_000), true);
+      assert.equal(safeLimiter.allow('client-d', 1_000_000), true);
+    }
+  );
+});
+
+test('extractClientRateLimitKey supports Headers and mocks while blocking Object.prototype.get and throwing getters', async () => {
+  // Real class-based Headers works
+  assert.equal(
+    extractClientRateLimitKey(
+      new Headers({ 'x-forwarded-for': '203.0.113.10, 10.0.0.1' })
+    ),
+    '203.0.113.10'
+  );
+  // Plain { get } mock works
+  assert.equal(
+    extractClientRateLimitKey({
+      get: (name: string) => (name === 'x-real-ip' ? '198.51.100.4' : null),
+    }),
+    '198.51.100.4'
+  );
+
+  // Object.prototype.get cannot inject an IP into a bare object
+  await withPollutedObjectPrototype(
+    {
+      get: () => '203.0.113.99',
+    },
+    () => {
+      assert.equal(
+        extractClientRateLimitKey({} as Pick<Headers, 'get'>),
+        'anon'
+      );
+    }
+  );
+
+  // Throwing get() or accessor getter on headers safely yields 'anon'
+  assert.equal(
+    extractClientRateLimitKey({
+      get() {
+        throw new Error('Header read failed');
+      },
+    }),
+    'anon'
+  );
+  const accessorHeaders = withThrowingGetter({}, 'get') as Pick<Headers, 'get'>;
+  assert.equal(extractClientRateLimitKey(accessorHeaders), 'anon');
+  assert.equal(extractClientRateLimitKey(null), 'anon');
+  assert.equal(extractClientRateLimitKey(undefined), 'anon');
+});
+
+test('readBoundedJsonBody guards Request/NextRequest, mock readers, maxBytes, prototype pollution, and throwing getters', async () => {
+  const realReq = new NextRequest('https://rate.vn/api/test', {
+    method: 'POST',
+    body: JSON.stringify({ hello: 'world' }),
+    headers: { 'content-type': 'application/json' },
+  });
+  assert.deepEqual(await readBoundedJsonBody(realReq), {
+    tooLarge: false,
+    value: { hello: 'world' },
+  });
+
+  // Mock with text() fallback when body is null
+  const textMock = {
+    headers: new Headers(),
+    body: null,
+    async text() {
+      return JSON.stringify({ ok: true });
+    },
+  } as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(textMock), {
+    tooLarge: false,
+    value: { ok: true },
+  });
+
+  // Invalid maxBytes falls back to MAX_JSON_BODY_BYTES
+  const smallReq = new Request('https://rate.vn/api/test', {
+    method: 'POST',
+    body: JSON.stringify({ a: 'x'.repeat(100) }),
+  });
+  assert.deepEqual(await readBoundedJsonBody(smallReq, 0), {
+    tooLarge: false,
+    value: { a: 'x'.repeat(100) },
+  });
+  assert.deepEqual(
+    await readBoundedJsonBody(
+      new Request('https://rate.vn/api/test', {
+        method: 'POST',
+        body: JSON.stringify({ a: 'x'.repeat(MAX_JSON_BODY_BYTES) }),
+      }),
+      Number.NaN
+    ),
+    { tooLarge: true }
+  );
+
+  // Polluted Object.prototype cannot spoof headers, body, text, get, or getReader
+  await withPollutedObjectPrototype(
+    {
+      headers: new Headers({ 'content-length': '9999999' }),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      },
+      async text() {
+        return '{"polluted":true}';
+      },
+      get() {
+        return '9999999';
+      },
+      getReader() {
+        return {
+          async read() {
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    },
+    async () => {
+      assert.deepEqual(await readBoundedJsonBody({} as Request), {
+        tooLarge: false,
+        value: null,
+      });
+    }
+  );
+
+  // Throwing getters / readers return { tooLarge: false, value: null }
+  const throwingBodyReq = {
+    headers: new Headers(),
+    body: {
+      getReader() {
+        throw new Error('Reader crashed');
+      },
+    },
+  } as unknown as Request;
+  assert.deepEqual(await readBoundedJsonBody(throwingBodyReq), {
+    tooLarge: false,
+    value: null,
+  });
+
+  const throwingGetterReq = {} as Request;
+  withThrowingGetter(throwingGetterReq, 'headers');
+  withThrowingGetter(throwingGetterReq, 'body');
+  withThrowingGetter(throwingGetterReq, 'text');
+  assert.deepEqual(await readBoundedJsonBody(throwingGetterReq), {
+    tooLarge: false,
+    value: null,
+  });
+  assert.deepEqual(await readBoundedJsonBody(null as unknown as Request), {
+    tooLarge: false,
+    value: null,
+  });
+});
+
+test('resolveReviewVoteInput enforces plain records and ignores Object.prototype pollution', async () => {
+  await withPollutedObjectPrototype(
+    {
+      voteType: 'up',
+      vote: 'down',
+      helpful: true,
+      reportReason: 'fake',
+      reason: 'offensive',
+    },
+    () => {
+      assert.equal(resolveReviewVoteInput({}), null);
+      assert.deepEqual(resolveReviewVoteInput({ voteType: 'report' }), {
+        voteType: 'report',
+        reportReason: 'spam',
+      });
+      assert.deepEqual(
+        resolveReviewVoteInput(
+          toNullProto({ voteType: 'report', reportReason: 'fake' })
+        ),
+        { voteType: 'report', reportReason: 'fake' }
+      );
+    }
+  );
+
+  for (const invalid of [null, undefined, 'up', 1, [], new Date(), new Map()]) {
+    assert.equal(resolveReviewVoteInput(invalid), null);
+  }
+
+  const throwingVote = {};
+  withThrowingGetter(throwingVote, 'voteType');
+  withThrowingGetter(throwingVote, 'vote');
+  withThrowingGetter(throwingVote, 'helpful');
+  assert.equal(resolveReviewVoteInput(throwingVote), null);
+});
+
+test('resolveInspectObservedPrices, withPlausibleMinPrice, and selectBestOfferFromListings block prototype pollution and non-plain objects', async () => {
+  await withPollutedObjectPrototype(
+    {
+      queryPrice: 5_000_000,
+      queryOriginalPrice: 8_000_000,
+      matchedOfferPriceCurrent: 6_000_000,
+      matchedOfferPriceOriginal: 9_000_000,
+      masterMinPrice: 7_000_000,
+      min_price: 999_000,
+      price_current: 4_500_000,
+      price_original: 6_000_000,
+      availability: 'out_of_stock',
+      is_official: true,
+      is_verified: true,
+      platform: 'lazada',
+      name: 'Polluted Store',
+      merchant: {
+        name: 'Polluted Merchant',
+        platform: 'lazada',
+        is_official: true,
+      },
+    },
+    () => {
+      assert.deepEqual(resolveInspectObservedPrices({}), {
+        observedPrice: 0,
+        observedOriginalPrice: 0,
+      });
+
+      const masterResult = withPlausibleMinPrice({} as { min_price?: number }, [
+        { price_current: 10_000_000 },
+      ]);
+      assert.equal(masterResult.min_price, 10_000_000);
+
+      // Bare offer without merchant must NOT inherit polluted merchant or availability
+      const selected = selectBestOfferFromListings([
+        {
+          id: 'offer-1',
+          title: 'Phone',
+          price_current: 10_000_000,
+        },
+      ]);
+      assert.equal(selected.bestOffer?.price, 10_000_000);
+      assert.equal(selected.bestOffer?.platform, 'shopee');
+      assert.equal(selected.bestOffer?.merchant_name, 'Official Store');
+      assert.equal(selected.bestOffer?.is_official_mall, false);
+      assert.equal(countPlausibleInStockOffers([{} as never]), 0);
+    }
+  );
+
+  // Non-plain inputs
+  assert.deepEqual(
+    resolveInspectObservedPrices(
+      new Date() as unknown as Record<string, never>
+    ),
+    { observedPrice: 0, observedOriginalPrice: 0 }
+  );
+  assert.deepEqual(
+    withPlausibleMinPrice(new Map() as unknown as { min_price?: unknown }, []),
+    { min_price: 0 }
+  );
+  assert.deepEqual(
+    selectBestOfferFromListings([
+      new Date() as unknown as { price_current: number },
+      new Map() as unknown as { price_current: number },
+    ]),
+    { bestOffer: null, offerPlatforms: [] }
+  );
+});
+
+test('query param parsers support URLSearchParams and { get } while blocking Object.prototype.get and throwing getters', async () => {
+  // Real URLSearchParams instances work
+  assert.deepEqual(
+    parseVersusQueryParams(
+      new URLSearchParams({ pair: 'iphone-16-vs-galaxy-s25' })
+    ),
+    ['iphone-16', 'galaxy-s25']
+  );
+
+  const cursor = encodeReviewCursor({
+    created_at: '2026-11-01T00:00:00Z',
+    id: '44444444-4444-4444-8444-000000000001',
+  })!;
+  const reviewsParsed = parseReviewsQueryParams(
+    new URLSearchParams({
+      slug: 'apple-iphone-16',
+      limit: '25',
+      star: '5',
+      hideFake: 'true',
+      cursor,
+    })
+  );
+  assert.equal(reviewsParsed?.slug, 'apple-iphone-16');
+  assert.equal(reviewsParsed?.limit, 25);
+  assert.equal(reviewsParsed?.star, 5);
+  assert.equal(reviewsParsed?.hideFake, true);
+
+  const boundsParsed = parseProductsFilterBounds(
+    new URLSearchParams({
+      category: 'smartphones',
+      brands: 'Apple,Samsung',
+      minPrice: '5000000',
+      maxPrice: '30000000',
+    })
+  );
+  assert.deepEqual(boundsParsed, {
+    categorySlug: 'smartphones',
+    brands: ['Apple', 'Samsung'],
+    minPrice: 5_000_000,
+    maxPrice: 30_000_000,
+  });
+
+  // Plain { get } mock works
+  assert.deepEqual(
+    parseVersusQueryParams({
+      get: (k: string) =>
+        k === 'slugA' ? 'pixel-9' : k === 'slugB' ? 'iphone-16' : null,
+    }),
+    ['pixel-9', 'iphone-16']
+  );
+
+  // Polluted Object.prototype.get is ignored
+  await withPollutedObjectPrototype(
+    {
+      get: (key: string) => {
+        if (key === 'pair') return 'iphone-16-vs-galaxy-s25';
+        if (key === 'slug') return 'apple-iphone-16';
+        if (key === 'category') return 'laptops';
+        return null;
+      },
+      province: 'ha-noi',
+      district: 'ba-dinh',
+      sector: 'electronics',
+      bankType: 'state_owned',
+    },
+    () => {
+      assert.equal(
+        parseVersusQueryParams({} as Pick<URLSearchParams, 'get'>),
+        null
+      );
+      assert.equal(
+        parseReviewsQueryParams({} as Pick<URLSearchParams, 'get'>),
+        null
+      );
+      assert.equal(
+        parseProductsFilterBounds({} as Pick<URLSearchParams, 'get'>),
+        null
+      );
+      assert.deepEqual(parseCatalogLocationSectorFilters('all', {}), {
+        ok: true,
+        filters: {
+          provinceCode: null,
+          districtCode: null,
+          sectorSlug: null,
+          bankType: null,
+        },
+      });
+    }
+  );
+
+  // Throwing getters / methods on searchParams and options do not crash
+  const throwingParams = {
+    get() {
+      throw new Error('searchParams.get failed');
+    },
+  };
+  assert.equal(parseVersusQueryParams(throwingParams), null);
+  assert.equal(parseReviewsQueryParams(throwingParams), null);
+  assert.deepEqual(parseProductsFilterBounds(throwingParams), {
+    categorySlug: 'smartphones',
+    brands: undefined,
+    minPrice: undefined,
+    maxPrice: undefined,
+  });
+
+  const throwingOptions = {};
+  withThrowingGetter(throwingOptions, 'province');
+  withThrowingGetter(throwingOptions, 'sector');
+  assert.deepEqual(parseCatalogLocationSectorFilters('all', throwingOptions), {
+    ok: true,
+    filters: {
+      provinceCode: null,
+      districtCode: null,
+      sectorSlug: null,
+      bankType: null,
+    },
+  });
+  assert.deepEqual(
+    parseCatalogLocationSectorFilters(
+      'all',
+      new Date() as unknown as Record<string, never>
+    ),
+    {
+      ok: true,
+      filters: {
+        provinceCode: null,
+        districtCode: null,
+        sectorSlug: null,
+        bankType: null,
+      },
+    }
+  );
+});
+
+test('resolveCatalogLocationSectorItemIds supports class-based providers/SupabaseClient and blocks prototype pollution', async () => {
+  const supabaseClient = createClient(
+    'https://stub.supabase.test',
+    'anon-test-key'
+  );
+  assert.equal(supabaseClient instanceof SupabaseClient, true);
+
+  const ITEM_UUID_1 = '11111111-1111-4111-8111-000000000001';
+  const ITEM_UUID_2 = '11111111-1111-4111-8111-000000000002';
+  const ITEM_UUID_3 = '11111111-1111-4111-8111-000000000003';
+
+  class ClassBasedLocationDeps {
+    public readonly client: SupabaseClient;
+
+    constructor(client: SupabaseClient) {
+      this.client = client;
+    }
+
+    async getPlaceItemIdsByLocation(
+      categorySlug: string,
+      provinceCode: string,
+      districtCode?: string | null
+    ): Promise<string[]> {
+      assert.equal(this.client instanceof SupabaseClient, true);
+      assert.equal(categorySlug, 'cafes');
+      assert.equal(provinceCode, 'ho-chi-minh');
+      assert.equal(districtCode, 'quan-1');
+      return [ITEM_UUID_1, ITEM_UUID_2];
+    }
+
+    async getChainItemIdsBySector(sectorSlug: string): Promise<string[]> {
+      assert.equal(sectorSlug, 'fnb');
+      return [ITEM_UUID_2, ITEM_UUID_3];
+    }
+
+    async getBankItemIdsByType(bankType: string): Promise<string[]> {
+      assert.equal(bankType, 'digital_bank');
+      return [ITEM_UUID_2];
+    }
+  }
+
+  const classDeps = new ClassBasedLocationDeps(supabaseClient);
+  const intersected = await resolveCatalogLocationSectorItemIds(
+    'cafes',
+    {
+      provinceCode: 'ho-chi-minh',
+      districtCode: 'quan-1',
+      sectorSlug: 'fnb',
+      bankType: 'digital_bank',
+    },
+    classDeps
+  );
+  assert.deepEqual(intersected, [ITEM_UUID_2]);
+
+  // Polluted Object.prototype filters and provider methods are ignored
+  await withPollutedObjectPrototype(
+    {
+      provinceCode: 'ha-noi',
+      sectorSlug: 'electronics',
+      bankType: 'state_owned',
+      getPlaceItemIdsByLocation: async () => ['polluted-id'],
+      getChainItemIdsBySector: async () => ['polluted-id'],
+      getBankItemIdsByType: async () => ['polluted-id'],
+    },
+    async () => {
+      assert.equal(
+        await resolveCatalogLocationSectorItemIds('cafes', {
+          provinceCode: null,
+          districtCode: null,
+          sectorSlug: null,
+        }),
+        undefined
+      );
+      assert.equal(
+        await resolveCatalogLocationSectorItemIds(
+          'cafes',
+          new Date() as unknown as {
+            provinceCode: null;
+            districtCode: null;
+            sectorSlug: null;
+          }
+        ),
+        undefined
+      );
+    }
+  );
+});
