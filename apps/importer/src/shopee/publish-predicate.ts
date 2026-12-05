@@ -221,12 +221,19 @@ function readSeedModelKey(seed: unknown): string | null {
 /** The spec groups a seed fills (metadata keys and unset groups excluded). */
 function filledSpecGroups(seed: unknown): string[] {
   if (readSeedModelKey(seed) === null) return [];
-  const rawSpecs = ownProp(seed, 'specifications');
-  if (!isPlainRecord(rawSpecs)) return [];
+  const rawSpecs = readOwnPropStrict(seed, 'specifications');
+  if (rawSpecs === OWN_PROP_THREW || !isPlainRecord(rawSpecs)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(rawSpecs);
+  } catch {
+    return [];
+  }
   const groups: string[] = [];
-  for (const key of Object.keys(rawSpecs)) {
+  for (const key of keys) {
     if (isUnsafeObjectKey(key) || NON_GROUP_SPEC_KEYS.has(key)) continue;
-    const value = ownProp(rawSpecs, key);
+    const value = readOwnPropStrict(rawSpecs, key);
+    if (value === OWN_PROP_THREW) return [];
     if (value !== undefined && value !== null) {
       groups.push(key);
     }
@@ -238,12 +245,20 @@ function filledSpecGroups(seed: unknown): string[] {
 export function unsourcedSpecGroups(seed: SeedProvenance): string[] {
   const groups = filledSpecGroups(seed);
   if (groups.length === 0) return [];
-  const rawSources = ownProp(seed, 'sources');
+  const rawSources = readOwnPropStrict(seed, 'sources');
+  if (rawSources === OWN_PROP_THREW) return groups;
   const urlPaths: string[] = [];
   if (isPlainRecord(rawSources)) {
-    for (const path of Object.keys(rawSources)) {
+    let paths: string[];
+    try {
+      paths = Object.keys(rawSources);
+    } catch {
+      return groups;
+    }
+    for (const path of paths) {
       if (isUnsafeObjectKey(path)) continue;
-      const url = ownProp(rawSources, path);
+      const url = readOwnPropStrict(rawSources, path);
+      if (url === OWN_PROP_THREW) return groups;
       if (isHttpsUrl(url)) {
         urlPaths.push(path);
       }

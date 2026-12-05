@@ -229,6 +229,15 @@ test('unsourcedSpecGroups and isFullySourcedSeed ignore Object.prototype polluti
   };
   assert.equal(isFullySourcedSeed(throwingSpecProp as unknown as SeedProvenance), false);
 
+  // Mixed valid sourced group + throwing getter group must fail closed.
+  const mixedThrowingSpecProp = {
+    model_key: 'acme:phone:128gb',
+    specifications: throwingGetterObject('display', { camera: { main_mp: 48 } }),
+    sources: { camera: SPEC_URL },
+  };
+  assert.deepEqual(unsourcedSpecGroups(mixedThrowingSpecProp as unknown as SeedProvenance), []);
+  assert.equal(isFullySourcedSeed(mixedThrowingSpecProp as unknown as SeedProvenance), false);
+
   const throwingSourceProp = {
     model_key: 'acme:phone:128gb',
     specifications: { display: { size_inch: 6.1 } },
@@ -238,6 +247,41 @@ test('unsourcedSpecGroups and isFullySourcedSeed ignore Object.prototype polluti
     'display',
   ]);
   assert.equal(isFullySourcedSeed(throwingSourceProp as unknown as SeedProvenance), false);
+
+  const mixedThrowingSourceProp = {
+    model_key: 'acme:phone:128gb',
+    specifications: { camera: { main_mp: 48 } },
+    sources: throwingGetterObject('display', { camera: SPEC_URL }),
+  };
+  assert.deepEqual(unsourcedSpecGroups(mixedThrowingSourceProp as unknown as SeedProvenance), [
+    'camera',
+  ]);
+  assert.equal(isFullySourcedSeed(mixedThrowingSourceProp as unknown as SeedProvenance), false);
+
+  // Proxy with throwing ownKeys trap on specifications or sources must fail closed.
+  const throwingOwnKeysProxy = new Proxy(
+    {},
+    {
+      ownKeys() {
+        throw new Error('ownKeys boom');
+      },
+    }
+  );
+  const proxySpecsSeed = {
+    model_key: 'acme:phone:128gb',
+    specifications: throwingOwnKeysProxy,
+    sources: { camera: SPEC_URL },
+  };
+  assert.deepEqual(unsourcedSpecGroups(proxySpecsSeed as unknown as SeedProvenance), []);
+  assert.equal(isFullySourcedSeed(proxySpecsSeed as unknown as SeedProvenance), false);
+
+  const proxySourcesSeed = {
+    model_key: 'acme:phone:128gb',
+    specifications: { camera: { main_mp: 48 } },
+    sources: throwingOwnKeysProxy,
+  };
+  assert.deepEqual(unsourcedSpecGroups(proxySourcesSeed as unknown as SeedProvenance), ['camera']);
+  assert.equal(isFullySourcedSeed(proxySourcesSeed as unknown as SeedProvenance), false);
 });
 
 test('isSourcedSeedModelKey guards unsafe keys, non-arrays, sparse arrays, and prototype pollution', () => {
