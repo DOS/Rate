@@ -1,12 +1,12 @@
 import { contentLang } from '@/lib/content-lang';
-import { localizedSpecValue } from '@/lib/spec-localizer';
+import { localizeKeySpecText } from '@/lib/key-spec-text';
 
 /**
  * Marketplace or crawler text, marked `lang="vi"` when it is Vietnamese on a
  * page in another locale (DOS/Rate#699). Renders the bare text otherwise.
  *
  * With `spec`, the text is a specification value and is first put in the
- * page's language by the spec localizer (DOS/Rate#2633); the stored value is
+ * page's language by the small key-spec localizer (DOS/Rate#2633); the stored value is
  * unchanged and an unknown phrase keeps its original text.
  */
 export default function ContentText({
@@ -23,7 +23,7 @@ export default function ContentText({
   spec?: boolean;
 }) {
   if (spec && typeof text === 'string') {
-    const shown = localizedSpecValue(text, locale);
+    const shown = localizeKeySpecText(text, locale);
     const specLang = knownLang ?? shown.lang;
     return specLang ? (
       <span lang={specLang}>{shown.text}</span>

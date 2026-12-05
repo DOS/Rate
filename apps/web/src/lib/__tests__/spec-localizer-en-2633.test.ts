@@ -6,11 +6,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ContentText from '../../components/elementary/ContentText';
 import { isVietnamese } from '../content-lang';
-import {
-  localizeSpecValue,
-  localizedSpecValue,
-  stripSourceMarkup,
-} from '../spec-localizer';
+import { localizeKeySpecText, stripSourceMarkup } from '../key-spec-text';
+import { localizeSpecValue, localizedSpecValue } from '../spec-localizer';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -126,9 +123,54 @@ function main() {
     '<span lang="vi">Chính hãng</span>'
   );
 
+  // A value the maps do not fully cover stays whole as stored (PO review).
+  for (const mixed of [
+    'Sạc nhanh 45W, pin trâu',
+    '5000 mAh, sạc nhanh 45W, pin trâu',
+    'Loa kép, màn hình gập kiểu vỏ sò',
+  ]) {
+    assert.equal(localizeSpecValue(mixed, 'en'), mixed, mixed);
+    assert.deepEqual(localizeKeySpecText(mixed, 'en'), {
+      text: mixed,
+      lang: 'vi',
+    });
+  }
+  // A decimal comma next to a translated unit reads as a point in en.
+  assert.equal(
+    localizeSpecValue('xem video đến 1,5 giờ', 'en'),
+    'video playback up to 1.5 hours'
+  );
+  assert.equal(localizeKeySpecText('1,5 giờ', 'en').text, '1.5 hours');
+  assert.equal(localizeSpecValue('1,5 giờ', 'vi'), '1,5 giờ');
+
+  // The client-safe key-spec path agrees with the full localizer on the
+  // phrases it covers.
+  assert.deepEqual(localizeKeySpecText('45W có dây', 'en'), {
+    text: '45W wired',
+  });
+  assert.deepEqual(localizeKeySpecText('45W có dây', 'vi'), {
+    text: '45W có dây',
+  });
+  assert.deepEqual(localizeKeySpecText('Chính hãng', 'en'), {
+    text: 'Chính hãng',
+    lang: 'vi',
+  });
+  for (const [vi, en] of CASES) {
+    if (/\[link-removed\]/.test(vi) || !/(nhân|dây|giờ|phút|sạc)/i.test(vi))
+      continue;
+    assert.equal(localizeKeySpecText(vi, 'en').text, en, vi);
+  }
+
+  // Client components import ContentText, so it must not pull the whole spec
+  // table into their bundles: the product page has a phone budget
+  // (e2e/perf-budget.spec.ts).
+  const read = (rel: string) => readFileSync(join(here, rel), 'utf8');
+  const contentText = read('../../components/elementary/ContentText.tsx');
+  assert.doesNotMatch(contentText, /spec-localizer/);
+  assert.match(contentText, /key-spec-text/);
+
   // The cards, the leaderboard rows and the inspectors read key specs through
   // the localizer.
-  const read = (rel: string) => readFileSync(join(here, rel), 'utf8');
   const cards = read('../../app/[locale]/smartphones/page.tsx');
   assert.match(cards, /label: localizeSpecValue\(String\(chip\), locale\)/);
   assert.match(cards, /localizeSpecValue\(keyScreen, locale\)/);

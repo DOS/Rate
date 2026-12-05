@@ -1,6 +1,7 @@
 import type { SpecGroupKey } from '@repo/shared-data/rules';
 import { collapseWhitespace, formatPriceVnd } from './locale-format';
 import { isVietnamese } from './content-lang';
+import { applyRecurringViToEn, stripSourceMarkup } from './key-spec-text';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
 export interface SpecUiDictionary {
@@ -570,48 +571,6 @@ export function untranslatedViWords(text: string): string[] {
   );
 }
 
-/**
- * A Vietnamese phrase as a whole-word pattern. `\\b` does not see Vietnamese
- * letters as word characters, so the edges are Unicode letter lookarounds.
- */
-const viWord = (phrase: string, lookahead = ''): RegExp =>
-  new RegExp(
-    `(?<![\\p{L}\\p{M}])${phrase.replace(/ /g, '\\s+')}(?![\\p{L}\\p{M}])${lookahead}`,
-    'giu'
-  );
-
-/**
- * The Vietnamese phrases the key specs and spec values repeat (DOS/Rate#2633),
- * in English. Longer phrases first. The `en` locale only rewrites what it
- * knows: a value with any other Vietnamese stays as it is stored.
- */
-const RECURRING_VI_TO_EN: Array<[RegExp, string]> = [
-  [viWord('xem video đến'), 'video playback up to'],
-  [/(?<![\p{L}\p{M}\d.,])1\s*giờ(?![\p{L}\p{M}])/giu, '1 hour'],
-  [/(?<![\p{L}\p{M}])(\d+(?:[.,]\d+)?)\s*giờ(?![\p{L}\p{M}])/giu, '$1 hours'],
-  [/(?<![\p{L}\p{M}])(\d+)\s*phút(?![\p{L}\p{M}])/giu, '$1 min'],
-  [/(?<![\p{L}\p{M}])(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1-core'],
-  [viWord('sạc không dây'), 'wireless charging'],
-  [viWord('sạc ngược'), 'reverse charging'],
-  [viWord('sạc nhanh'), 'fast charging'],
-  [viWord('sạc'), 'charging'],
-  [viWord('có dây'), 'wired'],
-  [viWord('không dây'), 'wireless'],
-  [viWord('ngoài trời'), 'outdoor'],
-  [viWord('Loa kép Stereo'), 'Dual stereo speakers'],
-  [viWord('Loa kép'), 'Dual speakers'],
-  [viWord('ánh sáng xanh thấp'), 'low blue light'],
-  [viWord('giải pháp phần cứng'), 'hardware solution'],
-  [viWord('giải pháp phần mềm'), 'software solution'],
-  [viWord('không nhấp nháy'), 'flicker-free'],
-  [viWord('Hiện có sẵn'), 'Available'],
-  [/\(\s*hỗ trợ(?![\p{L}\p{M}])/giu, '(supports'],
-  [viWord('hỗ trợ'), 'with support for'],
-  // "Chính 6.9" ... phụ 4.1" ..." on a foldable: main and secondary screen.
-  [/(?<![\p{L}\p{M}])Chính(?=\s*[\d"“])/gu, 'Main'],
-  [/(?<![\p{L}\p{M}])phụ(?=\s*[\d"“])/giu, 'secondary'],
-];
-
 // A grouped VND amount as it is stored, "22.990.000₫" or "37.499.000 đ": the
 // dot-grouped digits and the sign after them. Digits without a sign are left
 // alone, "5.000" in "5.000 mAh" may be a decimal, and a sign that starts a
@@ -688,23 +647,6 @@ export function normalizeStorageExpansion(raw: string): string {
   return raw.replace(/^\s*No(?=\s*(?:[(,;]|$))/i, 'No card slot');
 }
 
-/**
- * Drops a crawler fragment left in a stored value: `Available ([link-removed]:
- * "Hiện có sẵn")` reads `Available` (DOS/Rate#2633). The stored text is not
- * changed, only what the page shows.
- */
-export function stripSourceMarkup(raw: string): string {
-  // Fast exit keeps long adversarial input linear (DOS/Rate#2564 ReDoS suite).
-  if (!/\[link-removed\]/i.test(raw)) return raw;
-  return raw
-    .replace(
-      /\(?\s?\[link-removed\]\s*:\s*(?:"[^"]{0,200}"|'[^']{0,200}')\s*\)?/gi,
-      ''
-    )
-    .replace(/\s?\[link-removed\]/gi, '')
-    .trim();
-}
-
 const DISALLOWED_SPEC_TEXT_REGEX =
   /^(?:null|undefined|nan|none|n\/a|infinity|-infinity|__proto__|constructor|prototype)$/i;
 
@@ -767,10 +709,11 @@ export function localizeSpecValue(
     for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
       text = text.replace(pattern, replacement);
     }
-    for (const [pattern, replacement] of RECURRING_VI_TO_EN) {
-      text = text.replace(pattern, replacement);
-    }
-    return text;
+    // The recurring phrases (DOS/Rate#2633) are all or nothing: a value they
+    // leave part Vietnamese ("Sạc nhanh 45W, pin trâu") keeps the text the
+    // older maps gave it, never a new half-English mix.
+    const phrased = applyRecurringViToEn(text);
+    return isVietnamese(phrased) ? text : phrased;
   }
 
   // Czech ('cs')
