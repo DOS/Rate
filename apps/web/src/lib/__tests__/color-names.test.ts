@@ -77,7 +77,7 @@ function main() {
   for (const [vi, cs] of csCases) {
     assert.equal(localizeColorName(vi, 'cs'), cs, `${vi} in cs`);
   }
-  assert.equal(localizeColorName('Tím Nhạt', 'cs'), 'Tím Nhạt');
+  assert.equal(localizeColorName('Tím Mộng Mơ', 'cs'), 'Tím Mộng Mơ');
   assert.equal(localizeColorName('Xanh Rêu', 'cs'), 'Xanh Rêu');
   assert.equal(localizeColorName('Natural Titanium', 'cs'), 'Natural Titanium');
 
@@ -87,7 +87,7 @@ function main() {
   assert.equal(localizeColorName('Xanh Rêu', 'en'), 'Xanh Rêu');
   assert.equal(localizeColorName('Xanh', 'en'), 'Xanh');
   // A token left untranslated, with or without diacritics, keeps the original.
-  assert.equal(localizeColorName('Tím Nhạt', 'en'), 'Tím Nhạt');
+  assert.equal(localizeColorName('Tím Mộng Mơ', 'en'), 'Tím Mộng Mơ');
   assert.equal(localizeColorName('Tím Nhat', 'en'), 'Tím Nhat');
   assert.equal(localizeColorName('Đen Nham', 'en'), 'Đen Nham');
   assert.equal(localizeColorName('Hồng Dam', 'en'), 'Hồng Dam');

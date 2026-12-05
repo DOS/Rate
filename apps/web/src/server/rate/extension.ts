@@ -76,6 +76,409 @@ import { masterSiblingKeyPrefix } from '../../lib/product-variant-links';
 
 const log = createLogger('server.extension');
 
+const MAX_SAFE_OFFERS = 20_000;
+const MAX_SAFE_COPY_DEPTH = 6;
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
+]);
+
+function isUnsafeObjectKey(key: string): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(record: unknown, key: string): unknown {
+  if (typeof record !== 'object' || record === null || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key)
+      ? (record as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_SAFE_OFFERS
+): unknown[] {
+  if (!Array.isArray(value)) return [];
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.min(value.length, maxItems)
+      : value.length;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Ignore throwing Proxy / element getters.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(
+            obj
+          ) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function copySafeOwnValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_SAFE_COPY_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (const item of denseArrayElements(value)) {
+      const copied = copySafeOwnValue(item, depth + 1);
+      if (copied !== undefined) out.push(copied);
+    }
+    return out;
+  }
+  if (isPlainRecord(value)) {
+    const out = Object.create(null) as Record<string, unknown>;
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return out;
+    }
+    for (const key of keys) {
+      if (isUnsafeObjectKey(key)) continue;
+      const copied = copySafeOwnValue(ownProp(value, key), depth + 1);
+      if (copied !== undefined) {
+        out[key] = copied;
+      }
+    }
+    return out;
+  }
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function copySafeOwnRecord(value: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(value)) return null;
+  const copied = copySafeOwnValue(value, 0);
+  return isPlainRecord(copied) ? copied : null;
+}
+
+function readSafeTokenString(value: unknown): string | null {
+  if (
+    typeof value !== 'string' ||
+    /\p{Cc}/u.test(value) ||
+    isUnsafeObjectKey(value)
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function readFiniteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readSafeEntityType(value: unknown): ExtensionEntityType | null {
+  return value === 'product' ||
+    value === 'service' ||
+    value === 'place' ||
+    value === 'organization'
+    ? value
+    : null;
+}
+
+function normalizeOfferMerchantRecord(
+  rawMerchant: unknown
+): MerchantOffer['merchant'] | null {
+  if (!isPlainRecord(rawMerchant)) return null;
+  const out = Object.create(null) as Record<string, unknown>;
+  const rawId = ownProp(rawMerchant, 'id');
+  const rawName = ownProp(rawMerchant, 'name');
+  const rawPlatform = ownProp(rawMerchant, 'platform');
+  const rawLocation = ownProp(rawMerchant, 'location');
+  const rawDosafeKnown = ownProp(rawMerchant, 'dosafe_risk_known');
+  const rawIsVerified = ownProp(rawMerchant, 'is_verified');
+  const rawFollowerCount = ownProp(rawMerchant, 'follower_count');
+
+  out.id = typeof rawId === 'string' ? rawId : undefined;
+  out.name = typeof rawName === 'string' ? rawName : undefined;
+  out.platform = typeof rawPlatform === 'string' ? rawPlatform : undefined;
+  out.is_official = ownProp(rawMerchant, 'is_official') === true;
+  out.is_verified =
+    typeof rawIsVerified === 'boolean' ? rawIsVerified : undefined;
+  out.rating_star = readFiniteNumberOrNull(ownProp(rawMerchant, 'rating_star'));
+  out.follower_count =
+    typeof rawFollowerCount === 'number' && Number.isFinite(rawFollowerCount)
+      ? rawFollowerCount
+      : undefined;
+  out.location = typeof rawLocation === 'string' ? rawLocation : null;
+  out.risk_score = readFiniteNumberOrNull(ownProp(rawMerchant, 'risk_score'));
+  out.dosafe_risk_score = readFiniteNumberOrNull(
+    ownProp(rawMerchant, 'dosafe_risk_score')
+  );
+  out.dosafe_risk_known =
+    typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined;
+  out.review_risk_score = readFiniteNumberOrNull(
+    ownProp(rawMerchant, 'review_risk_score')
+  );
+  out.review_risk_breakdown = copySafeOwnRecord(
+    ownProp(rawMerchant, 'review_risk_breakdown')
+  );
+  return out as unknown as MerchantOffer['merchant'];
+}
+
+function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
+  if (!isPlainRecord(raw)) return null;
+  const out = Object.create(null) as Record<string, unknown>;
+  const rawId = ownProp(raw, 'id');
+  const rawPlatform = ownProp(raw, 'platform');
+  const rawTitle = ownProp(raw, 'title');
+  const rawPrice = ownProp(raw, 'price_current');
+  const rawOriginal = ownProp(raw, 'price_original');
+  const rawUrl = ownProp(raw, 'url');
+  const rawAvailability = ownProp(raw, 'availability');
+  const rawObservedAt = ownProp(raw, 'observed_at');
+  const rawCurrency = ownProp(raw, 'currency');
+
+  out.id = typeof rawId === 'string' ? rawId : undefined;
+  out.platform = typeof rawPlatform === 'string' ? rawPlatform : undefined;
+  out.title = typeof rawTitle === 'string' ? rawTitle : undefined;
+  out.price_current =
+    typeof rawPrice === 'number' && Number.isFinite(rawPrice)
+      ? rawPrice
+      : typeof rawPrice === 'string'
+        ? rawPrice
+        : Number.NaN;
+  out.price_original =
+    typeof rawOriginal === 'number' && Number.isFinite(rawOriginal)
+      ? rawOriginal
+      : typeof rawOriginal === 'string'
+        ? rawOriginal
+        : null;
+  out.stock = readFiniteNumberOrNull(ownProp(raw, 'stock')) ?? undefined;
+  out.rating_star =
+    readFiniteNumberOrNull(ownProp(raw, 'rating_star')) ?? undefined;
+  out.rating_count =
+    readFiniteNumberOrNull(ownProp(raw, 'rating_count')) ?? undefined;
+  out.historical_sold =
+    readFiniteNumberOrNull(ownProp(raw, 'historical_sold')) ?? undefined;
+  out.url = typeof rawUrl === 'string' ? rawUrl : '';
+  out.availability =
+    rawAvailability === 'in_stock' ||
+    rawAvailability === 'out_of_stock' ||
+    rawAvailability === 'discontinued'
+      ? rawAvailability
+      : undefined;
+  out.observed_at = typeof rawObservedAt === 'string' ? rawObservedAt : null;
+  out.currency = readSafeTokenString(rawCurrency) ?? undefined;
+  out.merchant = normalizeOfferMerchantRecord(ownProp(raw, 'merchant'));
+  return out as unknown as MerchantOffer;
+}
+
+function normalizePriceHistoryRecord(
+  raw: unknown
+): MasterProductPriceHistorySummary | null {
+  if (!isPlainRecord(raw)) return null;
+  const out = copySafeOwnRecord(raw) ?? Object.create(null);
+  out.lowestEverPrice = readFiniteNumberOrNull(ownProp(raw, 'lowestEverPrice'));
+  out.highestEverPrice = readFiniteNumberOrNull(
+    ownProp(raw, 'highestEverPrice')
+  );
+  return out as unknown as MasterProductPriceHistorySummary;
+}
+
+function normalizeMasterProductRecord(raw: unknown): MasterProduct | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawSlug = ownProp(raw, 'slug');
+  if (typeof rawSlug !== 'string' || !rawSlug || isUnsafeObjectKey(rawSlug)) {
+    return null;
+  }
+  const out = copySafeOwnRecord(raw) ?? Object.create(null);
+  const rawId = ownProp(raw, 'id');
+  const rawName = ownProp(raw, 'name');
+  const rawBrand = ownProp(raw, 'brand');
+  const rawModel = ownProp(raw, 'model');
+  const rawModelKey = ownProp(raw, 'model_key');
+  const rawCategoryId = ownProp(raw, 'category_id');
+  const rawCategorySlug = ownProp(raw, 'category_slug');
+  const rawEntityType = ownProp(raw, 'entity_type');
+  const rawStatus = ownProp(raw, 'status');
+  const rawCurrency = ownProp(raw, 'currency');
+  const rawHas5g = ownProp(raw, 'has_5g');
+  const rawItemId = ownProp(raw, 'item_id');
+  const rawImages = denseArrayElements(ownProp(raw, 'images')).filter(
+    (entry): entry is string => typeof entry === 'string'
+  );
+
+  out.id = typeof rawId === 'string' ? rawId : '';
+  out.slug = rawSlug;
+  out.name = typeof rawName === 'string' ? rawName : '';
+  out.brand = typeof rawBrand === 'string' ? rawBrand : '';
+  out.model = typeof rawModel === 'string' ? rawModel : '';
+  out.model_key = typeof rawModelKey === 'string' ? rawModelKey : undefined;
+  out.category_id = typeof rawCategoryId === 'string' ? rawCategoryId : null;
+  out.category_slug = readSafeTokenString(rawCategorySlug) ?? undefined;
+  out.entity_type = readSafeEntityType(rawEntityType);
+  out.status = typeof rawStatus === 'string' ? rawStatus : undefined;
+  out.currency = readSafeTokenString(rawCurrency) ?? undefined;
+  out.storage_gb = readFiniteNumberOrNull(ownProp(raw, 'storage_gb'));
+  out.ram_gb = readFiniteNumberOrNull(ownProp(raw, 'ram_gb'));
+  out.screen_size_inch = readFiniteNumberOrNull(
+    ownProp(raw, 'screen_size_inch')
+  );
+  out.has_5g = typeof rawHas5g === 'boolean' ? rawHas5g : null;
+  out.min_price = readFiniteNumberOrNull(ownProp(raw, 'min_price')) ?? 0;
+  out.max_price = readFiniteNumberOrNull(ownProp(raw, 'max_price')) ?? 0;
+  out.merchant_count =
+    readFiniteNumberOrNull(ownProp(raw, 'merchant_count')) ?? 0;
+  out.total_reviews = readFiniteNumberOrNull(ownProp(raw, 'total_reviews'));
+  out.authentic_review_count = readFiniteNumberOrNull(
+    ownProp(raw, 'authentic_review_count')
+  );
+  out.rating_score = readFiniteNumberOrNull(ownProp(raw, 'rating_score'));
+  out.user_rating_weighted = readFiniteNumberOrNull(
+    ownProp(raw, 'user_rating_weighted')
+  );
+  out.average_rating = readFiniteNumberOrNull(ownProp(raw, 'average_rating'));
+  out.expert_rating = readFiniteNumberOrNull(ownProp(raw, 'expert_rating'));
+  out.item_id = typeof rawItemId === 'string' ? rawItemId : undefined;
+  out.images = rawImages;
+  out.metadata = copySafeOwnRecord(ownProp(raw, 'metadata')) ?? {};
+  out.specifications = copySafeOwnRecord(ownProp(raw, 'specifications')) ?? {};
+  out.key_specs = copySafeOwnRecord(ownProp(raw, 'key_specs')) ?? {};
+  return out as unknown as MasterProduct;
+}
+
+const VALID_VERDICT_MESSAGE_KEYS = new Set<ExtensionVerdictMessageKey>([
+  'accessory',
+  'accessory_keyword',
+  'accessory_price_floor',
+  'ambiguous_variant',
+  'implausibly_low',
+  'insufficient_history',
+  'fake_discount',
+  'genuine_deal',
+  'above_market',
+  'fair_market',
+]);
+
+function normalizeVerdictMessage(raw: unknown): ExtensionVerdictMessage | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawKey = ownProp(raw, 'messageKey');
+  if (
+    typeof rawKey !== 'string' ||
+    !VALID_VERDICT_MESSAGE_KEYS.has(rawKey as ExtensionVerdictMessageKey)
+  ) {
+    return null;
+  }
+  const rawParams = ownProp(raw, 'messageParams');
+  const safeParams: ExtensionVerdictMessageParams = {};
+  if (isPlainRecord(rawParams)) {
+    let keys: string[];
+    try {
+      keys = Object.keys(rawParams);
+    } catch {
+      keys = [];
+    }
+    for (const key of keys) {
+      if (isUnsafeObjectKey(key)) continue;
+      const val = ownProp(rawParams, key);
+      if (
+        typeof val === 'string' ||
+        (typeof val === 'number' && Number.isFinite(val))
+      ) {
+        safeParams[key] = val;
+      }
+    }
+  }
+  return {
+    messageKey: rawKey as ExtensionVerdictMessageKey,
+    messageParams: safeParams,
+  };
+}
+
+function normalizeMerchantProfileRecord(raw: unknown): MerchantSummary | null {
+  if (!isPlainRecord(raw)) return null;
+  const out = copySafeOwnRecord(raw) ?? Object.create(null);
+  const rawIsVerified = ownProp(raw, 'is_verified');
+  out.is_official = ownProp(raw, 'is_official') === true;
+  out.is_verified =
+    typeof rawIsVerified === 'boolean' ? rawIsVerified : undefined;
+  out.review_risk_score = readFiniteNumberOrNull(
+    ownProp(raw, 'review_risk_score')
+  );
+  out.review_risk_breakdown = copySafeOwnRecord(
+    ownProp(raw, 'review_risk_breakdown')
+  );
+  return out as unknown as MerchantSummary;
+}
+
+function normalizeReviewSummaryRecord(
+  raw: unknown
+): ReviewAnalysisSummary | null {
+  if (!isPlainRecord(raw)) return null;
+  return (copySafeOwnRecord(raw) ??
+    Object.create(null)) as unknown as ReviewAnalysisSummary;
+}
+
 export type SupportedEcommercePlatform =
   | 'shopee'
   | 'lazada'
@@ -306,7 +709,9 @@ export function getExtensionPlatformCapability(
 ): PlatformCapability | null {
   if (
     typeof platform !== 'string' ||
-    !Object.hasOwn(EXTENSION_CAPABILITY_MATRIX, platform)
+    /\p{Cc}/u.test(platform) ||
+    isUnsafeObjectKey(platform) ||
+    !Object.prototype.hasOwnProperty.call(EXTENSION_CAPABILITY_MATRIX, platform)
   ) {
     return null;
   }
@@ -565,6 +970,7 @@ export function canonicalizeProductUrl(rawUrl?: string | null): string | null {
 }
 
 export function extractKeywordFromProductUrl(rawUrl?: string | null): string {
+  if (typeof rawUrl !== 'string' || /\p{Cc}/u.test(rawUrl)) return '';
   return extractProductKeywordFromUrl(rawUrl);
 }
 
@@ -636,14 +1042,15 @@ export function detectPlatformFromInput(
   rawUrl?: string | null
 ): SupportedEcommercePlatform | null {
   const norm =
-    typeof rawPlatform === 'string'
-      ? rawPlatform
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
+    typeof rawPlatform === 'string' && !/\p{Cc}/u.test(rawPlatform)
+      ? rawPlatform.trim().toLowerCase()
       : '';
   const urlPlatform = detectPlatformFromUrlHost(rawUrl);
-  if (Object.hasOwn(EXTENSION_CAPABILITY_MATRIX, norm)) {
+  if (
+    norm &&
+    !isUnsafeObjectKey(norm) &&
+    Object.prototype.hasOwnProperty.call(EXTENSION_CAPABILITY_MATRIX, norm)
+  ) {
     // Older extension builds sent `platform=tgdd` for MWG sister domains
     // `topzone.vn` and `dienmayxanh.com` before DOS/Rate#1850 promoted them to
     // first-class platforms; upgrade seamlessly when `rawUrl` names one.
@@ -674,20 +1081,28 @@ export function detectAccessoryOrJunk(params: {
   /** The reason as a message key and its values (DOS/Rate#1326). */
   message: ExtensionVerdictMessage | null;
 } {
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? params
-      : ({} as typeof params);
+  const safeParams = isPlainRecord(params) ? params : null;
+  const rawTitle = safeParams ? ownProp(safeParams, 'title') : undefined;
+  const rawUrl = safeParams ? ownProp(safeParams, 'url') : undefined;
+  const rawPrice = safeParams ? ownProp(safeParams, 'price') : undefined;
+  const rawCategorySlug = safeParams
+    ? ownProp(safeParams, 'categorySlug')
+    : undefined;
+  const rawEntityType = safeParams
+    ? ownProp(safeParams, 'entityType')
+    : undefined;
+  const rawCurrency = safeParams ? ownProp(safeParams, 'currency') : undefined;
+
   const titleLower =
-    typeof safeParams.title === 'string'
-      ? safeParams.title
+    typeof rawTitle === 'string'
+      ? rawTitle
           .replace(/\p{Cc}+/gu, ' ')
           .trim()
           .toLowerCase()
       : '';
   const urlLower =
-    typeof safeParams.url === 'string'
-      ? safeParams.url
+    typeof rawUrl === 'string'
+      ? rawUrl
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toLowerCase()
@@ -707,25 +1122,28 @@ export function detectAccessoryOrJunk(params: {
     }
   }
 
-  const minFloor = minimumListingPriceVnd([titleLower, urlLower], {
-    categorySlug: safeParams.categorySlug,
-    entityType: safeParams.entityType,
-    currency: safeParams.currency,
-  });
+  const minFloor = minimumListingPriceVnd(
+    [titleLower, urlLower],
+    Object.assign(Object.create(null), {
+      categorySlug: readSafeTokenString(rawCategorySlug),
+      entityType: readSafeEntityType(rawEntityType),
+      currency: readSafeTokenString(rawCurrency),
+    })
+  );
 
   if (
-    typeof safeParams.price === 'number' &&
-    Number.isFinite(safeParams.price) &&
-    safeParams.price > 0 &&
-    safeParams.price < minFloor
+    typeof rawPrice === 'number' &&
+    Number.isFinite(rawPrice) &&
+    rawPrice > 0 &&
+    rawPrice < minFloor
   ) {
     return {
       isAccessory: true,
-      reason: `Mức giá (${safeParams.price.toLocaleString('vi-VN')} ₫) thấp hơn ngưỡng tối thiểu của thiết bị chính hãng (${minFloor.toLocaleString('vi-VN')} ₫) - khả năng cao là phụ kiện hoặc linh kiện.`,
+      reason: `Mức giá (${rawPrice.toLocaleString('vi-VN')} ₫) thấp hơn ngưỡng tối thiểu của thiết bị chính hãng (${minFloor.toLocaleString('vi-VN')} ₫) - khả năng cao là phụ kiện hoặc linh kiện.`,
       message: {
         messageKey: 'accessory_price_floor',
         messageParams: {
-          observedPrice: safeParams.price,
+          observedPrice: rawPrice,
           minimumPrice: minFloor,
         },
       },
@@ -789,12 +1207,15 @@ export function extractStorageAndAmbiguity(params: {
     return Array.from(found).sort((a, b) => a - b);
   };
 
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? params
-      : ({} as typeof params);
-  const variantText = sanitizeExtensionField(safeParams.selectedVariant, 160);
-  const titleText = sanitizeExtensionField(safeParams.title, 400);
+  const safeParams = isPlainRecord(params) ? params : null;
+  const variantText = sanitizeExtensionField(
+    safeParams ? ownProp(safeParams, 'selectedVariant') : undefined,
+    160
+  );
+  const titleText = sanitizeExtensionField(
+    safeParams ? ownProp(safeParams, 'title') : undefined,
+    400
+  );
 
   const variantCaps = variantText ? parseCapacities(variantText) : [];
   const titleCaps = titleText ? parseCapacities(titleText) : [];
@@ -824,8 +1245,8 @@ export function extractStorageAndAmbiguity(params: {
 }
 
 function computeMedian(values: number[], currency?: string | null): number {
-  const valid = (Array.isArray(values) ? values : []).filter(
-    (v) =>
+  const valid = denseArrayElements(values, MAX_SAFE_OFFERS).filter(
+    (v): v is number =>
       typeof v === 'number' &&
       Number.isFinite(v) &&
       v > 0 &&
@@ -865,45 +1286,68 @@ export function evaluateExtensionPriceVerdict(params: {
   currency?: string | null;
   categorySlug?: string | null;
 }): ExtensionPriceAssessment {
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? params
-      : ({} as typeof params);
-  const {
-    isAccessory,
-    accessoryReason,
-    accessoryMessage,
-    isAmbiguousVariant,
-    observedPrice,
-    observedOriginalPrice,
-    offers,
-    observedOfferId,
-    hasLiveObservedPrice,
-    priceHistory,
-    currency,
-    categorySlug,
-  } = safeParams;
-  const allOffers = (Array.isArray(offers) ? offers : []).filter(
-    (o): o is MerchantOffer =>
-      Boolean(o && typeof o === 'object' && !Array.isArray(o))
-  );
+  const safeParams = isPlainRecord(params) ? params : null;
+  const isAccessory =
+    safeParams !== null && ownProp(safeParams, 'isAccessory') === true;
+  const rawAccessoryReason = safeParams
+    ? ownProp(safeParams, 'accessoryReason')
+    : undefined;
+  const accessoryReason =
+    typeof rawAccessoryReason === 'string' ? rawAccessoryReason : null;
+  const accessoryMessage = safeParams
+    ? normalizeVerdictMessage(ownProp(safeParams, 'accessoryMessage'))
+    : null;
+  const isAmbiguousVariant =
+    safeParams !== null && ownProp(safeParams, 'isAmbiguousVariant') === true;
+  const observedPrice = safeParams
+    ? readFiniteNumberOrNull(ownProp(safeParams, 'observedPrice'))
+    : null;
+  const observedOriginalPrice = safeParams
+    ? readFiniteNumberOrNull(ownProp(safeParams, 'observedOriginalPrice'))
+    : null;
+  const rawOffers = safeParams ? ownProp(safeParams, 'offers') : undefined;
+  const rawObservedOfferId = safeParams
+    ? ownProp(safeParams, 'observedOfferId')
+    : undefined;
+  const observedOfferId =
+    typeof rawObservedOfferId === 'string' ? rawObservedOfferId : null;
+  const rawHasLiveObservedPrice = safeParams
+    ? ownProp(safeParams, 'hasLiveObservedPrice')
+    : undefined;
+  const hasLiveObservedPrice =
+    typeof rawHasLiveObservedPrice === 'boolean'
+      ? rawHasLiveObservedPrice
+      : undefined;
+  const priceHistory = safeParams
+    ? normalizePriceHistoryRecord(ownProp(safeParams, 'priceHistory'))
+    : null;
+  const currency = safeParams
+    ? readSafeTokenString(ownProp(safeParams, 'currency'))
+    : null;
+  const categorySlug = safeParams
+    ? readSafeTokenString(ownProp(safeParams, 'categorySlug'))
+    : null;
+
+  const allOffers = denseArrayElements(rawOffers, MAX_SAFE_OFFERS)
+    .map((o) => normalizeOfferRecord(o))
+    .filter((o): o is MerchantOffer => o !== null);
   // Sold-out and discontinued listings keep their last price; they set no
   // market reference and are no cheaper option (DOS/Rate#1177).
   const safeOffers = allOffers.filter((o) => isOfferCurrent(o));
-  const offerCurrency = resolveListingPriceCurrency({
-    currency,
-    categorySlug,
-    offers: safeOffers,
-  });
+  const offerCurrency = resolveListingPriceCurrency(
+    Object.assign(Object.create(null), {
+      currency,
+      categorySlug,
+      offers: safeOffers,
+    })
+  );
 
   if (isAccessory) {
     // A reason without a message key is free text: the client shows it as
     // sent (DOS/Rate#1326).
     const message: ExtensionVerdictMessage | null = !accessoryReason
       ? { messageKey: 'accessory', messageParams: {} }
-      : accessoryMessage && typeof accessoryMessage === 'object'
-        ? accessoryMessage
-        : null;
+      : accessoryMessage;
     return {
       verdict: 'accessory_skip',
       badgeLabel: 'Phụ kiện / Linh kiện',
@@ -1099,7 +1543,9 @@ export function evaluateExtensionPriceVerdict(params: {
     observedPrice > 0 &&
     observedPrice <= MAX_VALID_VND_PRICE
       ? observedPrice
-      : (offerPrices[0] ?? null);
+      : offerPrices.length > 0
+        ? (offerPrices[0] ?? null)
+        : null;
 
   const effectiveOriginalPrice =
     observedOriginalPrice &&
@@ -1305,70 +1751,89 @@ const SAFE_EXTERNAL_ID_REGEX = /^[a-zA-Z0-9._-]{1,128}$/;
 export function isValidExternalEntityId(val: string): boolean {
   return (
     typeof val === 'string' &&
+    !/\p{Cc}/u.test(val) &&
     SAFE_EXTERNAL_ID_REGEX.test(val) &&
     /[a-zA-Z0-9]/.test(val) &&
     !/^0+$/.test(val) &&
     !val.startsWith('.') &&
     !val.endsWith('.') &&
     !val.includes('..') &&
+    !isUnsafeObjectKey(val) &&
     !/^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i.test(
       val
     )
   );
 }
 
+const EXTERNAL_ID_PREFIX_BY_PLATFORM = new Map<
+  SupportedEcommercePlatform,
+  string
+>([
+  ['tiktok', 'tts-'],
+  ['cellphones', 'cps-'],
+  ['tgdd', 'tgdd-'],
+  ['dienmayxanh', 'dmx-'],
+  ['topzone', 'tz-'],
+  ['fptshop', 'fpt-'],
+  ['hoangha', 'hhm-'],
+  ['didongviet', 'ddv-'],
+  ['phongvu', 'pv-'],
+  ['gearvn', 'gearvn-'],
+  ['nguyenkim', 'nk-'],
+  ['shopdunk', 'shopdunk-'],
+  ['hacom', 'hacom-'],
+  ['clickbuy', 'cb-'],
+  ['viettelstore', 'vts-'],
+  ['pico', 'pico-'],
+  ['mediamart', 'mm-'],
+  ['memoryzone', 'mz-'],
+  ['anphatpc', 'ap-'],
+]);
+
+const WAVE_UNDERSCORE_PLATFORMS = new Set<SupportedEcommercePlatform>([
+  'nguyenkim',
+  'shopdunk',
+  'hacom',
+  'clickbuy',
+  'viettelstore',
+  'pico',
+  'mediamart',
+  'memoryzone',
+]);
+
 export function buildCandidateExternalItemIds(params: {
   externalId?: string | null;
   shopId?: string | null;
   platform?: SupportedEcommercePlatform | null;
 }): string[] {
-  const rawExternalId = sanitizeExtensionField(params.externalId, 128);
+  const safeParams = isPlainRecord(params) ? params : null;
+  const rawExternalId = sanitizeExtensionField(
+    safeParams ? ownProp(safeParams, 'externalId') : undefined,
+    128
+  );
   const cleanExternalId = isValidExternalEntityId(rawExternalId)
     ? rawExternalId
     : null;
-  const rawShopId = sanitizeExtensionField(params.shopId, 128);
+  const rawShopId = sanitizeExtensionField(
+    safeParams ? ownProp(safeParams, 'shopId') : undefined,
+    128
+  );
   const cleanShopId = isValidExternalEntityId(rawShopId) ? rawShopId : null;
+  const rawPlatform = safeParams ? ownProp(safeParams, 'platform') : undefined;
+  const platform =
+    getExtensionPlatformCapability(rawPlatform)?.platform ?? null;
 
   const candidateItemIds = new Set<string>();
   if (!cleanExternalId) {
     return [];
   }
 
-  const prefixMap: Partial<Record<SupportedEcommercePlatform, string>> = {
-    tiktok: 'tts-',
-    cellphones: 'cps-',
-    tgdd: 'tgdd-',
-    dienmayxanh: 'dmx-',
-    topzone: 'tz-',
-    fptshop: 'fpt-',
-    hoangha: 'hhm-',
-    didongviet: 'ddv-',
-    phongvu: 'pv-',
-    gearvn: 'gearvn-',
-    nguyenkim: 'nk-',
-    shopdunk: 'shopdunk-',
-    hacom: 'hacom-',
-    clickbuy: 'cb-',
-    viettelstore: 'vts-',
-    pico: 'pico-',
-    mediamart: 'mm-',
-    memoryzone: 'mz-',
-    anphatpc: 'ap-',
-  };
-  const waveUnderscorePlatforms = new Set<SupportedEcommercePlatform>([
-    'nguyenkim',
-    'shopdunk',
-    'hacom',
-    'clickbuy',
-    'viettelstore',
-    'pico',
-    'mediamart',
-    'memoryzone',
-  ]);
-  const prefix = params.platform ? prefixMap[params.platform] : undefined;
+  const prefix = platform
+    ? EXTERNAL_ID_PREFIX_BY_PLATFORM.get(platform)
+    : undefined;
   const lowerCleanExternalId = cleanExternalId.toLowerCase();
   const isOverlongRetailSlug = (slug: string): boolean =>
-    Boolean(prefix && params.platform !== 'anphatpc' && slug.length > 120);
+    Boolean(prefix && platform !== 'anphatpc' && slug.length > 120);
   const barePrefixedExternal =
     prefix &&
     lowerCleanExternalId.startsWith(prefix) &&
@@ -1383,7 +1848,7 @@ export function buildCandidateExternalItemIds(params: {
   // enqueue the canonical `tz-` / `dmx-` IDs first so canonical listings win.
   if (
     prefix &&
-    (params.platform === 'topzone' || params.platform === 'dienmayxanh') &&
+    (platform === 'topzone' || platform === 'dienmayxanh') &&
     /^tgdd-/i.test(cleanExternalId)
   ) {
     const bareMwg = cleanExternalId.replace(/^tgdd-/i, '');
@@ -1434,8 +1899,8 @@ export function buildCandidateExternalItemIds(params: {
         candidateItemIds.add(lowerPrefixed);
       }
       if (
-        params.platform &&
-        waveUnderscorePlatforms.has(params.platform) &&
+        platform &&
+        WAVE_UNDERSCORE_PLATFORMS.has(platform) &&
         lowerSlug.includes('_')
       ) {
         const waveEncoded = `${prefix}${lowerSlug.replace(/_/g, '_5f')}`;
@@ -1443,7 +1908,7 @@ export function buildCandidateExternalItemIds(params: {
           candidateItemIds.add(waveEncoded);
         }
       }
-      if (params.platform === 'anphatpc') {
+      if (platform === 'anphatpc') {
         const apCandidate = sanitizeAnPhatItemId(slugCandidate);
         if (apCandidate && isValidExternalEntityId(apCandidate)) {
           candidateItemIds.add(apCandidate);
@@ -1451,7 +1916,7 @@ export function buildCandidateExternalItemIds(params: {
       }
     }
   }
-  if (params.platform === 'topzone' || params.platform === 'dienmayxanh') {
+  if (platform === 'topzone' || platform === 'dienmayxanh') {
     const bareMwg = cleanExternalId.replace(/^(?:tz|dmx|tgdd)-/i, '');
     if (bareMwg && bareMwg.length <= 120) {
       for (const mwgCandidate of [
@@ -1471,7 +1936,16 @@ export function doesOfferUrlMatchCandidateIds(
   offerUrl: string,
   candidateItemIds: Iterable<string>
 ): boolean {
-  if (typeof offerUrl !== 'string' || !offerUrl.trim()) return false;
+  if (
+    typeof offerUrl !== 'string' ||
+    /\p{Cc}/u.test(offerUrl) ||
+    !offerUrl.trim()
+  ) {
+    return false;
+  }
+  if (typeof candidateItemIds !== 'object' || candidateItemIds === null) {
+    return false;
+  }
   let pathAndSearch = offerUrl;
   try {
     const parsed = new URL(offerUrl);
@@ -1479,9 +1953,24 @@ export function doesOfferUrlMatchCandidateIds(
   } catch {
     // Keep raw string when URL parsing fails
   }
-  for (const id of candidateItemIds) {
+  let candidates: unknown[];
+  if (Array.isArray(candidateItemIds)) {
+    candidates = denseArrayElements(candidateItemIds, MAX_SAFE_OFFERS);
+  } else {
+    try {
+      const iterFn = (candidateItemIds as Partial<Iterable<unknown>>)[
+        Symbol.iterator
+      ];
+      if (typeof iterFn !== 'function') return false;
+      candidates = Array.from(candidateItemIds).slice(0, MAX_SAFE_OFFERS);
+    } catch {
+      return false;
+    }
+  }
+  for (const id of candidates) {
     if (
       typeof id === 'string' &&
+      !/\p{Cc}/u.test(id) &&
       id.length >= 4 &&
       isValidExternalEntityId(id) &&
       pathAndSearch.includes(id)
@@ -1496,14 +1985,17 @@ export function resolveExtensionEntityType(
   master: Pick<MasterProduct, 'entity_type'> | null | undefined,
   categorySlug: string | null | undefined
 ): ExtensionEntityType {
-  const raw = master?.entity_type;
-  if (raw === 'organization' || isOrganizationCategorySlug(categorySlug)) {
+  const raw = isPlainRecord(master)
+    ? ownProp(master, 'entity_type')
+    : undefined;
+  const safeCategorySlug = readSafeTokenString(categorySlug);
+  if (raw === 'organization' || isOrganizationCategorySlug(safeCategorySlug)) {
     return 'organization';
   }
-  if (raw === 'place' || isPlaceCategorySlug(categorySlug)) {
+  if (raw === 'place' || isPlaceCategorySlug(safeCategorySlug)) {
     return 'place';
   }
-  if (raw === 'service' || isServiceCategorySlug(categorySlug)) {
+  if (raw === 'service' || isServiceCategorySlug(safeCategorySlug)) {
     return 'service';
   }
   return 'product';
@@ -1531,30 +2023,80 @@ export function evaluateInspectListingVerdict(params: {
   gatekeeper: ReturnType<typeof detectAccessoryOrJunk>;
   priceVerdict: ExtensionPriceAssessment;
 } {
-  const {
-    inspection,
-    masterProduct,
-    categorySlug,
-    currency,
-    url,
-    fallbackTitle,
-    queryPrice,
-    observedPrice,
-    observedOriginalPrice,
-  } = params;
-  const entityType = resolveExtensionEntityType(masterProduct, categorySlug);
+  const safeParams = isPlainRecord(params) ? params : null;
+  const rawInspection = safeParams
+    ? ownProp(safeParams, 'inspection')
+    : undefined;
+  const safeInspection = isPlainRecord(rawInspection) ? rawInspection : null;
+  const matchedType = safeInspection
+    ? ownProp(safeInspection, 'matchedType')
+    : undefined;
+  const rawMatchedOffer = safeInspection
+    ? ownProp(safeInspection, 'matchedOffer')
+    : undefined;
+  const safeMatchedOffer = normalizeOfferRecord(rawMatchedOffer);
+  const rawAllOffers = safeInspection
+    ? ownProp(safeInspection, 'allOffers')
+    : undefined;
+  const allOffers = denseArrayElements(rawAllOffers, MAX_SAFE_OFFERS)
+    .map((o) => normalizeOfferRecord(o))
+    .filter((o): o is MerchantOffer => o !== null);
+  const priceHistory = safeInspection
+    ? normalizePriceHistoryRecord(ownProp(safeInspection, 'priceHistory'))
+    : null;
+
+  const rawMaster = safeParams
+    ? ownProp(safeParams, 'masterProduct')
+    : undefined;
+  const safeMaster = isPlainRecord(rawMaster) ? rawMaster : null;
+  const masterName = safeMaster ? ownProp(safeMaster, 'name') : undefined;
+  const masterEntityType = safeMaster
+    ? ownProp(safeMaster, 'entity_type')
+    : undefined;
+  const sanitizedMaster = safeMaster
+    ? (Object.assign(Object.create(null), {
+        name: typeof masterName === 'string' ? masterName : '',
+        entity_type: readSafeEntityType(masterEntityType),
+      }) as Pick<MasterProduct, 'name' | 'entity_type'>)
+    : null;
+
+  const categorySlug = safeParams
+    ? readSafeTokenString(ownProp(safeParams, 'categorySlug'))
+    : null;
+  const currency = safeParams
+    ? readSafeTokenString(ownProp(safeParams, 'currency'))
+    : null;
+  const rawUrl = safeParams ? ownProp(safeParams, 'url') : undefined;
+  const url = typeof rawUrl === 'string' ? rawUrl : '';
+  const rawFallbackTitle = safeParams
+    ? ownProp(safeParams, 'fallbackTitle')
+    : undefined;
+  const fallbackTitle =
+    typeof rawFallbackTitle === 'string' ? rawFallbackTitle : '';
+  const queryPrice = safeParams
+    ? readFiniteNumberOrNull(ownProp(safeParams, 'queryPrice'))
+    : null;
+  const observedPrice =
+    (safeParams
+      ? readFiniteNumberOrNull(ownProp(safeParams, 'observedPrice'))
+      : null) ?? 0;
+  const observedOriginalPrice =
+    (safeParams
+      ? readFiniteNumberOrNull(ownProp(safeParams, 'observedOriginalPrice'))
+      : null) ?? 0;
+
+  const entityType = resolveExtensionEntityType(sanitizedMaster, categorySlug);
   const gatekeeper = detectAccessoryOrJunk({
-    title:
-      inspection.matchedOffer?.title || masterProduct?.name || fallbackTitle,
+    title: safeMatchedOffer?.title || sanitizedMaster?.name || fallbackTitle,
     url,
     price: observedPrice > 0 ? observedPrice : null,
-    categorySlug: categorySlug ?? null,
+    categorySlug,
     entityType,
-    currency: currency ?? null,
+    currency,
   });
 
   const rawMatchedOfferPrice = parseFiniteDecimalInput(
-    inspection.matchedOffer?.price_current
+    safeMatchedOffer?.price_current
   );
   const matchedOfferHasPositivePrice =
     Number.isFinite(rawMatchedOfferPrice) &&
@@ -1569,20 +2111,20 @@ export function evaluateInspectListingVerdict(params: {
     observedPrice: observedPrice > 0 ? observedPrice : null,
     observedOriginalPrice:
       observedOriginalPrice > 0 ? observedOriginalPrice : null,
-    offers: inspection.allOffers,
+    offers: allOffers,
     // The observed price is the matched listing's: an exact product_listing
     // URL always identifies its matchedOffer (so an unpriced/sold-out listing
     // never inherits a genuine_deal verdict from masterMinPrice), whereas a
     // fallback offer for a slug or keyword only matches when unoverridden and priced.
     observedOfferId:
-      inspection.matchedType === 'product_listing' ||
+      matchedType === 'product_listing' ||
       (queryPrice === null && matchedOfferHasPositivePrice)
-        ? (inspection.matchedOffer?.id ?? null)
+        ? (safeMatchedOffer?.id ?? null)
         : null,
     hasLiveObservedPrice: typeof queryPrice === 'number' && queryPrice > 0,
-    priceHistory: inspection.priceHistory,
-    currency: currency ?? null,
-    categorySlug: categorySlug ?? null,
+    priceHistory,
+    currency,
+    categorySlug,
   });
 
   return { entityType, gatekeeper, priceVerdict };
@@ -1591,18 +2133,17 @@ export function evaluateInspectListingVerdict(params: {
 function buildFallbackExtensionReviewSummary(
   master: MasterProduct
 ): ReviewAnalysisSummary {
-  const rawTotalRevs =
-    typeof master.total_reviews === 'number' ? master.total_reviews : 0;
+  const safeMaster = isPlainRecord(master) ? master : null;
+  const rawTotalRevs = safeMaster
+    ? readFiniteNumberOrNull(ownProp(safeMaster, 'total_reviews'))
+    : null;
   const totalRevs =
-    Number.isFinite(rawTotalRevs) && rawTotalRevs > 0
-      ? Math.floor(rawTotalRevs)
-      : 0;
-  const rawAuthRevs =
-    typeof master.authentic_review_count === 'number'
-      ? master.authentic_review_count
-      : totalRevs;
+    rawTotalRevs !== null && rawTotalRevs > 0 ? Math.floor(rawTotalRevs) : 0;
+  const rawAuthRevs = safeMaster
+    ? readFiniteNumberOrNull(ownProp(safeMaster, 'authentic_review_count'))
+    : null;
   const authRevs =
-    Number.isFinite(rawAuthRevs) && rawAuthRevs >= 0
+    rawAuthRevs !== null && rawAuthRevs >= 0
       ? Math.min(totalRevs, Math.floor(rawAuthRevs))
       : totalRevs;
   const authPct =
@@ -1620,31 +2161,157 @@ function buildFallbackExtensionReviewSummary(
   };
 }
 
+export interface ExtensionLookupReaders {
+  readonly getMasterProducts?: typeof getMasterProducts;
+  readonly getMasterProductBySlug?: typeof getMasterProductBySlug;
+  readonly getRateClient?: typeof getRateClient;
+  readonly getCategorySlugMap?: typeof getCategorySlugMap;
+  readonly resolveListingItemContext?: typeof resolveListingItemContext;
+  readonly resolveVariantItemContext?: typeof resolveVariantItemContext;
+  readonly getMasterProductOffers?: typeof getMasterProductOffers;
+  readonly getMasterProductPriceHistory?: typeof getMasterProductPriceHistory;
+  readonly getMasterProductReviews?: typeof getMasterProductReviews;
+  readonly getMasterProductReviewSummary?: typeof getMasterProductReviewSummary;
+  readonly getMerchantsList?: typeof getMerchantsList;
+  readonly getItemSlugsFor?: typeof getItemSlugsFor;
+}
+
+function normalizeItemContextRecord(raw: unknown): ApiItemContext | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawItem = ownProp(raw, 'item');
+  const rawSelected = ownProp(raw, 'selected');
+  if (!isPlainRecord(rawItem) || !isPlainRecord(rawSelected)) return null;
+  const safeItem = copySafeOwnRecord(rawItem);
+  const safeSelected = copySafeOwnRecord(rawSelected);
+  if (!safeItem || !safeSelected) return null;
+  if (
+    typeof ownProp(safeItem, 'id') !== 'string' ||
+    typeof ownProp(safeItem, 'slug') !== 'string' ||
+    typeof ownProp(safeSelected, 'slug') !== 'string'
+  ) {
+    return null;
+  }
+  const safeVariants = denseArrayElements(ownProp(raw, 'variants'))
+    .map((v) => copySafeOwnRecord(v))
+    .filter((v): v is Record<string, unknown> => v !== null);
+  return Object.assign(Object.create(null), {
+    item: safeItem,
+    selected: safeSelected,
+    variants: safeVariants,
+    sizeChosen: ownProp(raw, 'sizeChosen') === true,
+    sizeMismatch: ownProp(raw, 'sizeMismatch') === true,
+  }) as unknown as ApiItemContext;
+}
+
 /**
  * Fast-Path Read-Only Lookup for Rate Browser Extension MV3 (`GET /api/v1/rate/extension/lookup`).
  * Strictly Read-Only: Never invokes AI Spec Enricher or mutates `rate.master_products`.
  */
 export async function lookupExtensionProduct(
-  params: ExtensionLookupParams
+  params: ExtensionLookupParams,
+  readers?: ExtensionLookupReaders
 ): Promise<ExtensionLookupResponse> {
-  const mode = params.mode === 'pill' ? 'pill' : 'full';
-  const canonicalUrl = canonicalizeProductUrl(params.url);
+  const safeParams = isPlainRecord(params) ? params : null;
+  const rawMode = safeParams ? ownProp(safeParams, 'mode') : undefined;
+  const rawUrl = safeParams ? ownProp(safeParams, 'url') : undefined;
+  const rawPlatform = safeParams ? ownProp(safeParams, 'platform') : undefined;
+  const rawCategorySlug = safeParams
+    ? ownProp(safeParams, 'categorySlug')
+    : undefined;
+  const rawCurrency = safeParams ? ownProp(safeParams, 'currency') : undefined;
+  const rawPrice = safeParams ? ownProp(safeParams, 'price') : undefined;
+  const rawOriginalPrice = safeParams
+    ? ownProp(safeParams, 'originalPrice')
+    : undefined;
+  const rawTitle = safeParams ? ownProp(safeParams, 'title') : undefined;
+  const rawSelectedVariant = safeParams
+    ? ownProp(safeParams, 'selectedVariant')
+    : undefined;
+  const rawExternalId = safeParams
+    ? ownProp(safeParams, 'externalId')
+    : undefined;
+  const rawShopId = safeParams ? ownProp(safeParams, 'shopId') : undefined;
+
+  const paramUrl = typeof rawUrl === 'string' ? rawUrl : null;
+  const paramPlatform = typeof rawPlatform === 'string' ? rawPlatform : null;
+  const paramCategorySlug = readSafeTokenString(rawCategorySlug);
+  const paramCurrency = readSafeTokenString(rawCurrency);
+  const paramTitle = typeof rawTitle === 'string' ? rawTitle : null;
+  const paramSelectedVariant =
+    typeof rawSelectedVariant === 'string' ? rawSelectedVariant : null;
+
+  const getMasterProductsFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMasterProducts']>
+    >(readers, 'getMasterProducts') ?? getMasterProducts;
+  const getMasterProductBySlugFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMasterProductBySlug']>
+    >(readers, 'getMasterProductBySlug') ?? getMasterProductBySlug;
+  const getRateClientFn =
+    resolveObjectMethod<NonNullable<ExtensionLookupReaders['getRateClient']>>(
+      readers,
+      'getRateClient'
+    ) ?? getRateClient;
+  const getCategorySlugMapFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getCategorySlugMap']>
+    >(readers, 'getCategorySlugMap') ?? getCategorySlugMap;
+  const resolveListingItemContextFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['resolveListingItemContext']>
+    >(readers, 'resolveListingItemContext') ?? resolveListingItemContext;
+  const resolveVariantItemContextFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['resolveVariantItemContext']>
+    >(readers, 'resolveVariantItemContext') ?? resolveVariantItemContext;
+  const getMasterProductOffersFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMasterProductOffers']>
+    >(readers, 'getMasterProductOffers') ?? getMasterProductOffers;
+  const getMasterProductPriceHistoryFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMasterProductPriceHistory']>
+    >(readers, 'getMasterProductPriceHistory') ?? getMasterProductPriceHistory;
+  const getMasterProductReviewsFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMasterProductReviews']>
+    >(readers, 'getMasterProductReviews') ?? getMasterProductReviews;
+  const getMasterProductReviewSummaryFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMasterProductReviewSummary']>
+    >(readers, 'getMasterProductReviewSummary') ??
+    getMasterProductReviewSummary;
+  const getMerchantsListFn =
+    resolveObjectMethod<
+      NonNullable<ExtensionLookupReaders['getMerchantsList']>
+    >(readers, 'getMerchantsList') ?? getMerchantsList;
+  const getItemSlugsForFn =
+    resolveObjectMethod<NonNullable<ExtensionLookupReaders['getItemSlugsFor']>>(
+      readers,
+      'getItemSlugsFor'
+    ) ?? getItemSlugsFor;
+
+  const mode = rawMode === 'pill' ? 'pill' : 'full';
+  const canonicalUrl = canonicalizeProductUrl(paramUrl);
   const platform = detectPlatformFromInput(
-    params.platform,
-    canonicalUrl || params.url
+    paramPlatform,
+    canonicalUrl || paramUrl
   );
   const capability = getExtensionPlatformCapability(platform);
-  const requestedCategorySlug = isCanonicalCategorySlug(params.categorySlug)
-    ? params.categorySlug
+  const requestedCategorySlug = isCanonicalCategorySlug(paramCategorySlug)
+    ? paramCategorySlug
     : null;
   const preLookupEntityType = requestedCategorySlug
     ? resolveExtensionEntityType(null, requestedCategorySlug)
     : null;
 
-  const preLookupCurrency = resolveListingPriceCurrency({
-    categorySlug: params.categorySlug,
-    currency: params.currency,
-  });
+  const preLookupCurrency = resolveListingPriceCurrency(
+    Object.assign(Object.create(null), {
+      categorySlug: paramCategorySlug,
+      currency: paramCurrency,
+    })
+  );
   const sanitizePreLookupPrice = (val: unknown): number | null => {
     if (
       typeof val !== 'number' ||
@@ -1656,25 +2323,24 @@ export async function lookupExtensionProduct(
     }
     const targetCurrency =
       preLookupCurrency === 'PCT' ||
-      (!params.currency && !params.categorySlug && val >= 1)
+      (!paramCurrency && !paramCategorySlug && val >= 1)
         ? 'PCT'
         : preLookupCurrency;
     const sanitized = sanitizeCurrencyPriceValue(val, targetCurrency);
     return sanitized > 0 ? sanitized : null;
   };
-  const observedPrice = sanitizePreLookupPrice(params.price);
-  const observedOriginalPrice = sanitizePreLookupPrice(params.originalPrice);
+  const observedPrice = sanitizePreLookupPrice(rawPrice);
+  const observedOriginalPrice = sanitizePreLookupPrice(rawOriginalPrice);
 
-  const urlKeyword = extractKeywordFromProductUrl(canonicalUrl || params.url);
-  const effectiveTitle =
-    sanitizeExtensionField(params.title, 400) || urlKeyword;
+  const urlKeyword = extractKeywordFromProductUrl(canonicalUrl || paramUrl);
+  const effectiveTitle = sanitizeExtensionField(paramTitle, 400) || urlKeyword;
 
   // Step 1: Accessory / Junk Gatekeeper
   const gatekeeper = detectAccessoryOrJunk({
     title: effectiveTitle,
-    url: canonicalUrl || params.url,
+    url: canonicalUrl || paramUrl,
     price: observedPrice,
-    categorySlug: params.categorySlug,
+    categorySlug: paramCategorySlug,
     entityType: preLookupEntityType,
     currency: preLookupCurrency,
   });
@@ -1682,7 +2348,7 @@ export async function lookupExtensionProduct(
   const { storageGb, hasMultipleStorageInTitle, cleanModelSearchQuery } =
     extractStorageAndAmbiguity({
       title: effectiveTitle,
-      selectedVariant: params.selectedVariant,
+      selectedVariant: paramSelectedVariant,
     });
 
   if (gatekeeper.isAccessory) {
@@ -1705,7 +2371,7 @@ export async function lookupExtensionProduct(
         offers: [],
         priceHistory: null,
         currency: preLookupCurrency,
-        categorySlug: requestedCategorySlug ?? params.categorySlug,
+        categorySlug: requestedCategorySlug ?? paramCategorySlug,
       }),
       masterProduct: null,
       matchedOffer: null,
@@ -1731,17 +2397,14 @@ export async function lookupExtensionProduct(
   const parsedFromUrl = canonicalUrl
     ? parseEcommerceUrlOrQuery(canonicalUrl)
     : null;
-  const sanitizedParamExternalId = sanitizeExtensionField(
-    params.externalId,
-    128
-  );
-  const rawExternalId =
+  const sanitizedParamExternalId = sanitizeExtensionField(rawExternalId, 128);
+  const rawExternalIdSafe =
     (isValidExternalEntityId(sanitizedParamExternalId)
       ? sanitizedParamExternalId
       : null) ||
     parsedFromUrl?.platformItemId ||
     null;
-  const sanitizedParamShopId = sanitizeExtensionField(params.shopId, 128);
+  const sanitizedParamShopId = sanitizeExtensionField(rawShopId, 128);
   const effectiveShopId =
     (isValidExternalEntityId(sanitizedParamShopId)
       ? sanitizedParamShopId
@@ -1752,7 +2415,7 @@ export async function lookupExtensionProduct(
   // Normalize externalId (handle both `shopId_itemId`, platform prefixes, and raw `itemId`)
   const candidateItemIds = new Set<string>(
     buildCandidateExternalItemIds({
-      externalId: rawExternalId,
+      externalId: rawExternalIdSafe,
       shopId: effectiveShopId,
       platform,
     })
@@ -1766,12 +2429,15 @@ export async function lookupExtensionProduct(
   // model. The ranking reads the cleaned keyword the search used, without
   // bracketed promotions, and sees enough rows that an older exact model is
   // not cut off by the limit.
-  const catalogCandidates = searchKeyword
-    ? rankModelCandidates(
-        searchKeyword,
-        await getMasterProducts({ search: searchKeyword, limit: 48 }),
-        storageGb
+  const rawSearchCandidates = searchKeyword
+    ? denseArrayElements(
+        await getMasterProductsFn({ search: searchKeyword, limit: 48 })
       )
+        .map((c) => normalizeMasterProductRecord(c))
+        .filter((c): c is MasterProduct => c !== null)
+    : [];
+  const catalogCandidates = searchKeyword
+    ? rankModelCandidates(searchKeyword, rawSearchCandidates, storageGb)
     : [];
 
   let matchedMaster: MasterProduct | null = null;
@@ -1782,11 +2448,13 @@ export async function lookupExtensionProduct(
   // Try matching via URL / externalId inspection if available
   const internalSlugCandidate =
     parsedFromUrl?.internalSlug ||
-    (rawExternalId
-      ? parseEcommerceUrlOrQuery(rawExternalId).internalSlug
+    (rawExternalIdSafe
+      ? parseEcommerceUrlOrQuery(rawExternalIdSafe).internalSlug
       : null);
   if (internalSlugCandidate) {
-    const bySlug = await getMasterProductBySlug(internalSlugCandidate);
+    const bySlug = normalizeMasterProductRecord(
+      await getMasterProductBySlugFn(internalSlugCandidate)
+    );
     if (bySlug) {
       matchedMaster = bySlug;
       matchStatus = 'canonical_model';
@@ -1794,67 +2462,155 @@ export async function lookupExtensionProduct(
   }
 
   if (!matchedMaster && candidateItemIds.size > 0) {
-    const client = getRateClient();
-    if (client) {
+    const client = getRateClientFn();
+    const fromFn = resolveObjectMethod<(table: string) => unknown>(
+      client,
+      'from'
+    );
+    if (fromFn) {
       const orderedCandidates = Array.from(candidateItemIds);
-      let prodQuery = client
-        .from('products')
+      const prodQuery = (
+        fromFn('products') as {
+          select: (cols: string) => {
+            in: (
+              col: string,
+              vals: string[]
+            ) => {
+              not: (
+                col: string,
+                op: string,
+                val: null
+              ) => {
+                eq: (
+                  col: string,
+                  val: string
+                ) => {
+                  limit: (n: number) => PromiseLike<unknown>;
+                };
+                limit: (n: number) => PromiseLike<unknown>;
+              };
+            };
+          };
+        }
+      )
         .select('cluster_id, platform, platform_item_id')
         .in('platform_item_id', orderedCandidates)
         .not('cluster_id', 'is', null);
-      if (platform) {
-        prodQuery = prodQuery.eq('platform', platform);
-      }
-      const { data: prodRows, error: prodErr } = await prodQuery.limit(10);
+      const finalProdQuery = platform
+        ? prodQuery.eq('platform', platform)
+        : prodQuery;
+      const prodRes = await finalProdQuery.limit(10);
+      const safeProdRes = isPlainRecord(prodRes) ? prodRes : null;
+      const prodErr = safeProdRes ? ownProp(safeProdRes, 'error') : undefined;
       if (prodErr) {
+        const errRecord = isPlainRecord(prodErr) ? prodErr : null;
+        const errMessage = errRecord
+          ? ownProp(errRecord, 'message')
+          : undefined;
+        const errCode = errRecord ? ownProp(errRecord, 'code') : undefined;
         log.error('extension_lookup_products_failed', {
           candidateItemIds: orderedCandidates,
-          message: prodErr.message,
-          code: prodErr.code,
+          message: typeof errMessage === 'string' ? errMessage : undefined,
+          code: typeof errCode === 'string' ? errCode : undefined,
         });
         throw new RateDataUnavailableError('products', prodErr);
       }
-      const matchedProd = (
-        (prodRows || []) as Array<{
-          cluster_id: string | null;
-          platform?: string | null;
-          platform_item_id: string;
-        }>
-      )
+      const prodRows = safeProdRes
+        ? denseArrayElements(ownProp(safeProdRes, 'data'))
+        : [];
+      const eligibleProdRows = prodRows
+        .map((r) => {
+          if (!isPlainRecord(r)) return null;
+          const clusterId = ownProp(r, 'cluster_id');
+          const rowPlatform = ownProp(r, 'platform');
+          const rowItemId = ownProp(r, 'platform_item_id');
+          if (
+            typeof clusterId !== 'string' ||
+            !clusterId ||
+            typeof rowItemId !== 'string'
+          ) {
+            return null;
+          }
+          return {
+            cluster_id: clusterId,
+            platform: typeof rowPlatform === 'string' ? rowPlatform : null,
+            platform_item_id: rowItemId,
+          };
+        })
         .filter(
-          (r) =>
-            Boolean(r.cluster_id) &&
-            (!platform || !r.platform || r.platform === platform)
+          (
+            r
+          ): r is {
+            cluster_id: string;
+            platform: string | null;
+            platform_item_id: string;
+          } =>
+            r !== null && (!platform || !r.platform || r.platform === platform)
         )
         .sort((a, b) => {
           const ai = orderedCandidates.indexOf(a.platform_item_id);
           const bi = orderedCandidates.indexOf(b.platform_item_id);
           return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
-        })[0];
+        });
+      const matchedProd =
+        eligibleProdRows.length > 0 ? eligibleProdRows[0] : undefined;
       if (matchedProd?.cluster_id) {
         // A draft master has no product page (DOS/Rate#769). The listing is
         // then known to be that model, so no catalogue guess either.
-        const { data: masterRow, error: masterErr } = await client
-          .from('master_products')
+        const masterRes = await (
+          fromFn('master_products') as {
+            select: (cols: string) => {
+              eq: (
+                col: string,
+                val: string
+              ) => {
+                eq: (
+                  col: string,
+                  val: string
+                ) => {
+                  maybeSingle: () => PromiseLike<unknown>;
+                };
+              };
+            };
+          }
+        )
           .select('*')
           .eq('id', matchedProd.cluster_id)
           .eq('status', 'published')
           .maybeSingle();
+        const safeMasterRes = isPlainRecord(masterRes) ? masterRes : null;
+        const masterErr = safeMasterRes
+          ? ownProp(safeMasterRes, 'error')
+          : undefined;
         if (masterErr) {
+          const errRecord = isPlainRecord(masterErr) ? masterErr : null;
+          const errMessage = errRecord
+            ? ownProp(errRecord, 'message')
+            : undefined;
+          const errCode = errRecord ? ownProp(errRecord, 'code') : undefined;
           log.error('extension_lookup_master_failed', {
             clusterId: matchedProd.cluster_id,
-            message: masterErr.message,
-            code: masterErr.code,
+            message: typeof errMessage === 'string' ? errMessage : undefined,
+            code: typeof errCode === 'string' ? errCode : undefined,
           });
           throw new RateDataUnavailableError('master_products', masterErr);
         }
-        if (masterRow) {
-          matchedMaster = normalizeMasterProductRow(
-            masterRow as MasterProduct,
-            null,
-            await getCategorySlugMap()
+        const masterRow = safeMasterRes
+          ? ownProp(safeMasterRes, 'data')
+          : undefined;
+        if (isPlainRecord(masterRow)) {
+          matchedMaster = normalizeMasterProductRecord(
+            normalizeMasterProductRow(
+              masterRow as unknown as MasterProduct,
+              null,
+              await getCategorySlugMapFn()
+            )
           );
-          matchStatus = 'exact_listing';
+          if (matchedMaster) {
+            matchStatus = 'exact_listing';
+          } else {
+            listingOfUnpublishedModel = true;
+          }
         } else {
           listingOfUnpublishedModel = true;
         }
@@ -1870,21 +2626,26 @@ export async function lookupExtensionProduct(
     !listingOfUnpublishedModel &&
     candidateItemIds.size > 0
   ) {
-    const listingItem = await resolveListingItemContext(
+    const rawListingItem = await resolveListingItemContextFn(
       Array.from(candidateItemIds),
       platform
     );
-    if (listingItem === 'no_variant') {
+    if (rawListingItem === 'no_variant') {
       // The listing's Item is known but has no page yet: no catalogue guess.
       listingOfUnpublishedModel = true;
-    } else if (listingItem) {
-      const byVariant = await getMasterProductBySlug(listingItem.selected.slug);
-      if (byVariant) {
-        itemContext = listingItem;
-        matchedMaster = byVariant;
-        matchStatus = 'canonical_model';
-      } else {
-        listingOfUnpublishedModel = true;
+    } else {
+      const listingItem = normalizeItemContextRecord(rawListingItem);
+      if (listingItem) {
+        const byVariant = normalizeMasterProductRecord(
+          await getMasterProductBySlugFn(listingItem.selected.slug)
+        );
+        if (byVariant) {
+          itemContext = listingItem;
+          matchedMaster = byVariant;
+          matchStatus = 'canonical_model';
+        } else {
+          listingOfUnpublishedModel = true;
+        }
       }
     }
   }
@@ -1927,7 +2688,7 @@ export async function lookupExtensionProduct(
         offers: [],
         priceHistory: null,
         currency: preLookupCurrency,
-        categorySlug: requestedCategorySlug ?? params.categorySlug,
+        categorySlug: requestedCategorySlug ?? paramCategorySlug,
       }),
       masterProduct: null,
       matchedOffer: null,
@@ -1968,13 +2729,17 @@ export async function lookupExtensionProduct(
   const pageSize = { storageGb: hasStorage ? storageGb : null };
   itemContext = itemContext
     ? chooseItemVariant(itemContext, { ...pageSize, listingVariantId: null })
-    : await resolveVariantItemContext(
-        matchedMaster.slug,
-        pageSize.storageGb,
-        matchStatus === 'exact_listing' ? matchedMaster.id : null
+    : normalizeItemContextRecord(
+        await resolveVariantItemContextFn(
+          matchedMaster.slug,
+          pageSize.storageGb,
+          matchStatus === 'exact_listing' ? matchedMaster.id : null
+        )
       );
   if (itemContext && itemContext.selected.slug !== matchedMaster.slug) {
-    const chosen = await getMasterProductBySlug(itemContext.selected.slug);
+    const chosen = normalizeMasterProductRecord(
+      await getMasterProductBySlugFn(itemContext.selected.slug)
+    );
     if (chosen) matchedMaster = chosen;
     else itemContext = { ...itemContext, sizeChosen: false };
   }
@@ -2046,25 +2811,41 @@ export async function lookupExtensionProduct(
   // offers, price history, or retail discount verdicts: skip those queries
   // and return null assessment (`DOS/Rate#2092`, `DOS/Rate#2192`).
   if (isNonRetail) {
-    const [reviews, sameCategoryPeers] = await Promise.all([
+    const [rawReviews, rawSameCategoryPeers] = await Promise.all([
       mode === 'full'
-        ? getMasterProductReviews(matchedMaster.id)
+        ? getMasterProductReviewsFn(matchedMaster.id)
         : Promise.resolve([]),
-      getMasterProducts({ categorySlug: categoryPath, limit: 30 }),
+      getMasterProductsFn({ categorySlug: categoryPath, limit: 30 }),
     ]);
+    const reviews = denseArrayElements(rawReviews)
+      .map((r) => copySafeOwnRecord(r))
+      .filter(
+        (r): r is Record<string, unknown> => r !== null
+      ) as unknown as Awaited<ReturnType<typeof getMasterProductReviews>>;
+    const sameCategoryPeers = denseArrayElements(rawSameCategoryPeers)
+      .map((p) => normalizeMasterProductRecord(p))
+      .filter((p): p is MasterProduct => p !== null);
     const leaderboardStandings = computeProductStandingInCategory(
       matchedMaster,
       sameCategoryPeers.length > 0 ? sameCategoryPeers : [matchedMaster]
     );
     const reviewSummary: ReviewAnalysisSummary | null =
       mode === 'full'
-        ? await getMasterProductReviewSummary(matchedMaster.id, reviews)
+        ? normalizeReviewSummaryRecord(
+            await getMasterProductReviewSummaryFn(matchedMaster.id, reviews)
+          )
         : buildFallbackExtensionReviewSummary(matchedMaster);
-    const resolvedLookupCurrency = resolveListingPriceCurrency({
-      categorySlug: categoryPath,
-      currency: params.currency,
-      master: matchedMaster,
-    });
+    const resolvedLookupCurrency = resolveListingPriceCurrency(
+      Object.assign(Object.create(null), {
+        categorySlug: categoryPath,
+        currency: paramCurrency,
+        master: matchedMaster,
+      })
+    );
+    const templatedMaster = applyCategorySpecTemplate(
+      categoryPath,
+      matchedMaster
+    );
 
     return {
       matchStatus,
@@ -2078,7 +2859,9 @@ export async function lookupExtensionProduct(
       accessoryReason: null,
       variantCandidates,
       priceAssessment: null,
-      masterProduct: applyCategorySpecTemplate(categoryPath, matchedMaster),
+      masterProduct:
+        (copySafeOwnRecord(templatedMaster) as unknown as MasterProduct) ??
+        matchedMaster,
       matchedOffer: null,
       topCheaperOffers: [],
       allOffers: [],
@@ -2100,64 +2883,85 @@ export async function lookupExtensionProduct(
   }
 
   // Fetch offers, price history, and reviews for matched master product
-  const offers = await getMasterProductOffers(matchedMaster.id);
+  const rawOffersList = await getMasterProductOffersFn(matchedMaster.id);
+  const offers = denseArrayElements(rawOffersList, MAX_SAFE_OFFERS)
+    .map((o) => normalizeOfferRecord(o))
+    .filter((o): o is MerchantOffer => o !== null);
   // Without a URL match, fall back to the cheapest plausible in-stock offer,
   // never a bait-price or sold-out listing (DOS/Rate#797, #1177).
   const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const urlMatchedOffer =
     offers.find(
       (o) =>
-        (canonicalUrl && o.url.includes(canonicalUrl)) ||
-        doesOfferUrlMatchCandidateIds(o.url, candidateItemIds)
+        typeof o.url === 'string' &&
+        ((canonicalUrl && o.url.includes(canonicalUrl)) ||
+          doesOfferUrlMatchCandidateIds(o.url, candidateItemIds))
     ) || null;
+  const plausibleInStockOffers = plausibleOffers(inStockOffers);
   const matchedOffer =
-    urlMatchedOffer || plausibleOffers(inStockOffers)[0] || null;
+    urlMatchedOffer ||
+    (plausibleInStockOffers.length > 0 ? plausibleInStockOffers[0]! : null);
 
   if (
     matchedOffer &&
+    typeof matchedOffer.url === 'string' &&
     doesOfferUrlMatchCandidateIds(matchedOffer.url, candidateItemIds)
   ) {
     matchStatus = 'exact_listing';
   }
 
-  const [priceHistory, reviews, sameCategoryPeers] = await Promise.all([
-    getMasterProductPriceHistory(matchedMaster.id, offers, {
-      skipPoints: mode === 'pill',
-    }),
-    mode === 'full'
-      ? getMasterProductReviews(matchedMaster.id)
-      : Promise.resolve([]),
-    getMasterProducts({ categorySlug: categoryPath, limit: 30 }),
-  ]);
+  const [rawPriceHistory, rawReviews, rawSameCategoryPeers] = await Promise.all(
+    [
+      getMasterProductPriceHistoryFn(matchedMaster.id, offers, {
+        skipPoints: mode === 'pill',
+      }),
+      mode === 'full'
+        ? getMasterProductReviewsFn(matchedMaster.id)
+        : Promise.resolve([]),
+      getMasterProductsFn({ categorySlug: categoryPath, limit: 30 }),
+    ]
+  );
+  const priceHistory = normalizePriceHistoryRecord(rawPriceHistory);
+  const reviews = denseArrayElements(rawReviews)
+    .map((r) => copySafeOwnRecord(r))
+    .filter(
+      (r): r is Record<string, unknown> => r !== null
+    ) as unknown as Awaited<ReturnType<typeof getMasterProductReviews>>;
+  const sameCategoryPeers = denseArrayElements(rawSameCategoryPeers)
+    .map((p) => normalizeMasterProductRecord(p))
+    .filter((p): p is MasterProduct => p !== null);
 
   const leaderboardStandings = computeProductStandingInCategory(
     matchedMaster,
     sameCategoryPeers.length > 0 ? sameCategoryPeers : [matchedMaster]
   );
-  const rawItemSlugBySlug = await getItemSlugsFor([
+  const rawItemSlugBySlug = await getItemSlugsForFn([
     matchedMaster.slug,
     ...sameCategoryPeers.map((peer) => peer.slug),
   ]);
+  const safeRawItemSlugBySlug = isPlainRecord(rawItemSlugBySlug)
+    ? (copySafeOwnRecord(rawItemSlugBySlug) as Record<string, string> | null)
+    : null;
   const itemSlugBySlug: Record<string, string> | null =
-    rawItemSlugBySlug || itemContext
-      ? {
-          ...(rawItemSlugBySlug ?? {}),
-          ...(itemContext
+    safeRawItemSlugBySlug || itemContext
+      ? Object.assign(
+          Object.create(null) as Record<string, string>,
+          safeRawItemSlugBySlug ?? {},
+          itemContext
             ? {
                 [matchedMaster.slug]: itemContext.item.slug,
                 ...Object.fromEntries(
-                  itemContext.variants.map((v) => [
-                    v.slug,
-                    itemContext.item.slug,
-                  ])
+                  itemContext.variants
+                    .filter((v) => !isUnsafeObjectKey(v.slug))
+                    .map((v) => [v.slug, itemContext!.item.slug])
                 ),
               }
-            : {}),
-        }
+            : {}
+        )
       : null;
   const extractItemId = (row: unknown): string | null => {
-    if (!row || typeof row !== 'object') return null;
-    const raw = (row as { item_id?: unknown }).item_id;
+    if (!isPlainRecord(row)) return null;
+    const raw = ownProp(row, 'item_id');
     return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
   };
   const stripStorageSuffix = (token: string | null | undefined): string =>
@@ -2169,10 +2973,11 @@ export async function lookupExtensionProduct(
           .replace(/[-_:][1248]tb$/i, '')
       : '';
   const matchedItemId = itemContext?.item.id ?? extractItemId(matchedMaster);
+  const rawMatchedItemSlug = ownProp(itemSlugBySlug, matchedMaster.slug);
   const matchedItemSlug = (
-    itemSlugBySlug?.[matchedMaster.slug] ??
-    itemContext?.item.slug ??
-    ''
+    typeof rawMatchedItemSlug === 'string'
+      ? rawMatchedItemSlug
+      : (itemContext?.item.slug ?? '')
   ).toLowerCase();
   const matchedKeyPrefix = masterSiblingKeyPrefix(
     typeof matchedMaster.model_key === 'string'
@@ -2201,21 +3006,26 @@ export async function lookupExtensionProduct(
     ) {
       return true;
     }
-    const peerItemSlug = (itemSlugBySlug?.[peer.slug] ?? '').toLowerCase();
+    const rawPeerItemSlug = ownProp(itemSlugBySlug, peer.slug);
+    const peerItemSlug = (
+      typeof rawPeerItemSlug === 'string' ? rawPeerItemSlug : ''
+    ).toLowerCase();
     if (matchedItemSlug && peerItemSlug && matchedItemSlug === peerItemSlug) {
       return true;
     }
+    const rawMatchedFromMap = ownProp(
+      safeRawItemSlugBySlug,
+      matchedMaster!.slug
+    );
     const matchedHasItem = Boolean(
       itemContext ||
-      (rawItemSlugBySlug &&
-        rawItemSlugBySlug[matchedMaster!.slug] &&
-        rawItemSlugBySlug[matchedMaster!.slug] !== matchedMaster!.slug)
+      (typeof rawMatchedFromMap === 'string' &&
+        rawMatchedFromMap !== matchedMaster!.slug)
     );
+    const rawPeerFromMap = ownProp(safeRawItemSlugBySlug, peer.slug);
     const peerHasItem = Boolean(
       peerItemId ||
-      (rawItemSlugBySlug &&
-        rawItemSlugBySlug[peer.slug] &&
-        rawItemSlugBySlug[peer.slug] !== peer.slug)
+      (typeof rawPeerFromMap === 'string' && rawPeerFromMap !== peer.slug)
     );
     if (matchedHasItem && peerHasItem && matchedItemSlug !== peerItemSlug) {
       return false;
@@ -2251,15 +3061,19 @@ export async function lookupExtensionProduct(
 
   const reviewSummary: ReviewAnalysisSummary | null =
     mode === 'full'
-      ? await getMasterProductReviewSummary(matchedMaster.id, reviews)
+      ? normalizeReviewSummaryRecord(
+          await getMasterProductReviewSummaryFn(matchedMaster.id, reviews)
+        )
       : buildFallbackExtensionReviewSummary(matchedMaster);
 
-  const resolvedLookupCurrency = resolveListingPriceCurrency({
-    categorySlug: categoryPath,
-    currency: params.currency,
-    master: matchedMaster,
-    offers,
-  });
+  const resolvedLookupCurrency = resolveListingPriceCurrency(
+    Object.assign(Object.create(null), {
+      categorySlug: categoryPath,
+      currency: paramCurrency,
+      master: matchedMaster,
+      offers,
+    })
+  );
   const matchedOfferCurrentPrice =
     matchedOffer &&
     typeof matchedOffer.price_current === 'number' &&
@@ -2340,9 +3154,26 @@ export async function lookupExtensionProduct(
 
   // Only the matched offer's merchant: this public endpoint used to read the
   // whole merchant directory on every lookup.
-  const merchantProfile = matchedOffer
-    ? ((await getMerchantsList({ ids: [matchedOffer.merchant.id] }))[0] ?? null)
+  const matchedMerchant = matchedOffer
+    ? ownProp(matchedOffer, 'merchant')
     : null;
+  const matchedMerchantId = isPlainRecord(matchedMerchant)
+    ? ownProp(matchedMerchant, 'id')
+    : null;
+  let merchantProfile: MerchantSummary | null = null;
+  if (
+    typeof matchedMerchantId === 'string' &&
+    matchedMerchantId.trim() !== '' &&
+    !isUnsafeObjectKey(matchedMerchantId)
+  ) {
+    const safeMerchantList = denseArrayElements(
+      await getMerchantsListFn({ ids: [matchedMerchantId] })
+    );
+    merchantProfile =
+      safeMerchantList.length > 0
+        ? normalizeMerchantProfileRecord(safeMerchantList[0])
+        : null;
+  }
   const radarSignal = computeProductRadarSignal(matchedMaster, offers);
 
   // Bait prices are judged among the in-stock listings (falling back to all
@@ -2352,9 +3183,15 @@ export async function lookupExtensionProduct(
   const baitIds = implausiblyLowOfferIds(plausibilityPool);
   const flagBait = (o: MerchantOffer): ExtensionOffer =>
     isOfferImplausiblyLowAgainstInStock(o, plausibilityPool, baitIds)
-      ? { ...o, implausiblyLow: true }
+      ? (Object.assign(Object.create(null), o, {
+          implausiblyLow: true,
+        }) as ExtensionOffer)
       : o;
   const flaggedCheaperOffers = topCheaperOffers.map(flagBait);
+  const templatedMaster = applyCategorySpecTemplate(
+    categoryPath,
+    matchedMaster
+  );
 
   return {
     matchStatus,
@@ -2370,7 +3207,9 @@ export async function lookupExtensionProduct(
     priceAssessment,
     // The category's spec view, as rate.vn shows it: no earbud screen, RAM,
     // storage or camera, no watch 5G (DOS/Rate#1184).
-    masterProduct: applyCategorySpecTemplate(categoryPath, matchedMaster),
+    masterProduct:
+      (copySafeOwnRecord(templatedMaster) as unknown as MasterProduct) ??
+      matchedMaster,
     matchedOffer: matchedOffer ? flagBait(matchedOffer) : null,
     topCheaperOffers: flaggedCheaperOffers,
     allOffers: mode === 'full' ? offers.map(flagBait) : flaggedCheaperOffers,
@@ -2446,14 +3285,10 @@ export interface ExtensionCrowdIngestResult {
  *    under the anon/authenticated role, and never echoes raw database `error.message` to callers.
  */
 export async function ingestExtensionCrowdSignal(
-  input: ExtensionCrowdIngestInput
+  input: ExtensionCrowdIngestInput,
+  clientOverride?: CrowdIngestRpcClient | null
 ): Promise<ExtensionCrowdIngestResult> {
-  if (
-    !input ||
-    typeof input !== 'object' ||
-    Array.isArray(input) ||
-    !input.userConsentOptIn
-  ) {
+  if (!isPlainRecord(input) || ownProp(input, 'userConsentOptIn') !== true) {
     return {
       accepted: false,
       quarantinedForWorker: false,
@@ -2464,7 +3299,27 @@ export async function ingestExtensionCrowdSignal(
     };
   }
 
-  const canonicalUrl = canonicalizeProductUrl(input.url);
+  const rawUrl = ownProp(input, 'url');
+  const rawPlatform = readSafeTokenString(ownProp(input, 'platform'));
+  const rawCategorySlug = readSafeTokenString(ownProp(input, 'categorySlug'));
+  const rawEntityType = readSafeEntityType(ownProp(input, 'entityType'));
+  const rawCurrency = readSafeTokenString(ownProp(input, 'currency'));
+  const rawPrice = ownProp(input, 'price');
+  const rawOriginalPrice = ownProp(input, 'originalPrice');
+  const rawTitle = ownProp(input, 'title');
+  const rawExternalItemId = ownProp(input, 'externalItemId');
+  const rawExternalShopId = ownProp(input, 'externalShopId');
+  const rawSelectedVariant = ownProp(input, 'selectedVariant');
+  const rawRatingStar = ownProp(input, 'ratingStar');
+  const rawRatingCount = ownProp(input, 'ratingCount');
+  const rawRateClient =
+    clientOverride !== undefined
+      ? clientOverride
+      : ownProp(input, 'rateClient');
+
+  const canonicalUrl = canonicalizeProductUrl(
+    typeof rawUrl === 'string' ? rawUrl : null
+  );
   if (!canonicalUrl) {
     return {
       accepted: false,
@@ -2477,7 +3332,11 @@ export async function ingestExtensionCrowdSignal(
 
   const urlPlatform = detectPlatformFromInput(null, canonicalUrl);
   const parsedProductUrl = parseEcommerceUrlOrQuery(canonicalUrl);
-  if (urlPlatform !== input.platform || !parsedProductUrl.platformItemId) {
+  if (
+    !rawPlatform ||
+    urlPlatform !== rawPlatform ||
+    !parsedProductUrl.platformItemId
+  ) {
     return {
       accepted: false,
       quarantinedForWorker: false,
@@ -2488,22 +3347,22 @@ export async function ingestExtensionCrowdSignal(
     };
   }
 
-  const capability = getExtensionPlatformCapability(input.platform);
+  const capability = getExtensionPlatformCapability(rawPlatform);
   if (!capability || !capability.crowdVerifyQueue) {
     return {
       accepted: false,
       quarantinedForWorker: false,
       jobState: 'platform_worker_pending_phase_5_1',
       jobId: null,
-      reason: `Nền tảng ${input.platform} hiện hỗ trợ Tra cứu nhanh (Read-Only Lookup).`,
+      reason: `Nền tảng ${rawPlatform} hiện hỗ trợ Tra cứu nhanh (Read-Only Lookup).`,
     };
   }
 
   if (
-    typeof input.price !== 'number' ||
-    !Number.isFinite(input.price) ||
-    input.price <= 0 ||
-    input.price > MAX_VALID_VND_PRICE
+    typeof rawPrice !== 'number' ||
+    !Number.isFinite(rawPrice) ||
+    rawPrice <= 0 ||
+    rawPrice > MAX_VALID_VND_PRICE
   ) {
     return {
       accepted: false,
@@ -2513,12 +3372,14 @@ export async function ingestExtensionCrowdSignal(
       reason: 'Mức giá sản phẩm không hợp lệ.',
     };
   }
-  const ingestCurrency = resolveListingPriceCurrency({
-    categorySlug: input.categorySlug,
-    currency: input.currency,
-  });
+  const ingestCurrency = resolveListingPriceCurrency(
+    Object.assign(Object.create(null), {
+      categorySlug: rawCategorySlug,
+      currency: rawCurrency,
+    })
+  );
   const safeObservedPrice = sanitizeCurrencyPriceValue(
-    input.price,
+    rawPrice,
     ingestCurrency
   );
   if (safeObservedPrice <= 0) {
@@ -2532,11 +3393,11 @@ export async function ingestExtensionCrowdSignal(
   }
 
   const gatekeeper = detectAccessoryOrJunk({
-    title: input.title,
+    title: typeof rawTitle === 'string' ? rawTitle : null,
     url: canonicalUrl,
     price: safeObservedPrice,
-    categorySlug: input.categorySlug,
-    entityType: input.entityType,
+    categorySlug: rawCategorySlug,
+    entityType: rawEntityType,
     currency: ingestCurrency,
   });
   if (gatekeeper.isAccessory) {
@@ -2551,7 +3412,10 @@ export async function ingestExtensionCrowdSignal(
     };
   }
 
-  let rpcClient: CrowdIngestRpcClient | null = input.rateClient ?? null;
+  let rpcClient: unknown =
+    rawRateClient !== undefined && rawRateClient !== null
+      ? rawRateClient
+      : null;
   if (!rpcClient) {
     const supabaseUrl =
       process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -2572,11 +3436,11 @@ export async function ingestExtensionCrowdSignal(
     rpcClient = getRateClient();
   }
 
-  const rawCleanItemId = sanitizeExtensionField(input.externalItemId, 128);
+  const rawCleanItemId = sanitizeExtensionField(rawExternalItemId, 128);
   const cleanItemId = isValidExternalEntityId(rawCleanItemId)
     ? rawCleanItemId
     : '';
-  const rawCleanShopId = sanitizeExtensionField(input.externalShopId, 128);
+  const rawCleanShopId = sanitizeExtensionField(rawExternalShopId, 128);
   const cleanShopId = isValidExternalEntityId(rawCleanShopId)
     ? rawCleanShopId
     : '';
@@ -2593,33 +3457,49 @@ export async function ingestExtensionCrowdSignal(
     ? `${cleanShopId}_${cleanItemId}`
     : cleanItemId;
   const validOriginalPrice =
-    typeof input.originalPrice === 'number' &&
-    Number.isFinite(input.originalPrice) &&
-    input.originalPrice >= safeObservedPrice &&
-    input.originalPrice <= MAX_VALID_VND_PRICE
-      ? sanitizeCurrencyPriceValue(input.originalPrice, ingestCurrency) || null
+    typeof rawOriginalPrice === 'number' &&
+    Number.isFinite(rawOriginalPrice) &&
+    rawOriginalPrice >= safeObservedPrice &&
+    rawOriginalPrice <= MAX_VALID_VND_PRICE
+      ? sanitizeCurrencyPriceValue(rawOriginalPrice, ingestCurrency) || null
       : null;
   const validRatingStar =
-    typeof input.ratingStar === 'number' &&
-    Number.isFinite(input.ratingStar) &&
-    input.ratingStar > 0 &&
-    input.ratingStar <= 5
-      ? Number(input.ratingStar.toFixed(2))
+    typeof rawRatingStar === 'number' &&
+    Number.isFinite(rawRatingStar) &&
+    rawRatingStar > 0 &&
+    rawRatingStar <= 5
+      ? Number(rawRatingStar.toFixed(2))
       : null;
   const validRatingCount =
-    typeof input.ratingCount === 'number' &&
-    Number.isFinite(input.ratingCount) &&
-    input.ratingCount >= 0 &&
-    input.ratingCount <= 100_000_000
-      ? Math.round(input.ratingCount)
+    typeof rawRatingCount === 'number' &&
+    Number.isFinite(rawRatingCount) &&
+    rawRatingCount >= 0 &&
+    rawRatingCount <= 100_000_000
+      ? Math.round(rawRatingCount)
       : null;
 
-  const cleanObservedTitle = sanitizeExtensionField(input.title, 280);
+  const cleanObservedTitle = sanitizeExtensionField(rawTitle, 280);
   const cleanSelectedVariant =
-    sanitizeExtensionField(input.selectedVariant, 120) || null;
+    sanitizeExtensionField(rawSelectedVariant, 120) || null;
 
-  const { data, error } = await rpcClient.rpc('enqueue_crowd_verify_signal', {
-    p_platform: input.platform,
+  const rpcFn = resolveObjectMethod<CrowdIngestRpcClient['rpc']>(
+    rpcClient,
+    'rpc'
+  );
+  if (!rpcFn) {
+    log.warn('enqueue_crowd_verify_signal invalid_client');
+    return {
+      accepted: false,
+      quarantinedForWorker: false,
+      jobState: 'queue_error',
+      jobId: null,
+      reason:
+        'Không thể đưa tín hiệu vào hàng đợi xác minh lúc này. Vui lòng thử lại sau.',
+    };
+  }
+
+  const rpcResponse = await rpcFn('enqueue_crowd_verify_signal', {
+    p_platform: capability.platform,
     p_target_url: canonicalUrl,
     p_platform_item_id: normalizedItemId,
     p_platform_shop_id: cleanShopId || undefined,
@@ -2636,10 +3516,17 @@ export async function ingestExtensionCrowdSignal(
     },
   });
 
-  if (error) {
+  const safeRpcResponse = isPlainRecord(rpcResponse) ? rpcResponse : null;
+  const rawError = safeRpcResponse
+    ? ownProp(safeRpcResponse, 'error')
+    : undefined;
+  if (rawError) {
+    const errRecord = isPlainRecord(rawError) ? rawError : null;
+    const errCode = errRecord ? ownProp(errRecord, 'code') : undefined;
+    const errMessage = errRecord ? ownProp(errRecord, 'message') : undefined;
     log.warn('enqueue_crowd_verify_signal rejected', {
-      code: error.code,
-      message: error.message,
+      code: typeof errCode === 'string' ? errCode : undefined,
+      message: typeof errMessage === 'string' ? errMessage : undefined,
     });
     return {
       accepted: false,
@@ -2651,12 +3538,27 @@ export async function ingestExtensionCrowdSignal(
     };
   }
 
-  const row = Array.isArray(data) ? data[0] : data;
+  const rawData = safeRpcResponse
+    ? ownProp(safeRpcResponse, 'data')
+    : undefined;
+  const denseData = Array.isArray(rawData) ? denseArrayElements(rawData) : null;
+  const row = denseData
+    ? denseData.length > 0
+      ? denseData[0]
+      : undefined
+    : rawData;
+  const safeRow = isPlainRecord(row) ? row : null;
+  const rawState = safeRow ? ownProp(safeRow, 'state') : undefined;
+  const rawJobId = safeRow ? ownProp(safeRow, 'job_id') : undefined;
   return {
     accepted: true,
     quarantinedForWorker: true,
-    jobState: (row as { state?: string })?.state || 'enqueued',
-    jobId: (row as { job_id?: string })?.job_id || null,
+    jobState:
+      typeof rawState === 'string' && rawState.length > 0
+        ? rawState
+        : 'enqueued',
+    jobId:
+      typeof rawJobId === 'string' && rawJobId.length > 0 ? rawJobId : null,
     reason:
       'Đã cách ly tín hiệu vào hàng đợi rate.crawl_jobs. Dữ liệu chỉ được cập nhật vào lịch sử giá sau khi Worker xác minh độc lập.',
   };

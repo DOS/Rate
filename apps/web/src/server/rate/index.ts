@@ -12,7 +12,10 @@ import {
   buildCanonicalMasterHrefs,
   canonicalizeMasterRouteHrefs,
 } from '../../lib/item-page';
-import { canonicalizeBranchSiblingHrefs } from '../../lib/place-details';
+import {
+  canonicalizeBranchSiblingHrefs,
+  sanitizePlaceBranchGroupKey,
+} from '../../lib/place-details';
 import { getCachedItemBySlug } from './item-route';
 import {
   getCachedItemRelations,
@@ -245,7 +248,163 @@ const _getCachedMasterProductsByKey = cache(
 
 const SAFE_PRODUCT_SLUG_REGEX = /^[a-z0-9._-]{1,120}$/;
 const DISALLOWED_CACHED_IDENTIFIER_TOKEN_REGEX =
-  /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
+  /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype|tostring|valueof|hasownproperty)$/i;
+const UNSAFE_OBJECT_KEYS_LOWER = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+]);
+const MAX_SANITIZE_DEPTH = 6;
+const MAX_SANITIZE_KEYS = 60;
+const MAX_SANITIZE_ARRAY_ITEMS = 5_000;
+const MAX_SANITIZE_COLLECTION_ITEMS = 20_000;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  if (
+    typeof record !== 'object' ||
+    record === null ||
+    isUnsafeObjectKey(key) ||
+    !Object.prototype.hasOwnProperty.call(record, key)
+  ) {
+    return undefined;
+  }
+  try {
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizePlainValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>
+): unknown {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return value;
+  }
+  if (typeof value !== 'object') {
+    return undefined;
+  }
+  if (seen.has(value) || depth >= MAX_SANITIZE_DEPTH) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    seen.add(value);
+    try {
+      const limit = Math.min(value.length, MAX_SANITIZE_ARRAY_ITEMS);
+      const out: unknown[] = [];
+      for (let i = 0; i < limit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(value, i)) {
+          continue;
+        }
+        let elem: unknown;
+        try {
+          elem = value[i];
+        } catch {
+          continue;
+        }
+        const sanitizedElem = sanitizePlainValue(elem, depth + 1, seen);
+        if (sanitizedElem !== undefined) {
+          out.push(sanitizedElem);
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  return sanitizePlainObjectCopy(value, depth + 1, seen);
+}
+
+function sanitizePlainObjectCopy(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): Record<string, unknown> {
+  if (!isPlainRecord(value) || depth > MAX_SANITIZE_DEPTH || seen.has(value)) {
+    return {};
+  }
+  seen.add(value);
+  try {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const key of Object.keys(value)) {
+      if (count >= MAX_SANITIZE_KEYS) break;
+      if (
+        key.length > 128 ||
+        isUnsafeObjectKey(key) ||
+        !Object.prototype.hasOwnProperty.call(value, key)
+      ) {
+        continue;
+      }
+      const propVal = ownProp(value, key);
+      if (propVal === undefined) {
+        continue;
+      }
+      const cleanVal = sanitizePlainValue(propVal, depth, seen);
+      if (cleanVal !== undefined) {
+        Object.defineProperty(out, key, {
+          value: cleanVal,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        count += 1;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function collectSanitizedPlainRecords(
+  value: readonly unknown[],
+  maxItems: number
+): Record<string, unknown>[] {
+  const limit = Math.min(value.length, maxItems);
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, i)) {
+      continue;
+    }
+    let entry: unknown;
+    try {
+      entry = value[i];
+    } catch {
+      continue;
+    }
+    if (isPlainRecord(entry)) {
+      out.push(sanitizePlainObjectCopy(entry));
+    }
+  }
+  return out;
+}
 
 export function sanitizeCachedEntityId(value: unknown, maxLen = 128): string {
   if (typeof value !== 'string') return '';
@@ -308,11 +467,15 @@ export function sanitizeCachedCompareSlugsCsv(slugsCsv: unknown): string {
 
 export function sanitizeCachedInspectQuery(rawQuery: unknown): string {
   if (typeof rawQuery !== 'string') return '';
-  return rawQuery
+  const cleaned = rawQuery
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 2048);
+  if (!cleaned || DISALLOWED_CACHED_IDENTIFIER_TOKEN_REGEX.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
 }
 
 export function normalizeCachedFacetCategory(
@@ -329,20 +492,25 @@ export function normalizeCachedFacetCategory(
           .toLowerCase()
       : '';
   if (!cleaned) return 'smartphones';
+  if (DISALLOWED_CACHED_IDENTIFIER_TOKEN_REGEX.test(cleaned)) return 'all';
   return isCanonicalCategorySlug(cleaned) ? cleaned : 'all';
 }
 
 export function getCachedMasterProducts(params?: MasterProductFilterParams) {
+  const safeParams = isPlainRecord(params)
+    ? sanitizePlainObjectCopy(params)
+    : {};
+  const rawCategorySlug = ownProp(safeParams, 'categorySlug');
   const rawCat =
-    typeof params?.categorySlug === 'string'
-      ? params.categorySlug
+    typeof rawCategorySlug === 'string'
+      ? rawCategorySlug
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toLowerCase()
       : '';
   const cleanCat = rawCat && isCanonicalCategorySlug(rawCat) ? rawCat : 'all';
   return _getCachedMasterProductsByKey(
-    canonicalizeCacheParams(params ?? {}),
+    canonicalizeCacheParams(safeParams),
     cleanCat
   );
 }
@@ -432,7 +600,7 @@ const _getCachedMasterPlaceDetailById = cache((masterId: string) =>
 );
 
 export function getCachedMasterPlaceDetail(masterId: string) {
-  const cleanId = masterId.replace(/\p{Cc}+/gu, '').trim();
+  const cleanId = sanitizeCachedEntityId(masterId);
   if (!cleanId) return Promise.resolve(null);
   return _getCachedMasterPlaceDetailById(cleanId);
 }
@@ -475,8 +643,12 @@ export function getCachedPlaceBranchSiblings(
   branchGroupKey: string,
   excludeMasterId: string
 ) {
-  const cleanKey = branchGroupKey.replace(/\p{Cc}+/gu, '').trim();
-  const cleanExclude = excludeMasterId.replace(/\p{Cc}+/gu, '').trim();
+  const cleanKey = sanitizePlaceBranchGroupKey(
+    typeof branchGroupKey === 'string'
+      ? branchGroupKey.replace(/\p{Cc}+/gu, '').trim()
+      : ''
+  );
+  const cleanExclude = sanitizeCachedEntityId(excludeMasterId);
   if (!cleanKey || !cleanExclude) return Promise.resolve([]);
   return _getCachedPlaceBranchSiblingsByKey(cleanKey, cleanExclude);
 }
@@ -496,17 +668,27 @@ const _getCachedMasterPlaceDetailsBatchKey = cache((sortedIdsKey: string) =>
 export async function getCachedMasterPlaceDetailsBatch(
   masterIds: readonly string[]
 ) {
-  const cleanIds = Array.from(
-    new Set(
-      masterIds
-        .map((id) =>
-          typeof id === 'string' ? id.replace(/\p{Cc}+/gu, '').trim() : ''
-        )
-        .filter((id) => id.length > 0 && !id.includes(','))
-    )
-  )
-    .sort()
-    .slice(0, 200);
+  if (!Array.isArray(masterIds)) {
+    return new Map<string, import('@/lib/rate-api').PlaceListingSummary>();
+  }
+  const seen = new Set<string>();
+  const limit = Math.min(masterIds.length, 1000);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(masterIds, i)) {
+      continue;
+    }
+    let rawId: unknown;
+    try {
+      rawId = masterIds[i];
+    } catch {
+      continue;
+    }
+    const cleanId = sanitizeCachedEntityId(rawId);
+    if (cleanId && !cleanId.includes(',')) {
+      seen.add(cleanId);
+    }
+  }
+  const cleanIds = Array.from(seen).sort().slice(0, 200);
   if (cleanIds.length === 0) {
     return new Map<string, import('@/lib/rate-api').PlaceListingSummary>();
   }
@@ -697,29 +879,51 @@ export async function getCachedMasterProductReviewsPage(
 ): Promise<MasterProductReviewsPage> {
   const cleanId = sanitizeCachedEntityId(masterProductId);
   if (!cleanId) {
-    return Promise.resolve({
+    return {
       reviews: [],
       nextCursor: null,
       hasMore: false,
       totalCount: 0,
-    });
+    };
   }
-  const rawLimit = options?.limit ?? 50;
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawLimit = safeOptions ? ownProp(safeOptions, 'limit') : undefined;
   const limit =
     typeof rawLimit === 'number' && Number.isFinite(rawLimit)
       ? Math.max(1, Math.min(200, Math.floor(rawLimit)))
       : 50;
-  const hideFake = Boolean(options?.hideFake);
+  const rawHideFake = safeOptions
+    ? ownProp(safeOptions, 'hideFake')
+    : undefined;
+  const hideFake = Boolean(rawHideFake);
+  const rawStar = safeOptions ? ownProp(safeOptions, 'star') : undefined;
   const star: ReviewStarTier | null =
-    options?.star === 1 ||
-    options?.star === 2 ||
-    options?.star === 3 ||
-    options?.star === 4 ||
-    options?.star === 5
-      ? options.star
+    rawStar === 1 ||
+    rawStar === 2 ||
+    rawStar === 3 ||
+    rawStar === 4 ||
+    rawStar === 5
+      ? rawStar
       : null;
   const starKey = star === null ? 'all' : String(star);
-  if (options?.cursor) {
+  const rawCursor = safeOptions ? ownProp(safeOptions, 'cursor') : undefined;
+  let safeCursor: ReviewKeysetCursor | null = null;
+  if (isPlainRecord(rawCursor)) {
+    const rawCreatedAt = ownProp(rawCursor, 'createdAt');
+    const rawCursorId = ownProp(rawCursor, 'id');
+    const cleanCreatedAt =
+      typeof rawCreatedAt === 'string'
+        ? rawCreatedAt.replace(/\p{Cc}+/gu, '').trim()
+        : '';
+    const cleanCursorId = sanitizeCachedEntityId(rawCursorId);
+    if (cleanCreatedAt && cleanCursorId) {
+      safeCursor = {
+        createdAt: cleanCreatedAt,
+        id: cleanCursorId,
+      };
+    }
+  }
+  if (safeCursor) {
     // Cursor pages bypass Next.js Data Cache to prevent unbounded cursor cache keys,
     // while HTTP responses still carry public CDN Cache-Control headers.
     // They stay cheap (DOS/Rate#1961): the total comes from the cached first page
@@ -733,7 +937,7 @@ export async function getCachedMasterProductReviewsPage(
     );
     return _getMasterProductReviewsPage(cleanId, {
       limit,
-      cursor: options.cursor,
+      cursor: safeCursor,
       hideFake,
       star,
       totalCountHint: firstPage.totalCount,
@@ -764,22 +968,44 @@ export const getCachedMasterProductReviewSummary = cache(
     existingReviews?: import('../../lib/rate-api').ReviewItem[]
   ) => {
     const cleanId = sanitizeCachedEntityId(masterProductId);
+    if (!cleanId) {
+      return Promise.resolve({
+        total_analyzed: 0,
+        authentic_pct: 100,
+        suspicious_pct: 0,
+        fake_pct: 0,
+        pros: [],
+        cons: [],
+        ai_summary: null,
+      });
+    }
     const safeReviews = Array.isArray(existingReviews)
-      ? existingReviews.filter((r) => Boolean(r && typeof r === 'object'))
+      ? collectSanitizedPlainRecords(
+          existingReviews,
+          MAX_SANITIZE_COLLECTION_ITEMS
+        )
       : undefined;
     const reviewsKey = safeReviews
       ? `reviews:${safeReviews.length}:${safeReviews
           .slice(0, 20)
-          .map(
-            (r) =>
-              `${sanitizeCachedEntityId(r.id)}:${sanitizeCachedEntityId(r.verdict ?? '', 32)}:${r.include_in_rating ? 1 : 0}`
-          )
+          .map((r) => {
+            const id = sanitizeCachedEntityId(ownProp(r, 'id'));
+            const rawVerdict = ownProp(r, 'verdict');
+            const verdict = sanitizeCachedEntityId(
+              typeof rawVerdict === 'string' ? rawVerdict : '',
+              32
+            );
+            const includeInRating = ownProp(r, 'include_in_rating') ? 1 : 0;
+            return `${id}:${verdict}:${includeInRating}`;
+          })
           .join('|')}`
       : 'reviews:auto';
     return withRateDataCache(
       async (id: string) => {
         const reviews =
-          safeReviews ?? (await getCachedMasterProductReviews(id));
+          (safeReviews as
+            import('../../lib/rate-api').ReviewItem[] | undefined) ??
+          (await getCachedMasterProductReviews(id));
         return _getMasterProductReviewSummary(id, reviews);
       },
       ['rate-master-product-review-summary', cleanId, reviewsKey],
@@ -797,39 +1023,59 @@ export const getCachedMasterProductPriceHistory = cache(
     existingOffers?: import('../../lib/rate-api').MerchantOffer[]
   ) => {
     const cleanId = sanitizeCachedEntityId(masterProductId);
+    if (!cleanId) {
+      return Promise.resolve({
+        points: [],
+        byOffer: {},
+        lowestEverPrice: null,
+        lowestEverDate: null,
+        lowestEverMerchant: null,
+        highestEverPrice: null,
+        currentMinPrice: null,
+        fakeDiscountCount: 0,
+        genuineDealCount: 0,
+      });
+    }
     const safeOffers = Array.isArray(existingOffers)
-      ? existingOffers.filter((o) => Boolean(o && typeof o === 'object'))
+      ? collectSanitizedPlainRecords(
+          existingOffers,
+          MAX_SANITIZE_COLLECTION_ITEMS
+        )
       : undefined;
     const offersKey = safeOffers
       ? `offers:${safeOffers.length}:${createHash('sha256')
           .update(
             safeOffers
               .map((o) => {
+                const rawCurrency = ownProp(o, 'currency');
                 const curCurrency =
-                  typeof o.currency === 'string' &&
-                  o.currency.trim().toUpperCase() === 'PCT'
+                  typeof rawCurrency === 'string' &&
+                  rawCurrency.trim().toUpperCase() === 'PCT'
                     ? 'PCT'
                     : 'VND';
                 const scale = curCurrency === 'PCT' ? 100 : 1;
+                const rawCurPrice = ownProp(o, 'price_current');
                 const safeCur =
-                  typeof o.price_current === 'number' &&
-                  Number.isFinite(o.price_current) &&
-                  o.price_current > 0
-                    ? Math.round(o.price_current * scale) / scale
+                  typeof rawCurPrice === 'number' &&
+                  Number.isFinite(rawCurPrice) &&
+                  rawCurPrice > 0
+                    ? Math.round(rawCurPrice * scale) / scale
                     : 0;
+                const rawOrigPrice = ownProp(o, 'price_original');
                 const safeOrig =
-                  typeof o.price_original === 'number' &&
-                  Number.isFinite(o.price_original) &&
-                  o.price_original > 0
-                    ? Math.round(o.price_original * scale) / scale
+                  typeof rawOrigPrice === 'number' &&
+                  Number.isFinite(rawOrigPrice) &&
+                  rawOrigPrice > 0
+                    ? Math.round(rawOrigPrice * scale) / scale
                     : '';
+                const rawAvail = ownProp(o, 'availability');
                 const safeAvail =
-                  o.availability === 'in_stock' ||
-                  o.availability === 'out_of_stock' ||
-                  o.availability === 'discontinued'
-                    ? o.availability
+                  rawAvail === 'in_stock' ||
+                  rawAvail === 'out_of_stock' ||
+                  rawAvail === 'discontinued'
+                    ? rawAvail
                     : '';
-                return `${sanitizeCachedEntityId(o.id)}:${curCurrency}:${safeCur}:${safeOrig}:${safeAvail}`;
+                return `${sanitizeCachedEntityId(ownProp(o, 'id'))}:${curCurrency}:${safeCur}:${safeOrig}:${safeAvail}`;
               })
               .join('|')
           )
@@ -837,7 +1083,10 @@ export const getCachedMasterProductPriceHistory = cache(
       : 'offers:auto';
     return withRateDataCache(
       async (id: string) => {
-        const offers = safeOffers ?? (await getCachedMasterProductOffers(id));
+        const offers =
+          (safeOffers as
+            import('../../lib/rate-api').MerchantOffer[] | undefined) ??
+          (await getCachedMasterProductOffers(id));
         return _getMasterProductPriceHistory(id, offers);
       },
       ['rate-master-product-price-history', cleanId, offersKey],
@@ -869,6 +1118,7 @@ const _getCachedCompareMasterProductsByKey = cache(
 
 export function getCachedCompareMasterProducts(slugsCsv: string) {
   const canonicalSlugsCsv = sanitizeCachedCompareSlugsCsv(slugsCsv);
+  if (!canonicalSlugsCsv) return Promise.resolve([]);
   return _getCachedCompareMasterProductsByKey(canonicalSlugsCsv);
 }
 
@@ -933,12 +1183,57 @@ const _getCachedMerchantsListByKey = cache((serializedParams: string) =>
 export async function getCachedMerchantsList(
   params?: MerchantListFilterParams
 ) {
-  const { q, minTrust, sort, limit, ...databaseParams } = params ?? {};
-  // No-op filters out of the key, so the API (which always sends
-  // officialOnly) shares the pages' unfiltered directory entry.
-  if (!databaseParams.officialOnly) delete databaseParams.officialOnly;
-  if (!databaseParams.platform || databaseParams.platform === 'all') {
-    delete databaseParams.platform;
+  const safeParams = isPlainRecord(params)
+    ? sanitizePlainObjectCopy(params)
+    : {};
+  const rawQ = ownProp(safeParams, 'q');
+  const rawMinTrust = ownProp(safeParams, 'minTrust');
+  const rawSort = ownProp(safeParams, 'sort');
+  const rawLimit = ownProp(safeParams, 'limit');
+
+  const q = typeof rawQ === 'string' ? rawQ : undefined;
+  const minTrust =
+    typeof rawMinTrust === 'number' && Number.isFinite(rawMinTrust)
+      ? rawMinTrust
+      : undefined;
+  const sort =
+    rawSort === 'trust_desc' ||
+    rawSort === 'products_desc' ||
+    rawSort === 'seeding_asc' ||
+    rawSort === 'followers_desc'
+      ? rawSort
+      : undefined;
+  const limit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+      ? rawLimit
+      : undefined;
+
+  const databaseParams: Record<string, unknown> = {};
+  for (const key of Object.keys(safeParams)) {
+    if (
+      key === 'q' ||
+      key === 'minTrust' ||
+      key === 'sort' ||
+      key === 'limit'
+    ) {
+      continue;
+    }
+    const propVal = ownProp(safeParams, key);
+    // No-op filters out of the key, so the API (which always sends
+    // officialOnly) shares the pages' unfiltered directory entry.
+    if (key === 'officialOnly') {
+      if (propVal) databaseParams.officialOnly = propVal;
+      continue;
+    }
+    if (key === 'platform') {
+      if (typeof propVal === 'string' && propVal && propVal !== 'all') {
+        databaseParams.platform = propVal;
+      }
+      continue;
+    }
+    if (propVal !== undefined) {
+      databaseParams[key] = propVal;
+    }
   }
   const all = await _getCachedMerchantsListByKey(
     canonicalizeCacheParams(databaseParams)
@@ -946,10 +1241,10 @@ export async function getCachedMerchantsList(
   // Search, trust floor, sort, and limit run in memory over the cached list
   // instead of caching per query or per limit parameter (DOS/Rate#457, #584).
   if (
-    (q && q.trim()) ||
-    (typeof minTrust === 'number' && !Number.isNaN(minTrust)) ||
-    sort ||
-    (typeof limit === 'number' && Number.isFinite(limit))
+    (q !== undefined && q.trim().length > 0) ||
+    minTrust !== undefined ||
+    sort !== undefined ||
+    limit !== undefined
   ) {
     return filterAndSortMerchants(all, { q, minTrust, sort, limit });
   }
@@ -1077,15 +1372,35 @@ const _getCachedInspectionByKey = cache(async (query: string) => {
       ],
     }
   )(query);
-  return 'tooLarge' in cached
+  const isTooLarge =
+    Object.prototype.hasOwnProperty.call(cached, 'tooLarge') &&
+    (cached as { tooLarge?: unknown }).tooLarge === true;
+  return isTooLarge
     ? inspectProductOrShopUrlWithRadar(query)
-    : scopeInspectionProducts(cached);
+    : scopeInspectionProducts(
+        cached as Awaited<ReturnType<typeof inspectProductOrShopUrlWithRadar>>
+      );
 });
 
 export async function getCachedInspectProductOrShopUrl(rawQuery: string) {
-  const inspection = await _getCachedInspectionByKey(
-    sanitizeCachedInspectQuery(rawQuery)
-  );
+  const safeQuery = sanitizeCachedInspectQuery(rawQuery);
+  if (!safeQuery) {
+    return {
+      query: '',
+      matchedType: 'not_found' as const,
+      parsedUrl: parseEcommerceUrlOrQuery(''),
+      masterProduct: null,
+      matchedOffer: null,
+      allOffers: [],
+      discountAnalysis: null,
+      priceHistory: null,
+      reviewSummary: null,
+      merchantProfile: null,
+      suggestions: [],
+      radarSignal: null,
+    };
+  }
+  const inspection = await _getCachedInspectionByKey(safeQuery);
   // The "view specs" button and the suggestion buttons link the Item page
   // directly, not a master slug that redirects to it (DOS/Rate#2384). Read
   // outside the 2 minute inspection entry so it does not change its key; a

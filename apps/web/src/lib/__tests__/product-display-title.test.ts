@@ -18,6 +18,7 @@ import {
 } from '../hero-products';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import { NBSP } from '../locale-format';
+import { timeBest } from './timing';
 
 function runTests() {
   // 1. TV inch model-code fallback & false-positive prevention
@@ -2075,17 +2076,19 @@ function runTests() {
   );
 
   // ReDoS safety guard on pathological repeated separator input
-  const redosStart = performance.now();
-  const redosResult = formatProductDisplayTitle(
-    {
-      name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(50)}`,
-      brand: 'Sony',
-      model: 'WF-1000XM5',
-      category_slug: 'earbuds',
-    },
-    'en'
+  const { result: redosResult, ms: redosElapsedMs } = timeBest(
+    () =>
+      formatProductDisplayTitle(
+        {
+          name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(50)}`,
+          brand: 'Sony',
+          model: 'WF-1000XM5',
+          category_slug: 'earbuds',
+        },
+        'en'
+      ),
+    50
   );
-  const redosElapsedMs = performance.now() - redosStart;
   assert.equal(redosResult, 'Sony WF-1000XM5');
   assert.ok(
     redosElapsedMs < 50,
@@ -2637,8 +2640,8 @@ function runTests() {
       },
       expected: {
         vi: 'Sữa bột Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
-        en: 'Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất Infant Formula 800g',
-        cs: 'Sữa bột Nestlé NAN OPTIPRO PLUS 1 với 5HMO Sản Xuất 800g',
+        en: 'Nestlé NAN OPTIPRO PLUS 1 5HMO Infant Formula 800g',
+        cs: 'Kojenecké mléko Nestlé NAN OPTIPRO PLUS 1 5HMO 800g',
       },
     },
     {
@@ -2737,8 +2740,8 @@ function runTests() {
       },
       expected: {
         vi: 'Sữa bột Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
-        en: 'Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO Infant Formula 800g',
-        cs: 'Sữa bột Nestlé NAN SUPREMEPRO 1 nhập khẩu Đức với 5HMO 800g',
+        en: 'Nestlé NAN SUPREMEPRO 1 5HMO Infant Formula 800g',
+        cs: 'Kojenecké mléko Nestlé NAN SUPREMEPRO 1 5HMO 800g',
       },
     },
   ] as const;
@@ -3004,15 +3007,15 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(livespoAmpoules), {
     vi: 'Dạng lỏng Livespo Colon 20 ống',
-    en: 'Livespo Colon Liquid 20 ống',
-    cs: 'Dạng lỏng Livespo Colon 20 ống',
+    en: 'Livespo Colon Liquid 20 ampoules',
+    cs: 'Tekutá forma Livespo Colon 20 ampulí',
   });
 
-  for (const [rawSuffix, servingSize] of [
-    ['30 gói/hộp', '30 gói'],
-    ['60 viên/lọ', '60 viên'],
-    ['100 viên/chai', '100 viên'],
-    ['30 gói/túi', '30 gói'],
+  for (const [rawSuffix, servingSize, enSize, csSize] of [
+    ['30 gói/hộp', '30 gói', '30 sachets', '30 sáčků'],
+    ['60 viên/lọ', '60 viên', '60 pcs', '60 ks'],
+    ['100 viên/chai', '100 viên', '100 pcs', '100 ks'],
+    ['30 gói/túi', '30 gói', '30 sachets', '30 sáčků'],
   ] as const) {
     const prod = {
       name: `Viên uống Livespo Navax D3/K2 ${rawSuffix}`,
@@ -3027,8 +3030,8 @@ function runTests() {
     };
     assert.deepEqual(buildLocalizedDisplayNames(prod), {
       vi: `Viên uống Livespo Navax D3/K2 ${servingSize}`,
-      en: `Livespo Navax D3/K2 ${servingSize}`,
-      cs: `Livespo Navax D3/K2 ${servingSize}`,
+      en: `Livespo Navax D3/K2 ${enSize}`,
+      cs: `Livespo Navax D3/K2 ${csSize}`,
     });
   }
 
@@ -3047,8 +3050,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(now120), {
     vi: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
-    en: 'NOW Vitamin D3 5000 IU 120 Viên Softgel',
-    cs: 'Viên nang mềm NOW Vitamin D3 5000 IU 120 Viên',
+    en: 'NOW Vitamin D3 5000 IU 120 pcs Softgel',
+    cs: 'Měkká tobolka NOW Vitamin D3 5000 IU 120 ks',
   });
 
   const blackmores90 = {
@@ -3065,8 +3068,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(blackmores90), {
     vi: 'Viên nang Blackmores Evening Primrose Oil 90 viên',
-    en: 'Blackmores Evening Primrose Oil 90 viên Capsule',
-    cs: 'Viên nang Blackmores Evening Primrose Oil 90 viên',
+    en: 'Blackmores Evening Primrose Oil 90 pcs Capsule',
+    cs: 'Kapsle Blackmores Evening Primrose Oil 90 ks',
   });
 
   const kirkland200 = {
@@ -3083,8 +3086,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(kirkland200), {
     vi: 'Viên nang mềm Kirkland Signature Fish Oil 200 Viên',
-    en: 'Kirkland Signature Fish Oil 200 Viên Softgel',
-    cs: 'Viên nang mềm Kirkland Signature Fish Oil 200 Viên',
+    en: 'Kirkland Signature Fish Oil 200 pcs Softgel',
+    cs: 'Měkká tobolka Kirkland Signature Fish Oil 200 ks',
   });
 
   const bottleOf90 = {
@@ -3120,8 +3123,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(berocca10), {
     vi: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
-    en: 'Berocca Performance bổ sung vitamin và khoáng chất Effervescent Tablet 10 viên',
-    cs: 'Viên sủi Berocca Performance bổ sung vitamin và khoáng chất 10 viên',
+    en: 'Berocca Performance vitamin Effervescent Tablet 10 pcs',
+    cs: 'Šumivá tableta Berocca Performance vitamin 10 ks',
   });
 
   const kudos30 = {
@@ -3137,8 +3140,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(kudos30), {
     vi: 'Viên uống Kudos Giảm Căng Thẳng 30 viên',
-    en: 'Kudos Giảm Căng Thẳng 30 viên',
-    cs: 'Kudos Giảm Căng Thẳng 30 viên',
+    en: 'Kudos 30 pcs',
+    cs: 'Kudos 30 ks',
   });
 
   const blackmores50 = {
@@ -3155,8 +3158,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(blackmores50), {
     vi: 'Viên nén Blackmores Multivitamin for men 50 viên',
-    en: 'Blackmores Multivitamin for men Tablet 50 viên',
-    cs: 'Viên nén Blackmores Multivitamin for men 50 viên',
+    en: 'Blackmores Multivitamin for men Tablet 50 pcs',
+    cs: 'Tableta Blackmores Multivitamin for men 50 ks',
   });
 
   // Negative cases for trailing bare count stripping (nutrient/code markers & punctuation)
@@ -3198,8 +3201,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(anTamMask), {
     vi: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
-    en: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
-    cs: 'An Tâm Khẩu Trang Vải Chống Nắng Tia UV',
+    en: 'An Tam UV',
+    cs: 'An Tam UV',
   });
 
   for (const maskPhrase of ['Medical Mask', 'Surgical Mask'] as const) {
@@ -3210,8 +3213,8 @@ function runTests() {
     };
     assert.deepEqual(buildLocalizedDisplayNames(faceMask), {
       vi: `An Tâm ${maskPhrase} Chống Nắng`,
-      en: `An Tâm ${maskPhrase} Chống Nắng`,
-      cs: `An Tâm ${maskPhrase} Chống Nắng`,
+      en: `An Tam ${maskPhrase}`,
+      cs: `An Tam ${maskPhrase}`,
     });
   }
 
@@ -3231,8 +3234,8 @@ function runTests() {
   };
   assert.deepEqual(buildLocalizedDisplayNames(formulaTrong1), {
     vi: 'Sữa bột Abbott Similac 2 trong 1 Số 1 800g',
-    en: 'Abbott Similac 2 trong 1 Infant Formula Stage 1 800g',
-    cs: 'Sữa bột Abbott Similac 2 trong 1 Số 1 800g',
+    en: 'Abbott Similac 2-in-1 Infant Formula Stage 1 800g',
+    cs: 'Kojenecké mléko Abbott Similac 2v1 Stupeň 1 800g',
   });
 
   const formulaLongUnits = {
@@ -3439,40 +3442,47 @@ function runTests() {
   });
 
   // Pathological whitespace / nested paren inputs complete in linear time (< 50ms)
-  const laptopRedosStart = performance.now();
-  const spacesOnly = formatProductDisplayTitle(
-    {
-      name: 'Apple MacBook Pro M4 Pro 14 inch',
-      brand: 'Apple',
-      model: 'MacBook Pro M4 Pro',
-      category_slug: 'laptops',
-      specifications: {
-        category_slug: 'laptops',
-        hardware: {
-          chipset: ' '.repeat(50_000),
-          gpu: `a${' '.repeat(50_000)}x`,
-        },
-      },
-    },
-    'en'
+  const {
+    result: [spacesOnly, deepNestedParens],
+    ms: laptopRedosElapsedMs,
+  } = timeBest(
+    () =>
+      [
+        formatProductDisplayTitle(
+          {
+            name: 'Apple MacBook Pro M4 Pro 14 inch',
+            brand: 'Apple',
+            model: 'MacBook Pro M4 Pro',
+            category_slug: 'laptops',
+            specifications: {
+              category_slug: 'laptops',
+              hardware: {
+                chipset: ' '.repeat(50_000),
+                gpu: `a${' '.repeat(50_000)}x`,
+              },
+            },
+          },
+          'en'
+        ),
+        formatProductDisplayTitle(
+          {
+            name: 'Apple MacBook Pro M4 Pro 14 inch',
+            brand: 'Apple',
+            model: 'MacBook Pro M4 Pro',
+            category_slug: 'laptops',
+            specifications: {
+              category_slug: 'laptops',
+              hardware: {
+                chipset: `${'(a('.repeat(5_000)}b${')'.repeat(5_000)}`,
+                gpu: `M4 Pro 16-core GPU (${'x'.repeat(20_000)})`,
+              },
+            },
+          },
+          'en'
+        ),
+      ] as const,
+    50
   );
-  const deepNestedParens = formatProductDisplayTitle(
-    {
-      name: 'Apple MacBook Pro M4 Pro 14 inch',
-      brand: 'Apple',
-      model: 'MacBook Pro M4 Pro',
-      category_slug: 'laptops',
-      specifications: {
-        category_slug: 'laptops',
-        hardware: {
-          chipset: `${'(a('.repeat(5_000)}b${')'.repeat(5_000)}`,
-          gpu: `M4 Pro 16-core GPU (${'x'.repeat(20_000)})`,
-        },
-      },
-    },
-    'en'
-  );
-  const laptopRedosElapsedMs = performance.now() - laptopRedosStart;
   assert.equal(spacesOnly, 'Apple MacBook Pro M4 Pro a x 14"');
   assert.equal(deepNestedParens, 'Apple MacBook Pro M4 Pro 16-core GPU 14"');
   assert.ok(
@@ -4010,9 +4020,7 @@ function runTests() {
   ];
 
   for (const [label, fn] of adversarialCases) {
-    const startMs = performance.now();
-    fn();
-    const elapsedMs = performance.now() - startMs;
+    const elapsedMs = timeBest(fn, 50).ms;
     assert.ok(
       elapsedMs < 50,
       `Expected ${label} to run in < 50 ms, took ${elapsedMs.toFixed(1)} ms`

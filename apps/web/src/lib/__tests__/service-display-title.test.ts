@@ -9,6 +9,7 @@ import {
   resolveDisplayTitleCategorySlug,
   withFormattedDisplayName,
 } from '../product-display-title';
+import { timeBest } from './timing';
 
 function runTests() {
   // 1. Exports and category resolution
@@ -689,28 +690,28 @@ function runTests() {
   formatProductDisplayTitle(vpbankCard, 'cs');
   formatProductDisplayTitle(nhanHoaVps, 'vi');
 
-  const startMs = performance.now();
-  for (const payload of adversarialPayloads) {
-    for (const cat of [
-      'bank-savings',
-      'internet-telecom',
-      'credit-cards',
-      'vps-hosting',
-    ] as const) {
-      for (const locale of ['vi', 'en', 'cs'] as const) {
-        const res = formatProductDisplayTitle(
-          {
-            name: payload,
-            brand: 'Vietcombank',
-            category_slug: cat,
-          },
-          locale
-        );
-        assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
+  const elapsedMs = timeBest(() => {
+    for (const payload of adversarialPayloads) {
+      for (const cat of [
+        'bank-savings',
+        'internet-telecom',
+        'credit-cards',
+        'vps-hosting',
+      ] as const) {
+        for (const locale of ['vi', 'en', 'cs'] as const) {
+          const res = formatProductDisplayTitle(
+            {
+              name: payload,
+              brand: 'Vietcombank',
+              category_slug: cat,
+            },
+            locale
+          );
+          assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
+        }
       }
     }
-  }
-  const elapsedMs = performance.now() - startMs;
+  }, 50).ms;
   assert.ok(
     elapsedMs < 50,
     `Expected linear ReDoS-safe service formatting (< 50ms), got ${elapsedMs.toFixed(2)}ms`

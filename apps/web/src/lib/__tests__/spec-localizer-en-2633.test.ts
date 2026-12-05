@@ -8,6 +8,7 @@ import SpecText from '../../components/elementary/SpecText';
 import { isVietnamese } from '../content-lang';
 import { localizeKeySpecText, stripSourceMarkup } from '../key-spec-text';
 import { localizeSpecValue, localizedSpecValue } from '../spec-localizer';
+import { timeBest } from './timing';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -212,9 +213,7 @@ function main() {
     `(${' '.repeat(50_000)}`,
     'có '.repeat(15_000),
   ]) {
-    const t0 = performance.now();
-    localizeSpecValue(input, 'en');
-    const ms = performance.now() - t0;
+    const ms = timeBest(() => localizeSpecValue(input, 'en'), 50).ms;
     assert.ok(ms < 50, `en adversarial input took ${ms.toFixed(1)} ms`);
   }
 

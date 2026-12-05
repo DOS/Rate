@@ -20,6 +20,7 @@ import {
   type LooseRpcClient,
   type ObservationRpcError,
 } from '../extension-observations';
+import { withQuietConsole } from '../../../lib/__tests__/quiet-console';
 
 function makeNullProto<T extends Record<string, unknown>>(obj: T): T {
   const out = Object.create(null) as Record<string, unknown>;
@@ -65,7 +66,7 @@ async function withPollutedPrototypes(
       );
       Object.defineProperty(Array.prototype, indexKey, makeDescriptor(value));
     }
-    await fn();
+    await withQuietConsole(fn);
   } finally {
     for (const [key, desc] of savedObjectDescs.entries()) {
       if (desc) {

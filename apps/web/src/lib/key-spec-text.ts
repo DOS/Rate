@@ -84,8 +84,15 @@ export function stripSourceMarkup(raw: string): string {
  * (`spec-localizer-cs.ts`); small on purpose, since the leaderboard and hero
  * components bundle it.
  */
-export const CS_KEY_SPEC_RULES: Array<[RegExp, string]> = [
-  [/(?<!\d)(\d+)\s*nhân(?![\p{L}\p{M}])/giu, '$1 jader'],
+export const CS_KEY_SPEC_RULES: Array<
+  [RegExp, string | ((...match: string[]) => string)]
+> = [
+  [
+    /(?<!\d)(\d+)\s*nhân(?![\p{L}\p{M}])/giu,
+    // Czech counts: 1 jádro, 2 to 4 jádra, 5 and more jader.
+    (_m, count = '') =>
+      `${count} ${count === '1' ? 'jádro' : /^[234]$/.test(count) ? 'jádra' : 'jader'}`,
+  ],
   [/(?<![\p{L}\p{M}])tối\s+đa(?![\p{L}\p{M}])/giu, 'až'],
   [/\(ngoài trời\)/giu, '(venku)'],
   [/\(ngoài\)/giu, '(vnější)'],
@@ -148,7 +155,7 @@ export function localizeKeySpecText(
     text = applyRecurringViToEn(stored);
   } else {
     for (const [pattern, replacement] of CS_KEY_SPEC_RULES) {
-      text = text.replace(pattern, replacement);
+      text = text.replace(pattern, replacement as string);
     }
   }
   // Vietnamese left over: show the stored value whole, not half translated.

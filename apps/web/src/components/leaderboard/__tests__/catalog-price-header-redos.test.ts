@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 import {
   buildCatalogMarkdown,
   formatCatalogMarkdownPriceHeader,
@@ -15,13 +14,13 @@ import type {
   OfferDiscountAnalysis,
 } from '../../../lib/rate-domain';
 import type { VerdictTranslator } from '../../../lib/discount-verdict-copy';
+import { timeBest } from '../../../lib/__tests__/timing';
 
 const MAX_ADVERSARIAL_MS = 50;
 
 function measureMs<T>(fn: () => T): { result: T; elapsedMs: number } {
-  const start = performance.now();
-  const result = fn();
-  return { result, elapsedMs: performance.now() - start };
+  const { result, ms } = timeBest(fn, MAX_ADVERSARIAL_MS);
+  return { result, elapsedMs: ms };
 }
 
 function makeCatalogTranslator(

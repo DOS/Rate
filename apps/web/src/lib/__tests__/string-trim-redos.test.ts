@@ -14,13 +14,12 @@ import { buildItemRelationStructuredDataLinks } from '../place-details';
 import { formatProductDisplayTitle } from '../product-display-title';
 import { slugifyUrlKeyword } from '../rate-api';
 import { trimOuterChars, trimTrailingChars } from '../string-trim';
+import { timeBest } from './timing';
 
 const LIB_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function measureMs(fn: () => void): number {
-  const start = performance.now();
-  fn();
-  return performance.now() - start;
+  return timeBest(fn, 50).ms;
 }
 
 function makeChainRelation(

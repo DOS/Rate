@@ -56,6 +56,7 @@ import { pickClientMessages } from '../client-messages';
 import viMessages from '../../../locales/vi.json';
 import enMessages from '../../../locales/en.json';
 import csMessages from '../../../locales/cs.json';
+import { withQuietConsole } from './quiet-console';
 
 function makeBankUuid(index: number): string {
   return `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
@@ -786,7 +787,7 @@ async function main() {
           writable: true,
         });
       }
-      await fn();
+      await withQuietConsole(fn);
     } finally {
       for (const key of Object.keys(props)) {
         const desc = saved.get(key);
@@ -813,7 +814,7 @@ async function main() {
           writable: true,
         });
       }
-      await fn();
+      await withQuietConsole(fn);
     } finally {
       for (const [idx] of entries) {
         const desc = saved.get(idx);
