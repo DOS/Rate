@@ -55,6 +55,14 @@ const ALLOWED_PAYLOAD_KEYS = new Set([
 ]);
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 /**
  * Validates `RATE_ALERT_UNSUBSCRIBE_SECRET` without mutating surrounding bytes,
  * matching `@repo/crawlers` (`apps/importer`) byte-for-byte: rejects lone UTF-16
@@ -157,14 +165,19 @@ export function signAlertUnsubscribeToken(
       `RATE_ALERT_UNSUBSCRIBE_SECRET must be ${MIN_ALERT_UNSUBSCRIBE_SECRET_BYTES}..${MAX_ALERT_UNSUBSCRIBE_SECRET_BYTES} UTF-8 bytes with no control characters or surrounding whitespace`
     );
   }
-  const aid =
-    typeof input?.aid === 'string' ? input.aid.trim().toLowerCase() : '';
-  const mid =
-    typeof input?.mid === 'string' ? input.mid.trim().toLowerCase() : '';
+  if (!isPlainRecord(input)) {
+    throw new Error('Invalid alert unsubscribe token input');
+  }
+  const rawAid = ownProp(input, 'aid');
+  const rawMid = ownProp(input, 'mid');
+  const rawEmail = ownProp(input, 'email');
+  const iat = ownProp(input, 'iat');
+  const rawExp = ownProp(input, 'exp');
+
+  const aid = typeof rawAid === 'string' ? rawAid.trim().toLowerCase() : '';
+  const mid = typeof rawMid === 'string' ? rawMid.trim().toLowerCase() : '';
   const email =
-    typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
-  const iat = input?.iat;
-  const exp = input?.exp ?? iat + DEFAULT_ALERT_UNSUBSCRIBE_TTL_SEC;
+    typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
 
   if (!UUID_RE.test(aid)) {
     throw new Error('Invalid alert UUID (aid)');
@@ -178,6 +191,8 @@ export function signAlertUnsubscribeToken(
   if (typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat <= 0) {
     throw new Error('Invalid issued-at timestamp (iat)');
   }
+  const exp =
+    rawExp === undefined ? iat + DEFAULT_ALERT_UNSUBSCRIBE_TTL_SEC : rawExp;
   if (typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp <= iat) {
     throw new Error('Invalid expiration timestamp (exp must exceed iat)');
   }
@@ -233,15 +248,12 @@ function parsePrototypeSafePayload(
   if (
     sawForbiddenKey ||
     parsedMemberCount !== ALLOWED_PAYLOAD_KEYS.size ||
-    !raw ||
-    typeof raw !== 'object' ||
-    Array.isArray(raw)
+    !isPlainRecord(raw)
   ) {
     return null;
   }
 
-  const record = raw as Record<string, unknown>;
-  const keys = Object.keys(record);
+  const keys = Object.keys(raw);
   if (
     keys.length !== ALLOWED_PAYLOAD_KEYS.size ||
     keys.some((k) => !ALLOWED_PAYLOAD_KEYS.has(k))
@@ -249,32 +261,31 @@ function parsePrototypeSafePayload(
     return null;
   }
 
-  if (record.v !== 1) return null;
-  if (typeof record.aid !== 'string' || !UUID_RE.test(record.aid)) return null;
-  if (typeof record.mid !== 'string' || !UUID_RE.test(record.mid)) return null;
-  if (!isValidNormalizedAlertEmail(record.email)) return null;
-  if (
-    typeof record.iat !== 'number' ||
-    !Number.isSafeInteger(record.iat) ||
-    record.iat <= 0
-  ) {
+  const v = ownProp(raw, 'v');
+  const aid = ownProp(raw, 'aid');
+  const mid = ownProp(raw, 'mid');
+  const email = ownProp(raw, 'email');
+  const iat = ownProp(raw, 'iat');
+  const exp = ownProp(raw, 'exp');
+
+  if (v !== 1) return null;
+  if (typeof aid !== 'string' || !UUID_RE.test(aid)) return null;
+  if (typeof mid !== 'string' || !UUID_RE.test(mid)) return null;
+  if (!isValidNormalizedAlertEmail(email)) return null;
+  if (typeof iat !== 'number' || !Number.isSafeInteger(iat) || iat <= 0) {
     return null;
   }
-  if (
-    typeof record.exp !== 'number' ||
-    !Number.isSafeInteger(record.exp) ||
-    record.exp <= record.iat
-  ) {
+  if (typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp <= iat) {
     return null;
   }
 
   const canonicalPayload: AlertUnsubscribeTokenPayload = {
     v: 1,
-    aid: record.aid.toLowerCase(),
-    email: record.email,
-    mid: record.mid.toLowerCase(),
-    iat: record.iat,
-    exp: record.exp,
+    aid: aid.toLowerCase(),
+    email,
+    mid: mid.toLowerCase(),
+    iat,
+    exp,
   };
   if (
     jsonText.replace(/[\t\n\r ]+/g, '').length !==
@@ -378,18 +389,27 @@ export function verifyAlertUnsubscribeToken(
   }
 
   let nowSec: number;
-  if (options?.nowSec !== undefined) {
-    if (
-      typeof options.nowSec !== 'number' ||
-      !Number.isFinite(options.nowSec)
-    ) {
+  if (options !== undefined) {
+    if (!isPlainRecord(options)) {
       return {
         ok: false,
         code: 'INVALID_PAYLOAD',
         error: 'Invalid verification clock',
       };
     }
-    nowSec = Math.floor(options.nowSec);
+    const rawNowSec = ownProp(options, 'nowSec');
+    if (rawNowSec !== undefined) {
+      if (typeof rawNowSec !== 'number' || !Number.isFinite(rawNowSec)) {
+        return {
+          ok: false,
+          code: 'INVALID_PAYLOAD',
+          error: 'Invalid verification clock',
+        };
+      }
+      nowSec = Math.floor(rawNowSec);
+    } else {
+      nowSec = Math.floor(Date.now() / 1000);
+    }
   } else {
     nowSec = Math.floor(Date.now() / 1000);
   }
