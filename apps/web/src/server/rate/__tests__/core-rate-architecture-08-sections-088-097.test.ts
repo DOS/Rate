@@ -762,26 +762,34 @@ async function runPart08() {
       }
     );
 
-    // A database that never answers fails at the timeout.
-    await withHealthDatabase(
-      (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () =>
-            reject(new DOMException('aborted', 'AbortError'))
+    // A database that never answers fails at the timeout. The probe's own timer
+    // is unref'd (it must not hold a server open), so with a stub that never
+    // settles nothing else keeps the event loop alive and Node would exit with
+    // code 0 before the assertions run (DOS/Rate#2909): hold it open here.
+    const keepAlive = setInterval(() => undefined, 1_000);
+    try {
+      await withHealthDatabase(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            );
+          }),
+        async () => {
+          const started = Date.now();
+          const res = await route829.GET();
+          const took = Date.now() - started;
+          assert.equal(res.status, 503);
+          assert.ok(
+            took >= healthMod.DATABASE_CHECK_TIMEOUT_MS - 50 &&
+              took < healthMod.DATABASE_CHECK_TIMEOUT_MS + 2000,
+            `timed out after ${took} ms`
           );
-        }),
-      async () => {
-        const started = Date.now();
-        const res = await route829.GET();
-        const took = Date.now() - started;
-        assert.equal(res.status, 503);
-        assert.ok(
-          took >= healthMod.DATABASE_CHECK_TIMEOUT_MS - 50 &&
-            took < healthMod.DATABASE_CHECK_TIMEOUT_MS + 2000,
-          `timed out after ${took} ms`
-        );
-      }
-    );
+        }
+      );
+    } finally {
+      clearInterval(keepAlive);
+    }
   }
 
   console.log(

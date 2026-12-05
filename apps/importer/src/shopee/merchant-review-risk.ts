@@ -14,6 +14,7 @@ import {
   type AiReviewAnalyzer,
   type AnalyzedReviewResult,
   type MerchantRiskEvaluation,
+  type MerchantRiskInput,
   type ReviewInputItem,
 } from './ai-review-analyzer.js';
 import { resolveClusterPeerFloorPrice } from './cluster-peer-floor.js';
@@ -25,6 +26,8 @@ export const PRODUCT_RISK_SELECT = 'id, merchant_id, cluster_id, price_current';
 export const REVIEW_RISK_SELECT =
   'id, product_id, rating_star, comment, review_flags(verdict, flag_category, include_in_rating)';
 export const MAX_MERCHANT_FOLLOWER_COUNT = 100_000_000;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_EMBED_ARRAY_ITEMS = 100;
 
 const VALID_STORED_VERDICTS = new Set<AnalyzedReviewResult['verdict']>([
   'authentic',
@@ -72,6 +75,204 @@ export interface ReviewRow {
 const DISALLOWED_MERCHANT_RISK_ID_REGEX =
   /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
 
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  const limit =
+    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
+      ? Math.min(rawLength, safeMax)
+      : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i++) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    Array.isArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function safeMapGet(map: unknown, key: string): unknown {
+  const getFn = resolveObjectMethod<(k: string) => unknown>(map, 'get');
+  if (!getFn) return undefined;
+  try {
+    return getFn(key);
+  } catch {
+    return undefined;
+  }
+}
+
+function callChainMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveObjectMethod<(...a: unknown[]) => unknown>(target, methodName);
+  if (!fn) {
+    throw new Error(`Supabase query builder method "${methodName}" is not available`);
+  }
+  return fn(...args);
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (!rawError) return null;
+  if (typeof rawError === 'string') {
+    const cleaned = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+    return 'unknown error';
+  }
+  const msg = ownProp(rawError, 'message');
+  if (typeof msg === 'string') {
+    const cleaned = msg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return cleaned || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+function readSupabaseResponse(raw: unknown): {
+  data: unknown;
+  errorMessage: string | null;
+} {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
+  const data = ownProp(raw, 'data');
+  return {
+    data: data === undefined ? null : data,
+    errorMessage,
+  };
+}
+
+function normalizeFetchPageResult(rawRes: unknown): {
+  data: unknown[] | null;
+  error: { message: string } | null;
+} {
+  const { data, errorMessage } = readSupabaseResponse(rawRes);
+  if (errorMessage !== null) {
+    return { data: null, error: { message: errorMessage } };
+  }
+  const plainRows = denseArrayElements(data).filter(isPlainRecord);
+  if (plainRows.length > 0) {
+    const lastIdx = plainRows.length - 1;
+    const tail = plainRows[lastIdx];
+    if (ownProp(tail, 'id') === undefined) {
+      plainRows[lastIdx] = Object.create(null) as Record<string, unknown>;
+    }
+  }
+  return { data: plainRows, error: null };
+}
+
+function wrapQueryBuilder(target: unknown): Record<string, unknown> {
+  const wrapper: Record<string, unknown> = Object.create(null);
+  for (const chainMethod of ['select', 'in', 'gt', 'order'] as const) {
+    wrapper[chainMethod] = (...args: unknown[]) =>
+      wrapQueryBuilder(callChainMethod(target, chainMethod, ...args));
+  }
+  wrapper.limit = async (n: number) => {
+    const rawRes = await callChainMethod(target, 'limit', n);
+    return normalizeFetchPageResult(rawRes);
+  };
+  return wrapper;
+}
+
+function createGuardedFetchClient(supabase: RateSupabaseClient): RateSupabaseClient {
+  const client = Object.create(null) as Record<string, unknown>;
+  client.from = (table: string) => wrapQueryBuilder(callChainMethod(supabase, 'from', table));
+  return client as unknown as RateSupabaseClient;
+}
+
 function parseFiniteRiskNumber(raw: unknown): number {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) ? raw : Number.NaN;
@@ -81,7 +282,8 @@ function parseFiniteRiskNumber(raw: unknown): number {
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return Number.NaN;
     }
-    return Number(cleaned);
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : Number.NaN;
   }
   return Number.NaN;
 }
@@ -94,24 +296,32 @@ function parseFiniteRiskNumber(raw: unknown): number {
 export function mapStoredReview(
   row: ReviewRow
 ): { result: AnalyzedReviewResult; raw: ReviewInputItem } | null {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-  const reviewId = normalizeSafeId(row.id);
+  if (!isPlainRecord(row)) return null;
+  const reviewId = normalizeSafeId(ownProp(row, 'id'));
   if (!reviewId) return null;
-  const vf = Array.isArray(row.review_flags)
-    ? row.review_flags.find((f): f is NonNullable<(typeof row.review_flags)[number]> =>
-        Boolean(f && typeof f === 'object' && !Array.isArray(f))
-      )
-    : row.review_flags && typeof row.review_flags === 'object'
-      ? row.review_flags
-      : null;
-  const rawVerdict = typeof vf?.verdict === 'string' ? vf.verdict.trim().toLowerCase() : null;
+  const rawFlags = ownProp(row, 'review_flags');
+  let vf: Record<string, unknown> | null = null;
+  if (Array.isArray(rawFlags)) {
+    for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
+      if (isPlainRecord(item)) {
+        vf = item;
+        break;
+      }
+    }
+  } else if (isPlainRecord(rawFlags)) {
+    vf = rawFlags;
+  }
+  const rawVerdictProp = vf ? ownProp(vf, 'verdict') : undefined;
+  const rawVerdict =
+    typeof rawVerdictProp === 'string' ? rawVerdictProp.trim().toLowerCase() : null;
   if (rawVerdict === 'unanalyzed') return null;
   const verdict: AnalyzedReviewResult['verdict'] =
     rawVerdict && VALID_STORED_VERDICTS.has(rawVerdict as AnalyzedReviewResult['verdict'])
       ? (rawVerdict as AnalyzedReviewResult['verdict'])
       : 'authentic';
+  const rawCategoryProp = vf ? ownProp(vf, 'flag_category') : undefined;
   const rawCategory =
-    typeof vf?.flag_category === 'string' ? vf.flag_category.trim().toLowerCase() : '';
+    typeof rawCategoryProp === 'string' ? rawCategoryProp.trim().toLowerCase() : '';
   let category: AnalyzedReviewResult['flag_category'] = VALID_STORED_FLAG_CATEGORIES.has(
     rawCategory as AnalyzedReviewResult['flag_category']
   )
@@ -126,13 +336,15 @@ export function mapStoredReview(
   if (verdict === 'fake' && category !== 'competitor_sabotage' && category !== 'review_bombing') {
     category = 'seeding_fake';
   }
+  const rawIncludeProp = vf ? ownProp(vf, 'include_in_rating') : undefined;
   const includeInRating =
-    typeof vf?.include_in_rating === 'boolean'
-      ? vf.include_in_rating
+    typeof rawIncludeProp === 'boolean'
+      ? rawIncludeProp
       : category === 'authentic' && verdict !== 'fake';
-  const parsedStar = parseFiniteRiskNumber(row.rating_star);
+  const parsedStar = parseFiniteRiskNumber(ownProp(row, 'rating_star'));
   const ratingStar =
     Number.isFinite(parsedStar) && parsedStar >= 1 && parsedStar <= 5 ? Math.round(parsedStar) : 5;
+  const rawComment = ownProp(row, 'comment');
   return {
     result: {
       review_id: reviewId,
@@ -148,8 +360,8 @@ export function mapStoredReview(
       id: reviewId,
       rating_star: ratingStar,
       comment:
-        typeof row.comment === 'string'
-          ? row.comment.slice(0, 4000).replace(/(?:(?![\t\r\n])\p{Cc})+/gu, ' ')
+        typeof rawComment === 'string'
+          ? rawComment.slice(0, 4000).replace(/(?:(?![\t\r\n])\p{Cc})+/gu, ' ')
           : '',
     },
   };
@@ -174,43 +386,49 @@ export function strongestPriceAnomaly(
   officialByMerchant: ReadonlyMap<string, boolean>,
   masterMinByCluster: ReadonlyMap<string, number>
 ): { listingPrice: number; canonicalMinPrice: number } | null {
-  if (
-    !merchant ||
-    typeof merchant !== 'object' ||
-    Array.isArray(merchant) ||
-    merchant.is_official === true
-  ) {
+  if (!isPlainRecord(merchant) || ownProp(merchant, 'is_official') === true) {
     return null;
   }
-  if (!Array.isArray(listings) || listings.length === 0) return null;
+  const safeListings = denseArrayElements(listings);
+  if (safeListings.length === 0) return null;
   let best: { listingPrice: number; canonicalMinPrice: number; ratio: number } | null = null;
-  for (const listing of listings) {
-    if (!listing || typeof listing !== 'object' || Array.isArray(listing)) continue;
-    const price = toValidPrice(listing.price_current);
-    const clusterId = normalizeSafeId(listing.cluster_id);
+  for (const listing of safeListings) {
+    if (!isPlainRecord(listing)) continue;
+    const price = toValidPrice(ownProp(listing, 'price_current'));
+    const clusterId = normalizeSafeId(ownProp(listing, 'cluster_id'));
     if (!price || !clusterId) continue;
-    const clusterPeers =
-      productsByCluster && typeof productsByCluster.get === 'function'
-        ? (productsByCluster.get(clusterId) ?? [])
-        : [];
-    const peers = clusterPeers
-      .filter((p): p is ProductRow => Boolean(p && typeof p === 'object' && !Array.isArray(p)))
-      .map(p => ({
-        id: p.id,
-        cluster_id: p.cluster_id,
-        price_current: p.price_current,
-        merchants: {
-          is_official:
-            officialByMerchant && typeof officialByMerchant.get === 'function'
-              ? (officialByMerchant.get(p.merchant_id ?? '') ?? false)
-              : false,
-        },
-      }));
+    const rawClusterPeers = safeMapGet(productsByCluster, clusterId);
+    const peers: Array<{
+      id: string;
+      cluster_id?: string | null;
+      price_current: number | string | null;
+      merchants: { is_official: boolean };
+    }> = [];
+    for (const p of denseArrayElements(rawClusterPeers)) {
+      if (!isPlainRecord(p)) continue;
+      const peerId = ownProp(p, 'id');
+      const peerClusterId = ownProp(p, 'cluster_id');
+      const peerPrice = ownProp(p, 'price_current');
+      const peerMerchantId = normalizeSafeId(ownProp(p, 'merchant_id'));
+      const peerOfficial = peerMerchantId
+        ? safeMapGet(officialByMerchant, peerMerchantId) === true
+        : false;
+      peers.push({
+        id: typeof peerId === 'string' ? peerId : '',
+        ...(peerClusterId !== undefined
+          ? { cluster_id: typeof peerClusterId === 'string' ? peerClusterId : null }
+          : {}),
+        price_current:
+          typeof peerPrice === 'number' || typeof peerPrice === 'string' ? peerPrice : null,
+        merchants: { is_official: peerOfficial },
+      });
+    }
+    const rawListingId = ownProp(listing, 'id');
+    const listingId = typeof rawListingId === 'string' ? rawListingId : '';
+    const rawFallbackMasterMin = safeMapGet(masterMinByCluster, clusterId);
     const fallbackMasterMin =
-      masterMinByCluster && typeof masterMinByCluster.get === 'function'
-        ? masterMinByCluster.get(clusterId)
-        : undefined;
-    const floor = resolveClusterPeerFloorPrice(peers, listing.id, fallbackMasterMin, clusterId);
+      typeof rawFallbackMasterMin === 'number' ? rawFallbackMasterMin : undefined;
+    const floor = resolveClusterPeerFloorPrice(peers, listingId, fallbackMasterMin, clusterId);
     if (!floor || floor <= 2_000_000 || floor > MAX_VALID_VND_PRICE) continue;
     const ratio = price / floor;
     if (ratio < 0.58 && (!best || ratio < best.ratio)) {
@@ -228,6 +446,10 @@ export interface MerchantScore {
   risk: MerchantRiskEvaluation;
 }
 
+interface NormalizedMerchant extends MerchantRow {
+  previousScoreInput: number | string | null;
+}
+
 /** Scores every seller that has at least one analyzed review. */
 export function scoreMerchants(
   analyzer: AiReviewAnalyzer,
@@ -236,34 +458,41 @@ export function scoreMerchants(
   reviews: readonly ReviewRow[],
   masterMinByCluster: ReadonlyMap<string, number>
 ): MerchantScore[] {
-  const safeMerchants: MerchantRow[] = [];
-  if (Array.isArray(merchants)) {
-    for (const m of merchants) {
-      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
-      const safeId = normalizeSafeId(m.id);
-      if (!safeId) continue;
-      safeMerchants.push({ ...m, id: safeId });
-    }
+  const safeMerchants: NormalizedMerchant[] = [];
+  for (const m of denseArrayElements(merchants)) {
+    if (!isPlainRecord(m)) continue;
+    const safeId = normalizeSafeId(ownProp(m, 'id'));
+    if (!safeId) continue;
+    const rawPlatform = ownProp(m, 'platform');
+    const rawOfficial = ownProp(m, 'is_official');
+    const rawFollowers = ownProp(m, 'follower_count');
+    const rawPrevScore = ownProp(m, 'review_risk_score');
+    safeMerchants.push({
+      id: safeId,
+      platform: typeof rawPlatform === 'string' ? rawPlatform : '',
+      is_official: rawOfficial === true ? true : rawOfficial === false ? false : null,
+      follower_count:
+        typeof rawFollowers === 'number' || typeof rawFollowers === 'string' ? rawFollowers : null,
+      previousScoreInput:
+        typeof rawPrevScore === 'number' || typeof rawPrevScore === 'string' ? rawPrevScore : null,
+    });
   }
   const safeProducts: ProductRow[] = [];
-  if (Array.isArray(products)) {
-    for (const p of products) {
-      if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
-      const safeId = normalizeSafeId(p.id);
-      if (!safeId) continue;
-      safeProducts.push({
-        ...p,
-        id: safeId,
-        merchant_id: normalizeSafeId(p.merchant_id),
-        cluster_id: normalizeSafeId(p.cluster_id),
-      });
-    }
+  for (const p of denseArrayElements(products)) {
+    if (!isPlainRecord(p)) continue;
+    const safeId = normalizeSafeId(ownProp(p, 'id'));
+    if (!safeId) continue;
+    const rawPrice = ownProp(p, 'price_current');
+    safeProducts.push({
+      id: safeId,
+      merchant_id: normalizeSafeId(ownProp(p, 'merchant_id')),
+      cluster_id: normalizeSafeId(ownProp(p, 'cluster_id')),
+      price_current: typeof rawPrice === 'number' || typeof rawPrice === 'string' ? rawPrice : null,
+    });
   }
-  const safeReviews = Array.isArray(reviews)
-    ? reviews.filter((rv): rv is ReviewRow =>
-        Boolean(rv && typeof rv === 'object' && !Array.isArray(rv))
-      )
-    : [];
+  const safeReviews = denseArrayElements(reviews).filter((rv): rv is ReviewRow =>
+    isPlainRecord(rv)
+  );
   const merchantById = new Map(safeMerchants.map(m => [m.id, m]));
   const officialByMerchant = new Map(safeMerchants.map(m => [m.id, m.is_official === true]));
   const productById = new Map(safeProducts.map(p => [p.id, p]));
@@ -286,7 +515,7 @@ export function scoreMerchants(
     { results: AnalyzedReviewResult[]; raws: ReviewInputItem[] }
   >();
   for (const row of safeReviews) {
-    const safeProductId = normalizeSafeId(row.product_id);
+    const safeProductId = normalizeSafeId(ownProp(row, 'product_id'));
     if (!safeProductId) continue;
     const merchantId = productById.get(safeProductId)?.merchant_id;
     if (!merchantId || !merchantById.has(merchantId)) continue;
@@ -298,9 +527,21 @@ export function scoreMerchants(
     reviewsByMerchant.set(merchantId, bucket);
   }
 
+  if (reviewsByMerchant.size === 0) {
+    return [];
+  }
+
+  const evaluateMerchantRisk = resolveObjectMethod<
+    (input: MerchantRiskInput) => MerchantRiskEvaluation
+  >(analyzer, 'evaluateMerchantRisk');
+  if (!evaluateMerchantRisk) {
+    throw new Error('analyzer.evaluateMerchantRisk method is not available');
+  }
+
   const scores: MerchantScore[] = [];
   for (const [merchantId, bucket] of reviewsByMerchant) {
-    const merchant = merchantById.get(merchantId)!;
+    const merchant = merchantById.get(merchantId);
+    if (!merchant) continue;
     const anomaly = strongestPriceAnomaly(
       merchant,
       listingsByMerchant.get(merchantId) ?? [],
@@ -326,10 +567,11 @@ export function scoreMerchants(
       rawPlatform &&
       !/^0+$/.test(rawPlatform) &&
       !/^[-_.]+$/.test(rawPlatform) &&
+      !isUnsafeObjectKey(rawPlatform) &&
       !DISALLOWED_MERCHANT_RISK_ID_REGEX.test(rawPlatform)
         ? rawPlatform
         : '';
-    const risk = analyzer.evaluateMerchantRisk({
+    const risk = evaluateMerchantRisk({
       merchantId,
       platform: safePlatform,
       isOfficial: merchant.is_official === true,
@@ -339,7 +581,7 @@ export function scoreMerchants(
       reviewResults: bucket.results,
       rawReviews: bucket.raws,
     });
-    const rawPrev = parseFiniteRiskNumber(merchant.review_risk_score);
+    const rawPrev = parseFiniteRiskNumber(merchant.previousScoreInput);
     const previousScore =
       Number.isFinite(rawPrev) && rawPrev >= 0 && rawPrev <= 100 ? rawPrev : null;
     scores.push({
@@ -353,6 +595,7 @@ export function scoreMerchants(
 
 export function normalizeSafeId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
+  if (/\p{Cc}/u.test(raw)) return null;
   const trimmed = raw.trim();
   if (
     !trimmed ||
@@ -360,6 +603,7 @@ export function normalizeSafeId(raw: unknown): string | null {
     /[\s\p{Cc}]/u.test(trimmed) ||
     /^0+$/.test(trimmed) ||
     /^[-_.]+$/.test(trimmed) ||
+    isUnsafeObjectKey(trimmed) ||
     DISALLOWED_MERCHANT_RISK_ID_REGEX.test(trimmed)
   ) {
     return null;
@@ -377,11 +621,13 @@ async function fetchAllByIds<T>(
   column: string,
   ids: readonly string[]
 ): Promise<T[]> {
+  if (ids.length === 0) return [];
+  const guardedClient = createGuardedFetchClient(supabase);
   const rows: T[] = [];
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const chunk = ids.slice(i, i + ID_CHUNK);
     rows.push(
-      ...(await fetchByKey<T>(supabase, table, select, 'id', query => query.in(column, chunk)))
+      ...(await fetchByKey<T>(guardedClient, table, select, 'id', query => query.in(column, chunk)))
     );
   }
   return rows;
@@ -390,7 +636,7 @@ async function fetchAllByIds<T>(
 export const uniqueIds = (values: ReadonlyArray<string | null | undefined>): string[] => {
   if (!Array.isArray(values)) return [];
   const seen = new Set<string>();
-  for (const v of values) {
+  for (const v of denseArrayElements(values)) {
     const safe = normalizeSafeId(v);
     if (safe) seen.add(safe);
   }
@@ -410,13 +656,14 @@ export async function loadAndScoreMerchant(
 ): Promise<MerchantScore | null> {
   const safeMerchantId = normalizeSafeId(merchantId);
   if (!safeMerchantId) return null;
-  const { data: merchant, error: merchantErr } = await supabase
-    .from('merchants')
-    .select(MERCHANT_RISK_SELECT)
-    .eq('id', safeMerchantId)
-    .maybeSingle();
-  if (merchantErr) throw new Error(`merchants: ${merchantErr.message}`);
-  if (!merchant) return null;
+
+  const merchantQuery = callChainMethod(supabase, 'from', 'merchants');
+  const merchantSelected = callChainMethod(merchantQuery, 'select', MERCHANT_RISK_SELECT);
+  const merchantFiltered = callChainMethod(merchantSelected, 'eq', 'id', safeMerchantId);
+  const merchantRes = await callChainMethod(merchantFiltered, 'maybeSingle');
+  const { data: merchant, errorMessage: merchantErr } = readSupabaseResponse(merchantRes);
+  if (merchantErr !== null) throw new Error(`merchants: ${merchantErr}`);
+  if (!isPlainRecord(merchant)) return null;
 
   const listings = await fetchAllByIds<ProductRow>(
     supabase,
@@ -425,10 +672,12 @@ export async function loadAndScoreMerchant(
     'merchant_id',
     [safeMerchantId]
   );
+  const safeListings = denseArrayElements(listings).filter(isPlainRecord);
   const clusterIds = uniqueIds(
-    listings
-      .filter(p => Boolean(p && typeof p === 'object' && !Array.isArray(p)))
-      .map(p => p.cluster_id)
+    safeListings.map(p => {
+      const cid = ownProp(p, 'cluster_id');
+      return typeof cid === 'string' ? cid : null;
+    })
   );
   // The peers' official flag comes embedded, so no per-merchant read.
   type PeerRow = ProductRow & {
@@ -443,20 +692,34 @@ export async function loadAndScoreMerchant(
   );
   const productById = new Map<string, ProductRow>();
   const peerMerchants = new Map<string, MerchantRow>();
-  const rows: PeerRow[] = [...listings, ...peers];
+  const rows = [...safeListings, ...denseArrayElements(peers).filter(isPlainRecord)];
   for (const rawRow of rows) {
-    if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) continue;
-    const { merchants: embedded, ...product } = rawRow;
-    const safeProductId = normalizeSafeId(product.id);
+    const safeProductId = normalizeSafeId(ownProp(rawRow, 'id'));
     if (!safeProductId) continue;
-    productById.set(safeProductId, { ...product, id: safeProductId });
-    const safePeerMerchantId = normalizeSafeId(product.merchant_id);
+    const rawPeerMerchantId = ownProp(rawRow, 'merchant_id');
+    const rawClusterId = ownProp(rawRow, 'cluster_id');
+    const rawPrice = ownProp(rawRow, 'price_current');
+    productById.set(safeProductId, {
+      id: safeProductId,
+      merchant_id: typeof rawPeerMerchantId === 'string' ? rawPeerMerchantId : null,
+      cluster_id: typeof rawClusterId === 'string' ? rawClusterId : null,
+      price_current: typeof rawPrice === 'number' || typeof rawPrice === 'string' ? rawPrice : null,
+    });
+    const safePeerMerchantId = normalizeSafeId(rawPeerMerchantId);
     if (!safePeerMerchantId || safePeerMerchantId === safeMerchantId) continue;
-    const official = Array.isArray(embedded)
-      ? embedded.find(e => Boolean(e && typeof e === 'object' && !Array.isArray(e)))?.is_official
-      : embedded && typeof embedded === 'object'
-        ? embedded.is_official
-        : undefined;
+    const embedded = ownProp(rawRow, 'merchants');
+    let embeddedRecord: Record<string, unknown> | null = null;
+    if (Array.isArray(embedded)) {
+      for (const e of denseArrayElements(embedded, MAX_EMBED_ARRAY_ITEMS)) {
+        if (isPlainRecord(e)) {
+          embeddedRecord = e;
+          break;
+        }
+      }
+    } else if (isPlainRecord(embedded)) {
+      embeddedRecord = embedded;
+    }
+    const official = embeddedRecord ? ownProp(embeddedRecord, 'is_official') : undefined;
     peerMerchants.set(safePeerMerchantId, {
       id: safePeerMerchantId,
       platform: '',
@@ -464,14 +727,18 @@ export async function loadAndScoreMerchant(
       follower_count: 0,
     });
   }
+  const listingIds = uniqueIds(
+    safeListings.map(p => {
+      const pid = ownProp(p, 'id');
+      return typeof pid === 'string' ? pid : null;
+    })
+  );
   const reviews = await fetchAllByIds<ReviewRow>(
     supabase,
     'reviews',
     REVIEW_RISK_SELECT,
     'product_id',
-    uniqueIds(
-      listings.filter(p => Boolean(p && typeof p === 'object' && !Array.isArray(p))).map(p => p.id)
-    )
+    listingIds
   );
   const masters = await fetchAllByIds<{ id: string; min_price: number | string | null }>(
     supabase,
@@ -481,16 +748,16 @@ export async function loadAndScoreMerchant(
     clusterIds
   );
   const masterMinByCluster = new Map<string, number>();
-  for (const m of masters) {
-    if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
-    const masterId = normalizeSafeId(m.id);
-    const price = toValidPrice(m.min_price);
+  for (const m of denseArrayElements(masters)) {
+    if (!isPlainRecord(m)) continue;
+    const masterId = normalizeSafeId(ownProp(m, 'id'));
+    const price = toValidPrice(ownProp(m, 'min_price'));
     if (masterId && price) masterMinByCluster.set(masterId, price);
   }
 
   const scores = scoreMerchants(
     analyzer,
-    [merchant as MerchantRow, ...peerMerchants.values()],
+    [merchant as unknown as MerchantRow, ...peerMerchants.values()],
     [...productById.values()],
     reviews,
     masterMinByCluster
