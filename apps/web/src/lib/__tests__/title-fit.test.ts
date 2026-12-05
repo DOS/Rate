@@ -45,9 +45,9 @@ function testShortenName() {
   // No room for both head and size: the name wins, still within the limit.
   const tight = shortenName(
     'Samsung Galaxy Watch Classic 46mm 64GB 49mm 14 inch',
-    14
+    12
   );
-  assert.ok(tight.length <= 14, tight);
+  assert.ok(tight.length <= 12, tight);
   assert.ok(tight.endsWith('…'), tight);
   // One long word is cut by whole code points, never mid-surrogate.
   const word = shortenName('😀'.repeat(30), 11);
@@ -111,6 +111,38 @@ function testFitNamesTitle() {
     assert.ok(t.length <= max, `${max}: ${t.length}`);
   }
   assert.equal(fitNamesTitle([]), '');
+
+  // DOS/Rate#2921: sibling versus pages whose names differ only in the screen size keep
+  // distinct titles when the storage ("36GB/2TB") trails the size.
+  const pair = (inch: string) =>
+    fitNamesTitle([
+      `Apple MacBook Pro M5 Max 32-core GPU ${inch} inch 36GB/2TB`,
+      'Apple MacBook Pro M5 Pro 16 inch 24GB/1TB',
+    ]);
+  const p14 = pair('14');
+  const p16 = pair('16');
+  assert.ok(p14.length <= MAX_TITLE_LENGTH, p14);
+  assert.ok(p16.length <= MAX_TITLE_LENGTH, p16);
+  assert.notEqual(p14, p16, `${p14} | ${p16}`);
+  assert.match(p14, /14 inch/);
+  assert.match(p16, /16 inch/);
+  assert.equal(p14.split(' vs ').length, 2);
+  // Two different names that share a head stay apart through the size.
+  assert.notEqual(
+    shortenName('Apple MacBook Pro M5 Max 32-core GPU 14 inch 36GB/2TB', 30),
+    shortenName('Apple MacBook Pro M5 Max 32-core GPU 16 inch 36GB/2TB', 30)
+  );
+  // A combined storage token counts as a tail token.
+  assert.ok(
+    shortenName(
+      'Apple MacBook Pro M5 Max Extra Long Name 36GB/2TB',
+      30
+    ).endsWith('… 36GB/2TB')
+  );
+  // Linear on a long run of storage-like tokens (< 300 ms).
+  const t0 = performance.now();
+  shortenName(`Acme ${'1GB/2TB '.repeat(20_000)}`, 30);
+  assert.ok(performance.now() - t0 < 300);
 }
 
 function testLaptopSpecBlobAndVariants() {
