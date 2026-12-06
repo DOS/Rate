@@ -225,18 +225,25 @@ export function resolveOgPlaceOrServiceCategoryLabel(
 /**
  * The name drawn on a card (DOS/Rate#3002). The card font has no CJK glyphs and
  * `sanitizeOgCardText` strips what it cannot draw, so a Japanese, Chinese or Korean
- * name would leave the title area empty. When nothing drawable is left, the card
- * shows the entity's localized category label instead of a blank.
+ * name would leave the title area empty. When no drawable name is left, the card
+ * shows the entity's brand, else its localized category label, instead of a blank.
  */
 export function resolveOgCardName(
   rawName: unknown,
   categoryPath: string | null | undefined,
   entityType: EntityType | null | undefined,
   locale: OgTruthCardLocale,
-  maxLength: number
+  maxLength: number,
+  brand?: unknown
 ): string {
   const drawable = sanitizeOgCardText(rawName, maxLength);
-  if (drawable) return drawable;
+  // Leftover digits or punctuation (`ホテル 123` -> `123`) is not a name either.
+  if (drawable && /\p{L}/u.test(drawable)) return drawable;
+  // A real Latin brand names the entity better than its category does.
+  if (typeof brand === 'string' && !isGenericOgBrandPlaceholder(brand)) {
+    const safeBrand = sanitizeOgCardText(brand, maxLength);
+    if (safeBrand && /\p{L}/u.test(safeBrand)) return safeBrand;
+  }
   const resolved = resolveOgEntityType(entityType, categoryPath);
   const label =
     resolved === 'organization'
@@ -1370,7 +1377,8 @@ function renderProductCardElement(
     data.categoryPath,
     data.entityType,
     locale,
-    isPortrait ? 90 : 72
+    isPortrait ? 90 : 72,
+    data.brand
   );
   const orgCategoryLabel = resolveOgOrganizationCategoryLabel(
     data.categoryPath,
@@ -1823,7 +1831,8 @@ function renderVersusSideBox(params: {
     params.side.categoryPath,
     params.side.entityType,
     params.locale,
-    params.isPortrait ? 64 : 46
+    params.isPortrait ? 64 : 46,
+    params.side.brand
   );
   const sideEyebrowCandidate = sanitizeOgCardText(
     (
@@ -2076,7 +2085,8 @@ function renderVersusCardElement(
           data.itemA.categoryPath,
           data.itemA.entityType,
           locale,
-          34
+          34,
+          data.itemA.brand
         )
       : data.winnerSide === 'B'
         ? resolveOgCardName(
@@ -2084,7 +2094,8 @@ function renderVersusCardElement(
             data.itemB.categoryPath,
             data.itemB.entityType,
             locale,
-            34
+            34,
+            data.itemB.brand
           )
         : '';
   const hasLeader = versusHasLeader(data);

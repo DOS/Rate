@@ -27,6 +27,19 @@ assert.match(
   resolveOgCardName(`Eastin ${CJK}`, '/hotels', 'place', 'en', 72),
   /^Eastin/
 );
+// Leftover digits or punctuation is not a name; a real brand beats the category word.
+assert.equal(
+  resolveOgCardName('ホテル 123', '/hotels', 'place', 'en', 72),
+  'Hotel'
+);
+assert.equal(
+  resolveOgCardName(CJK, '/hotels', 'place', 'en', 72, 'Eastin'),
+  'Eastin'
+);
+assert.equal(
+  resolveOgCardName(CJK, '/hotels', 'place', 'en', 72, 'Independent'),
+  'Hotel'
+);
 // A device with no drawable name stays empty (no category word to borrow).
 assert.equal(resolveOgCardName(CJK, '/smartphones', null, 'en', 72), '');
 
@@ -49,7 +62,7 @@ const place = (name: string): ProductTruthCardData =>
     savingsPct: 0,
     fakeMarkupPct: 0,
     hasFakeSaleTrap: false,
-  }) as ProductTruthCardData;
+  }) as unknown as ProductTruthCardData;
 
 for (const locale of ['vi', 'en', 'cs'] as const) {
   for (const format of ['og', 'social'] as const) {
@@ -100,5 +113,7 @@ const versus: VersusTruthCardData = {
 const vhtml = renderToStaticMarkup(buildOgTruthCardElement(versus, 'og', 'en'));
 assert.match(vhtml, /Overall leader: Hotel/);
 assert.match(vhtml, />Hotel</);
+// Side A's eyebrow does not repeat its fallback name (side B keeps its own HOTEL eyebrow).
+assert.equal(vhtml.split('>HOTEL<').length - 1, 1);
 
 console.log('✅ og card cjk name suite passed');
