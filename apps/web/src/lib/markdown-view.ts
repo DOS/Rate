@@ -482,7 +482,7 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
 
   if (populatedCats.length > 0) {
     lines.push('## Categories', '');
-    for (const cat of populatedCats.slice(0, 36)) {
+    for (const cat of populatedCats.slice(0, 38)) {
       const catUrl = safeRateCanonicalUrl(cat.routeHref || `/${cat.slug}`);
       lines.push(
         `- [${escapeMarkdownText(cat.slug, 64)}](${catUrl}): ${formatRatingCount(cat.productCount, locale)} items`

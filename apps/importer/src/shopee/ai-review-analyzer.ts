@@ -1083,7 +1083,7 @@ const HOSPITALS_CLINICS_MENTION_RE =
   /(?<![\p{L}\p{N}])(?:bệnh\s*viện|phòng\s*khám|đa\s*khoa|chuyên\s*khoa|bác\s*sĩ|điều\s*dưỡng|y\s*tá|khám\s*(?:bệnh|sức\s*khỏe|nhi|sản|mắt|tổng\s*quát)|chẩn\s*đoán|xét\s*nghiệm|siêu\s*âm|chụp\s*x[\s-]*quang|mri|nội\s*trú|ngoại\s*trú|cấp\s*cứu|tiêm\s*chủng|vắc[\s-]*xin|viện\s*phí|bhyt|bảo\s*hiểm\s*y\s*tế|lấy\s*số|xếp\s*hàng|vô\s*trùng|hospital|clinic|doctor|nurse)(?![\p{L}\p{N}])/iu;
 
 const SCHOOLS_MENTION_RE =
-  /(?<![\p{L}\p{N}])(?:trường\s*(?:học|mầm\s*non|tiểu\s*học|thcs|thpt|đại\s*học|cao\s*đẳng|quốc\s*tế|song\s*ngữ|liên\s*cấp)?|giáo\s*viên|thầy\s*cô|giảng\s*viên|học\s*sinh|sinh\s*viên|phụ\s*huynh|học\s*phí|phụ\s*phí|học\s*bổng|chương\s*trình\s*học|giảng\s*dạy|phòng\s*học|cơ\s*sở\s*vật\s*chất|bán\s*trú|căn\s*tin|sân\s*chơi|tốt\s*nghiệp|ban\s*giám\s*hiệu|school|teacher|tuition|campus|university|kindergarten)(?![\p{L}\p{N}])/iu;
+  /(?<![\p{L}\p{N}])(?:trường(?:\s*(?:học|mầm\s*non|tiểu\s*học|thcs|thpt|đại\s*học|cao\s*đẳng|quốc\s*tế|song\s*ngữ|liên\s*cấp))?|giáo\s*viên|thầy\s*cô|giảng\s*viên|học\s*sinh|sinh\s*viên|phụ\s*huynh|học\s*phí|phụ\s*phí|học\s*bổng|chương\s*trình\s*học|giảng\s*dạy|phòng\s*học|cơ\s*sở\s*vật\s*chất|bán\s*trú|căn\s*tin|sân\s*chơi|tốt\s*nghiệp|ban\s*giám\s*hiệu|school|teacher|tuition|campus|university|kindergarten)(?![\p{L}\p{N}])/iu;
 
 const CATEGORY_DOMAIN_MENTION_RE: Readonly<Record<string, RegExp>> = {
   'dental-clinics': DENTAL_CLINIC_MENTION_RE,

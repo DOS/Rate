@@ -2590,7 +2590,7 @@
         "description": "Porovnejte nemocnice a kliniky ve Vietnamu podle odbornosti lékařů, hygieny, čekací doby, přístupu personálu a transparentnosti cen na Rate.vn."
       },
       "schools": {
-        "titleCount": "Žebříček škol ({count} škol) | Rate.vn",
+        "titleCount": "Žebříček škol ({count, plural, one {# škola} few {# školy} other {# škol}}) | Rate.vn",
         "titleDefault": "Žebříček škol ve Vietnamu | Rate.vn",
         "description": "Porovnejte školy ve Vietnamu podle kvality výuky, vybavení, komunikace s rodiči, studijního programu a školného na Rate.vn."
       }

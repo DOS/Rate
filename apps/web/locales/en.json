@@ -2585,12 +2585,12 @@
         "description": "Compare telecom and ISP carriers by network speed, infrastructure coverage, maintenance support, pricing transparency, and equipment on Rate.vn."
       },
       "hospitals-clinics": {
-        "titleCount": "Hospitals & clinics rankings ({count} facilities) | Rate.vn",
+        "titleCount": "Hospitals & clinics rankings ({count, plural, one {# facility} other {# facilities}}) | Rate.vn",
         "titleDefault": "Hospitals & clinics rankings in Vietnam | Rate.vn",
         "description": "Compare hospitals and clinics in Vietnam by medical expertise, facilities and hygiene, wait time, staff attitude, and cost transparency on Rate.vn."
       },
       "schools": {
-        "titleCount": "Schools rankings ({count} schools) | Rate.vn",
+        "titleCount": "Schools rankings ({count, plural, one {# school} other {# schools}}) | Rate.vn",
         "titleDefault": "Schools rankings in Vietnam | Rate.vn",
         "description": "Compare schools in Vietnam from preschool to university by teaching quality, facilities, administration, curriculum outcomes, and tuition value on Rate.vn."
       }
