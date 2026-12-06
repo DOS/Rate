@@ -26,20 +26,61 @@ import {
 
 type CsRule = [RegExp, string | ((...match: string[]) => string)];
 
-const CS_MONTH_GENITIVE: Record<string, string> = {
-  january: 'ledna',
-  february: 'února',
-  march: 'března',
-  april: 'dubna',
-  may: 'května',
-  june: 'června',
-  july: 'července',
-  august: 'srpna',
-  september: 'září',
-  october: 'října',
-  november: 'listopadu',
-  december: 'prosince',
-};
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const REGEX_META_RE = /[.*+?^${}()|[\]\\]/g;
+const SPACE_RE = / /g;
+const WORD_SPLIT_RE = /[^\p{L}\p{M}\d]+/u;
+const SENTENCE_END_RE = /[.!?]\s+$/;
+const STARTS_LETTER_RE = /^\p{L}/u;
+const STARTS_UPPER_THEN_LOWER_RE = /^\p{Lu}\p{Ll}/u;
+const KEEP_UPPER_PREFIX_RE = /^(?:Vietnam|Model|Hallův)/u;
+const COMMA_SEP_RE = /,\s*/;
+const VI_MARKER_RE =
+  /(?<![\p{L}\p{M}])(?:Chính|phụ|trước|Sau)(?![\p{L}\p{M}])/u;
+const VI_ASCII_MARKER_RE =
+  /(?<![\p{L}\p{M}])(?:khung|nhom|kinh|loa|kep|lung)(?![\p{L}\p{M}])/iu;
+const STARTS_UPPER_RE = /^\p{Lu}/u;
+const STARTS_LOWER_RE = /^\p{Ll}/u;
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], value: T): void {
+  setOwnProperty(list, list.length, value);
+}
+
+const CS_MONTH_GENITIVE: ReadonlyMap<string, string> = new Map([
+  ['january', 'ledna'],
+  ['february', 'února'],
+  ['march', 'března'],
+  ['april', 'dubna'],
+  ['may', 'května'],
+  ['june', 'června'],
+  ['july', 'července'],
+  ['august', 'srpna'],
+  ['september', 'září'],
+  ['october', 'října'],
+  ['november', 'listopadu'],
+  ['december', 'prosince'],
+]);
 
 const MONTHS =
   'January|February|March|April|May|June|July|August|September|October|November|December';
@@ -58,29 +99,28 @@ const PHRASE_OUTPUTS: string[] = [];
 const phrase = (text: string, out: string): CsRule => {
   const re = new RegExp(
     `(?<![\\p{L}\\p{M}\\d])${text
-      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      .replace(/ /g, '\\s+')}(?![\\p{L}\\p{M}])`,
+      .replace(REGEX_META_RE, '\\$&')
+      .replace(SPACE_RE, '\\s+')}(?![\\p{L}\\p{M}])`,
     'giu'
   );
-  const words = text
-    .toLowerCase()
-    .split(/[^\p{L}\p{M}\d]+/u)
-    .filter(Boolean);
+  const words = text.toLowerCase().split(WORD_SPLIT_RE).filter(Boolean);
   const longest = words.sort((a, b) => b.length - a.length)[0];
   if (longest) ANCHORS.set(re, longest);
   // A phrase that starts a value or a sentence keeps its capital: "Sạc nhanh
   // 35W" is "Rychlé nabíjení 35W"; the same words after a comma or a semicolon
   // stay lowercase, whatever case the stored text had.
-  PHRASE_OUTPUTS.push(out);
+  appendItem(PHRASE_OUTPUTS, out);
   const capital = out.charAt(0).toUpperCase() + out.slice(1);
   return [
     re,
     (match: string, ...rest: unknown[]) => {
-      const offset = typeof rest[0] === 'number' ? rest[0] : 0;
+      const rawOffset = typeof rest[0] === 'number' ? rest[0] : 0;
+      const offset =
+        Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0;
       const whole = typeof rest[1] === 'string' ? rest[1] : '';
       const startsSentence =
-        offset === 0 || /[.!?]\s+$/.test(whole.slice(0, offset));
-      return startsSentence && /^\p{L}/u.test(match) ? capital : out;
+        offset === 0 || SENTENCE_END_RE.test(whole.slice(0, offset));
+      return startsSentence && STARTS_LETTER_RE.test(match) ? capital : out;
     },
   ];
 };
@@ -91,14 +131,14 @@ const phrase = (text: string, out: string): CsRule => {
  * starts.
  */
 const lowerFirst = (out: string): string =>
-  /^\p{Lu}\p{Ll}/u.test(out) && !/^(?:Vietnam|Model|Hallův)/u.test(out)
+  STARTS_UPPER_THEN_LOWER_RE.test(out) && !KEEP_UPPER_PREFIX_RE.test(out)
     ? out.charAt(0).toLowerCase() + out.slice(1)
     : out;
 
 /** A rule of `spec-localizer-cs-extra`, with its anchor registered. */
 const extraRule = ([re, out, anchor, words]: CsExtraRule): CsRule => {
   ANCHORS.set(re, anchor);
-  if (words) PHRASE_OUTPUTS.push(words);
+  if (words) appendItem(PHRASE_OUTPUTS, words);
   return [re, out];
 };
 
@@ -137,8 +177,15 @@ export const CS_GLOSSARY: CsRule[] = [
   // Release dates: "Released 2026, October 23" is "Vydáno 23. října 2026".
   [
     new RegExp(`(\\d{4}),\\s+(${MONTHS})\\s+(\\d{1,2})(?!\\d)`, 'gi'),
-    (_m, year = '', month = '', day = '') =>
-      `${Number(day)}. ${CS_MONTH_GENITIVE[month.toLowerCase()] ?? month} ${year}`,
+    (_m, year = '', month = '', day = '') => {
+      const dayNum = Number(day);
+      const safeDay = Number.isFinite(dayNum)
+        ? dayNum === 0
+          ? 0
+          : Math.trunc(dayNum)
+        : day;
+      return `${safeDay}. ${CS_MONTH_GENITIVE.get(month.toLowerCase()) ?? month} ${year}`;
+    },
   ],
   phrase('pre-orders from', 'předobjednávky od'),
   phrase('Vietnam in the first wave of countries', 'Vietnam v první vlně zemí'),
@@ -169,11 +216,14 @@ export const CS_GLOSSARY: CsRule[] = [
   // "163.44 x 78.27 x 8.65 mm (Đen, Tím)": the colours read as colour names.
   [
     /(?<=\d mm \()([^()]+)(?=\))/gu,
-    (_m, colors = '') =>
-      colors
-        .split(/,\s*/)
-        .map((color) => localizeColorName(color, 'cs'))
-        .join(', '),
+    (_m, colors = '') => {
+      const parts = colors.split(COMMA_SEP_RE);
+      const outParts: string[] = [];
+      for (let i = 0; i < parts.length; i += 1) {
+        appendItem(outParts, localizeColorName(parts[i] ?? '', 'cs'));
+      }
+      return outParts.join(', ');
+    },
   ],
 
   // Vietnamese and English key specs: chip, screen, battery.
@@ -444,18 +494,32 @@ const TECHNICAL_WORDS: ReadonlySet<string> = new Set<string>([
 
 let csOutputWords: Set<string> | null = null;
 
+function addAllowedWords(words: Set<string>, out: unknown): void {
+  if (typeof out !== 'string') return;
+  const matches = out.match(LOWER_WORD_RE);
+  if (!matches) return;
+  for (let i = 0; i < matches.length; i += 1) {
+    const w = matches[i];
+    if (w) words.add(w);
+  }
+}
+
 /** Lowercase ASCII words of the Czech output side of every rule, built once. */
 function allowedWords(): Set<string> {
   if (csOutputWords) return csOutputWords;
   const words = new Set<string>(TECHNICAL_WORDS);
-  const add = (out: unknown) => {
-    if (typeof out !== 'string') return;
-    for (const w of out.match(LOWER_WORD_RE) ?? []) words.add(w);
-  };
-  for (const out of PHRASE_OUTPUTS) add(out);
-  for (const [, out] of CS_GLOSSARY) add(out);
-  for (const [, out] of CS_SPEC_REPLACEMENTS) add(out);
-  for (const month of Object.values(CS_MONTH_GENITIVE)) add(month);
+  for (let i = 0; i < PHRASE_OUTPUTS.length; i += 1) {
+    addAllowedWords(words, PHRASE_OUTPUTS[i]);
+  }
+  for (let i = 0; i < CS_GLOSSARY.length; i += 1) {
+    addAllowedWords(words, CS_GLOSSARY[i]?.[1]);
+  }
+  for (let i = 0; i < CS_SPEC_REPLACEMENTS.length; i += 1) {
+    addAllowedWords(words, CS_SPEC_REPLACEMENTS[i]?.[1]);
+  }
+  for (const month of CS_MONTH_GENITIVE.values()) {
+    addAllowedWords(words, month);
+  }
   csOutputWords = words;
   return words;
 }
@@ -469,21 +533,21 @@ const LOWER_WORD_RE = /(?<![\p{L}\p{M}])[a-z]{3,}(?![\p{L}\p{M}])/gu;
  * capital or mix cases and are not words here.
  */
 export function csSpecLeftovers(text: string): string[] {
+  if (typeof text !== 'string') return [];
+  const clean = sanitizeLoneSurrogates(text);
   const out: string[] = [];
-  if (isVietnamese(text)) out.push('vi');
-  if (/(?<![\p{L}\p{M}])(?:Chính|phụ|trước|Sau)(?![\p{L}\p{M}])/u.test(text))
-    out.push('vi');
+  if (isVietnamese(clean)) appendItem(out, 'vi');
+  if (VI_MARKER_RE.test(clean)) appendItem(out, 'vi');
   // Vietnamese words written without diacritics: the joiners ("and", "with")
   // no longer keep such a value out of the glossary.
-  if (
-    /(?<![\p{L}\p{M}])(?:khung|nhom|kinh|loa|kep|lung)(?![\p{L}\p{M}])/iu.test(
-      text
-    )
-  )
-    out.push('vi');
+  if (VI_ASCII_MARKER_RE.test(clean)) appendItem(out, 'vi');
   const allowed = allowedWords();
-  for (const word of text.match(LOWER_WORD_RE) ?? []) {
-    if (!allowed.has(word)) out.push(word);
+  const matches = clean.match(LOWER_WORD_RE);
+  if (matches) {
+    for (let i = 0; i < matches.length; i += 1) {
+      const word = matches[i];
+      if (word && !allowed.has(word)) appendItem(out, word);
+    }
   }
   return out;
 }
@@ -552,9 +616,14 @@ for (const [pattern] of CS_GLOSSARY) {
 
 /** The glossary and the older Czech rules applied to `text`, covered or not. */
 export function applyCsGlossary(text: string): string {
-  let out = text;
+  if (typeof text !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(text);
+  let out = clean;
   let lower = out.toLowerCase();
-  for (const [pattern, replacement] of CS_GLOSSARY) {
+  for (let i = 0; i < CS_GLOSSARY.length; i += 1) {
+    const rule = CS_GLOSSARY[i];
+    if (!rule) continue;
+    const [pattern, replacement] = rule;
     const anchor = ANCHORS.get(pattern);
     if (anchor && !lower.includes(anchor)) continue;
     const next = out.replace(pattern, replacement as string);
@@ -563,11 +632,13 @@ export function applyCsGlossary(text: string): string {
       lower = out.toLowerCase();
     }
   }
-  for (const [pattern, replacement] of CS_SPEC_REPLACEMENTS) {
-    out = out.replace(pattern, replacement);
+  for (let i = 0; i < CS_SPEC_REPLACEMENTS.length; i += 1) {
+    const rule = CS_SPEC_REPLACEMENTS[i];
+    if (!rule) continue;
+    out = out.replace(rule[0], rule[1]);
   }
   // A value that starts with a capital still does after the rewrite.
-  if (/^\p{Lu}/u.test(text) && /^\p{Ll}/u.test(out)) {
+  if (STARTS_UPPER_RE.test(clean) && STARTS_LOWER_RE.test(out)) {
     out = out.charAt(0).toUpperCase() + out.slice(1);
   }
   return out;
@@ -580,6 +651,7 @@ export function applyCsGlossary(text: string): string {
  * spliced into English or Vietnamese text.
  */
 export function localizeCsSpecText(text: string): string | null {
+  if (typeof text !== 'string') return null;
   const out = applyCsGlossary(text);
   return csSpecLeftovers(out).length === 0 ? out : null;
 }
