@@ -62,7 +62,12 @@ import {
   sanitizeRelationCategorySlug,
 } from '@/lib/item-relations';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
-import { catalogRobotsMetadata, isPlainListing } from '@/lib/catalog-listing';
+import {
+  CATALOG_PAGE_SIZE,
+  catalogPaginatedMetadata,
+  catalogRobotsMetadata,
+  isPlainListing,
+} from '@/lib/catalog-listing';
 import { absoluteUrl, pageOpenGraph, SITE_URL } from '@/lib/seo';
 import {
   buildRadarIndex,
@@ -166,18 +171,34 @@ export async function generateMetadata({
   const totalModels = facets.totalUnfiltered;
   const resolvedSearch = await searchParams;
   const canonicalUrl = catalogCanonicalUrl('/smartphones', resolvedSearch);
-  const robots = catalogRobotsMetadata(resolvedSearch);
-
-  return {
-    title:
+  const robots = catalogRobotsMetadata(resolvedSearch, ['page'], {
+    totalItems: totalModels,
+  });
+  const paginatedMeta = catalogPaginatedMetadata({
+    locale,
+    baseTitle:
       totalModels > 0
         ? t('meta.smartphones.titleCount', { count: totalModels })
         : t('meta.smartphones.titleDefault'),
-    description: t('meta.smartphones.description'),
+    baseDescription: t('meta.smartphones.description'),
+    rawSearch: resolvedSearch,
+  });
+
+  return {
+    title: paginatedMeta.title,
+    description: paginatedMeta.description,
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: pageOpenGraph(locale, canonicalUrl),
+    openGraph: {
+      ...pageOpenGraph(locale, canonicalUrl),
+      ...(paginatedMeta.isPaginated
+        ? {
+            title: paginatedMeta.title,
+            description: paginatedMeta.description,
+          }
+        : {}),
+    },
     ...(robots ? { robots } : {}),
   };
 }
@@ -507,7 +528,6 @@ function parseCsvNumbers(val: string | string[] | undefined): number[] {
 
 // Products per catalogue page (DOS/Rate#466). One extra row is requested to
 // know whether a next page exists.
-const CATALOG_PAGE_SIZE = 200;
 
 function buildFilterHref(
   basePath: string,

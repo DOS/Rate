@@ -1,6 +1,9 @@
 import type { Metadata } from 'next';
 import { pageOpenGraph } from '@/lib/seo';
-import { catalogRobotsMetadata } from '@/lib/catalog-listing';
+import {
+  catalogPaginatedMetadata,
+  catalogRobotsMetadata,
+} from '@/lib/catalog-listing';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getCachedCategoryDirectoryFacets } from '@/server/rate';
 import {
@@ -25,18 +28,34 @@ export async function generateMetadata({
   const totalModels = facets.totalUnfiltered;
   const resolvedSearch = await searchParams;
   const canonicalUrl = catalogCanonicalUrl('/banks', resolvedSearch);
-  const robots = catalogRobotsMetadata(resolvedSearch);
-
-  return {
-    title:
+  const robots = catalogRobotsMetadata(resolvedSearch, ['page'], {
+    totalItems: totalModels,
+  });
+  const paginatedMeta = catalogPaginatedMetadata({
+    locale,
+    baseTitle:
       totalModels > 0
         ? t('meta.banks.titleCount', { count: totalModels })
         : t('meta.banks.titleDefault'),
-    description: t('meta.banks.description'),
+    baseDescription: t('meta.banks.description'),
+    rawSearch: resolvedSearch,
+  });
+
+  return {
+    title: paginatedMeta.title,
+    description: paginatedMeta.description,
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: pageOpenGraph(locale, canonicalUrl),
+    openGraph: {
+      ...pageOpenGraph(locale, canonicalUrl),
+      ...(paginatedMeta.isPaginated
+        ? {
+            title: paginatedMeta.title,
+            description: paginatedMeta.description,
+          }
+        : {}),
+    },
     ...(robots ? { robots } : {}),
   };
 }
