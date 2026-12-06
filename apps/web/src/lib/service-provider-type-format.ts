@@ -12,54 +12,94 @@ const HOSTING_PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(
 const TELECOM_PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(
   TELECOM_PROVIDER_TYPE_CODES
 );
-const UNSAFE_PROVIDER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-const HOSTING_PROVIDER_TYPE_LABELS: Readonly<
-  Record<HostingProviderTypeCode, Readonly<Record<FormatLocale, string>>>
-> = {
-  vn_hosting_vps: {
-    vi: 'Hosting & VPS nội địa',
-    en: 'Vietnam Hosting & VPS',
-    cs: 'Vietnamský hosting a VPS',
-  },
-  vn_enterprise_cloud: {
-    vi: 'Cloud doanh nghiệp & IDC VN',
-    en: 'Vietnam Enterprise Cloud & IDC',
-    cs: 'Vietnamský firemní cloud a IDC',
-  },
-  global_cloud: {
-    vi: 'Cloud quốc tế (Hyperscaler)',
-    en: 'Global Cloud (Hyperscaler)',
-    cs: 'Globální cloud (Hyperscaler)',
-  },
-};
+const HOSTING_PROVIDER_TYPE_LABELS: ReadonlyMap<
+  HostingProviderTypeCode,
+  ReadonlyMap<FormatLocale, string>
+> = new Map<HostingProviderTypeCode, ReadonlyMap<FormatLocale, string>>([
+  [
+    'vn_hosting_vps',
+    new Map<FormatLocale, string>([
+      ['vi', 'Hosting & VPS nội địa'],
+      ['en', 'Vietnam Hosting & VPS'],
+      ['cs', 'Vietnamský hosting a VPS'],
+    ]),
+  ],
+  [
+    'vn_enterprise_cloud',
+    new Map<FormatLocale, string>([
+      ['vi', 'Cloud doanh nghiệp & IDC VN'],
+      ['en', 'Vietnam Enterprise Cloud & IDC'],
+      ['cs', 'Vietnamský firemní cloud a IDC'],
+    ]),
+  ],
+  [
+    'global_cloud',
+    new Map<FormatLocale, string>([
+      ['vi', 'Cloud quốc tế (Hyperscaler)'],
+      ['en', 'Global Cloud (Hyperscaler)'],
+      ['cs', 'Globální cloud (Hyperscaler)'],
+    ]),
+  ],
+]);
 
-const TELECOM_PROVIDER_TYPE_LABELS: Readonly<
-  Record<TelecomProviderTypeCode, Readonly<Record<FormatLocale, string>>>
-> = {
-  full_service_carrier: {
-    vi: 'Nhà mạng tích hợp (Cáp quang + Di động)',
-    en: 'Full-service Carrier (Fiber + Mobile)',
-    cs: 'Plnohodnotný operátor (Optika + Mobil)',
-  },
-  fixed_isp: {
-    vi: 'ISP Internet cố định',
-    en: 'Fixed Internet ISP',
-    cs: 'Poskytovatel pevného internetu',
-  },
-  mobile_mvno: {
-    vi: 'Mạng di động ảo (MVNO)',
-    en: 'Mobile MVNO',
-    cs: 'Virtuální mobilní operátor (MVNO)',
-  },
-};
+const TELECOM_PROVIDER_TYPE_LABELS: ReadonlyMap<
+  TelecomProviderTypeCode,
+  ReadonlyMap<FormatLocale, string>
+> = new Map<TelecomProviderTypeCode, ReadonlyMap<FormatLocale, string>>([
+  [
+    'full_service_carrier',
+    new Map<FormatLocale, string>([
+      ['vi', 'Nhà mạng tích hợp (Cáp quang + Di động)'],
+      ['en', 'Full-service Carrier (Fiber + Mobile)'],
+      ['cs', 'Plnohodnotný operátor (Optika + Mobil)'],
+    ]),
+  ],
+  [
+    'fixed_isp',
+    new Map<FormatLocale, string>([
+      ['vi', 'ISP Internet cố định'],
+      ['en', 'Fixed Internet ISP'],
+      ['cs', 'Poskytovatel pevného internetu'],
+    ]),
+  ],
+  [
+    'mobile_mvno',
+    new Map<FormatLocale, string>([
+      ['vi', 'Mạng di động ảo (MVNO)'],
+      ['en', 'Mobile MVNO'],
+      ['cs', 'Virtuální mobilní operátor (MVNO)'],
+    ]),
+  ],
+]);
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
 
 function sanitizeToken(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  if (/\p{Cc}/u.test(raw)) return null;
+  if (CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) return null;
   const cleaned = raw.trim().toLowerCase();
-  if (!cleaned || UNSAFE_PROVIDER_KEYS.has(cleaned)) return null;
+  if (!cleaned || UNSAFE_KEYS.has(cleaned)) return null;
   return cleaned;
+}
+
+function safeFormatLocale(locale: unknown): FormatLocale {
+  return toFormatLocale(
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined
+  );
 }
 
 /**
@@ -84,7 +124,10 @@ export function formatHostingProviderTypeLabel(
 ): string | null {
   const clean = sanitizeHostingProviderType(providerType);
   if (!clean) return null;
-  return HOSTING_PROVIDER_TYPE_LABELS[clean][toFormatLocale(locale)];
+  return (
+    HOSTING_PROVIDER_TYPE_LABELS.get(clean)?.get(safeFormatLocale(locale)) ??
+    null
+  );
 }
 
 /**
@@ -109,5 +152,8 @@ export function formatTelecomProviderTypeLabel(
 ): string | null {
   const clean = sanitizeTelecomProviderType(providerType);
   if (!clean) return null;
-  return TELECOM_PROVIDER_TYPE_LABELS[clean][toFormatLocale(locale)];
+  return (
+    TELECOM_PROVIDER_TYPE_LABELS.get(clean)?.get(safeFormatLocale(locale)) ??
+    null
+  );
 }
