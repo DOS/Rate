@@ -1611,6 +1611,8 @@
     "metaTitleCurrency": "{name} - Od {minPrice} | Rate.vn",
     "metaTitleShort": "{name} - Od {minPrice} ₫",
     "metaTitleShortCurrency": "{name} - Od {minPrice}",
+    "metaTitleChain": "{name} - Hodnocení, recenze a pobočky | Rate.vn",
+    "metaTitleChainShort": "{name} - Recenze a pobočky | Rate.vn",
     "metaDesc": "Porovnejte ceny {name} z {merchantCount} obchodů, zkontrolujte historii cen a přečtěte si ověřené recenze na Rate.vn.",
     "metaDescNoStock": "{name} ({brand}) teď žádný obchod nemá skladem. Podívejte se na historii cen, odhalte falešné slevy a čtěte skutečné recenze (falešné odfiltrovány) na Rate.vn.",
     "metaDescOrganization": "Hodnocení důvěryhodnosti {name}: skóre uživatelů a expertů, ověřené recenze a propojené projekty či pobočky na Rate.vn.",

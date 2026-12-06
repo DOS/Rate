@@ -140,7 +140,6 @@ import {
 } from '@/components/ui/card';
 import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
-  MAX_TITLE_LENGTH,
   absoluteUrl,
   buildOgTruthCardImage,
   buildProductNotesItemList,
@@ -152,8 +151,8 @@ import {
   fitTitle,
   fitDescription,
   isPhysicalProductCategory,
+  resolveEntityMetadataTitles,
   sanitizeJsonLdOffers,
-  shortenName,
 } from '@/lib/seo';
 import { selectProductPoints } from '@/lib/product-points-display';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
@@ -473,34 +472,37 @@ export async function generateCategoryProductMetadata(
       )
     : null;
 
+  const {
+    title: resolvedTitle,
+    openGraphTitle: resolvedOgTitle,
+    twitterTitle: resolvedTwitterTitle,
+  } = resolveEntityMetadataTitles({
+    categorySlug: metaCategorySlug,
+    name,
+    locale,
+    placeTitle,
+    hasPrice,
+    priceCandidates: hasPrice
+      ? [
+          t(metaHasUnitSuffix ? 'metaTitleCurrency' : 'metaTitle', {
+            name,
+            minPrice,
+          }),
+          t(metaHasUnitSuffix ? 'metaTitleShortCurrency' : 'metaTitleShort', {
+            name,
+            minPrice,
+          }),
+        ]
+      : undefined,
+    chainTitleFull: t('metaTitleChain', { name }),
+    chainTitleShort: t('metaTitleChainShort', { name }),
+    productOgTitle: t('ogTitle', { name }),
+  });
+
   return {
     // The product name first; the site name, then the price give way to fit
     // a search result (DOS/Rate#782). No "from 0 ₫" without a price.
-    title:
-      placeTitle ??
-      fitTitle(
-        [
-          ...(hasPrice
-            ? [
-                t(metaHasUnitSuffix ? 'metaTitleCurrency' : 'metaTitle', {
-                  name,
-                  minPrice,
-                }),
-                t(
-                  metaHasUnitSuffix
-                    ? 'metaTitleShortCurrency'
-                    : 'metaTitleShort',
-                  { name, minPrice }
-                ),
-              ]
-            : []),
-          `${name} | Rate.vn`,
-          // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
-          shortenName(name, MAX_TITLE_LENGTH, locale),
-        ],
-        undefined,
-        locale
-      ),
+    title: resolvedTitle,
     description: fitDescription(
       resolveEntityMetaDescription(t, {
         isOrganization: metaIsOrganization,
@@ -517,7 +519,7 @@ export async function generateCategoryProductMetadata(
     },
     openGraph: {
       ...defaultOpenGraph(lang),
-      title: placeTitle ?? t('ogTitle', { name }),
+      title: resolvedOgTitle,
       description: placeDescription
         ? fitDescription(placeDescription, locale)
         : metaIsOrganization
@@ -530,7 +532,10 @@ export async function generateCategoryProductMetadata(
       url: canonicalUrl,
       images: [ogImage],
     },
-    twitter: defaultTwitterCard(ogImage),
+    twitter: {
+      ...defaultTwitterCard(ogImage),
+      ...(resolvedTwitterTitle ? { title: resolvedTwitterTitle } : {}),
+    },
   };
 }
 

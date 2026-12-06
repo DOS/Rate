@@ -1611,6 +1611,8 @@
     "metaTitleCurrency": "{name} - Giá từ {minPrice} | Rate.vn",
     "metaTitleShort": "{name} - Giá từ {minPrice} ₫",
     "metaTitleShortCurrency": "{name} - Giá từ {minPrice}",
+    "metaTitleChain": "{name} - Uy tín, đánh giá và chi nhánh | Rate.vn",
+    "metaTitleChainShort": "{name} - Đánh giá và chi nhánh | Rate.vn",
     "metaDesc": "So sánh giá {name} từ {merchantCount} gian hàng, xem lịch sử giá để nhận ra giảm giá ảo và đọc đánh giá thật (đã lọc đánh giá ảo) trên Rate.vn.",
     "metaDescNoStock": "{name} ({brand}) hiện chưa có nơi bán còn hàng. Xem lịch sử giá để nhận ra giảm giá ảo và đọc đánh giá thật (đã lọc đánh giá ảo) trên Rate.vn.",
     "metaDescOrganization": "Đánh giá uy tín {name}: điểm người dùng, chuyên gia, danh sách dự án và chi nhánh chuẩn hóa trên Rate.vn.",
