@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getComparePageSelection,

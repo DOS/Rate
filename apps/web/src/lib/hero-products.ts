@@ -652,3 +652,27 @@ export function withScoringSpecs<T extends MasterProduct>(
     ),
   };
 }
+
+/**
+ * A row for the Deal Finder (DOS/Rate#3158): withLeaderboardRow, plus the
+ * metadata currency it ranks by. The Deal Finder resolves a row's currency
+ * from `metadata.currency` before its category, and the leaderboard row keeps
+ * only `category_slug` in the metadata.
+ */
+export function withDealRow<T extends MasterProduct>(
+  p: T
+): WithoutSpecSheet<T> {
+  const row = withLeaderboardRow(p);
+  const rawMeta = isPlainRecord(p) ? ownProp(p, 'metadata') : undefined;
+  const currency = isPlainRecord(rawMeta)
+    ? ownProp(rawMeta, 'currency')
+    : undefined;
+  if (typeof currency !== 'string' || !currency.trim()) return row;
+  return {
+    ...row,
+    metadata: {
+      ...(isPlainRecord(row.metadata) ? row.metadata : {}),
+      currency,
+    },
+  } as unknown as WithoutSpecSheet<T>;
+}
