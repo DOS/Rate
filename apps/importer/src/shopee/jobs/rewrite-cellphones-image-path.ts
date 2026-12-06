@@ -1,0 +1,842 @@
+/**
+ * Rewrites dead cellphones.com.vn image paths in master and listing pictures
+ * (DOS/Rate#3163, root cause of DOS/Rate#3159).
+ *
+ * cellphones.com.vn moved its image files from `/media/catalog/product/<file>` to
+ * `/x/media/catalog/product/<file>`. A stored URL on the old path answers 404, and so does the
+ * `/x/media//<file>` spelling the product page's og:image uses (double slash). The job rewrites both
+ * dead shapes to `https://cdn2.cellphones.com.vn/x/media/catalog/product/<file>` in
+ * `master_products.thumbnail`, `master_products.images` and `products.images`.
+ *
+ * - A URL is rewritten only when the old one does not probe as a working image and the new one probes
+ *   as one (HTTP 200 and an image content type). When both fail (or the new one answers anything but
+ *   `ok`) the URL stays as it is and the dry run says why. A URL that already works
+ *   (for example `/200x/media/catalog/product/...`) or is on any other shape is never touched.
+ * - Only the columns that change are written, so a row with another odd column is not blocked by it.
+ *   Each update repeats `id` and the old value of every column it writes as a condition and must change
+ *   exactly one row, so a row edited since the read stops the run (and says how many were written).
+ * - Dry run is the default and prints counts per table: rows with a cellphones URL, rows to write,
+ *   URLs rewritten, URLs left alone and why. `--apply --expect <n>`: n is the number of rows written
+ *   (masters plus listings); the job stops before any write unless it matches.
+ * - Before the first write the job writes a JSON snapshot (`<dir>/rewrite-cellphones-image-path-<timestamp>.json`,
+ *   default dir `purge-backup`, `--snapshot-dir` overrides), reads it back and compares it; when it
+ *   cannot be written and verified nothing is changed.
+ * - Idempotent: after a run no row holds a rewritable shape, so a second run writes nothing.
+ * - `--revert <snapshot>` (dry run by default, then `--apply --expect <n>`) puts the old values of a
+ *   snapshot this job wrote back, only while every column it wrote still has the new value; it writes its
+ *   own snapshot first, so a revert can be undone too.
+ *
+ * Usage (from apps/importer, with the target database's env loaded; service role key):
+ *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts
+ *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --revert <snapshot.json> [--apply --expect <n>]
+ *
+ * Unknown, repeated or `--flag=value` arguments fail.
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import dotenv from 'dotenv';
+import { probeImageUrlDetailed, type ImageProbe, type ImageProbeDetail } from '../image-probe.js';
+import { resolveBackfillSupabaseTarget } from '../paging.js';
+import { createImporterLogger } from '../logger.js';
+import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
+
+const logger = createImporterLogger('RewriteCellphonesImagePathJob');
+const JOB_NAME = 'rewrite-cellphones-image-path';
+const CDN_HOST = 'cdn2.cellphones.com.vn';
+const NEW_PREFIX = `https://${CDN_HOST}/x/media/catalog/product/`;
+const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_URL_LENGTH = 500;
+const MAX_ARRAY_ITEMS = 200;
+const MAX_ROWS = 5000;
+const MAX_DISTINCT_URLS = 3000;
+const MAX_SNAPSHOT_ROWS = 5000;
+const MAX_SNAPSHOT_CHARS = 8_000_000;
+const MAX_ID_LENGTH = 100;
+const PAGE_SIZE = 500;
+const IN_CHUNK = 50;
+const PROBE_CONCURRENCY = 6;
+const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const FILE_PATH_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._%-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._%-]*)*$/;
+
+export type Table = 'master_products' | 'products';
+const TABLES: readonly Table[] = ['master_products', 'products'];
+
+/* -------------------------------------------------------------------------- */
+/* The rewrite rule                                                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The working URL for a URL on one of the two dead shapes, or null for any other URL (working shapes,
+ * other hosts, query strings, odd paths): `/media/catalog/product/<f>` and `/x/media//<f>` both become
+ * `/x/media/catalog/product/<f>`.
+ */
+export function rewriteCellphonesUrl(raw: string): string | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_URL_LENGTH) return null;
+  if (/[\p{Cc}\s\\]/u.test(raw)) return null;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.hostname !== CDN_HOST) return null;
+  if (u.username !== '' || u.password !== '' || u.port !== '' || u.search !== '' || u.hash !== '') {
+    return null;
+  }
+  // The raw string must be the URL the parser reads: no percent-escaped dots, no mixed-case host.
+  if (raw !== u.href) return null;
+  let file: string | null = null;
+  const old = '/media/catalog/product/';
+  const og = '/x/media//';
+  if (u.pathname.startsWith(old)) file = u.pathname.slice(old.length);
+  else if (u.pathname.startsWith(og)) file = u.pathname.slice(og.length);
+  if (file === null || !FILE_PATH_PATTERN.test(file)) return null;
+  if (file.split('/').some(seg => seg === '.' || seg === '..' || seg.includes('..'))) return null;
+  return `${NEW_PREFIX}${file}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Guards                                                                      */
+/* -------------------------------------------------------------------------- */
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return undefined;
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function readOwnString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' && !/\p{Cc}/u.test(value) ? value : null;
+}
+
+function readEnvString(env: unknown, key: string): string {
+  const value = ownProp(env, key);
+  return typeof value === 'string' ? value : '';
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_ARRAY_ITEMS): unknown[] {
+  if (!Array.isArray(value)) return [];
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const limit = Number.isInteger(rawLength) && rawLength > 0 ? Math.min(rawLength, maxItems) : 0;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      if (Object.prototype.hasOwnProperty.call(value, i)) out.push(value[i]);
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveMethod(obj: unknown, name: string): ((...a: unknown[]) => unknown) | null {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return null;
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, name)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, name);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...a: unknown[]) => unknown).bind(obj);
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveMethod(target, methodName);
+  if (!fn) throw new Error(`Supabase client method "${methodName}" is not available`);
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (value instanceof Promise) return await value;
+  const thenFn = resolveMethod(value, 'then');
+  if (!thenFn) return value;
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+}
+
+function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: string | null } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  let errorMessage: string | null = null;
+  if (rawError !== undefined && rawError !== null && rawError !== false) {
+    const msg = rawError === OWN_PROP_THREW ? undefined : ownProp(rawError, 'message');
+    errorMessage =
+      (typeof msg === 'string' ? msg : 'unknown error')
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim()
+        .slice(0, 500) || 'unknown error';
+  }
+  const data = ownProp(raw, 'data');
+  return { data: data === undefined ? null : data, errorMessage };
+}
+
+/** A Postgres text[] literal for `eq` on an array column; the URLs it quotes hold no quote or backslash. */
+export function pgTextArrayLiteral(values: readonly string[]): string {
+  for (const v of values) {
+    if (/["\\{},\p{Cc}]/u.test(v))
+      throw new Error('an image URL has a character an array guard cannot carry');
+  }
+  return `{${values.map(v => `"${v}"`).join(',')}}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Arguments                                                                   */
+/* -------------------------------------------------------------------------- */
+
+export interface RewriteArgs {
+  /** Path of a snapshot this job wrote: puts its old values back. */
+  readonly revert?: string;
+  readonly apply: boolean;
+  readonly expect?: number;
+  readonly snapshotDir?: string;
+}
+
+export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
+  if (!Array.isArray(argv)) throw new Error('CLI arguments must be an array.');
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > 32) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+  const args: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') throw new Error('CLI argument must be a string.');
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    args.push(item);
+  }
+  let apply = false;
+  let revertRaw: string | undefined;
+  let expectRaw: string | undefined;
+  let snapshotDir: string | undefined;
+  const takeValue = (flag: string, i: number): string => {
+    const next = args[i + 1];
+    if (next === undefined || next.startsWith('--')) throw new Error(`${flag} needs a value`);
+    return next;
+  };
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === '--apply') {
+      if (apply) throw new Error('--apply is repeated');
+      apply = true;
+    } else if (arg === '--revert') {
+      if (revertRaw !== undefined) throw new Error('--revert is repeated');
+      revertRaw = takeValue(arg, i);
+      i += 1;
+    } else if (arg === '--expect') {
+      if (expectRaw !== undefined) throw new Error('--expect is repeated');
+      expectRaw = takeValue(arg, i);
+      i += 1;
+    } else if (arg === '--snapshot-dir') {
+      if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
+      snapshotDir = takeValue(arg, i);
+      i += 1;
+    } else {
+      throw new Error(`Unknown argument ${JSON.stringify(arg)}`);
+    }
+  }
+  if (revertRaw !== undefined && revertRaw.trim() === '') throw new Error('--revert is empty');
+  let expect: number | undefined;
+  if (expectRaw !== undefined) {
+    if (!/^\d+$/.test(expectRaw)) {
+      throw new Error(`--expect must be a whole number, got ${JSON.stringify(expectRaw)}`);
+    }
+    const parsed = Number(expectRaw);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new Error(`--expect must be a safe whole number, got ${JSON.stringify(expectRaw)}`);
+    }
+    expect = parsed;
+  }
+  if (apply && expect === undefined) throw new Error('--apply needs --expect');
+  if (expect !== undefined && !apply) throw new Error('--expect only goes with --apply');
+  if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
+  if (snapshotDir !== undefined && snapshotDir.trim() === '') {
+    throw new Error('--snapshot-dir is empty');
+  }
+  return {
+    ...(revertRaw !== undefined ? { revert: revertRaw } : {}),
+    apply,
+    ...(expect !== undefined ? { expect } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Plan                                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** The columns of one row a run changes; a column that stays as it is is absent. */
+export interface RowChange {
+  readonly table: Table;
+  readonly id: string;
+  readonly images?: { readonly from: readonly string[]; readonly to: readonly string[] };
+  readonly thumbnail?: { readonly from: string; readonly to: string };
+}
+
+export interface LeftAlone {
+  readonly table: Table;
+  readonly id: string;
+  readonly url: string;
+  readonly reason: string;
+}
+
+export interface TableCounts {
+  /** Rows read. */
+  scanned: number;
+  /** Rows that hold a URL on one of the two dead shapes. */
+  withDeadShape: number;
+  /** Rows written. */
+  rows: number;
+  /** URLs rewritten (a master thumbnail counts as one). */
+  urls: number;
+}
+
+export interface RewritePlan {
+  readonly changes: RowChange[];
+  readonly left: LeftAlone[];
+  readonly counts: Record<Table, TableCounts>;
+}
+
+interface SourceRow {
+  readonly table: Table;
+  readonly id: string;
+  readonly images: string[];
+  readonly thumbnail: string | null;
+}
+
+function toSourceRow(table: Table, raw: unknown): SourceRow | null {
+  const id = readOwnString(raw, 'id');
+  if (id === null || id === '' || id.length > MAX_ID_LENGTH) return null;
+  const rawImages = ownProp(raw, 'images');
+  // A row whose array holds a non-string or a hole is not rewritten: the guard could not carry it.
+  const elements = denseArrayElements(rawImages);
+  const images = elements.filter((x): x is string => typeof x === 'string');
+  const whole =
+    !Array.isArray(rawImages) ||
+    (elements.length === rawImages.length && images.length === elements.length);
+  const thumb = table === 'master_products' ? ownProp(raw, 'thumbnail') : null;
+  return {
+    table,
+    id,
+    images: whole ? images : [],
+    thumbnail: typeof thumb === 'string' && thumb.length > 0 ? thumb : null,
+  };
+}
+
+async function readAllRows(supabase: unknown, table: Table): Promise<SourceRow[]> {
+  const columns = table === 'master_products' ? 'id, images, thumbnail' : 'id, images';
+  const out: SourceRow[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    let q: unknown = callClientMethod(callClientMethod(supabase, 'from', table), 'select', columns);
+    q = callClientMethod(q, 'order', 'id');
+    q = callClientMethod(q, 'range', from, from + PAGE_SIZE - 1);
+    const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+    if (errorMessage !== null) throw new Error(`Failed to read ${table}: ${errorMessage}`);
+    const rows = denseArrayElements(data, PAGE_SIZE);
+    for (const raw of rows) {
+      const row = toSourceRow(table, raw);
+      if (row) out.push(row);
+    }
+    if (out.length > MAX_ROWS) throw new Error(`${table} has more than ${MAX_ROWS} rows`);
+    if (rows.length < PAGE_SIZE) return out;
+  }
+}
+
+async function probeOne(probe: ImageProbe, url: string): Promise<ImageProbeDetail> {
+  const answer = await probe(url);
+  return typeof answer === 'string' ? { verdict: answer } : answer;
+}
+
+/**
+ * What each distinct URL becomes: a URL on a dead shape whose own probe is not `ok` and whose
+ * rewrite probes `ok` gets the rewrite; every other answer is a reason to leave it.
+ */
+async function decideUrls(
+  candidates: ReadonlyMap<string, string>,
+  probe: ImageProbe
+): Promise<Map<string, { to: string } | { reason: string }>> {
+  const urls = [...candidates.keys()];
+  if (urls.length > MAX_DISTINCT_URLS) {
+    throw new Error(`more than ${MAX_DISTINCT_URLS} distinct URLs to probe`);
+  }
+  const decisions = new Map<string, { to: string } | { reason: string }>();
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < urls.length) {
+      const url = urls[next++]!;
+      const to = candidates.get(url)!;
+      const old = await probeOne(probe, url);
+      if (old.verdict === 'ok') {
+        decisions.set(url, { reason: 'the old URL still works' });
+        continue;
+      }
+      const fresh = await probeOne(probe, to);
+      decisions.set(
+        url,
+        fresh.verdict === 'ok'
+          ? { to }
+          : {
+              reason: `the new URL does not probe ok (${fresh.reason ?? fresh.verdict}); old is ${old.reason ?? old.verdict}`,
+            }
+      );
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(PROBE_CONCURRENCY, urls.length) }, () => worker())
+  );
+  return decisions;
+}
+
+export async function planRewrite(
+  supabase: RateSupabaseClient,
+  probe: ImageProbe
+): Promise<RewritePlan> {
+  if (typeof probe !== 'function') throw new Error('planRewrite requires a probe function');
+  const rows: SourceRow[] = [];
+  for (const table of TABLES) rows.push(...(await readAllRows(supabase, table)));
+  const candidates = new Map<string, string>();
+  for (const r of rows) {
+    for (const url of [...r.images, ...(r.thumbnail ? [r.thumbnail] : [])]) {
+      const to = rewriteCellphonesUrl(url);
+      if (to !== null) candidates.set(url, to);
+    }
+  }
+  const decisions = await decideUrls(candidates, probe);
+  const counts: Record<Table, TableCounts> = {
+    master_products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+    products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+  };
+  const changes: RowChange[] = [];
+  const left: LeftAlone[] = [];
+  const mapUrl = (r: SourceRow, url: string): string => {
+    const d = decisions.get(url);
+    if (d === undefined) return url;
+    if ('to' in d) return d.to;
+    left.push({ table: r.table, id: r.id, url, reason: d.reason });
+    return url;
+  };
+  for (const r of rows) {
+    counts[r.table].scanned += 1;
+    const hasDead = [...r.images, ...(r.thumbnail ? [r.thumbnail] : [])].some(u =>
+      candidates.has(u)
+    );
+    if (hasDead) counts[r.table].withDeadShape += 1;
+    const mapped = r.images.map(u => mapUrl(r, u));
+    const rewrittenImages = mapped.filter((u, i) => u !== r.images[i]).length;
+    // The list is deduplicated only when a rewrite happened in it (two shapes of one file collapse).
+    const newImages = rewrittenImages > 0 ? [...new Set(mapped)] : r.images;
+    const imagesChanged = rewrittenImages > 0;
+    const newThumb = r.thumbnail === null ? null : mapUrl(r, r.thumbnail);
+    const thumbChanged = r.thumbnail !== null && newThumb !== r.thumbnail;
+    if (!imagesChanged && !thumbChanged) continue;
+    const urlsChanged = rewrittenImages + (thumbChanged ? 1 : 0);
+    changes.push({
+      table: r.table,
+      id: r.id,
+      ...(imagesChanged ? { images: { from: r.images, to: newImages } } : {}),
+      ...(thumbChanged ? { thumbnail: { from: r.thumbnail!, to: newThumb! } } : {}),
+    });
+    counts[r.table].rows += 1;
+    counts[r.table].urls += urlsChanged;
+  }
+  return { changes, left, counts };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Snapshot and revert                                                         */
+/* -------------------------------------------------------------------------- */
+
+export interface RewriteSnapshot {
+  readonly job: typeof JOB_NAME;
+  readonly createdAt: string;
+  readonly rows: readonly RowChange[];
+}
+
+export type SnapshotWriter = (snapshot: RewriteSnapshot) => Promise<string>;
+
+export function buildSnapshot(
+  plan: { changes: readonly RowChange[] },
+  now = new Date()
+): RewriteSnapshot {
+  return { job: JOB_NAME, createdAt: now.toISOString(), rows: plan.changes };
+}
+
+export function snapshotFileName(now: Date): string {
+  return `${JOB_NAME}-${now.toISOString().replace(/[:.]/g, '-')}.json`;
+}
+
+/** Writes the snapshot (never overwrites), reads it back and compares: not intact means no snapshot. */
+export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SnapshotWriter {
+  return async snapshot => {
+    const file = path.resolve(dir, snapshotFileName(new Date(snapshot.createdAt)));
+    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
+    const back = await readFile(file, 'utf8');
+    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    return file;
+  };
+}
+
+function readUrl(raw: unknown, where: string): string {
+  if (
+    typeof raw !== 'string' ||
+    raw === '' ||
+    raw.length > MAX_URL_LENGTH ||
+    /[\p{Cc}\s"\\{},]/u.test(raw)
+  ) {
+    throw new Error(`${where} has an unusable URL`);
+  }
+  return raw;
+}
+
+function readUrlList(raw: unknown, where: string): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_ARRAY_ITEMS)
+    throw new Error(`${where} is not a list`);
+  const items = denseArrayElements(raw, MAX_ARRAY_ITEMS + 1);
+  if (items.length !== raw.length) throw new Error(`${where} has a sparse list`);
+  return items.map(u => readUrl(u, where));
+}
+
+/** Reads a snapshot this job wrote. Anything that is not exactly that shape is refused. */
+export function parseSnapshot(text: string): RowChange[] {
+  if (typeof text !== 'string' || text.length === 0 || text.length > MAX_SNAPSHOT_CHARS) {
+    throw new Error('the snapshot is empty or too large');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('the snapshot is not valid JSON');
+  }
+  if (!isPlainRecord(parsed) || readOwnString(parsed, 'job') !== JOB_NAME) {
+    throw new Error(`the file is not a ${JOB_NAME} snapshot`);
+  }
+  const rawRows = ownProp(parsed, 'rows');
+  if (!Array.isArray(rawRows) || rawRows.length === 0 || rawRows.length > MAX_SNAPSHOT_ROWS) {
+    throw new Error(`the snapshot needs 1 to ${MAX_SNAPSHOT_ROWS} rows`);
+  }
+  const seen = new Set<string>();
+  const rows: RowChange[] = [];
+  for (const [i, raw] of rawRows.entries()) {
+    const where = `snapshot row ${i + 1}`;
+    if (!isPlainRecord(raw)) throw new Error(`${where} is not an object`);
+    const table = readOwnString(raw, 'table');
+    if (table !== 'master_products' && table !== 'products') {
+      throw new Error(`${where} has an unknown table`);
+    }
+    const id = readOwnString(raw, 'id');
+    if (id === null || id === '' || id.length > MAX_ID_LENGTH) {
+      throw new Error(`${where} has no usable id`);
+    }
+    const rawImages = ownProp(raw, 'images');
+    const rawThumb = ownProp(raw, 'thumbnail');
+    if (rawImages === undefined && rawThumb === undefined) {
+      throw new Error(`${where} changes nothing`);
+    }
+    let images: RowChange['images'];
+    if (rawImages !== undefined) {
+      if (!isPlainRecord(rawImages)) throw new Error(`${where} images is not an object`);
+      const from = readUrlList(ownProp(rawImages, 'from'), `${where} images.from`);
+      const to = readUrlList(ownProp(rawImages, 'to'), `${where} images.to`);
+      if (from.length === 0 || to.length === 0) throw new Error(`${where} has an empty image list`);
+      if (from.length === to.length && from.every((u, k) => u === to[k])) {
+        throw new Error(`${where} images does not change`);
+      }
+      images = { from, to };
+    }
+    let thumbnail: RowChange['thumbnail'];
+    if (rawThumb !== undefined) {
+      if (table !== 'master_products') throw new Error(`${where} has a thumbnail on a listing`);
+      if (!isPlainRecord(rawThumb)) throw new Error(`${where} thumbnail is not an object`);
+      const from = readUrl(ownProp(rawThumb, 'from'), `${where} thumbnail.from`);
+      const to = readUrl(ownProp(rawThumb, 'to'), `${where} thumbnail.to`);
+      if (from === to) throw new Error(`${where} thumbnail does not change`);
+      thumbnail = { from, to };
+    }
+    const key = `${table}:${id}`;
+    if (seen.has(key)) throw new Error(`${where} repeats ${key}`);
+    seen.add(key);
+    rows.push({ table, id, ...(images ? { images } : {}), ...(thumbnail ? { thumbnail } : {}) });
+  }
+  return rows;
+}
+
+const sameList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((u, i) => u === b[i]);
+
+/** A row goes back only while every column the run wrote still holds the new value. */
+export async function planRevert(
+  supabase: RateSupabaseClient,
+  rows: readonly RowChange[]
+): Promise<RewritePlan> {
+  const counts: Record<Table, TableCounts> = {
+    master_products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+    products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+  };
+  const current = new Map<string, SourceRow>();
+  for (const table of TABLES) {
+    const ids = rows.filter(r => r.table === table).map(r => r.id);
+    const columns = table === 'master_products' ? 'id, images, thumbnail' : 'id, images';
+    for (let i = 0; i < ids.length; i += IN_CHUNK) {
+      let q: unknown = callClientMethod(
+        callClientMethod(supabase, 'from', table),
+        'select',
+        columns
+      );
+      q = callClientMethod(q, 'in', 'id', ids.slice(i, i + IN_CHUNK));
+      const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+      if (errorMessage !== null) throw new Error(`Failed to read ${table}: ${errorMessage}`);
+      for (const raw of denseArrayElements(data, IN_CHUNK)) {
+        const row = toSourceRow(table, raw);
+        if (row) current.set(`${table}:${row.id}`, row);
+      }
+    }
+  }
+  const changes: RowChange[] = [];
+  const left: LeftAlone[] = [];
+  for (const r of [...rows].reverse()) {
+    counts[r.table].scanned += 1;
+    const now = current.get(`${r.table}:${r.id}`);
+    const skip = (reason: string): void => {
+      left.push({ table: r.table, id: r.id, url: '', reason });
+    };
+    if (now === undefined) {
+      skip('row not found');
+    } else if (r.images && !sameList(now.images, r.images.to)) {
+      skip(
+        sameList(now.images, r.images.from)
+          ? 'images are at the old value already (never written or reverted)'
+          : 'images were edited since: left alone'
+      );
+    } else if (r.thumbnail && now.thumbnail !== r.thumbnail.to) {
+      skip(
+        now.thumbnail === r.thumbnail.from
+          ? 'thumbnail is at the old value already (never written or reverted)'
+          : 'thumbnail was edited since: left alone'
+      );
+    } else {
+      changes.push({
+        table: r.table,
+        id: r.id,
+        ...(r.images ? { images: { from: r.images.to, to: r.images.from } } : {}),
+        ...(r.thumbnail ? { thumbnail: { from: r.thumbnail.to, to: r.thumbnail.from } } : {}),
+      });
+      counts[r.table].rows += 1;
+      counts[r.table].urls += (r.images ? r.images.to.length : 0) + (r.thumbnail ? 1 : 0);
+    }
+  }
+  return { changes, left, counts };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Run                                                                         */
+/* -------------------------------------------------------------------------- */
+
+export interface RewriteResult {
+  readonly plan: RewritePlan;
+  readonly written: number;
+  readonly snapshotPath: string | null;
+}
+
+async function updateRow(supabase: unknown, c: RowChange): Promise<number> {
+  const values: Record<string, unknown> = {};
+  if (c.images) values.images = [...c.images.to];
+  if (c.thumbnail) values.thumbnail = c.thumbnail.to;
+  let q: unknown = callClientMethod(callClientMethod(supabase, 'from', c.table), 'update', values);
+  q = callClientMethod(q, 'eq', 'id', c.id);
+  if (c.images) q = callClientMethod(q, 'eq', 'images', pgTextArrayLiteral(c.images.from));
+  if (c.thumbnail) q = callClientMethod(q, 'eq', 'thumbnail', c.thumbnail.from);
+  q = callClientMethod(q, 'select', 'id');
+  const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+  if (errorMessage !== null) throw new Error(errorMessage);
+  return denseArrayElements(data, 2).length;
+}
+
+const SHOWN_LEFT = 40;
+
+function logPlan(plan: RewritePlan, mode: string): void {
+  for (const l of plan.left.slice(0, SHOWN_LEFT)) {
+    logger.warn(
+      'rewrite.left',
+      `${l.table} ${l.id}: ${l.url ? `${l.url.slice(0, 200)} ` : ''}left as it is, ${l.reason}`
+    );
+  }
+  if (plan.left.length > SHOWN_LEFT) {
+    logger.warn('rewrite.left', `... and ${plan.left.length - SHOWN_LEFT} more left as they are`);
+  }
+  for (const table of TABLES) {
+    const c = plan.counts[table];
+    logger.info(
+      'rewrite.table',
+      `${table}: ${c.scanned} read, ${c.withDeadShape} with a dead cellphones shape, ${c.rows} row(s) to write, ${c.urls} URL(s) rewritten`
+    );
+  }
+  logger.info(
+    'rewrite.plan',
+    `Plan [mode=${mode}]: ${plan.changes.length} row(s) to write, ${plan.left.length} URL(s) left as they are`
+  );
+}
+
+export async function rewriteCellphonesImagePathWith(
+  supabase: RateSupabaseClient,
+  args: RewriteArgs,
+  options: {
+    readonly probe?: ImageProbe;
+    readonly writeSnapshot?: SnapshotWriter;
+    readonly readSnapshotFile?: (file: string) => Promise<string>;
+  } = {}
+): Promise<RewriteResult> {
+  if (!isPlainRecord(args))
+    throw new Error('rewriteCellphonesImagePathWith requires a plain args object');
+  if (typeof args.apply !== 'boolean')
+    throw new Error('rewriteCellphonesImagePathWith requires args.apply');
+  const probe = options.probe ?? (url => probeImageUrlDetailed(url));
+  const writeSnapshot = options.writeSnapshot ?? createFileSnapshotWriter(args.snapshotDir);
+  const readSnapshotFile = options.readSnapshotFile ?? ((file: string) => readFile(file, 'utf8'));
+  const expectVal = args.expect;
+  if (
+    args.apply &&
+    (typeof expectVal !== 'number' || !Number.isSafeInteger(expectVal) || expectVal < 0)
+  ) {
+    throw new Error('--apply needs --expect');
+  }
+  const plan =
+    args.revert !== undefined
+      ? await planRevert(supabase, parseSnapshot(await readSnapshotFile(args.revert)))
+      : await planRewrite(supabase, probe);
+  logPlan(plan, args.apply ? 'APPLY' : 'DRY-RUN');
+  if (expectVal !== undefined && plan.changes.length !== expectVal) {
+    throw new Error(
+      `--expect ${String(expectVal)} does not match the plan (${plan.changes.length} row(s)): nothing written`
+    );
+  }
+  if (!args.apply || plan.changes.length === 0) return { plan, written: 0, snapshotPath: null };
+
+  const snapshotPath = await writeSnapshot(buildSnapshot(plan));
+  logger.info('rewrite.snapshot', `Snapshot written: ${snapshotPath}`);
+  let written = 0;
+  for (const c of plan.changes) {
+    let changed: number;
+    try {
+      changed = await updateRow(supabase, c);
+    } catch (err) {
+      throw new Error(
+        `Updating ${c.table} ${c.id} failed: ${err instanceof Error ? err.message : String(err)} (${written} written before it)`
+      );
+    }
+    if (changed !== 1) {
+      throw new Error(
+        `Updating ${c.table} ${c.id} changed ${changed} row(s), not 1: it was edited since the read (${written} written before it)`
+      );
+    }
+    written += 1;
+  }
+  logger.info('rewrite.written', `${written} row(s) written`);
+  return { plan, written, snapshotPath };
+}
+
+/* -------------------------------------------------------------------------- */
+/* CLI                                                                         */
+/* -------------------------------------------------------------------------- */
+
+async function createRateSupabaseClientFromEnv(
+  env: Record<string, string | undefined> = process.env
+): Promise<RateSupabaseClient> {
+  const rawUrl =
+    readEnvString(env, 'SUPABASE_URL') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_URL');
+  const key = (
+    readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY')
+  ).trim();
+  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
+  }
+  const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
+  logger.info('rewrite.target', `Database host: ${host}`);
+  const { createClient } = await import('@supabase/supabase-js');
+  return scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } }));
+}
+
+const entryArg =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Object.prototype.hasOwnProperty.call(process.argv, 1)
+    ? process.argv[1]
+    : undefined;
+const isDirectExecution =
+  typeof entryArg === 'string' &&
+  entryArg.length > 0 &&
+  import.meta.url === pathToFileURL(entryArg).href;
+
+if (isDirectExecution) {
+  dotenv.config({ quiet: true });
+  dotenv.config({ path: '../../.env', quiet: true });
+  void (async () => {
+    const rawArgv =
+      typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : [];
+    const args = parseRewriteArgs(rawArgv.slice(2));
+    await rewriteCellphonesImagePathWith(await createRateSupabaseClientFromEnv(process.env), args);
+  })().catch((err: unknown) => {
+    logger.error(
+      'rewrite.fatal',
+      `Rewrite cellphones image path failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    process.exit(1);
+  });
+}
