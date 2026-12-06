@@ -122,3 +122,82 @@ test('a ceramic case wording stays a ceramic case', () => {
   ])
     assert.equal(namesCeramicCase(`${WATCH12} ${tail}`), true, tail);
 });
+
+test('a brand or shop label before the separator does not decide the category', () => {
+  for (const [title, slug] of [
+    ['Samsung | Galaxy Watch7 LTE', 'smartwatches'],
+    ['Samsung Chính hãng | Galaxy Watch 7', 'smartwatches'],
+    ['Xiaomi | Redmi Watch 5 Active', 'smartwatches'],
+    ['OPPO Official | OPPO Watch X', 'smartwatches'],
+    ['vivo Official Store | vivo Watch 3', 'smartwatches'],
+    ['Xiaomi Chính Hãng | Smart Band 9', 'smartwatches'],
+    ['Honor | Honor Band 9', 'smartwatches'],
+    ['Samsung 2024 | Galaxy Fit3', 'smartwatches'],
+    ['Samsung combo Galaxy Watch 7', 'smartwatches'],
+    ['Xiaomi combo Redmi Watch 5', 'smartwatches'],
+    ['Xiaomi và Redmi Watch 5', 'smartwatches'],
+    ['Xiaomi Free Ship Smart Band 9', 'smartwatches'],
+    ['Xiaomi Combo Smart Band 9 + dây', 'smartwatches'],
+    ['Samsung 2 trong 1 | Galaxy Watch7', 'smartwatches'],
+    ['Pixel | Pixel Watch 3', 'smartwatches'],
+    ['Samsung | Tivi QLED 55 inch', 'tvs'],
+    ['Samsung | Máy giặt Inverter 9kg', 'washing-machines'],
+    ['Samsung | Tủ lạnh 300L', 'refrigerators'],
+    ['Samsung | Màn hình Odyssey G5', 'monitors'],
+    ['Xiaomi Official Store | Redmi Buds 4', 'earbuds'],
+    ['OPPO | Tai nghe Enco Air3', 'earbuds'],
+    ['Motorola | Tai nghe', 'earbuds'],
+  ] as const)
+    assert.equal(detectCategorySlug(title), slug, title);
+  // a phone brand with its model is still the product
+  for (const title of [
+    'Pixel 9 | Pixel Watch 3',
+    'Samsung Galaxy S24 Ultra | Galaxy Watch7',
+    'Xiaomi 14T quà Xiaomi Smart Band 9',
+    'Redmi Note 13 Pro | Redmi Watch 5',
+    'iQOO 12 | vivo Watch 3',
+  ])
+    assert.equal(detectCategorySlug(title), 'smartphones', title);
+});
+
+test('a brandless Huawei model counts only in a title that names Huawei', () => {
+  for (const title of [
+    'P30 tặng Smart Tivi Samsung',
+    'P60 | Tai nghe',
+    'Nova 12 | Tivi 55 inch',
+    'Mate 60 | Laptop',
+    'Pura 70 | Galaxy Watch7',
+    'Mate xanh | Tivi',
+  ])
+    assert.notEqual(detectCategorySlug(title), 'smartphones', title);
+  assert.equal(detectCategorySlug('Nova 12 | Huawei Band 9'), 'smartphones');
+});
+
+test('a hostile run of spaces or separators stays fast', () => {
+  const started = Date.now();
+  for (const title of [
+    `iPhone 15${' '.repeat(100_000)}x`,
+    `Samsung Galaxy S24${' '.repeat(100_000)}x`,
+    `Mate 60${' '.repeat(100_000)}x`,
+    `Nova${' '.repeat(100_000)}x`,
+    `quà${' '.repeat(100_000)}x`,
+    `huawei${'- '.repeat(50_000)}x`,
+    `${'Samsung | '.repeat(5_000)}Galaxy Watch`,
+  ])
+    detectCategorySlug(title);
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+});
+
+test('a case and back wording that names a ceramic case stays a ceramic case', () => {
+  for (const tail of [
+    'vỏ và lưng gốm',
+    'Vỏ & lưng ceramic',
+    'viền + lưng gốm',
+    'Vỏ, lưng gốm',
+    'Vỏ/lưng gốm',
+    'Vỏ và lưng ceramic cao cấp',
+  ])
+    assert.equal(namesCeramicCase(`${WATCH12} ${tail}`), true, tail);
+  for (const tail of ['Ceramic\u2011Shield', 'Ceramic\u2212Shield', 'Ceramic \u2012 Shield'])
+    assert.equal(namesCeramicCase(`${WATCH12} ${tail}`), false, tail);
+});
