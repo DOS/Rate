@@ -222,6 +222,34 @@ export function resolveOgPlaceOrServiceCategoryLabel(
   return '';
 }
 
+/**
+ * The name drawn on a card (DOS/Rate#3002). The card font has no CJK glyphs and
+ * `sanitizeOgCardText` strips what it cannot draw, so a Japanese, Chinese or Korean
+ * name would leave the title area empty. When nothing drawable is left, the card
+ * shows the entity's localized category label instead of a blank.
+ */
+export function resolveOgCardName(
+  rawName: unknown,
+  categoryPath: string | null | undefined,
+  entityType: EntityType | null | undefined,
+  locale: OgTruthCardLocale,
+  maxLength: number
+): string {
+  const drawable = sanitizeOgCardText(rawName, maxLength);
+  if (drawable) return drawable;
+  const resolved = resolveOgEntityType(entityType, categoryPath);
+  const label =
+    resolved === 'organization'
+      ? resolveOgOrganizationCategoryLabel(categoryPath, locale)
+      : resolved === 'place' || resolved === 'service'
+        ? resolveOgPlaceOrServiceCategoryLabel(categoryPath, locale)
+        : '';
+  const text = sanitizeOgCardText(label, maxLength);
+  return text
+    ? `${text.charAt(0).toLocaleUpperCase(locale)}${text.slice(1)}`
+    : '';
+}
+
 export interface ProductTruthCardData {
   readonly type: 'product';
   readonly slug: string;
@@ -1337,7 +1365,13 @@ function renderProductCardElement(
         ? data.brand
         : '';
   const safeBrand = sanitizeOgCardText(rawBrand.toUpperCase(), 40);
-  const safeName = sanitizeOgCardText(data.name, isPortrait ? 90 : 72);
+  const safeName = resolveOgCardName(
+    data.name,
+    data.categoryPath,
+    data.entityType,
+    locale,
+    isPortrait ? 90 : 72
+  );
   const orgCategoryLabel = resolveOgOrganizationCategoryLabel(
     data.categoryPath,
     locale
@@ -1346,7 +1380,7 @@ function renderProductCardElement(
     isPlace || isService
       ? resolveOgPlaceOrServiceCategoryLabel(data.categoryPath, locale)
       : '';
-  const eyebrowLabel = isOrganization
+  const eyebrowCandidate = isOrganization
     ? safeBrand && safeBrand !== safeName.toUpperCase()
       ? safeBrand
       : sanitizeOgCardText(orgCategoryLabel.toUpperCase(), 40)
@@ -1357,6 +1391,11 @@ function renderProductCardElement(
           ? sanitizeOgCardText(placeOrServiceCategoryLabel.toUpperCase(), 40)
           : ''
       : safeBrand;
+  // A card whose name fell back to the category label does not repeat it as the eyebrow.
+  const eyebrowLabel =
+    eyebrowCandidate.toUpperCase() === safeName.toUpperCase()
+      ? ''
+      : eyebrowCandidate;
 
   const safeStores = Math.min(
     TOTAL_TRACKED_PLATFORMS,
@@ -1779,7 +1818,14 @@ function renderVersusSideBox(params: {
           params.locale
         )
       : '';
-  const sideEyebrow = sanitizeOgCardText(
+  const sideName = resolveOgCardName(
+    params.side.name,
+    params.side.categoryPath,
+    params.side.entityType,
+    params.locale,
+    params.isPortrait ? 64 : 46
+  );
+  const sideEyebrowCandidate = sanitizeOgCardText(
     (
       rawSideBrand ||
       (isOrganization
@@ -1793,6 +1839,9 @@ function renderVersusSideBox(params: {
     ).toUpperCase(),
     32
   );
+  // A name that fell back to the category label is not repeated as the eyebrow.
+  const sideEyebrow =
+    sideEyebrowCandidate === sideName.toUpperCase() ? '' : sideEyebrowCandidate;
 
   let leftLabel: string;
   let leftValue: string;
@@ -1913,7 +1962,7 @@ function renderVersusSideBox(params: {
             lineHeight: 1.2,
           }}
         >
-          {sanitizeOgCardText(params.side.name, params.isPortrait ? 64 : 46)}
+          {sideName}
         </div>
       </div>
 
@@ -2022,9 +2071,21 @@ function renderVersusCardElement(
   const copy = OG_COPY[locale];
   const winnerName =
     data.winnerSide === 'A'
-      ? sanitizeOgCardText(data.itemA.name, 34)
+      ? resolveOgCardName(
+          data.itemA.name,
+          data.itemA.categoryPath,
+          data.itemA.entityType,
+          locale,
+          34
+        )
       : data.winnerSide === 'B'
-        ? sanitizeOgCardText(data.itemB.name, 34)
+        ? resolveOgCardName(
+            data.itemB.name,
+            data.itemB.categoryPath,
+            data.itemB.entityType,
+            locale,
+            34
+          )
         : '';
   const hasLeader = versusHasLeader(data);
   const showWins =
