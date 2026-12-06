@@ -4,6 +4,7 @@ import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { SITE_URL, buildSummaryItemListNode, pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getCachedMerchantsList,
   getCachedPopulatedCategorySlugs,
@@ -204,13 +205,13 @@ export default async function MerchantsDirectoryPage({
             >
               <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                 <li>
-                  <Link
+                  <IntentLink
                     href="/"
                     data-slot="link"
                     className="text-fg-secondary no-underline hover:text-fg-primary hover:underline"
                   >
                     {t('breadcrumbHome')}
-                  </Link>
+                  </IntentLink>
                 </li>
                 <li aria-hidden="true" className="text-fg-muted">
                   /

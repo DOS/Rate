@@ -658,25 +658,25 @@ export default async function MerchantProfilePage({
             >
               <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                 <li>
-                  <Link
+                  <IntentLink
                     href="/"
                     data-slot="link"
                     className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
                   >
                     {t('breadcrumbHome')}
-                  </Link>
+                  </IntentLink>
                 </li>
                 <li aria-hidden="true" className="text-fg-muted">
                   /
                 </li>
                 <li>
-                  <Link
+                  <IntentLink
                     href="/merchants"
                     data-slot="link"
                     className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
                   >
                     {t('breadcrumbMerchantsShort')}
-                  </Link>
+                  </IntentLink>
                 </li>
                 <li aria-hidden="true" className="text-fg-muted">
                   /
