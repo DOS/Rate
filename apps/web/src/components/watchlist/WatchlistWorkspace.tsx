@@ -2841,19 +2841,34 @@ export default function WatchlistWorkspace({
                     size="sm"
                     wrap
                     onClick={() => removeWatchlistItem(item.slug)}
+                    aria-label={t('removeFromWatchlistAria', {
+                      name: itemDisplayName,
+                    })}
                   >
                     {t('removeFromWatchlistBtn')}
                   </Button>
                   <div className="flex flex-wrap gap-[8px]">
                     {!isItemOrganization && (
                       <Button variant="outline-primary" size="sm" wrap asChild>
-                        <Link href={`${detailHref}#price-history-section`}>
+                        <Link
+                          href={`${detailHref}#price-history-section`}
+                          aria-label={t('priceChartAria', {
+                            name: itemDisplayName,
+                          })}
+                        >
                           {t('priceChartLink')}
                         </Link>
                       </Button>
                     )}
                     <Button variant="primary" size="sm" wrap asChild>
-                      <Link href={detailHref}>{t('viewBestSellersLink')}</Link>
+                      <Link
+                        href={detailHref}
+                        aria-label={t('viewBestSellersAria', {
+                          name: itemDisplayName,
+                        })}
+                      >
+                        {t('viewBestSellersLink')}
+                      </Link>
                     </Button>
                   </div>
                 </div>

@@ -39,6 +39,13 @@ const CTAS: [string, string, string[]][] = [
   ['deals.audit10PlatformsLink', 'deals.audit10PlatformsAria', ['name']],
   ['merchants.viewTrustProfileCta', 'merchants.viewTrustProfileAria', ['name']],
   ['merchants.openStorefrontCta', 'merchants.openStorefrontAria', ['name']],
+  ['watchlist.priceChartLink', 'watchlist.priceChartAria', ['name']],
+  ['watchlist.viewBestSellersLink', 'watchlist.viewBestSellersAria', ['name']],
+  [
+    'watchlist.removeFromWatchlistBtn',
+    'watchlist.removeFromWatchlistAria',
+    ['name'],
+  ],
 ];
 
 // The visible text without its trailing arrow glyph, which is decoration.
@@ -78,6 +85,12 @@ for (const [file, token] of [
   [
     'src/components/merchants/MerchantDirectoryExplorer.tsx',
     "'openStorefrontAria'",
+  ],
+  ['src/components/watchlist/WatchlistWorkspace.tsx', "'priceChartAria'"],
+  ['src/components/watchlist/WatchlistWorkspace.tsx', "'viewBestSellersAria'"],
+  [
+    'src/components/watchlist/WatchlistWorkspace.tsx',
+    "'removeFromWatchlistAria'",
   ],
 ] as const) {
   assert.ok(src(file).includes(token), `${file} must use ${token}`);
