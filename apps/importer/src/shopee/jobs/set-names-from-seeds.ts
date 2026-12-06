@@ -7,7 +7,8 @@
  * "Samsung Galaxy Watch9" under `samsung:galaxy-watch8-44mm` and `samsung:galaxy-watch9-40mm`.
  * Given `--keys <model_key,...>` the job looks each key up in the flagship seed list, takes the seed's
  * `name` (for example "Samsung Galaxy Watch8 44mm") and sets `master_products.name` and, when the
- * master is the only one on its Item, `items.name`. It writes no other column and deletes nothing:
+ * master is the only live one on its Item, `items.name` (the seed name without a trailing storage).
+ * The Item is written before its master, so a run that stops between the two is finished by a rerun. It writes no other column and deletes nothing:
  * `slug`, `item_key`, `model_key`, `previous_slugs` and `status` stay as they are (a name write does
  * not fire the Item sync or listing-move triggers, which watch `model_key`, `status`, `item_id`,
  * `entity_type` and `category_id`).
@@ -23,7 +24,8 @@
  * - Before the first write the job writes a JSON snapshot (`<dir>/set-names-from-seeds-<timestamp>.json`,
  *   default dir `purge-backup`, `--snapshot-dir` overrides) with each row's table, id, old and new
  *   name, reads it back and compares it; when it cannot be written and verified nothing is changed.
- *   Rollback is `name = <old name>` per row id.
+ *   Rollback is `UPDATE ... SET name = <old name> WHERE id = <id> AND name = <new name>` per row (the
+ *   snapshot lists every planned row, so the new-name condition skips rows a failed run never wrote).
  * - Idempotent: a second run finds every name already set and writes nothing.
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
@@ -348,9 +350,16 @@ export function seedNamesByKey(
     if (key === null || name === null) continue;
     const clean = name.trim();
     if (clean === '' || clean.length > MAX_NAME_LENGTH) continue;
+    // A quote or backslash would break the PostgREST `in (...)` list the collision check builds.
+    if (/["\\]/.test(clean)) continue;
     out.set(key, clean);
   }
   return out;
+}
+
+/** An Item name is the master name without a trailing storage (same rule as the seed and the sync trigger). */
+export function itemNameOf(masterName: string): string {
+  return masterName.replace(/ \d+(?:[.,]\d+)? ?(?:GB|TB)$/i, '');
 }
 
 async function readChunked(
@@ -388,7 +397,7 @@ export async function planNames(
   const notes: string[] = [];
 
   const known: string[] = [];
-  for (const key of args.keys) {
+  for (const key of new Set(args.keys)) {
     if (seedNames.has(key)) known.push(key);
     else skipped.push({ key, reason: 'not a seed model key: no name to take' });
   }
@@ -413,7 +422,7 @@ export async function planNames(
     ...new Set(masters.map(m => readOwnString(m, 'item_id')).filter((id): id is string => !!id)),
   ];
   const items = new Map<string, Record<string, unknown>>();
-  const mastersOnItem = new Map<string, number>();
+  const mastersOnItem = new Map<string, Set<string>>();
   if (itemIds.length > 0) {
     for (const it of await readChunked(
       supabase,
@@ -435,13 +444,17 @@ export async function planNames(
       itemIds
     )) {
       const itemId = readOwnString(sib, 'item_id');
-      if (itemId === null || readOwnString(sib, 'status') === 'archived') continue;
-      mastersOnItem.set(itemId, (mastersOnItem.get(itemId) ?? 0) + 1);
+      const sibId = readOwnString(sib, 'id');
+      if (itemId === null || sibId === null || readOwnString(sib, 'status') === 'archived')
+        continue;
+      mastersOnItem.set(itemId, (mastersOnItem.get(itemId) ?? new Set<string>()).add(sibId));
     }
   }
 
   // A name another live row already carries would make two pages read alike.
-  const targetNames = [...new Set(known.map(k => seedNames.get(k)!))];
+  const targetNames = [
+    ...new Set(known.flatMap(k => [seedNames.get(k)!, itemNameOf(seedNames.get(k)!)])),
+  ];
   const takenBy = new Map<string, Set<string>>();
   if (targetNames.length > 0) {
     for (const table of ['master_products', 'items'] as const) {
@@ -461,6 +474,7 @@ export async function planNames(
     }
   }
 
+  const plannedNames = new Map<string, string>();
   for (const key of known) {
     const to = seedNames.get(key)!;
     const found = byKey.get(key) ?? [];
@@ -498,8 +512,9 @@ export async function planNames(
       });
       continue;
     }
-    const ids = takenBy.get(to);
-    const others = ids ? [...ids].filter(id => id !== masterId && id !== itemId) : [];
+    const others = [...new Set([to, itemNameOf(to)])].flatMap(n =>
+      [...(takenBy.get(n) ?? [])].filter(id => id !== masterId && id !== itemId)
+    );
     if (others.length > 0) {
       skipped.push({
         key,
@@ -508,27 +523,39 @@ export async function planNames(
       continue;
     }
     const masterDone = masterName === to;
-    const itemDone = itemName === to;
+    const itemTo = itemNameOf(to);
+    const itemDone = itemName === itemTo;
     if (masterDone && itemDone) {
       skipped.push({ key, reason: 'already named' });
       continue;
     }
-    if (!masterDone)
-      writes.push({ table: 'master_products', id: masterId, key, from: masterName, to });
+    const claimedBy = plannedNames.get(to);
+    if (claimedBy !== undefined) {
+      skipped.push({
+        key,
+        reason: `the same plan already gives the name ${JSON.stringify(to)} to ${claimedBy}`,
+      });
+      continue;
+    }
+    // The Item goes first: a run that stops between the two writes leaves the master unchanged, so
+    // a rerun plans both again (Item already named, master next).
     if (!itemDone) {
-      const shared = mastersOnItem.get(itemId) ?? 0;
-      if (shared !== 1) {
+      const backers = mastersOnItem.get(itemId) ?? new Set<string>();
+      if (backers.size !== 1 || !backers.has(masterId)) {
         notes.push(
-          `${key}: Item ${itemKey} backs ${shared} live masters, so its name is left alone`
+          `${key}: Item ${itemKey} is not backed by this master alone (${backers.size} live master(s)), so its name is left alone`
         );
-      } else if (itemName !== masterName) {
+      } else if (itemName !== itemNameOf(masterName)) {
         notes.push(
           `${key}: Item name ${JSON.stringify(itemName)} is not the master's ${JSON.stringify(masterName)}, so it is left alone`
         );
       } else {
-        writes.push({ table: 'items', id: itemId, key, from: itemName, to });
+        writes.push({ table: 'items', id: itemId, key, from: itemName, to: itemTo });
       }
     }
+    if (!masterDone)
+      writes.push({ table: 'master_products', id: masterId, key, from: masterName, to });
+    plannedNames.set(to, key);
   }
   return { writes, skipped, notes };
 }
@@ -619,7 +646,7 @@ export async function setNamesFromSeedsWith(
   }
   for (const note of plan.notes) logger.info('names.note', note);
   for (const s of plan.skipped) {
-    logger.error('names.skip', `${s.key}: skipped, ${s.reason}`, { key: s.key });
+    logger.info('names.skip', `${s.key}: skipped, ${s.reason}`, { key: s.key });
   }
   const matches = args.expect === undefined ? undefined : plan.writes.length === args.expect;
   logger.info(
@@ -681,7 +708,8 @@ async function createRateSupabaseClientFromEnv(
   if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
-  const { url } = resolveBackfillSupabaseTarget(rawUrl);
+  const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
+  logger.info('names.target', `Database host: ${host}`);
   const { createClient } = await import('@supabase/supabase-js');
   return scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } }));
 }

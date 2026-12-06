@@ -11,6 +11,7 @@ import {
   buildNameSnapshot,
   createFileSnapshotWriter,
   itemKeyOf,
+  itemNameOf,
   parseSetNamesArgs,
   planNames,
   seedNamesByKey,
@@ -183,10 +184,10 @@ test('plan: the two survivors rename their master and Item, a dry run writes not
   assert.deepEqual(
     plan.writes.map(w => `${w.table}:${w.id}:${w.from}->${w.to}`),
     [
-      'master_products:m8:Samsung Galaxy Watch8->Samsung Galaxy Watch8 44mm',
       'items:i8:Samsung Galaxy Watch8->Samsung Galaxy Watch8 44mm',
-      'master_products:m9:Samsung Galaxy Watch9->Samsung Galaxy Watch9 40mm',
+      'master_products:m8:Samsung Galaxy Watch8->Samsung Galaxy Watch8 44mm',
       'items:i9:Samsung Galaxy Watch9->Samsung Galaxy Watch9 40mm',
+      'master_products:m9:Samsung Galaxy Watch9->Samsung Galaxy Watch9 40mm',
     ]
   );
   assert.deepEqual(plan.skipped, []);
@@ -215,10 +216,10 @@ test('apply writes the names, nothing else, with the old name as a condition', a
     writes.join('\n')
   );
   assert.deepEqual(conditions, [
-    'master_products:m8:id=m8,name=Samsung Galaxy Watch8',
     'items:i8:id=i8,name=Samsung Galaxy Watch8',
-    'master_products:m9:id=m9,name=Samsung Galaxy Watch9',
+    'master_products:m8:id=m8,name=Samsung Galaxy Watch8',
     'items:i9:id=i9,name=Samsung Galaxy Watch9',
+    'master_products:m9:id=m9,name=Samsung Galaxy Watch9',
   ]);
   assert.equal(tables.master_products[0]!.model_key, W8);
   assert.equal(tables.master_products[0]!.status, 'published');
@@ -316,7 +317,7 @@ test('skips: not a seed, no master, Item still on the old key, already named, na
   // The archived duplicate does not block the Watch8 rename.
   assert.deepEqual(
     plan.writes.map(w => w.id),
-    ['m8', 'i8']
+    ['i8', 'm8']
   );
   // No master with the key, a wrong Item key and a master without an Item.
   const names2 = new Map([
@@ -359,7 +360,10 @@ test('an Item shared with other masters, or named differently, is left alone', a
     plan.writes.map(w => w.table),
     ['master_products']
   );
-  assert.match(plan.notes[0]!, /backs 2 live masters, so its name is left alone/);
+  assert.match(
+    plan.notes[0]!,
+    /is not backed by this master alone \(2 live master\(s\)\), so its name is left alone/
+  );
   const odd = fresh();
   odd.items[0]!.name = 'A hand-edited Item name';
   const plan2 = await planNames(fakeClient(odd).client, baseArgs({ keys: [W8] }), SEED_NAMES);
@@ -394,9 +398,9 @@ test('a name edited between the plan and the write stops the run', async () => {
   const { writer } = memoryWriter();
   await assert.rejects(
     setNamesFromSeedsWith(client, baseArgs({ apply: true, expect: 4 }), writer, SEED_NAMES),
-    /master_products samsung:galaxy-watch9-40mm:32gb changed since the read \(0 row\(s\) updated, expected 1\): stopped \(2 written before it\)/
+    /master_products samsung:galaxy-watch9-40mm:32gb changed since the read \(0 row\(s\) updated, expected 1\): stopped \(3 written before it\)/
   );
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
   assert.equal(tables.master_products[1]!.name, 'Edited by someone');
 });
 
@@ -406,7 +410,7 @@ test('a failed update names the table, key and what was written before it', asyn
   const { writer } = memoryWriter();
   await assert.rejects(
     setNamesFromSeedsWith(client, baseArgs({ apply: true, expect: 4 }), writer, SEED_NAMES),
-    /Renaming items samsung:galaxy-watch8-44mm:32gb failed: boom \(1 written before it\)/
+    /Renaming items samsung:galaxy-watch8-44mm:32gb failed: boom \(0 written before it\)/
   );
 });
 
@@ -459,4 +463,104 @@ test('the file snapshot writer writes, reads back and never overwrites', async (
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('an Item name drops a trailing storage, the master name keeps it', async () => {
+  assert.equal(
+    itemNameOf('Samsung Galaxy Watch Ultra 47mm 32GB'),
+    'Samsung Galaxy Watch Ultra 47mm'
+  );
+  assert.equal(itemNameOf('Samsung Galaxy Watch8 44mm'), 'Samsung Galaxy Watch8 44mm');
+  const key = 'samsung:galaxy-watch-ultra:32gb';
+  const tables: Tables = {
+    master_products: [
+      {
+        id: 'mu',
+        model_key: key,
+        name: 'Samsung Galaxy Watch Ultra',
+        status: 'published',
+        item_id: 'iu',
+      },
+    ],
+    items: [
+      {
+        id: 'iu',
+        item_key: 'samsung:galaxy-watch-ultra',
+        name: 'Samsung Galaxy Watch Ultra',
+        status: 'published',
+      },
+    ],
+  };
+  const names = new Map([[key, 'Samsung Galaxy Watch Ultra 47mm 32GB']]);
+  const plan = await planNames(fakeClient(tables).client, baseArgs({ keys: [key] }), names);
+  assert.deepEqual(
+    plan.writes.map(w => `${w.table}:${w.to}`),
+    [
+      'items:Samsung Galaxy Watch Ultra 47mm',
+      'master_products:Samsung Galaxy Watch Ultra 47mm 32GB',
+    ]
+  );
+});
+
+test('a run that stops after the Item is finished by a rerun', async () => {
+  const tables = fresh();
+  const { writer } = memoryWriter();
+  const first = fakeClient(tables, { failUpdateOn: 'master_products:m8' });
+  await assert.rejects(
+    setNamesFromSeedsWith(
+      first.client,
+      baseArgs({ keys: [W8], apply: true, expect: 2 }),
+      writer,
+      SEED_NAMES
+    ),
+    /Renaming master_products .* failed: boom \(1 written before it\)/
+  );
+  assert.equal(tables.items[0]!.name, 'Samsung Galaxy Watch8 44mm');
+  assert.equal(tables.master_products[0]!.name, 'Samsung Galaxy Watch8');
+  const rerun = fakeClient(tables);
+  const result = await setNamesFromSeedsWith(
+    rerun.client,
+    baseArgs({ keys: [W8], apply: true, expect: 1 }),
+    writer,
+    SEED_NAMES
+  );
+  assert.equal(result.written, 1);
+  assert.equal(tables.master_products[0]!.name, 'Samsung Galaxy Watch8 44mm');
+});
+
+test("an archived master never lets a live master's Item be renamed", async () => {
+  const tables = fresh();
+  tables.master_products[0]!.status = 'archived';
+  tables.master_products.push({
+    id: 'live',
+    model_key: 'samsung:galaxy-watch8-44mm:64gb',
+    name: 'S',
+    status: 'published',
+    item_id: 'i8',
+  });
+  const plan = await planNames(fakeClient(tables).client, baseArgs({ keys: [W8] }), SEED_NAMES);
+  assert.ok(plan.writes.every(w => w.table === 'master_products'));
+  assert.match(plan.notes[0]!, /not backed by this master alone/);
+});
+
+test('two keys cannot be given the same name in one plan, repeated keys count once', async () => {
+  const tables = fresh();
+  const names = new Map([
+    [W8, 'Same Name'],
+    [W9, 'Same Name'],
+  ]);
+  const plan = await planNames(fakeClient(tables).client, baseArgs(), names);
+  assert.deepEqual([...new Set(plan.writes.map(w => w.key))], [W8]);
+  assert.match(plan.skipped[0]!.reason, /the same plan already gives the name "Same Name" to /);
+  const dup = await planNames(fakeClient(fresh()).client, baseArgs({ keys: [W8, W8] }), SEED_NAMES);
+  assert.equal(dup.writes.length, 2);
+});
+
+test('seed names with a quote or backslash are not used', () => {
+  const names = seedNamesByKey([
+    { model_key: 'a:b:c', name: 'Bad "name"' },
+    { model_key: 'a:b:d', name: 'Bad\\name' },
+    { model_key: 'a:b:e', name: 'Fine (60)' },
+  ]);
+  assert.deepEqual([...names.keys()], ['a:b:e']);
 });
