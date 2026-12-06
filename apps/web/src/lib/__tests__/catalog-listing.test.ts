@@ -437,10 +437,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
       React.createElement(CategoryCatalogToolbar, {
         categorySlug: 'smartphones',
         categoryTitle: 'Smartphones',
-        products: [
-          rowBrokenVs,
-          { ...rowBrokenVs, id: 'r-broken-2', slug: 'other-c-vs-d' },
-        ],
+        products: [rowBrokenVs, { ...rowBrokenVs, slug: 'other-c-vs-d' }],
       })
     )
   );
