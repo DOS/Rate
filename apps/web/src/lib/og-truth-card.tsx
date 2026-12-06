@@ -668,6 +668,53 @@ export function formatOgScore5(
   return formatPlainDecimal(formatScoreFixed(shown, 1), locale);
 }
 
+/**
+ * Bootstrap Icons `star-fill` (16x16). The card font has no ★ glyph and
+ * `sanitizeOgCardText` strips symbols, so the star is drawn as inline SVG
+ * (Satori supports `<svg>`), beside the number: `★ 4.9` (AGENTS.md 0.8,
+ * Docs/Resources/design-system/README.md, DOS/Rate#3004).
+ */
+const OG_STAR_FILL_PATH =
+  'M3.612 15.443c-.386.198-.824-.149-.746-.592l.83-4.73L.173 6.765c-.329-.314-.158-.888.283-.95l4.898-.696L7.538.792c.197-.39.73-.39.927 0l2.184 4.327 4.898.696c.441.062.612.636.282.95l-3.522 3.356.83 4.73c.078.443-.36.79-.746.592L8 13.187l-4.389 2.256z';
+
+function OgStarIcon(params: { readonly size: number }) {
+  return (
+    <svg
+      width={params.size}
+      height={params.size}
+      viewBox="0 0 16 16"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d={OG_STAR_FILL_PATH} fill="#fbbf24" />
+    </svg>
+  );
+}
+
+/** A versus score on the 5-star scale, as the number shown next to the star (`4.9`). Empty when unrated. */
+export function formatOgVersusScore(
+  score: number,
+  locale: OgTruthCardLocale
+): string {
+  return formatOgScore5(score, locale);
+}
+
+/**
+ * A "leader" needs a criterion behind it (DOS/Rate#3004): when neither side wins a
+ * single criterion, the card names no leader and shows no wins line.
+ */
+export function versusHasLeader(data: {
+  readonly winnerSide: 'A' | 'B' | 'tie';
+  readonly itemA: { readonly criterionWins: number };
+  readonly itemB: { readonly criterionWins: number };
+}): boolean {
+  return (
+    data.winnerSide !== 'tie' &&
+    clampSafeCount(data.itemA.criterionWins, 20) +
+      clampSafeCount(data.itemB.criterionWins, 20) >
+      0
+  );
+}
+
 interface OgCopyDict {
   readonly headerAudit22: string;
   readonly headerOrganization: string;
@@ -802,7 +849,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     footerIndependent: 'Dữ liệu độc lập - 0 link tiếp thị liên kết',
     versusWinnerBadge: (name) => `Dẫn điểm tổng: ${name}`,
     versusTieBadge: 'Cân tài cân sức (hòa điểm tổng)',
-    versusScoreLabel: 'Điểm tổng hợp (/5)',
+    versusScoreLabel: 'Điểm tổng hợp',
     versusUnrated: 'Chưa chấm',
     versusCriteriaWins: (count) => `Thắng ${count} tiêu chí`,
     versusFloorLabel: (stores) =>
@@ -903,7 +950,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     footerIndependent: 'Independent data - Zero affiliate links',
     versusWinnerBadge: (name) => `Overall leader: ${name}`,
     versusTieBadge: 'Dead heat (tied overall score)',
-    versusScoreLabel: 'Overall score (/5)',
+    versusScoreLabel: 'Overall score',
     versusUnrated: 'Unrated',
     versusCriteriaWins: (count) =>
       count === 1 ? '1 criterion win' : `${count} criterion wins`,
@@ -995,7 +1042,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Nezávislé sledování cenové historie',
     bayesianPill: (score) => `${score} / 5 hvězd (Bayes)`,
     unratedPill: 'Zatím málo hodnocení',
-    expertPill: (score) => `Experti ${score} / 5`,
+    expertPill: (score) => `Experti ${score} / 5 hvězd`,
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
@@ -1005,7 +1052,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     footerIndependent: 'Nezávislá data - 0 affiliate odkazů',
     versusWinnerBadge: (name) => `Celkový vítěz: ${name}`,
     versusTieBadge: 'Vyrovnaný souboj (shodné skóre)',
-    versusScoreLabel: 'Celkové skóre (/5)',
+    versusScoreLabel: 'Celkové skóre',
     versusUnrated: 'Nehodnoceno',
     versusCriteriaWins: (count) =>
       count === 1 ? 'Výhra v 1 kritériu' : `Výhra v ${count} kritériích`,
@@ -1137,21 +1184,23 @@ function renderHeaderBar(params: {
         </div>
       </div>
 
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          background: toneColors.bg,
-          border: `1.5px solid ${toneColors.border}`,
-          color: toneColors.fg,
-          borderRadius: 9999,
-          padding: params.isPortrait ? '10px 22px' : '8px 18px',
-          fontSize: params.isPortrait ? 22 : 18,
-          fontWeight: 700,
-        }}
-      >
-        {sanitizeOgCardText(params.badgeText, 64)}
-      </div>
+      {params.badgeText ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            background: toneColors.bg,
+            border: `1.5px solid ${toneColors.border}`,
+            color: toneColors.fg,
+            borderRadius: 9999,
+            padding: params.isPortrait ? '10px 22px' : '8px 18px',
+            fontSize: params.isPortrait ? 22 : 18,
+            fontWeight: 700,
+          }}
+        >
+          {sanitizeOgCardText(params.badgeText, 64)}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1588,6 +1637,7 @@ function renderProductCardElement(
 function renderVersusSideBox(params: {
   readonly side: VersusTruthCardSide;
   readonly isWinner: boolean;
+  readonly showWins: boolean;
   readonly locale: OgTruthCardLocale;
   readonly isPortrait: boolean;
 }) {
@@ -1601,7 +1651,7 @@ function renderVersusSideBox(params: {
   const isService = entityType === 'service';
   const isNonRetail = isOrganization || isPlace || isService;
 
-  const scoreStr = formatOgScore5(params.side.score5, params.locale);
+  const scoreStr = formatOgVersusScore(params.side.score5, params.locale);
   const sideCurrency = resolveListingPriceCurrency({
     categorySlug: params.side.categoryPath,
     currency: params.side.currency,
@@ -1821,28 +1871,37 @@ function renderVersusSideBox(params: {
           <div
             style={{
               display: 'flex',
+              alignItems: 'center',
+              gap: 8,
               color: scoreStr ? '#f8fafc' : '#94a3b8',
               fontSize: params.isPortrait ? 34 : 28,
               fontWeight: 800,
             }}
           >
-            {sanitizeOgCardText(scoreStr || copy.versusUnrated, 24)}
+            {scoreStr ? (
+              <OgStarIcon size={params.isPortrait ? 30 : 25} />
+            ) : null}
+            <div style={{ display: 'flex' }}>
+              {sanitizeOgCardText(scoreStr || copy.versusUnrated, 24)}
+            </div>
           </div>
-          <div
-            style={{
-              display: 'flex',
-              color: '#93c5fd',
-              fontSize: params.isPortrait ? 18 : 15,
-              fontWeight: 700,
-            }}
-          >
-            {sanitizeOgCardText(
-              copy.versusCriteriaWins(
-                clampSafeCount(params.side.criterionWins, 20)
-              ),
-              36
-            )}
-          </div>
+          {params.showWins ? (
+            <div
+              style={{
+                display: 'flex',
+                color: '#93c5fd',
+                fontSize: params.isPortrait ? 18 : 15,
+                fontWeight: 700,
+              }}
+            >
+              {sanitizeOgCardText(
+                copy.versusCriteriaWins(
+                  clampSafeCount(params.side.criterionWins, 20)
+                ),
+                36
+              )}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -1861,10 +1920,17 @@ function renderVersusCardElement(
       : data.winnerSide === 'B'
         ? sanitizeOgCardText(data.itemB.name, 34)
         : '';
+  const hasLeader = versusHasLeader(data);
+  const showWins =
+    clampSafeCount(data.itemA.criterionWins, 20) +
+      clampSafeCount(data.itemB.criterionWins, 20) >
+    0;
   const topBadge =
-    data.winnerSide === 'tie' || !winnerName
+    data.winnerSide === 'tie'
       ? { text: copy.versusTieBadge, tone: 'blue' as const }
-      : { text: copy.versusWinnerBadge(winnerName), tone: 'red' as const };
+      : !winnerName || !hasLeader
+        ? { text: '', tone: 'blue' as const }
+        : { text: copy.versusWinnerBadge(winnerName), tone: 'red' as const };
 
   return (
     <div
@@ -1901,7 +1967,8 @@ function renderVersusCardElement(
       >
         {renderVersusSideBox({
           side: data.itemA,
-          isWinner: data.winnerSide === 'A',
+          isWinner: hasLeader && data.winnerSide === 'A',
+          showWins,
           locale,
           isPortrait,
         })}
@@ -1927,7 +1994,8 @@ function renderVersusCardElement(
 
         {renderVersusSideBox({
           side: data.itemB,
-          isWinner: data.winnerSide === 'B',
+          isWinner: hasLeader && data.winnerSide === 'B',
+          showWins,
           locale,
           isPortrait,
         })}
