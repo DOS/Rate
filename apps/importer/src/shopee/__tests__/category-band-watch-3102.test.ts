@@ -108,6 +108,17 @@ test('a phone whose gift is a band or watch of its brand stays a phone', () => {
     ['Samsung Galaxy A55', 'Samsung Gear Fit2'],
     ['Samsung Galaxy S24', 'Fitbit Charge 6'],
     ['Samsung Galaxy Z Flip6', 'Samsung Gear S3'],
+    ['Huawei Mate X6', 'Huawei Band 9'],
+    ['Huawei Mate XT Ultimate', 'Huawei Band'],
+    ['Huawei Mate XTs', 'Huawei Band 9'],
+    ['Huawei Mate X3', 'Huawei Watch GT 5'],
+    ['Huawei P Smart 2021', 'Huawei Band'],
+    ['Huawei P smart Z', 'Huawei Band 4'],
+    ['Huawei Mate S', 'Huawei Band'],
+    ['Huawei Ascend Mate7', 'Huawei Band'],
+    ['Huawei GR5 2017', 'Huawei Band'],
+    ['Huawei-P60', 'Huawei Band 9'],
+    ['Điện thoại Huawei Mate X6', 'Huawei Band 9'],
   ];
   for (const [phone, gift] of gifts) {
     for (const joiner of ['tặng', 'kèm', '+', '|']) {
@@ -129,6 +140,14 @@ test('words that only start like the new names are not these lines', () => {
     'Samsung Galaxy Gear VR',
     'Samsung Gear VR',
     'Samsung Gear 360 camera',
+    'Samsung Galaxy Gear 360',
+    'Samsung Galaxy Gear IconX',
+    'Fitbit Aria Air Scale',
+    'Fitbit Zip tracker',
+    'Tivi Gear S3',
+    'Màn hình Gear Sport',
+    'Balo Gear Sport 30L',
+    'Máy ảnh Sony Alpha Gear S1',
   ]) {
     assert.notEqual(detectCategorySlug(title), 'smartwatches', title);
   }

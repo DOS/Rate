@@ -621,7 +621,8 @@ const PHONE_BRAND_RE =
  * narrow because Huawei also makes watches, bands, tablets and earbuds, but a title whose own part
  * is one of these phones keeps the phone default when its gift is a Huawei Band or Watch (#3102).
  */
-const HUAWEI_PHONE_RE = /\bhuawei\s{0,2}(?:p\d|nova|mate\s{0,2}\d|pura|enjoy|y\d|pocket)/i;
+const HUAWEI_PHONE_RE =
+  /\bhuawei[\s-]{0,2}(?:p\s{0,2}(?:\d|smart|pro)|nova|mate\s{0,2}(?:\d|x|s(?![a-z]))|pura|enjoy|y\d|g\d|gr\d|pocket|ascend)/i;
 
 /**
  * Where a gift or bundle starts: "tặng" / "kèm" as words, a "+" with spaces round it, or a
@@ -1074,7 +1075,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|(?:huawei|honor|oppo|vivo|realme|poco|redmi|xiaomi)[\s-]{0,2}band(?![a-z])|(?:honor|oppo|vivo|realme)[\s-]{0,2}(?:(?:choice|magic)[\s-]{0,2})?watch(?![a-z])|\bfitbit(?![a-z])|gear[\s-]{0,2}(?:fit\d?|s\d|sport)(?![a-z\d])|galaxy[\s-]{0,2}gear(?![a-z]|[\s-]{0,2}vr)|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|(?:huawei|honor|oppo|vivo|realme|poco|redmi|xiaomi)[\s-]{0,2}band(?![a-z])|(?:honor|oppo|vivo|realme)[\s-]{0,2}(?:(?:choice|magic)[\s-]{0,2})?watch(?![a-z])|\bfitbit(?![a-z])(?![\s-]{0,2}(?:aria|zip|one)(?![a-z]))|\bgear[\s-]{0,2}fit\d?(?![a-z\d])|(?:samsung|galaxy)[\s-]{0,2}gear[\s-]{0,2}(?:s\d|sport)(?![a-z\d])|galaxy[\s-]{0,2}gear(?![a-z]|[\s-]{0,2}(?:vr|360|icon|circle))|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {
