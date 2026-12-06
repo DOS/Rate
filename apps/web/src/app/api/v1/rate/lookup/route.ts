@@ -15,12 +15,206 @@ import {
   parseBoundedStringParam,
   withPublicOfferReviewRisk,
 } from '@/server/rate/api-handler';
+import type { SupportedRateLocale } from '@/lib/rate-i18n';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const MAX_QUERY_PARAMS = 64;
+const MAX_LOOKUP_LIST_ITEMS = 250;
 
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
 };
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number.parseInt(key, 10);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function denseArrayItems<T>(
+  input: unknown,
+  maxItems: number = MAX_LOOKUP_LIST_ITEMS
+): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(input)) return out;
+  const len = safeArrayLength(input);
+  if (len === 0) return out;
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(input);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const k = ownKeys[i];
+    if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+      appendItem(indices, Number.parseInt(k, 10));
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
+  for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) continue;
+    let entry: unknown;
+    try {
+      entry = input[idx];
+    } catch {
+      continue;
+    }
+    if (entry !== undefined) {
+      appendItem(out, entry as T);
+    }
+  }
+  return out;
+}
+
+function safeRequestHeaders(request: NextRequest): Headers {
+  try {
+    const headers = request.headers;
+    if (headers && typeof headers.get === 'function') {
+      return headers;
+    }
+  } catch {
+    // Fall back to empty headers for malformed or revoked request objects.
+  }
+  return new Headers();
+}
+
+function sanitizeSearchParams(
+  rawParams: URLSearchParams | null | undefined
+): URLSearchParams {
+  const clean = new URLSearchParams();
+  if (!rawParams || typeof rawParams.entries !== 'function') {
+    return clean;
+  }
+  try {
+    let count = 0;
+    for (const [rawKey, rawVal] of rawParams.entries()) {
+      if (count >= MAX_QUERY_PARAMS) break;
+      count += 1;
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
+      const key = sanitizeLoneSurrogates(rawKey);
+      if (!key || UNSAFE_KEYS.has(key)) continue;
+      clean.append(key, sanitizeLoneSurrogates(rawVal));
+    }
+  } catch {
+    return clean;
+  }
+  return clean;
+}
+
+function safeDisplayLocale(request: NextRequest): SupportedRateLocale {
+  try {
+    return parseApiDisplayLocale(request);
+  } catch {
+    return 'vi';
+  }
+}
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -37,11 +231,15 @@ export async function OPTIONS() {
  */
 export async function GET(request: NextRequest) {
   try {
-    if (!inspectRateLimiter.allow(extractClientRateLimitKey(request.headers))) {
+    if (
+      !inspectRateLimiter.allow(
+        extractClientRateLimitKey(safeRequestHeaders(request))
+      )
+    ) {
       return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS);
     }
-    const sp = request.nextUrl.searchParams;
-    const locale = parseApiDisplayLocale(request);
+    const sp = sanitizeSearchParams(request.nextUrl.searchParams);
+    const locale = safeDisplayLocale(request);
     const rawQuery = parseBoundedStringParam(
       sp.get('q') || sp.get('url'),
       1024
@@ -57,45 +255,107 @@ export async function GET(request: NextRequest) {
     }
 
     const result = await getCachedInspectProductOrShopUrl(rawQuery);
-    const masterCategorySlug = result.masterProduct
-      ? getMasterProductCategorySlug(result.masterProduct)
+    if (!isPlainRecord(result)) {
+      return jsonApiError(
+        500,
+        'Failed to lookup product or shop URL',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+
+    const rawMasterProduct = isPlainRecord(safeGetOwn(result, 'masterProduct'))
+      ? (safeGetOwn(result, 'masterProduct') as NonNullable<
+          typeof result.masterProduct
+        >)
       : null;
-    const masterProduct = result.masterProduct
+    const rawMatchedOffer = isPlainRecord(safeGetOwn(result, 'matchedOffer'))
+      ? (safeGetOwn(result, 'matchedOffer') as NonNullable<
+          typeof result.matchedOffer
+        >)
+      : null;
+    const rawMerchantProfile = isPlainRecord(
+      safeGetOwn(result, 'merchantProfile')
+    )
+      ? (safeGetOwn(result, 'merchantProfile') as NonNullable<
+          typeof result.merchantProfile
+        >)
+      : null;
+
+    const rawSuggestions = denseArrayItems<(typeof result.suggestions)[number]>(
+      safeGetOwn(result, 'suggestions'),
+      MAX_LOOKUP_LIST_ITEMS
+    );
+    const rawAllOffers = denseArrayItems<(typeof result.allOffers)[number]>(
+      safeGetOwn(result, 'allOffers'),
+      MAX_LOOKUP_LIST_ITEMS
+    );
+
+    const masterCategorySlug = rawMasterProduct
+      ? getMasterProductCategorySlug(rawMasterProduct)
+      : null;
+    const masterProduct = rawMasterProduct
       ? withApiDisplayName(
-          applyCategorySpecTemplate(masterCategorySlug, result.masterProduct),
+          applyCategorySpecTemplate(masterCategorySlug, rawMasterProduct),
           locale,
           { categorySlug: masterCategorySlug }
         )
       : null;
-    const suggestions = result.suggestions.map((p) => {
+
+    const suggestions: Array<
+      ReturnType<typeof withApiDisplayName<(typeof rawSuggestions)[number]>>
+    > = [];
+    for (let i = 0; i < rawSuggestions.length; i += 1) {
+      const p = rawSuggestions[i];
+      if (!isPlainRecord(p)) continue;
       const categorySlug = getMasterProductCategorySlug(p);
-      return withApiDisplayName(
-        applyCategorySpecTemplate(categorySlug, p),
-        locale,
-        { categorySlug }
+      appendItem(
+        suggestions,
+        withApiDisplayName(applyCategorySpecTemplate(categorySlug, p), locale, {
+          categorySlug,
+        })
       );
-    });
+    }
+
+    const safeAllOffers: typeof rawAllOffers = [];
+    for (let i = 0; i < rawAllOffers.length; i += 1) {
+      const offer = rawAllOffers[i];
+      if (!isPlainRecord(offer)) continue;
+      appendItem(safeAllOffers, offer);
+    }
+    const publicAllOffers = safeAllOffers.map(withPublicOfferReviewRisk);
+
     const radarSignal = masterProduct
-      ? computeProductRadarSignal(masterProduct, result.allOffers)
+      ? computeProductRadarSignal(masterProduct, safeAllOffers)
       : null;
+
+    const data: Record<string, unknown> = {};
+    const resultKeys = safeOwnRecordKeys(result);
+    for (let i = 0; i < resultKeys.length; i += 1) {
+      const key = resultKeys[i];
+      if (key === undefined) continue;
+      setOwnProperty(data, key, safeGetOwn(result, key));
+    }
+    setOwnProperty(data, 'masterProduct', masterProduct);
+    setOwnProperty(data, 'suggestions', suggestions);
+    // A seller with no analysed review has no review risk (#1376).
+    setOwnProperty(
+      data,
+      'matchedOffer',
+      rawMatchedOffer ? withPublicOfferReviewRisk(rawMatchedOffer) : null
+    );
+    setOwnProperty(data, 'allOffers', publicAllOffers);
+    setOwnProperty(
+      data,
+      'merchantProfile',
+      rawMerchantProfile ? withPublicReviewRisk(rawMerchantProfile) : null
+    );
+    setOwnProperty(data, 'radarSignal', radarSignal);
 
     return NextResponse.json(
       {
         ok: true,
-        data: {
-          ...result,
-          masterProduct,
-          suggestions,
-          // A seller with no analysed review has no review risk (#1376).
-          matchedOffer: result.matchedOffer
-            ? withPublicOfferReviewRisk(result.matchedOffer)
-            : null,
-          allOffers: result.allOffers.map(withPublicOfferReviewRisk),
-          merchantProfile: result.merchantProfile
-            ? withPublicReviewRisk(result.merchantProfile)
-            : null,
-          radarSignal,
-        },
+        data,
       },
       {
         status: 200,
@@ -109,7 +369,7 @@ export async function GET(request: NextRequest) {
     return jsonApiError(
       500,
       'Failed to lookup product or shop URL',
-      error,
+      safeIsError(error) ? error : undefined,
       PUBLIC_API_ERROR_HEADERS
     );
   }
