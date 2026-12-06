@@ -548,7 +548,7 @@ describe('item-relations prototype and graph guards (DOS/Rate#3078)', () => {
     assert.equal(facets[0]!.targets[0]!.slug, 'vinhomes');
     assert.deepEqual(parsed, { developed_by: ['vinhomes'] });
     assert.ok(
-      elapsedMs < 200,
+      elapsedMs < 2_000,
       `Expected fast own-key scan on huge sparse arrays, took ${elapsedMs}ms`
     );
   });

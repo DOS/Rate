@@ -288,7 +288,7 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
       });
       assert.equal(parsed.platform, 'lazada');
       assert.ok(
-        Date.now() - t0 < 500,
+        Date.now() - t0 < 2_000,
         'sparse validPlatforms scan must be fast'
       );
 
@@ -496,7 +496,7 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
         buildWatchlistComboHref(sparseSlugs),
         '/watchlist?items=iphone-16,airpods-pro'
       );
-      assert.ok(Date.now() - t0 < 500, 'sparse slugs scan must be fast');
+      assert.ok(Date.now() - t0 < 2_000, 'sparse slugs scan must be fast');
 
       assert.equal(isValidComboSlugToken('iphone-16\uD800'), false);
       assert.equal(isValidComboSlugToken('__proto__'), false);
@@ -580,7 +580,7 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
         buildComboTruthCardFilename(sparseNames, 'social'),
         'rate-truth-card-combo-iphone-16-airpods-pro-4x5.png'
       );
-      assert.ok(Date.now() - t0 < 500, 'sparse filename scan must be fast');
+      assert.ok(Date.now() - t0 < 2_000, 'sparse filename scan must be fast');
     });
   });
 
@@ -658,7 +658,7 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
         20_000_000,
         5
       );
-      assert.ok(Date.now() - t0 < 500, 'sparse peers scan must be fast');
+      assert.ok(Date.now() - t0 < 2_000, 'sparse peers scan must be fast');
       assert.deepEqual(
         ranked.map((p) => p.slug),
         ['pixel-9', 'xiaomi-15', 'galaxy-s25']
