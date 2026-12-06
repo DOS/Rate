@@ -48,6 +48,7 @@ import {
   type ClusterPeerPriceCandidate,
 } from './cluster-peer-floor.js';
 import { probeImageUrl } from './image-probe.js';
+import { foldLookalikes } from './lookalike-fold.js';
 import { resolveListingRatingStar } from './listing-rating.js';
 import { scoreSellerReviewRisk } from './merchant-review-risk.js';
 
@@ -773,9 +774,12 @@ export class ShopeeIngestionPipeline {
               : {}),
           }
         : rawProduct;
-    const parsedProduct = normalizeScrapedProductPrices(
+    const scrapedProduct = normalizeScrapedProductPrices(
       ScrapedProductSchema.parse(prepareRawScrapedProduct(rawWithExplicitOverrides))
     );
+    // Fold look-alike letters once, here, so the normalizer, the storage, pack and model-code
+    // checks below and the stored title all read the same text (DOS/Rate#3062).
+    const parsedProduct = { ...scrapedProduct, title: foldLookalikes(scrapedProduct.title) };
     const product = await this.withStoredFormulaPack(parsedProduct);
     if (
       !Number.isFinite(product.priceMin) ||

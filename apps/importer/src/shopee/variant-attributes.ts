@@ -6,6 +6,8 @@
  * another value. The scope is what Production proved: other brands and categories are untouched.
  */
 
+import { foldLookalikes } from './lookalike-fold.js';
+
 export interface VariantAttributes {
   /** Pack sizes in g or ml (`1.5kg` is 1500). */
   readonly packs: ReadonlySet<number>;
@@ -31,7 +33,7 @@ const PACK_LABEL_TOLERANCE = 0.08;
 
 /** Reads the variant facts a name states. A fact the name leaves out is absent, not guessed. */
 export function readVariantAttributes(name: string): VariantAttributes {
-  const text = String(name ?? '').normalize('NFC');
+  const text = foldLookalikes(String(name ?? '')).normalize('NFC');
   const packs = new Set<number>();
   for (const match of text.matchAll(PACK_RE)) {
     const value = Number(match[1]!.replace(',', '.'));
