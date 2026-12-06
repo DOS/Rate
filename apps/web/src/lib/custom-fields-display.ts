@@ -3319,17 +3319,238 @@ export const CUSTOM_FIELD_KEY_ALIASES: Readonly<Record<string, string>> = {
   has_cdm: 'cdm_deposit',
 };
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const DIACRITICS_GLOBAL_RE = /[\u0300-\u036f]/g;
+const VI_D_LOWER_GLOBAL_RE = /đ/g;
+const VI_D_UPPER_GLOBAL_RE = /Đ/g;
+const NON_ALNUM_GLOBAL_RE = /[^a-z0-9]+/g;
+const UNICODE_LETTERS_GLOBAL_RE = /\p{L}+/gu;
+const LOWERCASE_ASCII_WORD_RE = /^[a-z]{2,}$/;
+const FINITE_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+const ENUM_SPLIT_RE = /[,;]/;
+
+const STAGE_PREFIX: LocalizedText = {
+  vi: 'Số',
+  en: 'Stage',
+  cs: 'Stupeň',
+};
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return normalizeZero(value);
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeNormalizeLocale(locale: unknown): RateLocale {
+  if (typeof locale !== 'string') return normalizeRateLocale(undefined);
+  return normalizeRateLocale(sanitizeLoneSurrogates(locale));
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
+
+function ownMetaProp<K extends keyof CustomFieldMeta>(
+  meta: CustomFieldMeta | undefined,
+  prop: K
+): CustomFieldMeta[K] | undefined {
+  if (!meta) return undefined;
+  return Object.hasOwn(meta, prop) ? meta[prop] : undefined;
+}
+
+interface EnumPart {
+  readonly text: string;
+  readonly localized: boolean;
+}
+
+function createEnumPart(text: string, localized: boolean): EnumPart {
+  const part = {} as { text: string; localized: boolean };
+  setOwnProperty(part, 'text', text);
+  setOwnProperty(part, 'localized', localized);
+  return part;
+}
+
+function createFormattedValue(
+  value: string,
+  lang?: 'en' | 'vi',
+  numericValue?: number,
+  higherIsBetter?: boolean
+): Omit<CustomFieldDisplayRow, 'key' | 'label'> {
+  const result = {} as {
+    value: string;
+    lang?: 'en' | 'vi';
+    numericValue?: number;
+    higherIsBetter?: boolean;
+  };
+  setOwnProperty(result, 'value', value);
+  if (lang !== undefined) {
+    setOwnProperty(result, 'lang', lang);
+  }
+  if (numericValue !== undefined) {
+    setOwnProperty(result, 'numericValue', numericValue);
+  }
+  if (higherIsBetter !== undefined) {
+    setOwnProperty(result, 'higherIsBetter', higherIsBetter);
+  }
+  return result;
+}
+
+function createDisplayRow(
+  key: string,
+  label: string,
+  formatted: Omit<CustomFieldDisplayRow, 'key' | 'label'>
+): CustomFieldDisplayRow {
+  const row = {} as {
+    key: string;
+    label: string;
+    value: string;
+    lang?: 'en' | 'vi';
+    numericValue?: number;
+    higherIsBetter?: boolean;
+  };
+  setOwnProperty(row, 'key', key);
+  setOwnProperty(row, 'label', label);
+  setOwnProperty(row, 'value', formatted.value);
+  if (Object.hasOwn(formatted, 'lang') && formatted.lang !== undefined) {
+    setOwnProperty(row, 'lang', formatted.lang);
+  }
+  if (
+    Object.hasOwn(formatted, 'numericValue') &&
+    formatted.numericValue !== undefined
+  ) {
+    setOwnProperty(row, 'numericValue', formatted.numericValue);
+  }
+  if (
+    Object.hasOwn(formatted, 'higherIsBetter') &&
+    formatted.higherIsBetter !== undefined
+  ) {
+    setOwnProperty(row, 'higherIsBetter', formatted.higherIsBetter);
+  }
+  return row;
+}
+
+function createExportRow(
+  groupTitle: string,
+  label: string,
+  value: string
+): CustomFieldExportRow {
+  const tuple = [] as unknown as CustomFieldExportRow;
+  setOwnProperty(tuple, 0, groupTitle);
+  setOwnProperty(tuple, 1, label);
+  setOwnProperty(tuple, 2, value);
+  return tuple;
+}
+
 function canonicalAliasKey(key: string): string {
+  if (UNSAFE_KEYS.has(key)) return key;
   return Object.hasOwn(CUSTOM_FIELD_KEY_ALIASES, key)
     ? CUSTOM_FIELD_KEY_ALIASES[key]!
     : key;
 }
 
 function ownMeta(key: string): CustomFieldMeta | undefined {
+  if (UNSAFE_KEYS.has(key)) return undefined;
   if (Object.hasOwn(CUSTOM_FIELD_METADATA, key)) {
     return CUSTOM_FIELD_METADATA[key];
   }
   const alias = canonicalAliasKey(key);
+  if (UNSAFE_KEYS.has(alias)) return undefined;
   return Object.hasOwn(CUSTOM_FIELD_METADATA, alias)
     ? CUSTOM_FIELD_METADATA[alias]
     : undefined;
@@ -3339,32 +3560,33 @@ function ownRecord<T>(
   record: Readonly<Record<string, T>> | undefined,
   key: string
 ): T | undefined {
-  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+  if (!record || UNSAFE_KEYS.has(key)) return undefined;
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 const MAX_DISPLAY_REGEX_INPUT_LEN = 500;
 
 function normalizeLookupToken(raw: string): string {
   return trimOuterChars(
-    raw
+    sanitizeLoneSurrogates(raw)
       .trim()
       .slice(0, MAX_DISPLAY_REGEX_INPUT_LEN)
       .normalize('NFKD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/Đ/g, 'D')
+      .replace(DIACRITICS_GLOBAL_RE, '')
+      .replace(VI_D_LOWER_GLOBAL_RE, 'd')
+      .replace(VI_D_UPPER_GLOBAL_RE, 'D')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_'),
+      .replace(NON_ALNUM_GLOBAL_RE, '_'),
     '_'
   );
 }
 
 function formatLocaleNumber(value: number, locale: RateLocale): string {
-  return NUMBER_FORMATTERS[locale].format(value);
+  return NUMBER_FORMATTERS[locale].format(normalizeZero(value));
 }
 
 function formatVndValue(value: number, locale: RateLocale): string {
-  const rounded = Math.round(value);
+  const rounded = normalizeZero(Math.round(value));
   const sep = locale === 'cs' ? NBSP : ' ';
   return `${formatLocaleNumber(rounded, locale)}${sep}₫`;
 }
@@ -3477,16 +3699,17 @@ function formatStarCountValue(
   locale: RateLocale,
   hyphenatedEn: boolean
 ): string {
-  const num = formatLocaleNumber(stars, locale);
+  const safeStars = normalizeZero(stars);
+  const num = formatLocaleNumber(safeStars, locale);
   const sep = locale === 'cs' ? NBSP : ' ';
   if (locale === 'vi') return `${num} sao`;
   if (locale === 'en') {
     return hyphenatedEn
       ? `${num}-star`
-      : `${num} ${stars === 1 ? 'star' : 'stars'}`;
+      : `${num} ${safeStars === 1 ? 'star' : 'stars'}`;
   }
-  if (stars === 1) return `${num}${sep}hvězdička`;
-  if (stars >= 2 && stars <= 4 && Number.isInteger(stars)) {
+  if (safeStars === 1) return `${num}${sep}hvězdička`;
+  if (safeStars >= 2 && safeStars <= 4 && Number.isInteger(safeStars)) {
     return `${num}${sep}hvězdičky`;
   }
   return `${num}${sep}hvězdiček`;
@@ -3504,11 +3727,18 @@ function detectRawStringLang(
     return pageLocale === 'vi' ? undefined : 'vi';
   }
   if (pageLocale === 'en') return undefined;
-  const words = bounded.match(/\p{L}+/gu) ?? [];
-  const hasLowerEnglishProse = words.some(
-    (word) => /^[a-z]{2,}$/.test(word) && !NON_ENGLISH_PROSE_TOKENS.has(word)
-  );
-  return hasLowerEnglishProse ? 'en' : undefined;
+  const words = bounded.match(UNICODE_LETTERS_GLOBAL_RE);
+  if (!words) return undefined;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]!;
+    if (
+      LOWERCASE_ASCII_WORD_RE.test(word) &&
+      !NON_ENGLISH_PROSE_TOKENS.has(word)
+    ) {
+      return 'en';
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -3516,18 +3746,24 @@ function detectRawStringLang(
  * not yet registered in `CUSTOM_FIELD_METADATA`.
  */
 export function humanizeCustomFieldKey(key: string): string {
-  const parts = key.split('_').filter(Boolean);
-  if (parts.length === 0) return key;
-  return parts
-    .map((part, idx) => {
-      if (part === 'pm25') return 'PM2.5';
-      if (UPPERCASE_KEY_TOKENS.has(part)) return part.toUpperCase();
-      if (idx === 0) {
-        return part.charAt(0).toUpperCase() + part.slice(1);
-      }
-      return part;
-    })
-    .join(' ');
+  if (typeof key !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(key);
+  const rawParts = clean.split('_');
+  const formatted: string[] = [];
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const part = rawParts[i]!;
+    if (!part) continue;
+    if (part === 'pm25') {
+      appendItem(formatted, 'PM2.5');
+    } else if (UPPERCASE_KEY_TOKENS.has(part)) {
+      appendItem(formatted, part.toUpperCase());
+    } else if (formatted.length === 0) {
+      appendItem(formatted, part.charAt(0).toUpperCase() + part.slice(1));
+    } else {
+      appendItem(formatted, part);
+    }
+  }
+  return formatted.length === 0 ? clean : formatted.join(' ');
 }
 
 /**
@@ -3538,9 +3774,11 @@ export function customFieldsGroupHeading(
   locale?: string | null,
   categorySlug?: string | null
 ): string {
-  const lang = normalizeRateLocale(locale ?? undefined);
+  const lang = safeNormalizeLocale(locale);
   const slug =
-    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
+    typeof categorySlug === 'string'
+      ? sanitizeLoneSurrogates(categorySlug).trim().toLowerCase()
+      : '';
   const heading = ownRecord(CATEGORY_GROUP_HEADINGS, slug);
   return (heading ?? DEFAULT_GROUP_HEADING)[lang];
 }
@@ -3550,14 +3788,28 @@ export function customFieldsGroupHeading(
  * structured `custom_fields` instead of phone-shaped GSMArena/PhoneArena groups.
  */
 export function customFieldsSectionEyebrow(locale?: string | null): string {
-  return SECTION_EYEBROW[normalizeRateLocale(locale ?? undefined)];
+  return SECTION_EYEBROW[safeNormalizeLocale(locale)];
 }
 
 /** Localized display label for a single canonical or fallback `custom_fields` key. */
 export function customFieldLabel(key: string, locale?: string | null): string {
-  const lang = normalizeRateLocale(locale ?? undefined);
-  const meta = ownMeta(key);
-  return meta ? meta.labels[lang] : humanizeCustomFieldKey(key);
+  if (typeof key !== 'string') return '';
+  const cleanKey = sanitizeLoneSurrogates(key);
+  const lang = safeNormalizeLocale(locale);
+  const meta = ownMeta(cleanKey);
+  return meta ? meta.labels[lang] : humanizeCustomFieldKey(cleanKey);
+}
+
+function collectOrderKey(
+  item: unknown,
+  seen: Set<string>,
+  unique: string[]
+): void {
+  if (typeof item !== 'string') return;
+  const clean = sanitizeLoneSurrogates(item);
+  if (seen.has(clean)) return;
+  seen.add(clean);
+  appendItem(unique, clean);
 }
 
 /** Orders `custom_fields` keys by per-category canonical order first, then alphabetically. */
@@ -3565,13 +3817,36 @@ export function orderCustomFieldKeys(
   keys: Iterable<string>,
   categorySlug?: string | null
 ): string[] {
-  const unique = Array.from(new Set(keys));
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  if (safeIsArray(keys)) {
+    forEachOwnArrayItem(keys, (item) => {
+      collectOrderKey(item, seen, unique);
+    });
+  } else if (keys !== null && typeof keys === 'object') {
+    try {
+      const iterFn = (keys as Partial<Iterable<unknown>>)[Symbol.iterator];
+      if (typeof iterFn === 'function') {
+        for (const item of keys) {
+          collectOrderKey(item, seen, unique);
+        }
+      }
+    } catch {
+      // Ignore revoked Proxies or throwing iterators.
+    }
+  }
   const slug =
-    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
-  const canonical = ownRecord(CATEGORY_CUSTOM_FIELD_ORDER, slug) ?? [];
+    typeof categorySlug === 'string'
+      ? sanitizeLoneSurrogates(categorySlug).trim().toLowerCase()
+      : '';
+  const canonical = ownRecord(CATEGORY_CUSTOM_FIELD_ORDER, slug);
   const rank = new Map<string, number>();
-  canonical.forEach((k, idx) => rank.set(k, idx));
-  return unique.sort((a, b) => {
+  if (canonical) {
+    for (let i = 0; i < canonical.length; i += 1) {
+      rank.set(canonical[i]!, i);
+    }
+  }
+  unique.sort((a, b) => {
     const ra = rank.get(canonicalAliasKey(a));
     const rb = rank.get(canonicalAliasKey(b));
     if (ra !== undefined && rb !== undefined) return ra - rb;
@@ -3579,44 +3854,96 @@ export function orderCustomFieldKeys(
     if (rb !== undefined) return 1;
     return a.localeCompare(b);
   });
+  return unique;
 }
 
 function parseFiniteNumericValue(value: CustomFieldValue): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'number') {
+    return safeFiniteNumber(value);
+  }
   if (typeof value === 'string') {
-    const trimmed = value.trim().replace(',', '.');
-    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      return Number.isFinite(parsed) ? parsed : null;
+    const trimmed = sanitizeLoneSurrogates(value).trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_DISPLAY_REGEX_INPUT_LEN) {
+      return null;
+    }
+    const normalized = trimmed.replace(',', '.');
+    if (FINITE_DECIMAL_RE.test(normalized)) {
+      const parsed = Number(normalized);
+      return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
     }
   }
   return null;
+}
+
+function parseEnergyRatingNumber(
+  raw: CustomFieldValue,
+  regexSafeStr: string | null
+): number | null {
+  if (typeof raw === 'number') {
+    return safeFiniteNumber(raw);
+  }
+  if (regexSafeStr !== null) {
+    const m = ENERGY_RATING_RE.exec(regexSafeStr);
+    if (m?.[1]) {
+      const parsed = Number(m[1].replace(',', '.'));
+      return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+    }
+  }
+  return null;
+}
+
+function formatTenorUnitMatch(
+  match: RegExpExecArray | null,
+  locale: RateLocale,
+  unitFn: (n: number | null, loc: RateLocale) => string
+): string | null {
+  if (!match?.[1]) return null;
+  const start = Number(match[1].replace(',', '.'));
+  const end = match[2] ? Number(match[2].replace(',', '.')) : null;
+  if (!Number.isFinite(start) || (end !== null && !Number.isFinite(end))) {
+    return null;
+  }
+  const safeStart = normalizeZero(start);
+  const safeEnd = end !== null ? normalizeZero(end) : null;
+  const sep = locale === 'cs' ? NBSP : ' ';
+  const numText =
+    safeEnd !== null
+      ? `${formatLocaleNumber(safeStart, locale)}-${formatLocaleNumber(safeEnd, locale)}`
+      : formatLocaleNumber(safeStart, locale);
+  return `${numText}${sep}${unitFn(safeEnd ?? safeStart, locale)}`;
 }
 
 function formatEnumItem(
   rawItem: string,
   enumMap: Readonly<Record<string, LocalizedText>>,
   locale: RateLocale
-): { text: string; localized: boolean } {
-  const token = normalizeLookupToken(rawItem);
+): EnumPart {
+  const cleanItem = sanitizeLoneSurrogates(rawItem);
+  const token = normalizeLookupToken(cleanItem);
   const entry = ownRecord(enumMap, token);
   if (entry) {
-    return { text: entry[locale], localized: true };
+    return createEnumPart(entry[locale], true);
   }
-  return { text: rawItem, localized: false };
+  return createEnumPart(cleanItem, false);
 }
 
 function finalizeResolvedEnumParts(
-  resolvedParts: ReadonlyArray<{ text: string; localized: boolean }>,
+  resolvedParts: ReadonlyArray<EnumPart>,
   locale: RateLocale
 ): Omit<CustomFieldDisplayRow, 'key' | 'label'> {
-  const text = resolvedParts.map((p) => p.text).join(', ');
-  const rawOnly = resolvedParts
-    .filter((p) => !p.localized)
-    .map((p) => p.text)
-    .join(', ');
+  const allTexts: string[] = [];
+  const rawTexts: string[] = [];
+  for (let i = 0; i < resolvedParts.length; i += 1) {
+    const part = resolvedParts[i]!;
+    appendItem(allTexts, part.text);
+    if (!part.localized) {
+      appendItem(rawTexts, part.text);
+    }
+  }
+  const text = allTexts.join(', ');
+  const rawOnly = rawTexts.join(', ');
   const lang = rawOnly ? detectRawStringLang(rawOnly, locale) : undefined;
-  return lang ? { value: text, lang } : { value: text };
+  return createFormattedValue(text, lang);
 }
 
 const ENERGY_RATING_RE =
@@ -3649,256 +3976,276 @@ function formatCustomFieldValue(
   locale: RateLocale
 ): Omit<CustomFieldDisplayRow, 'key' | 'label'> | null {
   const meta = ownMeta(key);
-  const higherIsBetter = meta?.higherIsBetter;
+  const kind = ownMetaProp(meta, 'kind');
+  const unit = ownMetaProp(meta, 'unit');
+  const boolLabels = ownMetaProp(meta, 'boolLabels');
+  const enumMap = ownMetaProp(meta, 'enumMap');
+  const higherIsBetter = ownMetaProp(meta, 'higherIsBetter');
 
-  if (meta?.boolLabels === TWO_WAY_LABELS) {
-    if (raw === 2) return { value: TWO_WAY_LABELS.true[locale] };
-    if (raw === 1) return { value: TWO_WAY_LABELS.false[locale] };
-    if (typeof raw === 'string') {
-      const norm = normalizeLookupToken(raw);
+  const cleanStr = typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
+  const trimmedStr = cleanStr !== null ? cleanStr.trim() : null;
+
+  if (boolLabels === TWO_WAY_LABELS) {
+    if (raw === 2) return createFormattedValue(TWO_WAY_LABELS.true[locale]);
+    if (raw === 1) return createFormattedValue(TWO_WAY_LABELS.false[locale]);
+    if (trimmedStr !== null) {
+      const norm = normalizeLookupToken(trimmedStr);
       if (norm === '2' || norm === '2_way' || norm === 'two_way') {
-        return { value: TWO_WAY_LABELS.true[locale] };
+        return createFormattedValue(TWO_WAY_LABELS.true[locale]);
       }
       if (norm === '1' || norm === '1_way' || norm === 'one_way') {
-        return { value: TWO_WAY_LABELS.false[locale] };
+        return createFormattedValue(TWO_WAY_LABELS.false[locale]);
       }
     }
   }
 
   if (typeof raw === 'boolean') {
-    const labels = meta?.boolLabels ?? YES_NO_LABELS;
-    return {
-      value: raw ? labels.true[locale] : labels.false[locale],
-    };
+    const labels = boolLabels ?? YES_NO_LABELS;
+    return createFormattedValue(
+      raw ? labels.true[locale] : labels.false[locale]
+    );
   }
 
-  const trimmedStr = typeof raw === 'string' ? raw.trim() : null;
   if (trimmedStr !== null && trimmedStr.length === 0) return null;
   const regexSafeStr =
     trimmedStr !== null && trimmedStr.length <= MAX_DISPLAY_REGEX_INPUT_LEN
       ? trimmedStr
       : null;
 
-  if (meta?.kind === 'energy_rating' || meta?.kind === 'star_tier') {
-    const numeric =
-      typeof raw === 'number'
-        ? raw
-        : regexSafeStr !== null
-          ? (() => {
-              const m = ENERGY_RATING_RE.exec(regexSafeStr);
-              return m ? Number(m[1]!.replace(',', '.')) : null;
-            })()
-          : null;
-    if (numeric !== null && Number.isFinite(numeric) && numeric > 0) {
-      return {
-        value: formatStarCountValue(numeric, locale, meta.kind === 'star_tier'),
-        numericValue: numeric,
-        higherIsBetter: true,
-      };
+  if (kind === 'energy_rating' || kind === 'star_tier') {
+    const numeric = parseEnergyRatingNumber(raw, regexSafeStr);
+    if (numeric !== null && numeric > 0) {
+      return createFormattedValue(
+        formatStarCountValue(numeric, locale, kind === 'star_tier'),
+        undefined,
+        numeric,
+        true
+      );
     }
   }
 
-  if (meta?.kind === 'vnd') {
+  if (kind === 'vnd') {
     const num = parseFiniteNumericValue(raw);
     if (num !== null) {
-      return {
-        value: formatVndValue(num, locale),
-        ...(higherIsBetter !== undefined
-          ? { numericValue: num, higherIsBetter }
-          : {}),
-      };
+      return createFormattedValue(
+        formatVndValue(num, locale),
+        undefined,
+        higherIsBetter !== undefined ? num : undefined,
+        higherIsBetter
+      );
     }
   }
 
-  if (meta?.kind === 'percent' || meta?.kind === 'percent_yearly') {
+  if (kind === 'percent' || kind === 'percent_yearly') {
     const num = parseFiniteNumericValue(raw);
     if (num !== null) {
-      return {
-        value: formatPercentValue(num, locale, meta.kind === 'percent_yearly'),
-        ...(higherIsBetter !== undefined
-          ? { numericValue: num, higherIsBetter }
-          : {}),
-      };
+      return createFormattedValue(
+        formatPercentValue(num, locale, kind === 'percent_yearly'),
+        undefined,
+        higherIsBetter !== undefined ? num : undefined,
+        higherIsBetter
+      );
     }
   }
 
-  if (meta?.kind === 'months') {
+  if (kind === 'months') {
     const num = parseFiniteNumericValue(raw);
     if (num !== null) {
       const sep = locale === 'cs' ? NBSP : ' ';
-      return {
-        value: `${formatLocaleNumber(num, locale)}${sep}${formatMonthsUnit(num, locale)}`,
-      };
+      return createFormattedValue(
+        `${formatLocaleNumber(num, locale)}${sep}${formatMonthsUnit(num, locale)}`
+      );
     }
   }
 
-  if (meta?.kind === 'age_months') {
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
+  if (kind === 'age_months') {
+    const rawNum = safeFiniteNumber(raw);
+    if (rawNum !== null) {
       const sep = locale === 'cs' ? NBSP : ' ';
-      return {
-        value: `${formatLocaleNumber(raw, locale)}${sep}${formatMonthsUnit(raw, locale)}`,
-      };
+      return createFormattedValue(
+        `${formatLocaleNumber(rawNum, locale)}${sep}${formatMonthsUnit(rawNum, locale)}`
+      );
     }
     if (regexSafeStr !== null) {
       const rangeMatch = AGE_MONTHS_RANGE_RE.exec(regexSafeStr);
-      if (rangeMatch) {
-        const start = Number(rangeMatch[1]!.replace(',', '.'));
+      if (rangeMatch?.[1]) {
+        const start = Number(rangeMatch[1].replace(',', '.'));
         const end = rangeMatch[2]
           ? Number(rangeMatch[2].replace(',', '.'))
           : null;
-        const isPlus = Boolean(rangeMatch[3]);
-        const sep = locale === 'cs' ? NBSP : ' ';
-        const rangeText =
-          end !== null
-            ? `${formatLocaleNumber(start, locale)}-${formatLocaleNumber(end, locale)}`
-            : isPlus
-              ? `${formatLocaleNumber(start, locale)}+`
-              : formatLocaleNumber(start, locale);
-        return {
-          value: `${rangeText}${sep}${formatMonthsUnit(end ?? start, locale)}`,
-        };
+        if (Number.isFinite(start) && (end === null || Number.isFinite(end))) {
+          const safeStart = normalizeZero(start);
+          const safeEnd = end !== null ? normalizeZero(end) : null;
+          const isPlus = Boolean(rangeMatch[3]);
+          const sep = locale === 'cs' ? NBSP : ' ';
+          const rangeText =
+            safeEnd !== null
+              ? `${formatLocaleNumber(safeStart, locale)}-${formatLocaleNumber(safeEnd, locale)}`
+              : isPlus
+                ? `${formatLocaleNumber(safeStart, locale)}+`
+                : formatLocaleNumber(safeStart, locale);
+          return createFormattedValue(
+            `${rangeText}${sep}${formatMonthsUnit(safeEnd ?? safeStart, locale)}`
+          );
+        }
       }
       const singleMatch = AGE_MONTHS_SINGLE_RE.exec(regexSafeStr);
-      if (singleMatch) {
-        const singleNum = Number(singleMatch[1]!.replace(',', '.'));
+      if (singleMatch?.[1]) {
+        const singleNum = Number(singleMatch[1].replace(',', '.'));
         if (Number.isFinite(singleNum)) {
+          const safeSingle = normalizeZero(singleNum);
           const sep = locale === 'cs' ? NBSP : ' ';
-          return {
-            value: `${formatLocaleNumber(singleNum, locale)}${sep}${formatMonthsUnit(singleNum, locale)}`,
-          };
+          return createFormattedValue(
+            `${formatLocaleNumber(safeSingle, locale)}${sep}${formatMonthsUnit(safeSingle, locale)}`
+          );
         }
       }
     }
   }
 
-  if (meta?.kind === 'number') {
+  if (kind === 'number') {
     const num = parseFiniteNumericValue(raw);
     if (num !== null) {
       const unitText =
-        typeof meta.unit === 'string'
-          ? meta.unit
-          : typeof meta.unit === 'function'
-            ? meta.unit(num, locale)
-            : meta.unit
-              ? meta.unit[locale]
+        typeof unit === 'string'
+          ? unit
+          : typeof unit === 'function'
+            ? unit(num, locale)
+            : unit
+              ? unit[locale]
               : '';
       const sep = locale === 'cs' ? NBSP : ' ';
       const value = unitText
         ? `${formatLocaleNumber(num, locale)}${sep}${unitText}`
         : formatLocaleNumber(num, locale);
-      return {
+      return createFormattedValue(
         value,
-        ...(higherIsBetter !== undefined
-          ? { numericValue: num, higherIsBetter }
-          : {}),
-      };
+        undefined,
+        higherIsBetter !== undefined ? num : undefined,
+        higherIsBetter
+      );
     }
   }
 
-  if (meta?.kind === 'country') {
+  if (kind === 'country') {
     if (trimmedStr !== null) {
       const resolved = formatEnumItem(trimmedStr, ORIGIN_COUNTRY_ENUM, locale);
       const lang = resolved.localized
         ? undefined
         : detectRawStringLang(resolved.text, locale);
-      return lang ? { value: resolved.text, lang } : { value: resolved.text };
+      return createFormattedValue(resolved.text, lang);
     }
   }
 
-  if (meta?.kind === 'enum' && meta.enumMap) {
+  if (kind === 'enum' && enumMap) {
     if (trimmedStr !== null) {
       // Whole-string lookup first so fractions/rates like "1/1.3-inch" or
       // "2GB/ngày" are never split or mangled.
-      const whole = formatEnumItem(trimmedStr, meta.enumMap, locale);
+      const whole = formatEnumItem(trimmedStr, enumMap, locale);
       if (whole.localized) {
-        return { value: whole.text };
+        return createFormattedValue(whole.text);
       }
 
       if (key === 'bandwidth' && regexSafeStr !== null) {
         const bwMatch = BANDWIDTH_UNLIMITED_PAREN_RE.exec(regexSafeStr);
-        if (bwMatch) {
+        if (bwMatch?.[1] && bwMatch[2] !== undefined) {
           const prefixKey =
-            bwMatch[1]!.toLowerCase() === 'unmetered'
+            bwMatch[1].toLowerCase() === 'unmetered'
               ? 'unmetered'
               : 'unlimited';
-          const prefixText = BANDWIDTH_ENUM[prefixKey]![locale];
-          const inner = bwMatch[2]!.trim();
-          const text = inner ? `${prefixText} (${inner})` : prefixText;
-          return { value: text };
+          const prefixEntry = ownRecord(BANDWIDTH_ENUM, prefixKey);
+          if (prefixEntry) {
+            const prefixText = prefixEntry[locale];
+            const inner = bwMatch[2].trim();
+            const text = inner ? `${prefixText} (${inner})` : prefixText;
+            return createFormattedValue(text);
+          }
         }
       }
 
       // Multi-value enums split strictly on comma/semicolon (never `/`), and
       // only rewrite when at least one part matched the enum dictionary.
-      const parts = trimmedStr
-        .split(/[,;]/)
-        .map((p) => p.trim())
-        .filter(Boolean);
+      const splitParts = trimmedStr.split(ENUM_SPLIT_RE);
+      const parts: string[] = [];
+      for (let i = 0; i < splitParts.length; i += 1) {
+        const p = splitParts[i]!.trim();
+        if (p) appendItem(parts, p);
+      }
       if (parts.length > 1) {
-        const resolvedParts = parts.map((p) =>
-          formatEnumItem(p, meta.enumMap!, locale)
-        );
-        if (resolvedParts.some((p) => p.localized)) {
+        const resolvedParts: EnumPart[] = [];
+        let anyLocalized = false;
+        for (let i = 0; i < parts.length; i += 1) {
+          const resolved = formatEnumItem(parts[i]!, enumMap, locale);
+          if (resolved.localized) anyLocalized = true;
+          appendItem(resolvedParts, resolved);
+        }
+        if (anyLocalized) {
           return finalizeResolvedEnumParts(resolvedParts, locale);
         }
       }
 
       const lang = detectRawStringLang(trimmedStr, locale);
-      return lang ? { value: trimmedStr, lang } : { value: trimmedStr };
+      return createFormattedValue(trimmedStr, lang);
     }
-    if (Array.isArray(raw)) {
-      const resolvedParts = raw.map((item) =>
-        formatEnumItem(item, meta.enumMap!, locale)
-      );
+    if (safeIsArray(raw)) {
+      const resolvedParts: EnumPart[] = [];
+      forEachOwnArrayItem(raw, (item) => {
+        if (typeof item !== 'string') return;
+        const cleanItem = sanitizeLoneSurrogates(item).trim();
+        if (!cleanItem) return;
+        appendItem(resolvedParts, formatEnumItem(cleanItem, enumMap, locale));
+      });
       if (resolvedParts.length === 0) return null;
       return finalizeResolvedEnumParts(resolvedParts, locale);
     }
   }
 
-  if (Array.isArray(raw)) {
-    if (raw.length === 0) return null;
-    const joined = raw.join(', ');
+  if (safeIsArray(raw)) {
+    const items: string[] = [];
+    forEachOwnArrayItem(raw, (item) => {
+      if (typeof item !== 'string') return;
+      const cleanItem = sanitizeLoneSurrogates(item).trim();
+      if (!cleanItem) return;
+      appendItem(items, cleanItem);
+    });
+    if (items.length === 0) return null;
+    const joined = items.join(', ');
     const text = CITY_NAME_KEYS.has(key)
       ? localizeVietnamCityNames(joined, locale)
       : joined;
     const lang = detectRawStringLang(text, locale);
-    return lang ? { value: text, lang } : { value: text };
+    return createFormattedValue(text, lang);
   }
 
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw)) return null;
+    const safeNum = safeFiniteNumber(raw);
+    if (safeNum === null) return null;
     if (
       (key === 'established_year' ||
         key === 'founded_year' ||
         key === 'handover_year') &&
-      Number.isInteger(raw) &&
-      raw >= 1800 &&
-      raw <= 2100
+      Number.isInteger(safeNum) &&
+      safeNum >= 1800 &&
+      safeNum <= 2100
     ) {
-      return {
-        value: String(raw),
-        numericValue: raw,
-      };
+      return createFormattedValue(String(safeNum), undefined, safeNum);
     }
-    return {
-      value: formatLocaleNumber(raw, locale),
-      ...(higherIsBetter !== undefined
-        ? { numericValue: raw, higherIsBetter }
-        : {}),
-    };
+    return createFormattedValue(
+      formatLocaleNumber(safeNum, locale),
+      undefined,
+      higherIsBetter !== undefined ? safeNum : undefined,
+      higherIsBetter
+    );
   }
 
+  if (trimmedStr === null) return null;
+
   // Raw string fallback (including `tenor_label`, `duration`, `formula_stage`, `annual_fee_waiver_rule`, `serving_size`, etc.)
-  const textOut = trimmedStr ?? raw;
+  const textOut = trimmedStr;
   if (key === 'formula_stage' && regexSafeStr !== null) {
     const stageMatch = FORMULA_STAGE_RE.exec(regexSafeStr);
     if (stageMatch?.[1]) {
-      const stagePrefix: LocalizedText = {
-        vi: 'Số',
-        en: 'Stage',
-        cs: 'Stupeň',
-      };
-      return { value: `${stagePrefix[locale]} ${stageMatch[1]}` };
+      return createFormattedValue(`${STAGE_PREFIX[locale]} ${stageMatch[1]}`);
     }
   }
   if ((key === 'tenor_label' || key === 'duration') && regexSafeStr !== null) {
@@ -3907,35 +4254,30 @@ function formatCustomFieldValue(
       // (`No term`, `12 months`, `Under 1 month`, DOS/Rate#2635); vi keeps
       // the stored words below.
       const localizedLabel = localizeBankTenorLabel(regexSafeStr, locale);
-      if (localizedLabel) return { value: localizedLabel };
+      if (localizedLabel) return createFormattedValue(localizedLabel);
       const tenorNorm = normalizeLookupToken(regexSafeStr);
       if (tenorNorm === 'khong_ky_han' || tenorNorm === 'non_term') {
-        return { value: 'Không kỳ hạn' };
+        return createFormattedValue('Không kỳ hạn');
       }
     }
-    const formatTenorUnit = (
-      match: RegExpExecArray | null,
-      unitFn: (n: number | null, loc: RateLocale) => string
-    ): string | null => {
-      if (!match) return null;
-      const start = Number(match[1]!.replace(',', '.'));
-      const end = match[2] ? Number(match[2].replace(',', '.')) : null;
-      if (!Number.isFinite(start) || (end !== null && !Number.isFinite(end))) {
-        return null;
-      }
-      const sep = locale === 'cs' ? NBSP : ' ';
-      const numText =
-        end !== null
-          ? `${formatLocaleNumber(start, locale)}-${formatLocaleNumber(end, locale)}`
-          : formatLocaleNumber(start, locale);
-      return `${numText}${sep}${unitFn(end ?? start, locale)}`;
-    };
     const localizedTenor =
-      formatTenorUnit(TENOR_MONTHS_RE.exec(regexSafeStr), formatMonthsUnit) ??
-      formatTenorUnit(TENOR_WEEKS_RE.exec(regexSafeStr), formatWeeksUnit) ??
-      formatTenorUnit(TENOR_DAYS_RE.exec(regexSafeStr), formatDaysUnit);
+      formatTenorUnitMatch(
+        TENOR_MONTHS_RE.exec(regexSafeStr),
+        locale,
+        formatMonthsUnit
+      ) ??
+      formatTenorUnitMatch(
+        TENOR_WEEKS_RE.exec(regexSafeStr),
+        locale,
+        formatWeeksUnit
+      ) ??
+      formatTenorUnitMatch(
+        TENOR_DAYS_RE.exec(regexSafeStr),
+        locale,
+        formatDaysUnit
+      );
     if (localizedTenor) {
-      return { value: localizedTenor };
+      return createFormattedValue(localizedTenor);
     }
   }
 
@@ -3950,7 +4292,7 @@ function formatCustomFieldValue(
         ? localizeVietnamCityNames(textOut, locale)
         : textOut;
   const lang = detectRawStringLang(shownText, locale);
-  return lang ? { value: shownText, lang } : { value: shownText };
+  return createFormattedValue(shownText, lang);
 }
 
 /**
@@ -3962,15 +4304,26 @@ export function formatCustomFieldEntry(
   rawValue: CustomFieldValue | undefined,
   locale?: string | null
 ): CustomFieldDisplayRow | null {
-  if (rawValue === undefined) return null;
-  const lang = normalizeRateLocale(locale ?? undefined);
-  const formatted = formatCustomFieldValue(key, rawValue, lang);
+  if (typeof key !== 'string') return null;
+  const cleanKey = sanitizeLoneSurrogates(key);
+  if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) return null;
+  if (rawValue === undefined || rawValue === null) return null;
+  if (
+    typeof rawValue !== 'string' &&
+    typeof rawValue !== 'number' &&
+    typeof rawValue !== 'boolean' &&
+    !safeIsArray(rawValue)
+  ) {
+    return null;
+  }
+  const lang = safeNormalizeLocale(locale);
+  const formatted = formatCustomFieldValue(cleanKey, rawValue, lang);
   if (!formatted || !formatted.value.trim()) return null;
-  return {
-    key,
-    label: customFieldLabel(key, lang),
-    ...formatted,
-  };
+  return createDisplayRow(
+    cleanKey,
+    customFieldLabel(cleanKey, lang),
+    formatted
+  );
 }
 
 /**
@@ -3982,15 +4335,18 @@ export function buildCustomFieldDisplayRows(
   categorySlug?: string | null,
   locale?: string | null
 ): CustomFieldDisplayRow[] {
+  if (!isPlainRecord(customFields)) return [];
   const safe = sanitizeCustomFields(customFields);
   if (!safe) return [];
-  const lang = normalizeRateLocale(locale ?? undefined);
+  const lang = safeNormalizeLocale(locale);
   const orderedKeys = orderCustomFieldKeys(Object.keys(safe), categorySlug);
   const rows: CustomFieldDisplayRow[] = [];
-  for (const key of orderedKeys) {
-    if (INTERNAL_CUSTOM_FIELD_KEYS.has(key)) continue;
+  for (let i = 0; i < orderedKeys.length; i += 1) {
+    const key = orderedKeys[i]!;
+    if (INTERNAL_CUSTOM_FIELD_KEYS.has(key) || UNSAFE_KEYS.has(key)) continue;
+    if (!Object.hasOwn(safe, key)) continue;
     const row = formatCustomFieldEntry(key, safe[key], lang);
-    if (row) rows.push(row);
+    if (row) appendItem(rows, row);
   }
   return rows;
 }
@@ -4007,10 +4363,16 @@ export function buildCustomFieldExportRows(
   const rows = buildCustomFieldDisplayRows(customFields, categorySlug, locale);
   if (rows.length === 0) return [];
   const groupTitle = customFieldsGroupHeading(locale, categorySlug);
-  return rows.map((row) => [groupTitle, row.label, row.value]);
+  const out: CustomFieldExportRow[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    appendItem(out, createExportRow(groupTitle, row.label, row.value));
+  }
+  return out;
 }
 
 /** Returns compare direction (`true`/`false`) for a known numeric custom field, or `undefined`. */
 export function customFieldHigherIsBetter(key: string): boolean | undefined {
-  return ownMeta(key)?.higherIsBetter;
+  if (typeof key !== 'string') return undefined;
+  return ownMetaProp(ownMeta(sanitizeLoneSurrogates(key)), 'higherIsBetter');
 }
