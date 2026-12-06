@@ -583,184 +583,233 @@ const SAMSUNG_LTE_FDD =
   'FDD-LTE B1, B2, B3, B4, B5, B7, B8, B12, B13, B14, B18, B19, B20, B25, B26, B28, B66, B71';
 const SAMSUNG_LTE_TDD = 'TDD-LTE B34, B38, B39, B40, B41';
 
-function galaxyWatch9(): FlagshipDeviceSeed {
+/**
+ * One seed per Samsung Galaxy Watch case size and connectivity (DOS/Rate#3026): the watch is keyed
+ * by size and LTE (`samsung:galaxy-watch8-44mm-lte:32gb`), so each variant is its own master and
+ * the size's own dimensions, display and battery are stated, not both sizes in one text. A variant
+ * no merchant lists yet stays a draft until a second chain does.
+ */
+interface SamsungWatchGeneration {
+  readonly gen: 8 | 9;
+  readonly colors: string[];
+  readonly bluetooth: string;
+  readonly chipset?: string;
+  readonly cpu: string;
+  readonly location: string;
+  readonly sensors: string;
+  readonly batteryNote: string;
+  /** Per case size: dimensions, weight, display, battery, the pages that state them. */
+  readonly sizes: Readonly<
+    Record<
+      40 | 44,
+      {
+        readonly dimensions: string;
+        readonly weight: string;
+        readonly inch: string;
+        readonly resolution: string;
+        readonly battery: number;
+        readonly page: string;
+      }
+    >
+  >;
+  /** The Samsung Vietnam model number per size and connectivity, where a page states one. */
+  readonly models: Readonly<Record<string, string | undefined>>;
+  readonly ltePage: string;
+  readonly ltePageSize: 40 | 44;
+  readonly availabilityExtra?: string;
+  readonly ramSource?: string;
+  readonly description: string;
+}
+
+const SAMSUNG_WATCH_GENERATIONS: readonly SamsungWatchGeneration[] = [
+  {
+    gen: 9,
+    colors: ['Graphite', 'Silver'],
+    bluetooth: '6.0',
+    chipset: 'Snapdragon Wear Elite Platform',
+    cpu: '5-core, 2.1 GHz and 1.95 GHz',
+    location: 'GPS, GLONASS, BeiDou, Galileo, QZSS',
+    sensors: SAMSUNG_SENSORS,
+    batteryNote: 'up to 40 h with always-on display off, up to 30 h with it on',
+    sizes: {
+      40: {
+        dimensions: '42.7 x 40.4 x 8.6 mm',
+        weight: '31.5 g',
+        inch: '1.3 in, 34 mm',
+        resolution: '438 x 438 pixels',
+        battery: 390,
+        page: W9_40,
+      },
+      44: {
+        dimensions: '46.0 x 43.7 x 8.6 mm',
+        weight: '34 g',
+        inch: '1.5 in, 37.3 mm',
+        resolution: '480 x 480 pixels',
+        battery: 445,
+        page: W9_44,
+      },
+    },
+    models: { '40': 'SM-L340', '44': 'SM-L350', '40-lte': 'SM-L345', '44-lte': 'SM-L355' },
+    ltePage: W9_LTE,
+    ltePageSize: 40,
+    availabilityExtra: 'Security updates until 2031-07-31',
+    description:
+      'vi xử lý Snapdragon Wear Elite 5 nhân, RAM 2GB, bộ nhớ 32GB, Wear OS Powered by Samsung, Bluetooth 6.0, NFC, kháng nước 5 ATM',
+  },
+  {
+    gen: 8,
+    colors: ['Silver', 'Graphite'],
+    bluetooth: '5.3',
+    cpu: '5-core, 1.6 GHz and 1.5 GHz',
+    location: 'GPS, GLONASS, BeiDou, Galileo',
+    sensors: SAMSUNG_SENSORS.replace(
+      'geomagnetic sensor, ambient',
+      'geomagnetic sensor, infrared temperature sensor, ambient'
+    ),
+    batteryNote: 'up to 40 h with always-on display off',
+    sizes: {
+      40: {
+        dimensions: '42.7 x 40.4 x 8.6 mm',
+        weight: '30.0 g',
+        inch: '1.3 in, 34 mm',
+        resolution: '438 x 438 pixels',
+        battery: 325,
+        page: W8_40,
+      },
+      44: {
+        dimensions: '46.0 x 43.7 x 8.6 mm',
+        weight: '34.0 g',
+        inch: '1.5 in, 37.3 mm',
+        resolution: '480 x 480 pixels',
+        battery: 435,
+        page: W8_44,
+      },
+    },
+    // samsung.com/vn states the 40 mm LTE model (SM-L325) only; no page states the 44 mm LTE one.
+    models: { '40': 'SM-L320', '44': 'SM-L330', '40-lte': 'SM-L325' },
+    ltePage: W8_LTE,
+    ltePageSize: 40,
+    ramSource: W8_US,
+    description:
+      'CPU 5 nhân, RAM 2GB, bộ nhớ 32GB, Wear OS Powered by Samsung, Bluetooth 5.3, NFC, kháng nước 5 ATM',
+  },
+];
+
+function samsungGalaxyWatch(
+  g: SamsungWatchGeneration,
+  size: 40 | 44,
+  lte: boolean
+): FlagshipDeviceSeed {
+  const spec = g.sizes[size];
+  const family = `Galaxy Watch${g.gen}`;
+  const variant = `${size}mm${lte ? '-lte' : ''}`;
+  const modelNumber = g.models[`${size}${lte ? '-lte' : ''}`];
+  const connectivityName = lte ? 'LTE' : 'Bluetooth';
+  const lteSource = lte ? g.ltePage : spec.page;
+  const status = [
+    modelNumber
+      ? `On sale at samsung.com/vn (${connectivityName} ${modelNumber} ${size} mm)`
+      : `Listed by Vietnamese retailers as the ${size} mm LTE model; the samsung.com/vn LTE page covered is the ${g.ltePageSize} mm model`,
+    g.availabilityExtra,
+  ]
+    .filter(Boolean)
+    .join('. ');
+  const sources: Record<string, string> = {
+    availability: spec.page,
+    design: spec.page,
+    'design.dimensions': spec.page,
+    display: spec.page,
+    'display.resolution': spec.page,
+    hardware: spec.page,
+    battery: spec.page,
+    connectivity: spec.page,
+    'connectivity.bluetooth': spec.page,
+    cellular: lteSource,
+    multimedia: spec.page,
+    regulatory: lteSource,
+    'regulatory.certifications': lteSource,
+  };
+  if (g.ramSource) sources['hardware.ram_gb'] = g.ramSource;
   return seed('smartwatches', SAMSUNG_RETRACTIONS, {
     brand: 'Samsung',
-    model: 'Galaxy Watch9',
-    itemSlug: 'galaxy-watch9',
+    model: `${family} ${size}mm${lte ? ' LTE' : ''}`,
+    itemSlug: `galaxy-watch${g.gen}-${variant}`,
     variantKey: '32gb',
     variantName: '32GB',
     storageGb: 32,
     ramGb: 2,
-    description:
-      'Samsung Galaxy Watch9 hai cỡ 40 mm và 44 mm (bản Bluetooth và LTE): màn hình Super AMOLED 1.3 inch 438 x 438 hoặc 1.5 inch 480 x 480, vi xử lý Snapdragon Wear Elite 5 nhân, RAM 2GB, bộ nhớ 32GB, Wear OS Powered by Samsung, Bluetooth 6.0, NFC, pin 390 mAh (40 mm) hoặc 445 mAh (44 mm), kháng nước 5 ATM.',
-    colors: ['Graphite', 'Silver'],
+    description: `Samsung ${family} ${size} mm bản ${connectivityName}: màn hình Super AMOLED ${spec.inch.split(',')[0]} ${spec.resolution.replace(' pixels', '')}, ${g.description}, pin ${spec.battery} mAh.`,
+    colors: g.colors,
     specifications: {
       category_slug: 'smartwatches',
-      availability: {
-        status:
-          'On sale at samsung.com/vn (Bluetooth SM-L340 40 mm and SM-L350 44 mm; LTE SM-L345 40 mm and SM-L355 44 mm). Security updates until 2031-07-31',
-      },
+      availability: { status },
       design: {
-        dimensions: '40 mm: 42.7 x 40.4 x 8.6 mm; 44 mm: 46.0 x 43.7 x 8.6 mm',
-        build: 'Weight: 31.5 g (40 mm); 34 g (44 mm). Battery is not removable',
+        dimensions: spec.dimensions,
+        build: `Weight: ${spec.weight}. Battery is not removable`,
         resistance: '5 ATM',
-        colors: ['Graphite', 'Silver'],
+        colors: g.colors,
       },
       display: {
         type: 'Super AMOLED, 16M colours',
-        resolution:
-          '40 mm: 438 x 438 pixels (1.3 in, 34 mm); 44 mm: 480 x 480 pixels (1.5 in, 37.3 mm)',
+        resolution: `${spec.resolution} (${spec.inch})`,
       },
       hardware: {
-        chipset: 'Snapdragon Wear Elite Platform',
-        cpu: '5-core, 2.1 GHz and 1.95 GHz',
+        ...(g.chipset ? { chipset: g.chipset } : {}),
+        cpu: g.cpu,
         ram_gb: 2,
         storage_gb: 32,
         os: 'Wear OS Powered by Samsung',
       },
       battery: {
-        type: 'Lithium-ion, 390 mAh typical (40 mm) or 445 mAh typical (44 mm); up to 40 h with always-on display off, up to 30 h with it on',
+        type: `Lithium-ion, ${spec.battery} mAh typical; ${g.batteryNote}`,
       },
       connectivity: {
-        bluetooth: '6.0',
+        bluetooth: g.bluetooth,
         wlan: 'Wi-Fi 802.11a/b/g/n, 2.4 GHz + 5 GHz',
-        location: 'GPS, GLONASS, BeiDou, Galileo, QZSS',
+        location: g.location,
         nfc: true,
-        sensors: SAMSUNG_SENSORS,
+        sensors: g.sensors,
       },
-      cellular: {
-        technology: '3G WCDMA, 4G LTE FDD, 4G LTE TDD (LTE models only)',
-        bands_3g: 'B1, B2, B4, B5, B8 (LTE models only)',
-        bands_4g: `${SAMSUNG_LTE_FDD}; ${SAMSUNG_LTE_TDD} (LTE models only)`,
-        sim_type: 'Pre-installed SIM (LTE models only)',
-      },
+      // Only the LTE model states cellular values; the Bluetooth model has none.
+      cellular: lte
+        ? {
+            technology: '3G WCDMA, 4G LTE FDD, 4G LTE TDD',
+            bands_3g: 'B1, B2, B4, B5, B8',
+            bands_4g: `${SAMSUNG_LTE_FDD}; ${SAMSUNG_LTE_TDD}`,
+            sim_type: 'Pre-installed SIM',
+          }
+        : {},
       multimedia: {
         audio_features: 'Audio playback formats: MP3, M4A, 3GA, AAC, OGG, OGA, WAV, AMR, AWB',
       },
       regulatory: {
-        certifications:
-          'Model numbers SM-L340, SM-L345, SM-L350 and SM-L355 (Vietnam SKU codes end XXV)',
+        certifications: modelNumber
+          ? `Model number ${modelNumber} (Vietnam SKU codes end XXV)`
+          : 'Vietnam SKU codes end XXV',
       },
     },
     keySpecs: {
-      screen: 'Super AMOLED 1.3 in 438 x 438 (40 mm) or 1.5 in 480 x 480 (44 mm)',
-      chip: 'Snapdragon Wear Elite Platform, 5-core',
-      battery: '390 mAh (40 mm), 445 mAh (44 mm)',
+      screen: `Super AMOLED ${spec.inch.split(',')[0]} ${spec.resolution.replace(' pixels', '')}`,
+      chip: g.chipset ? `${g.chipset}, 5-core` : '5-core CPU, 1.6 GHz and 1.5 GHz',
+      battery: `${spec.battery} mAh`,
       storage: '32GB',
       ram: '2GB',
     },
-    sources: {
-      availability: W9_40,
-      design: W9_40,
-      'design.dimensions': W9_44,
-      display: W9_40,
-      'display.resolution': W9_44,
-      hardware: W9_40,
-      battery: W9_44,
-      connectivity: W9_40,
-      'connectivity.bluetooth': W9_40,
-      cellular: W9_LTE,
-      multimedia: W9_40,
-      regulatory: W9_LTE,
-      'regulatory.certifications': W9_LTE,
-    },
+    sources,
     aliases: [
-      'Samsung Galaxy Watch9 40mm BT (L340)',
-      'Samsung Galaxy Watch9 44mm LTE (L355)',
-      'Đồng hồ thông minh Samsung Galaxy Watch9 40mm',
+      `Samsung ${family} ${size}mm ${lte ? 'LTE' : 'Bluetooth'}`,
+      `Đồng hồ thông minh Samsung ${family} ${size}mm${lte ? ' LTE' : ''}`,
     ],
   });
 }
 
-function galaxyWatch8(): FlagshipDeviceSeed {
-  return seed('smartwatches', SAMSUNG_RETRACTIONS, {
-    brand: 'Samsung',
-    model: 'Galaxy Watch8',
-    itemSlug: 'galaxy-watch8',
-    variantKey: '32gb',
-    variantName: '32GB',
-    storageGb: 32,
-    ramGb: 2,
-    description:
-      'Samsung Galaxy Watch8 hai cỡ 40 mm và 44 mm (bản Bluetooth và LTE): màn hình Super AMOLED 1.3 inch 438 x 438 hoặc 1.5 inch 480 x 480, CPU 5 nhân, RAM 2GB, bộ nhớ 32GB, Wear OS Powered by Samsung, Bluetooth 5.3, NFC, pin 325 mAh (40 mm) hoặc 435 mAh (44 mm), kháng nước 5 ATM.',
-    colors: ['Silver', 'Graphite'],
-    specifications: {
-      category_slug: 'smartwatches',
-      availability: {
-        status:
-          'On sale at samsung.com/vn (Bluetooth SM-L320 40 mm and SM-L330 44 mm; LTE SM-L325 40 mm)',
-      },
-      design: {
-        dimensions: '40 mm: 42.7 x 40.4 x 8.6 mm; 44 mm: 46.0 x 43.7 x 8.6 mm',
-        build: 'Weight: 30.0 g (40 mm); 34.0 g (44 mm). Battery is not removable',
-        resistance: '5 ATM',
-        colors: ['Silver', 'Graphite'],
-      },
-      display: {
-        type: 'Super AMOLED, 16M colours',
-        resolution:
-          '40 mm: 438 x 438 pixels (1.3 in, 34 mm); 44 mm: 480 x 480 pixels (1.5 in, 37.3 mm)',
-      },
-      hardware: {
-        cpu: '5-core, 1.6 GHz and 1.5 GHz',
-        ram_gb: 2,
-        storage_gb: 32,
-        os: 'Wear OS Powered by Samsung',
-      },
-      battery: {
-        type: 'Lithium-ion, 325 mAh typical (40 mm) or 435 mAh typical (44 mm); up to 40 h with always-on display off',
-      },
-      connectivity: {
-        bluetooth: '5.3',
-        wlan: 'Wi-Fi 802.11a/b/g/n, 2.4 GHz + 5 GHz',
-        location: 'GPS, GLONASS, BeiDou, Galileo',
-        nfc: true,
-        sensors: `${SAMSUNG_SENSORS.replace('geomagnetic sensor, ambient', 'geomagnetic sensor, infrared temperature sensor, ambient')}`,
-      },
-      cellular: {
-        technology: '3G WCDMA, 4G LTE FDD, 4G LTE TDD (LTE models only)',
-        bands_3g: 'B1, B2, B4, B5, B8 (LTE models only)',
-        bands_4g: `${SAMSUNG_LTE_FDD}; ${SAMSUNG_LTE_TDD} (LTE models only)`,
-        sim_type: 'Pre-installed SIM (LTE models only)',
-      },
-      multimedia: {
-        audio_features: 'Audio playback formats: MP3, M4A, 3GA, AAC, OGG, OGA, WAV, AMR, AWB',
-      },
-      regulatory: {
-        certifications: 'Model numbers SM-L320, SM-L325 and SM-L330 (Vietnam SKU codes end XXV)',
-      },
-    },
-    keySpecs: {
-      screen: 'Super AMOLED 1.3 in 438 x 438 (40 mm) or 1.5 in 480 x 480 (44 mm)',
-      chip: '5-core CPU, 1.6 GHz and 1.5 GHz',
-      battery: '325 mAh (40 mm), 435 mAh (44 mm)',
-      storage: '32GB',
-      ram: '2GB',
-    },
-    sources: {
-      availability: W8_40,
-      design: W8_40,
-      'design.dimensions': W8_44,
-      display: W8_40,
-      'display.resolution': W8_44,
-      hardware: W8_40,
-      'hardware.ram_gb': W8_US,
-      battery: W8_44,
-      connectivity: W8_40,
-      'connectivity.bluetooth': W8_40,
-      cellular: W8_LTE,
-      multimedia: W8_40,
-      regulatory: W8_LTE,
-      'regulatory.certifications': W8_LTE,
-    },
-    aliases: [
-      'Samsung Galaxy Watch8 40mm BT (L320)',
-      'Samsung Galaxy Watch8 40mm LTE (L325)',
-      'Đồng hồ thông minh Samsung Galaxy Watch8 44mm',
-    ],
-  });
-}
+const samsungGalaxyWatchSeeds = (): FlagshipDeviceSeed[] =>
+  SAMSUNG_WATCH_GENERATIONS.flatMap(g =>
+    ([40, 44] as const).flatMap(size => [
+      samsungGalaxyWatch(g, size, false),
+      samsungGalaxyWatch(g, size, true),
+    ])
+  );
 
 // ---------------------------------------------------------------------------------------
 // Earbuds
@@ -1056,8 +1105,7 @@ export const SOURCED_SEEDS_WAVE2_WATCH_OTHER: FlagshipDeviceSeed[] = [
   huaweiGt7(),
   huaweiGt7Pro(),
   huaweiWatch5(),
-  galaxyWatch9(),
-  galaxyWatch8(),
+  ...samsungGalaxyWatchSeeds(),
   huaweiWatch6(),
   huaweiWatch6Pro(),
   huaweiFit5(),

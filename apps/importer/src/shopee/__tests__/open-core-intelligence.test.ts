@@ -1158,7 +1158,7 @@ async function runSuite() {
     ['OPPO 8GB-256GB Reno12', 'oppo:reno12:256gb'],
     ['vivo 5G| Y29 128GB', 'vivo:y29:128gb'],
     ['Samsung 8GB RAM 256GB Galaxy A55', 'samsung:galaxy-a55:256gb'],
-    ['Samsung 44mm Galaxy Watch7', 'samsung:galaxy-watch7:unknown'],
+    ['Samsung 44mm Galaxy Watch7', 'samsung:galaxy-watch7-44mm:unknown'],
     ['Samsung Chính hãng Galaxy A55 256GB', 'samsung:galaxy-a55:256gb'],
     ['OnePlus Chính hãng 13 256GB', 'oneplus:13:256gb'],
     ['Samsung Mới 100% Galaxy S24', 'samsung:galaxy-s24:unknown'],
@@ -1171,10 +1171,10 @@ async function runSuite() {
     // "GPS" before a model number is the model's own word (DOS/Rate#1457).
     ['Garmin GPS 73 Máy định vị cầm tay', 'garmin:gps-73:unknown'],
     ['Garmin GPS 64s', 'garmin:gps-64s:unknown'],
-    ['Samsung GPS 44mm Galaxy Watch7', 'samsung:galaxy-watch7:unknown'],
+    ['Samsung GPS 44mm Galaxy Watch7', 'samsung:galaxy-watch7-44mm:unknown'],
     // Only Garmin's: a network after another brand's GPS is no model number.
     ['Xiaomi GPS 4G Redmi Watch 5', 'xiaomi:redmi-watch-5:unknown'],
-    ['Samsung GPS 5G Galaxy Watch7 44mm', 'samsung:galaxy-watch7:unknown'],
+    ['Samsung GPS 5G Galaxy Watch7 44mm', 'samsung:galaxy-watch7-44mm:unknown'],
     // Nor is a size or storage after Garmin's GPS.
     ['Garmin GPS 47mm Fenix 7', 'garmin:fenix-7:unknown'],
     // Only the handheld numbers count; a storage or a case size is skipped (DOS/Rate#1467).
@@ -2787,7 +2787,7 @@ async function runSuite() {
       keyOf('Laptop Lenovo ThinkPad X1 dành cho doanh nhân'),
       'lenovo:thinkpad-x1-danh-cho:unknown'
     );
-    assert.equal(keyOf('Đồng hồ Samsung Galaxy Watch7 44mm'), 'samsung:galaxy-watch7:unknown');
+    assert.equal(keyOf('Đồng hồ Samsung Galaxy Watch7 44mm'), 'samsung:galaxy-watch7-44mm:unknown');
 
     // #657 Case 1: Title-stated RAM beats benchmark RAM. The benchmark (sourced, catalog
     // expansion A3) has the 256GB's 12GB; the 1TB title states its own 16GB.
@@ -3324,13 +3324,14 @@ async function runSuite() {
       ['Huawei Watch Fit 5 42.9mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
       ['Huawei Watch Fit 5 42.9 mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5:unknown'],
       ['Huawei Watch Fit 5 Pro 44.5mm', 'smartwatches', 'Huawei', 'huawei:watch-fit-5-pro:unknown'],
-      // Samsung Galaxy Watch9 / Watch8 strip connectivity tokens and resolve to single 32GB storage
+      // Samsung Galaxy Watch9 / Watch8 resolve to single 32GB storage; the case size a title names
+      // is part of the key, connectivity words are not unless LTE (DOS/Rate#3026)
       ['Samsung Galaxy Watch9 Bluetooth', 'smartwatches', 'Samsung', 'samsung:galaxy-watch9:32gb'],
       [
         'Samsung Galaxy Watch9 40mm Bluetooth',
         'smartwatches',
         'Samsung',
-        'samsung:galaxy-watch9:32gb',
+        'samsung:galaxy-watch9-40mm:32gb',
       ],
       ['Samsung Galaxy Watch 9 Bluetooth', 'smartwatches', 'Samsung', 'samsung:galaxy-watch9:32gb'],
       ['Samsung Galaxy Watch8 Bluetooth', 'smartwatches', 'Samsung', 'samsung:galaxy-watch8:32gb'],

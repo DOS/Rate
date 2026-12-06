@@ -27,7 +27,11 @@ import { mergeKeySpecs } from './jobs/backfill-specs.js';
 import { createImporterLogger, errorDetail } from './logger.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
 import { detectFuzzyIdentityConflict } from './model-code-conflict.js';
-import { conflictingVariantAttributes } from './variant-attributes.js';
+import {
+  conflictingVariantAttributes,
+  isSamsungNumberedWatch,
+  readSamsungWatchVariant,
+} from './variant-attributes.js';
 import { selectWorkingImages, type ImageProbe } from './image-probe.js';
 import type { RateSupabaseClient } from './types.js';
 
@@ -1195,6 +1199,69 @@ export class EntityMatcher {
     }
   }
 
+  /**
+   * A Samsung Galaxy Watch title that states no single case size ("Galaxy Watch8 GPS Chinh Hang")
+   * fits the 40 mm and the 44 mm master alike and scores the same against both. It takes the
+   * master with the most listings instead of whichever the trigram rank put first, so it never
+   * lands on a draft nobody lists (DOS/Rate#3026). Every other title keeps the rank it has; so
+   * does a tie the listing counts cannot read.
+   */
+  private async preferMostListedMaster(
+    rows: Record<string, unknown>[],
+    candName: string,
+    categorySlug: string | null | undefined
+  ): Promise<Record<string, unknown>[]> {
+    if (
+      categorySlug !== 'smartwatches' ||
+      rows.length < 2 ||
+      !isSamsungNumberedWatch(candName) ||
+      readSamsungWatchVariant(candName).sizes.size === 1
+    ) {
+      return rows;
+    }
+    const topSim = Number(ownProp(rows[0]!, 'similarity'));
+    if (!Number.isFinite(topSim)) return rows;
+    const tied = rows.filter(r => topSim - Number(ownProp(r, 'similarity')) <= 0.02);
+    if (tied.length < 2) return rows;
+    const counts = new Map<string, number>();
+    for (const row of tied) {
+      const masterId = sanitizeMatcherEntityId(ownProp(row, 'master_id'), 128);
+      const selectBuilder = this.callChainMethod(
+        this.callSupabaseFrom('products'),
+        'select',
+        'id',
+        {
+          count: 'exact',
+          head: true,
+        }
+      );
+      const raw = await this.callChainMethod(selectBuilder, 'eq', 'cluster_id', masterId);
+      const { error } = this.readSupabaseResponse(raw);
+      const count = isPlainRecord(raw) ? ownProp(raw, 'count') : undefined;
+      if (error || typeof count !== 'number' || !Number.isFinite(count)) {
+        logger.warn(
+          'entity_match.tier2_listing_count_unavailable',
+          `Could not count the listings of master ${masterId}${errorDetail(error)}: the trigram rank decides.`,
+          { masterId }
+        );
+        return rows;
+      }
+      counts.set(masterId, count);
+    }
+    const best = [...tied].sort(
+      (a, b) =>
+        (counts.get(sanitizeMatcherEntityId(ownProp(b, 'master_id'), 128)) ?? 0) -
+        (counts.get(sanitizeMatcherEntityId(ownProp(a, 'master_id'), 128)) ?? 0)
+    )[0]!;
+    if (best === rows[0]) return rows;
+    logger.info(
+      'entity_match.tier2_most_listed',
+      `Unsized Samsung watch "${candName}" takes the master with the most listings.`,
+      { masterId: sanitizeMatcherEntityId(ownProp(best, 'master_id'), 128) }
+    );
+    return [best, ...rows.filter(r => r !== best)];
+  }
+
   /** The Item the M1 sync trigger linked to a master; fails loudly when M1 is missing. */
   private async itemIdOfMaster(masterId: string): Promise<string> {
     const fromBuilder = this.callSupabaseFrom('master_products');
@@ -1347,24 +1414,28 @@ export class EntityMatcher {
         { modelKey: candModelKey }
       );
     }
-    const compatibleFuzzyMatches = filterConflictingFuzzyRows(
-      validFuzzyMatches,
-      {
-        title: candName,
-        model: candModel,
-        rawTitle: safeRawTitle,
-        categorySlug: candCategorySlug,
-        modelKey: candModelKey,
-      },
-      m => {
-        const rawName = ownProp(m, 'name');
-        const rawKey = ownProp(m, 'model_key');
-        return {
-          name: typeof rawName === 'string' ? rawName : '',
-          key: typeof rawKey === 'string' ? rawKey : '',
-        };
-      },
-      'entity_match.tier2_conflict_rejected'
+    const compatibleFuzzyMatches = await this.preferMostListedMaster(
+      filterConflictingFuzzyRows(
+        validFuzzyMatches,
+        {
+          title: candName,
+          model: candModel,
+          rawTitle: safeRawTitle,
+          categorySlug: candCategorySlug,
+          modelKey: candModelKey,
+        },
+        m => {
+          const rawName = ownProp(m, 'name');
+          const rawKey = ownProp(m, 'model_key');
+          return {
+            name: typeof rawName === 'string' ? rawName : '',
+            key: typeof rawKey === 'string' ? rawKey : '',
+          };
+        },
+        'entity_match.tier2_conflict_rejected'
+      ),
+      candName,
+      candCategorySlug
     );
     if (compatibleFuzzyMatches.length > 0) {
       const topMatch = compatibleFuzzyMatches[0]!;

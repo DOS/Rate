@@ -1457,3 +1457,58 @@ test('siblings that keep the Item key are not blocked for sharing that Item', as
     ['rename']
   );
 });
+
+/** The two re-keys of DOS/Rate#3026: the surviving Samsung Galaxy Watch masters take the size. */
+const SAMSUNG_WATCH_PAIRS = [
+  { oldKey: 'samsung:galaxy-watch8:32gb', newKey: 'samsung:galaxy-watch8-44mm:32gb' },
+  { oldKey: 'samsung:galaxy-watch9:32gb', newKey: 'samsung:galaxy-watch9-40mm:32gb' },
+] as const;
+
+test('#3026: the two Samsung Galaxy Watch masters plan as rename 2, merge 0, blocked 0', async () => {
+  const db = new FakeDb();
+  db.addMaster('samsung:galaxy-watch8:32gb', { listings: 7 });
+  db.addMaster('samsung:galaxy-watch9:32gb', { listings: 6 });
+  const store = db.store();
+  const plan = await planRekey(store, SAMSUNG_WATCH_PAIRS);
+  assert.deepEqual(
+    plan.pairs.map(p => p.status),
+    ['rename', 'rename']
+  );
+  assert.equal(plan.blocked.length, 0);
+  // Item rename and master rename per pair.
+  assert.equal(plan.rows, 4);
+  await runRekey(store, { pairs: SAMSUNG_WATCH_PAIRS, apply: true, expect: 4 });
+  const w8 = db.item('samsung:galaxy-watch8-44mm');
+  assert.equal(w8.slug, 'samsung-galaxy-watch8-44mm');
+  assert.deepEqual(w8.metadata?.previous_slugs, ['samsung-galaxy-watch8']);
+  const w9 = db.item('samsung:galaxy-watch9-40mm');
+  assert.equal(w9.slug, 'samsung-galaxy-watch9-40mm');
+  assert.deepEqual(w9.metadata?.previous_slugs, ['samsung-galaxy-watch9']);
+  assert.equal(db.master('samsung:galaxy-watch8-44mm:32gb').slug, 'samsung-galaxy-watch8-44mm');
+  assert.equal(db.master('samsung:galaxy-watch9-40mm:32gb').slug, 'samsung-galaxy-watch9-40mm');
+  // Renames only: no listing moves, nothing is archived.
+  assert.equal(db.masters.length, 2);
+  assert.equal(db.items.length, 2);
+  assert.equal(db.listings.length, 13);
+});
+
+test('#3026: a target Item that already exists blocks the rename and nothing is written', async () => {
+  const db = new FakeDb();
+  db.addMaster('samsung:galaxy-watch8:32gb', { listings: 7 });
+  db.addMaster('samsung:galaxy-watch9:32gb', { listings: 6 });
+  // A crawl or seed run created the 44 mm Watch8 Item first (here under another variant key).
+  db.addMaster('samsung:galaxy-watch8-44mm:64gb', { listings: 0 });
+  const store = db.store();
+  const plan = await planRekey(store, SAMSUNG_WATCH_PAIRS);
+  assert.equal(plan.pairs[0]!.status, 'blocked');
+  assert.match(plan.pairs[0]!.reason ?? '', /Item samsung:galaxy-watch8-44mm already exists/);
+  assert.equal(plan.pairs[1]!.status, 'rename');
+  assert.equal(plan.blocked.length, 1);
+  // An apply with the dry-run count of the blocked plan writes nothing: a blocked pair stops the run.
+  const before = JSON.stringify([db.masters, db.items, db.listings]);
+  await assert.rejects(() =>
+    runRekey(store, { pairs: SAMSUNG_WATCH_PAIRS, apply: true, expect: plan.rows })
+  );
+  assert.equal(JSON.stringify([db.masters, db.items, db.listings]), before);
+  assert.deepEqual(db.writes, []);
+});

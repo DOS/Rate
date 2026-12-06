@@ -15,6 +15,7 @@ import {
   type ProductOrigin,
 } from '@repo/shared-data/rules';
 import type { ShopeeProduct } from './types.js';
+import { readSamsungWatchVariant } from './variant-attributes.js';
 
 export { detectProductOrigin, type ProductOrigin };
 
@@ -3817,12 +3818,22 @@ export function storedFormulaPack(metadata: unknown): string {
  * eSIM) adds `Cellular` to the model, and an Apple titanium case beside it adds
  * `Titanium`. A title that names GPS ("GPS + Cellular") offers both options and keeps the base
  * key, and a titanium case without cellular is left to the size rules that already read it.
- * Apple Watch Ultra is always titanium; Samsung's seeds keep LTE and Bluetooth in one Item and
- * Garmin has no such pair, so they are left alone. Only the product's own part of the title counts.
+ * Apple Watch Ultra is always titanium. A Samsung Galaxy Watch (Watch6 to Watch9) adds its case size
+ * when the title names exactly one (`44mm`) and `LTE` when it names LTE without a Bluetooth word
+ * (DOS/Rate#3026); Garmin has no such pair and is left alone. Only the product's own part of the title counts.
  */
 export function watchVariantQualifier(brand: string, model: string, ownTitle: string): string {
-  // Samsung's sourced seeds list a watch's LTE and Bluetooth titles under one Item, so its
-  // watches keep one key: a split there needs per-Item variants, not another key.
+  if (brand === 'Samsung') {
+    // Only the numbered Galaxy Watch line (Watch6 to Watch9) comes in two sizes and two radios;
+    // Ultra, Classic, FE and Pro are other models and keep their own keys (DOS/Rate#3026).
+    if (!/^galaxy\s+watch\s?\d{1,2}$/i.test(model)) return '';
+    const variant = readSamsungWatchVariant(ownTitle);
+    const parts: string[] = [];
+    // The size counts only when the title names exactly one ("40/44mm" offers both).
+    if (variant.sizes.size === 1) parts.push(`${[...variant.sizes][0]}mm`);
+    if (variant.lte) parts.push('LTE');
+    return parts.join(' ');
+  }
   if (brand !== 'Apple') return '';
   if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
   const text = ownTitle.normalize('NFC');

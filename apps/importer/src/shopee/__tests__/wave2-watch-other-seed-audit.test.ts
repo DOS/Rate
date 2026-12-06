@@ -29,8 +29,15 @@ const WATCH_KEYS = [
   'huawei:watch-fit-5:standard',
   'huawei:watch-gt-7-pro:standard',
   'huawei:watch-gt-7:standard',
-  'samsung:galaxy-watch8:32gb',
-  'samsung:galaxy-watch9:32gb',
+  // One seed per Samsung case size and connectivity (DOS/Rate#3026).
+  'samsung:galaxy-watch8-40mm-lte:32gb',
+  'samsung:galaxy-watch8-40mm:32gb',
+  'samsung:galaxy-watch8-44mm-lte:32gb',
+  'samsung:galaxy-watch8-44mm:32gb',
+  'samsung:galaxy-watch9-40mm-lte:32gb',
+  'samsung:galaxy-watch9-40mm:32gb',
+  'samsung:galaxy-watch9-44mm-lte:32gb',
+  'samsung:galaxy-watch9-44mm:32gb',
 ];
 const EARBUD_KEYS = [
   'jbl:live-beam-4:standard',
@@ -64,7 +71,7 @@ const strip = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
 const groups = (seed: (typeof SEEDS)[number]) =>
   Object.keys(seed.specifications).filter(k => k !== 'category_slug');
 
-test('the wave holds exactly the nine watches and five earbuds, with unique keys and slugs', () => {
+test('the wave holds exactly the fifteen watches and five earbuds, with unique keys and slugs', () => {
   assert.deepEqual(SEEDS.map(s => s.model_key).sort(), [...WATCH_KEYS, ...EARBUD_KEYS].sort());
   assert.ok(SEEDS.length <= 20, 'a wave holds at most 20 models (DOS/Rate#2046)');
   for (const field of ['model_key', 'slug'] as const) {
@@ -200,12 +207,17 @@ test('earbuds have no display, camera or cellular group; watches state cellular 
       assert.ok(where.endsWith(':standard'), where);
       assert.equal(seed.specifications.connectivity?.nfc, true, where);
     } else {
-      // Samsung states 32GB storage and 2GB memory, and LTE bands for the LTE SKUs only.
+      // Samsung states 32GB storage and 2GB memory, and LTE bands for the LTE variants only.
       assert.equal(seed.storage_gb, 32, where);
       assert.equal(seed.ram_gb, 2, where);
       assert.equal(seed.specifications.hardware?.storage_gb, 32, where);
-      assert.match(cellular.technology ?? '', /LTE models only/, where);
-      assert.match(cellular.bands_4g ?? '', /LTE models only/, where);
+      if (where.includes('-lte:')) {
+        assert.match(cellular.technology ?? '', /4G LTE/, where);
+        assert.match(cellular.bands_4g ?? '', /FDD-LTE/, where);
+        assert.doesNotMatch(JSON.stringify(cellular), /models only/, where);
+      } else {
+        assert.deepEqual(cellular, {}, where);
+      }
     }
   }
 });
@@ -339,6 +351,18 @@ test('wave 2 watch, earbud, and Honor Pad normalizer edge cases (#2048)', () => 
       'samsung:galaxy-watch8',
       'samsung:galaxy-watch8:32gb',
     ],
+    [
+      'Samsung Galaxy Watch8 Bluetooth 44mm',
+      'smartwatches',
+      'samsung:galaxy-watch8-44mm',
+      'samsung:galaxy-watch8-44mm:32gb',
+    ],
+    [
+      'Samsung Galaxy Watch9 LTE 40mm',
+      'smartwatches',
+      'samsung:galaxy-watch9-40mm-lte',
+      'samsung:galaxy-watch9-40mm-lte:32gb',
+    ],
     ['OPPO Enco Buds2', 'earbuds', 'oppo:enco-buds-2', 'oppo:enco-buds-2:unknown'],
     ['Tai nghe OPPO Enco Buds2', 'earbuds', 'oppo:enco-buds-2', 'oppo:enco-buds-2:unknown'],
     ['Honor Pad 9 256GB', 'tablets', 'honor:pad-9', 'honor:pad-9:256gb'],
@@ -390,5 +414,30 @@ test('near misses never land on a wave key', () => {
   ]) {
     const key = normalize(title).model_key;
     assert.ok(!keys.has(splitModelKey(key)?.itemKey ?? ''), `${title} -> ${key}`);
+  }
+});
+
+test('Samsung Galaxy Watch seeds are per variant: the old one-Item keys are gone (#3026)', () => {
+  const keys = new Set(SEEDS.map(s => s.model_key));
+  assert.equal(keys.has('samsung:galaxy-watch8:32gb'), false);
+  assert.equal(keys.has('samsung:galaxy-watch9:32gb'), false);
+  for (const gen of [8, 9]) {
+    for (const size of [40, 44]) {
+      for (const suffix of ['', '-lte']) {
+        assert.ok(
+          keys.has(`samsung:galaxy-watch${gen}-${size}mm${suffix}:32gb`),
+          `${gen} ${size}${suffix}`
+        );
+      }
+    }
+  }
+  // Each seed states its own size's battery, never both sizes in one text.
+  const battery = (key: string) => SEEDS.find(s => s.model_key === key)!.key_specs.battery;
+  assert.equal(battery('samsung:galaxy-watch8-40mm:32gb'), '325 mAh');
+  assert.equal(battery('samsung:galaxy-watch8-44mm-lte:32gb'), '435 mAh');
+  assert.equal(battery('samsung:galaxy-watch9-40mm-lte:32gb'), '390 mAh');
+  assert.equal(battery('samsung:galaxy-watch9-44mm:32gb'), '445 mAh');
+  for (const seed of SEEDS.filter(s => s.model_key.startsWith('samsung:'))) {
+    assert.doesNotMatch(seed.description, /hai cỡ/, seed.model_key);
   }
 });
