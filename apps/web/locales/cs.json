@@ -2585,7 +2585,7 @@
         "description": "Porovnejte telekomunikační operátory a ISP podle rychlosti sítě, pokrytí infrastruktury, kvality servisu a transparentnosti cen na Rate.vn."
       },
       "hospitals-clinics": {
-        "titleCount": "Žebříček nemocnic a klinik ({count} zařízení) | Rate.vn",
+        "titleCount": "Žebříček nemocnic a klinik ({count, plural, one {# zařízení} few {# zařízení} other {# zařízení}}) | Rate.vn",
         "titleDefault": "Žebříček nemocnic a klinik ve Vietnamu | Rate.vn",
         "description": "Porovnejte nemocnice a kliniky ve Vietnamu podle odbornosti lékařů, hygieny, čekací doby, přístupu personálu a transparentnosti cen na Rate.vn."
       },
