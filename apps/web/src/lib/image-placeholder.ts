@@ -41,57 +41,155 @@ export type ImagePlaceholderKind =
   | 'service'
   | 'generic';
 
-const KIND_BY_CATEGORY: Readonly<Record<string, ImagePlaceholderKind>> = {
-  smartphones: 'phone',
-  tablets: 'tablet',
-  laptops: 'laptop',
-  smartwatches: 'watch',
-  earbuds: 'earbuds',
-  tvs: 'tv',
-  monitors: 'monitor',
-  cameras: 'camera',
-  'air-conditioners': 'air-conditioner',
-  'air-purifiers': 'air-purifier',
-  refrigerators: 'appliance',
-  'washing-machines': 'appliance',
-  supplements: 'supplement',
-  cosmetics: 'cosmetics',
-  'mother-baby': 'baby',
-  cafes: 'cafe',
-  restaurants: 'restaurant',
-  hotels: 'hotel',
-  homestays: 'homestay',
-  'dental-clinics': 'clinic',
-  'gyms-fitness': 'gym',
-  'spas-aesthetics': 'spa',
-  'english-centers': 'education',
-  'bank-savings': 'bank',
-  banks: 'bank',
-  'bank-branches': 'bank',
-  'credit-cards': 'credit-card',
-  'internet-telecom': 'telecom',
-  'telecom-providers': 'telecom',
-  'vps-hosting': 'hosting',
-  'hosting-providers': 'hosting',
-  'real-estate-projects': 'real-estate',
-  'real-estate-developers': 'real-estate',
-  'real-estate-contractors': 'real-estate',
-  'property-management': 'real-estate',
-  chains: 'chain',
-  'hospitals-clinics': 'clinic',
-  schools: 'education',
-};
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
-const KIND_BY_ENTITY_TYPE: Readonly<Record<string, ImagePlaceholderKind>> = {
-  place: 'place',
-  organization: 'organization',
-  service: 'service',
-};
+const LEADING_SLASHES_RE = /^\/+/;
+const PATH_DELIM_RE = /[/?#]/;
+const HTTP_URL_RE = /^https?:\/\/\S+$/i;
+const ROOT_REL_URL_RE = /^\/\S+$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const KIND_BY_CATEGORY_MAP: ReadonlyMap<string, ImagePlaceholderKind> = new Map(
+  [
+    ['smartphones', 'phone'],
+    ['tablets', 'tablet'],
+    ['laptops', 'laptop'],
+    ['smartwatches', 'watch'],
+    ['earbuds', 'earbuds'],
+    ['tvs', 'tv'],
+    ['monitors', 'monitor'],
+    ['cameras', 'camera'],
+    ['air-conditioners', 'air-conditioner'],
+    ['air-purifiers', 'air-purifier'],
+    ['refrigerators', 'appliance'],
+    ['washing-machines', 'appliance'],
+    ['supplements', 'supplement'],
+    ['cosmetics', 'cosmetics'],
+    ['mother-baby', 'baby'],
+    ['cafes', 'cafe'],
+    ['restaurants', 'restaurant'],
+    ['hotels', 'hotel'],
+    ['homestays', 'homestay'],
+    ['dental-clinics', 'clinic'],
+    ['gyms-fitness', 'gym'],
+    ['spas-aesthetics', 'spa'],
+    ['english-centers', 'education'],
+    ['bank-savings', 'bank'],
+    ['banks', 'bank'],
+    ['bank-branches', 'bank'],
+    ['credit-cards', 'credit-card'],
+    ['internet-telecom', 'telecom'],
+    ['telecom-providers', 'telecom'],
+    ['vps-hosting', 'hosting'],
+    ['hosting-providers', 'hosting'],
+    ['real-estate-projects', 'real-estate'],
+    ['real-estate-developers', 'real-estate'],
+    ['real-estate-contractors', 'real-estate'],
+    ['property-management', 'real-estate'],
+    ['chains', 'chain'],
+    ['hospitals-clinics', 'clinic'],
+    ['schools', 'education'],
+  ]
+);
+
+const KIND_BY_ENTITY_TYPE_MAP: ReadonlyMap<string, ImagePlaceholderKind> =
+  new Map([
+    ['place', 'place'],
+    ['organization', 'organization'],
+    ['service', 'service'],
+  ]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
 
 /** The category slug of a slug, a catalogue path ("/cafes", "/cafes/slug") or a URL path. */
 export function categoryKeyOf(value: string | null | undefined): string {
   if (typeof value !== 'string') return '';
-  const segment = value.trim().replace(/^\/+/, '').split(/[/?#]/)[0] ?? '';
+  const stripped = sanitizeLoneSurrogates(value)
+    .trim()
+    .replace(LEADING_SLASHES_RE, '');
+  if (!stripped) return '';
+  const delimIndex = stripped.search(PATH_DELIM_RE);
+  const segment = delimIndex === -1 ? stripped : stripped.slice(0, delimIndex);
   return segment.toLowerCase();
 }
 
@@ -103,15 +201,34 @@ export function imagePlaceholderKind(
   category: string | null | undefined,
   entityType?: string | null
 ): ImagePlaceholderKind {
-  const byCategory = Object.hasOwn(KIND_BY_CATEGORY, categoryKeyOf(category))
-    ? KIND_BY_CATEGORY[categoryKeyOf(category)]
-    : undefined;
-  if (byCategory) return byCategory;
+  const key = categoryKeyOf(category);
+  if (key && !UNSAFE_KEYS.has(key)) {
+    const byCategory = KIND_BY_CATEGORY_MAP.get(key);
+    if (byCategory) return byCategory;
+  }
   const type =
-    typeof entityType === 'string' ? entityType.trim().toLowerCase() : '';
-  return Object.hasOwn(KIND_BY_ENTITY_TYPE, type)
-    ? KIND_BY_ENTITY_TYPE[type]!
-    : 'generic';
+    typeof entityType === 'string'
+      ? sanitizeLoneSurrogates(entityType).trim().toLowerCase()
+      : '';
+  if (type && !UNSAFE_KEYS.has(type)) {
+    const byType = KIND_BY_ENTITY_TYPE_MAP.get(type);
+    if (byType) return byType;
+  }
+  return 'generic';
+}
+
+function considerImageCandidate(
+  value: unknown,
+  seen: Set<string>,
+  out: string[]
+): void {
+  if (typeof value !== 'string') return;
+  const url = sanitizeLoneSurrogates(value).trim();
+  if (!HTTP_URL_RE.test(url) && !ROOT_REL_URL_RE.test(url)) return;
+  if (!seen.has(url)) {
+    seen.add(url);
+    appendItem(out, url);
+  }
 }
 
 /**
@@ -123,14 +240,11 @@ export function imageCandidates(
   images: readonly unknown[] | null | undefined
 ): string[] {
   const out: string[] = [];
-  const consider = (value: unknown) => {
-    if (typeof value !== 'string') return;
-    const url = value.trim();
-    if (!/^https?:\/\/\S+$/i.test(url) && !/^\/\S+$/.test(url)) return;
-    if (!out.includes(url)) out.push(url);
-  };
-  consider(thumbnail);
-  for (const image of Array.isArray(images) ? images : []) consider(image);
+  const seen = new Set<string>();
+  considerImageCandidate(thumbnail, seen, out);
+  forEachOwnArrayItem(images, (image) => {
+    considerImageCandidate(image, seen, out);
+  });
   return out;
 }
 
@@ -139,5 +253,21 @@ export function nextUnfailedImage(
   candidates: readonly string[],
   failed: readonly string[]
 ): string | null {
-  return candidates.find((url) => !failed.includes(url)) ?? null;
+  const failedSet = new Set<string>();
+  forEachOwnArrayItem(failed, (item) => {
+    if (typeof item === 'string') {
+      failedSet.add(sanitizeLoneSurrogates(item));
+    }
+  });
+  let match: string | null = null;
+  forEachOwnArrayItem(candidates, (item) => {
+    if (typeof item !== 'string') return;
+    const clean = sanitizeLoneSurrogates(item);
+    if (!failedSet.has(clean)) {
+      match = clean;
+      return false;
+    }
+    return;
+  });
+  return match;
 }

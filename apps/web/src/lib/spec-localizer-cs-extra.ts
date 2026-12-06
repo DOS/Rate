@@ -29,50 +29,53 @@ export type CsExtraRule = readonly [
 ];
 
 const L = '\\p{L}\\p{M}';
+const SENTENCE_END_RE = /[.!?]\s+$/;
+const REGEX_META_RE = /[.*+?^${}()|[\]\\]/g;
 
 /** The Czech decimal comma for a number a replacement function writes. */
-const comma = (n: string): string => n.replace('.', ',');
+const comma = (n: string): string =>
+  typeof n === 'string' ? n.replace('.', ',') : '';
 
 /** Czech genitive months, for "31 July 2033" that the month map turned into "31 Červenec 2033". */
-const CS_MONTH_NOMINATIVE_TO_GENITIVE: Record<string, string> = {
-  leden: 'ledna',
-  únor: 'února',
-  březen: 'března',
-  duben: 'dubna',
-  květen: 'května',
-  červen: 'června',
-  červenec: 'července',
-  srpen: 'srpna',
-  září: 'září',
-  říjen: 'října',
-  listopad: 'listopadu',
-  prosinec: 'prosince',
-};
+const CS_MONTH_NOMINATIVE_TO_GENITIVE: ReadonlyMap<string, string> = new Map([
+  ['leden', 'ledna'],
+  ['únor', 'února'],
+  ['březen', 'března'],
+  ['duben', 'dubna'],
+  ['květen', 'května'],
+  ['červen', 'června'],
+  ['červenec', 'července'],
+  ['srpen', 'srpna'],
+  ['září', 'září'],
+  ['říjen', 'října'],
+  ['listopad', 'listopadu'],
+  ['prosinec', 'prosince'],
+]);
 
-const CS_LAUNCH_LOCATIVE: Record<string, string> = {
-  india: 'v Indii',
-  china: 'v Číně',
-  vietnam: 've Vietnamu',
-  malaysia: 'v Malajsii',
-  indonesia: 'v Indonésii',
-  thailand: 'v Thajsku',
-};
+const CS_LAUNCH_LOCATIVE: ReadonlyMap<string, string> = new Map([
+  ['india', 'v Indii'],
+  ['china', 'v Číně'],
+  ['vietnam', 've Vietnamu'],
+  ['malaysia', 'v Malajsii'],
+  ['indonesia', 'v Indonésii'],
+  ['thailand', 'v Thajsku'],
+]);
 
 /** "launched in September 2025": the English month, in the Czech locative. */
-const CS_MONTH_EN_TO_LOCATIVE: Record<string, string> = {
-  january: 'lednu',
-  february: 'únoru',
-  march: 'březnu',
-  april: 'dubnu',
-  may: 'květnu',
-  june: 'červnu',
-  july: 'červenci',
-  august: 'srpnu',
-  september: 'září',
-  october: 'říjnu',
-  november: 'listopadu',
-  december: 'prosinci',
-};
+const CS_MONTH_EN_TO_LOCATIVE: ReadonlyMap<string, string> = new Map([
+  ['january', 'lednu'],
+  ['february', 'únoru'],
+  ['march', 'březnu'],
+  ['april', 'dubnu'],
+  ['may', 'květnu'],
+  ['june', 'červnu'],
+  ['july', 'červenci'],
+  ['august', 'srpnu'],
+  ['september', 'září'],
+  ['october', 'říjnu'],
+  ['november', 'listopadu'],
+  ['december', 'prosinci'],
+]);
 
 /**
  * Compounds first: values that hold "up to", "and" or "with" inside a longer
@@ -362,13 +365,13 @@ export const CS_EXTRA_EARLY_PHRASES: ReadonlyArray<CsExtraPhrase> = [
 export const CS_EXTRA_EARLY_RULES: ReadonlyArray<CsExtraRule> = [
   [
     new RegExp(
-      `(?<![${L}\\d])(\\d{1,2}) (${Object.keys(CS_MONTH_NOMINATIVE_TO_GENITIVE).join('|')}) (\\d{4})(?!\\d)`,
+      `(?<![${L}\\d])(\\d{1,2}) (${Array.from(CS_MONTH_NOMINATIVE_TO_GENITIVE.keys()).join('|')}) (\\d{4})(?!\\d)`,
       'giu'
     ),
     (_m, day = '', month = '', year = '') =>
-      `${day}. ${CS_MONTH_NOMINATIVE_TO_GENITIVE[month.toLowerCase()] ?? month} ${year}`,
+      `${day}. ${CS_MONTH_NOMINATIVE_TO_GENITIVE.get(month.toLowerCase()) ?? month} ${year}`,
     ' 20',
-    Object.values(CS_MONTH_NOMINATIVE_TO_GENITIVE).join(' '),
+    Array.from(CS_MONTH_NOMINATIVE_TO_GENITIVE.values()).join(' '),
   ],
   [
     /\(up to (\d+(?:\.\d+)?) m for (\d+) min\)/giu,
@@ -436,22 +439,25 @@ export const CS_EXTRA_EARLY_RULES: ReadonlyArray<CsExtraRule> = [
   ],
   [
     new RegExp(
-      `(?<![${L}\\d])Launched in (India|China|Vietnam|Malaysia|Indonesia|Thailand) in (\\d{4}), (${Object.keys(CS_MONTH_EN_TO_LOCATIVE).join('|')})`,
+      `(?<![${L}\\d])Launched in (India|China|Vietnam|Malaysia|Indonesia|Thailand) in (\\d{4}), (${Array.from(CS_MONTH_EN_TO_LOCATIVE.keys()).join('|')})`,
       'giu'
     ),
     (...m: string[]) => {
       const [, country = '', year = '', month = ''] = m;
       // The last two arguments are the match offset and the whole text.
-      const offset = Number(m[4]);
+      const rawOffset = typeof m[4] === 'number' ? m[4] : Number(m[4]);
+      const offset =
+        Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0;
+      const whole = typeof m[5] === 'string' ? m[5] : '';
       const startsSentence =
-        offset === 0 || /[.!?]\s+$/.test((m[5] ?? '').slice(0, offset));
-      const text = `uvedeno ${CS_LAUNCH_LOCATIVE[country.toLowerCase()] ?? country} v ${CS_MONTH_EN_TO_LOCATIVE[month.toLowerCase()] ?? month} ${year}`;
+        offset === 0 || SENTENCE_END_RE.test(whole.slice(0, offset));
+      const text = `uvedeno ${CS_LAUNCH_LOCATIVE.get(country.toLowerCase()) ?? country} v ${CS_MONTH_EN_TO_LOCATIVE.get(month.toLowerCase()) ?? month} ${year}`;
       return startsSentence
         ? text.charAt(0).toUpperCase() + text.slice(1)
         : text;
     },
     'launched in',
-    `uvedeno ${Object.values(CS_LAUNCH_LOCATIVE).join(' ')} ${Object.values(CS_MONTH_EN_TO_LOCATIVE).join(' ')}`,
+    `uvedeno ${Array.from(CS_LAUNCH_LOCATIVE.values()).join(' ')} ${Array.from(CS_MONTH_EN_TO_LOCATIVE.values()).join(' ')}`,
   ],
   [
     /(?<![\p{L}\p{M}\d])1 camera sau(?![\p{L}\p{M}])/giu,
@@ -502,7 +508,7 @@ export const CS_EXTRA_LATE_PHRASES: ReadonlyArray<CsExtraPhrase> = [
  */
 const lowerWord = (text: string, out: string): CsExtraRule => [
   new RegExp(
-    `(?<![${L}-])${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![${L}-])`,
+    `(?<![${L}-])${text.replace(REGEX_META_RE, '\\$&')}(?![${L}-])`,
     'gu'
   ),
   out,

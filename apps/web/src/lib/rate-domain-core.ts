@@ -14,17 +14,149 @@ import {
 } from '@repo/shared-data/rules';
 import { listingCurrencyForCategory } from './listing-price-currency';
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const HAS_WHITESPACE_OR_CONTROL_RE = /[\s\p{Cc}]/u;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachDenseArrayItem(
+  value: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(value)) return;
+  let length: number;
+  try {
+    length = value.length;
+  } catch {
+    return;
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(value, key)) continue;
+      item = value[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  if (UNSAFE_KEYS.has(key)) return;
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  return HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_RE, '')
+    : value;
+}
+
+function safeString(value: unknown): string {
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+}
+
+function safeMapGet(map: unknown, key: string): unknown {
+  if (!map || typeof map !== 'object' || !key) return undefined;
+  try {
+    const getFn = (map as ReadonlyMap<string, unknown>).get;
+    if (typeof getFn !== 'function') return undefined;
+    return getFn.call(map, key);
+  } catch {
+    return undefined;
+  }
+}
+
 /** A finite number from a number or a numeric string, else NaN. */
 export function parseFiniteNumericSpec(raw: unknown): number {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : NaN;
+    return Number.isFinite(raw) ? normalizeZero(raw) : NaN;
   }
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return NaN;
+    const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim();
+    if (!cleaned || cleaned.length > 32 || RADIX_PREFIX_RE.test(cleaned)) {
       return NaN;
     }
-    return Number(cleaned.replace(',', '.'));
+    const num = Number(cleaned.replace(',', '.'));
+    return Number.isFinite(num) ? normalizeZero(num) : NaN;
   }
   return NaN;
 }
@@ -38,7 +170,7 @@ export function normalizeCompareFiveStarRating(
   }
   const scaled = num > 10 ? num / 20 : num > 5 ? num / 2 : num;
   if (scaled <= 0 || scaled > 5) return 0;
-  return Number(scaled.toFixed(2));
+  return normalizeZero(Number(scaled.toFixed(2)));
 }
 
 /**
@@ -49,9 +181,9 @@ export function normalizeCompareFiveStarRating(
 export function resolveStoredRatingScore(
   p: Partial<Pick<MasterProduct, 'rating_score'>> | null | undefined
 ): number {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return 0;
-  const num = parseFiniteNumericSpec(p.rating_score);
-  return Number.isFinite(num) && num > 0 && num <= 5 ? num : 0;
+  if (!isPlainRecord(p)) return 0;
+  const num = parseFiniteNumericSpec(safeOwnProp(p, 'rating_score'));
+  return Number.isFinite(num) && num > 0 && num <= 5 ? normalizeZero(num) : 0;
 }
 
 /**
@@ -63,10 +195,12 @@ export function resolveCompareEffectiveUserRating(
   p: Pick<MasterProduct, 'user_rating_weighted' | 'average_rating'> &
     Partial<Pick<MasterProduct, 'rating_score' | 'total_reviews'>>
 ): number {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return 0;
+  if (!isPlainRecord(p)) return 0;
   const stored = resolveStoredRatingScore(p);
   if (stored > 0) return stored;
-  const weighted = normalizeCompareFiveStarRating(p.user_rating_weighted);
+  const weighted = normalizeCompareFiveStarRating(
+    safeOwnProp(p, 'user_rating_weighted') as number | string | null | undefined
+  );
   if (weighted > 0) return weighted;
   return resolveMarketplaceAverageRating5(p);
 }
@@ -83,10 +217,12 @@ export function resolveMarketplaceAverageRating5(
   p: Pick<MasterProduct, 'average_rating'> &
     Partial<Pick<MasterProduct, 'total_reviews'>>
 ): number {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return 0;
-  const count = Number(p.total_reviews);
+  if (!isPlainRecord(p)) return 0;
+  const count = parseFiniteNumericSpec(safeOwnProp(p, 'total_reviews'));
   if (!Number.isFinite(count) || count <= 0) return 0;
-  return normalizeCompareFiveStarRating(p.average_rating);
+  return normalizeCompareFiveStarRating(
+    safeOwnProp(p, 'average_rating') as number | string | null | undefined
+  );
 }
 
 export type ReviewFlagCategory =
@@ -173,19 +309,25 @@ export function computeReviewStarCounts(
   reviews: ReadonlyArray<Pick<ReviewItem, 'rating_star'>>
 ): ReviewStarCounts {
   const counts: ReviewStarCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, total: 0 };
-  if (!Array.isArray(reviews)) return counts;
-  for (const r of reviews) {
-    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
-    const raw = Number(r.rating_star);
-    if (!Number.isFinite(raw)) continue;
+  forEachDenseArrayItem(reviews, (r) => {
+    if (!isPlainRecord(r)) return;
+    const raw = parseFiniteNumericSpec(safeOwnProp(r, 'rating_star'));
+    if (!Number.isFinite(raw)) return;
     const rounded = Math.round(raw);
     if (rounded >= 1 && rounded <= 5) {
       const star = rounded as ReviewStarTier;
       counts[star] += 1;
       counts.total += 1;
     }
-  }
+  });
   return counts;
+}
+
+function readSafeStarCount(record: unknown, key: string): number {
+  const raw = safeOwnProp(record, key);
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? normalizeZero(raw)
+    : 0;
 }
 
 export function addReviewStarCounts(
@@ -193,12 +335,27 @@ export function addReviewStarCounts(
   delta: ReviewStarCounts
 ): ReviewStarCounts {
   return {
-    1: Math.max(0, base[1] + delta[1]),
-    2: Math.max(0, base[2] + delta[2]),
-    3: Math.max(0, base[3] + delta[3]),
-    4: Math.max(0, base[4] + delta[4]),
-    5: Math.max(0, base[5] + delta[5]),
-    total: Math.max(0, base.total + delta.total),
+    1: normalizeZero(
+      Math.max(0, readSafeStarCount(base, '1') + readSafeStarCount(delta, '1'))
+    ),
+    2: normalizeZero(
+      Math.max(0, readSafeStarCount(base, '2') + readSafeStarCount(delta, '2'))
+    ),
+    3: normalizeZero(
+      Math.max(0, readSafeStarCount(base, '3') + readSafeStarCount(delta, '3'))
+    ),
+    4: normalizeZero(
+      Math.max(0, readSafeStarCount(base, '4') + readSafeStarCount(delta, '4'))
+    ),
+    5: normalizeZero(
+      Math.max(0, readSafeStarCount(base, '5') + readSafeStarCount(delta, '5'))
+    ),
+    total: normalizeZero(
+      Math.max(
+        0,
+        readSafeStarCount(base, 'total') + readSafeStarCount(delta, 'total')
+      )
+    ),
   };
 }
 
@@ -220,9 +377,16 @@ export const REVIEW_IMAGE_HOST_ALLOWLIST: readonly string[] = [
 
 /** True when `host` (lowercase hostname) is an allowlisted review-photo host. */
 export function isAllowedReviewImageHost(host: string): boolean {
-  return REVIEW_IMAGE_HOST_ALLOWLIST.some(
-    (allowed) => host === allowed || host.endsWith(`.${allowed}`)
-  );
+  if (typeof host !== 'string' || !host || HAS_LONE_SURROGATE_RE.test(host)) {
+    return false;
+  }
+  for (let i = 0; i < REVIEW_IMAGE_HOST_ALLOWLIST.length; i += 1) {
+    const allowed = REVIEW_IMAGE_HOST_ALLOWLIST[i]!;
+    if (host === allowed || host.endsWith(`.${allowed}`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface ReviewItem {
@@ -265,22 +429,28 @@ export function toSafeNonNegativeVoteCount(
   raw: unknown,
   max = 1_000_000
 ): number {
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max)
+      ? Math.max(0, Math.floor(max))
+      : 1_000_000;
+  if (safeMax <= 0) return 0;
   if (typeof raw !== 'number' && typeof raw !== 'string') return 0;
   let num = Number.NaN;
   if (typeof raw === 'number') {
     num = raw;
   } else {
-    const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return 0;
+    const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim();
     if (
       cleaned.length > 0 &&
       cleaned.length <= 32 &&
-      !/^[+-]?0[xbo]/i.test(cleaned)
+      !RADIX_PREFIX_RE.test(cleaned)
     ) {
       num = Number(cleaned);
     }
   }
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.min(max, Math.floor(num));
+  return normalizeZero(Math.min(safeMax, Math.floor(num)));
 }
 
 /**
@@ -294,22 +464,31 @@ export function computeWilsonLowerBound(
   z = 1.96
 ): number {
   const pos =
-    Number.isFinite(helpfulWeight) && helpfulWeight > 0
+    typeof helpfulWeight === 'number' &&
+    Number.isFinite(helpfulWeight) &&
+    helpfulWeight > 0
       ? Math.min(10_000_000, helpfulWeight)
       : 0;
   const neg =
-    Number.isFinite(unhelpfulWeight) && unhelpfulWeight > 0
+    typeof unhelpfulWeight === 'number' &&
+    Number.isFinite(unhelpfulWeight) &&
+    unhelpfulWeight > 0
       ? Math.min(10_000_000, unhelpfulWeight)
       : 0;
   const n = pos + neg;
   if (n <= 0) return 0;
-  const safeZ = Number.isFinite(z) && z > 0 ? Math.min(10, z) : 1.96;
+  const safeZ =
+    typeof z === 'number' && Number.isFinite(z) && z > 0
+      ? Math.min(10, z)
+      : 1.96;
   const pHat = pos / n;
   const z2 = safeZ * safeZ;
   const radicand = Math.max(0, (pHat * (1 - pHat) + z2 / (4 * n)) / n);
   const numerator = pHat + z2 / (2 * n) - safeZ * Math.sqrt(radicand);
   const denominator = 1 + z2 / n;
-  return Number(Math.max(0, Math.min(1, numerator / denominator)).toFixed(4));
+  return normalizeZero(
+    Number(Math.max(0, Math.min(1, numerator / denominator)).toFixed(4))
+  );
 }
 
 const WEB_SHIPPING_ASPECT_RE =
@@ -339,12 +518,21 @@ const WEB_INCENTIVIZED_RE =
 const WEB_LONG_TERM_RE =
   /(?:sau\s*\d+\s*(?:tháng|năm|tuần)|dùng\s*(?:được\s*)?\d+\s*(?:tháng|năm)|cập\s*nhật\s*sau)/i;
 
+const TRAILING_REVIEW_PUNCTUATION_RE = /(?<![\s.!,])[\s.!,]+$/u;
+const WEB_DOUBTFUL_FIVE_STAR_RE =
+  /(?:tệ\s*quá|hàng\s*giả|lừa\s*đảo|đừng\s*mua|phí\s*tiền|dở\s*tệ|hỏng\s*ngay)/i;
+const WEB_SPONSORED_CRITICISM_RE =
+  /(?:nhưng|tuy\s*nhiên|nhược\s*điểm|điểm\s*trừ|hơi\s*tiếc)/i;
+
 /**
  * Strips trailing whitespace and punctuation (`.`, `!`, `,`) from a review
  * comment in linear time without regex backtracking.
  */
 export function stripTrailingReviewPunctuation(comment: string): string {
-  return comment.replace(/(?<![\s.!,])[\s.!,]+$/u, '').trim();
+  if (typeof comment !== 'string') return '';
+  return sanitizeLoneSurrogates(comment)
+    .replace(TRAILING_REVIEW_PUNCTUATION_RE, '')
+    .trim();
 }
 
 /**
@@ -372,12 +560,8 @@ export function evaluateReviewTrustAssessment(
    */
   reviewText?: { verdict?: unknown; points?: readonly unknown[] | null }
 ): ReviewTrustAssessment {
-  const review = (
-    rawReview && typeof rawReview === 'object' && !Array.isArray(rawReview)
-      ? rawReview
-      : {}
-  ) as typeof rawReview;
-  const comment = (typeof review.comment === 'string' ? review.comment : '')
+  const review = isPlainRecord(rawReview) ? rawReview : null;
+  const comment = safeString(safeOwnProp(review, 'comment'))
     .normalize('NFC')
     .trim();
   const cleanText = stripTrailingReviewPunctuation(comment);
@@ -389,24 +573,26 @@ export function evaluateReviewTrustAssessment(
     !WEB_PRODUCT_MENTION_RE.test(comment) &&
     cleanText.length > 0;
 
+  const flagCategory = safeOwnProp(review, 'flag_category');
+  const verdict = safeOwnProp(review, 'verdict');
+  const reviewerType = safeOwnProp(review, 'reviewer_type');
+  const ratingStarNum = parseFiniteNumericSpec(
+    safeOwnProp(review, 'rating_star')
+  );
+
   // 1. Axis A: Authenticity
   let authenticity: ReviewAuthenticityAxis = 'genuine';
   // Sabotage and bombing also carry verdict 'fake'; their category wins.
-  if (review.flag_category === 'competitor_sabotage') {
+  if (flagCategory === 'competitor_sabotage') {
     authenticity = 'sabotage';
-  } else if (review.flag_category === 'review_bombing') {
+  } else if (flagCategory === 'review_bombing') {
     authenticity = 'bombing';
-  } else if (
-    review.flag_category === 'seeding_fake' ||
-    review.verdict === 'fake'
-  ) {
+  } else if (flagCategory === 'seeding_fake' || verdict === 'fake') {
     authenticity = 'fabricated';
   } else if (
-    Number.isFinite(Number(review.rating_star)) &&
-    Number(review.rating_star) >= 5 &&
-    /(?:tệ\s*quá|hàng\s*giả|lừa\s*đảo|đừng\s*mua|phí\s*tiền|dở\s*tệ|hỏng\s*ngay)/i.test(
-      comment
-    )
+    Number.isFinite(ratingStarNum) &&
+    ratingStarNum >= 5 &&
+    WEB_DOUBTFUL_FIVE_STAR_RE.test(comment)
   ) {
     authenticity = 'doubtful';
   }
@@ -415,8 +601,7 @@ export function evaluateReviewTrustAssessment(
   let independence: ReviewIndependenceAxis = 'organic';
   let sponsorshipBadgeVi: string | null = null;
   if (WEB_SPONSORED_RE.test(comment)) {
-    const hasCriticism =
-      /(?:nhưng|tuy\s*nhiên|nhược\s*điểm|điểm\s*trừ|hơi\s*tiếc)/i.test(comment);
+    const hasCriticism = WEB_SPONSORED_CRITICISM_RE.test(comment);
     if (hasCriticism) {
       independence = 'sponsored_balanced';
       sponsorshipBadgeVi = 'Có tài trợ';
@@ -433,12 +618,65 @@ export function evaluateReviewTrustAssessment(
   }
 
   // 3. Axis C: Depth, shared with the review value score (DOS/Rate#1581).
+  const rawVerdictText = isPlainRecord(reviewText)
+    ? safeOwnProp(reviewText, 'verdict')
+    : undefined;
+  const safeVerdictText =
+    typeof rawVerdictText === 'string'
+      ? sanitizeLoneSurrogates(rawVerdictText)
+      : rawVerdictText;
+  let safePoints: unknown[] | undefined;
+  if (isPlainRecord(reviewText)) {
+    const rawPoints = safeOwnProp(reviewText, 'points');
+    if (safeIsArray(rawPoints)) {
+      const collected: unknown[] = [];
+      forEachDenseArrayItem(rawPoints, (pt) => {
+        if (typeof pt === 'string') {
+          appendItem(collected, sanitizeLoneSurrogates(pt));
+        } else if (isPlainRecord(pt)) {
+          const cleanPt: Record<string, unknown> = {};
+          const bodyVal = safeOwnProp(pt, 'body');
+          const textVal = safeOwnProp(pt, 'text');
+          const kindVal = safeOwnProp(pt, 'kind');
+          const methodVal = safeOwnProp(pt, 'method');
+          const criterionKeyVal = safeOwnProp(pt, 'criterion_key');
+          if (typeof bodyVal === 'string') {
+            setOwnProperty(cleanPt, 'body', sanitizeLoneSurrogates(bodyVal));
+          }
+          if (typeof textVal === 'string') {
+            setOwnProperty(cleanPt, 'text', sanitizeLoneSurrogates(textVal));
+          }
+          if (typeof kindVal === 'string') {
+            setOwnProperty(cleanPt, 'kind', sanitizeLoneSurrogates(kindVal));
+          }
+          if (typeof methodVal === 'string') {
+            setOwnProperty(
+              cleanPt,
+              'method',
+              sanitizeLoneSurrogates(methodVal)
+            );
+          }
+          if (typeof criterionKeyVal === 'string' || criterionKeyVal === null) {
+            setOwnProperty(
+              cleanPt,
+              'criterion_key',
+              typeof criterionKeyVal === 'string'
+                ? sanitizeLoneSurrogates(criterionKeyVal)
+                : null
+            );
+          }
+          appendItem(collected, cleanPt);
+        }
+      });
+      safePoints = collected;
+    }
+  }
   const depth: ReviewDepthAxis = reviewDepth({
     comment,
-    verdict: reviewText?.verdict,
-    points: reviewText?.points ?? undefined,
-    reviewerType: review.reviewer_type,
-    flagCategory: review.flag_category,
+    verdict: safeVerdictText,
+    points: safePoints,
+    reviewerType: typeof reviewerType === 'string' ? reviewerType : undefined,
+    flagCategory: typeof flagCategory === 'string' ? flagCategory : undefined,
   });
 
   const A =
@@ -476,7 +714,7 @@ export function evaluateReviewTrustAssessment(
   }
 
   // 4. Axis D: Reviewer credibility
-  const D = review.reviewer_type === 'expert' ? 1.3 : 1.0;
+  const D = reviewerType === 'expert' ? 1.3 : 1.0;
 
   // 5. Axis E: Context & routing
   const routesTo: 'product' | 'merchant' = shippingOnly
@@ -485,17 +723,24 @@ export function evaluateReviewTrustAssessment(
   const E = shippingOnly ? 0 : 1.0;
 
   // 6. Axis F: Community signal
-  const upvotes = toSafeNonNegativeVoteCount(review.upvotes);
-  const downvotes = toSafeNonNegativeVoteCount(review.downvotes);
-  const reports = toSafeNonNegativeVoteCount(review.report_count);
+  const upvotes = toSafeNonNegativeVoteCount(safeOwnProp(review, 'upvotes'));
+  const downvotes = toSafeNonNegativeVoteCount(
+    safeOwnProp(review, 'downvotes')
+  );
+  const reports = toSafeNonNegativeVoteCount(
+    safeOwnProp(review, 'report_count')
+  );
   const netPos = Math.max(0, upvotes - downvotes);
   const netNeg = Math.max(0, downvotes - upvotes);
   const rawF = 1 + 0.45 * Math.log(1 + netPos) - 0.3 * netNeg - 0.35 * reports;
-  const F = Number(Math.max(0.1, Math.min(2.0, rawF)).toFixed(2));
+  const F = normalizeZero(
+    Number(Math.max(0.1, Math.min(2.0, rawF)).toFixed(2))
+  );
 
+  const includeInRating = Boolean(safeOwnProp(review, 'include_in_rating'));
   let gate: 0 | 1 = 1;
   let gateReason: string | undefined;
-  if (!review.include_in_rating || A === 0 || B === 0 || C === 0 || E === 0) {
+  if (!includeInRating || A === 0 || B === 0 || C === 0 || E === 0) {
     gate = 0;
     if (E === 0) {
       gateReason = 'shipping_only_routed_to_merchant';
@@ -510,11 +755,14 @@ export function evaluateReviewTrustAssessment(
     }
   }
 
-  const baseWeight = gate === 0 ? 0 : Number((A * B * C * D * E).toFixed(4));
+  const baseWeight =
+    gate === 0 ? 0 : normalizeZero(Number((A * B * C * D * E).toFixed(4)));
   const weight =
     gate === 0
       ? 0
-      : Number(Math.max(0, Math.min(3.0, baseWeight * F)).toFixed(2));
+      : normalizeZero(
+          Number(Math.max(0, Math.min(3.0, baseWeight * F)).toFixed(2))
+        );
 
   let explanationKind: ReviewWeightExplanationKind;
   let explanationVi: string;
@@ -603,45 +851,42 @@ export function computeCombinedDualScore(params: {
   userConfidence: number;
   fallbackAverage?: number;
 }): CombinedDualScoreResult {
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? params
-      : ({} as typeof params);
-  const {
-    userScore,
-    expertScore,
-    userConfidence,
-    fallbackAverage = 0,
-  } = safeParams;
+  const safeParams = isPlainRecord(params) ? params : null;
+  const userScore = safeOwnProp(safeParams, 'userScore');
+  const expertScore = safeOwnProp(safeParams, 'expertScore');
+  const userConfidence = safeOwnProp(safeParams, 'userConfidence');
+  const fallbackAverage = safeOwnProp(safeParams, 'fallbackAverage');
   const safeUser =
     typeof userScore === 'number' &&
     Number.isFinite(userScore) &&
     userScore > 0 &&
     userScore <= 10
-      ? userScore
+      ? normalizeZero(userScore)
       : null;
   const safeExpert =
     typeof expertScore === 'number' &&
     Number.isFinite(expertScore) &&
     expertScore > 0 &&
     expertScore <= 10
-      ? expertScore
+      ? normalizeZero(expertScore)
       : null;
   const safeConfidence =
     typeof userConfidence === 'number' && Number.isFinite(userConfidence)
-      ? Math.max(0, Math.min(1, userConfidence))
+      ? normalizeZero(Math.max(0, Math.min(1, userConfidence)))
       : 0;
   const safeFallback =
     typeof fallbackAverage === 'number' &&
     Number.isFinite(fallbackAverage) &&
     fallbackAverage > 0 &&
     fallbackAverage <= 10
-      ? fallbackAverage
+      ? normalizeZero(fallbackAverage)
       : 0;
 
   if (safeUser !== null && safeExpert !== null && safeConfidence >= 0.6) {
     return {
-      overall: Number((safeUser * 0.6 + safeExpert * 0.4).toFixed(2)),
+      overall: normalizeZero(
+        Number((safeUser * 0.6 + safeExpert * 0.4).toFixed(2))
+      ),
       isBlended: true,
       blendMode: 'blended',
       blendFormulaNoteVi: '60% người dùng · 40% chuyên gia',
@@ -650,7 +895,7 @@ export function computeCombinedDualScore(params: {
 
   if (safeUser !== null && safeExpert !== null && safeConfidence < 0.6) {
     return {
-      overall: Number(safeExpert.toFixed(2)),
+      overall: normalizeZero(Number(safeExpert.toFixed(2))),
       isBlended: false,
       blendMode: 'separate_low_confidence',
       blendFormulaNoteVi: 'Hiển thị riêng (gộp 60/40 khi đủ dữ liệu)',
@@ -659,7 +904,7 @@ export function computeCombinedDualScore(params: {
 
   if (safeUser !== null) {
     return {
-      overall: Number(safeUser.toFixed(2)),
+      overall: normalizeZero(Number(safeUser.toFixed(2))),
       isBlended: false,
       blendMode: 'user_only',
       blendFormulaNoteVi: '100% điểm người dùng',
@@ -668,7 +913,7 @@ export function computeCombinedDualScore(params: {
 
   if (safeExpert !== null) {
     return {
-      overall: Number(safeExpert.toFixed(2)),
+      overall: normalizeZero(Number(safeExpert.toFixed(2))),
       isBlended: false,
       blendMode: 'expert_only',
       blendFormulaNoteVi: '100% điểm chuyên gia',
@@ -676,7 +921,7 @@ export function computeCombinedDualScore(params: {
   }
 
   return {
-    overall: Number(safeFallback.toFixed(2)),
+    overall: normalizeZero(Number(safeFallback.toFixed(2))),
     isBlended: false,
     blendMode: 'insufficient_data',
     blendFormulaNoteVi: 'Chưa đủ dữ liệu',
@@ -704,36 +949,30 @@ export function detectStarDistributionAnomaly(
   let fiveStarCount = 0;
   let criticalStarCount = 0;
   let shallowOrFlaggedFiveStar = 0;
-  const safeReviews = Array.isArray(reviews) ? reviews : [];
 
-  for (const r of safeReviews) {
-    if (
-      !r ||
-      typeof r !== 'object' ||
-      Array.isArray(r) ||
-      typeof r.rating_star === 'boolean'
-    ) {
-      continue;
-    }
-    const rawStar = Number(r.rating_star);
-    if (!Number.isFinite(rawStar)) continue;
+  forEachDenseArrayItem(reviews, (r) => {
+    if (!isPlainRecord(r)) return;
+    const rawStarVal = safeOwnProp(r, 'rating_star');
+    if (typeof rawStarVal === 'boolean') return;
+    const rawStar = parseFiniteNumericSpec(rawStarVal);
+    if (!Number.isFinite(rawStar)) return;
     const star = Math.round(rawStar);
-    if (star < 1 || star > 5) continue;
+    if (star < 1 || star > 5) return;
     ratedCount += 1;
-    const text = (typeof r.comment === 'string' ? r.comment : '').trim();
+    const text = safeString(safeOwnProp(r, 'comment')).trim();
     if (star === 5) {
       fiveStarCount += 1;
       if (
         text.length < 25 ||
         REVIEW_PLATFORM_LABEL_RE.test(text) ||
-        r.flag_category !== 'authentic'
+        safeOwnProp(r, 'flag_category') !== 'authentic'
       ) {
         shallowOrFlaggedFiveStar += 1;
       }
     } else if (star <= 3) {
       criticalStarCount += 1;
     }
-  }
+  });
 
   if (ratedCount < 5) {
     return {
@@ -744,10 +983,14 @@ export function detectStarDistributionAnomaly(
     };
   }
 
-  const fiveStarRatioPct = Math.round((fiveStarCount / ratedCount) * 100);
+  const fiveStarRatioPct = normalizeZero(
+    Math.round((fiveStarCount / ratedCount) * 100)
+  );
   const lowEffortOrSeedingRatioPct =
     fiveStarCount > 0
-      ? Math.round((shallowOrFlaggedFiveStar / fiveStarCount) * 100)
+      ? normalizeZero(
+          Math.round((shallowOrFlaggedFiveStar / fiveStarCount) * 100)
+        )
       : 0;
 
   const isAnomalous =
@@ -782,17 +1025,17 @@ export function computeJReviewsWeight(params: {
   verdict?: string | null;
   includeInRating?: boolean;
 }): number {
-  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+  if (!isPlainRecord(params)) {
     return 0;
   }
-  const {
-    upvotes,
-    downvotes,
-    reports,
-    flagCategory,
-    verdict = 'authentic',
-    includeInRating = true,
-  } = params;
+  const upvotes = safeOwnProp(params, 'upvotes');
+  const downvotes = safeOwnProp(params, 'downvotes');
+  const reports = safeOwnProp(params, 'reports');
+  const flagCategory = safeOwnProp(params, 'flagCategory');
+  const rawVerdict = safeOwnProp(params, 'verdict');
+  const verdict = rawVerdict === undefined ? 'authentic' : rawVerdict;
+  const rawInclude = safeOwnProp(params, 'includeInRating');
+  const includeInRating = rawInclude === undefined ? true : Boolean(rawInclude);
 
   if (
     !includeInRating ||
@@ -819,7 +1062,9 @@ export function computeJReviewsWeight(params: {
   }
 
   weight -= safeReports * 0.35;
-  return Math.round(Math.max(0, Math.min(3.0, weight)) * 100) / 100;
+  return normalizeZero(
+    Math.round(Math.max(0, Math.min(3.0, weight)) * 100) / 100
+  );
 }
 
 export type BayesianConfidenceTier =
@@ -853,22 +1098,15 @@ export function computeBayesianRatingSummary(
 ): BayesianRatingSummary {
   let effectiveWeightSum = 0;
   let weightedStarSum = 0;
-  const safeReviews = Array.isArray(reviews) ? reviews : [];
 
-  for (const r of safeReviews) {
-    if (
-      !r ||
-      typeof r !== 'object' ||
-      Array.isArray(r) ||
-      !r.include_in_rating
-    ) {
-      continue;
+  forEachDenseArrayItem(reviews, (r) => {
+    if (!isPlainRecord(r) || !safeOwnProp(r, 'include_in_rating')) {
+      return;
     }
-    const rawW =
-      typeof r.helpfulness_weight === 'number'
-        ? r.helpfulness_weight
-        : Number.NaN;
-    const star = typeof r.rating_star === 'number' ? r.rating_star : Number.NaN;
+    const rawWeightVal = safeOwnProp(r, 'helpfulness_weight');
+    const rawW = typeof rawWeightVal === 'number' ? rawWeightVal : Number.NaN;
+    const rawStarVal = safeOwnProp(r, 'rating_star');
+    const star = typeof rawStarVal === 'number' ? rawStarVal : Number.NaN;
     if (
       Number.isFinite(rawW) &&
       rawW > 0 &&
@@ -880,16 +1118,19 @@ export function computeBayesianRatingSummary(
       effectiveWeightSum += w;
       weightedStarSum += w * star;
     }
-  }
+  });
 
-  effectiveWeightSum = Math.round(effectiveWeightSum * 100) / 100;
+  effectiveWeightSum = normalizeZero(
+    Math.round(effectiveWeightSum * 100) / 100
+  );
 
   if (effectiveWeightSum <= 0) {
     const safeFallback =
+      typeof fallbackWeightedRating === 'number' &&
       Number.isFinite(fallbackWeightedRating) &&
       fallbackWeightedRating > 0 &&
       fallbackWeightedRating <= 5
-        ? Math.round(fallbackWeightedRating * 100) / 100
+        ? normalizeZero(Math.round(fallbackWeightedRating * 100) / 100)
         : 0;
     return {
       bayesianRating: safeFallback,
@@ -901,18 +1142,21 @@ export function computeBayesianRatingSummary(
     };
   }
 
-  const rawWeightedMean =
-    Math.round((weightedStarSum / effectiveWeightSum) * 100) / 100;
-  const bayesianRating =
+  const rawWeightedMean = normalizeZero(
+    Math.round((weightedStarSum / effectiveWeightSum) * 100) / 100
+  );
+  const bayesianRating = normalizeZero(
     Math.round(
       ((BAYESIAN_PRIOR_K * BAYESIAN_PRIOR_MEAN + weightedStarSum) /
         (BAYESIAN_PRIOR_K + effectiveWeightSum)) *
         100
-    ) / 100;
-  const confidenceRatio =
+    ) / 100
+  );
+  const confidenceRatio = normalizeZero(
     Math.round(
       (effectiveWeightSum / (effectiveWeightSum + BAYESIAN_PRIOR_K)) * 100
-    ) / 100;
+    ) / 100
+  );
 
   let confidenceTier: BayesianConfidenceTier = 'insufficient_data';
   let tierLabelVi = 'Ít mẫu kiểm chứng, điểm đã được điều chỉnh';
@@ -1001,14 +1245,11 @@ export interface RawMerchantSafeRow {
 }
 
 export function getCategoryRouteHref(slug: string): string {
-  const safeSlug =
-    typeof slug === 'string'
-      ? slug
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-          .slice(0, 128)
-      : '';
+  const safeSlug = safeString(slug)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 128);
   if (!safeSlug) {
     return '/smartphones';
   }
@@ -1057,6 +1298,10 @@ export const KNOWN_LOCAL_DEVICE_IMAGES = new Set<string>([
   'xiaomi-pad-7-pro-256gb',
 ]);
 
+const SITE_RELATIVE_IMAGE_PATH_RE = /^\/(?!\/)\S+$/;
+const ABSOLUTE_OR_PROTOCOL_REL_IMAGE_RE =
+  /^(?:https?:)?\/\/[^\s/?#]+(?:[/?#]\S*)?$/i;
+
 /**
  * Whether a stored image entry can be used as an `src`: an absolute
  * http(s) URL, a protocol-relative URL or a site path. Crawled rows can hold
@@ -1064,14 +1309,21 @@ export const KNOWN_LOCAL_DEVICE_IMAGES = new Set<string>([
  * (DOS/Rate#810).
  */
 export function isImageUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 2048 || /[\s\p{Cc}]/u.test(trimmed))
+  if (typeof value !== 'string' || HAS_LONE_SURROGATE_RE.test(value)) {
     return false;
-  if (/^\/(?!\/)\S+$/.test(trimmed)) {
+  }
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 2048 ||
+    HAS_WHITESPACE_OR_CONTROL_RE.test(trimmed)
+  ) {
+    return false;
+  }
+  if (SITE_RELATIVE_IMAGE_PATH_RE.test(trimmed)) {
     return !trimmed.includes('..') && !trimmed.includes('\\');
   }
-  if (!/^(?:https?:)?\/\/[^\s/?#]+(?:[/?#]\S*)?$/i.test(trimmed)) return false;
+  if (!ABSOLUTE_OR_PROTOCOL_REL_IMAGE_RE.test(trimmed)) return false;
   try {
     const parsed = new URL(
       trimmed.startsWith('//') ? `https:${trimmed}` : trimmed
@@ -1101,9 +1353,13 @@ export function isImageUrl(value: unknown): value is string {
 export function usableImageUrls(
   images: readonly unknown[] | null | undefined
 ): string[] {
-  return (Array.isArray(images) ? images : [])
-    .filter(isImageUrl)
-    .map((url) => url.trim());
+  const out: string[] = [];
+  forEachDenseArrayItem(images, (item) => {
+    if (isImageUrl(item)) {
+      appendItem(out, item.trim());
+    }
+  });
+  return out;
 }
 
 /**
@@ -1112,27 +1368,31 @@ export function usableImageUrls(
  * host in `REVIEW_IMAGE_HOST_ALLOWLIST` (others are dropped), deduplicated by normalized href, capped at `REVIEW_IMAGES_MAX` (6).
  */
 export function sanitizeReviewImages(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   const seen = new Set<string>();
-  const scanCap = Math.min(raw.length, 100);
-  for (let i = 0; i < scanCap && out.length < REVIEW_IMAGES_MAX; i += 1) {
-    const entry = raw[i];
-    if (typeof entry !== 'string') continue;
+  let scanned = 0;
+  forEachDenseArrayItem(raw, (entry) => {
+    if (scanned >= 100 || out.length >= REVIEW_IMAGES_MAX) {
+      return false;
+    }
+    scanned += 1;
+    if (typeof entry !== 'string' || HAS_LONE_SURROGATE_RE.test(entry)) {
+      return;
+    }
     const trimmed = entry.trim();
     if (
       !trimmed ||
       trimmed.length > 2048 ||
-      /[\s\p{Cc}]/u.test(trimmed) ||
+      HAS_WHITESPACE_OR_CONTROL_RE.test(trimmed) ||
       trimmed.slice(0, 8).toLowerCase() !== 'https://'
     ) {
-      continue;
+      return;
     }
     try {
       const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'https:') continue;
-      if (parsed.username !== '' || parsed.password !== '') continue;
-      if (parsed.port !== '' && parsed.port !== '443') continue;
+      if (parsed.protocol !== 'https:') return;
+      if (parsed.username !== '' || parsed.password !== '') return;
+      if (parsed.port !== '' && parsed.port !== '443') return;
       const host = parsed.hostname.toLowerCase();
       if (
         !host ||
@@ -1140,16 +1400,16 @@ export function sanitizeReviewImages(raw: unknown): string[] {
         host.endsWith('.') ||
         host.includes('..')
       ) {
-        continue;
+        return;
       }
-      if (!isAllowedReviewImageHost(host)) continue;
-      if (seen.has(parsed.href)) continue;
+      if (!isAllowedReviewImageHost(host)) return;
+      if (seen.has(parsed.href)) return;
       seen.add(parsed.href);
-      out.push(parsed.href);
+      appendItem(out, parsed.href);
     } catch {
       // Drop unparseable URLs
     }
-  }
+  });
   return out;
 }
 
@@ -1157,7 +1417,14 @@ export function sanitizeReviewImages(raw: unknown): string[] {
 export function firstImageUrl(
   images: readonly unknown[] | null | undefined
 ): string | null {
-  return usableImageUrls(images)[0] ?? null;
+  let found: string | null = null;
+  forEachDenseArrayItem(images, (item) => {
+    if (isImageUrl(item)) {
+      found = item.trim();
+      return false;
+    }
+  });
+  return found;
 }
 
 /** A product's thumbnail if usable, else its first usable stored image. */
@@ -1165,14 +1432,25 @@ export function productImageUrl(product: {
   readonly thumbnail?: string | null;
   readonly images?: readonly unknown[] | null;
 }): string | null {
-  if (!product || typeof product !== 'object' || Array.isArray(product)) {
+  if (!isPlainRecord(product)) {
     return null;
   }
-  return firstImageUrl([
-    product.thumbnail,
-    ...(Array.isArray(product.images) ? product.images : []),
-  ]);
+  const thumbnail = safeOwnProp(product, 'thumbnail');
+  if (isImageUrl(thumbnail)) {
+    return thumbnail.trim();
+  }
+  return firstImageUrl(
+    safeOwnProp(product, 'images') as readonly unknown[] | null | undefined
+  );
 }
+
+const FPTSHOP_THUMBOR_PATH_RE =
+  /^\/unsafe\/(?:-?\d*x-?\d*\/)?(?:filters:[^/]*\/)?(.+)$/;
+const FPTSHOP_THUMBOR_OPTION_RE =
+  /^(?:(?:adaptive-|full-)?fit-in|smart|trim(?::[^/]*)?|meta|left|right|center|top|middle|bottom|-?\d*x-?\d*|\d+x\d+:\d+x\d+|filters:[^/]*)(?:\/|$)/;
+const CELLPHONES_MEDIA_PATH_RE = /^\/(?:\d+x\d*\/|x\/)?(media\/(?!\/).+)$/;
+const THUMBOR_FILTERS_SEGMENT_RE = /\/filters:([^/]*)\//;
+const THUMBOR_SAFE_FILTER_RE = /^(?:format|quality)\(/i;
 
 /**
  * A store CDN image at about the width it is shown (DOS/Rate#1328). The two
@@ -1186,40 +1464,41 @@ export function sizedStoreImageUrl(
   url: string | null | undefined,
   width: number
 ): string | null {
-  if (typeof url !== 'string' || !url) return url ?? null;
-  const w = Math.min(1024, Math.max(32, Math.round(Number(width) || 0)));
+  if (typeof url !== 'string') return null;
+  if (!url) return '';
+  const cleanUrl = sanitizeLoneSurrogates(url);
+  if (!cleanUrl) return '';
+  const safeWidth =
+    typeof width === 'number' && Number.isFinite(width) ? width : 0;
+  const w = Math.min(1024, Math.max(32, Math.round(safeWidth)));
   let parsed: URL;
   try {
-    parsed = new URL(url);
+    parsed = new URL(cleanUrl);
   } catch {
-    return url;
+    return cleanUrl;
   }
-  if (parsed.protocol !== 'https:') return url;
+  if (parsed.protocol !== 'https:') return cleanUrl;
   if (parsed.hostname === 'cdn2.fptshop.com.vn') {
     // Only the plain form `/unsafe/[WxH/][filters:.../]image` is rewritten.
     // Other Thumbor options (fit-in, smart, trim, crop, align, meta) would be
     // read as part of the image path, so those URLs are left as they are.
-    const m = /^\/unsafe\/(?:-?\d*x-?\d*\/)?(?:filters:[^/]*\/)?(.+)$/.exec(
-      parsed.pathname
-    );
-    if (!m?.[1]) return url;
-    if (
-      /^(?:(?:adaptive-|full-)?fit-in|smart|trim(?::[^/]*)?|meta|left|right|center|top|middle|bottom|-?\d*x-?\d*|\d+x\d+:\d+x\d+|filters:[^/]*)(?:\/|$)/.test(
-        m[1]
-      )
-    ) {
-      return url;
+    const m = FPTSHOP_THUMBOR_PATH_RE.exec(parsed.pathname);
+    if (!m?.[1]) return cleanUrl;
+    if (FPTSHOP_THUMBOR_OPTION_RE.test(m[1])) {
+      return cleanUrl;
     }
     parsed.pathname = `/unsafe/${w}x0/filters:format(webp)/${m[1]}`;
     return parsed.toString();
   }
   if (parsed.hostname === 'cdn2.cellphones.com.vn') {
-    const m = /^\/(?:\d+x\d*\/)?(media\/.+)$/.exec(parsed.pathname);
-    if (!m) return url;
+    // `/x/media/catalog/product/<f>` is the full-size path the CDN serves since it moved the files
+    // (DOS/Rate#3163); `/x/media//<f>` (the og:image spelling) is dead and is never sized.
+    const m = CELLPHONES_MEDIA_PATH_RE.exec(parsed.pathname);
+    if (!m) return cleanUrl;
     parsed.pathname = `/${w}x/${m[1]}`;
     return parsed.toString();
   }
-  return url;
+  return cleanUrl;
 }
 
 /**
@@ -1241,7 +1520,9 @@ const CELLPHONES_SRCSET_WIDTHS = [200, 400, 600] as const;
 export function storeImageSrcSet(
   url: string | null | undefined
 ): string | null {
-  if (typeof url !== 'string' || !url) return null;
+  if (typeof url !== 'string' || !url || HAS_LONE_SURROGATE_RE.test(url)) {
+    return null;
+  }
   let host: string;
   let path: string;
   try {
@@ -1251,21 +1532,31 @@ export function storeImageSrcSet(
   }
   // A thumbor filter other than format or quality (rotate, crop, fill...)
   // changes the picture, and the resize drops it: keep such a URL whole.
-  const filters = /\/filters:([^/]*)\//.exec(path)?.[1];
-  if (
-    filters &&
-    filters.split(':').some((filter) => !/^(?:format|quality)\(/i.test(filter))
-  )
-    return null;
+  const filters = THUMBOR_FILTERS_SEGMENT_RE.exec(path)?.[1];
+  if (filters) {
+    const filterParts = filters.split(':');
+    for (let i = 0; i < filterParts.length; i += 1) {
+      if (!THUMBOR_SAFE_FILTER_RE.test(filterParts[i]!)) {
+        return null;
+      }
+    }
+  }
   const widths =
     host === 'cdn2.cellphones.com.vn'
       ? CELLPHONES_SRCSET_WIDTHS
       : STORE_IMAGE_SRCSET_WIDTHS;
-  const sized = widths.map((w) => sizedStoreImageUrl(url, w) ?? url);
+  const entries: string[] = [];
+  let changed = false;
+  for (let i = 0; i < widths.length; i += 1) {
+    const w = widths[i]!;
+    const sizedUrl: string = sizedStoreImageUrl(url, w) ?? url;
+    if (sizedUrl !== url) changed = true;
+    appendItem(entries, `${sizedUrl} ${w}w`);
+  }
   // A URL the CDN cannot resize comes back unchanged at every width; one
   // already at one of these widths ("/200x/") changes at the others.
-  if (sized.every((sizedUrl) => sizedUrl === url)) return null;
-  return sized.map((sizedUrl, i) => `${sizedUrl} ${widths[i]}w`).join(', ');
+  if (!changed) return null;
+  return entries.join(', ');
 }
 
 export function resolveProductImageUrl(
@@ -1280,42 +1571,34 @@ export function resolveProductImageUrl(
     | null,
   fallbackUrl?: string | null
 ): string | null {
-  if (
-    slugOrProduct &&
-    typeof slugOrProduct === 'object' &&
-    !Array.isArray(slugOrProduct)
-  ) {
-    const slug =
-      typeof slugOrProduct.slug === 'string'
-        ? slugOrProduct.slug
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .toLowerCase()
-        : '';
+  const safeFallback = isImageUrl(fallbackUrl) ? fallbackUrl.trim() : null;
+  if (isPlainRecord(slugOrProduct)) {
+    const slug = safeString(safeOwnProp(slugOrProduct, 'slug'))
+      .replace(CONTROL_CHARS_RE, '')
+      .trim()
+      .toLowerCase();
     if (slug && KNOWN_LOCAL_DEVICE_IMAGES.has(slug)) {
       return `/img/devices/${slug}.jpg`;
     }
     // Stored thumbnails and listing images can be junk such as
     // "[object Object]" (DOS/Rate#810).
+    const thumb = safeOwnProp(slugOrProduct, 'thumbnail');
+    if (isImageUrl(thumb)) return thumb.trim();
     return (
-      firstImageUrl([slugOrProduct.thumbnail]) ||
       firstImageUrl(
-        Array.isArray(slugOrProduct.images) ? slugOrProduct.images : null
-      ) ||
-      firstImageUrl([fallbackUrl])
+        safeOwnProp(slugOrProduct, 'images') as
+          readonly unknown[] | null | undefined
+      ) || safeFallback
     );
   }
-  const cleanStringSlug =
-    typeof slugOrProduct === 'string'
-      ? slugOrProduct
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-      : '';
+  const cleanStringSlug = safeString(slugOrProduct)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .toLowerCase();
   if (cleanStringSlug && KNOWN_LOCAL_DEVICE_IMAGES.has(cleanStringSlug)) {
     return `/img/devices/${cleanStringSlug}.jpg`;
   }
-  return firstImageUrl([fallbackUrl]);
+  return safeFallback;
 }
 
 export type CanonicalCategorySlug =
@@ -1660,8 +1943,21 @@ export function isCategoryVisibleInDirectory(
   productCount: number,
   activeSlug?: string | null
 ): boolean {
-  if (productCount > 0) return true;
-  if (activeSlug && slug === activeSlug) return true;
+  if (
+    typeof productCount === 'number' &&
+    Number.isFinite(productCount) &&
+    productCount > 0
+  ) {
+    return true;
+  }
+  if (
+    typeof slug === 'string' &&
+    typeof activeSlug === 'string' &&
+    activeSlug.length > 0 &&
+    slug === activeSlug
+  ) {
+    return true;
+  }
   return isCoreTechCategorySlug(slug);
 }
 
@@ -1681,47 +1977,53 @@ export function resolveListingPriceCurrency(options: {
     { currency?: string | null } | null | undefined
   > | null;
 }): 'VND' | 'PCT' {
-  if (typeof options.currency === 'string' && options.currency.trim()) {
-    return options.currency.trim().toUpperCase() === 'PCT' ? 'PCT' : 'VND';
+  if (!isPlainRecord(options)) {
+    return listingCurrencyForCategory(null);
   }
-  if (Array.isArray(options.offers)) {
-    for (const offer of options.offers) {
-      if (typeof offer?.currency === 'string' && offer.currency.trim()) {
-        return offer.currency.trim().toUpperCase() === 'PCT' ? 'PCT' : 'VND';
-      }
+  const ownCurrency = safeString(safeOwnProp(options, 'currency')).trim();
+  if (ownCurrency) {
+    return ownCurrency.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
+  }
+  let offerCurrency: 'VND' | 'PCT' | null = null;
+  forEachDenseArrayItem(safeOwnProp(options, 'offers'), (offer) => {
+    if (!isPlainRecord(offer)) return;
+    const cur = safeString(safeOwnProp(offer, 'currency')).trim();
+    if (cur) {
+      offerCurrency = cur.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
+      return false;
     }
+  });
+  if (offerCurrency) {
+    return offerCurrency;
   }
-  const ownMeta =
-    options.metadata &&
-    typeof options.metadata === 'object' &&
-    !Array.isArray(options.metadata)
-      ? (options.metadata as Record<string, unknown>)
-      : null;
-  const masterMeta =
-    options.master?.metadata &&
-    typeof options.master.metadata === 'object' &&
-    !Array.isArray(options.master.metadata)
-      ? (options.master.metadata as Record<string, unknown>)
-      : null;
-  const metaCurrency = ownMeta?.currency ?? masterMeta?.currency;
-  if (typeof metaCurrency === 'string' && metaCurrency.trim()) {
-    return metaCurrency.trim().toUpperCase() === 'PCT' ? 'PCT' : 'VND';
+  const rawOwnMeta = safeOwnProp(options, 'metadata');
+  const ownMeta = isPlainRecord(rawOwnMeta) ? rawOwnMeta : null;
+  const rawMaster = safeOwnProp(options, 'master');
+  const safeMaster = isPlainRecord(rawMaster) ? rawMaster : null;
+  const rawMasterMeta = safeOwnProp(safeMaster, 'metadata');
+  const masterMeta = isPlainRecord(rawMasterMeta) ? rawMasterMeta : null;
+  const ownMetaCurrency = safeOwnProp(ownMeta, 'currency');
+  const masterMetaCurrency = safeOwnProp(masterMeta, 'currency');
+  const metaCurrency = ownMetaCurrency ?? masterMetaCurrency;
+  const cleanMetaCurrency = safeString(metaCurrency).trim();
+  if (cleanMetaCurrency) {
+    return cleanMetaCurrency.toUpperCase() === 'PCT' ? 'PCT' : 'VND';
   }
+  const rawCategorySlug = safeOwnProp(options, 'categorySlug');
+  const cleanCategorySlug = safeString(rawCategorySlug).trim();
+  const rawMasterSpecs = safeOwnProp(safeMaster, 'specifications');
+  const masterSpecs = isPlainRecord(rawMasterSpecs) ? rawMasterSpecs : null;
   const resolvedCategorySlug =
-    options.categorySlug ||
-    (options.master
+    cleanCategorySlug ||
+    (safeMaster
       ? getMasterProductCategorySlug({
-          slug: options.master.slug ?? '',
-          name: options.master.name,
-          model: options.master.model,
-          category_id: options.master.category_id,
+          slug: safeString(safeOwnProp(safeMaster, 'slug')),
+          name: safeString(safeOwnProp(safeMaster, 'name')) || null,
+          model: safeString(safeOwnProp(safeMaster, 'model')) || null,
+          category_id:
+            safeString(safeOwnProp(safeMaster, 'category_id')) || null,
           metadata: masterMeta,
-          specifications:
-            options.master.specifications &&
-            typeof options.master.specifications === 'object' &&
-            !Array.isArray(options.master.specifications)
-              ? (options.master.specifications as Record<string, unknown>)
-              : null,
+          specifications: masterSpecs,
         })
       : null);
   return listingCurrencyForCategory(resolvedCategorySlug);
@@ -1771,37 +2073,47 @@ function stripWebCameraLeadingRetailPrefix(text: string): string {
   return rest;
 }
 
+const WAVE_E6_CAMERA_WORD_RE = /(?<![\p{L}\d])camera(?![\p{L}\d])/iu;
+
 function hasWebNonMonitorCameraMention(text: string): boolean {
-  if (!/(?<![\p{L}\d])camera(?![\p{L}\d])/iu.test(text)) return false;
+  if (!WAVE_E6_CAMERA_WORD_RE.test(text)) return false;
   if (WAVE_E6_MONITOR_NON_BUILT_IN_CAMERA_RE.test(text)) return true;
   return !WAVE_E6_MONITOR_BUILT_IN_CAMERA_ALLOW_RE.test(text);
 }
 
 function hasWebStandaloneMonitorCable(text: string): boolean {
   WAVE_E6_MONITOR_CABLE_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = WAVE_E6_MONITOR_CABLE_RE.exec(text)) !== null) {
-    const prefix = text.slice(Math.max(0, match.index - 24), match.index);
-    if (!WAVE_E6_INCLUDED_CABLE_PREFIX_RE.test(prefix)) {
-      return true;
+  try {
+    let match: RegExpExecArray | null;
+    while ((match = WAVE_E6_MONITOR_CABLE_RE.exec(text)) !== null) {
+      const prefix = text.slice(Math.max(0, match.index - 24), match.index);
+      if (!WAVE_E6_INCLUDED_CABLE_PREFIX_RE.test(prefix)) {
+        return true;
+      }
     }
+    return false;
+  } finally {
+    WAVE_E6_MONITOR_CABLE_RE.lastIndex = 0;
   }
-  return false;
 }
 
 function hasWebUnqualifiedLaptopToken(text: string): boolean {
   WAVE_E6_LAPTOP_WORD_RE.lastIndex = 0;
-  let match = WAVE_E6_LAPTOP_WORD_RE.exec(text);
-  if (!match) return false;
-  if (!WAVE_E6_PORTABLE_MONITOR_CUE_RE.test(text)) return true;
-  while (match !== null) {
-    const prefix = text.slice(Math.max(0, match.index - 32), match.index);
-    if (!WAVE_E6_PORTABLE_MONITOR_FOR_PREFIX_RE.test(prefix)) {
-      return true;
+  try {
+    let match = WAVE_E6_LAPTOP_WORD_RE.exec(text);
+    if (!match) return false;
+    if (!WAVE_E6_PORTABLE_MONITOR_CUE_RE.test(text)) return true;
+    while (match !== null) {
+      const prefix = text.slice(Math.max(0, match.index - 32), match.index);
+      if (!WAVE_E6_PORTABLE_MONITOR_FOR_PREFIX_RE.test(prefix)) {
+        return true;
+      }
+      match = WAVE_E6_LAPTOP_WORD_RE.exec(text);
     }
-    match = WAVE_E6_LAPTOP_WORD_RE.exec(text);
+    return false;
+  } finally {
+    WAVE_E6_LAPTOP_WORD_RE.lastIndex = 0;
   }
-  return false;
 }
 
 function hasWebNonMonitorLaptopMention(
@@ -1828,6 +2140,18 @@ function isWebBareStandaloneLens(
   );
 }
 
+function normalizeCanonicalCategoryHint(
+  hint: unknown
+): CanonicalCategorySlug | null {
+  if (typeof hint !== 'string') return null;
+  const cleaned = sanitizeLoneSurrogates(hint)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 64);
+  return isCanonicalCategorySlug(cleaned) ? cleaned : null;
+}
+
 export function getMasterProductCategorySlug(
   rawProduct: Pick<MasterProduct, 'slug'> & {
     name?: string | null;
@@ -1839,50 +2163,36 @@ export function getMasterProductCategorySlug(
   },
   categorySlugById?: ReadonlyMap<string, string>
 ): CanonicalCategorySlug {
-  const product = (
-    rawProduct && typeof rawProduct === 'object' && !Array.isArray(rawProduct)
-      ? rawProduct
-      : { slug: '' }
-  ) as typeof rawProduct;
+  const product = isPlainRecord(rawProduct) ? rawProduct : null;
+  const rawCategoryId = safeOwnProp(product, 'category_id');
   const catSlugFromMap =
-    product.category_id &&
-    categorySlugById &&
-    typeof categorySlugById.get === 'function'
-      ? categorySlugById.get(product.category_id)
+    typeof rawCategoryId === 'string' && rawCategoryId.length > 0
+      ? safeMapGet(categorySlugById, rawCategoryId)
       : undefined;
-  const catSlugFromMeta =
-    typeof product.metadata?.category_slug === 'string'
-      ? product.metadata.category_slug
-      : undefined;
-  const catSlugFromSpecs =
-    product.specifications &&
-    typeof product.specifications === 'object' &&
-    !Array.isArray(product.specifications) &&
-    typeof (product.specifications as { category_slug?: unknown })
-      .category_slug === 'string'
-      ? (product.specifications as { category_slug: string }).category_slug
-      : undefined;
+  const rawMeta = safeOwnProp(product, 'metadata');
+  const catSlugFromMeta = safeOwnProp(rawMeta, 'category_slug');
+  const rawSpecs = safeOwnProp(product, 'specifications');
+  const catSlugFromSpecs = safeOwnProp(rawSpecs, 'category_slug');
   // Each hint trimmed and lower-cased, and the first canonical one wins, so
   // links, the sitemap and the category-path redirect agree (DOS/Rate#1366).
-  const resolvedCat = [catSlugFromMap, catSlugFromMeta, catSlugFromSpecs]
-    .map((hint) =>
-      typeof hint === 'string'
-        ? hint
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .toLowerCase()
-            .slice(0, 64)
-        : undefined
-    )
-    .find((hint) => isCanonicalCategorySlug(hint));
+  const resolvedCat =
+    normalizeCanonicalCategoryHint(catSlugFromMap) ??
+    normalizeCanonicalCategoryHint(catSlugFromMeta) ??
+    normalizeCanonicalCategoryHint(catSlugFromSpecs);
 
-  if (isCanonicalCategorySlug(resolvedCat)) {
+  if (resolvedCat) {
     return resolvedCat;
   }
 
-  const nameText = (product.name || '').normalize('NFC').toLowerCase();
-  const modelText = (product.model || '').normalize('NFC').toLowerCase();
-  const slugText = (product.slug || '').normalize('NFC').toLowerCase();
+  const nameText = safeString(safeOwnProp(product, 'name'))
+    .normalize('NFC')
+    .toLowerCase();
+  const modelText = safeString(safeOwnProp(product, 'model'))
+    .normalize('NFC')
+    .toLowerCase();
+  const slugText = safeString(safeOwnProp(product, 'slug'))
+    .normalize('NFC')
+    .toLowerCase();
   const haystack = `${nameText} ${modelText} ${slugText}`;
   const isNonCreditCardItem =
     /(?<![\p{L}\d])(?:thẻ\s*(?:quà\s*tặng|nhớ|sim|cào|điện\s*thoại|nạp|game|garena|zing|học|tên|nhân\s*viên|từ|thang\s*máy|giữ\s*xe|bảo\s*hành|thành\s*viên|hội\s*viên|tập|bài|đồ\s*chơi)|the\s*(?:qua\s*tang|nho|sim|cao|dien\s*thoai|nap|game|hoc|ten|nhan\s*vien|tu|bao\s*hanh|thanh\s*vien|hoi\s*vien|tap|bai)|gift\s*cards?|memory\s*cards?|micro\s*sd|sd(?:xc|hc)?\s*cards?|tf\s*cards?|cfexpress|sim\s*cards?|card\s*readers?|đầu\s*đọc\s*thẻ|dau\s*doc\s*the|ví\s*(?:đựng\s*thẻ|da|nam|nữ|card)|vi\s*(?:dung\s*the|da|nam|nu|card)|(?:bao|hộp|túi|ngăn|kẹp|dây\s*đeo)\s*(?:đựng\s*|bảo\s*vệ\s*|da\s*đựng\s*)?thẻ|(?:bao|hop|tui|kep|day\s*deo)\s*(?:dung\s*|bao\s*ve\s*)?the|ốp\s*lưng|op\s*lung|bóp|bop|miếng\s*dán|mieng\s*dan|sticker|skin\s*dán|máy\s*quẹt\s*thẻ|may\s*quet\s*the|card\s*holders?|rfid\s*(?:wallet|sleeve|blocker|holder)|chống\s*rfid|flash\s*cards?|bộ\s*thẻ|bo\s*the|(?:trả\s*góp|tra\s*gop|thanh\s*toán|thanh\s*toan|giảm\s*giá|giam\s*gia)\s*(?:\d+%\s*)?(?:(?:qua|bằng|bang|với|voi)\s+)?(?:thẻ\s*tín\s*dụng|the\s*tin\s*dung)|iphone|ipad|macbook|galaxy[\s-]*(?:s\d|z[\s-]*|a\d|m\d|tab|watch|buds)|điện[\s-]*thoại|laptop|máy[\s-]*tính|màn[\s-]*hình|man[\s-]*hinh|máy[\s-]*ảnh|may[\s-]*anh|camera|vps|hosting|tivi|tủ\s*lạnh|máy\s*giặt|điều\s*hòa|điều\s*hoà|máy\s*lạnh|máy\s*lọc\s*(?:không\s*)?khí|tai\s*nghe|airpods|apple\s*watch|smartwatch|đồng\s*hồ|smart\s*tv|oled\s*tv|qled\s*tv|xiaomi|redmi|poco|oppo|vivo|realme)(?![\p{L}\d])/iu.test(
@@ -2182,6 +2492,11 @@ function trimTrailingSlugSeparators(value: string): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
+const VALID_MASTER_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/;
+const RESERVED_SLUG_LITERAL_RE =
+  /^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i;
+const FOREIGN_CATEGORY_HREF_RE = /^\/[a-z-]+\/[^/]+$/;
+
 /**
  * Resolve the canonical product detail route (`/smartphones/[slug]`, `/tablets/[slug]`, `/laptops/[slug]`, `/smartwatches/[slug]`, or `/earbuds/[slug]`)
  * for a MasterProduct across all 5 categories.
@@ -2197,22 +2512,23 @@ export function getMasterProductHref(
   },
   categorySlugById?: ReadonlyMap<string, string>
 ): string {
-  const safeProduct =
-    product && typeof product === 'object' && !Array.isArray(product)
-      ? product
-      : ({ slug: '' } as Pick<MasterProduct, 'slug'>);
-  const catSlug = getMasterProductCategorySlug(safeProduct, categorySlugById);
-  const rawSlug =
-    typeof safeProduct.slug === 'string'
-      ? trimOuterSlashes(
-          safeProduct.slug.replace(/\p{Cc}+/gu, '').trim()
-        ).slice(0, 256)
-      : '';
+  const safeProduct = isPlainRecord(product) ? product : null;
+  const catSlug = getMasterProductCategorySlug(
+    (safeProduct ?? { slug: '' }) as Parameters<
+      typeof getMasterProductCategorySlug
+    >[0],
+    categorySlugById
+  );
+  const rawSlug = trimOuterSlashes(
+    safeString(safeOwnProp(safeProduct, 'slug'))
+      .replace(CONTROL_CHARS_RE, '')
+      .trim()
+  ).slice(0, 256);
   const safeSlug =
-    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/.test(rawSlug) &&
+    VALID_MASTER_SLUG_RE.test(rawSlug) &&
     !rawSlug.endsWith('.') &&
     !rawSlug.includes('..') &&
-    !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(rawSlug)
+    !RESERVED_SLUG_LITERAL_RE.test(rawSlug)
       ? rawSlug
       : '';
   return safeSlug
@@ -2228,14 +2544,11 @@ export function getMasterProductHref(
 export const categorySlugOnly = (
   value: Record<string, unknown> | null | undefined
 ): { category_slug: string } | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  if (typeof value.category_slug !== 'string') return null;
-  const slug = value.category_slug
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 64);
-  return isCanonicalCategorySlug(slug) ? { category_slug: slug } : null;
+  if (!isPlainRecord(value)) return null;
+  const slug = normalizeCanonicalCategoryHint(
+    safeOwnProp(value, 'category_slug')
+  );
+  return slug ? { category_slug: slug } : null;
 };
 
 /**
@@ -2251,8 +2564,10 @@ export function foreignCategoryProductHref(
   categorySlugById: ReadonlyMap<string, string>
 ): string | null {
   const href = getMasterProductHref(product, categorySlugById);
-  if (!/^\/[a-z-]+\/[^/]+$/.test(href)) return null;
-  return href.startsWith(`${categoryBasePath}/`) ? null : href;
+  if (!FOREIGN_CATEGORY_HREF_RE.test(href)) return null;
+  if (typeof categoryBasePath !== 'string') return href;
+  const cleanBase = sanitizeLoneSurrogates(categoryBasePath);
+  return href.startsWith(`${cleanBase}/`) ? null : href;
 }
 
 export interface MerchantListFilterParams {
@@ -2272,64 +2587,72 @@ export interface MerchantListFilterParams {
 function parseMerchantRiskBreakdownCandidate(
   raw: unknown
 ): MerchantRiskBreakdown | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return null;
   }
-  const obj = raw as Record<string, unknown>;
+  const rawTotal = safeOwnProp(raw, 'total_reviews');
   if (
-    typeof obj.total_reviews !== 'number' ||
-    !Number.isFinite(obj.total_reviews) ||
-    obj.total_reviews < 0
+    typeof rawTotal !== 'number' ||
+    !Number.isFinite(rawTotal) ||
+    rawTotal < 0
   ) {
     return null;
   }
-  const totalReviews = Math.round(obj.total_reviews);
+  const totalReviews = normalizeZero(Math.round(rawTotal));
+  const rawSeedingCount = safeOwnProp(raw, 'seeding_fake_count');
+  const rawSeedingRatio = safeOwnProp(raw, 'seeding_ratio');
   const seedingFakeCount =
-    typeof obj.seeding_fake_count === 'number' &&
-    Number.isFinite(obj.seeding_fake_count)
-      ? Math.max(0, Math.round(obj.seeding_fake_count))
-      : typeof obj.seeding_ratio === 'number' &&
-          Number.isFinite(obj.seeding_ratio)
-        ? Math.max(0, Math.round(totalReviews * obj.seeding_ratio))
+    typeof rawSeedingCount === 'number' && Number.isFinite(rawSeedingCount)
+      ? normalizeZero(Math.max(0, Math.round(rawSeedingCount)))
+      : typeof rawSeedingRatio === 'number' && Number.isFinite(rawSeedingRatio)
+        ? normalizeZero(Math.max(0, Math.round(totalReviews * rawSeedingRatio)))
         : 0;
+  const rawCoinCount = safeOwnProp(raw, 'coin_spam_count');
+  const rawCoinRatio = safeOwnProp(raw, 'coin_spam_ratio');
   const coinSpamCount =
-    typeof obj.coin_spam_count === 'number' &&
-    Number.isFinite(obj.coin_spam_count)
-      ? Math.max(0, Math.round(obj.coin_spam_count))
-      : typeof obj.coin_spam_ratio === 'number' &&
-          Number.isFinite(obj.coin_spam_ratio)
-        ? Math.max(0, Math.round(totalReviews * obj.coin_spam_ratio))
+    typeof rawCoinCount === 'number' && Number.isFinite(rawCoinCount)
+      ? normalizeZero(Math.max(0, Math.round(rawCoinCount)))
+      : typeof rawCoinRatio === 'number' && Number.isFinite(rawCoinRatio)
+        ? normalizeZero(Math.max(0, Math.round(totalReviews * rawCoinRatio)))
         : 0;
+  const rawSabotageCount = safeOwnProp(raw, 'sabotage_or_bombing_count');
+  const rawSabotageRatio = safeOwnProp(raw, 'sabotage_ratio');
   const sabotageOrBombingCount =
-    typeof obj.sabotage_or_bombing_count === 'number' &&
-    Number.isFinite(obj.sabotage_or_bombing_count)
-      ? Math.max(0, Math.round(obj.sabotage_or_bombing_count))
-      : typeof obj.sabotage_ratio === 'number' &&
-          Number.isFinite(obj.sabotage_ratio)
-        ? Math.max(0, Math.round(totalReviews * obj.sabotage_ratio))
+    typeof rawSabotageCount === 'number' && Number.isFinite(rawSabotageCount)
+      ? normalizeZero(Math.max(0, Math.round(rawSabotageCount)))
+      : typeof rawSabotageRatio === 'number' &&
+          Number.isFinite(rawSabotageRatio)
+        ? normalizeZero(
+            Math.max(0, Math.round(totalReviews * rawSabotageRatio))
+          )
         : 0;
+  const rawAuthenticCount = safeOwnProp(raw, 'authentic_count');
   const authenticCount =
-    typeof obj.authentic_count === 'number' &&
-    Number.isFinite(obj.authentic_count)
-      ? Math.max(0, Math.round(obj.authentic_count))
-      : Math.max(
-          0,
-          totalReviews -
-            seedingFakeCount -
-            coinSpamCount -
-            sabotageOrBombingCount
+    typeof rawAuthenticCount === 'number' && Number.isFinite(rawAuthenticCount)
+      ? normalizeZero(Math.max(0, Math.round(rawAuthenticCount)))
+      : normalizeZero(
+          Math.max(
+            0,
+            totalReviews -
+              seedingFakeCount -
+              coinSpamCount -
+              sabotageOrBombingCount
+          )
         );
   const flaggedTotal =
     coinSpamCount + seedingFakeCount + sabotageOrBombingCount;
+  const rawSuspiciousRatioPct = safeOwnProp(raw, 'suspicious_ratio_pct');
   const suspiciousRatioPct =
-    typeof obj.suspicious_ratio_pct === 'number' &&
-    Number.isFinite(obj.suspicious_ratio_pct)
-      ? Math.max(
-          0,
-          Math.min(100, Math.round(obj.suspicious_ratio_pct * 10) / 10)
+    typeof rawSuspiciousRatioPct === 'number' &&
+    Number.isFinite(rawSuspiciousRatioPct)
+      ? normalizeZero(
+          Math.max(
+            0,
+            Math.min(100, Math.round(rawSuspiciousRatioPct * 10) / 10)
+          )
         )
       : totalReviews > 0
-        ? Math.round((flaggedTotal / totalReviews) * 1000) / 10
+        ? normalizeZero(Math.round((flaggedTotal / totalReviews) * 1000) / 10)
         : 0;
 
   return {
@@ -2345,28 +2668,31 @@ function parseMerchantRiskBreakdownCandidate(
 export function extractPersistedBreakdown(
   m: Pick<RawMerchantSafeRow, 'review_risk_breakdown' | 'metadata'>
 ): MerchantRiskBreakdown | null {
-  if (!m || typeof m !== 'object' || Array.isArray(m)) {
+  if (!isPlainRecord(m)) {
     return null;
   }
   const fromTopLevel = parseMerchantRiskBreakdownCandidate(
-    m.review_risk_breakdown
+    safeOwnProp(m, 'review_risk_breakdown')
   );
   if (fromTopLevel) {
     return fromTopLevel;
   }
-  if (
-    m.metadata &&
-    typeof m.metadata === 'object' &&
-    !Array.isArray(m.metadata)
-  ) {
+  const meta = safeOwnProp(m, 'metadata');
+  if (isPlainRecord(meta)) {
     const fromMetaBreakdown = parseMerchantRiskBreakdownCandidate(
-      m.metadata.review_risk_breakdown
+      safeOwnProp(meta, 'review_risk_breakdown')
     );
     if (fromMetaBreakdown) {
       return fromMetaBreakdown;
     }
   }
   return null;
+}
+
+function safeFiniteNumberOr(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : fallback;
 }
 
 /**
@@ -2378,98 +2704,118 @@ export function filterAndSortMerchants(
   merchants: MerchantSummary[],
   params?: MerchantListFilterParams
 ): MerchantSummary[] {
-  if (!Array.isArray(merchants)) return [];
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? params
-      : undefined;
-  let results = merchants.filter((m): m is MerchantSummary =>
-    Boolean(m && typeof m === 'object' && !Array.isArray(m))
-  );
+  let results: MerchantSummary[] = [];
+  forEachDenseArrayItem(merchants, (m) => {
+    if (isPlainRecord(m)) {
+      appendItem(results, m as unknown as MerchantSummary);
+    }
+  });
+  const safeParams = isPlainRecord(params) ? params : null;
 
-  const cleanQ =
-    typeof safeParams?.q === 'string'
-      ? safeParams.q
-          .replace(/\p{Cc}+/gu, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 200)
-          .toLowerCase()
-      : '';
+  const rawQ = safeOwnProp(safeParams, 'q');
+  const cleanQ = safeString(rawQ)
+    .replace(CONTROL_CHARS_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200)
+    .toLowerCase();
+
   if (cleanQ) {
-    results = results.filter((m) => {
-      const name =
-        typeof m.name === 'string'
-          ? m.name
-              .replace(/\p{Cc}+/gu, ' ')
-              .replace(/\s+/g, ' ')
-              .toLowerCase()
-          : '';
-      const shopId =
-        typeof m.platform_shop_id === 'string'
-          ? m.platform_shop_id.replace(/\p{Cc}+/gu, '').toLowerCase()
-          : '';
-      const platform =
-        typeof m.platform === 'string'
-          ? m.platform.replace(/\p{Cc}+/gu, '').toLowerCase()
-          : '';
-      const slug =
-        typeof m.slug === 'string'
-          ? m.slug.replace(/\p{Cc}+/gu, '').toLowerCase()
-          : '';
-      return (
+    const filtered: MerchantSummary[] = [];
+    for (let i = 0; i < results.length; i += 1) {
+      const m = results[i]!;
+      const name = safeString(safeOwnProp(m, 'name'))
+        .replace(CONTROL_CHARS_RE, ' ')
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+      const shopId = safeString(safeOwnProp(m, 'platform_shop_id'))
+        .replace(CONTROL_CHARS_RE, '')
+        .toLowerCase();
+      const platform = safeString(safeOwnProp(m, 'platform'))
+        .replace(CONTROL_CHARS_RE, '')
+        .toLowerCase();
+      const slug = safeString(safeOwnProp(m, 'slug'))
+        .replace(CONTROL_CHARS_RE, '')
+        .toLowerCase();
+      if (
         name.includes(cleanQ) ||
         shopId.includes(cleanQ) ||
         platform.includes(cleanQ) ||
         (Boolean(slug) && slug.includes(cleanQ))
-      );
-    });
+      ) {
+        appendItem(filtered, m);
+      }
+    }
+    results = filtered;
   }
 
-  if (
-    typeof safeParams?.minTrust === 'number' &&
-    Number.isFinite(safeParams.minTrust)
-  ) {
-    const safeMinTrust = Math.max(0, Math.min(100, safeParams.minTrust));
+  const rawMinTrust = safeOwnProp(safeParams, 'minTrust');
+  if (typeof rawMinTrust === 'number' && Number.isFinite(rawMinTrust)) {
+    const safeMinTrust = Math.max(0, Math.min(100, rawMinTrust));
     // Any threshold, 0 included, needs a real score (DOS/Rate#1484).
-    results = results.filter(
-      (m) =>
-        typeof m.trust_score === 'number' &&
-        Number.isFinite(m.trust_score) &&
-        m.trust_score >= safeMinTrust
-    );
+    const filtered: MerchantSummary[] = [];
+    for (let i = 0; i < results.length; i += 1) {
+      const m = results[i]!;
+      const trustScore = safeOwnProp(m, 'trust_score');
+      if (
+        typeof trustScore === 'number' &&
+        Number.isFinite(trustScore) &&
+        trustScore >= safeMinTrust
+      ) {
+        appendItem(filtered, m);
+      }
+    }
+    results = filtered;
   }
 
-  if (safeParams?.sort) {
-    const safeNum = (v: unknown, fallback = 0): number =>
-      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const sort = safeOwnProp(safeParams, 'sort');
+  if (
+    sort === 'trust_desc' ||
+    sort === 'products_desc' ||
+    sort === 'seeding_asc' ||
+    sort === 'followers_desc'
+  ) {
     // A store with no trust score sorts after every scored one (DOS/Rate#1484).
-    const trustOf = (m: MerchantSummary): number => safeNum(m.trust_score, -1);
+    const trustOf = (m: MerchantSummary): number =>
+      safeFiniteNumberOr(safeOwnProp(m, 'trust_score'), -1);
     results.sort((a, b) => {
-      switch (safeParams.sort) {
+      switch (sort) {
         case 'trust_desc':
           return (
             trustOf(b) - trustOf(a) ||
-            safeNum(b.product_count) - safeNum(a.product_count)
+            safeFiniteNumberOr(safeOwnProp(b, 'product_count')) -
+              safeFiniteNumberOr(safeOwnProp(a, 'product_count'))
           );
         case 'products_desc':
           return (
-            safeNum(b.product_count) - safeNum(a.product_count) ||
+            safeFiniteNumberOr(safeOwnProp(b, 'product_count')) -
+              safeFiniteNumberOr(safeOwnProp(a, 'product_count')) ||
             trustOf(b) - trustOf(a)
           );
         case 'seeding_asc':
           // Measured scores first: no reviews is not the lowest risk
           // (DOS/Rate#1249).
           return (
-            Number(!hasReviewRiskEvidence(a.review_risk_breakdown)) -
-              Number(!hasReviewRiskEvidence(b.review_risk_breakdown)) ||
-            safeNum(a.review_risk_score, 100) -
-              safeNum(b.review_risk_score, 100) ||
+            Number(
+              !hasReviewRiskEvidence(
+                safeOwnProp(a, 'review_risk_breakdown') as
+                  { total_reviews?: unknown } | null | undefined
+              )
+            ) -
+              Number(
+                !hasReviewRiskEvidence(
+                  safeOwnProp(b, 'review_risk_breakdown') as
+                    { total_reviews?: unknown } | null | undefined
+                )
+              ) ||
+            safeFiniteNumberOr(safeOwnProp(a, 'review_risk_score'), 100) -
+              safeFiniteNumberOr(safeOwnProp(b, 'review_risk_score'), 100) ||
             trustOf(b) - trustOf(a)
           );
         case 'followers_desc':
           return (
-            safeNum(b.follower_count) - safeNum(a.follower_count) ||
+            safeFiniteNumberOr(safeOwnProp(b, 'follower_count')) -
+              safeFiniteNumberOr(safeOwnProp(a, 'follower_count')) ||
             trustOf(b) - trustOf(a)
           );
         default:
@@ -2478,16 +2824,19 @@ export function filterAndSortMerchants(
     });
   }
 
+  const rawLimit = safeOwnProp(safeParams, 'limit');
   if (
-    typeof safeParams?.limit === 'number' &&
-    Number.isFinite(safeParams.limit) &&
-    safeParams.limit >= 1
+    typeof rawLimit === 'number' &&
+    Number.isFinite(rawLimit) &&
+    rawLimit >= 1
   ) {
-    results = results.slice(0, Math.min(Math.floor(safeParams.limit), 5000));
+    results = results.slice(0, Math.min(Math.floor(rawLimit), 5000));
   }
 
   return results;
 }
+
+const POSTGREST_FILTER_DISALLOWED_RE = /[^a-zA-Z0-9_-]/g;
 
 /**
  * Sanitize user-supplied identifier before interpolating into a PostgREST `.or()` filter
@@ -2495,7 +2844,9 @@ export function filterAndSortMerchants(
  */
 export function sanitizePostgrestFilterToken(raw: string): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  return sanitizeLoneSurrogates(raw)
+    .replace(POSTGREST_FILTER_DISALLOWED_RE, '')
+    .slice(0, 128);
 }
 
 export interface ParsedEcommerceUrl {
@@ -2942,17 +3293,22 @@ function sha1Hex10(input: string): string {
   ).slice(0, 10);
 }
 
+const ANPHAT_NON_SLUG_CHAR_RE = /[^a-z0-9-]/g;
+
 /**
  * Encodes an An Phat Computer URL slug/path into canonical `ap-<slug>` format
  * (`<= 128` chars, matching `AnPhatScraper.sanitizeAnPhatItemId` in `DOS/Rate-Services`).
  */
 export function sanitizeAnPhatItemId(rawKey: string): string {
-  const cleaned = trimOuterSlashes(rawKey.trim());
+  if (typeof rawKey !== 'string') return '';
+  const cleaned = trimOuterSlashes(sanitizeLoneSurrogates(rawKey).trim());
   if (!cleaned) return '';
-  const normalized = cleaned.toLowerCase().replace(/[^a-z0-9-]/g, (ch) => {
-    const hex = ch.codePointAt(0)?.toString(16).padStart(2, '0') ?? '00';
-    return `_${hex}`;
-  });
+  const normalized = cleaned
+    .toLowerCase()
+    .replace(ANPHAT_NON_SLUG_CHAR_RE, (ch) => {
+      const hex = ch.codePointAt(0)?.toString(16).padStart(2, '0') ?? '00';
+      return `_${hex}`;
+    });
   if (!normalized) return '';
   const maxSlugLen = 125;
   if (normalized.length <= maxSlugLen) {
@@ -3146,26 +3502,33 @@ function extractValidRetailItemSlug(
   return lastSeg.length <= 120 ? lastSeg : null;
 }
 
+const HTTP_PROTOCOL_RE = /^https?:\/\//i;
+const POSITIVE_NUMERIC_ID_RE = /^[1-9]\d*$/;
+const RATE_INTERNAL_SLUG_RE = new RegExp(
+  `\\/(?:${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-z0-9-]+)`,
+  'i'
+);
+const VALID_RATE_INTERNAL_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RESERVED_RATE_INTERNAL_SLUG_RE =
+  /^(?:0+|null|undefined|nan|infinity|true|false)$/i;
+
+function toPositiveNumericId(
+  val: string | undefined,
+  minLen = 1,
+  maxLen = 24
+): string | null {
+  if (!val || val.length < minLen || val.length > maxLen) return null;
+  return POSITIVE_NUMERIC_ID_RE.test(val) ? val : null;
+}
+
 export function parseEcommerceUrlOrQuery(raw: string): ParsedEcommerceUrl {
-  const trimmed =
-    typeof raw === 'string'
-      ? raw
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .slice(0, 2048)
-      : '';
-  const hasHttpProtocol = /^https?:\/\//i.test(trimmed);
+  const trimmed = safeString(raw)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .slice(0, 2048);
+  const hasHttpProtocol = HTTP_PROTOCOL_RE.test(trimmed);
   const hasKnownDomainToken = KNOWN_ECOMMERCE_DOMAIN_TOKEN_REGEX.test(trimmed);
   const isUrl = hasHttpProtocol || hasKnownDomainToken;
-
-  const toPositiveNumericId = (
-    val: string | undefined,
-    minLen = 1,
-    maxLen = 24
-  ): string | null => {
-    if (!val || val.length < minLen || val.length > maxLen) return null;
-    return /^[1-9]\d*$/.test(val) ? val : null;
-  };
 
   let parsedHost: string | null = null;
   let parsedPathname = trimmed;
@@ -3374,19 +3737,12 @@ export function parseEcommerceUrlOrQuery(raw: string): ParsedEcommerceUrl {
       parsedHost === 'localhost' ||
       parsedHost === '127.0.0.1'
     ) {
-      const rateSlugMatch = parsedPathname.match(
-        new RegExp(
-          `\\/(?:${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-z0-9-]+)`,
-          'i'
-        )
-      );
+      const rateSlugMatch = parsedPathname.match(RATE_INTERNAL_SLUG_RE);
       if (rateSlugMatch) {
         const candidateSlug = (rateSlugMatch[1] || '').toLowerCase();
         const validSlug =
-          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(candidateSlug) &&
-          !/^(?:0+|null|undefined|nan|infinity|true|false)$/i.test(
-            candidateSlug
-          )
+          VALID_RATE_INTERNAL_SLUG_RE.test(candidateSlug) &&
+          !RESERVED_RATE_INTERNAL_SLUG_RE.test(candidateSlug)
             ? rateSlugMatch[1]!
             : null;
         if (validSlug) {
@@ -3459,17 +3815,12 @@ export function parseEcommerceUrlOrQuery(raw: string): ParsedEcommerceUrl {
   }
 
   // Rate.vn internal relative URL across all canonical categories
-  const rateSlugMatch = trimmed.match(
-    new RegExp(
-      `\\/(?:${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-z0-9-]+)`,
-      'i'
-    )
-  );
+  const rateSlugMatch = trimmed.match(RATE_INTERNAL_SLUG_RE);
   if (rateSlugMatch) {
     const candidateSlug = (rateSlugMatch[1] || '').toLowerCase();
     const validSlug =
-      /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(candidateSlug) &&
-      !/^(?:0+|null|undefined|nan|infinity|true|false)$/i.test(candidateSlug)
+      VALID_RATE_INTERNAL_SLUG_RE.test(candidateSlug) &&
+      !RESERVED_RATE_INTERNAL_SLUG_RE.test(candidateSlug)
         ? rateSlugMatch[1]!
         : null;
     if (validSlug) {
@@ -3504,34 +3855,43 @@ const ECOMMERCE_NOISE_DELIMITER_CHAR_RE = /^[\s,.|-]$/u;
  */
 function stripDelimitedNoisePhrases(text: string): string {
   ECOMMERCE_SLUG_NOISE_PHRASES_REGEX.lastIndex = 0;
-  let out = '';
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ECOMMERCE_SLUG_NOISE_PHRASES_REGEX.exec(text)) !== null) {
-    let prefixEnd = match.index;
-    while (
-      prefixEnd > cursor &&
-      ECOMMERCE_NOISE_DELIMITER_CHAR_RE.test(text[prefixEnd - 1]!)
-    ) {
-      prefixEnd--;
+  try {
+    let out = '';
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+    while ((match = ECOMMERCE_SLUG_NOISE_PHRASES_REGEX.exec(text)) !== null) {
+      let prefixEnd = match.index;
+      while (
+        prefixEnd > cursor &&
+        ECOMMERCE_NOISE_DELIMITER_CHAR_RE.test(text[prefixEnd - 1]!)
+      ) {
+        prefixEnd--;
+      }
+      out += `${text.slice(cursor, prefixEnd)} `;
+      cursor = match.index + match[0].length;
     }
-    out += `${text.slice(cursor, prefixEnd)} `;
-    cursor = match.index + match[0].length;
+    if (cursor === 0) return text;
+    return out + text.slice(cursor);
+  } finally {
+    ECOMMERCE_SLUG_NOISE_PHRASES_REGEX.lastIndex = 0;
   }
-  if (cursor === 0) return text;
-  return out + text.slice(cursor);
 }
 
 export function stripEcommerceNoiseTokens(rawText: string): string {
   if (typeof rawText !== 'string') return '';
-  const withoutBrackets = rawText
-    .replace(/\p{Cc}+/gu, ' ')
+  const withoutBrackets = sanitizeLoneSurrogates(rawText)
+    .replace(CONTROL_CHARS_RE, ' ')
     .replace(/\[[^[\]]*\]/g, ' ')
     .replace(/\([^()]*\)/g, ' ');
   return stripDelimitedNoisePhrases(withoutBrackets)
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+const ECOMMERCE_LEADING_CATEGORY_PREFIX_RE = new RegExp(
+  `^\\/(?:products?|san-pham|dien-thoai|dien-thoai-di-dong|dtdd|may-tinh-bang|may-tinh-xach-tay|laptop|dong-ho-thong-minh|tai-nghe|${ALL_CANONICAL_CATEGORY_SLUGS.join('|')}|apple|iphone|ipad|macbook|watch|airpods)\\/`,
+  'i'
+);
 
 /**
  * Extract a clean, human-readable product search keyword from an e-commerce product URL
@@ -3542,9 +3902,11 @@ export function stripEcommerceNoiseTokens(rawText: string): string {
  */
 export function extractProductKeywordFromUrl(rawUrl?: string | null): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.replace(/\p{Cc}+/gu, '').trim();
+  const trimmed = sanitizeLoneSurrogates(rawUrl)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
   if (!trimmed || trimmed.length > 2048) return '';
-  const hasHttpProtocol = /^https?:\/\//i.test(trimmed);
+  const hasHttpProtocol = HTTP_PROTOCOL_RE.test(trimmed);
   const hasKnownDomainToken = KNOWN_ECOMMERCE_DOMAIN_TOKEN_REGEX.test(trimmed);
   if (!hasHttpProtocol && !hasKnownDomainToken) return '';
 
@@ -3557,9 +3919,11 @@ export function extractProductKeywordFromUrl(rawUrl?: string | null): string {
     }
     let decodedPathname = parsed.pathname;
     try {
-      decodedPathname = decodeURIComponent(parsed.pathname);
+      decodedPathname = sanitizeLoneSurrogates(
+        decodeURIComponent(parsed.pathname)
+      );
     } catch {
-      decodedPathname = parsed.pathname;
+      decodedPathname = sanitizeLoneSurrogates(parsed.pathname);
     }
 
     const parsedHostLower = parsed.hostname.toLowerCase();
@@ -3632,13 +3996,7 @@ export function extractProductKeywordFromUrl(rawUrl?: string | null): string {
       .replace(/(?:_id|-pid)\d+(?:\.html?)?$/i, '')
       .replace(/\.html?$/i, '')
       .replace(/^\/collections\/[^/]+\/products\//i, '/')
-      .replace(
-        new RegExp(
-          `^\\/(?:products?|san-pham|dien-thoai|dien-thoai-di-dong|dtdd|may-tinh-bang|may-tinh-xach-tay|laptop|dong-ho-thong-minh|tai-nghe|${ALL_CANONICAL_CATEGORY_SLUGS.join('|')}|apple|iphone|ipad|macbook|watch|airpods)\\/`,
-          'i'
-        ),
-        '/'
-      );
+      .replace(ECOMMERCE_LEADING_CATEGORY_PREFIX_RE, '/');
     const segments = cleanedPath.split('/').filter(Boolean);
     const rawLastSeg = segments[segments.length - 1] || '';
     const lastSeg = rawLastSeg.replace(/^\d{3,8}-(?=.*[a-z])/i, '');
@@ -3683,35 +4041,44 @@ export function extractProductKeywordFromUrl(rawUrl?: string | null): string {
  * review score, and keeps today's reading, as does an older breakdown. The
  * combined score is never below the column (`column`), should they drift.
  */
+function sanitizeRiskScoreInt(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? normalizeZero(Math.max(0, Math.min(100, Math.round(raw))))
+    : null;
+}
+
 export function storedRiskSplit(
   breakdown: unknown,
   metadata?: unknown,
   column?: unknown
 ): { combined: number; reviewOnly: number | null } | null {
-  const asRecord = (raw: unknown): Record<string, unknown> | null =>
-    raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : null;
-  const score = (raw: unknown): number | null =>
-    typeof raw === 'number' && Number.isFinite(raw)
-      ? Math.max(0, Math.min(100, Math.round(raw)))
-      : null;
   // The column breakdown, then the one nested in metadata, then metadata's
   // top level, as extractPersistedBreakdown reads them.
-  const meta = asRecord(metadata);
-  for (const source of [
-    asRecord(breakdown),
-    asRecord(meta?.review_risk_breakdown),
+  const meta = isPlainRecord(metadata) ? metadata : null;
+  const metaBreakdown = safeOwnProp(meta, 'review_risk_breakdown');
+  const candidates = [
+    isPlainRecord(breakdown) ? breakdown : null,
+    isPlainRecord(metaBreakdown) ? metaBreakdown : null,
     meta,
-  ]) {
-    const combined = score(source?.combined_risk_score);
-    const total = source?.total_reviews;
-    if (!source || combined == null) continue;
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const source = candidates[i];
+    if (!source) continue;
+    const combined = sanitizeRiskScoreInt(
+      safeOwnProp(source, 'combined_risk_score')
+    );
+    const total = safeOwnProp(source, 'total_reviews');
+    if (combined == null) continue;
     if (typeof total !== 'number' || !Number.isFinite(total)) continue;
-    if (score(source.review_risk_score) == null) continue;
+    const reviewOnlyScore = sanitizeRiskScoreInt(
+      safeOwnProp(source, 'review_risk_score')
+    );
+    if (reviewOnlyScore == null) continue;
     return {
-      combined: Math.max(combined, score(column) ?? 0),
-      reviewOnly: total > 0 ? score(source.review_risk_score) : null,
+      combined: normalizeZero(
+        Math.max(combined, sanitizeRiskScoreInt(column) ?? 0)
+      ),
+      reviewOnly: total > 0 ? reviewOnlyScore : null,
     };
   }
   return null;
@@ -3728,9 +4095,10 @@ export function storedRiskSplit(
 export function hasReviewRiskEvidence(
   breakdown: { total_reviews?: unknown } | null | undefined
 ): boolean {
-  const rawTotal = breakdown?.total_reviews;
+  if (!isPlainRecord(breakdown)) return true;
+  const rawTotal = safeOwnProp(breakdown, 'total_reviews');
   if (rawTotal == null) return true;
-  const total = Number(rawTotal);
+  const total = parseFiniteNumericSpec(rawTotal);
   return Number.isFinite(total) && total > 0;
 }
 
@@ -3755,18 +4123,42 @@ export function merchantRiskFromSignals(signals: {
   reviewRisk: number;
   storedCombined: number | null;
 }): { risk_score: number | null; trust_score: number | null } {
-  if (
-    !signals.dosafeKnown &&
-    !signals.reviewKnown &&
-    signals.storedCombined == null
-  ) {
+  if (!isPlainRecord(signals)) {
     return { risk_score: null, trust_score: null };
   }
-  const parts = [signals.reviewRisk, signals.storedCombined ?? 0];
-  if (signals.dosafeKnown) parts.push(signals.dosafeRisk, signals.baseRisk);
-  const finite = parts.filter((n) => Number.isFinite(n));
-  const risk = Math.min(100, Math.max(0, ...finite));
-  return { risk_score: risk, trust_score: Math.max(0, 100 - risk) };
+  const dosafeKnown = Boolean(safeOwnProp(signals, 'dosafeKnown'));
+  const reviewKnown = Boolean(safeOwnProp(signals, 'reviewKnown'));
+  const rawStoredCombined = safeOwnProp(signals, 'storedCombined');
+  const storedCombined =
+    typeof rawStoredCombined === 'number' && Number.isFinite(rawStoredCombined)
+      ? normalizeZero(rawStoredCombined)
+      : null;
+  if (!dosafeKnown && !reviewKnown && storedCombined == null) {
+    return { risk_score: null, trust_score: null };
+  }
+  let risk = 0;
+  const reviewRisk = safeOwnProp(signals, 'reviewRisk');
+  if (typeof reviewRisk === 'number' && Number.isFinite(reviewRisk)) {
+    risk = Math.max(risk, reviewRisk);
+  }
+  if (storedCombined !== null) {
+    risk = Math.max(risk, storedCombined);
+  }
+  if (dosafeKnown) {
+    const dosafeRisk = safeOwnProp(signals, 'dosafeRisk');
+    const baseRisk = safeOwnProp(signals, 'baseRisk');
+    if (typeof dosafeRisk === 'number' && Number.isFinite(dosafeRisk)) {
+      risk = Math.max(risk, dosafeRisk);
+    }
+    if (typeof baseRisk === 'number' && Number.isFinite(baseRisk)) {
+      risk = Math.max(risk, baseRisk);
+    }
+  }
+  const clampedRisk = normalizeZero(Math.min(100, Math.max(0, risk)));
+  return {
+    risk_score: clampedRisk,
+    trust_score: normalizeZero(Math.max(0, 100 - clampedRisk)),
+  };
 }
 
 /**
@@ -3779,11 +4171,14 @@ export function knownDosafeRiskScore(merchant: {
   dosafe_risk_score?: number | string | null;
   dosafe_risk_known?: boolean;
 }): number | null {
-  if (merchant.dosafe_risk_known === false) return null;
-  const raw = merchant.dosafe_risk_score;
+  if (!isPlainRecord(merchant)) return null;
+  if (safeOwnProp(merchant, 'dosafe_risk_known') === false) return null;
+  const raw = safeOwnProp(merchant, 'dosafe_risk_score');
   if (raw == null || raw === '') return null;
-  const score = Number(raw);
-  return Number.isFinite(score) ? Math.min(100, Math.max(0, score)) : null;
+  const score = parseFiniteNumericSpec(raw);
+  return Number.isFinite(score)
+    ? normalizeZero(Math.min(100, Math.max(0, score)))
+    : null;
 }
 
 /**
@@ -3794,10 +4189,18 @@ export function reviewRiskScoreOrNull(merchant: {
   review_risk_score?: number | string | null;
   review_risk_breakdown?: { total_reviews?: unknown } | null;
 }): number | null {
-  if (!hasReviewRiskEvidence(merchant?.review_risk_breakdown)) return null;
-  const raw = merchant?.review_risk_score;
-  const score = Number(raw);
+  if (!isPlainRecord(merchant)) return null;
+  if (
+    !hasReviewRiskEvidence(
+      safeOwnProp(merchant, 'review_risk_breakdown') as
+        { total_reviews?: unknown } | null | undefined
+    )
+  ) {
+    return null;
+  }
+  const raw = safeOwnProp(merchant, 'review_risk_score');
   if (raw == null || (typeof raw === 'string' && !raw.trim())) return null;
+  const score = parseFiniteNumericSpec(raw);
   if (!Number.isFinite(score)) return null;
-  return Math.max(0, Math.min(100, Math.round(score)));
+  return normalizeZero(Math.max(0, Math.min(100, Math.round(score))));
 }

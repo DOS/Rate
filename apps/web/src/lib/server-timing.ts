@@ -18,13 +18,59 @@ interface StepStore {
 let requestSteps: StepStore | null = null;
 let requestStepsCtor: unknown = null;
 
-function isValidStepStore(value: unknown): value is StepStore {
+const STEP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeIsMap(value: unknown): value is Map<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function isValidStepName(name: unknown): name is string {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as StepStore).getStore === 'function' &&
-    typeof (value as StepStore).run === 'function'
+    typeof name === 'string' && !UNSAFE_KEYS.has(name) && STEP_NAME.test(name)
   );
+}
+
+function isValidStepStore(value: unknown): value is StepStore {
+  try {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      typeof (value as StepStore).getStore === 'function' &&
+      typeof (value as StepStore).run === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function stepStore(): StepStore | null {
@@ -60,9 +106,16 @@ function stepStore(): StepStore | null {
 
 function readNow(): number {
   try {
+    if (
+      typeof performance !== 'object' ||
+      performance === null ||
+      typeof performance.now !== 'function'
+    ) {
+      return Number.NaN;
+    }
     const value = performance.now();
     return typeof value === 'number' && Number.isFinite(value)
-      ? value
+      ? normalizeZero(value)
       : Number.NaN;
   } catch {
     return Number.NaN;
@@ -71,10 +124,9 @@ function readNow(): number {
 
 function clampDelta(started: number, ended: number): number {
   const delta = ended - started;
-  return Number.isFinite(delta) ? Math.max(0, delta) : 0;
+  if (!Number.isFinite(delta) || delta <= 0) return 0;
+  return normalizeZero(delta);
 }
-
-const STEP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
 /**
  * Runs `work` and adds its duration to the step `name` of the request being
@@ -97,21 +149,38 @@ export async function timeStep<T>(
       steps = undefined;
     }
   }
-  if (!(steps instanceof Map) || typeof name !== 'string') {
+  if (!safeIsMap(steps) || !isValidStepName(name)) {
     return work();
   }
   const started = readNow();
   try {
     return await work();
   } finally {
-    const delta = clampDelta(started, readNow());
-    const previous = steps.get(name);
-    const base =
-      typeof previous === 'number' && Number.isFinite(previous) && previous >= 0
-        ? previous
-        : 0;
-    steps.set(name, base + delta);
+    try {
+      const delta = clampDelta(started, readNow());
+      const previous = steps.get(name);
+      const base =
+        typeof previous === 'number' &&
+        Number.isFinite(previous) &&
+        previous >= 0
+          ? normalizeZero(previous)
+          : 0;
+      const total = normalizeZero(base + delta);
+      if (Number.isFinite(total) && total >= 0) {
+        steps.set(name, total);
+      }
+    } catch {
+      // Ignore tampered or revoked Map stores so work() result/error passes through.
+    }
   }
+}
+
+function invokeTrackedWork<T>(
+  state: { invoked: boolean },
+  work: () => Promise<T>
+): Promise<T> {
+  state.invoked = true;
+  return work();
 }
 
 /**
@@ -132,43 +201,47 @@ export async function collectServerTiming<T>(
   } catch {
     return { result: await work(), header: '' };
   }
-  if (!(steps instanceof Map)) {
+  if (!safeIsMap(steps)) {
     return { result: await work(), header: '' };
   }
   const started = readNow();
-  let workInvoked = false;
-  const runWork = () => {
-    workInvoked = true;
-    return work();
-  };
+  const state = Object.create(null) as { invoked: boolean };
+  state.invoked = false;
   let result: T;
   try {
-    result = await store.run(steps, runWork);
+    result = await store.run(
+      steps,
+      invokeTrackedWork.bind(null, state, work) as () => Promise<T>
+    );
   } catch (error) {
-    if (workInvoked) throw error;
+    if (state.invoked) throw error;
     return { result: await work(), header: '' };
   }
-  if (!workInvoked) {
+  if (!state.invoked) {
     return { result: await work(), header: '' };
   }
-  steps.set('total', clampDelta(started, readNow()));
+  try {
+    steps.set('total', clampDelta(started, readNow()));
+  } catch {
+    return { result, header: '' };
+  }
   return { result, header: formatServerTiming(steps) };
 }
 
-/** `name;dur=12.3, …` in insertion order; a malformed entry is left out. */
+/** `name;dur=12.3, ...` in insertion order; a malformed entry is left out. */
 export function formatServerTiming(steps: ReadonlyMap<string, number>): string {
-  if (!(steps instanceof Map)) return '';
+  if (!safeIsMap(steps)) return '';
   try {
     const entries: string[] = [];
     for (const [name, ms] of steps) {
       if (
-        typeof name === 'string' &&
-        STEP_NAME.test(name) &&
+        isValidStepName(name) &&
         typeof ms === 'number' &&
         Number.isFinite(ms) &&
         ms >= 0
       ) {
-        entries.push(`${name};dur=${ms.toFixed(1)}`);
+        const safeMs = normalizeZero(ms);
+        appendItem(entries, `${name};dur=${safeMs.toFixed(1)}`);
       }
     }
     return entries.join(', ');
