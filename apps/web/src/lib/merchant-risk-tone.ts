@@ -8,10 +8,31 @@ export type MerchantRiskTone = 'good' | 'warn' | 'bad';
 const MERCHANT_RISK_CLEAN_BELOW = 20;
 const MERCHANT_RISK_ALERT_FROM = 50;
 
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function parseRiskScore(score: unknown): number | null {
+  if (typeof score === 'number') {
+    return Number.isFinite(score) ? normalizeZero(score) : null;
+  }
+  if (typeof score !== 'string') {
+    return null;
+  }
+  const trimmed = score.trim();
+  if (trimmed.length === 0 || !STRICT_DECIMAL_RE.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+}
+
 export function merchantRiskTone(score: unknown): MerchantRiskTone {
-  const n = typeof score === 'number' ? score : Number(score);
+  const n = parseRiskScore(score);
   // An unknown score is neither clean nor a scam alert.
-  if (score == null || !Number.isFinite(n)) return 'warn';
+  if (n === null) return 'warn';
   if (n < MERCHANT_RISK_CLEAN_BELOW) return 'good';
   return n < MERCHANT_RISK_ALERT_FROM ? 'warn' : 'bad';
 }
