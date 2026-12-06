@@ -173,19 +173,36 @@ test('a brandless Huawei model counts only in a title that names Huawei', () => 
   assert.equal(detectCategorySlug('Nova 12 | Huawei Band 9'), 'smartphones');
 });
 
-test('a hostile run of spaces or separators stays fast', () => {
-  const started = Date.now();
-  for (const title of [
-    `iPhone 15${' '.repeat(100_000)}x`,
-    `Samsung Galaxy S24${' '.repeat(100_000)}x`,
-    `Mate 60${' '.repeat(100_000)}x`,
-    `Nova${' '.repeat(100_000)}x`,
-    `quà${' '.repeat(100_000)}x`,
-    `huawei${'- '.repeat(50_000)}x`,
-    `${'Samsung | '.repeat(5_000)}Galaxy Watch`,
-  ])
-    detectCategorySlug(title);
-  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+test('a hostile run of spaces or separators grows linearly, not with its square', () => {
+  // No absolute millisecond bound (CI machines differ): compare n with 4n. A linear scan takes
+  // about 4 times as long, a quadratic one about 16 times. The floor keeps a sub-10 ms base
+  // from turning timer noise into a ratio.
+  const shapes: Array<(n: number) => string> = [
+    n => `iPhone 15${' '.repeat(n)}x`,
+    n => `Samsung Galaxy S24${' '.repeat(n)}x`,
+    n => `Mate 60${' '.repeat(n)}x`,
+    n => `Nova${' '.repeat(n)}x`,
+    n => `quà${' '.repeat(n)}x`,
+    n => `huawei${'- '.repeat(n / 2)}x`,
+    n => `${'Samsung | '.repeat(n / 10)}Galaxy Watch`,
+  ];
+  const best = (title: string): number => {
+    let fastest = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const started = performance.now();
+      detectCategorySlug(title);
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    return fastest;
+  };
+  for (const shape of shapes) {
+    const small = best(shape(50_000));
+    const large = best(shape(200_000));
+    assert.ok(
+      large < 10 * Math.max(small, 10),
+      `${shape(5).slice(0, 12)}: ${small.toFixed(1)} ms at n, ${large.toFixed(1)} ms at 4n`
+    );
+  }
 });
 
 test('a case and back wording that names a ceramic case stays a ceramic case', () => {
