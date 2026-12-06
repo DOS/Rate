@@ -59,7 +59,7 @@
   <div class="card rec">
     <p><strong>Khuyến nghị: phương án B, thêm tiền tố đường dẫn <code>/en</code> và <code>/cs</code> cho bản en và cs, giữ tiếng Việt ở URL không tiền tố.</strong> Triển khai theo hai pha: pha 1 chỉ vi và en (có hreflang, sitemap, canonical riêng từng ngôn ngữ), pha 2 thêm cs nếu pha 1 cho thấy lượng truy cập và chất lượng bản dịch đáng.</p>
     <ul>
-      <li>Hiện nay một URL trả ba nội dung khác nhau theo cookie <code>NEXT_LOCALE</code>. Googlebot, Facebook, Zalo và X không gửi cookie, nên luôn nhận bản tiếng Việt. Bản en và cs chưa bao giờ được index hay hiện trong ảnh chia sẻ.</li>
+      <li>Hiện nay một URL trả ba nội dung khác nhau theo cookie <code>NEXT_LOCALE</code>. Googlebot, Facebook, Zalo và X không có cookie của người dùng, nên theo quan sát luôn nhận bản tiếng Việt (chưa đo riêng từng crawler xã hội). Bản en và cs chưa bao giờ được index hay hiện trong ảnh chia sẻ.</li>
       <li>Chỉ phương án B (và D, tốn công hơn nhiều) cho mỗi ngôn ngữ một URL riêng, đúng cách Google khuyến nghị cho site đa ngôn ngữ. Phương án C là loại URL yếu hơn, phương án A giữ nguyên vấn đề.</li>
       <li>Tác động ISR và CSP nhỏ: mỗi ngôn ngữ đã có mục ISR riêng, bộ phân loại CSP của #1348 đã bỏ tiền tố ngôn ngữ. Chi phí chính là chạy ISR cho gấp ba số URL mà crawler sẽ gọi và việc di chuyển link cũ.</li>
       <li><strong>Đây là đảo ngược một quyết định chủ động của JOY</strong> (issue #31, 2026-10-15, bỏ slug <code>/en</code> <code>/cs</code> để đổi ngôn ngữ giữ nguyên URL). Vì vậy chỉ JOY được quyết; mục 7 liệt kê câu hỏi cần trả lời.</li>
@@ -83,7 +83,7 @@
     <li><strong>Trước 2026-10-15:</strong> <code>localePrefix: 'as-needed'</code>, <code>localeCookie: false</code>. Tiếng Việt không tiền tố, en và cs có <code>/en</code> <code>/cs</code>.</li>
     <li><strong>2026-10-15, issue #31 (Phase 4.18, commit 13a5dc4b), yêu cầu trực tiếp của JOY:</strong> "Đổi ngôn ngữ giữ nguyên URL, không thêm slug /en /cs /vi". Chuyển sang <code>localePrefix: 'never'</code> cộng cookie <code>NEXT_LOCALE</code> một năm, proxy bắt mọi <code>/en</code> <code>/vi</code> <code>/cs</code> rồi 308 về URL sạch, bỏ slug khỏi toàn bộ canonical. Issue không ghi lý do SEO; mục tiêu nêu là URL sạch và đổi ngôn ngữ không đổi URL. Chưa thấy ghi nhận tính đến chuyện crawler không gửi cookie.</li>
     <li><strong>2026-10-23, issue #765:</strong> audit thấy mọi <code>hreflang</code> cùng một href (không hợp lệ). Cách sửa là gỡ hreflang "cho đến khi mỗi ngôn ngữ có URL riêng". Tức là việc thiếu URL riêng đã được ghi nhận từ đó.</li>
-    <li><strong>2026-12-04 và 12-06, #2692 và #2987:</strong> content negotiation Markdown cho AI agent. Agent không cookie được chọn ngôn ngữ theo Accept-Language, chỉ trên đường Markdown, không đổi HTML.</li>
+    <li><strong>2026-12-04 và 12-06, PR #2692 và issue #2987:</strong> content negotiation Markdown cho AI agent. Agent không cookie được chọn ngôn ngữ theo Accept-Language, chỉ trên đường Markdown, không đổi HTML.</li>
     <li><strong>Đã đầu tư vào en và cs:</strong> các audit rò rỉ ngôn ngữ #2631 (en) và #2795 (cs), nhiều sửa lỗi định dạng số, ngày, tên màu, giá trị thông số. Hiện toàn bộ công đó chỉ người dùng đã chọn ngôn ngữ mới thấy.</li>
   </ul>
 
@@ -100,7 +100,7 @@
   </table></div>
 
   <div class="card warn">
-    <p><strong>Phương án E (loại): tự chọn ngôn ngữ theo Accept-Language trên cùng URL.</strong> Googlebot và các crawler xã hội không gửi Accept-Language, nên không giải quyết được vấn đề. Hơn nữa vẫn là một URL cho ba nội dung, và Google không khuyến khích trang tự đổi ngôn ngữ theo header. Chỉ đường Markdown dùng cách này (đã có, #2987).</p>
+    <p><strong>Phương án E (loại): tự chọn ngôn ngữ theo Accept-Language trên cùng URL.</strong> Theo tài liệu Google về site đa ngôn ngữ, trang tự đổi ngôn ngữ theo header thường không được crawl đủ, và crawler không mang Accept-Language của người dùng, nên không giải quyết được vấn đề (chưa đo riêng từng crawler xã hội). Hơn nữa vẫn là một URL cho ba nội dung. Chỉ đường Markdown dùng cách này (đã có, #2987).</p>
   </div>
 
   <h2>5. Tác động ISR và CSP (chi tiết cho phương án B)</h2>
@@ -108,13 +108,13 @@
   <ul>
     <li>Hiện <code>generateStaticParams()</code> trả mảng rỗng, <code>revalidate = 86400</code>, nên mỗi trang render ở yêu cầu đầu rồi được cache. Các URL có tiền tố sẽ dùng đúng cơ chế đó, không cần render thêm lúc build.</li>
     <li>Số URL crawler thấy tăng gấp ba (2.084 lên 6.252 theo sitemap). Lần render đầu của mỗi URL gọi DB, nên nên mở sitemap en theo từng nhóm và theo dõi tải Supabase.</li>
-    <li>Cần xác minh route <code>revalidate</code> (xoá cache theo tag hoặc đường dẫn) phủ cả ba biến thể khi dữ liệu sản phẩm đổi. Nếu không, bản en và cs sẽ cũ tới 24 giờ.</li>
+    <li>Route <code>api/v1/rate/revalidate</code> hiện đã xoá cache cả <code>p</code> và <code>/${locale}${p}</code> cho mọi ngôn ngữ (#491), nên bản en và cs không bị cũ. Khi chuyển sang <code>as-needed</code>, đường cache của bản vi đổi, vòng lặp này phải được kiểm lại.</li>
     <li>Nếu chọn chuyển hướng theo cookie (mục 6, B1), phải kiểm tra trên Preview rằng CDN không cache phản hồi chuyển hướng đó cho người khác.</li>
   </ul>
   <h3>CSP (#1348)</h3>
   <ul>
     <li>Chính sách cached và strict giữ nguyên. <code>isCachedPagePath</code> đã bỏ tiền tố ngôn ngữ nên <code>/en/about-us</code> được phân loại như <code>/about-us</code>.</li>
-    <li>Điểm cần làm: test <code>csp-routes.test.ts</code> và <code>proxy.test.ts</code> hiện giả định proxy 308 trước phân loại. Cần thêm ca có tiền tố truy cập thẳng, gồm cả bốn trang xác thực (<code>/en/login</code> phải ở chính sách strict).</li>
+    <li>Điểm cần làm: <code>csp-routes.test.ts</code> đã có các ca có tiền tố (<code>/vi/about-us</code>, <code>/en</code>, <code>/cs/faq</code>, <code>/en/smartphones</code>) nhưng bốn trang xác thực chỉ được thử không tiền tố. Cần mở rộng các ca đó (<code>/en/login</code> phải ở chính sách strict) và thêm ca có tiền tố vào <code>proxy.test.ts</code>, vì hiện proxy 308 trước khi phân loại.</li>
     <li>Báo cáo CSP: nhãn <code>policy=cached</code> và <code>strict</code> không phụ thuộc ngôn ngữ, nên không cần đổi endpoint.</li>
   </ul>
   <h3>Những chỗ khác bị chạm</h3>
@@ -133,6 +133,7 @@
       <li><strong>B1 (khuyến nghị):</strong> chỉ khi có cookie <code>NEXT_LOCALE</code> do người dùng tự đặt thì chuyển 307 sang <code>/en/x</code>. Không dùng Accept-Language để chuyển. Crawler không có cookie nên không bị ảnh hưởng, người dùng cũ không đổi trải nghiệm. Cần kiểm tra trên Preview rằng CDN không cache redirect này.</li>
       <li><strong>B2:</strong> không chuyển tự động, chỉ LocaleSwitcher dẫn tới <code>/en/x</code>. Sạch nhất về SEO nhưng người dùng cũ phải chọn lại một lần.</li>
     </ul>
+    <p><strong>Phải xử lý rõ khi đổi sang <code>as-needed</code>:</strong> <code>navigation.ts</code> đang đặt <code>localeDetection: true</code> và một test kiến trúc (<code>core-rate-architecture-01-sections-001-023.test.ts</code>) ghim giá trị này. Hôm nay proxy đặt sẵn cookie <code>vi</code> (<code>proxy.ts</code>) nên Accept-Language không làm gì. Với <code>as-needed</code>, next-intl có thể chuyển hướng người vào lần đầu theo Accept-Language, trái với B1. Cần tắt hoặc kiểm soát cơ chế này (và cập nhật test ghim) ngay ở bước 2.</p>
   </div>
 
   <h2>7. Câu hỏi cho JOY</h2>
@@ -143,10 +144,10 @@
   <h2>8. Kế hoạch nếu JOY duyệt B (chưa làm, chỉ để ước lượng)</h2>
   <ol>
     <li>Helper canonical và hreflang dùng chung, test chặn lệch, chưa bật.</li>
-    <li>Routing <code>as-needed</code>, bỏ rule 308 cho en và cs, test proxy và CSP cho đường có tiền tố, cập nhật robots.</li>
+    <li>Routing <code>as-needed</code>, bỏ rule 308 cho en và cs, kiểm soát <code>localeDetection</code> và cookie đặt sẵn (cập nhật test kiến trúc đang ghim), test proxy và CSP cho đường có tiền tố, cập nhật robots.</li>
     <li>Sitemap alternates và x-default, <code>og:locale:alternate</code>, JSON-LD.</li>
     <li>LocaleSwitcher và nút chia sẻ phát URL có tiền tố, cookie B1 hoặc B2.</li>
-    <li>Kiểm trên Preview: header, canonical, hreflang đối xứng, CDN không cache redirect cookie. Gửi sitemap lên Search Console, theo dõi tải DB và <code>/api/csp-report</code>.</li>
+    <li>Kiểm trên Preview: header, canonical, hreflang đối xứng, header <code>Link rel=alternate</code> tự động của next-intl (<code>alternateLinks</code>) không trùng hay mâu thuẫn với hreflang tự khai, CDN không cache redirect cookie. Gửi sitemap lên Search Console, theo dõi tải DB và <code>/api/csp-report</code>.</li>
   </ol>
   <p class="muted">Tiêu chí nghiệm thu mỗi pha sẽ nằm trong issue riêng sau khi JOY chọn. Issue #3005 chỉ nghiệm thu bản đề xuất này, không đổi hành vi.</p>
 
