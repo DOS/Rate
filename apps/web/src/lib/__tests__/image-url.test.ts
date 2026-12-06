@@ -47,6 +47,29 @@ function main() {
     ),
     'https://cdn2.cellphones.com.vn/128x/media/catalog/product/x.png'
   );
+  // The full-size path since the CDN moved its files (DOS/Rate#3163) is sized like the old one.
+  assert.equal(
+    sizedStoreImageUrl(
+      'https://cdn2.cellphones.com.vn/x/media/catalog/product/1/_/x.png',
+      128
+    ),
+    'https://cdn2.cellphones.com.vn/128x/media/catalog/product/1/_/x.png'
+  );
+  assert.equal(
+    storeImageSrcSet(
+      'https://cdn2.cellphones.com.vn/x/media/catalog/product/1/_/x.png'
+    )?.includes('/400x/media/catalog/product/1/_/x.png'),
+    true,
+    'the hero srcSet is built for the new path too'
+  );
+  // The og:image spelling is dead and is not sized into another dead URL.
+  assert.equal(
+    sizedStoreImageUrl(
+      'https://cdn2.cellphones.com.vn/x/media//g/r/x.png',
+      128
+    ),
+    'https://cdn2.cellphones.com.vn/x/media//g/r/x.png'
+  );
   for (const other of [
     'https://cdn.tgdd.vn/a.jpg',
     '/img/devices/apple-iphone-16-128gb.jpg',
