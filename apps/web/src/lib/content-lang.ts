@@ -4,8 +4,19 @@
  */
 const VIETNAMESE_RE =
   /[àãèìĩòõùũăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/iu;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const MAX_CONTENT_LANG_LEN = 4_000;
+const MAX_LOCALE_INPUT_LEN = 128;
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
 
 export function isVietnamese(text: string): boolean {
   if (typeof text !== 'string' || text.length === 0) return false;
@@ -13,7 +24,9 @@ export function isVietnamese(text: string): boolean {
     text.length > MAX_CONTENT_LANG_LEN
       ? text.slice(0, MAX_CONTENT_LANG_LEN)
       : text;
-  return VIETNAMESE_RE.test(bounded.normalize('NFC'));
+  const safe = sanitizeLoneSurrogates(bounded);
+  if (safe.length === 0) return false;
+  return VIETNAMESE_RE.test(safe.normalize('NFC'));
 }
 
 /**
@@ -27,8 +40,12 @@ export function contentLang(
 ): 'vi' | undefined {
   const cleanLocale =
     typeof locale === 'string'
-      ? locale
-          .replace(/\p{Cc}+/gu, '')
+      ? sanitizeLoneSurrogates(
+          locale.length > MAX_LOCALE_INPUT_LEN
+            ? locale.slice(0, MAX_LOCALE_INPUT_LEN)
+            : locale
+        )
+          .replace(CONTROL_CHARS_GLOBAL_RE, '')
           .trim()
           .toLowerCase()
       : '';
