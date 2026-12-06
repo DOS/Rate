@@ -2637,6 +2637,10 @@ export default function WatchlistWorkspace({
                             href={detailHref}
                             data-slot="link"
                             className="font-semibold text-status-warn-fg underline hover:text-fg-primary"
+                            aria-label={t('labelWithItem', {
+                              label: t('sizeRequiredProductLink'),
+                              name: itemDisplayName,
+                            })}
                           >
                             {t('sizeRequiredProductLink')}
                           </Link>
@@ -2670,6 +2674,10 @@ export default function WatchlistWorkspace({
                           size="sm"
                           wrap
                           onClick={() => openSizePicker(item.slug)}
+                          aria-label={t('labelWithItem', {
+                            label: t('sizeRequiredCta'),
+                            name: itemDisplayName,
+                          })}
                         >
                           {t('sizeRequiredCta')}
                         </Button>
@@ -2720,36 +2728,42 @@ export default function WatchlistWorkspace({
                         </Badge>
                       )}
                     </div>
-                    {bestOfferSafeUrl && (
-                      <a
-                        href={bestOfferSafeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-slot="link"
-                        className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
-                      >
-                        {t(
+                    {bestOfferSafeUrl &&
+                      (() => {
+                        const offerAmount =
+                          sanitizeWatchlistPrice(
+                            bestOffer.price,
+                            itemCurrency
+                          ) || currentMin;
+                        const openDealText = t(
                           itemHasUnit ? 'openDealLinkCurrency' : 'openDealLink',
                           {
-                            price: (() => {
-                              const offerAmount =
-                                sanitizeWatchlistPrice(
-                                  bestOffer.price,
-                                  itemCurrency
-                                ) || currentMin;
-                              return itemHasUnit
-                                ? formatListingPrice(
-                                    offerAmount,
-                                    itemCurrency,
-                                    locale,
-                                    { categorySlug: itemCategorySlug }
-                                  )
-                                : formatNumber(offerAmount, locale);
-                            })(),
+                            price: itemHasUnit
+                              ? formatListingPrice(
+                                  offerAmount,
+                                  itemCurrency,
+                                  locale,
+                                  { categorySlug: itemCategorySlug }
+                                )
+                              : formatNumber(offerAmount, locale),
                           }
-                        )}
-                      </a>
-                    )}
+                        );
+                        return (
+                          <a
+                            href={bestOfferSafeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-slot="link"
+                            className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
+                            aria-label={t('labelWithItem', {
+                              label: openDealText,
+                              name: itemDisplayName,
+                            })}
+                          >
+                            {openDealText}
+                          </a>
+                        );
+                      })()}
                   </div>
                 )}
 

@@ -1142,6 +1142,7 @@
     "cancelBtn": "Hủy",
     "removeFromWatchlistBtn": "Xóa khỏi danh sách",
     "removeFromWatchlistAria": "Xóa khỏi danh sách {name}",
+    "labelWithItem": "{label} {name}",
     "priceChartLink": "Biểu đồ giá",
     "priceChartAria": "Biểu đồ giá {name}",
     "viewBestSellersLink": "Xem nơi bán tốt nhất →",

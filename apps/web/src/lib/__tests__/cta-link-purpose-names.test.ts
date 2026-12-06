@@ -96,4 +96,29 @@ for (const [file, token] of [
   assert.ok(src(file).includes(token), `${file} must use ${token}`);
 }
 
+// DOS/Rate#3113: the conditional watchlist controls (size picker button, product link after
+// a failed size load, best deal link) share one wrapper: "{label} {name}" per locale, so the
+// label holds the visible text first and then the item name.
+for (const loc of ['vi', 'en', 'cs']) {
+  const wrapper = pick(load(loc), 'watchlist.labelWithItem');
+  assert.ok(
+    wrapper.includes('{label}') && wrapper.includes('{name}'),
+    `${loc} watchlist.labelWithItem must carry {label} and {name}`
+  );
+  assert.ok(
+    wrapper.indexOf('{label}') < wrapper.indexOf('{name}'),
+    `${loc} watchlist.labelWithItem must start with the visible text (WCAG 2.5.3)`
+  );
+}
+for (const token of [
+  "label: t('sizeRequiredProductLink')",
+  "label: t('sizeRequiredCta')",
+  'label: openDealText',
+]) {
+  assert.ok(
+    src('src/components/watchlist/WatchlistWorkspace.tsx').includes(token),
+    `WatchlistWorkspace.tsx must label with ${token}`
+  );
+}
+
 console.log('✅ CTA link purpose names suite passed');
