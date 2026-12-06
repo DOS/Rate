@@ -464,12 +464,22 @@ export async function repairDeadImagesWith(
   }
 
   const { scanned, replace, none } = await planDeadImageRepairs(supabase, probe);
+  const logDead = (r: MasterImageRepair): void => {
+    for (const d of r.plan.deadDetails) {
+      logger.info('images.dead', `${r.slug}: dead ${d.url} (${d.reason})`, {
+        masterId: r.id,
+        url: d.url,
+        reason: d.reason,
+      });
+    }
+  };
   for (const r of replace) {
     logger.info(
       'images.replace',
-      `${r.slug}: ${r.plan.dead.length} dead, thumbnail -> ${String(r.plan.thumbnail)}${r.plan.fromListing ? ' (from another listing)' : ''}`,
-      { masterId: r.id }
+      `${r.slug}: ${r.plan.dead.length} dead, ${r.plan.kept} kept${r.plan.unprobed > 0 ? ` (${r.plan.unprobed} not probed, kept as they are)` : ''}, thumbnail -> ${String(r.plan.thumbnail)}${r.plan.fromListing ? ' (from another listing)' : ''}`,
+      { masterId: r.id, dead: r.plan.dead.length, kept: r.plan.kept, unprobed: r.plan.unprobed }
     );
+    logDead(r);
   }
   for (const r of none) {
     logger.warn(
@@ -477,6 +487,7 @@ export async function repairDeadImagesWith(
       `${r.slug}: no working picture in the gallery or the listings (${r.plan.dead.length} dead): source one by hand`,
       { masterId: r.id }
     );
+    logDead(r);
   }
   const matches = expectVal === undefined ? undefined : replace.length === expectVal;
   logger.info(

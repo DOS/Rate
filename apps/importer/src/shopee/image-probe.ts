@@ -6,9 +6,13 @@
  * asks the CDN for one byte of the file; only a definite answer counts as dead:
  *
  * - 2xx with an `image/*` type: ok;
- * - 404 or 410, or a 2xx page that is not an image: dead;
+ * - 404 or 410, or a 2xx page that is plainly not an image (HTML, text, JSON): dead;
+ * - 2xx with no type or a generic binary type (`application/octet-stream`, `binary/octet-stream`):
+ *   unknown, because some CDNs serve real pictures that way;
  * - anything else (403 from hotlink protection, 429, 5xx, a timeout, a network error): unknown.
  *   An unknown URL stays: a CDN that throttles the importer must not empty a master's gallery.
+ *
+ * Only a URL proven dead is ever removed: URLs beyond the probe cap are kept unprobed (DOS/Rate#3061).
  */
 import http from 'node:http';
 import https from 'node:https';
@@ -16,7 +20,13 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
 export type ImageProbeVerdict = 'ok' | 'dead' | 'unknown';
-export type ImageProbe = (url: string) => Promise<ImageProbeVerdict>;
+export interface ImageProbeDetail {
+  verdict: ImageProbeVerdict;
+  /** Why the URL got this verdict (`http 404`, `content-type text/html`, ...); printed by the dry run. */
+  reason?: string;
+}
+/** A probe answers with a verdict, or with a verdict and the reason for it. */
+export type ImageProbe = (url: string) => Promise<ImageProbeVerdict | ImageProbeDetail>;
 
 export type HostLookup = (hostname: string) => Promise<string[]>;
 
@@ -238,15 +248,22 @@ export function createPinnedFetch(
     })) as typeof fetch;
 }
 
-export async function probeImageUrl(
+/** Content types a CDN uses for a real picture it does not label as one: not proof of a dead file. */
+const GENERIC_BINARY_TYPES: ReadonlySet<string> = new Set([
+  '',
+  'application/octet-stream',
+  'binary/octet-stream',
+]);
+
+export async function probeImageUrlDetailed(
   url: string,
   options: ProbeImageOptions = {}
-): Promise<ImageProbeVerdict> {
+): Promise<ImageProbeDetail> {
   const timeoutMs = options.timeoutMs ?? 8000;
   // A URL aimed at an internal host is never fetched and is not a usable picture.
   const target = await resolveProbeTarget(url, options.lookup);
-  if (target.kind === 'blocked') return 'dead';
-  if (target.kind === 'unresolved') return 'unknown';
+  if (target.kind === 'blocked') return { verdict: 'dead', reason: 'blocked address or scheme' };
+  if (target.kind === 'unresolved') return { verdict: 'unknown', reason: 'host did not resolve' };
   // The connection goes to the addresses checked above, not to a second DNS answer.
   const fetchImpl = options.fetchImpl ?? createPinnedFetch(target.addresses, options.requestImpl);
   try {
@@ -259,40 +276,82 @@ export async function probeImageUrl(
     });
     // The body is one byte at most; drop it so the socket is released.
     void res.body?.cancel().catch(() => undefined);
-    if (res.status === 404 || res.status === 410) return 'dead';
-    if (res.status >= 200 && res.status < 300) {
-      const type = res.headers.get('content-type') ?? '';
-      return type.toLowerCase().startsWith('image/') ? 'ok' : 'dead';
+    if (res.status === 404 || res.status === 410) {
+      return { verdict: 'dead', reason: `http ${res.status}` };
     }
-    return 'unknown';
+    if (res.status >= 200 && res.status < 300) {
+      const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+      if (type.startsWith('image/')) return { verdict: 'ok' };
+      if (GENERIC_BINARY_TYPES.has(type)) {
+        return {
+          verdict: 'unknown',
+          reason: `http ${res.status} content-type ${type || 'missing'}`,
+        };
+      }
+      return { verdict: 'dead', reason: `http ${res.status} content-type ${type}` };
+    }
+    return { verdict: 'unknown', reason: `http ${res.status}` };
   } catch {
-    return 'unknown';
+    return { verdict: 'unknown', reason: 'request failed' };
   }
 }
 
-const PROBE_CONCURRENCY = 6;
-const MAX_PROBED_IMAGES = 24;
+export async function probeImageUrl(
+  url: string,
+  options: ProbeImageOptions = {}
+): Promise<ImageProbeVerdict> {
+  return (await probeImageUrlDetailed(url, options)).verdict;
+}
 
-/** The URLs a CDN has not reported dead, in their order, deduplicated, and the ones it has. */
+const PROBE_CONCURRENCY = 6;
+/** Most URLs one list sends to the CDN; the rest are kept unprobed. A master holds at most 50. */
+const MAX_PROBED_IMAGES = 100;
+/** The most pictures a master stores (the same bound as EntityMatcher's MAX_ENTITY_IMAGES). */
+const MAX_MASTER_IMAGES = 50;
+
+export interface DeadImage {
+  url: string;
+  reason: string;
+}
+
+export interface WorkingImages {
+  /** Every URL not proven dead, in order and deduplicated: the probed ones and the unprobed ones. */
+  images: string[];
+  /** The URLs the CDN proved dead. */
+  dead: string[];
+  deadDetails: DeadImage[];
+  /** How many of `images` were not probed (beyond the probe cap) and are kept as they are. */
+  unprobed: number;
+}
+
+/**
+ * The URLs a CDN has not reported dead, in their order, deduplicated, and the ones it has. Only a
+ * URL proven dead is removed; one beyond the probe cap is kept without being probed.
+ */
 export async function selectWorkingImages(
   urls: readonly string[],
   probe: ImageProbe
-): Promise<{ images: string[]; dead: string[] }> {
-  const unique = [...new Set(urls)].slice(0, MAX_PROBED_IMAGES);
-  const verdicts = new Map<string, ImageProbeVerdict>();
+): Promise<WorkingImages> {
+  const all = [...new Set(urls)];
+  const probed = all.slice(0, MAX_PROBED_IMAGES);
+  const verdicts = new Map<string, ImageProbeDetail>();
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < unique.length) {
-      const url = unique[next++]!;
-      verdicts.set(url, await probe(url));
+    while (next < probed.length) {
+      const url = probed[next++]!;
+      const answer = await probe(url);
+      verdicts.set(url, typeof answer === 'string' ? { verdict: answer } : answer);
     }
   };
   await Promise.all(
-    Array.from({ length: Math.min(PROBE_CONCURRENCY, unique.length) }, () => worker())
+    Array.from({ length: Math.min(PROBE_CONCURRENCY, probed.length) }, () => worker())
   );
+  const deadUrls = probed.filter(u => verdicts.get(u)?.verdict === 'dead');
   return {
-    images: unique.filter(u => verdicts.get(u) !== 'dead'),
-    dead: unique.filter(u => verdicts.get(u) === 'dead'),
+    images: all.filter(u => verdicts.get(u)?.verdict !== 'dead'),
+    dead: deadUrls,
+    deadDetails: deadUrls.map(url => ({ url, reason: verdicts.get(url)?.reason ?? 'dead' })),
+    unprobed: all.length - probed.length,
   };
 }
 
@@ -307,6 +366,12 @@ export interface MasterImagePlan {
   images: string[];
   thumbnail: string | null;
   dead: string[];
+  /** The dead URLs with the reason the CDN gave, for the dry run. */
+  deadDetails: DeadImage[];
+  /** How many pictures stay: the working ones of the master's own gallery (or the listings'). */
+  kept: number;
+  /** How many of the kept pictures were not probed (beyond the probe cap). */
+  unprobed: number;
   /** Whether the new pictures come from another listing rather than the master's own gallery. */
   fromListing: boolean;
 }
@@ -328,16 +393,22 @@ export async function planMasterImages(
       images: [...master.images],
       thumbnail: master.thumbnail,
       dead: [],
+      deadDetails: [],
+      kept: ownResult.images.length,
+      unprobed: ownResult.unprobed,
       fromListing: false,
     };
   }
   if (ownResult.images.length > 0) {
-    const images = ownResult.images;
+    const images = ownResult.images.slice(0, MAX_MASTER_IMAGES);
     return {
       action: 'replace',
       images,
       thumbnail: images[0]!,
       dead: ownResult.dead,
+      deadDetails: ownResult.deadDetails,
+      kept: images.length,
+      unprobed: ownResult.unprobed,
       fromListing: false,
     };
   }
@@ -347,14 +418,28 @@ export async function planMasterImages(
     probe
   );
   const dead = [...ownResult.dead, ...fromListings.dead];
+  const deadDetails = [...ownResult.deadDetails, ...fromListings.deadDetails];
   if (fromListings.images.length === 0) {
-    return { action: 'none', images: [], thumbnail: null, dead, fromListing: false };
+    return {
+      action: 'none',
+      images: [],
+      thumbnail: null,
+      dead,
+      deadDetails,
+      kept: 0,
+      unprobed: 0,
+      fromListing: false,
+    };
   }
+  const images = fromListings.images.slice(0, MAX_MASTER_IMAGES);
   return {
     action: 'replace',
-    images: fromListings.images,
-    thumbnail: fromListings.images[0]!,
+    images,
+    thumbnail: images[0]!,
     dead,
+    deadDetails,
+    kept: images.length,
+    unprobed: fromListings.unprobed,
     fromListing: true,
   };
 }
