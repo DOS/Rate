@@ -254,7 +254,6 @@ test('skip and block reasons: gone, elsewhere, already there, no master, archive
   const plan = await planSplit(store, noKey, {
     from: OLD,
     suggest: false,
-    apply: false,
     moves: [
       { listingId: 'here', newKey: BT40 },
       { listingId: 'elsewhere', newKey: BT40 },
