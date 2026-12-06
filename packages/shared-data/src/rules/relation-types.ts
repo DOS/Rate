@@ -6,7 +6,7 @@
  * `@repo/shared-data/rules` stays client-safe.
  */
 
-const RELATION_CODES = [
+const RELATION_CODES = Object.freeze([
   'developed_by',
   'built_by',
   'managed_by',
@@ -14,7 +14,7 @@ const RELATION_CODES = [
   'part_of_chain',
   'made_by',
   'provided_by',
-] as const;
+] as const);
 
 type RelationTypeCode = (typeof RELATION_CODES)[number];
 
@@ -200,88 +200,88 @@ const RELATION_FILTER_PARAM_PREFIX = 'rel_';
 
 const RELATION_TYPES_CATALOG: Readonly<
   Record<RelationTypeCode, RelationTypeDefinition>
-> = {
-  developed_by: {
+> = Object.freeze({
+  developed_by: Object.freeze({
     code: 'developed_by',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Chủ đầu tư',
       en: 'Developer',
       cs: 'Developer',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Dự án đã phát triển',
       en: 'Developed Projects',
       cs: 'Realizované projekty',
-    },
-    allowedSourceCategories: ['real-estate-projects'],
-    allowedTargetCategories: ['real-estate-developers'],
+    }),
+    allowedSourceCategories: Object.freeze(['real-estate-projects']),
+    allowedTargetCategories: Object.freeze(['real-estate-developers']),
     isClickableField: true,
     displayOrder: 1,
-  },
-  built_by: {
+  }),
+  built_by: Object.freeze({
     code: 'built_by',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Nhà thầu xây dựng',
       en: 'Contractor',
       cs: 'Dodavatel stavby',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Dự án đã thi công',
       en: 'Constructed Projects',
       cs: 'Postavené projekty',
-    },
-    allowedSourceCategories: ['real-estate-projects'],
-    allowedTargetCategories: ['real-estate-contractors'],
+    }),
+    allowedSourceCategories: Object.freeze(['real-estate-projects']),
+    allowedTargetCategories: Object.freeze(['real-estate-contractors']),
     isClickableField: true,
     displayOrder: 2,
-  },
-  managed_by: {
+  }),
+  managed_by: Object.freeze({
     code: 'managed_by',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Đơn vị quản lý vận hành',
       en: 'Property Manager',
       cs: 'Správa nemovitosti',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Dự án đang quản lý',
       en: 'Managed Projects',
       cs: 'Spravované projekty',
-    },
-    allowedSourceCategories: ['real-estate-projects'],
-    allowedTargetCategories: ['property-management'],
+    }),
+    allowedSourceCategories: Object.freeze(['real-estate-projects']),
+    allowedTargetCategories: Object.freeze(['property-management']),
     isClickableField: true,
     displayOrder: 3,
-  },
-  issued_by: {
+  }),
+  issued_by: Object.freeze({
     code: 'issued_by',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Ngân hàng phát hành',
       en: 'Issued By',
       cs: 'Vydavatel',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Sản phẩm tài chính phát hành',
       en: 'Issued Financial Products',
       cs: 'Vydané finanční produkty',
-    },
-    allowedSourceCategories: ['credit-cards', 'bank-savings'],
-    allowedTargetCategories: ['banks'],
+    }),
+    allowedSourceCategories: Object.freeze(['credit-cards', 'bank-savings']),
+    allowedTargetCategories: Object.freeze(['banks']),
     isClickableField: true,
     displayOrder: 4,
-  },
-  part_of_chain: {
+  }),
+  part_of_chain: Object.freeze({
     code: 'part_of_chain',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Thuộc chuỗi thương hiệu',
       en: 'Part of Chain',
       cs: 'Součást řetězce',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Chi nhánh thuộc chuỗi',
       en: 'Chain Branches',
       cs: 'Pobočky řetězce',
-    },
-    allowedSourceCategories: [
+    }),
+    allowedSourceCategories: Object.freeze([
       'restaurants',
       'cafes',
       'hotels',
@@ -291,24 +291,24 @@ const RELATION_TYPES_CATALOG: Readonly<
       'spas-aesthetics',
       'english-centers',
       'bank-branches',
-    ],
-    allowedTargetCategories: ['chains', 'banks'],
+    ]),
+    allowedTargetCategories: Object.freeze(['chains', 'banks']),
     isClickableField: true,
     displayOrder: 5,
-  },
-  made_by: {
+  }),
+  made_by: Object.freeze({
     code: 'made_by',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Hãng sản xuất',
       en: 'Manufacturer',
       cs: 'Výrobce',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Sản phẩm của hãng',
       en: 'Products by Manufacturer',
       cs: 'Produkty značky',
-    },
-    allowedSourceCategories: [
+    }),
+    allowedSourceCategories: Object.freeze([
       'smartphones',
       'tablets',
       'laptops',
@@ -321,65 +321,141 @@ const RELATION_TYPES_CATALOG: Readonly<
       'air-purifiers',
       'monitors',
       'cameras',
-    ],
-    allowedTargetCategories: [],
+    ]),
+    allowedTargetCategories: Object.freeze([]),
     isClickableField: true,
     displayOrder: 6,
-  },
-  provided_by: {
+  }),
+  provided_by: Object.freeze({
     code: 'provided_by',
-    forwardLabel: {
+    forwardLabel: Object.freeze({
       vi: 'Nhà cung cấp dịch vụ',
       en: 'Service Provider',
       cs: 'Poskytovatel',
-    },
-    reverseLabel: {
+    }),
+    reverseLabel: Object.freeze({
       vi: 'Gói dịch vụ đang cung cấp',
       en: 'Services Provided',
       cs: 'Poskytované služby',
-    },
-    allowedSourceCategories: ['vps-hosting', 'internet-telecom'],
-    allowedTargetCategories: ['hosting-providers', 'telecom-providers'],
+    }),
+    allowedSourceCategories: Object.freeze(['vps-hosting', 'internet-telecom']),
+    allowedTargetCategories: Object.freeze([
+      'hosting-providers',
+      'telecom-providers',
+    ]),
     isClickableField: true,
     displayOrder: 7,
-  },
-};
+  }),
+});
 
-const REAL_ESTATE_RELATION_FILTER_TYPES: readonly RelationTypeCode[] = [
-  'developed_by',
-  'built_by',
-  'managed_by',
-];
+const REAL_ESTATE_RELATION_FILTER_TYPES: readonly RelationTypeCode[] =
+  Object.freeze(['developed_by', 'built_by', 'managed_by'] as const);
 
-const KNOWN_RELATION_CODE_SET = new Set<string>(RELATION_CODES);
-const LOCALE_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const KNOWN_RELATION_CODE_SET: ReadonlySet<string> = new Set<string>(
+  RELATION_CODES
+);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+// C0 and C1 control characters plus zero-width, bidi format, and BOM characters.
+const CONTROL_CHARS_RE =
+  /[\p{Cc}\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/gu;
+// Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB/UTF-8).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const MAX_CODE_INPUT_LENGTH = 128;
+const MAX_LOCALE_INPUT_LENGTH = 128;
+const MAX_FALLBACK_LABEL_LENGTH = 256;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function cleanLabelText(
+  value: string,
+  maxLength: number = MAX_FALLBACK_LABEL_LENGTH
+): string {
+  const normalized = clipCodePoints(value, maxLength * 4)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  return clipCodePoints(normalized, maxLength).trim();
+}
+
+function safeOwnString(record: unknown, key: string): string {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return '';
+  try {
+    if (!Object.hasOwn(record, key)) return '';
+    const value = record[key];
+    return typeof value === 'string' ? cleanLabelText(value) : '';
+  } catch {
+    return '';
+  }
+}
 
 function isRelationTypeCode(value: unknown): value is RelationTypeCode {
-  return typeof value === 'string' && KNOWN_RELATION_CODE_SET.has(value);
+  return (
+    typeof value === 'string' &&
+    !UNSAFE_KEYS.has(value) &&
+    KNOWN_RELATION_CODE_SET.has(value)
+  );
 }
 
 function getRelationTypeDefinition(
   code: string | null | undefined
 ): RelationTypeDefinition | null {
   if (typeof code !== 'string') return null;
-  const cleaned = code
-    .replace(LOCALE_CONTROL_CHARS_RE, '')
-    .trim()
-    .toLowerCase();
+  if (code.length > MAX_CODE_INPUT_LENGTH) return null;
+  if (HAS_LONE_SURROGATE_RE.test(code)) return null;
+  const cleaned = code.replace(CONTROL_CHARS_RE, '').trim().toLowerCase();
   if (!isRelationTypeCode(cleaned)) return null;
+  if (!Object.hasOwn(RELATION_TYPES_CATALOG, cleaned)) return null;
   return RELATION_TYPES_CATALOG[cleaned];
 }
 
 function resolvePrimaryLocale(
   locale: string | null | undefined
 ): 'vi' | 'en' | 'cs' {
-  const cleaned =
-    typeof locale === 'string'
-      ? locale.replace(LOCALE_CONTROL_CHARS_RE, '').trim()
-      : '';
-  const primary = cleaned
-    ? cleaned.slice(0, 32).toLowerCase().split(/[-_]/)[0]
-    : 'vi';
+  if (typeof locale !== 'string') return 'vi';
+  const cleaned = clipCodePoints(locale, MAX_LOCALE_INPUT_LENGTH)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  if (cleaned.length === 0) return 'vi';
+  const lower = cleaned.slice(0, 32).toLowerCase();
+  const sepIndex = lower.search(/[-_]/);
+  const primary = sepIndex === -1 ? lower : lower.slice(0, sepIndex);
   if (primary === 'vi') return 'vi';
   if (primary === 'cs') return 'cs';
   return 'en';
@@ -398,19 +474,22 @@ function getRelationTypeLabel(
       direction === 'forward' ? def.forwardLabel : def.reverseLabel;
     return localized[lang];
   }
-  const fbVi = typeof fallback?.vi === 'string' ? fallback.vi.trim() : '';
-  const fbEn = typeof fallback?.en === 'string' ? fallback.en.trim() : '';
-  if (lang === 'vi') return fbVi || fbEn || String(code ?? '');
-  return fbEn || fbVi || String(code ?? '');
+  const fbVi = safeOwnString(fallback, 'vi');
+  const fbEn = safeOwnString(fallback, 'en');
+  const safeCode = typeof code === 'string' ? cleanLabelText(code) : '';
+  if (lang === 'vi') return fbVi || fbEn || safeCode;
+  return fbEn || fbVi || safeCode;
 }
 
 function relationFilterParamName(code: RelationTypeCode): string {
+  if (!isRelationTypeCode(code)) return '';
   return `${RELATION_FILTER_PARAM_PREFIX}${code}`;
 }
 
 function parseRelationFilterParamName(param: string): RelationTypeCode | null {
   if (
     typeof param !== 'string' ||
+    param.length > MAX_CODE_INPUT_LENGTH ||
     !param.startsWith(RELATION_FILTER_PARAM_PREFIX)
   ) {
     return null;

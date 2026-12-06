@@ -48,7 +48,183 @@ export interface CategorySpecTemplate {
   has5g: boolean;
 }
 
-const ALL_GROUPS: readonly SpecGroupKey[] = [
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+// Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB/UTF-8).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeHasOwn(record: Record<string, unknown>, key: string): boolean {
+  if (UNSAFE_KEYS.has(key)) return false;
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeOwnKeys(record: Record<string, unknown>): string[] | null {
+  try {
+    return Object.keys(record);
+  } catch {
+    return null;
+  }
+}
+
+function safeOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): { ok: true; present: boolean; value: unknown } | { ok: false } {
+  if (UNSAFE_KEYS.has(key))
+    return { ok: true, present: false, value: undefined };
+  try {
+    if (!Object.hasOwn(record, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeDefineProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function denseOwnStringList(value: unknown): string[] | null {
+  if (!safeIsArray(value)) return null;
+  let length: number;
+  try {
+    length = value.length;
+  } catch {
+    return null;
+  }
+  if (!Number.isSafeInteger(length) || length < 0) return null;
+  if (length === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return null;
+  }
+  const result: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(value, key)) continue;
+      item = value[Number(key)];
+    } catch {
+      return null;
+    }
+    if (
+      typeof item === 'string' &&
+      !UNSAFE_KEYS.has(item) &&
+      !LONE_SURROGATE_RE.test(item)
+    ) {
+      appendItem(result, item);
+    }
+  }
+  return result;
+}
+
+function safeClonePlainRecord(
+  record: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const keys = safeOwnKeys(record);
+  if (keys === null) return out;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    const prop = safeOwnProp(record, key);
+    if (!prop.ok || !prop.present) continue;
+    safeDefineProp(out, key, prop.value);
+  }
+  return out;
+}
+
+function freezeFieldMap(
+  map: Partial<Record<SpecGroupKey, readonly string[]>>
+): Partial<Record<SpecGroupKey, readonly string[]>> {
+  const frozen: Partial<Record<SpecGroupKey, readonly string[]>> = {};
+  for (const key of Object.keys(map) as SpecGroupKey[]) {
+    const list = map[key];
+    if (list) {
+      frozen[key] = Object.freeze([...list]);
+    }
+  }
+  return Object.freeze(frozen);
+}
+
+function freezeTemplate(template: CategorySpecTemplate): CategorySpecTemplate {
+  return Object.freeze({
+    groups: Object.freeze([...template.groups]),
+    hiddenFields: freezeFieldMap(template.hiddenFields),
+    displayHiddenFields: freezeFieldMap(template.displayHiddenFields),
+    keySpecs: Object.freeze([...template.keySpecs]),
+    ram: template.ram,
+    storage: template.storage,
+    screen: template.screen,
+    has5g: template.has5g,
+  });
+}
+
+const ALL_GROUPS: readonly SpecGroupKey[] = Object.freeze([
   'display',
   'hardware',
   'camera',
@@ -59,18 +235,22 @@ const ALL_GROUPS: readonly SpecGroupKey[] = [
   'multimedia',
   'availability',
   'regulatory',
-];
+]);
 
-const ALL_KEY_SPECS: readonly KeySpecKey[] = [
+const ALL_GROUPS_SET: ReadonlySet<string> = new Set(ALL_GROUPS);
+
+const ALL_KEY_SPECS: readonly KeySpecKey[] = Object.freeze([
   'screen',
   'chip',
   'camera',
   'battery',
   'storage',
   'ram',
-];
+]);
 
-const PHONE_TEMPLATE: CategorySpecTemplate = {
+const ALL_KEY_SPECS_SET: ReadonlySet<string> = new Set(ALL_KEY_SPECS);
+
+const PHONE_TEMPLATE: CategorySpecTemplate = freezeTemplate({
   groups: ALL_GROUPS,
   hiddenFields: {},
   displayHiddenFields: {},
@@ -79,9 +259,9 @@ const PHONE_TEMPLATE: CategorySpecTemplate = {
   storage: true,
   screen: true,
   has5g: true,
-};
+});
 
-const NON_HARDWARE_TEMPLATE: CategorySpecTemplate = {
+const NON_HARDWARE_TEMPLATE: CategorySpecTemplate = freezeTemplate({
   groups: ['availability', 'regulatory'],
   hiddenFields: {},
   displayHiddenFields: {},
@@ -90,14 +270,28 @@ const NON_HARDWARE_TEMPLATE: CategorySpecTemplate = {
   storage: false,
   screen: false,
   has5g: false,
-};
+});
+
+const APPLIANCE_TEMPLATE: CategorySpecTemplate = freezeTemplate({
+  groups: ['design', 'connectivity', 'availability', 'regulatory'],
+  hiddenFields: {
+    design: ['biometrics'],
+    connectivity: ['nfc', 'location', 'gps'],
+  },
+  displayHiddenFields: {},
+  keySpecs: [],
+  ram: false,
+  storage: false,
+  screen: false,
+  has5g: false,
+});
 
 const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
   smartphones: PHONE_TEMPLATE,
   tablets: PHONE_TEMPLATE,
   // Laptops keep the full template: some ship with 5G modems.
   laptops: PHONE_TEMPLATE,
-  smartwatches: {
+  smartwatches: freezeTemplate({
     groups: [
       'display',
       'hardware',
@@ -119,8 +313,8 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
     storage: true,
     screen: true,
     has5g: false,
-  },
-  earbuds: {
+  }),
+  earbuds: freezeTemplate({
     groups: [
       'multimedia',
       'battery',
@@ -150,8 +344,8 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
     storage: false,
     screen: false,
     has5g: false,
-  },
-  tvs: {
+  }),
+  tvs: freezeTemplate({
     groups: [
       'display',
       'multimedia',
@@ -172,59 +366,11 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
     storage: false,
     screen: true,
     has5g: false,
-  },
-  'air-conditioners': {
-    groups: ['design', 'connectivity', 'availability', 'regulatory'],
-    hiddenFields: {
-      design: ['biometrics'],
-      connectivity: ['nfc', 'location', 'gps'],
-    },
-    displayHiddenFields: {},
-    keySpecs: [],
-    ram: false,
-    storage: false,
-    screen: false,
-    has5g: false,
-  },
-  refrigerators: {
-    groups: ['design', 'connectivity', 'availability', 'regulatory'],
-    hiddenFields: {
-      design: ['biometrics'],
-      connectivity: ['nfc', 'location', 'gps'],
-    },
-    displayHiddenFields: {},
-    keySpecs: [],
-    ram: false,
-    storage: false,
-    screen: false,
-    has5g: false,
-  },
-  'washing-machines': {
-    groups: ['design', 'connectivity', 'availability', 'regulatory'],
-    hiddenFields: {
-      design: ['biometrics'],
-      connectivity: ['nfc', 'location', 'gps'],
-    },
-    displayHiddenFields: {},
-    keySpecs: [],
-    ram: false,
-    storage: false,
-    screen: false,
-    has5g: false,
-  },
-  'air-purifiers': {
-    groups: ['design', 'connectivity', 'availability', 'regulatory'],
-    hiddenFields: {
-      design: ['biometrics'],
-      connectivity: ['nfc', 'location', 'gps'],
-    },
-    displayHiddenFields: {},
-    keySpecs: [],
-    ram: false,
-    storage: false,
-    screen: false,
-    has5g: false,
-  },
+  }),
+  'air-conditioners': APPLIANCE_TEMPLATE,
+  refrigerators: APPLIANCE_TEMPLATE,
+  'washing-machines': APPLIANCE_TEMPLATE,
+  'air-purifiers': APPLIANCE_TEMPLATE,
   'bank-savings': NON_HARDWARE_TEMPLATE,
   'internet-telecom': NON_HARDWARE_TEMPLATE,
   supplements: NON_HARDWARE_TEMPLATE,
@@ -239,7 +385,7 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
   'spas-aesthetics': NON_HARDWARE_TEMPLATE,
   'english-centers': NON_HARDWARE_TEMPLATE,
   'credit-cards': NON_HARDWARE_TEMPLATE,
-  monitors: {
+  monitors: freezeTemplate({
     groups: [
       'display',
       'connectivity',
@@ -259,8 +405,8 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
     storage: false,
     screen: true,
     has5g: false,
-  },
-  cameras: {
+  }),
+  cameras: freezeTemplate({
     groups: [
       'design',
       'display',
@@ -278,7 +424,7 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
     storage: false,
     screen: false,
     has5g: false,
-  },
+  }),
   'vps-hosting': NON_HARDWARE_TEMPLATE,
   'real-estate-projects': NON_HARDWARE_TEMPLATE,
   'real-estate-developers': NON_HARDWARE_TEMPLATE,
@@ -290,43 +436,80 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
   'hosting-providers': NON_HARDWARE_TEMPLATE,
   'telecom-providers': NON_HARDWARE_TEMPLATE,
 };
+Object.freeze(SPEC_TEMPLATES);
 
-const normalizeSlug = (categorySlug: unknown): string =>
-  typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
-
-const ownValue = <T>(
-  record: Readonly<Record<string, T>> | null | undefined,
-  key: string
-): T | undefined =>
-  record && key && Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+const normalizeSlug = (categorySlug: unknown): string => {
+  if (
+    typeof categorySlug !== 'string' ||
+    LONE_SURROGATE_RE.test(categorySlug)
+  ) {
+    return '';
+  }
+  const normalized = categorySlug.trim().toLowerCase();
+  return UNSAFE_KEYS.has(normalized) ? '' : normalized;
+};
 
 /** The template for a category slug; unknown slugs keep the full phone template. */
 export function getCategorySpecTemplate(
   categorySlug: string | null | undefined
 ): CategorySpecTemplate {
-  return (
-    ownValue(SPEC_TEMPLATES, normalizeSlug(categorySlug)) ?? PHONE_TEMPLATE
-  );
+  const slug = normalizeSlug(categorySlug);
+  if (slug.length === 0 || !Object.hasOwn(SPEC_TEMPLATES, slug)) {
+    return PHONE_TEMPLATE;
+  }
+  return SPEC_TEMPLATES[slug]!;
 }
 
-const ownList = (
-  record: Partial<Record<SpecGroupKey, readonly string[]>> | null | undefined,
-  group: SpecGroupKey
-): readonly string[] => {
-  const list = ownValue(record, group);
-  return Array.isArray(list) ? list : [];
-};
+function readHiddenFieldList(
+  record: unknown,
+  group: string
+): { ok: true; fields: string[] } | { ok: false } {
+  if (record === undefined || record === null) {
+    return { ok: true, fields: [] };
+  }
+  if (!isPlainRecord(record)) {
+    return { ok: false };
+  }
+  const listProp = safeOwnProp(record, group);
+  if (!listProp.ok) return { ok: false };
+  if (
+    !listProp.present ||
+    listProp.value === undefined ||
+    listProp.value === null
+  ) {
+    return { ok: true, fields: [] };
+  }
+  const list = denseOwnStringList(listProp.value);
+  if (list === null) return { ok: false };
+  return { ok: true, fields: list };
+}
 
-const hiddenIn = (
-  template: CategorySpecTemplate,
-  group: SpecGroupKey,
+function hiddenInSafe(
+  template: Record<string, unknown>,
+  group: string,
   forStorage: boolean
-): readonly string[] => [
-  ...ownList(template.hiddenFields, group),
-  ...(forStorage ? [] : ownList(template.displayHiddenFields, group)),
-];
+): { ok: true; fields: string[] } | { ok: false } {
+  const hiddenProp = safeOwnProp(template, 'hiddenFields');
+  if (!hiddenProp.ok) return { ok: false };
+  const hiddenRes = readHiddenFieldList(hiddenProp.value, group);
+  if (!hiddenRes.ok) return { ok: false };
+
+  const out: string[] = [];
+  for (let i = 0; i < hiddenRes.fields.length; i += 1) {
+    appendItem(out, hiddenRes.fields[i]!);
+  }
+
+  if (!forStorage) {
+    const displayProp = safeOwnProp(template, 'displayHiddenFields');
+    if (!displayProp.ok) return { ok: false };
+    const displayRes = readHiddenFieldList(displayProp.value, group);
+    if (!displayRes.ok) return { ok: false };
+    for (let i = 0; i < displayRes.fields.length; i += 1) {
+      appendItem(out, displayRes.fields[i]!);
+    }
+  }
+  return { ok: true, fields: out };
+}
 
 /** Whether the page shows a field of a group for the category. */
 export function specFieldApplies(
@@ -334,12 +517,31 @@ export function specFieldApplies(
   group: SpecGroupKey,
   field: string
 ): boolean {
-  return (
-    Boolean(template) &&
-    Array.isArray(template.groups) &&
-    template.groups.includes(group) &&
-    !hiddenIn(template, group, false).includes(field)
-  );
+  if (!isPlainRecord(template)) return false;
+  if (
+    typeof group !== 'string' ||
+    group.length === 0 ||
+    UNSAFE_KEYS.has(group) ||
+    LONE_SURROGATE_RE.test(group)
+  ) {
+    return false;
+  }
+  if (
+    typeof field !== 'string' ||
+    field.length === 0 ||
+    UNSAFE_KEYS.has(field) ||
+    LONE_SURROGATE_RE.test(field)
+  ) {
+    return false;
+  }
+  const groupsProp = safeOwnProp(template, 'groups');
+  if (!groupsProp.ok || !groupsProp.present) return false;
+  const groups = denseOwnStringList(groupsProp.value);
+  if (groups === null || !groups.includes(group)) return false;
+
+  const hidden = hiddenInSafe(template, group, false);
+  if (!hidden.ok) return false;
+  return !hidden.fields.includes(field);
 }
 
 export interface CategoryScopedSpecs {
@@ -351,12 +553,13 @@ export interface CategoryScopedSpecs {
   has_5g?: boolean | null;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-
 // Free-text cellular fields the enricher writes for a watch, such as
 // "LTE / 5G" (DOS/Rate#1166).
-const FREE_TEXT_CELLULAR_FIELDS = ['technology', 'data_speed', 'sim_type'];
+const FREE_TEXT_CELLULAR_FIELDS: readonly string[] = Object.freeze([
+  'technology',
+  'data_speed',
+  'sim_type',
+]);
 const CELLULAR_SPLIT_RE = /[/,|;]/;
 const CELLULAR_SEPARATOR_RE = /(?<!\s)\s*[/,|;]\s*/;
 const FIVE_G_WORD_RE = /\b5G\b/i;
@@ -387,7 +590,8 @@ const trimCellularEdges = (value: string): string => {
 
 /** The text without its 5G parts, or null when nothing else is left. */
 const withoutFiveG = (text: string): string | null => {
-  const stripped = text
+  const sanitized = text.replace(LONE_SURROGATE_GLOBAL_RE, '');
+  const stripped = sanitized
     .replace(PAREN_GROUP_RE, (group) =>
       FIVE_G_WORD_RE.test(group) ? '' : group
     )
@@ -397,23 +601,39 @@ const withoutFiveG = (text: string): string | null => {
     .map((part) => trimCellularEdges(part.replace(/\s+/g, ' ')))
     .filter(Boolean);
   if (kept.length === 0) return null;
-  const separator = CELLULAR_SEPARATOR_RE.exec(text)?.[0] ?? ' / ';
+  const separator = CELLULAR_SEPARATOR_RE.exec(sanitized)?.[0] ?? ' / ';
   return kept.join(separator);
 };
 
 const withoutFiveGText = (
   cellular: Record<string, unknown>
 ): Record<string, unknown> => {
-  const out: Record<string, unknown> = { ...cellular };
-  for (const field of FREE_TEXT_CELLULAR_FIELDS) {
+  const out = safeClonePlainRecord(cellular);
+  for (let i = 0; i < FREE_TEXT_CELLULAR_FIELDS.length; i += 1) {
+    const field = FREE_TEXT_CELLULAR_FIELDS[i]!;
+    if (!Object.hasOwn(out, field)) continue;
     const value = out[field];
     if (typeof value !== 'string' || !FIVE_G_WORD_RE.test(value)) continue;
     const cleaned = withoutFiveG(value);
     if (cleaned === null) delete out[field];
-    else out[field] = cleaned;
+    else safeDefineProp(out, field, cleaned);
   }
   return out;
 };
+
+function normalizeNumericColumn(
+  target: Record<string, unknown>,
+  key: string
+): void {
+  if (!Object.hasOwn(target, key)) return;
+  const value = target[key];
+  if (typeof value !== 'number') return;
+  if (!Number.isFinite(value)) {
+    safeDefineProp(target, key, null);
+  } else if (Object.is(value, -0)) {
+    safeDefineProp(target, key, 0);
+  }
+}
 
 /**
  * A copy of a product with the spec groups, fields and flat columns its
@@ -433,77 +653,133 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
   product: T,
   options?: { forStorage?: boolean } | null
 ): T {
-  if (!isRecord(product)) return product;
-  const forStorage = options?.forStorage === true;
+  if (!isPlainRecord(product)) return product;
+  let forStorage = false;
+  if (isPlainRecord(options)) {
+    const forStorageProp = safeOwnProp(options, 'forStorage');
+    if (forStorageProp.ok && forStorageProp.value === true) {
+      forStorage = true;
+    }
+  }
   const template = getCategorySpecTemplate(categorySlug);
   if (template === PHONE_TEMPLATE) return product;
-  const out: T = { ...product };
+  const out = safeClonePlainRecord(product);
 
-  if (isRecord(product.specifications)) {
+  const specsProp = safeOwnProp(product, 'specifications');
+  if (specsProp.ok && specsProp.present && isPlainRecord(specsProp.value)) {
+    const rawSpecs = specsProp.value;
     const specs: Record<string, unknown> = {};
-    for (const [group, value] of Object.entries(product.specifications)) {
-      if (!(ALL_GROUPS as readonly string[]).includes(group)) {
-        if (group === '__proto__') {
-          Object.defineProperty(specs, group, {
-            value,
-            enumerable: true,
-            configurable: true,
-            writable: true,
-          });
-        } else {
-          specs[group] = value;
+    const specKeys = safeOwnKeys(rawSpecs);
+    if (specKeys !== null) {
+      for (let i = 0; i < specKeys.length; i += 1) {
+        const group = specKeys[i]!;
+        if (UNSAFE_KEYS.has(group)) continue;
+        const groupProp = safeOwnProp(rawSpecs, group);
+        if (!groupProp.ok || !groupProp.present) continue;
+        const value = groupProp.value;
+        if (!ALL_GROUPS_SET.has(group)) {
+          safeDefineProp(specs, group, value);
+          continue;
         }
-        continue;
-      }
-      if (!template.groups.includes(group as SpecGroupKey)) continue;
-      const hidden = hiddenIn(template, group as SpecGroupKey, forStorage);
-      if (hidden.length > 0 && isRecord(value)) {
-        specs[group] = Object.fromEntries(
-          Object.entries(value).filter(([field]) => !hidden.includes(field))
+        if (!template.groups.includes(group as SpecGroupKey)) continue;
+        const hiddenRes = hiddenInSafe(
+          template as unknown as Record<string, unknown>,
+          group,
+          forStorage
         );
-      } else {
-        specs[group] = value;
+        const hidden = hiddenRes.ok ? hiddenRes.fields : [];
+        if (isPlainRecord(value)) {
+          const hiddenSet = hidden.length > 0 ? new Set(hidden) : null;
+          const filteredGroup: Record<string, unknown> = {};
+          const fieldKeys = safeOwnKeys(value);
+          if (fieldKeys !== null) {
+            for (let j = 0; j < fieldKeys.length; j += 1) {
+              const field = fieldKeys[j]!;
+              if (UNSAFE_KEYS.has(field)) continue;
+              if (hiddenSet !== null && hiddenSet.has(field)) continue;
+              const fieldProp = safeOwnProp(value, field);
+              if (!fieldProp.ok || !fieldProp.present) continue;
+              safeDefineProp(filteredGroup, field, fieldProp.value);
+            }
+          }
+          safeDefineProp(specs, group, filteredGroup);
+        } else {
+          safeDefineProp(specs, group, value);
+        }
       }
     }
     // The page hides 5G for the category, so it also leaves it out of the
     // free-text network fields.
-    const shownCellular = ownValue(specs, 'cellular');
-    if (!forStorage && !template.has5g && isRecord(shownCellular)) {
-      specs.cellular = withoutFiveGText(shownCellular);
+    const shownCellularProp = safeOwnProp(specs, 'cellular');
+    if (
+      !forStorage &&
+      !template.has5g &&
+      shownCellularProp.ok &&
+      shownCellularProp.present &&
+      isPlainRecord(shownCellularProp.value)
+    ) {
+      safeDefineProp(
+        specs,
+        'cellular',
+        withoutFiveGText(shownCellularProp.value)
+      );
     }
-    out.specifications = specs;
+    safeDefineProp(out, 'specifications', specs);
   }
 
-  if (isRecord(product.key_specs)) {
+  const keySpecsProp = safeOwnProp(product, 'key_specs');
+  if (
+    keySpecsProp.ok &&
+    keySpecsProp.present &&
+    isPlainRecord(keySpecsProp.value)
+  ) {
+    const rawKeySpecs = keySpecsProp.value;
     const keySpecs: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(product.key_specs)) {
-      if (
-        (ALL_KEY_SPECS as readonly string[]).includes(key) &&
-        !(template.keySpecs as readonly string[]).includes(key)
-      ) {
-        continue;
-      }
-      if (key === '__proto__') {
-        Object.defineProperty(keySpecs, key, {
-          value,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      } else {
-        keySpecs[key] = value;
+    const ksKeys = safeOwnKeys(rawKeySpecs);
+    if (ksKeys !== null) {
+      for (let i = 0; i < ksKeys.length; i += 1) {
+        const key = ksKeys[i]!;
+        if (UNSAFE_KEYS.has(key)) continue;
+        if (
+          ALL_KEY_SPECS_SET.has(key) &&
+          !(template.keySpecs as readonly string[]).includes(key)
+        ) {
+          continue;
+        }
+        const prop = safeOwnProp(rawKeySpecs, key);
+        if (!prop.ok || !prop.present) continue;
+        safeDefineProp(keySpecs, key, prop.value);
       }
     }
-    out.key_specs = keySpecs;
+    safeDefineProp(out, 'key_specs', keySpecs);
   }
 
-  if (!template.ram && 'ram_gb' in product) out.ram_gb = null;
-  if (!template.storage && 'storage_gb' in product) out.storage_gb = null;
-  if (!template.screen && 'screen_size_inch' in product)
-    out.screen_size_inch = null;
+  if (safeHasOwn(product, 'ram_gb')) {
+    if (!template.ram) {
+      safeDefineProp(out, 'ram_gb', null);
+    } else {
+      normalizeNumericColumn(out, 'ram_gb');
+    }
+  }
+  if (safeHasOwn(product, 'storage_gb')) {
+    if (!template.storage) {
+      safeDefineProp(out, 'storage_gb', null);
+    } else {
+      normalizeNumericColumn(out, 'storage_gb');
+    }
+  }
+  if (safeHasOwn(product, 'screen_size_inch')) {
+    if (!template.screen) {
+      safeDefineProp(out, 'screen_size_inch', null);
+    } else {
+      normalizeNumericColumn(out, 'screen_size_inch');
+    }
+  }
   const shows5g = forStorage
     ? template.groups.includes('cellular')
     : template.has5g;
-  if (!shows5g && 'has_5g' in product) out.has_5g = false;
-  return out;
+  if (!shows5g && safeHasOwn(product, 'has_5g')) {
+    safeDefineProp(out, 'has_5g', false);
+  }
+  return out as T;
 }
