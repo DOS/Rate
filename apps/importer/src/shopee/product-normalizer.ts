@@ -107,7 +107,9 @@ export type CanonicalCategorySlug =
   | 'banks'
   | 'bank-branches'
   | 'hosting-providers'
-  | 'telecom-providers';
+  | 'telecom-providers'
+  | 'hospitals-clinics'
+  | 'schools';
 
 export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   'smartphones',
@@ -146,6 +148,8 @@ export const CANONICAL_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new 
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ]);
 
 export const WAVE_E1_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -240,6 +244,14 @@ export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug
   'bank-branches',
 ]);
 
+/** Hospitals & Clinics Place category (DOS/Rate#3139): `entity_type = 'place'`. */
+export const HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'hospitals-clinics',
+]);
+
+/** Schools Place category (DOS/Rate#3139): `entity_type = 'place'`. */
+export const SCHOOL_PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set(['schools']);
+
 /** Hosting & Cloud provider organization category (DOS/Rate#2382): `entity_type = 'organization'`. */
 export const HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> =
   new Set(['hosting-providers']);
@@ -263,16 +275,20 @@ export const PLACE_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set(
   ...WAVE_E5_PLACE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  ...HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  ...SCHOOL_PLACE_CATEGORY_SLUGS,
 ]);
 
 /**
  * Categories permitted to supply explicit Item/Variant keys (services, Real Estate
- * projects/organizations, and bank branches) (DOS/Rate#2057, #2082, #2276).
+ * projects/organizations, bank branches, hospitals/clinics, and schools) (DOS/Rate#2057, #2082, #2276, #3139).
  */
 export const EXPLICIT_KEY_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new Set([
   ...EXPLICIT_SERVICE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  ...HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  ...SCHOOL_PLACE_CATEGORY_SLUGS,
   ...ORGANIZATION_CATEGORY_SLUGS,
 ]);
 
@@ -8414,7 +8430,9 @@ export class ProductNormalizer {
       }
     } else if (
       REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
-      BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug)
+      BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      SCHOOL_PLACE_CATEGORY_SLUGS.has(categorySlug)
     ) {
       const cleanBrandHint =
         typeof safeRaw.brand === 'string'
@@ -10004,6 +10022,8 @@ export class ProductNormalizer {
     const isRealEstateOrOrg =
       REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
       BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
+      SCHOOL_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
       ORGANIZATION_CATEGORY_SLUGS.has(categorySlug);
     const baseBrandModelName =
       isRealEstateOrOrg &&

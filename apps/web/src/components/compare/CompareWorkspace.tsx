@@ -1566,6 +1566,16 @@ function buildCategoryTabs(t: CompareTranslator): Array<{
       label: t('catTelecomProviders'),
       unitLabel: t('catTelecomProvidersUnit'),
     },
+    {
+      slug: 'hospitals-clinics',
+      label: t('catHospitalsClinics'),
+      unitLabel: t('catHospitalsClinicsUnit'),
+    },
+    {
+      slug: 'schools',
+      label: t('catSchools'),
+      unitLabel: t('catSchoolsUnit'),
+    },
   ];
 }
 

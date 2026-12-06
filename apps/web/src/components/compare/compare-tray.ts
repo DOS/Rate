@@ -70,6 +70,8 @@ const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ]);
 
 export const MAX_COMPARE_ITEMS = 4;

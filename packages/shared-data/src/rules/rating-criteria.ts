@@ -302,6 +302,46 @@ const TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_EXPORT: ReadonlySet<string> =
 export const TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
   TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_EXPORT;
 
+/**
+ * Schema version for Hospitals & Clinics (`hospitals-clinics`, DOS/Rate#3139).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_HOSPITAL_CLINIC_VERSION = 8;
+
+const HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_LIST = [
+  'hospitals-clinics',
+] as const;
+const HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_SET = new Set<string>(
+  HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_LIST
+);
+const HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_EXPORT: ReadonlySet<string> =
+  Object.freeze(
+    new Set<string>(HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_LIST)
+  );
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_EXPORT;
+
+/**
+ * Schema version for Schools (`schools`, DOS/Rate#3139).
+ * Uses criteria_version = 8 alongside v8 non-electronics criteria without
+ * clashing with `RATING_CRITERIA_V8_VERSION` or its category set.
+ */
+export const RATING_CRITERIA_SCHOOL_VERSION = 8;
+
+const SCHOOL_RATING_CRITERIA_CATEGORIES_LIST = ['schools'] as const;
+const SCHOOL_RATING_CRITERIA_CATEGORIES_SET = new Set<string>(
+  SCHOOL_RATING_CRITERIA_CATEGORIES_LIST
+);
+const SCHOOL_RATING_CRITERIA_CATEGORIES_EXPORT: ReadonlySet<string> =
+  Object.freeze(new Set<string>(SCHOOL_RATING_CRITERIA_CATEGORIES_LIST));
+
+// Exported as an identifier so the rules-isolation check does not read the strings as module imports.
+export const SCHOOL_RATING_CRITERIA_CATEGORIES: ReadonlySet<string> =
+  SCHOOL_RATING_CRITERIA_CATEGORIES_EXPORT;
+
 const CRITERION_KEYS = [
   'performance',
   'camera',
@@ -2032,6 +2072,92 @@ const RATING_CRITERIA: Readonly<Record<string, readonly RatingCriterion[]>> =
         null
       ),
     ],
+    'hospitals-clinics': [
+      c(
+        'service_quality',
+        'Chuyên môn bác sĩ & khám chữa',
+        'Medical Expertise & Care',
+        'Odbornost lékařů a péče',
+        30,
+        null,
+        true
+      ),
+      c(
+        'hygiene',
+        'Cơ sở vật chất & vệ sinh',
+        'Facilities & Hygiene',
+        'Vybavení a hygiena',
+        20,
+        null
+      ),
+      c(
+        'speed',
+        'Thời gian chờ & quy trình',
+        'Wait Time & Process',
+        'Čekací doba a proces',
+        20,
+        null
+      ),
+      c(
+        'service_attitude',
+        'Thái độ điều dưỡng & hỗ trợ',
+        'Staff Attitude & Support',
+        'Přístup personálu a podpora',
+        15,
+        null
+      ),
+      c(
+        'transparency',
+        'Minh bạch chi phí & BHYT',
+        'Cost & Insurance Transparency',
+        'Transparentnost cen a pojištění',
+        15,
+        null
+      ),
+    ],
+    schools: [
+      c(
+        'service_quality',
+        'Chất lượng giảng dạy & giáo viên',
+        'Teaching & Faculty Quality',
+        'Kvalita výuky a učitelů',
+        30,
+        null,
+        true
+      ),
+      c(
+        'quality',
+        'Cơ sở vật chất & môi trường học',
+        'Facilities & Campus Environment',
+        'Vybavení a prostředí školy',
+        20,
+        null
+      ),
+      c(
+        'service_attitude',
+        'Quản trị & đồng hành phụ huynh',
+        'Administration & Parent Care',
+        'Vedení a komunikace s rodiči',
+        20,
+        null
+      ),
+      c(
+        'effectiveness',
+        'Chương trình & kết quả đầu ra',
+        'Curriculum & Outcomes',
+        'Studijní program a výsledky',
+        15,
+        null
+      ),
+      c(
+        'value',
+        'Học phí & giá trị nhận được',
+        'Tuition & Value',
+        'Školné a hodnota',
+        15,
+        null
+      ),
+    ],
   });
 
 // A module constant, so the rules-isolation check does not read the string as an import.
@@ -2911,7 +3037,9 @@ function introducedCriteriaVersion(
     BANK_RATING_CRITERIA_CATEGORIES_SET.has(normalized) ||
     BANK_BRANCH_RATING_CRITERIA_CATEGORIES_SET.has(normalized) ||
     HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES_SET.has(normalized) ||
-    TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_SET.has(normalized)
+    TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_SET.has(normalized) ||
+    HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_SET.has(normalized) ||
+    SCHOOL_RATING_CRITERIA_CATEGORIES_SET.has(normalized)
   ) {
     return RATING_CRITERIA_REAL_ESTATE_VERSION;
   }
@@ -3224,6 +3352,8 @@ const LEGACY_MAP: Readonly<
   'bank-branches': {},
   'hosting-providers': {},
   'telecom-providers': {},
+  'hospitals-clinics': {},
+  schools: {},
 });
 
 /**
@@ -3727,6 +3857,8 @@ const RATING_USE_CASE_PRESETS: Readonly<
       ...BANK_BRANCH_RATING_CRITERIA_CATEGORIES_SET,
       ...HOSTING_PROVIDER_RATING_CRITERIA_CATEGORIES_SET,
       ...TELECOM_PROVIDER_RATING_CRITERIA_CATEGORIES_SET,
+      ...HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES_SET,
+      ...SCHOOL_RATING_CRITERIA_CATEGORIES_SET,
     ].map((slug) => [
       slug,
       [

@@ -438,7 +438,7 @@ async function main() {
       )
     )
   );
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 36);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 38);
   assert.deepEqual(expectedDirectories, [
     'tech_electronics',
     'services',

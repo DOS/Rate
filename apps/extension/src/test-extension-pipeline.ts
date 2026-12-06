@@ -16114,7 +16114,7 @@ async function runTests() {
     const { formatCatalogueEntry } = await import('./i18n.js');
 
     // 1. Exact parity against ALL_CANONICAL_CATEGORY_SLUGS (36 categories) and @repo/shared-data RATE_ROUTES
-    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 36);
+    assert.equal(CANONICAL_CATEGORY_SLUGS.length, 38);
     assert.deepEqual(
       [...CANONICAL_CATEGORY_SLUGS],
       [...ALL_CANONICAL_CATEGORY_SLUGS],
@@ -16205,7 +16205,7 @@ async function runTests() {
       pinnedAt: '2026-12-01T00:00:00.000Z',
     }));
     const sanitizedAll33 = sanitizePinnedAlerts(pinInputAll33);
-    assert.equal(sanitizedAll33.length, 36);
+    assert.equal(sanitizedAll33.length, 38);
     for (let i = 0; i < ALL_CANONICAL_CATEGORY_SLUGS.length; i += 1) {
       const slug = ALL_CANONICAL_CATEGORY_SLUGS[i]!;
       assert.equal(sanitizedAll33[i]!.categorySlug, slug);
@@ -16883,7 +16883,7 @@ async function runTests() {
     const { formatCatalogueEntry } = await import('./i18n.js');
 
     // 1. Place and organization entity classification & pinSlug / combo URL guards
-    assert.equal(PLACE_CATEGORY_SLUGS.length, 10);
+    assert.equal(PLACE_CATEGORY_SLUGS.length, 12);
     for (const slug of PLACE_CATEGORY_SLUGS) {
       assert.equal(
         isPlaceEntity({ categorySlug: slug }),

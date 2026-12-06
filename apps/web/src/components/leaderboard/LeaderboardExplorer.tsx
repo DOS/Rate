@@ -1135,6 +1135,16 @@ function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
       icon: BsWifi,
       label: t('tabTelecomProviders'),
     },
+    {
+      slug: 'hospitals-clinics',
+      icon: BsHospital,
+      label: t('tabHospitalsClinics'),
+    },
+    {
+      slug: 'schools',
+      icon: BsMortarboard,
+      label: t('tabSchools'),
+    },
   ];
 }
 

@@ -195,7 +195,7 @@ export default function ProductCard({
     !hasMinPrice &&
     safeMaxPrice > 0 &&
     (Boolean(priceUnit) ||
-      /^\/(?:restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|real-estate-projects|bank-branches)(?:\/|$)/.test(
+      /^\/(?:restaurants|cafes|hotels|homestays|dental-clinics|gyms-fitness|spas-aesthetics|english-centers|real-estate-projects|bank-branches|hospitals-clinics|schools)(?:\/|$)/.test(
         categoryPath
       ));
   const safeUserScore = sanitizeProductCardScore(userScore, 5);

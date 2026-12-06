@@ -107,7 +107,7 @@ function createMockDb(handler: (call: DbCall) => Result | undefined) {
 
 describe('Real Estate categories & organization entity_type (DOS/Rate#2082)', () => {
   it('registers all 4 Real Estate slugs, chains, banks, bank-branches, hosting-providers, and telecom-providers in canonical, place, organization, and sizeless sets', () => {
-    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 36);
+    assert.equal(CANONICAL_CATEGORY_SLUGS.size, 38);
     assert.deepEqual([...REAL_ESTATE_PLACE_CATEGORY_SLUGS], ['real-estate-projects']);
     assert.deepEqual([...BANK_BRANCH_PLACE_CATEGORY_SLUGS], ['bank-branches']);
     assert.deepEqual([...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS], ['hosting-providers']);

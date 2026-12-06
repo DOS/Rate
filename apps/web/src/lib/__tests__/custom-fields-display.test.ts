@@ -60,6 +60,8 @@ const ALL_29_CATEGORIES = [
   'gyms-fitness',
   'spas-aesthetics',
   'english-centers',
+  'hospitals-clinics',
+  'schools',
 ] as const;
 
 async function main() {

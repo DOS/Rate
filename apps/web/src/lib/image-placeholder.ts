@@ -78,6 +78,8 @@ const KIND_BY_CATEGORY: Readonly<Record<string, ImagePlaceholderKind>> = {
   'real-estate-contractors': 'real-estate',
   'property-management': 'real-estate',
   chains: 'chain',
+  'hospitals-clinics': 'clinic',
+  schools: 'education',
 };
 
 const KIND_BY_ENTITY_TYPE: Readonly<Record<string, ImagePlaceholderKind>> = {

@@ -553,6 +553,12 @@
   "categoryTelecomProviders": {
     "message": "Telecom & ISP Providers"
   },
+  "categoryHospitalsClinics": {
+    "message": "Hospitals & Clinics"
+  },
+  "categorySchools": {
+    "message": "Schools"
+  },
   "categoryFallback": {
     "message": "Devices"
   },

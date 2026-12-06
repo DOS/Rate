@@ -35,6 +35,8 @@ export const CANONICAL_CATEGORY_SLUGS = [
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ] as const;
 
 export type CanonicalCategorySlug = (typeof CANONICAL_CATEGORY_SLUGS)[number];
@@ -65,6 +67,8 @@ export const PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'english-centers',
   'real-estate-projects',
   'bank-branches',
+  'hospitals-clinics',
+  'schools',
 ] as const;
 
 export const STORAGE_VARIANT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =

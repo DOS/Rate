@@ -553,6 +553,12 @@
   "categoryTelecomProviders": {
     "message": "Telekomunikační operátoři"
   },
+  "categoryHospitalsClinics": {
+    "message": "Nemocnice a kliniky"
+  },
+  "categorySchools": {
+    "message": "Školy"
+  },
   "categoryFallback": {
     "message": "Zařízení"
   },

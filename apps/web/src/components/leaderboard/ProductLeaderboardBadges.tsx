@@ -54,6 +54,8 @@ const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ]);
 
 const VALID_BADGE_CRITERIA = new Set<string>([
@@ -211,6 +213,8 @@ export default async function ProductLeaderboardBadges({
     'bank-branches': t('catBankBranches'),
     'hosting-providers': t('catHostingProviders'),
     'telecom-providers': t('catTelecomProviders'),
+    'hospitals-clinics': t('catHospitalsClinics'),
+    schools: t('catSchools'),
   };
 
   const critLabels: Record<LeaderboardCriterionKey, string> = {
