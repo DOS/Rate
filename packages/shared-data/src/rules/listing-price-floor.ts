@@ -32,17 +32,31 @@ export const MINIMUM_RETAIL_CONSUMABLE_PRICE_FLOOR_VND = 20_000;
 export const EARBUDS_TITLE_REGEX =
   /^(?![\s\S]*(?:\b|_|sony)wh(?:[\s_-]?1000xm|[\s_-][a-z]{1,3}\d))[\s\S]*?(?:\b(?:buds\d*(?:(?:pro|fe|live|core|plus)\d*){0,2}|earpods|soundpeats|wf-|tws|tai[\s_-]*nghe|earbuds|in[\s_-]*ear)|(?:\b|apple)airpods(?:\d+|(?:pro|max)\d*)?|(?:\b|huawei)freebuds\d*(?:(?:pro|se)\d*)?i?|(?:galaxy|pixel|redmi|samsung|enco|tune)buds\d*(?:(?:pro|fe|live|core|plus)\d*){0,2}|(?:\b|sony)wf-?1000xm\d+)\b/i;
 
+const INTERNAL_EARBUDS_TITLE_REGEX = new RegExp(
+  EARBUDS_TITLE_REGEX.source,
+  EARBUDS_TITLE_REGEX.flags
+);
+
 /** Keeps a word boundary between the joined title and URL. */
 const TEXT_SEPARATOR = ' ';
+const EMPTY = '';
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
-const SERVICE_CATEGORY_SLUGS = new Set([
+const SERVICE_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'bank-savings',
   'internet-telecom',
   'credit-cards',
   'vps-hosting',
   'services',
 ]);
-const PLACE_CATEGORY_SLUGS = new Set([
+const PLACE_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'restaurants',
   'cafes',
   'hotels',
@@ -54,7 +68,7 @@ const PLACE_CATEGORY_SLUGS = new Set([
   'real-estate-projects',
   'bank-branches',
 ]);
-const ORGANIZATION_CATEGORY_SLUGS = new Set([
+const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'real-estate-developers',
   'real-estate-contractors',
   'property-management',
@@ -63,12 +77,95 @@ const ORGANIZATION_CATEGORY_SLUGS = new Set([
   'hosting-providers',
   'telecom-providers',
 ]);
-const SMALL_APPLIANCE_CATEGORY_SLUGS = new Set(['air-purifiers']);
-const RETAIL_CONSUMABLE_CATEGORY_SLUGS = new Set([
+const SMALL_APPLIANCE_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
+  'air-purifiers',
+]);
+const RETAIL_CONSUMABLE_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'supplements',
   'cosmetics',
   'mother-baby',
 ]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnValue(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, EMPTY);
+}
+
+function joinOwnTexts(texts: unknown): string {
+  if (!safeIsArray(texts)) return EMPTY;
+  let length: number;
+  try {
+    length = texts.length;
+  } catch {
+    return EMPTY;
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return EMPTY;
+  let keys: string[];
+  try {
+    keys = Object.keys(texts);
+  } catch {
+    return EMPTY;
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(texts, key)) continue;
+      const value = texts[Number(key)];
+      if (typeof value === 'string') {
+        appendItem(parts, stripLoneSurrogates(value));
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return parts.join(TEXT_SEPARATOR);
+}
 
 export interface MinimumListingPriceOptions {
   categorySlug?: string | null;
@@ -83,13 +180,26 @@ export interface MinimumListingPriceOptions {
  * Wave E3 categories, the earbuds floor when the category is `earbuds` or the texts (title, URL)
  * name earbuds (without a conflicting non-earbuds category), else the device floor.
  */
+const ENTITY_TYPE_KEY = 'entityType';
+const CURRENCY_KEY = 'currency';
+const CATEGORY_SLUG_KEY = 'categorySlug';
+
 export function minimumListingPriceVnd(
   texts: readonly string[],
   options?: MinimumListingPriceOptions | null
 ): number {
-  const entityType = options?.entityType ?? null;
-  const currency = options?.currency?.trim().toUpperCase() ?? null;
-  const categorySlug = options?.categorySlug?.trim().toLowerCase() || null;
+  const rawEntityType = safeOwnValue(options, ENTITY_TYPE_KEY);
+  const entityType = typeof rawEntityType === 'string' ? rawEntityType : null;
+  const rawCurrency = safeOwnValue(options, CURRENCY_KEY);
+  const currency =
+    typeof rawCurrency === 'string'
+      ? stripLoneSurrogates(rawCurrency).trim().toUpperCase()
+      : null;
+  const rawCategorySlug = safeOwnValue(options, CATEGORY_SLUG_KEY);
+  const categorySlug =
+    typeof rawCategorySlug === 'string'
+      ? stripLoneSurrogates(rawCategorySlug).trim().toLowerCase() || null
+      : null;
 
   if (
     entityType === 'service' ||
@@ -126,7 +236,7 @@ export function minimumListingPriceVnd(
     return MINIMUM_DEVICE_PRICE_FLOOR_VND;
   }
 
-  return EARBUDS_TITLE_REGEX.test(texts.join(TEXT_SEPARATOR))
+  return INTERNAL_EARBUDS_TITLE_REGEX.test(joinOwnTexts(texts))
     ? MINIMUM_EARBUDS_PRICE_FLOOR_VND
     : MINIMUM_DEVICE_PRICE_FLOOR_VND;
 }

@@ -83,7 +83,14 @@ export const REKEY_PAIRS_2278_2311: readonly RekeyPair[] = [
 export const MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
 const MAX_PAIRS = 100;
 
-/** Validates a pair list: well-formed keys, no no-op, no repeated old key, no chain. */
+/**
+ * Validates a pair list: well-formed keys, no no-op, no repeated old key, no chain.
+ *
+ * Several pairs may share a new key: that is a set of merges when the key already exists, and
+ * only the plan, which reads the database, knows whether it does. So repeated new keys pass
+ * here and `planRekey` blocks the ones that do not exist yet (DOS/Rate#3031): the apply never
+ * runs on a plan that renames two masters to one key.
+ */
 export function validateRekeyPairs(pairs: readonly RekeyPair[]): RekeyPair[] {
   if (pairs.length === 0) throw new Error('no re-key pairs given');
   if (pairs.length > MAX_PAIRS) throw new Error(`at most ${MAX_PAIRS} pairs per run`);
@@ -712,12 +719,69 @@ export async function planPair(
   };
 }
 
+/**
+ * Every pair is planned against the state before the run, so two renames that aim at the same
+ * target each look free: a unique-constraint failure partway through an apply at best, duplicate
+ * keys at worst (DOS/Rate#3031). Several pairs may share a new key only when that key already
+ * exists (then each is a merge). When it does not exist yet, every pair that renames to the same
+ * master key, master slug, Item key or Item slug is BLOCKED, not chained: chaining would make
+ * the order decide which master keeps the key and plan merges into a master that does not exist
+ * yet, and a data write is easier to review as two runs. The reason names the pairs: rename one
+ * in a first run, then the rest merge into it in a later run. Blocking all of them keeps the
+ * result independent of the order of the pairs.
+ */
+function blockRenameCollisions(plans: readonly RekeyPairPlan[]): RekeyPairPlan[] {
+  // target -> pair index -> the row that takes it: two pairs on one Item (siblings that keep
+  // the Item key) both rewrite that Item to the same value, which collides with nothing.
+  const claims = new Map<string, Map<number, string>>();
+  const claim = (target: string, index: number, row: string): void => {
+    const owners = claims.get(target) ?? new Map<number, string>();
+    owners.set(index, row);
+    claims.set(target, owners);
+  };
+  plans.forEach((plan, index) => {
+    if (plan.status !== 'rename') return;
+    for (const step of plan.steps) {
+      if (step.kind === 'master_rename') {
+        claim(`master key ${step.toKey}`, index, step.masterId);
+        claim(`master slug ${step.toSlug}`, index, step.masterId);
+      } else if (step.kind === 'item_rename') {
+        claim(`Item key ${step.toKey}`, index, step.itemId);
+        claim(`Item slug ${step.toSlug}`, index, step.itemId);
+      }
+    }
+  });
+  // One reason per set of colliding pairs, naming every target they share.
+  const groups = new Map<string, { indexes: number[]; targets: string[] }>();
+  for (const [target, owners] of claims) {
+    if (new Set(owners.values()).size < 2) continue;
+    const indexes = [...owners.keys()].sort((a, b) => a - b);
+    const id = indexes.join(',');
+    const group = groups.get(id) ?? { indexes, targets: [] };
+    group.targets.push(target);
+    groups.set(id, group);
+  }
+  const reasons = new Map<number, string[]>();
+  for (const { indexes, targets } of groups.values()) {
+    const olds = indexes.map(i => plans[i]!.pair.oldKey).join(', ');
+    const reason = `${indexes.length} pairs (${olds}) rename to the same ${targets.join(', ')}, which none of them has yet: rename one in a first run, then merge the rest in a later run`;
+    for (const i of indexes) reasons.set(i, [...(reasons.get(i) ?? []), reason]);
+  }
+  return plans.map((plan, index) => {
+    const found = reasons.get(index);
+    if (!found) return plan;
+    const result = blocked(plan.pair, found.join('; '));
+    // Keep the listing count so the dry run still shows what the old master holds.
+    return plan.listings === undefined ? result : { ...result, listings: plan.listings };
+  });
+}
+
 export async function planRekey(
   store: RekeyStore,
   pairs: readonly RekeyPair[],
   options: RekeyPlanOptions = {}
 ): Promise<RekeyPlan> {
-  const planned: RekeyPairPlan[] = [];
+  const independent: RekeyPairPlan[] = [];
   const pending = new Map<string, string[]>();
   for (const pair of validateRekeyPairs(pairs)) {
     const pairPlan = await planPair(store, pair, pending, options);
@@ -726,8 +790,9 @@ export async function planRekey(
         pending.set(step.itemId, [...step.previousSlugsAfter]);
       }
     }
-    planned.push(pairPlan);
+    independent.push(pairPlan);
   }
+  const planned = blockRenameCollisions(independent);
   return {
     pairs: planned,
     rows: planned.reduce((sum, p) => sum + p.steps.reduce((s, step) => s + step.rows, 0), 0),

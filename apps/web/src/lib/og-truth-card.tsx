@@ -761,6 +761,34 @@ function OgStarIcon(params: { readonly size: number }) {
   );
 }
 
+function OgStarRating(params: {
+  readonly score: string;
+  readonly iconSize: number;
+  readonly gap?: number;
+  readonly prefix?: string;
+  readonly suffix?: string;
+}) {
+  const safePrefix = params.prefix ? sanitizeOgCardText(params.prefix, 24) : '';
+  const safeScore = sanitizeOgCardText(params.score, 16);
+  const safeSuffix = params.suffix ? sanitizeOgCardText(params.suffix, 24) : '';
+  if (!safeScore) return null;
+  const gap = params.gap ?? Math.max(4, Math.round(params.iconSize * 0.25));
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap,
+      }}
+    >
+      {safePrefix ? <div style={{ display: 'flex' }}>{safePrefix}</div> : null}
+      <OgStarIcon size={params.iconSize} />
+      <div style={{ display: 'flex' }}>{safeScore}</div>
+      {safeSuffix ? <div style={{ display: 'flex' }}>{safeSuffix}</div> : null}
+    </div>
+  );
+}
+
 /** A versus score on the 5-star scale, as the number shown next to the star (`4.9`). Empty when unrated. */
 export function formatOgVersusScore(
   score: number,
@@ -807,8 +835,6 @@ interface OgCopyDict {
   readonly unpricedEntityValue: string;
   readonly nonRetailCommunityFocusLine: string;
   readonly orgTrustBoxLabel: string;
-  readonly orgPrimaryUserRating: (score: string) => string;
-  readonly orgPrimaryExpertRating: (score: string) => string;
   readonly orgReviewSplitLine: (
     authenticCount: string,
     filteredCount: string,
@@ -819,9 +845,9 @@ interface OgCopyDict {
   readonly outOfStock: string;
   readonly spreadLine: (stores: number, spreadPrice: string) => string;
   readonly noSpreadLine: (stores: number) => string;
-  readonly bayesianPill: (score: string) => string;
+  readonly bayesianNote: string;
   readonly unratedPill: string;
-  readonly expertPill: (score: string) => string;
+  readonly expertLabel: string;
   readonly authenticPctPill: (pct: number, count: string) => string;
   readonly collectingReviewsPill: string;
   readonly zeroTrapsPill: string;
@@ -895,8 +921,6 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     unpricedEntityValue: 'Chưa niêm yết giá',
     nonRetailCommunityFocusLine: 'Tập trung đánh giá thực tế từ cộng đồng',
     orgTrustBoxLabel: 'ĐIỂM UY TÍN TỔNG HỢP (THANG 5 SAO)',
-    orgPrimaryUserRating: (score) => `${score} / 5 sao`,
-    orgPrimaryExpertRating: (score) => `Chuyên gia ${score} / 5 sao`,
     orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
       `${authenticCount} đánh giá thật · ${filteredCount} đã lọc (${authenticPct}% tin cậy)`,
     filteredNoisePill: (count) => `Đã lọc ${count} đánh giá nhiễu`,
@@ -908,9 +932,9 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
       stores > 0
         ? `Đã đối chiếu trực tiếp trên ${stores}/${TOTAL_TRACKED_PLATFORMS} hệ thống bán lẻ`
         : 'Đang theo dõi biến động lịch sử giá độc lập',
-    bayesianPill: (score) => `${score} / 5 sao (Bayes)`,
+    bayesianNote: '(Bayes)',
     unratedPill: 'Chưa đủ đánh giá',
-    expertPill: (score) => `Chuyên gia ${score} / 5 sao`,
+    expertLabel: 'Chuyên gia',
     authenticPctPill: (pct, count) =>
       `${pct}% đánh giá thật (${count} mẫu 6 trục v2)`,
     collectingReviewsPill: 'Đang lọc đánh giá thật (6 trục v2)',
@@ -996,8 +1020,6 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     unpricedEntityValue: 'Reference price not listed',
     nonRetailCommunityFocusLine: 'Community & expert audit active',
     orgTrustBoxLabel: 'COMMUNITY & EXPERT TRUST RATING (5-STAR SCALE)',
-    orgPrimaryUserRating: (score) => `${score} / 5 stars`,
-    orgPrimaryExpertRating: (score) => `Expert ${score} / 5 stars`,
     orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
       `${authenticCount} authentic · ${filteredCount} filtered (${authenticPct}% genuine)`,
     filteredNoisePill: (count) => `${count} noisy reviews filtered`,
@@ -1009,9 +1031,9 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
       stores > 0
         ? `Cross-checked across ${stores}/${TOTAL_TRACKED_PLATFORMS} retail chains`
         : 'Independent historical price tracking active',
-    bayesianPill: (score) => `${score} / 5 stars (Bayes)`,
+    bayesianNote: '(Bayes)',
     unratedPill: 'Not enough ratings yet',
-    expertPill: (score) => `Expert ${score} / 5 stars`,
+    expertLabel: 'Expert',
     authenticPctPill: (pct, count) =>
       `${pct}% genuine reviews (${count} v2 6-axis)`,
     collectingReviewsPill: 'AI 6-axis review filter active',
@@ -1098,8 +1120,6 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     unpricedEntityValue: 'Referenční cena neuvedena',
     nonRetailCommunityFocusLine: 'Aktivní hodnocení komunity a expertů',
     orgTrustBoxLabel: 'HODNOCENÍ DŮVĚRYHODNOSTI (5HVĚZDIČKOVÁ ŠKÁLA)',
-    orgPrimaryUserRating: (score) => `${score} / 5 hvězd`,
-    orgPrimaryExpertRating: (score) => `Experti ${score} / 5 hvězd`,
     orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
       `${authenticCount} pravých · ${filteredCount} vyfiltrováno (${authenticPct} %)`,
     filteredNoisePill: (count) => `${count} šumových recenzí odfiltrováno`,
@@ -1111,9 +1131,9 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
       stores > 0
         ? `Ověřeno napříč ${stores}/${TOTAL_TRACKED_PLATFORMS} prodejními sítěmi`
         : 'Nezávislé sledování cenové historie',
-    bayesianPill: (score) => `${score} / 5 hvězd (Bayes)`,
+    bayesianNote: '(Bayes)',
     unratedPill: 'Zatím málo hodnocení',
-    expertPill: (score) => `Experti ${score} / 5 hvězd`,
+    expertLabel: 'Experti',
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
@@ -1438,14 +1458,10 @@ function renderProductCardElement(
             : { text: copy.radarVerified, tone: 'blue' as const };
 
   const userScoreStr = formatOgScore5(data.userScore5, locale);
-  const bayesianLabel = userScoreStr
-    ? copy.bayesianPill(userScoreStr)
-    : copy.unratedPill;
 
   // Stars on the 5-star scale, never the stored 0-10 number (DOS/Rate#2062).
   const expert5 = expertScore10ToStars5(data.expertScore10);
   const expertScoreStr = expert5 != null ? formatOgScore5(expert5, locale) : '';
-  const expertLabel = expertScoreStr ? copy.expertPill(expertScoreStr) : '';
 
   const authCount = clampSafeCount(data.authenticReviews);
   const filtCount = clampSafeCount(data.filteredReviews);
@@ -1482,11 +1498,7 @@ function renderProductCardElement(
       : copy.floorPriceLabel(safeStores);
 
   const heroBoxPrimary = isOrganization
-    ? userScoreStr
-      ? copy.orgPrimaryUserRating(userScoreStr)
-      : expertScoreStr
-        ? copy.orgPrimaryExpertRating(expertScoreStr)
-        : copy.unratedPill
+    ? copy.unratedPill
     : isNonRetail && minPrice <= 0
       ? copy.unpricedEntityValue
       : formattedFloor;
@@ -1608,7 +1620,11 @@ function renderProductCardElement(
             style={{
               display: 'flex',
               flexDirection: isPortrait ? 'column' : 'row',
-              alignItems: isPortrait ? 'flex-start' : 'baseline',
+              alignItems: isPortrait
+                ? 'flex-start'
+                : isOrganization && heroBoxPrimaryActive
+                  ? 'center'
+                  : 'baseline',
               justifyContent: 'space-between',
               gap: isPortrait ? 12 : 20,
             }}
@@ -1616,6 +1632,7 @@ function renderProductCardElement(
             <div
               style={{
                 display: 'flex',
+                alignItems: 'center',
                 flexShrink: 0,
                 color: heroBoxPrimaryActive ? '#34d399' : '#cbd5e1',
                 fontSize: heroBoxPrimaryActive
@@ -1629,7 +1646,22 @@ function renderProductCardElement(
                 letterSpacing: '-0.02em',
               }}
             >
-              {sanitizeOgCardText(heroBoxPrimary, 60)}
+              {isOrganization && userScoreStr ? (
+                <OgStarRating
+                  score={userScoreStr}
+                  iconSize={isPortrait ? 48 : 40}
+                  gap={isPortrait ? 14 : 12}
+                />
+              ) : isOrganization && expertScoreStr ? (
+                <OgStarRating
+                  prefix={copy.expertLabel}
+                  score={expertScoreStr}
+                  iconSize={isPortrait ? 48 : 40}
+                  gap={isPortrait ? 14 : 12}
+                />
+              ) : (
+                sanitizeOgCardText(heroBoxPrimary, 60)
+              )}
             </div>
             <div
               style={{
@@ -1656,6 +1688,7 @@ function renderProductCardElement(
             style={{
               display: 'flex',
               alignItems: 'center',
+              gap: isPortrait ? 10 : 8,
               background: 'rgba(255, 46, 41, 0.15)',
               border: '1.5px solid rgba(255, 46, 41, 0.48)',
               color: '#ff8582',
@@ -1665,10 +1698,37 @@ function renderProductCardElement(
               fontWeight: 700,
             }}
           >
-            {sanitizeOgCardText(
-              expertLabel ? `${bayesianLabel} · ${expertLabel}` : bayesianLabel,
-              72
+            {userScoreStr ? (
+              <OgStarRating
+                score={userScoreStr}
+                iconSize={isPortrait ? 20 : 16}
+                gap={isPortrait ? 8 : 6}
+                suffix={copy.bayesianNote}
+              />
+            ) : (
+              <div style={{ display: 'flex' }}>
+                {sanitizeOgCardText(copy.unratedPill, 36)}
+              </div>
             )}
+            {expertScoreStr ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: isPortrait ? 10 : 8,
+                }}
+              >
+                <div style={{ display: 'flex' }}>
+                  {sanitizeOgCardText('·', 4)}
+                </div>
+                <OgStarRating
+                  prefix={copy.expertLabel}
+                  score={expertScoreStr}
+                  iconSize={isPortrait ? 20 : 16}
+                  gap={isPortrait ? 8 : 6}
+                />
+              </div>
+            ) : null}
           </div>
 
           <div
@@ -1796,17 +1856,20 @@ function renderVersusSideBox(params: {
 
   let leftLabel: string;
   let leftValue: string;
+  let leftExpertScore = '';
   let leftHighlight: boolean;
   if (isOrganization) {
     leftLabel = orgCategoryLabel;
-    leftValue =
-      authReviews > 0
-        ? copy.versusAuthenticReviewsValue(
-            formatNumber(authReviews, params.locale)
-          )
-        : expertScoreStr
-          ? copy.expertPill(expertScoreStr)
-          : copy.versusIndependentEntity;
+    if (authReviews > 0) {
+      leftValue = copy.versusAuthenticReviewsValue(
+        formatNumber(authReviews, params.locale)
+      );
+    } else if (expertScoreStr) {
+      leftValue = '';
+      leftExpertScore = expertScoreStr;
+    } else {
+      leftValue = copy.versusIndependentEntity;
+    }
     leftHighlight = false;
   } else if (isNonRetail) {
     if (safeSidePrice > 0) {
@@ -1947,12 +2010,22 @@ function renderVersusSideBox(params: {
           <div
             style={{
               display: 'flex',
+              alignItems: 'center',
               color: leftHighlight ? '#34d399' : '#94a3b8',
               fontSize: leftHighlight ? (params.isPortrait ? 32 : 26) : 20,
               fontWeight: 800,
             }}
           >
-            {sanitizeOgCardText(leftValue, 36)}
+            {leftExpertScore ? (
+              <OgStarRating
+                prefix={copy.expertLabel}
+                score={leftExpertScore}
+                iconSize={17}
+                gap={6}
+              />
+            ) : (
+              sanitizeOgCardText(leftValue, 36)
+            )}
           </div>
         </div>
 
