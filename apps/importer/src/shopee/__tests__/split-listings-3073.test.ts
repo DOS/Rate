@@ -273,11 +273,11 @@ test('skip and block reasons: gone, elsewhere, already there, no master, archive
   assert.equal(by.get('gone'), 'blocked: the listing does not exist');
   assert.match(by.get('arch')!, /is archived/);
   assert.match(by.get('cat')!, /is in another category/);
-  assert.match(by.get('unk')!, /has no size/);
+  assert.equal(by.get('unk'), 'move: ', 'a size-less :unknown master is a valid target');
   assert.match(by.get('nomaster')!, /no master holds the key/);
   assert.equal(by.get('man'), 'blocked: variant_source is manual: never moved');
   assert.equal(by.get('ok'), 'move: ');
-  assert.equal(plan.blocked.length, 7);
+  assert.equal(plan.blocked.length, 6);
 });
 
 test('a second apply plans nothing and writes nothing, but refreshes the masters', async () => {
@@ -344,6 +344,24 @@ test('--suggest derives the moves from the normalizer and writes nothing', async
   );
 });
 
+test('a draft target needs --allow-draft; a size-less :unknown master is a valid target', async () => {
+  const draft = master(BT44, { status: 'draft' });
+  const formula = master('nestle-nan:sua-optipro-so-4-800g:unknown');
+  const { store } = fakeStore([master(OLD), draft, formula], fixtureListings());
+  const mv = [
+    { listingId: 'l1', newKey: BT44 },
+    { listingId: 'l2', newKey: formula.model_key },
+  ];
+  const closed = await planSplit(store, noKey, { ...dry, moves: mv });
+  assert.match(
+    closed.blocked[0]!.reason!,
+    /is draft, not published \(--allow-draft takes a draft one\)/
+  );
+  assert.equal(closed.moves.length, 1, 'the :unknown master takes a listing');
+  const open = await planSplit(store, noKey, { ...dry, moves: mv, allowDraft: true });
+  assert.equal(open.moves.length, 2);
+});
+
 test('an unkeyed placeholder master is never a target, and a title is printed without control characters', async () => {
   const placeholder = 'samsung:unkeyed:32gb';
   const { store } = fakeStore(
@@ -378,6 +396,10 @@ test('arguments are strict', () => {
     apply: false,
   });
   assert.equal(parseSplitArgs(['--from', OLD, '--suggest']).suggest, true);
+  assert.equal(
+    parseSplitArgs(['--from', OLD, '--moves', `a=${BT40}`, '--allow-draft']).allowDraft,
+    true
+  );
   assert.throws(() => parseSplitArgs([]), /--from .* is required/);
   assert.throws(() => parseSplitArgs(['--from', OLD]), /exactly one of --moves/);
   assert.throws(
@@ -542,6 +564,13 @@ test('the Supabase store chunks ids and repeats the old-master and manual guards
       'rpc:refresh_master_market_stats:{"p_master_id":"m2"}',
     ]
   );
+  // A short chunk stops the group and reports what moved so far.
+  let n = 0;
+  const shortStore = createSupabaseSplitStore(
+    recordingClient(() => ({ data: n++ === 0 ? [{ id: 'a', cluster_id: 'new' }] : [] })).client
+  );
+  assert.equal(await shortStore.moveListings(['a', ...ids.slice(0, 120)], 'old', 'new', 'i'), 1);
+  assert.equal(n, 1, 'the second chunk is not written');
   const failing = createSupabaseSplitStore(
     recordingClient(() => ({ error: { message: 'boom' } })).client
   );

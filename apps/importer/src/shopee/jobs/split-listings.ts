@@ -16,7 +16,7 @@
  * the old master (key, slug, status) and the new master (key, slug, status), and the masters and
  * Items whose stats are refreshed afterwards. A listing that does not exist, is not on the
  * `--from` master, is a `manual` listing, or whose target master does not exist, is archived,
- * is another category or is a size-less `:unknown` master is BLOCKED with the reason; a listing
+ * is not published (`--allow-draft` also takes a draft one), is another category or is an unkeyed placeholder is BLOCKED with the reason; a listing
  * already on its target is skipped.
  *
  * `--apply --expect <n>`: n is the number of listings the plan moves; the job stops before the
@@ -74,6 +74,7 @@ export interface SplitArgs {
   readonly from: string;
   readonly moves?: readonly SplitMove[];
   readonly suggest: boolean;
+  readonly allowDraft?: boolean;
   readonly apply: boolean;
   readonly expect?: number;
   readonly snapshotDir?: string;
@@ -112,7 +113,7 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
   const flags = new Set<string>();
   const values = new Map<string, string>();
   const valued = new Set(['--from', '--moves', '--expect', '--snapshot-dir', '--revert']);
-  const plain = new Set(['--apply', '--suggest']);
+  const plain = new Set(['--apply', '--suggest', '--allow-draft']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (plain.has(arg)) {
@@ -170,6 +171,7 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
     from,
     ...(movesRaw !== undefined ? { moves: parseMoves(movesRaw) } : {}),
     suggest,
+    ...(flags.has('--allow-draft') ? { allowDraft: true } : {}),
     apply,
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
@@ -256,12 +258,13 @@ function targetProblem(
   listing: SplitListing,
   from: SplitMaster,
   target: SplitMaster | null,
-  key: string
+  key: string,
+  allowDraft: boolean
 ) {
   if (!target) return `no master holds the key ${key}`;
   if (target.status === 'archived') return `the master ${key} is archived`;
-  if (key.endsWith(':unknown')) {
-    return `the master ${key} has no size: the database retires such masters once a sized one exists`;
+  if (target.status !== 'published' && !(allowDraft && target.status === 'draft')) {
+    return `the master ${key} is ${target.status}, not published (--allow-draft takes a draft one)`;
   }
   if (key.includes(':unkeyed:')) return `the master ${key} is an unkeyed placeholder`;
   const category = listing.category_id ?? from.category_id;
@@ -275,7 +278,7 @@ function targetProblem(
 export async function planSplit(
   store: SplitStore,
   keyOf: KeyOfTitle,
-  args: Pick<SplitArgs, 'from' | 'moves' | 'suggest'>
+  args: Pick<SplitArgs, 'from' | 'moves' | 'suggest'> & { readonly allowDraft?: boolean }
 ): Promise<SplitPlan> {
   const from = await store.findMasterByKey(args.from);
   if (!from) throw new Error(`no master holds the old key ${args.from}`);
@@ -364,7 +367,7 @@ export async function planSplit(
       );
       continue;
     }
-    const problem = targetProblem(listing, from, target, newKey);
+    const problem = targetProblem(listing, from, target, newKey, args.allowDraft === true);
     if (problem) {
       plans.push(blockedWith(problem, target));
       continue;
@@ -391,6 +394,11 @@ export async function planSplit(
   };
 }
 
+/** A scraped string as one printable line: no control or format characters (RTL overrides). */
+function printable(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}]/gu, ' ');
+}
+
 function describeMaster(m: SplitMaster | null, key: string): string {
   return m ? `${m.model_key} [${m.slug}, ${m.status}]` : key || '-';
 }
@@ -402,7 +410,7 @@ export function formatSplitPlan(plan: SplitPlan): string {
   for (const p of plan.listings) {
     const l = p.listing;
     const what = l
-      ? `${p.merchant ?? l.merchant_id ?? '?'} ${l.price_current ?? '?'} VND ${l.variant_source ?? 'no source'} "${(l.title ?? '').replace(/\p{Cc}/gu, ' ').slice(0, 70)}"`
+      ? `${printable(p.merchant ?? l.merchant_id ?? '?')} ${l.price_current ?? '?'} VND ${l.variant_source ?? 'no source'} "${printable(l.title ?? '').slice(0, 70)}"`
       : '(no such listing)';
     const end =
       p.verdict === 'move'
@@ -707,12 +715,19 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
           .eq('cluster_id', fromMasterId)
           .or('variant_source.is.null,variant_source.neq.manual')
           .select('id, cluster_id');
-        if (error) throw new Error(`move listings: ${describeDbError(error)}`);
+        if (error) {
+          throw new Error(
+            `move listings: ${describeDbError(error)}${changed > 0 ? ` (after ${changed} listing(s) of this group moved)` : ''}`
+          );
+        }
         // A row a trigger sent elsewhere (cluster_id not the target) does not count as moved.
-        changed += Array.isArray(data)
+        const landed = Array.isArray(data)
           ? (data as Array<{ cluster_id?: unknown }>).filter(r => r.cluster_id === toMasterId)
               .length
           : 0;
+        changed += landed;
+        // A short chunk means a listing changed after the plan: stop, the caller reports it.
+        if (landed !== part.length) return changed;
       }
       return changed;
     },
@@ -758,7 +773,11 @@ if (isDirectExecution) {
     if (result.dryRun) {
       process.stdout.write(`${formatSplitPlan(result.plan)}\n`);
       if (args.suggest) {
-        process.stdout.write(`--moves ${formatSuggestedMoves(result.plan)}\n`);
+        process.stdout.write(
+          result.plan.moves.length > 0
+            ? `--moves ${formatSuggestedMoves(result.plan)}\n`
+            : 'no listing can move to an existing master\n'
+        );
       } else {
         process.stdout.write(
           result.plan.blocked.length > 0
