@@ -88,7 +88,6 @@ function main() {
   assert.deepEqual(org!.contactPoint, {
     '@type': 'ContactPoint',
     contactType: 'customer support',
-    email: 'security@rate.vn',
     url: 'https://rate.vn/contact-us',
   });
   assert.ok(Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 4);

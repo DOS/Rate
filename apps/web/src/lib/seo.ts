@@ -878,7 +878,9 @@ export function siteJsonLd(
         contactPoint: {
           '@type': 'ContactPoint',
           contactType: 'customer support',
-          email: 'security@rate.vn',
+          // The general channel is the contact-us page (DOS/Rate#3148). The only
+          // address that page prints is the security and partnership one, which is
+          // not a customer-support contact, so no email is published here.
           url: `${SITE_URL}/contact-us`,
         },
         knowsAbout: knowsAboutList,

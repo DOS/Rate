@@ -92,7 +92,7 @@ test('sitemap lists every merchant and product page', async ({ request }) => {
 });
 
 // lastmod is a real change time or absent, never the render time
-// (DOS/Rate#786).
+// (DOS/Rate#786); info and tool pages carry a fixed content date (DOS/Rate#3148).
 test('sitemap lastmod reflects content changes', async ({ request }) => {
   const xml = await (await request.get('/sitemap.xml')).text();
   const entries = new Map(
@@ -105,10 +105,19 @@ test('sitemap lastmod reflects content changes', async ({ request }) => {
     [...entries].find(([loc]) => new URL(loc).pathname === path)?.[1];
 
   expect(entries.size).toBeGreaterThan(0);
-  // Info and tool pages carry none.
-  for (const path of ['/about-us', '/faq', '/inspect', '/watchlist']) {
-    expect(at(path), path).toBeUndefined();
+  // Info and tool pages carry their fixed content date, not the render time.
+  for (const path of [
+    '/inspect',
+    '/developers',
+    '/about-us',
+    '/faq',
+    '/privacy-policy',
+    '/contact-us',
+  ]) {
+    expect(at(path), path).toBe('2026-12-04T00:00:00.000Z');
   }
+  // Pages that are not in the sitemap stay absent.
+  expect(at('/watchlist')).toBeUndefined();
 
   // The home page carries the newest product change listed in the sitemap.
   const productDates = [...entries]
