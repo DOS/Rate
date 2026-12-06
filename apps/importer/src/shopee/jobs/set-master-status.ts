@@ -5,7 +5,7 @@
  * Given `--slugs` and `--status draft|archived`, the job takes each master out of publication:
  * `master_products.status` and, with `--province <code>`, the
  * `place_details.province_code` of the same place. It writes nothing else and deletes nothing.
- * The master's Item is not written by the job: the database trigger `trg_master_products_sync_item`
+ * A master without an Item is skipped (the same trigger would create one). The master's Item is not written by the job: the database trigger `trg_master_products_sync_item`
  * derives `items.status` from every master that shares the Item, so an Item that another published
  * master still backs stays published. The dry run shows how many other published masters share
  * each Item, and the apply logs the Item status it finds after each master write.
@@ -317,6 +317,9 @@ export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
   if (provinceRaw !== undefined && !PROVINCE_PATTERN.test(provinceRaw)) {
     throw new Error(`--province is not a province code: ${JSON.stringify(provinceRaw)}`);
   }
+  if (provinceRaw === 'vn') {
+    throw new Error('--province vn is the unresolved placeholder, not a province to set');
+  }
 
   let expect: number | undefined;
   if (expectRaw !== undefined) {
@@ -404,6 +407,24 @@ export async function planStatusChanges(
   supabase: RateSupabaseClient,
   args: SetStatusArgs
 ): Promise<StatusPlan> {
+  // A typo would be written to every place in the run: only a code some place already uses is
+  // accepted, and the plan lists the current province of each place next to it.
+  if (args.province !== undefined) {
+    const known = await readChunked(
+      supabase,
+      'place_details (province check)',
+      'place_details',
+      'master_id, province_code',
+      'province_code',
+      [args.province]
+    );
+    if (known.length === 0) {
+      throw new Error(
+        `--province ${args.province} is not used by any place_details row: check the code (nothing written)`
+      );
+    }
+  }
+
   const masters = await readChunked(
     supabase,
     'master_products',
@@ -499,6 +520,15 @@ export async function planStatusChanges(
       skipped.push({
         slug,
         reason: `status is ${masterStatus}, expected ${args.expectStatus}`,
+      });
+      continue;
+    }
+    const rawItemId = readOwnString(m, 'item_id');
+    if (rawItemId === null || rawItemId === '') {
+      // The status trigger would insert a new Item for a master without one.
+      skipped.push({
+        slug,
+        reason: 'no Item (item_id is null): the status trigger would create one',
       });
       continue;
     }

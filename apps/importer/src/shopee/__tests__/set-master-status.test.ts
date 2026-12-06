@@ -107,13 +107,15 @@ const fresh = (): Tables => ({
     { id: 'm2', slug: 'hotel-b', status: 'published', item_id: 'i2' },
     { id: 'm3', slug: 'clinic-c', status: 'published', item_id: 'i3' },
     { id: 'm4', slug: 'already-draft', status: 'draft', item_id: 'i4' },
-    { id: 'm5', slug: 'no-details', status: 'published', item_id: null },
+    { id: 'm5', slug: 'no-details', status: 'published', item_id: 'i5' },
+    { id: 'm8', slug: 'no-item', status: 'published', item_id: null },
   ],
   items: [
     { id: 'i1', status: 'published' },
     { id: 'i2', status: 'draft' },
     { id: 'i3', status: 'published' },
     { id: 'i4', status: 'draft' },
+    { id: 'i5', status: 'published' },
   ],
   place_details: [
     { master_id: 'm1', province_code: 'vn' },
@@ -403,19 +405,37 @@ test('an Item that another published master still backs stays published', async 
   assert.equal(tables.items[0]!.status, 'published');
 });
 
-test('a master with no Item row is written without an Item update', async () => {
+test('a master without an Item is skipped, since the status trigger would create one', async () => {
   const tables = fresh();
   const { client, writes } = fakeClient(tables);
   const { writer } = memoryWriter();
-  const result = await setMasterStatusWith(
-    client,
-    baseArgs({ slugs: ['no-details'], apply: true, expect: 1 }),
-    writer
+  const plan = await planStatusChanges(client, baseArgs({ slugs: ['no-item'] }));
+  assert.equal(plan.rows.length, 0);
+  assert.match(plan.skipped[0]!.reason, /no Item \(item_id is null\)/);
+  await assert.rejects(
+    setMasterStatusWith(client, baseArgs({ slugs: ['no-item'], apply: true, expect: 1 }), writer),
+    /--expect 1 does not match the plan \(0 master/
   );
-  assert.equal(result.written, 1);
-  assert.deepEqual(
-    writes.map(w => w.split(':')[0]),
-    ['master_products']
+  assert.deepEqual(writes, []);
+});
+
+test('a province no place uses is rejected before anything is read or written', async () => {
+  const tables = fresh();
+  const { client, writes } = fakeClient(tables);
+  const { writer, snapshots } = memoryWriter();
+  await assert.rejects(
+    setMasterStatusWith(
+      client,
+      baseArgs({ slugs: ['hotel-a'], province: 'hcmm', apply: true, expect: 1 }),
+      writer
+    ),
+    /--province hcmm is not used by any place_details row/
+  );
+  assert.deepEqual(writes, []);
+  assert.deepEqual(snapshots, []);
+  assert.throws(
+    () => parseSetStatusArgs(['--slugs', 'a', '--status', 'draft', '--province', 'vn']),
+    /unresolved placeholder/
   );
 });
 
