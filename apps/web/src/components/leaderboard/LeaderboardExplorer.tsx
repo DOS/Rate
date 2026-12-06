@@ -2915,7 +2915,12 @@ export default function LeaderboardExplorer({
                         </span>
                       )}
                       <Button variant="warning" size="sm" wrap asChild>
-                        <Link href={entry.productHref}>
+                        <Link
+                          href={entry.productHref}
+                          aria-label={t('viewAuditDetailAria', {
+                            name: entry.product.name,
+                          })}
+                        >
                           {copy.viewAuditDetailBtn}
                         </Link>
                       </Button>
@@ -3014,7 +3019,13 @@ export default function LeaderboardExplorer({
                         asChild
                         className="w-full"
                       >
-                        <IntentLink href={vHref}>
+                        <IntentLink
+                          href={vHref}
+                          aria-label={t('view1v1DeepAria', {
+                            a: a.product.name,
+                            b: b.product.name,
+                          })}
+                        >
                           <BsArrowLeftRight aria-hidden="true" />
                           {t('view1v1DeepBtn')}
                         </IntentLink>
@@ -3262,7 +3273,12 @@ export default function LeaderboardExplorer({
                         }}
                       />
                       <Button variant="primary" size="sm" wrap asChild>
-                        <Link href={entry.productHref}>
+                        <Link
+                          href={entry.productHref}
+                          aria-label={t('viewAuditDetailAria', {
+                            name: entry.product.name,
+                          })}
+                        >
                           {copy.viewAuditDetailBtn}
                         </Link>
                       </Button>

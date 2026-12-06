@@ -414,13 +414,16 @@ export default function ProductCard({
 
           <div className="rate-product-card-cta">
             <Button variant="primary" size="sm" asChild>
-              <Link href={href}>{t('viewDetails')}</Link>
+              <Link href={href} aria-label={t('viewDetailsAria', { name })}>
+                {t('viewDetails')}
+              </Link>
             </Button>
             {!isOrganization && (
               <Button variant="outline" size="sm" asChild>
                 <Link
                   href={`/inspect?q=${encodeURIComponent(safeSlug)}`}
                   title={t('priceHistoryTitle')}
+                  aria-label={t('priceHistoryAria', { name })}
                 >
                   <SpriteIcon name="graphUpArrow" aria-hidden="true" />
                   <span>{t('priceHistory')}</span>
