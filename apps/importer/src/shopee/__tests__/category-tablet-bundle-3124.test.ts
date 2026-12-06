@@ -13,6 +13,7 @@ const TABLETS = [
   'Samsung Tab A9+',
   'Huawei Mate Pad 11.5',
   'Huawei Mate  Pad SE',
+  'HuaweiMatePad 11',
   'Galaxy Tab S9 FE',
   'iPad Air M2',
   'Xiaomi Pad 6',

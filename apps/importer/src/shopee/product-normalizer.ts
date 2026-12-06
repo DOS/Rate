@@ -1172,7 +1172,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'laptops';
   }
   if (
-    /\bipad\b|galaxy\s*tab|samsung\s{1,2}tab(?![a-z])|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad(?![a-z])|\bmi\s*pad\b|(?<![a-z])mate(?:pad|\s{1,2}pad(?![a-z]))|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
+    /\bipad\b|galaxy\s*tab|samsung\s{1,2}tab(?![a-z])|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad(?![a-z])|\bmi\s*pad\b|(?<![a-z])(?:huawei)?mate(?:pad|\s{1,2}pad(?![a-z]))|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
       t
     )
   ) {
