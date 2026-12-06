@@ -1,0 +1,669 @@
+/**
+ * Strips the locale prefix from own-site URLs stored in two tables (DOS/Rate#3114, tooling for
+ * DOS/Rate#2392). rate.vn keeps one URL per page and the locale in a cookie, so a stored
+ * `https://rate.vn/vi/chains/starbucks` should read `https://rate.vn/chains/starbucks`. Rate
+ * Services runs no ad-hoc SQL; every Production write goes through a guarded job like this one.
+ *
+ * What it reads: `expert_citations.source_url` (unique) and `item_relations.source_url`. A row
+ * is affected only when its URL starts with `http://` or `https://`, then exactly the host
+ * `rate.vn` or `www.rate.vn`, then a leading path segment that is `/vi`, `/en` or `/cs`
+ * (lower case, ending at `/`, `?`, `#` or the end). Only that one segment goes: `/vi/x?y#z`
+ * becomes `/x?y#z`, `/cs#z` becomes `/#z`, scheme, host, query and fragment stay as they are.
+ * Any other host (`rate.vn.example.com`, `rate.vn@host`, another site) and any other path is
+ * never read as affected and never written.
+ *
+ * - Dry run is the default: one line per affected row (table, id, column, old, new) and a total.
+ *   A row whose new URL would break the table's unique key (an `expert_citations` row whose new
+ *   `source_url` another row already holds, or that another planned row also produces) is
+ *   BLOCKED with the reason and never written.
+ * - `--apply --expect <n>`: n is the number of rows the plan changes; the job stops before any
+ *   write unless it matches and nothing is blocked. Every update repeats `id` and the old URL as
+ *   conditions, so a row that changed since the read is skipped and reported (never overwritten);
+ *   the run then fails after the other rows with the skipped ids listed.
+ * - Before the first write a JSON snapshot (`strip-locale-url-prefix-<timestamp>.json` in
+ *   `--snapshot-dir`, default `purge-backup`, never overwritten, read back and compared) holds
+ *   every planned row with its old and new URL. When it cannot be written and verified nothing
+ *   is changed.
+ * - `--revert <snapshot>` prints the reverse plan (nothing written). `--revert <snapshot> --apply
+ *   --expect <n>` restores the old URLs, each row only while it still holds the new URL, with the
+ *   same unique-key check. A snapshot whose new URL is not exactly the old URL with its prefix
+ *   stripped is refused, so an edited snapshot cannot write an arbitrary URL.
+ *
+ * It writes one column of one row per statement (the URL column), nothing else, and creates or
+ * deletes no row.
+ *
+ * Usage (from apps/importer, with the target database's env loaded; service role key):
+ *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts
+ *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json>
+ *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json> --apply --expect <n>
+ *
+ * Unknown, repeated or `--flag=value` arguments fail.
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import dotenv from 'dotenv';
+import { createImporterLogger } from '../logger.js';
+import type { RateSupabaseClient } from '../types.js';
+import {
+  DEFAULT_SNAPSHOT_DIR,
+  createRateSupabaseClientFromEnv,
+  describeDbError,
+} from './rekey-previous-slugs.js';
+
+const logger = createImporterLogger('StripLocaleUrlPrefixJob');
+const MAX_CLI_ARG_LENGTH = 4096;
+const PAGE_SIZE = 500;
+/** Rows read per table; more than this and the job stops instead of planning on a partial read. */
+const MAX_ROWS_PER_TABLE = 20_000;
+const MAX_SNAPSHOT_ROWS = 5_000;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The columns the job may read and write: an allow list, never taken from input. */
+export const URL_TARGETS = [
+  { table: 'expert_citations', column: 'source_url', uniqueUrl: true },
+  { table: 'item_relations', column: 'source_url', uniqueUrl: false },
+] as const;
+export type UrlTarget = (typeof URL_TARGETS)[number];
+export type UrlTable = UrlTarget['table'];
+
+/* ------------------------------------------------------------------------------------------ */
+/* The URL rule                                                                               */
+/* ------------------------------------------------------------------------------------------ */
+
+const OWN_URL = /^(https?:\/\/(?:www\.)?rate\.vn)\/([a-z]{2})(?=[/?#]|$)([\s\S]*)$/i;
+const LOCALES: ReadonlySet<string> = new Set(['vi', 'en', 'cs']);
+
+/**
+ * The URL without its leading locale segment, or null when it is not an own-site URL with one.
+ * The host is matched in full (`rate.vn.evil.com` and `rate.vn@evil.com` never match: a `/` must
+ * follow the host) and the locale must be exactly `vi`, `en` or `cs`.
+ */
+export function stripLocalePrefix(url: string): string | null {
+  const match = OWN_URL.exec(url);
+  if (!match || !LOCALES.has(match[2]!)) return null;
+  const rest = match[3]!;
+  return `${match[1]}${rest.startsWith('/') ? rest : `/${rest}`}`;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Arguments                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface StripArgs {
+  readonly apply: boolean;
+  readonly expect?: number;
+  readonly snapshotDir?: string;
+  readonly revert?: string;
+}
+
+export function parseStripArgs(argv: readonly string[]): StripArgs {
+  let apply = false;
+  const values = new Map<string, string>();
+  const valued = new Set(['--expect', '--snapshot-dir', '--revert']);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--apply') {
+      if (apply) throw new Error('--apply is repeated');
+      apply = true;
+    } else if (valued.has(arg)) {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
+      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value)) {
+        throw new Error(`${arg} has a value that is too long or holds a control character`);
+      }
+      if (values.has(arg)) throw new Error(`${arg} is repeated`);
+      values.set(arg, value);
+      i++;
+    } else {
+      throw new Error(`unknown or malformed argument ${JSON.stringify(arg)}`);
+    }
+  }
+  const expectRaw = values.get('--expect');
+  let expect: number | undefined;
+  if (expectRaw !== undefined) {
+    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
+      throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
+    }
+    expect = Number(expectRaw);
+  }
+  if (apply && expect === undefined) throw new Error('--apply needs --expect <rows>');
+  if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
+  const snapshotDir = values.get('--snapshot-dir');
+  const revert = values.get('--revert');
+  if (revert !== undefined && snapshotDir !== undefined) {
+    throw new Error('--revert reads a snapshot: it takes no --snapshot-dir');
+  }
+  if (!apply && snapshotDir !== undefined) throw new Error('--snapshot-dir only goes with --apply');
+  return {
+    apply,
+    ...(expect !== undefined ? { expect } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+    ...(revert !== undefined ? { revert } : {}),
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Store                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface UrlRow {
+  readonly table: UrlTable;
+  readonly id: string;
+  readonly url: string;
+}
+
+export interface StripStore {
+  /** Every row of the table whose URL mentions rate.vn, by id; more than the cap throws. */
+  listCandidateRows(target: UrlTarget): Promise<UrlRow[]>;
+  /** The id of a row of the table whose URL is exactly `url`, or null. */
+  findIdByUrl(target: UrlTarget, url: string): Promise<string | null>;
+  /** The current URL of one row, or null when the row does not exist. */
+  readUrl(target: UrlTarget, id: string): Promise<string | null>;
+  /** Sets the URL while the row still holds `oldUrl`; true when exactly that row changed. */
+  updateUrl(target: UrlTarget, id: string, oldUrl: string, newUrl: string): Promise<boolean>;
+}
+
+const TARGET_BY_TABLE: ReadonlyMap<string, UrlTarget> = new Map(URL_TARGETS.map(t => [t.table, t]));
+
+/* ------------------------------------------------------------------------------------------ */
+/* Plan                                                                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface StripRowPlan {
+  readonly table: UrlTable;
+  readonly column: string;
+  readonly id: string;
+  readonly oldUrl: string;
+  readonly newUrl: string;
+  readonly blocked?: string;
+}
+
+export interface StripPlan {
+  readonly rows: readonly StripRowPlan[];
+  readonly changes: readonly StripRowPlan[];
+  readonly blocked: readonly StripRowPlan[];
+}
+
+export async function planStrip(store: StripStore): Promise<StripPlan> {
+  const rows: StripRowPlan[] = [];
+  for (const target of URL_TARGETS) {
+    const candidates = await store.listCandidateRows(target);
+    const mine: StripRowPlan[] = [];
+    for (const row of candidates) {
+      const newUrl = stripLocalePrefix(row.url);
+      if (newUrl === null) continue;
+      mine.push({
+        table: target.table,
+        column: target.column,
+        id: row.id,
+        oldUrl: row.url,
+        newUrl,
+      });
+    }
+    // A unique URL column: the new URL must be free, and no two planned rows may produce it.
+    const producedBy = new Map<string, number>();
+    for (const row of mine) producedBy.set(row.newUrl, (producedBy.get(row.newUrl) ?? 0) + 1);
+    for (const row of mine) {
+      let blocked: string | undefined;
+      if (target.uniqueUrl) {
+        if ((producedBy.get(row.newUrl) ?? 0) > 1) {
+          blocked = `another planned row of ${target.table} produces the same new URL`;
+        } else {
+          const holder = await store.findIdByUrl(target, row.newUrl);
+          if (holder !== null && holder !== row.id) {
+            blocked = `${target.table}.${target.column} is unique and row ${holder} already holds the new URL`;
+          }
+        }
+      }
+      rows.push(blocked ? { ...row, blocked } : row);
+    }
+  }
+  return {
+    rows,
+    changes: rows.filter(r => !r.blocked),
+    blocked: rows.filter(r => r.blocked),
+  };
+}
+
+function printable(value: string): string {
+  return JSON.stringify(value);
+}
+
+export function formatStripPlan(plan: StripPlan): string {
+  const lines = [`${plan.rows.length} own-site URL row(s) carry a locale prefix:`];
+  for (const r of plan.rows) {
+    lines.push(
+      `${r.blocked ? 'BLOCKED' : 'strip  '} ${r.table} ${r.id} ${r.column}: ${printable(r.oldUrl)} -> ${printable(r.newUrl)}${r.blocked ? ` (${r.blocked})` : ''}`
+    );
+  }
+  const perTable = URL_TARGETS.map(
+    t => `${t.table}: ${plan.rows.filter(r => r.table === t.table).length}`
+  ).join(', ');
+  lines.push(
+    `total: ${plan.changes.length} to change, ${plan.blocked.length} blocked (${perTable})`
+  );
+  return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Snapshot                                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface StripSnapshotRow {
+  readonly table: UrlTable;
+  readonly column: string;
+  readonly id: string;
+  readonly old_url: string;
+  readonly new_url: string;
+}
+
+export interface StripSnapshot {
+  readonly kind: 'strip-locale-url-prefix';
+  readonly createdAt: string;
+  readonly rows: readonly StripSnapshotRow[];
+}
+
+export function buildStripSnapshot(plan: StripPlan, now: Date = new Date()): StripSnapshot {
+  return {
+    kind: 'strip-locale-url-prefix',
+    createdAt: now.toISOString(),
+    rows: plan.changes.map(r => ({
+      table: r.table,
+      column: r.column,
+      id: r.id,
+      old_url: r.oldUrl,
+      new_url: r.newUrl,
+    })),
+  };
+}
+
+export type StripSnapshotWriter = (snapshot: StripSnapshot) => Promise<string>;
+
+export function createStripSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): StripSnapshotWriter {
+  return async snapshot => {
+    const file = path.resolve(
+      dir,
+      `strip-locale-url-prefix-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
+    );
+    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
+    const back = await readFile(file, 'utf8');
+    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    return file;
+  };
+}
+
+/** Validates a snapshot read from disk; throws on anything that is not exactly what the job wrote. */
+export function parseStripSnapshot(raw: unknown): StripSnapshot {
+  const fail = (why: string): never => {
+    throw new Error(`not a strip-locale-url-prefix snapshot: ${why}`);
+  };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return fail('not an object');
+  const rec = raw as Record<string, unknown>;
+  if (rec.kind !== 'strip-locale-url-prefix') return fail('wrong kind');
+  if (typeof rec.createdAt !== 'string' || Number.isNaN(Date.parse(rec.createdAt))) {
+    return fail('bad createdAt');
+  }
+  if (!Array.isArray(rec.rows)) return fail('rows is not a list');
+  if (rec.rows.length > MAX_SNAPSHOT_ROWS) return fail('too many rows');
+  const seen = new Set<string>();
+  const rows: StripSnapshotRow[] = rec.rows.map((item: unknown, i: number) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return fail(`row ${i} is not an object`);
+    }
+    const r = item as Record<string, unknown>;
+    const target = typeof r.table === 'string' ? TARGET_BY_TABLE.get(r.table) : undefined;
+    if (!target) return fail(`row ${i} names a table the job does not write`);
+    if (r.column !== target.column) return fail(`row ${i} names a column the job does not write`);
+    if (typeof r.id !== 'string' || !UUID_PATTERN.test(r.id)) return fail(`row ${i} has a bad id`);
+    if (typeof r.old_url !== 'string' || typeof r.new_url !== 'string') {
+      return fail(`row ${i} has a non-text URL`);
+    }
+    // The new URL must be exactly the old one without its locale segment: an edited snapshot
+    // cannot make a revert (or anything) write another URL.
+    if (stripLocalePrefix(r.old_url) !== r.new_url) {
+      return fail(`row ${i} new_url is not old_url without its locale prefix`);
+    }
+    const key = `${target.table}:${r.id}`;
+    if (seen.has(key)) return fail(`row ${i} repeats ${key}`);
+    seen.add(key);
+    return {
+      table: target.table,
+      column: target.column,
+      id: r.id,
+      old_url: r.old_url,
+      new_url: r.new_url,
+    };
+  });
+  return { kind: 'strip-locale-url-prefix', createdAt: rec.createdAt, rows };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Run                                                                                        */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface StripDeps {
+  readonly writeSnapshot?: StripSnapshotWriter;
+  /** Told the plan and the snapshot path before the first write. */
+  readonly announce?: (line: string) => void;
+}
+
+export interface StripResult {
+  readonly dryRun: boolean;
+  readonly plan: StripPlan;
+  readonly written: number;
+  readonly snapshotPath?: string;
+}
+
+export async function runStrip(
+  store: StripStore,
+  args: StripArgs,
+  deps: StripDeps = {}
+): Promise<StripResult> {
+  const plan = await planStrip(store);
+  if (!args.apply) return { dryRun: true, plan, written: 0 };
+  if (args.expect === undefined) {
+    throw new Error('apply needs expect (the number of rows the plan changes): nothing written');
+  }
+  deps.announce?.(formatStripPlan(plan));
+  if (args.expect !== plan.changes.length) {
+    throw new Error(
+      `--expect ${args.expect} does not match the plan (${plan.changes.length} row(s)): nothing written`
+    );
+  }
+  if (plan.blocked.length > 0) {
+    throw new Error(
+      `${plan.blocked.length} row(s) blocked, nothing written: ${plan.blocked
+        .map(b => `${b.table} ${b.id} (${b.blocked})`)
+        .join('; ')}`
+    );
+  }
+  let snapshotPath: string | undefined;
+  if (plan.changes.length > 0) {
+    if (!deps.writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
+    try {
+      snapshotPath = await deps.writeSnapshot(buildStripSnapshot(plan));
+    } catch (err) {
+      throw new Error(
+        `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    logger.info('strip.snapshot', `snapshot written: ${snapshotPath}`);
+    deps.announce?.(`snapshot: ${snapshotPath}`);
+  }
+  let written = 0;
+  const changedSince: string[] = [];
+  let failure: Error | undefined;
+  for (const row of plan.changes) {
+    const target = TARGET_BY_TABLE.get(row.table)!;
+    try {
+      if (await store.updateUrl(target, row.id, row.oldUrl, row.newUrl)) {
+        written += 1;
+      } else {
+        changedSince.push(`${row.table} ${row.id}`);
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err : new Error(String(err));
+      break;
+    }
+  }
+  const problems = [
+    ...(failure ? [`${failure.message}`] : []),
+    ...(changedSince.length > 0
+      ? [
+          `${changedSince.length} row(s) changed after the plan and were skipped: ${changedSince.join(', ')}`,
+        ]
+      : []),
+  ];
+  if (problems.length > 0) {
+    throw new Error(
+      `${problems.join(' | ')} (changed so far: ${written}; snapshot ${snapshotPath ?? 'none'}; re-run to re-plan)`
+    );
+  }
+  logger.info('strip.applied', `${written} row(s) stripped`);
+  return { dryRun: false, plan, written, ...(snapshotPath ? { snapshotPath } : {}) };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Revert                                                                                     */
+/* ------------------------------------------------------------------------------------------ */
+
+export type RevertVerdict = 'revert' | 'skipped' | 'blocked';
+
+export interface RevertRowPlan {
+  readonly row: StripSnapshotRow;
+  readonly verdict: RevertVerdict;
+  readonly reason?: string;
+}
+
+export interface RevertPlan {
+  readonly rows: readonly RevertRowPlan[];
+  readonly reverts: readonly RevertRowPlan[];
+}
+
+/** What a revert would do now: a row goes back only while it still holds the new URL. */
+export async function planRevert(store: StripStore, snapshot: StripSnapshot): Promise<RevertPlan> {
+  const rows: RevertRowPlan[] = [];
+  for (const row of snapshot.rows) {
+    const target = TARGET_BY_TABLE.get(row.table)!;
+    const current = await store.readUrl(target, row.id);
+    if (current === null) {
+      rows.push({ row, verdict: 'skipped', reason: 'the row no longer exists' });
+    } else if (current === row.old_url) {
+      rows.push({ row, verdict: 'skipped', reason: 'already holds the old URL' });
+    } else if (current !== row.new_url) {
+      rows.push({ row, verdict: 'skipped', reason: 'the URL changed since the strip' });
+    } else if (target.uniqueUrl) {
+      const holder = await store.findIdByUrl(target, row.old_url);
+      rows.push(
+        holder !== null && holder !== row.id
+          ? {
+              row,
+              verdict: 'blocked',
+              reason: `${target.table}.${target.column} is unique and row ${holder} holds the old URL`,
+            }
+          : { row, verdict: 'revert' }
+      );
+    } else {
+      rows.push({ row, verdict: 'revert' });
+    }
+  }
+  return { rows, reverts: rows.filter(r => r.verdict === 'revert') };
+}
+
+export function formatRevertPlan(plan: RevertPlan): string {
+  const lines = [`revert plan for ${plan.rows.length} row(s):`];
+  for (const r of plan.rows) {
+    lines.push(
+      `${r.verdict.padEnd(7)} ${r.row.table} ${r.row.id} ${r.row.column}: ${printable(r.row.new_url)} -> ${printable(r.row.old_url)}${r.reason ? ` (${r.reason})` : ''}`
+    );
+  }
+  lines.push(`total: ${plan.reverts.length} to restore`);
+  return lines.join('\n');
+}
+
+export async function runRevert(
+  store: StripStore,
+  snapshot: StripSnapshot,
+  args: StripArgs,
+  deps: Pick<StripDeps, 'announce'> = {}
+): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
+  const plan = await planRevert(store, snapshot);
+  if (!args.apply) return { dryRun: true, plan, written: 0 };
+  if (args.expect === undefined) {
+    throw new Error('revert apply needs expect (the number of rows to restore): nothing written');
+  }
+  deps.announce?.(formatRevertPlan(plan));
+  if (args.expect !== plan.reverts.length) {
+    throw new Error(
+      `--expect ${args.expect} does not match the revert plan (${plan.reverts.length} row(s)): nothing written`
+    );
+  }
+  const blocked = plan.rows.filter(r => r.verdict === 'blocked');
+  if (blocked.length > 0) {
+    throw new Error(
+      `${blocked.length} row(s) blocked, nothing written: ${blocked
+        .map(b => `${b.row.table} ${b.row.id} (${b.reason})`)
+        .join('; ')}`
+    );
+  }
+  let written = 0;
+  const changedSince: string[] = [];
+  let failure: Error | undefined;
+  for (const { row } of plan.reverts) {
+    const target = TARGET_BY_TABLE.get(row.table)!;
+    try {
+      if (await store.updateUrl(target, row.id, row.new_url, row.old_url)) {
+        written += 1;
+      } else {
+        changedSince.push(`${row.table} ${row.id}`);
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err : new Error(String(err));
+      break;
+    }
+  }
+  const problems = [
+    ...(failure ? [failure.message] : []),
+    ...(changedSince.length > 0
+      ? [
+          `${changedSince.length} row(s) changed after the plan and were skipped: ${changedSince.join(', ')}`,
+        ]
+      : []),
+  ];
+  if (problems.length > 0) {
+    throw new Error(`${problems.join(' | ')} (restored so far: ${written}; re-run to re-plan)`);
+  }
+  logger.info('strip.reverted', `${written} row(s) restored`);
+  return { dryRun: false, plan, written };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Supabase store                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+export function createSupabaseStripStore(supabase: RateSupabaseClient): StripStore {
+  return {
+    async listCandidateRows(target) {
+      const out: UrlRow[] = [];
+      let after: string | null = null;
+      for (;;) {
+        let query = supabase
+          .from(target.table)
+          .select(`id, ${target.column}`)
+          .ilike(target.column, '%rate.vn%')
+          .order('id')
+          .limit(PAGE_SIZE);
+        if (after !== null) query = query.gt('id', after);
+        const { data, error } = await query;
+        if (error) throw new Error(`read ${target.table}: ${describeDbError(error)}`);
+        const page = (data ?? []) as unknown as Array<Record<string, unknown>>;
+        for (const row of page) {
+          const url = row[target.column];
+          if (typeof row.id === 'string' && typeof url === 'string') {
+            out.push({ table: target.table, id: row.id, url });
+          }
+        }
+        if (out.length > MAX_ROWS_PER_TABLE) {
+          throw new Error(
+            `${target.table} has more than ${MAX_ROWS_PER_TABLE} rows mentioning rate.vn: refusing to plan on a partial read`
+          );
+        }
+        if (page.length < PAGE_SIZE) return out;
+        after = String(page[page.length - 1]!.id);
+      }
+    },
+    async findIdByUrl(target, url) {
+      const { data, error } = await supabase
+        .from(target.table)
+        .select('id')
+        .eq(target.column, url)
+        .limit(2);
+      if (error) throw new Error(`read ${target.table}: ${describeDbError(error)}`);
+      const rows = (data ?? []) as unknown as Array<{ id: string }>;
+      if (rows.length > 1) {
+        throw new Error(`${target.table} has more than one row with the URL ${printable(url)}`);
+      }
+      return rows[0]?.id ?? null;
+    },
+    async readUrl(target, id) {
+      const { data, error } = await supabase
+        .from(target.table)
+        .select(target.column)
+        .eq('id', id)
+        .limit(1);
+      if (error) throw new Error(`read ${target.table}: ${describeDbError(error)}`);
+      const row = ((data ?? []) as unknown as Array<Record<string, unknown>>)[0];
+      const url = row?.[target.column];
+      return typeof url === 'string' ? url : null;
+    },
+    async updateUrl(target, id, oldUrl, newUrl) {
+      const { data, error } = await supabase
+        .from(target.table)
+        .update({ [target.column]: newUrl })
+        .eq('id', id)
+        .eq(target.column, oldUrl)
+        .select('id');
+      if (error) throw new Error(`update ${target.table} ${id}: ${describeDbError(error)}`);
+      return Array.isArray(data) && data.length === 1;
+    },
+  };
+}
+
+/** The job against the database the environment names. */
+export async function stripLocaleUrlPrefix(args: StripArgs): Promise<StripResult> {
+  const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv());
+  return runStrip(store, args, {
+    writeSnapshot: createStripSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+    announce: line => process.stdout.write(`${line}\n`),
+  });
+}
+
+const isDirectExecution =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]!).href;
+
+if (isDirectExecution) {
+  (async () => {
+    dotenv.config({ quiet: true });
+    dotenv.config({ path: '../../.env', quiet: true });
+    const args = parseStripArgs(process.argv.slice(2));
+    if (args.revert) {
+      const snapshot = parseStripSnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+      const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv());
+      const result = await runRevert(store, snapshot, args, {
+        announce: line => process.stdout.write(`${line}\n`),
+      });
+      if (result.dryRun) {
+        process.stdout.write(
+          `${formatRevertPlan(result.plan)}\ndry run: nothing written; to restore: --revert ${args.revert} --apply --expect ${result.plan.reverts.length}\n`
+        );
+      } else {
+        process.stdout.write(`restored: ${result.written} row(s)\n`);
+      }
+      return;
+    }
+    const result = await stripLocaleUrlPrefix(args);
+    if (result.dryRun) {
+      process.stdout.write(`${formatStripPlan(result.plan)}\n`);
+      process.stdout.write(
+        result.plan.blocked.length > 0
+          ? `dry run: nothing written; ${result.plan.blocked.length} row(s) are blocked: fix them before an apply\n`
+          : `dry run: nothing written; to apply: --apply --expect ${result.plan.changes.length}\n`
+      );
+    } else {
+      process.stdout.write(`applied: ${result.written} row(s) stripped\n`);
+    }
+  })().catch((err: unknown) => {
+    logger.error(
+      'strip.fatal',
+      `Strip run failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    process.exit(1);
+  });
+}
