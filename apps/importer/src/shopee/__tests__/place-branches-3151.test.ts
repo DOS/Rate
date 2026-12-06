@@ -68,6 +68,34 @@ test('California Fitness at two addresses stays apart even with one shared name'
   assert.deepEqual(planPlaceDuplicateMerges(rows).pairs, []);
 });
 
+test('chain branches whose stored text collapsed to one name and address stay apart', () => {
+  // Without the guard these group (same name and address text) and would be proposed as a merge.
+  const tnA = branch({
+    name: TN_NAME,
+    address: 'Quận 1',
+    lat: tn12.lat,
+    lng: tn12.lng,
+    sourceId: 'ov-12',
+  });
+  const tnB = branch({
+    name: TN_NAME,
+    address: 'Quận 1',
+    lat: tn219.lat,
+    lng: tn219.lng,
+    sourceId: 'ov-219',
+  });
+  const tnPlan = planPlaceDuplicateMerges([tnA, tnB]);
+  assert.deepEqual(tnPlan.pairs, []);
+  assert.equal(tnPlan.skipped.length, 1);
+
+  const cf = { name: 'California Fitness & Yoga', categoryId: 'cat-gyms', address: 'Việt Nam' };
+  const cfA = branch({ ...cf, lat: 10.77455, lng: 106.68795, sourceId: 'ov-lim' });
+  const cfB = branch({ ...cf, lat: 10.77455, lng: 106.68795 + 0.01, sourceId: null });
+  const cfPlan = planPlaceDuplicateMerges([cfA, cfB]);
+  assert.deepEqual(cfPlan.pairs, []);
+  assert.match(cfPlan.skipped[0]!.reason, /^different branches: coordinates \d+ m apart$/);
+});
+
 test('the same text on two source records is a branch group, listed as skipped', () => {
   // Two real branches whose stored address text was cut down to the same street line.
   const a = branch({
