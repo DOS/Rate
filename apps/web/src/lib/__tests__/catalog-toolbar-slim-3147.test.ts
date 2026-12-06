@@ -277,6 +277,12 @@ function main() {
   assert.equal(signal('apple-iphone-16-128gb').spreadPct, 31.1);
   assert.equal(signal('samsung-galaxy-s25-256gb').fakeMarkupPct, 12.5);
   assert.equal(signal('no-signal-phone').verdict, 'none');
+  assert.equal(signal('vinfast-vf3-eco').currency, 'VND', 'currency kept');
+  assert.deepEqual(
+    slimRows.map((r) => r.slug).map((s) => signal(s).currency),
+    slugs.map((s) => getRadarSignal(buildRadarIndex(payload), s).currency),
+    'the signal currency matches the full payload'
+  );
   assert.match(
     JSON.stringify((result.slim as { md: string[] }).md),
     /Cross-platform low \(-14\.2%\)/,
