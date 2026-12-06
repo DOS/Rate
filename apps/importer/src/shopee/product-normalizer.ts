@@ -619,7 +619,7 @@ function namesProduct(text: string): boolean {
  * Book") falls to the phone default, as it does with no gift.
  */
 const PHONE_BRAND_RE =
-  /\b(?:samsung|galaxy|xiaomi|redmi|poco|oppo|vivo(?!\s*book)|realme|pixel|oneplus|honor|xperia|nokia|motorola|tecno|infinix|nothing\s*(?:-\s*)?phone|cmf\s*phone)\b/i;
+  /\b(?:samsung|galaxy|xiaomi|redmi|poco|oppo|vivo(?!\s*book)|realme|pixel|oneplus|honor|iqoo|xperia|nokia|motorola|tecno|infinix|nothing\s*(?:-\s*)?phone|cmf\s*phone)\b/i;
 
 /**
  * A Huawei phone line (P, Nova, Mate, Pura, Y, Enjoy). Huawei is not in PHONE_BRAND_RE, which stays
@@ -627,7 +627,25 @@ const PHONE_BRAND_RE =
  * is one of these phones keeps the phone default when its gift is a Huawei Band or Watch (#3102).
  */
 const HUAWEI_PHONE_RE =
-  /\bhuawei[\s-]{0,2}(?:p\s{0,2}(?:\d|smart|pro)|nova|mate\s{0,2}(?:\d|x|s(?![a-z]))|pura|enjoy|y\d|g\d|gr\d|pocket|ascend)/i;
+  /\bhuawei[\s-]{0,2}(?:p[\s-]{0,2}(?:\d|smart|pro)|nova|mate\s{0,2}(?:\d|x|s(?![a-z]))|pura|enjoy|y\d|g\d|gr\d|pocket|ascend)/i;
+
+/**
+ * A Huawei phone title that leaves the brand out and opens with the model ("Mate X5 tặng Huawei
+ * Band 9", "P60 Pro tặng Huawei Band 9", "Điện thoại Nova 12"). Only the start of the own part
+ * counts, so a P, Mate or Nova word inside a longer title is not read as a phone (#3112).
+ */
+const HUAWEI_BRANDLESS_PHONE_RE =
+  /^\s*(?:(?:điện thoại|smartphone)\s+)?(?:mate\s{0,2}(?:\d{2}|x[a-z]?\d?)|p\d{2}(?![\p{L}\d])|nova\s{0,2}\d{1,2}|pura\s{0,2}\d{2})/iu;
+
+/**
+ * A bundle joined without a gift word: "OPPO Find X8 Pro | OPPO Watch 3", "Honor Pad 9 và Honor
+ * Band 9", "Galaxy S24 combo Galaxy Watch7", "iPhone 15 free Apple Watch". For the category only,
+ * the part before it names the product when that part names one itself (#3112). It is not part of
+ * GIFT_CUT, which also decides sizes, 5G and phone names, where a " | " or "và" is often a spec.
+ */
+const BUNDLE_CUT = /\s*\|\s*|(?<![\p{L}\d])(?:và|combo|free|quà)(?![\p{L}\d])/iu;
+
+const BUNDLE_CUT_ALL = new RegExp(BUNDLE_CUT.source, 'giu');
 
 /**
  * Where a gift or bundle starts: "tặng" / "kèm" as words, a "+" with spaces round it, or a
@@ -1011,7 +1029,7 @@ export function detectCategorySlug(
   // Watch" is earbuds, "iPhone 15 Plus tặng đồng hồ thông minh" a phone (DOS/Rate#1407). An own
   // part that names no category falls back to the whole title, unless it names another
   // Apple product or a phone brand, which keeps the phone default (DOS/Rate#1422).
-  const own = ownProductPart(t);
+  const own = bundleHead(ownProductPart(t));
   if (own !== t) {
     const ownSlug = categorySlugOf(own);
     if (ownSlug) return ownSlug;
@@ -1022,11 +1040,26 @@ export function detectCategorySlug(
       !insidePromo &&
       (namesAppleFamilyOtherThan(own, 'Watch') ||
         PHONE_BRAND_RE.test(own) ||
-        HUAWEI_PHONE_RE.test(own))
+        HUAWEI_PHONE_RE.test(own) ||
+        HUAWEI_BRANDLESS_PHONE_RE.test(own))
     )
       return 'smartphones';
   }
   return categorySlugOf(t) ?? 'smartphones';
+}
+
+/**
+ * The part of an own product part before a bundle separator ("|", "và", "combo", "free", "quà")
+ * when that part names a product itself; otherwise the part whole (#3112).
+ */
+function bundleHead(own: string): string {
+  // A "combo" that opens the title only labels the pack: the cut is the next separator.
+  const at = Array.from(own.matchAll(BUNDLE_CUT_ALL)).find(m => m.index > 0)?.index ?? -1;
+  if (at <= 0) return own;
+  const head = own.slice(0, at);
+  return namesProduct(head) || HUAWEI_PHONE_RE.test(head) || HUAWEI_BRANDLESS_PHONE_RE.test(head)
+    ? head
+    : own;
 }
 
 /** The category a lower-cased title names, or null (DOS/Rate#1407). */
