@@ -28,25 +28,387 @@ import {
   specFiltersOutsideCategory,
   type CatalogLocationSectorFilters,
 } from '@/server/rate/api-handler';
-import type { MasterProduct } from '@/lib/rate-api';
+import type { MasterProduct, MerchantOffer } from '@/lib/rate-api';
 import { listApiItems } from '@/server/rate/item-api';
 import { collectServerTiming, timeStep } from '@/lib/server-timing';
-import type { SupportedRateLocale } from '@/lib/rate-i18n';
+import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const MAX_QUERY_PARAMS = 64;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function normalizeFiniteOrUndefined(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return normalizeZero(value);
+}
+
+function normalizeFiniteOrNull(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return normalizeZero(value);
+}
+
+function normalizeBoundedInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return normalizeZero(fallback);
+  }
+  const intVal = Math.trunc(normalizeZero(value));
+  if (intVal < min) return normalizeZero(min);
+  if (intVal > max) return normalizeZero(max);
+  return normalizeZero(intVal);
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function sanitizeToken(value: string): string {
+  return sanitizeLoneSurrogates(value)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .trim();
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number.parseInt(key, 10);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachDenseOwnItem(
+  value: unknown,
+  visitor: (item: unknown, index: number) => void
+): void {
+  if (!safeIsArray(value)) return;
+  const len = safeArrayLength(value);
+  if (len === 0) return;
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(value);
+  } catch {
+    return;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const k = ownKeys[i];
+    if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+      appendItem(indices, Number.parseInt(k, 10));
+    }
+  }
+  indices.sort((a, b) => a - b);
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) continue;
+    let entry: unknown;
+    try {
+      entry = value[idx];
+    } catch {
+      continue;
+    }
+    visitor(entry, idx);
+  }
+}
+
+function sanitizeSearchParams(
+  rawParams: URLSearchParams | null | undefined
+): URLSearchParams {
+  const clean = new URLSearchParams();
+  if (!rawParams || typeof rawParams.entries !== 'function') {
+    return clean;
+  }
+  try {
+    let count = 0;
+    for (const [rawKey, rawVal] of rawParams.entries()) {
+      if (count >= MAX_QUERY_PARAMS) break;
+      count += 1;
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
+      const key = sanitizeLoneSurrogates(rawKey);
+      if (!key || UNSAFE_KEYS.has(key)) continue;
+      clean.append(key, sanitizeLoneSurrogates(rawVal));
+    }
+  } catch {
+    return clean;
+  }
+  return clean;
+}
+
+function safeGetSearchParams(request: NextRequest): URLSearchParams {
+  try {
+    const nextUrl = request.nextUrl;
+    if (nextUrl && nextUrl.searchParams) {
+      return sanitizeSearchParams(nextUrl.searchParams);
+    }
+  } catch {
+    // Fallback to request.url below.
+  }
+  try {
+    if (typeof request.url === 'string' && request.url.length > 0) {
+      return sanitizeSearchParams(new URL(request.url).searchParams);
+    }
+  } catch {
+    // Return empty params on malformed URL or revoked Proxy.
+  }
+  return new URLSearchParams();
+}
+
+function safeGetParam(sp: URLSearchParams, key: string): string | null {
+  if (UNSAFE_KEYS.has(key)) return null;
+  try {
+    const val = sp.get(key);
+    return typeof val === 'string' ? sanitizeLoneSurrogates(val) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeParseDisplayLocale(
+  request: NextRequest,
+  sp: URLSearchParams
+): SupportedRateLocale {
+  const fromSp = safeGetParam(sp, 'locale');
+  if (fromSp !== null) {
+    return normalizeRateLocale(fromSp);
+  }
+  try {
+    return parseApiDisplayLocale(request);
+  } catch {
+    return 'vi';
+  }
+}
+
+function buildCorsHeaders(
+  extra?: Record<string, string>
+): Record<string, string> {
+  const headers = Object.create(null) as Record<string, string>;
+  const corsKeys = safeOwnRecordKeys(
+    PUBLIC_API_CORS_HEADERS as Record<string, unknown>
+  );
+  for (let i = 0; i < corsKeys.length; i += 1) {
+    const key = corsKeys[i];
+    if (key === undefined) continue;
+    const val = safeGetOwn(
+      PUBLIC_API_CORS_HEADERS as Record<string, unknown>,
+      key
+    );
+    if (typeof val === 'string') {
+      setOwnProperty(headers, key, sanitizeLoneSurrogates(val));
+    }
+  }
+  if (extra && isPlainRecord(extra)) {
+    const extraKeys = safeOwnRecordKeys(extra);
+    for (let i = 0; i < extraKeys.length; i += 1) {
+      const key = extraKeys[i];
+      if (key === undefined) continue;
+      const val = safeGetOwn(extra, key);
+      if (typeof val === 'string') {
+        const cleanVal = sanitizeToken(val);
+        if (cleanVal.length > 0) {
+          setOwnProperty(headers, key, cleanVal);
+        }
+      }
+    }
+  }
+  return headers;
+}
+
+function copySafeOwnProperties(
+  target: Record<string, unknown>,
+  source: unknown
+): void {
+  if (!isPlainRecord(source)) return;
+  const keys = safeOwnRecordKeys(source);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (key === undefined) continue;
+    const cleanKey = sanitizeLoneSurrogates(key);
+    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    const val = safeGetOwn(source, key);
+    setOwnProperty(target, cleanKey, val);
+  }
+}
+
+function safeDensePlainOffers(rawOffers: unknown): MerchantOffer[] {
+  const out: MerchantOffer[] = [];
+  forEachDenseOwnItem(rawOffers, (item) => {
+    if (isPlainRecord(item)) {
+      appendItem(out, item as unknown as MerchantOffer);
+    }
+  });
+  return out;
+}
+
+function safeMapGetOffers(
+  offersByMasterId: unknown,
+  masterId: string
+): MerchantOffer[] {
+  if (!masterId) return [];
+  try {
+    if (offersByMasterId instanceof Map) {
+      return safeDensePlainOffers(offersByMasterId.get(masterId));
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
+function safeCountCurrentOffers(offers: readonly MerchantOffer[]): number {
+  let count = 0;
+  for (let i = 0; i < offers.length; i += 1) {
+    const offer = offers[i];
+    if (!offer) continue;
+    try {
+      if (isOfferCurrent(offer)) {
+        count += 1;
+      }
+    } catch {
+      // Ignore malformed offer records.
+    }
+  }
+  return count;
+}
+
+function safeNormalizePositiveIntArray(values: unknown): number[] | undefined {
+  if (!safeIsArray(values)) return undefined;
+  const out: number[] = [];
+  forEachDenseOwnItem(values, (item) => {
+    if (
+      typeof item === 'number' &&
+      Number.isFinite(item) &&
+      Number.isInteger(item) &&
+      item > 0
+    ) {
+      appendItem(out, normalizeZero(item));
+    }
+  });
+  return out.length > 0 ? out : undefined;
+}
+
+function safeStringArray(values: unknown): string[] | undefined {
+  if (!safeIsArray(values)) return undefined;
+  const out: string[] = [];
+  forEachDenseOwnItem(values, (item) => {
+    if (typeof item === 'string') {
+      const cleaned = sanitizeLoneSurrogates(item);
+      if (cleaned.length > 0) {
+        appendItem(out, cleaned);
+      }
+    }
+  });
+  return out.length > 0 ? out : undefined;
+}
 
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: buildCorsHeaders(),
   });
 }
 
 export function parseBooleanFlag(raw: string | null): boolean | undefined {
   if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  const cleaned = sanitizeToken(raw).toLowerCase();
   return cleaned === '1' || cleaned === 'true' ? true : undefined;
 }
 
@@ -64,22 +426,28 @@ export const SCOPED_ALL_MAX_OFFSET = 2_000;
 async function getAllCategoryProductsWithSpecFilters(
   filterParams: MasterProductFilterParams
 ): Promise<MasterProduct[]> {
-  const offset = filterParams.offset ?? 0;
-  const wanted = offset + (filterParams.limit ?? 24);
+  const offset = normalizeBoundedInt(filterParams.offset, 0, 0, 100_000);
+  const limit = normalizeBoundedInt(filterParams.limit, 24, 1, 100);
+  const wanted = offset + limit;
   const kept: MasterProduct[] = [];
-  for (let page = 0; page < SCOPED_ALL_MAX_PAGES; page++) {
+  for (let page = 0; page < SCOPED_ALL_MAX_PAGES; page += 1) {
     const rows = await getMasterProducts({
       ...filterParams,
       offset: page * SCOPED_ALL_PAGE_SIZE,
       limit: SCOPED_ALL_PAGE_SIZE,
     });
-    for (const p of rows) {
-      const slug = getMasterProductCategorySlug(p);
-      if (specFiltersOutsideCategory(slug, filterParams).length === 0) {
-        kept.push(p);
+    let rowCount = 0;
+    forEachDenseOwnItem(rows, (entry) => {
+      rowCount += 1;
+      if (!isPlainRecord(entry)) return;
+      const product = entry as unknown as MasterProduct;
+      const slug = getMasterProductCategorySlug(product);
+      const outside = specFiltersOutsideCategory(slug, filterParams);
+      if (safeIsArray(outside) && safeArrayLength(outside) === 0) {
+        appendItem(kept, product);
       }
-    }
-    if (kept.length >= wanted || rows.length < SCOPED_ALL_PAGE_SIZE) break;
+    });
+    if (kept.length >= wanted || rowCount < SCOPED_ALL_PAGE_SIZE) break;
   }
   return kept.slice(offset, wanted);
 }
@@ -103,41 +471,81 @@ async function answerItemGroup(
   locationFilters: CatalogLocationSectorFilters,
   locale: SupportedRateLocale
 ): Promise<NextResponse | null> {
-  const locationAndSectorFilters = [
-    locationFilters.provinceCode && 'province',
-    locationFilters.districtCode && 'district',
-    locationFilters.sectorSlug && 'sector',
-    locationFilters.bankType && 'bankType',
-  ].filter((f): f is string => typeof f === 'string');
-  const specFilters = [
-    filterParams.minRating !== undefined && 'minRating',
-    filterParams.ramGb?.length && 'ramGb',
-    filterParams.storageGb?.length && 'storageGb',
-    filterParams.minBatteryMah !== undefined && 'minBatteryMah',
-    filterParams.minRefreshRateHz !== undefined && 'minRefreshHz',
-    filterParams.minFastChargingW !== undefined && 'minFastChargeW',
-    filterParams.has5g && 'has5g',
-    filterParams.hasNfc && 'hasNfc',
-    filterParams.maxScreenSizeInch !== undefined && 'compactScreen',
-    filterParams.sort === 'rating_desc' && 'sort=rating_desc',
-  ].filter((f): f is string => typeof f === 'string');
+  const locationAndSectorFilters: string[] = [];
+  if (isPlainRecord(locationFilters)) {
+    if (safeGetOwn(locationFilters, 'provinceCode')) {
+      appendItem(locationAndSectorFilters, 'province');
+    }
+    if (safeGetOwn(locationFilters, 'districtCode')) {
+      appendItem(locationAndSectorFilters, 'district');
+    }
+    if (safeGetOwn(locationFilters, 'sectorSlug')) {
+      appendItem(locationAndSectorFilters, 'sector');
+    }
+    if (safeGetOwn(locationFilters, 'bankType')) {
+      appendItem(locationAndSectorFilters, 'bankType');
+    }
+  }
+  const specFilters: string[] = [];
+  if (filterParams.minRating !== undefined)
+    appendItem(specFilters, 'minRating');
+  if (
+    safeIsArray(filterParams.ramGb) &&
+    safeArrayLength(filterParams.ramGb) > 0
+  ) {
+    appendItem(specFilters, 'ramGb');
+  }
+  if (
+    safeIsArray(filterParams.storageGb) &&
+    safeArrayLength(filterParams.storageGb) > 0
+  ) {
+    appendItem(specFilters, 'storageGb');
+  }
+  if (filterParams.minBatteryMah !== undefined) {
+    appendItem(specFilters, 'minBatteryMah');
+  }
+  if (filterParams.minRefreshRateHz !== undefined) {
+    appendItem(specFilters, 'minRefreshHz');
+  }
+  if (filterParams.minFastChargingW !== undefined) {
+    appendItem(specFilters, 'minFastChargeW');
+  }
+  if (filterParams.has5g) appendItem(specFilters, 'has5g');
+  if (filterParams.hasNfc) appendItem(specFilters, 'hasNfc');
+  if (filterParams.maxScreenSizeInch !== undefined) {
+    appendItem(specFilters, 'compactScreen');
+  }
+  if (filterParams.sort === 'rating_desc') {
+    appendItem(specFilters, 'sort=rating_desc');
+  }
   if (locationAndSectorFilters.length > 0) {
+    const combined: string[] = [];
+    for (let i = 0; i < locationAndSectorFilters.length; i += 1) {
+      const f = locationAndSectorFilters[i];
+      if (f !== undefined) appendItem(combined, f);
+    }
+    for (let i = 0; i < specFilters.length; i += 1) {
+      const f = specFilters[i];
+      if (f !== undefined) appendItem(combined, f);
+    }
     return jsonApiError(
       400,
-      `Filters not available with group=item: ${[...locationAndSectorFilters, ...specFilters].join(', ')}`,
+      `Filters not available with group=item: ${combined.join(', ')}`,
       undefined,
-      PUBLIC_API_CORS_HEADERS
+      buildCorsHeaders()
     );
   }
   const sort = filterParams.sort ?? 'default';
+  const offset = normalizeBoundedInt(filterParams.offset, 0, 0, 100_000);
+  const limit = normalizeBoundedInt(filterParams.limit, 24, 1, 100);
   const rows = await listApiItems(categorySlug, {
     brands: filterParams.brands,
     search: filterParams.search,
     minPrice: filterParams.minPrice,
     maxPrice: filterParams.maxPrice,
     sort: ITEM_GROUP_SORTS.has(sort as never) ? (sort as 'default') : 'default',
-    limit: filterParams.limit ?? 24,
-    offset: filterParams.offset ?? 0,
+    limit,
+    offset,
   });
   // Only once the Item tables answered: without them the request is the
   // variant list as before, filters included (DOS/Rate#1158).
@@ -147,33 +555,39 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${specFilters.join(', ')}`,
       undefined,
-      PUBLIC_API_CORS_HEADERS
+      buildCorsHeaders()
     );
   }
-  return NextResponse.json(
-    {
-      ok: true,
-      category: categorySlug,
-      group: 'item',
-      count: rows.length,
-      offset: filterParams.offset ?? 0,
-      data: rows.map((row) =>
-        withApiDisplayName(row, locale, {
-          categorySlug:
-            categorySlug !== 'all'
-              ? categorySlug
-              : getMasterProductCategorySlug(row),
-        })
-      ),
-    },
-    {
-      status: 200,
-      headers: {
-        ...PUBLIC_API_CORS_HEADERS,
-        'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-      },
-    }
-  );
+  const data: unknown[] = [];
+  forEachDenseOwnItem(rows, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const row = entry as unknown as Parameters<typeof withApiDisplayName>[0];
+    const rowCategorySlug =
+      categorySlug !== 'all'
+        ? categorySlug
+        : getMasterProductCategorySlug(
+            row as unknown as Parameters<typeof getMasterProductCategorySlug>[0]
+          );
+    appendItem(
+      data,
+      withApiDisplayName(row, locale, {
+        categorySlug: rowCategorySlug,
+      })
+    );
+  });
+  const payload = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(payload, 'ok', true);
+  setOwnProperty(payload, 'category', categorySlug);
+  setOwnProperty(payload, 'group', 'item');
+  setOwnProperty(payload, 'count', data.length);
+  setOwnProperty(payload, 'offset', offset);
+  setOwnProperty(payload, 'data', data);
+  return NextResponse.json(payload, {
+    status: 200,
+    headers: buildCorsHeaders({
+      'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+    }),
+  });
 }
 
 const VALID_PRODUCT_SORTS = new Set<
@@ -206,94 +620,144 @@ const VALID_PRODUCT_SORTS = new Set<
  */
 export async function GET(request: NextRequest) {
   try {
-    const sp = request.nextUrl.searchParams;
-    const locale = parseApiDisplayLocale(request);
+    const sp = safeGetSearchParams(request);
+    const locale = safeParseDisplayLocale(request, sp);
     const filterBounds = parseProductsFilterBounds(sp);
-    if (!filterBounds) {
+    if (!filterBounds || !isPlainRecord(filterBounds)) {
       return jsonApiError(
         400,
         'Invalid category slug or price filter range (minPrice must not exceed maxPrice)',
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        buildCorsHeaders()
       );
     }
-    const { categorySlug, brands, minPrice, maxPrice } = filterBounds;
+    const rawCategorySlug = safeGetOwn(filterBounds, 'categorySlug');
+    if (typeof rawCategorySlug !== 'string' || rawCategorySlug.length === 0) {
+      return jsonApiError(
+        400,
+        'Invalid category slug or price filter range (minPrice must not exceed maxPrice)',
+        undefined,
+        buildCorsHeaders()
+      );
+    }
+    const categorySlug = sanitizeLoneSurrogates(rawCategorySlug);
+    const brands = safeStringArray(safeGetOwn(filterBounds, 'brands'));
+    const minPrice = normalizeFiniteOrUndefined(
+      safeGetOwn(filterBounds, 'minPrice')
+    );
+    const maxPrice = normalizeFiniteOrUndefined(
+      safeGetOwn(filterBounds, 'maxPrice')
+    );
     const locationFilterResult = parseCatalogLocationSectorFilters(
       categorySlug,
       {
-        province: sp.get('province'),
-        district: sp.get('district'),
-        sector: sp.get('sector'),
-        bankType: sp.get('bankType'),
+        province: safeGetParam(sp, 'province'),
+        district: safeGetParam(sp, 'district'),
+        sector: safeGetParam(sp, 'sector'),
+        bankType: safeGetParam(sp, 'bankType'),
       }
     );
     if (!locationFilterResult.ok) {
       return jsonApiError(
         400,
-        locationFilterResult.error,
+        sanitizeLoneSurrogates(locationFilterResult.error),
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        buildCorsHeaders()
       );
     }
     const locationFilters = locationFilterResult.filters;
-    const includeFacets = Boolean(parseBooleanFlag(sp.get('facets')));
+    const includeFacets = Boolean(parseBooleanFlag(safeGetParam(sp, 'facets')));
 
-    const rawSort = (sp.get('sort') ?? '')
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .toLowerCase() as MasterProductFilterParams['sort'];
+    const rawSort = sanitizeToken(
+      safeGetParam(sp, 'sort') ?? ''
+    ).toLowerCase() as MasterProductFilterParams['sort'];
     const sort: NonNullable<MasterProductFilterParams['sort']> =
       rawSort && VALID_PRODUCT_SORTS.has(rawSort) ? rawSort : 'default';
-    const limit = parseBoundedIntParam(sp.get('limit'), 24, 1, 100);
-    const offset = parseBoundedIntParam(sp.get('offset'), 0, 0, 100_000);
+    const limit = normalizeBoundedInt(
+      parseBoundedIntParam(safeGetParam(sp, 'limit'), 24, 1, 100),
+      24,
+      1,
+      100
+    );
+    const offset = normalizeBoundedInt(
+      parseBoundedIntParam(safeGetParam(sp, 'offset'), 0, 0, 100_000),
+      0,
+      0,
+      100_000
+    );
 
-    const compactRaw = sp.get('compactScreen') || sp.get('compact');
+    const compactRaw =
+      safeGetParam(sp, 'compactScreen') || safeGetParam(sp, 'compact');
     const maxScreenSizeInch = parseBooleanFlag(compactRaw)
       ? 6.2
-      : parseBoundedNumberParam(compactRaw, 1, 30);
+      : normalizeFiniteOrUndefined(parseBoundedNumberParam(compactRaw, 1, 30));
+
+    const rawSearch = parseBoundedStringParam(safeGetParam(sp, 'q'), 160);
+    const search =
+      typeof rawSearch === 'string' && rawSearch.length > 0
+        ? sanitizeLoneSurrogates(rawSearch)
+        : undefined;
 
     const filterParams: MasterProductFilterParams = {
       categorySlug,
       brands,
-      search: parseBoundedStringParam(sp.get('q'), 160) || undefined,
+      search,
       minPrice,
       maxPrice,
-      minRating: parseBoundedNumberParam(
-        sp.get('minRating') || sp.get('rating'),
-        0,
-        5
+      minRating: normalizeFiniteOrUndefined(
+        parseBoundedNumberParam(
+          safeGetParam(sp, 'minRating') || safeGetParam(sp, 'rating'),
+          0,
+          5
+        )
       ),
-      ramGb: parseBoundedPositiveIntArrayParam(
-        sp.get('ramGb') || sp.get('ram'),
-        2048
+      ramGb: safeNormalizePositiveIntArray(
+        parseBoundedPositiveIntArrayParam(
+          safeGetParam(sp, 'ramGb') || safeGetParam(sp, 'ram'),
+          2048
+        )
       ),
-      storageGb: parseBoundedPositiveIntArrayParam(
-        sp.get('storageGb') || sp.get('storage') || sp.get('rom'),
-        65536
+      storageGb: safeNormalizePositiveIntArray(
+        parseBoundedPositiveIntArrayParam(
+          safeGetParam(sp, 'storageGb') ||
+            safeGetParam(sp, 'storage') ||
+            safeGetParam(sp, 'rom'),
+          65536
+        )
       ),
-      minBatteryMah: parseBooleanFlag(sp.get('bigBattery'))
+      minBatteryMah: parseBooleanFlag(safeGetParam(sp, 'bigBattery'))
         ? 5000
-        : parseBoundedNumberParam(
-            sp.get('minBatteryMah') || sp.get('battery'),
-            100,
-            100000
+        : normalizeFiniteOrUndefined(
+            parseBoundedNumberParam(
+              safeGetParam(sp, 'minBatteryMah') || safeGetParam(sp, 'battery'),
+              100,
+              100000
+            )
           ),
-      minRefreshRateHz: parseBooleanFlag(sp.get('highRefresh'))
+      minRefreshRateHz: parseBooleanFlag(safeGetParam(sp, 'highRefresh'))
         ? 120
-        : parseBoundedNumberParam(
-            sp.get('minRefreshHz') || sp.get('hz'),
-            30,
-            1000
+        : normalizeFiniteOrUndefined(
+            parseBoundedNumberParam(
+              safeGetParam(sp, 'minRefreshHz') || safeGetParam(sp, 'hz'),
+              30,
+              1000
+            )
           ),
-      minFastChargingW: parseBooleanFlag(sp.get('fastCharge'))
+      minFastChargingW: parseBooleanFlag(safeGetParam(sp, 'fastCharge'))
         ? 45
-        : parseBoundedNumberParam(
-            sp.get('minFastChargeW') || sp.get('charge'),
-            1,
-            500
+        : normalizeFiniteOrUndefined(
+            parseBoundedNumberParam(
+              safeGetParam(sp, 'minFastChargeW') || safeGetParam(sp, 'charge'),
+              1,
+              500
+            )
           ),
-      has5g: parseBooleanFlag(sp.get('has5g') || sp.get('5g')),
-      hasNfc: parseBooleanFlag(sp.get('hasNfc') || sp.get('nfc')),
+      has5g: parseBooleanFlag(
+        safeGetParam(sp, 'has5g') || safeGetParam(sp, '5g')
+      ),
+      hasNfc: parseBooleanFlag(
+        safeGetParam(sp, 'hasNfc') || safeGetParam(sp, 'nfc')
+      ),
       maxScreenSizeInch,
       sort,
       limit,
@@ -301,10 +765,7 @@ export async function GET(request: NextRequest) {
     };
 
     if (
-      (sp.get('group') ?? '')
-        .replace(/\p{Cc}+/gu, '')
-        .trim()
-        .toLowerCase() === 'item'
+      sanitizeToken(safeGetParam(sp, 'group') ?? '').toLowerCase() === 'item'
     ) {
       const itemResponse = await answerItemGroup(
         categorySlug,
@@ -319,13 +780,24 @@ export async function GET(request: NextRequest) {
       categorySlug,
       filterParams
     );
-    if (unsupportedFilters.length > 0) {
-      return jsonApiError(
-        400,
-        `Filters not available for category ${categorySlug}: ${unsupportedFilters.join(', ')}`,
-        undefined,
-        PUBLIC_API_CORS_HEADERS
-      );
+    if (
+      safeIsArray(unsupportedFilters) &&
+      safeArrayLength(unsupportedFilters) > 0
+    ) {
+      const cleanUnsupported: string[] = [];
+      forEachDenseOwnItem(unsupportedFilters, (item) => {
+        if (typeof item === 'string') {
+          appendItem(cleanUnsupported, sanitizeLoneSurrogates(item));
+        }
+      });
+      if (cleanUnsupported.length > 0) {
+        return jsonApiError(
+          400,
+          `Filters not available for category ${categorySlug}: ${cleanUnsupported.join(', ')}`,
+          undefined,
+          buildCorsHeaders()
+        );
+      }
     }
 
     // `category=all` with a spec filter pages through the catalogue in this
@@ -339,7 +811,7 @@ export async function GET(request: NextRequest) {
         400,
         `offset above ${SCOPED_ALL_MAX_OFFSET} is not available for category=all with spec filters`,
         undefined,
-        PUBLIC_API_CORS_HEADERS
+        buildCorsHeaders()
       );
     }
 
@@ -357,7 +829,7 @@ export async function GET(request: NextRequest) {
           ? { ...filterParams, itemIds: resolvedItemIds }
           : filterParams;
 
-      const [products, facets] = await Promise.all([
+      const [rawProducts, rawFacets] = await Promise.all([
         categorySlug === 'all' &&
         hasCategoryScopedSpecFilter(effectiveFilterParams)
           ? getAllCategoryProductsWithSpecFilters(effectiveFilterParams)
@@ -370,57 +842,100 @@ export async function GET(request: NextRequest) {
             )
           : Promise.resolve(null),
       ]);
-      const offersByMasterId = await getMasterProductOffersBatch(
-        products.map((p) => p.id)
-      );
-      return { products, facets, offersByMasterId };
+      const denseProducts: MasterProduct[] = [];
+      const productIds: string[] = [];
+      forEachDenseOwnItem(rawProducts, (entry) => {
+        if (!isPlainRecord(entry)) return;
+        const prod = entry as unknown as MasterProduct;
+        appendItem(denseProducts, prod);
+        const id = safeGetOwn(entry, 'id');
+        if (typeof id === 'string' && id.length > 0) {
+          appendItem(productIds, id);
+        }
+      });
+      const offersMap = await getMasterProductOffersBatch(productIds);
+      return {
+        products: denseProducts,
+        facets: rawFacets,
+        offersByMasterId: offersMap,
+      };
     });
 
-    return NextResponse.json(
-      {
-        ok: true,
-        category: categorySlug,
-        count: products.length,
-        offset,
-        data: products.map((p) => {
-          const offers = offersByMasterId.get(p.id) ?? [];
-          const pCategorySlug = getMasterProductCategorySlug(p);
-          return withApiDisplayName(
-            {
-              ...applyCategorySpecTemplate(pCategorySlug, p),
-              rating_score_5: productRatingScore5(p),
-              deal_radar: radarExportFields(
-                computeProductRadarSignal(p, offers)
-              ),
-              sale_state: saleStateOfMaster(
-                p,
-                listingCountForSaleState(
-                  offers.length,
-                  offers.filter((o) => isOfferCurrent(o)).length
-                )
-              ),
-            },
-            locale,
-            { categorySlug: pCategorySlug }
-          );
-        }),
-        ...(facets ? { facets } : {}),
-      },
-      {
-        status: 200,
-        headers: {
-          ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-          ...(serverTiming ? { 'Server-Timing': serverTiming } : {}),
-        },
-      }
+    const data: unknown[] = [];
+    for (let i = 0; i < products.length; i += 1) {
+      const p = products[i];
+      if (!p || !isPlainRecord(p)) continue;
+      const rawId = safeGetOwn(p as unknown as Record<string, unknown>, 'id');
+      const id = typeof rawId === 'string' ? rawId : '';
+      const offers = safeMapGetOffers(offersByMasterId, id);
+      const pCategorySlug = getMasterProductCategorySlug(p);
+      const itemRecord = Object.create(null) as Record<string, unknown>;
+      copySafeOwnProperties(
+        itemRecord,
+        applyCategorySpecTemplate(pCategorySlug, p)
+      );
+      setOwnProperty(
+        itemRecord,
+        'rating_score_5',
+        normalizeFiniteOrNull(productRatingScore5(p))
+      );
+      copySafeOwnProperties(itemRecord, {
+        deal_radar: radarExportFields(computeProductRadarSignal(p, offers)),
+      });
+      setOwnProperty(
+        itemRecord,
+        'sale_state',
+        saleStateOfMaster(
+          p,
+          listingCountForSaleState(
+            offers.length,
+            safeCountCurrentOffers(offers)
+          )
+        )
+      );
+      appendItem(
+        data,
+        withApiDisplayName(
+          itemRecord as unknown as Parameters<typeof withApiDisplayName>[0],
+          locale,
+          { categorySlug: pCategorySlug }
+        )
+      );
+    }
+
+    const body = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(body, 'ok', true);
+    setOwnProperty(body, 'category', categorySlug);
+    setOwnProperty(body, 'count', data.length);
+    setOwnProperty(body, 'offset', offset);
+    setOwnProperty(body, 'data', data);
+    if (facets && isPlainRecord(facets)) {
+      setOwnProperty(body, 'facets', facets);
+    }
+
+    const extraHeaders = Object.create(null) as Record<string, string>;
+    setOwnProperty(
+      extraHeaders,
+      'Cache-Control',
+      'public, s-maxage=60, stale-while-revalidate=300'
     );
+    if (typeof serverTiming === 'string' && serverTiming.length > 0) {
+      const cleanTiming = sanitizeToken(serverTiming);
+      if (cleanTiming.length > 0) {
+        setOwnProperty(extraHeaders, 'Server-Timing', cleanTiming);
+      }
+    }
+
+    return NextResponse.json(body, {
+      status: 200,
+      headers: buildCorsHeaders(extraHeaders),
+    });
   } catch (error) {
     return jsonApiError(
       500,
       'Failed to fetch products catalog',
-      error,
-      PUBLIC_API_CORS_HEADERS
+      safeIsError(error) ? error : undefined,
+      buildCorsHeaders()
     );
   }
 }
