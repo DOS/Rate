@@ -20,25 +20,37 @@ const BRAND_SEGMENT = '[a-z0-9_][a-z0-9_-]*';
 const MODEL_SEGMENT = '[a-z0-9_][a-z0-9_.-]*';
 const VARIANT_SEGMENT = '[a-z0-9_-]+';
 
-export const ITEM_KEY_PATTERN = new RegExp(
+const INTERNAL_ITEM_KEY_PATTERN = new RegExp(
   `^${BRAND_SEGMENT}:${MODEL_SEGMENT}$`
 );
-export const VARIANT_KEY_PATTERN = new RegExp(`^${VARIANT_SEGMENT}$`);
-export const MODEL_KEY_PATTERN = new RegExp(
+const INTERNAL_VARIANT_KEY_PATTERN = new RegExp(`^${VARIANT_SEGMENT}$`);
+const INTERNAL_MODEL_KEY_PATTERN = new RegExp(
   `^(${BRAND_SEGMENT}:${MODEL_SEGMENT}):(${VARIANT_SEGMENT})$`
 );
+const INTERNAL_SIZED_VARIANT_KEY_PATTERN = /^\d+(gb|tb)$/;
+const INTERNAL_WEB_SAFE_VARIANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+export const ITEM_KEY_PATTERN = new RegExp(INTERNAL_ITEM_KEY_PATTERN.source);
+export const VARIANT_KEY_PATTERN = new RegExp(
+  INTERNAL_VARIANT_KEY_PATTERN.source
+);
+export const MODEL_KEY_PATTERN = new RegExp(INTERNAL_MODEL_KEY_PATTERN.source);
 
 /**
  * A variant that states a storage size. An Item with a non-archived sized
  * variant is multi-size, and there `unknown` means "size not stated".
  */
-export const SIZED_VARIANT_KEY_PATTERN = /^\d+(gb|tb)$/;
+export const SIZED_VARIANT_KEY_PATTERN = new RegExp(
+  INTERNAL_SIZED_VARIANT_KEY_PATTERN.source
+);
 
 /**
  * Strict web-safe `?v=` variant key shape (matching `apps/web` `?v=` validation):
  * lowercase ASCII alphanumeric and hyphens, 1 to 41 chars, no underscores.
  */
-export const WEB_SAFE_VARIANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
+export const WEB_SAFE_VARIANT_KEY_PATTERN = new RegExp(
+  INTERNAL_WEB_SAFE_VARIANT_KEY_PATTERN.source
+);
 
 /**
  * Storage not stated (multi-size Item) or not applicable (single-variant
@@ -47,11 +59,19 @@ export const WEB_SAFE_VARIANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const UNKNOWN = 'unknown';
 export const UNKNOWN_VARIANT_KEY = UNKNOWN;
 
-const RESERVED_EXPLICIT_VARIANTS: ReadonlySet<string> = new Set([
+const RESERVED_EXPLICIT_VARIANT_LIST = Object.freeze([
   UNKNOWN,
   'standard',
   'default',
-]);
+] as const);
+
+const INTERNAL_RESERVED_EXPLICIT_VARIANTS: ReadonlySet<string> = new Set(
+  RESERVED_EXPLICIT_VARIANT_LIST
+);
+
+const RESERVED_EXPLICIT_VARIANTS: ReadonlySet<string> = Object.freeze(
+  new Set(RESERVED_EXPLICIT_VARIANT_LIST)
+);
 
 /**
  * Placeholder variant keys disallowed as explicit service variant keys
@@ -62,7 +82,39 @@ export const RESERVED_EXPLICIT_VARIANT_KEYS = RESERVED_EXPLICIT_VARIANTS;
 /** Same 200-character cap as `master_products.model_key`. */
 export const MAX_MODEL_KEY_LENGTH = 200;
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const MAX_ERROR_VALUE_LENGTH = 256;
+
 const isString = (value: unknown): value is string => typeof value === 'string';
+
+function hasUnsafeSegment(value: string): boolean {
+  const segments = value.split(':');
+  for (let i = 0; i < segments.length; i += 1) {
+    if (UNSAFE_KEYS.has(segments[i]!)) return true;
+  }
+  return false;
+}
+
+function safeFormatInvalidKey(value: unknown): string {
+  if (typeof value === 'string') {
+    const truncated =
+      value.length > MAX_ERROR_VALUE_LENGTH
+        ? `${value.slice(0, MAX_ERROR_VALUE_LENGTH)}...`
+        : value;
+    return JSON.stringify(truncated);
+  }
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return `<${typeof value}>`;
+}
 
 export interface ModelKeyParts {
   itemKey: string;
@@ -73,7 +125,8 @@ export function isItemKey(value: unknown): value is string {
   return (
     isString(value) &&
     value.length <= MAX_MODEL_KEY_LENGTH &&
-    ITEM_KEY_PATTERN.test(value)
+    INTERNAL_ITEM_KEY_PATTERN.test(value) &&
+    !hasUnsafeSegment(value)
   );
 }
 
@@ -81,7 +134,8 @@ export function isVariantKey(value: unknown): value is string {
   return (
     isString(value) &&
     value.length <= MAX_MODEL_KEY_LENGTH &&
-    VARIANT_KEY_PATTERN.test(value)
+    INTERNAL_VARIANT_KEY_PATTERN.test(value) &&
+    !UNSAFE_KEYS.has(value)
   );
 }
 
@@ -89,16 +143,25 @@ export function isModelKey(value: unknown): value is string {
   return (
     isString(value) &&
     value.length <= MAX_MODEL_KEY_LENGTH &&
-    MODEL_KEY_PATTERN.test(value)
+    INTERNAL_MODEL_KEY_PATTERN.test(value) &&
+    !hasUnsafeSegment(value)
   );
 }
 
 export function isSizedVariantKey(value: unknown): value is string {
-  return isString(value) && SIZED_VARIANT_KEY_PATTERN.test(value);
+  return (
+    isString(value) &&
+    value.length <= MAX_MODEL_KEY_LENGTH &&
+    INTERNAL_SIZED_VARIANT_KEY_PATTERN.test(value)
+  );
 }
 
 export function isWebSafeVariantKey(value: unknown): value is string {
-  return isString(value) && WEB_SAFE_VARIANT_KEY_PATTERN.test(value);
+  return (
+    isString(value) &&
+    INTERNAL_WEB_SAFE_VARIANT_KEY_PATTERN.test(value) &&
+    !UNSAFE_KEYS.has(value)
+  );
 }
 
 /**
@@ -113,7 +176,7 @@ export function isExplicitServiceModelKey(value: unknown): value is string {
   return (
     parts !== null &&
     isWebSafeVariantKey(parts.variantKey) &&
-    !RESERVED_EXPLICIT_VARIANT_KEYS.has(parts.variantKey)
+    !INTERNAL_RESERVED_EXPLICIT_VARIANTS.has(parts.variantKey)
   );
 }
 
@@ -124,7 +187,7 @@ export function isExplicitServiceModelKey(value: unknown): value is string {
  */
 export function splitModelKey(modelKey: string): ModelKeyParts | null {
   if (!isModelKey(modelKey)) return null;
-  const match = MODEL_KEY_PATTERN.exec(modelKey);
+  const match = INTERNAL_MODEL_KEY_PATTERN.exec(modelKey);
   if (!match || match[1] === undefined || match[2] === undefined) return null;
   return { itemKey: match[1], variantKey: match[2] };
 }
@@ -136,15 +199,17 @@ export function splitModelKey(modelKey: string): ModelKeyParts | null {
  */
 export function composeModelKey(itemKey: string, variantKey: string): string {
   if (!isItemKey(itemKey)) {
-    throw new RangeError(`Invalid item_key: ${JSON.stringify(itemKey)}`);
+    throw new RangeError(`Invalid item_key: ${safeFormatInvalidKey(itemKey)}`);
   }
   if (!isVariantKey(variantKey)) {
-    throw new RangeError(`Invalid variant_key: ${JSON.stringify(variantKey)}`);
+    throw new RangeError(
+      `Invalid variant_key: ${safeFormatInvalidKey(variantKey)}`
+    );
   }
   const modelKey = `${itemKey}:${variantKey}`;
   if (!isModelKey(modelKey)) {
     throw new RangeError(
-      `model_key longer than ${MAX_MODEL_KEY_LENGTH} characters: ${JSON.stringify(modelKey)}`
+      `model_key longer than ${MAX_MODEL_KEY_LENGTH} characters: ${safeFormatInvalidKey(modelKey)}`
     );
   }
   return modelKey;
