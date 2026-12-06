@@ -5,6 +5,7 @@
 import { freshMarketStats, productMarketStats } from './product-market-stats';
 import { catalogRowSlug } from './item-directory';
 import {
+  cleanJsonLdText,
   isPhysicalProductCategory,
   type ProductNotesItemList,
   type VerifiedReviewJsonLdNode,
@@ -35,6 +36,15 @@ export {
 
 function isDangerousRecordKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function safeOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
 }
 
 function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
@@ -800,6 +810,7 @@ export function buildItemProductGroupNode(input: {
   variants: readonly ItemJsonLdVariant[];
   aggregateRating?: Record<string, unknown> | null;
   categorySlug?: string | null;
+  category?: string | null;
   isPhysicalProduct?: boolean;
   positiveNotes?: ProductNotesItemList | Record<string, unknown>;
   negativeNotes?: ProductNotesItemList | Record<string, unknown>;
@@ -829,6 +840,7 @@ export function buildItemProductGroupNode(input: {
   const description = typeof rawDescription === 'string' ? rawDescription : '';
   const rawIsPhysical = ownProp(input, 'isPhysicalProduct');
   const rawCategorySlug = ownProp(input, 'categorySlug');
+  const category = cleanJsonLdText(safeOwnProp(input, 'category'), 120);
   const isPhysicalProduct =
     typeof rawIsPhysical === 'boolean'
       ? rawIsPhysical
@@ -928,6 +940,7 @@ export function buildItemProductGroupNode(input: {
     '@type': 'ProductGroup',
     name,
     brand: { '@type': 'Brand', name: brand },
+    ...(category ? { category } : {}),
     productGroupID: itemKey,
     url: canonicalUrl,
     description,

@@ -5,7 +5,12 @@ import type {
   RelatedItemTargetSummary,
   RelationTypeCode,
 } from '@repo/shared-data/rules';
-import { fitDescription, fitTitle } from '../seo';
+import {
+  buildProductNotesItemList,
+  buildVerifiedReviewJsonLdNodes,
+  fitDescription,
+  fitTitle,
+} from '../seo';
 import {
   PLACE_TITLE_MAX_LENGTH,
   applyItemRelationsToStructuredDataNode,
@@ -819,5 +824,111 @@ assert.deepEqual(
     new Map([['m1', validBranchLink]])
   )
 );
+
+// --- #2989: Place & Organization JSON-LD support verified reviews and positive/negative notes ---
+const samplePositiveNotes = buildProductNotesItemList([
+  'Quiet seating',
+  'Fast Wi-Fi',
+]);
+const sampleNegativeNotes = buildProductNotesItemList(['Limited parking']);
+const sampleVerifiedReviews = buildVerifiedReviewJsonLdNodes([
+  {
+    include_in_rating: true,
+    verdict: 'authentic',
+    author_name: 'Linh Tran',
+    rating_star: 5,
+    comment: 'Consistent espresso and calm atmosphere.',
+    created_at: '2026-11-10T08:00:00Z',
+  },
+]);
+const enrichedPlace = buildPlaceStructuredData({
+  name: 'Cafe Yen',
+  categorySlug: 'cafes',
+  canonicalUrl: 'https://rate.vn/cafes/cafe-yen',
+  positiveNotes: samplePositiveNotes,
+  negativeNotes: sampleNegativeNotes,
+  review: sampleVerifiedReviews,
+});
+assert.deepEqual(enrichedPlace.positiveNotes, samplePositiveNotes);
+assert.deepEqual(enrichedPlace.negativeNotes, sampleNegativeNotes);
+assert.deepEqual(enrichedPlace.review, sampleVerifiedReviews);
+
+const enrichedOrg = buildOrganizationStructuredData({
+  name: 'Vietcombank',
+  canonicalUrl: 'https://rate.vn/banks/vietcombank',
+  schemaType: 'BankOrCreditUnion',
+  positiveNotes: samplePositiveNotes,
+  negativeNotes: sampleNegativeNotes,
+  review: sampleVerifiedReviews,
+});
+assert.deepEqual(enrichedOrg.positiveNotes, samplePositiveNotes);
+assert.deepEqual(enrichedOrg.negativeNotes, sampleNegativeNotes);
+assert.deepEqual(enrichedOrg.review, sampleVerifiedReviews);
+
+assert.deepEqual(
+  buildPlaceStructuredData(
+    toNullProto({
+      name: 'Cafe Yen',
+      categorySlug: 'cafes',
+      canonicalUrl: 'https://rate.vn/cafes/cafe-yen',
+      positiveNotes: toNullProto(samplePositiveNotes!),
+      negativeNotes: toNullProto(sampleNegativeNotes!),
+      review: [toNullProto(sampleVerifiedReviews[0]!)],
+    })
+  ),
+  enrichedPlace
+);
+assert.deepEqual(
+  buildOrganizationStructuredData(
+    toNullProto({
+      name: 'Vietcombank',
+      canonicalUrl: 'https://rate.vn/banks/vietcombank',
+      schemaType: 'BankOrCreditUnion',
+      positiveNotes: toNullProto(samplePositiveNotes!),
+      negativeNotes: toNullProto(sampleNegativeNotes!),
+      review: [toNullProto(sampleVerifiedReviews[0]!)],
+    })
+  ),
+  enrichedOrg
+);
+
+// Out-of-range 10-point ratings, prototype-inherited notes/reviews, and throwing getters are dropped safely.
+const pollutedNotes = Object.assign(
+  Object.create({
+    '@type': 'ItemList',
+    itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Inherited' }],
+  }),
+  {}
+);
+const throwingPlaceInput = {
+  name: 'Guarded Cafe',
+  categorySlug: 'cafes',
+  canonicalUrl: 'https://rate.vn/cafes/guarded-cafe',
+  positiveNotes: pollutedNotes,
+  review: [
+    {
+      '@type': 'Review',
+      author: { '@type': 'Person', name: 'Bad Scale' },
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: 8.5,
+        bestRating: 10,
+        worstRating: 1,
+      },
+      reviewBody: 'Ten-point rating must never pass through',
+    },
+    Object.create(sampleVerifiedReviews[0]!),
+  ],
+} as Record<string, unknown>;
+Object.defineProperty(throwingPlaceInput, 'negativeNotes', {
+  enumerable: true,
+  get() {
+    throw new Error('boom-neg');
+  },
+});
+const guardedPlace = buildPlaceStructuredData(throwingPlaceInput as never);
+assert.equal('positiveNotes' in guardedPlace, false);
+assert.equal('negativeNotes' in guardedPlace, false);
+assert.equal('review' in guardedPlace, false);
 
 console.log('✅ place-seo passed');

@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getRatingCriteria, plausibleOffers } from '@repo/shared-data/rules';
 import type { RadarSignal } from '@/lib/deal-radar';
 import { formatListingPrice, formatPlainPercent } from '@/lib/locale-format';
@@ -14,6 +15,13 @@ import {
   localizedDealProductName,
 } from '@/lib/product-display-title';
 import { isOfferCurrent } from '@/lib/product-market-stats';
+import type { ItemCatalogRow } from '@/lib/item-directory';
+import {
+  isUnsafeCatalogSlugKey,
+  resolveCanonicalItemHref,
+  stripControlAndTrim,
+} from '@/lib/item-canonical-href';
+import { cleanVariantKey } from '@/lib/variant-key';
 import {
   getMasterProductCategorySlug,
   getMasterProductHref,
@@ -45,7 +53,63 @@ import type {
 } from '@/server/rate/deals';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
+export const MARKDOWN_NEGOTIATED_HEADER = 'x-rate-markdown-negotiated';
+export const MARKDOWN_COOKIE_LOCALE_HEADER = 'x-rate-markdown-cookie-locale';
 const MAX_MARKDOWN_OUTPUT_BYTES = 32_768;
+const MARKDOWN_NEGOTIATION_KEY_SYMBOL = Symbol.for(
+  'rate.markdownNegotiationFallbackKey'
+);
+
+function getMarkdownNegotiationKey(): string | Buffer {
+  const envKey =
+    process.env.RATE_REVALIDATE_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (envKey) return envKey;
+  const globalStore = globalThis as Record<symbol, Buffer | undefined>;
+  let fallback = globalStore[MARKDOWN_NEGOTIATION_KEY_SYMBOL];
+  if (!fallback) {
+    fallback = randomBytes(32);
+    globalStore[MARKDOWN_NEGOTIATION_KEY_SYMBOL] = fallback;
+  }
+  return fallback;
+}
+
+/**
+ * Signs an internal Markdown negotiation proof binding canonical path, resolved
+ * locale, and whether locale came from a `NEXT_LOCALE` cookie so external callers
+ * cannot spoof negotiated indexability or cache bypass headers on `/api/v1/rate/markdown`.
+ */
+export function createMarkdownNegotiationProof(
+  path: string,
+  locale: string,
+  hasCookie = false
+): string {
+  const payload = `${path}|${locale}|${hasCookie ? 'cookie' : 'hdr'}`;
+  return createHmac('sha256', getMarkdownNegotiationKey())
+    .update(payload)
+    .digest('base64url');
+}
+
+/**
+ * Verifies an internal Markdown negotiation proof in constant time.
+ */
+export function verifyMarkdownNegotiationProof(
+  proof: string | null | undefined,
+  path: string,
+  locale: string,
+  hasCookie = false
+): boolean {
+  if (typeof proof !== 'string' || proof.length === 0 || proof.length > 128) {
+    return false;
+  }
+  const expected = createMarkdownNegotiationProof(path, locale, hasCookie);
+  const actualBuf = Buffer.from(proof, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
 
 const STATIC_ASSET_EXT_RE =
   /\.(?:png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|cjs|map|json|xml|txt|woff2?|ttf|eot|pdf|zip|rsc)$/i;
@@ -116,6 +180,58 @@ export function prefersMarkdownAccept(acceptHeader: string | null): boolean {
   if (markdownQ <= 0) return false;
   if (htmlQ !== null) return markdownQ > htmlQ;
   return true;
+}
+
+const SUPPORTED_MARKDOWN_LOCALES = new Set<SupportedRateLocale>([
+  'vi',
+  'en',
+  'cs',
+]);
+
+/**
+ * RFC 9110 `Accept-Language` q-weight parser used ONLY for `Accept: text/markdown`
+ * negotiation when no `NEXT_LOCALE` cookie is set. Matches primary subtags
+ * (e.g. `en-US` -> `'en'`, `cs-CZ` -> `'cs'`, `vi-VN` -> `'vi'`), ignores `q=0`
+ * and invalid entries, and falls back to `defaultLocale` (`'vi'`).
+ */
+export function resolvePreferredMarkdownLocale(
+  acceptLanguageHeader: string | null,
+  defaultLocale: SupportedRateLocale = 'vi'
+): SupportedRateLocale {
+  if (
+    typeof acceptLanguageHeader !== 'string' ||
+    acceptLanguageHeader.trim().length === 0
+  ) {
+    return defaultLocale;
+  }
+
+  let bestLocale: SupportedRateLocale | null = null;
+  let bestQ = 0;
+
+  for (const rawRange of acceptLanguageHeader.slice(0, 1024).split(',')) {
+    const trimmed = rawRange.trim();
+    if (!trimmed) continue;
+    const [rawTag, ...params] = trimmed.split(';');
+    const tag = (rawTag ?? '').trim().toLowerCase();
+    if (
+      !tag ||
+      tag === '*' ||
+      !/^[a-z]{2,3}(?:[-_][a-z0-9]{1,8})*$/.test(tag)
+    ) {
+      continue;
+    }
+    const primary = tag.split(/[-_]/)[0] as SupportedRateLocale;
+    if (!SUPPORTED_MARKDOWN_LOCALES.has(primary)) continue;
+
+    const q = parseMediaRangeQ(params);
+    if (q === null || q <= 0) continue;
+    if (q > bestQ) {
+      bestQ = q;
+      bestLocale = primary;
+    }
+  }
+
+  return bestLocale ?? defaultLocale;
 }
 
 function isValidMarkdownSlug(raw: string, maxLength = 120): boolean {
@@ -573,12 +689,61 @@ export function renderLeaderboardMarkdown(
   return finalizeMarkdown(lines);
 }
 
+export type MarkdownItemSlugMap =
+  ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+
+function isSafeMarkdownVariantKey(raw: unknown): string | null {
+  const clean = cleanVariantKey(raw);
+  if (!clean || isUnsafeCatalogSlugKey(clean)) {
+    return null;
+  }
+  return clean;
+}
+
+function readSafeMarkdownItemSlug(rawSlug: unknown): string | null {
+  const clean = stripControlAndTrim(rawSlug);
+  if (
+    !clean ||
+    isUnsafeCatalogSlugKey(clean) ||
+    !isValidMarkdownSlug(clean, 256)
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+function readMappedItemSlug(
+  rawSlug: unknown,
+  itemSlugs?: MarkdownItemSlugMap | null
+): string | null {
+  const cleanSlug = stripControlAndTrim(rawSlug);
+  if (!cleanSlug || isUnsafeCatalogSlugKey(cleanSlug) || !itemSlugs) {
+    return null;
+  }
+  let candidate: unknown;
+  if (itemSlugs instanceof Map) {
+    candidate = itemSlugs.get(cleanSlug);
+    if (candidate === undefined) {
+      const lower = cleanSlug.toLowerCase();
+      if (lower !== cleanSlug) candidate = itemSlugs.get(lower);
+    }
+  } else if (isPlainRecord(itemSlugs)) {
+    candidate = ownProp(itemSlugs, cleanSlug);
+    if (candidate === undefined) {
+      const lower = cleanSlug.toLowerCase();
+      if (lower !== cleanSlug) candidate = ownProp(itemSlugs, lower);
+    }
+  }
+  return readSafeMarkdownItemSlug(candidate);
+}
+
 export interface RenderCategoryMarkdownInput {
   locale?: string | null;
   observedAt: string;
   categorySlug: CanonicalCategorySlug;
-  products: readonly MasterProduct[];
+  products: readonly ItemCatalogRow[];
   totalCount?: number;
+  itemSlugs?: MarkdownItemSlugMap | null;
 }
 
 export function renderCategoryMarkdown(
@@ -587,7 +752,27 @@ export function renderCategoryMarkdown(
   const locale = normalizeRateLocale(input.locale);
   const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
   const category = input.categorySlug;
-  const items = input.products.slice(0, 20);
+
+  const dedupedItems: Array<{ product: ItemCatalogRow; targetSlug: string }> =
+    [];
+  const seenCanonicalTargets = new Set<string>();
+  for (const product of input.products) {
+    const catSlug = getMasterProductCategorySlug(product);
+    const rowItemSlug = readSafeMarkdownItemSlug(product.item_slug);
+    const mappedItemSlug =
+      rowItemSlug ?? readMappedItemSlug(product.slug, input.itemSlugs);
+    const targetSlug =
+      mappedItemSlug ?? readSafeMarkdownItemSlug(product.slug) ?? '';
+    const dedupeKey = `${catSlug}/${targetSlug.toLowerCase()}`;
+    if (targetSlug && seenCanonicalTargets.has(dedupeKey)) {
+      continue;
+    }
+    if (targetSlug) {
+      seenCanonicalTargets.add(dedupeKey);
+    }
+    dedupedItems.push({ product, targetSlug });
+    if (dedupedItems.length >= 20) break;
+  }
 
   const lines: string[] = [
     `# Rate.vn Category - ${escapeMarkdownText(category, 64)}`,
@@ -606,20 +791,22 @@ export function renderCategoryMarkdown(
     '',
   ];
 
-  if (items.length === 0) {
+  if (dedupedItems.length === 0) {
     lines.push('No published items in this category yet.', '');
   } else {
     lines.push(
       '| Item | Brand | User Rating | Expert Rating | Floor Price | Sellers |',
       '| --- | --- | --- | --- | --- | --- |'
     );
-    for (const product of items) {
+    for (const { product, targetSlug } of dedupedItems) {
       const catSlug = getMasterProductCategorySlug(product);
       const displayName = escapeMarkdownText(
         formatProductDisplayTitle(product, locale, { categorySlug: catSlug }),
         110
       );
-      const url = safeRateCanonicalUrl(getMasterProductHref(product));
+      const url = safeRateCanonicalUrl(
+        getMasterProductHref({ ...product, slug: targetSlug })
+      );
       const userVal = resolveCompareEffectiveUserRating(product);
       const userStars = formatMarkdownStars5(userVal, locale);
       const expertStars = formatExpertMarkdownStars(
@@ -653,12 +840,15 @@ export interface RenderProductMarkdownInput {
   canonicalPath?: string;
   product: MasterProduct;
   categorySlug?: CanonicalCategorySlug;
+  itemSlug?: string | null;
+  variantKey?: string | null;
   offers: readonly MerchantOffer[];
   priceHistory?: MasterProductPriceHistorySummary | null;
   reviewSummary?: ReviewAnalysisSummary | null;
   radarSignal?: RadarSignal | null;
   variants?: ReadonlyArray<{
     slug: string;
+    variantKey?: string | null;
     label: string;
     minPrice?: number | null;
   }>;
@@ -672,8 +862,19 @@ export function renderProductMarkdown(
   const { product } = input;
   const categorySlug =
     input.categorySlug ?? getMasterProductCategorySlug(product);
+  const safeItemSlug = readSafeMarkdownItemSlug(input.itemSlug);
+  const safeSelectedVariantKey = isSafeMarkdownVariantKey(input.variantKey);
+  const defaultCanonicalPath = safeItemSlug
+    ? resolveCanonicalItemHref({
+        slug: product.slug,
+        categorySlug,
+        itemSlug: safeItemSlug,
+        variantKey: safeSelectedVariantKey,
+        variantCount: input.variants?.length,
+      })
+    : getMasterProductHref(product);
   const canonicalUrl = safeRateCanonicalUrl(
-    input.canonicalPath || getMasterProductHref(product)
+    input.canonicalPath || defaultCanonicalPath
   );
   const displayName = formatProductDisplayTitle(product, locale, {
     categorySlug,
@@ -826,8 +1027,22 @@ export function renderProductMarkdown(
 
   if (input.variants && input.variants.length > 0) {
     lines.push('## Variants', '');
+    const variantCount = input.variants.length;
     for (const v of input.variants.slice(0, 10)) {
-      const vUrl = safeRateCanonicalUrl(`/${categorySlug}/${v.slug}`);
+      const safeVKey = isSafeMarkdownVariantKey(v.variantKey);
+      const variantPath =
+        safeItemSlug && safeVKey
+          ? resolveCanonicalItemHref({
+              slug: v.slug,
+              categorySlug,
+              itemSlug: safeItemSlug,
+              variantKey: safeVKey,
+              variantCount,
+            })
+          : safeItemSlug && variantCount === 1
+            ? `/${categorySlug}/${encodeURIComponent(safeItemSlug)}`
+            : `/${categorySlug}/${encodeURIComponent(v.slug)}`;
+      const vUrl = safeRateCanonicalUrl(variantPath);
       const vPrice =
         typeof v.minPrice === 'number' && v.minPrice > 0
           ? ` - ${formatListingPrice(v.minPrice, currency, locale, { categorySlug })}`
@@ -964,6 +1179,7 @@ export interface RenderMerchantMarkdownInput {
   observedAt: string;
   canonicalPath?: string;
   profile: MerchantProfileDetail;
+  itemSlugs?: MarkdownItemSlugMap | null;
 }
 
 export function renderMerchantMarkdown(
@@ -972,9 +1188,12 @@ export function renderMerchantMarkdown(
   const locale = normalizeRateLocale(input.locale);
   const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
   const { profile } = input;
+  const canonicalMerchantId = stripControlAndTrim(profile.id || profile.slug);
   const canonicalUrl = safeRateCanonicalUrl(
     input.canonicalPath ||
-      `/merchants/${encodeURIComponent(profile.slug || profile.id)}`
+      (canonicalMerchantId
+        ? `/merchants/${encodeURIComponent(canonicalMerchantId)}`
+        : '/merchants')
   );
 
   const dosafeKnown = knownDosafeRiskScore(profile);
@@ -1023,9 +1242,21 @@ export function renderMerchantMarkdown(
           : listing.title,
         100
       );
+      const mappedItemSlug =
+        mp && mp.slug ? readMappedItemSlug(mp.slug, input.itemSlugs) : null;
+      const fallbackMpSlug = mp?.slug
+        ? readSafeMarkdownItemSlug(mp.slug)
+        : null;
+      const targetSlug = mappedItemSlug ?? fallbackMpSlug;
       const href =
-        mp && mp.category_slug && mp.slug
-          ? safeRateCanonicalUrl(`/${mp.category_slug}/${mp.slug}`)
+        mp && mp.category_slug && targetSlug
+          ? safeRateCanonicalUrl(
+              resolveCanonicalItemHref({
+                slug: targetSlug,
+                categorySlug: mp.category_slug,
+                itemSlug: mappedItemSlug,
+              })
+            )
           : null;
       const cellTitle = href ? `[${title}](${href})` : title;
       const priceText =
@@ -1085,8 +1316,8 @@ export function renderMerchantsDirectoryMarkdown(
     );
     for (const m of rows) {
       const name = escapeMarkdownText(m.name, 80);
-      const slugOrId = encodeURIComponent(m.slug || m.id);
-      const url = safeRateCanonicalUrl(`/merchants/${slugOrId}`);
+      const idOrSlug = encodeURIComponent(m.id || m.slug || '');
+      const url = safeRateCanonicalUrl(`/merchants/${idOrSlug}`);
       const stars = formatMarkdownStars5(m.rating_star, locale);
       const trust =
         m.trust_score !== null && Number.isFinite(m.trust_score)
@@ -1137,7 +1368,7 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept` and `X-Robots-Tag: noindex`.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`).',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',

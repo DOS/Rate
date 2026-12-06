@@ -331,6 +331,17 @@ test('extractClientRateLimitKey supports Headers and mocks while blocking Object
     ),
     '203.0.113.10'
   );
+  // DOS/Rate#2986: Next.js ReflectAdapter-style Proxy(Headers) keeps native binding
+  const proxiedHeaders = new Proxy(
+    new Headers({ 'x-forwarded-for': '203.0.113.10, 10.0.0.1' }),
+    {
+      get(target, prop) {
+        const v = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    }
+  );
+  assert.equal(extractClientRateLimitKey(proxiedHeaders), '203.0.113.10');
   // Plain { get } mock works
   assert.equal(
     extractClientRateLimitKey({

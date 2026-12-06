@@ -44,9 +44,9 @@ export const reviewsCursorGlobalRateLimiter =
 type HeaderGetter = (name: string) => unknown;
 
 /**
- * Resolves a safe bound `get` method from a `Headers` instance, subclass, or
- * plain `{ get }` object while blocking `Object.prototype.get` pollution and
- * throwing accessor descriptors.
+ * Resolves a safe bound `get` method from a `Headers` instance, subclass,
+ * `Proxy(Headers)`, or plain `{ get }` object while blocking
+ * `Object.prototype.get` pollution and throwing accessor descriptors.
  */
 function resolveHeadersGet(headers: unknown): HeaderGetter | null {
   if (!headers || typeof headers !== 'object') {
@@ -58,7 +58,15 @@ function resolveHeadersGet(headers: unknown): HeaderGetter | null {
       if (Object.prototype.hasOwnProperty.call(cur, 'get')) {
         const desc = Object.getOwnPropertyDescriptor(cur, 'get');
         if (desc && 'value' in desc && typeof desc.value === 'function') {
-          return (desc.value as HeaderGetter).bind(headers);
+          // DOS/Rate#2986: Next.js 16 wraps `Headers` in `new Proxy(headers, ...)`
+          // whose `get` trap binds native methods to the underlying target;
+          // calling `desc.value.bind(headers)` bypasses the trap and throws
+          // `TypeError [ERR_INVALID_THIS]`. Reading through the receiver keeps
+          // Proxy bindings intact while still binding unproxied/plain `{ get }`.
+          const fn = (headers as Record<string, unknown>).get;
+          return typeof fn === 'function'
+            ? (fn as HeaderGetter).bind(headers)
+            : null;
         }
         return null;
       }

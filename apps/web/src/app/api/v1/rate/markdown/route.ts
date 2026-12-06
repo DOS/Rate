@@ -31,17 +31,25 @@ import {
   versusHref,
   type CompareResolution,
 } from '@/lib/item-compare';
-import { getItemSlugsFor, whenItemModel } from '@/server/rate/item-directory';
+import { resolveCanonicalItemHref } from '@/lib/item-canonical-href';
+import {
+  getItemSlugsFor,
+  groupCatalogRowsByItem,
+  whenItemModel,
+} from '@/server/rate/item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from '@/server/rate/item-route';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import {
+  normalizeLeaderboardCriterion,
   rankMasterProductsForLeaderboard,
   scoreMasterProductForLeaderboard,
 } from '@/lib/leaderboard-engine';
 import {
+  MARKDOWN_COOKIE_LOCALE_HEADER,
+  MARKDOWN_NEGOTIATED_HEADER,
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   renderAboutMarkdown,
@@ -59,6 +67,7 @@ import {
   renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
+  verifyMarkdownNegotiationProof,
 } from '@/lib/markdown-view';
 import csMessages from '../../../../../../locales/cs.json';
 import enMessages from '../../../../../../locales/en.json';
@@ -69,7 +78,10 @@ import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,
 } from '@/lib/rate-api';
-import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
+import {
+  isCanonicalCategorySlug,
+  isNonRetailCategoryOrEntity,
+} from '@/lib/rate-domain';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 
 const LOCALE_MESSAGES = {
@@ -81,11 +93,11 @@ const LOCALE_MESSAGES = {
 const STATIC_MARKDOWN_CACHE_CONTROL =
   'public, s-maxage=3600, stale-while-revalidate=86400';
 
-const MARKDOWN_SUCCESS_HEADERS: Record<string, string> = {
+const MARKDOWN_BASE_SUCCESS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Content-Type': 'text/markdown; charset=utf-8',
-  'X-Robots-Tag': 'noindex',
-  Vary: 'Accept',
+  'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+  Vary: 'Accept, Accept-Language',
   'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600',
 };
 
@@ -96,12 +108,29 @@ const MARKDOWN_ERROR_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
 };
 
-function markdownResponse(body: string, cacheControl?: string): NextResponse {
+function markdownResponse(
+  body: string,
+  options: {
+    isNegotiated: boolean;
+    isCookieCustomized?: boolean;
+    cacheControl?: string;
+  }
+): NextResponse {
+  const headers: Record<string, string> = {
+    ...MARKDOWN_BASE_SUCCESS_HEADERS,
+    'X-Markdown-Tokens': String(Math.max(1, Math.ceil(body.length / 4))),
+  };
+  if (options.isNegotiated && options.isCookieCustomized) {
+    headers['Cache-Control'] = 'private, no-store';
+  } else if (options.cacheControl) {
+    headers['Cache-Control'] = options.cacheControl;
+  }
+  if (!options.isNegotiated) {
+    headers['X-Robots-Tag'] = 'noindex';
+  }
   return new NextResponse(body, {
     status: 200,
-    headers: cacheControl
-      ? { ...MARKDOWN_SUCCESS_HEADERS, 'Cache-Control': cacheControl }
-      : MARKDOWN_SUCCESS_HEADERS,
+    headers,
   });
 }
 
@@ -208,6 +237,15 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const isCookieCustomized =
+      request.headers.get(MARKDOWN_COOKIE_LOCALE_HEADER) === '1';
+    const isNegotiated = verifyMarkdownNegotiationProof(
+      request.headers.get(MARKDOWN_NEGOTIATED_HEADER),
+      cleanPath,
+      locale,
+      isCookieCustomized
+    );
+
     const observedAt = new Date().toISOString();
 
     if (cleanPath === '/compare') {
@@ -221,7 +259,11 @@ export async function GET(request: NextRequest) {
             compareMessages.compareMetaDefaultTitle,
           subtitle: compareMessages.compareMetaDefaultDesc,
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -234,7 +276,11 @@ export async function GET(request: NextRequest) {
           title: `${devMessages.heroTitlePrefix} ${devMessages.heroTitleHighlight}`,
           subtitle: devMessages.seoDesc,
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -247,7 +293,11 @@ export async function GET(request: NextRequest) {
           title: inspectMessages.title || inspectMessages.metaTitle,
           subtitle: inspectMessages.subtitle || inspectMessages.metaDescription,
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -269,7 +319,11 @@ export async function GET(request: NextRequest) {
             { question: tStatic.faqQ7, answer: tStatic.faqA7 },
           ],
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -308,7 +362,11 @@ export async function GET(request: NextRequest) {
             },
           ],
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -338,7 +396,11 @@ export async function GET(request: NextRequest) {
             },
           ],
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -367,7 +429,11 @@ export async function GET(request: NextRequest) {
           officialContactTitle: tStatic.contactFooterTitle,
           officialContactDesc: `${tStatic.contactFooterDescPrefix} security@rate.vn ${tStatic.contactFooterDescMiddle} github.com/DOS/Rate.`,
         }),
-        STATIC_MARKDOWN_CACHE_CONTROL
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
       );
     }
 
@@ -386,7 +452,8 @@ export async function GET(request: NextRequest) {
           observedAt,
           stats,
           topDeals: radar?.genuineDeals,
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
@@ -401,14 +468,25 @@ export async function GET(request: NextRequest) {
           locale,
           observedAt: radar.generatedAt || observedAt,
           radar,
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
     if (cleanPath === '/leaderboard') {
+      const rawCat = (searchParams.get('cat') ?? '')
+        .replace(/\p{Cc}+/gu, '')
+        .trim()
+        .toLowerCase()
+        .slice(0, 64);
+      const leaderboardCategory: CanonicalCategorySlug =
+        isCanonicalCategorySlug(rawCat) ? rawCat : 'smartphones';
+      const leaderboardCriterion = normalizeLeaderboardCriterion(
+        searchParams.get('criterion')
+      );
       const [allProducts, filteredReviewCounts] = await Promise.all([
         getCachedMasterProducts({
-          categorySlug: 'smartphones',
+          categorySlug: leaderboardCategory,
           limit: 500,
           sort: 'rating_desc',
         }),
@@ -419,9 +497,10 @@ export async function GET(request: NextRequest) {
       const scoped = allProducts.map((p) =>
         applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
       );
-      const ranked = rankMasterProductsForLeaderboard(scoped, {
-        category: 'smartphones',
-        criterion: 'combined',
+      const grouped = await groupCatalogRowsByItem(scoped);
+      const ranked = rankMasterProductsForLeaderboard(grouped, {
+        category: leaderboardCategory,
+        criterion: leaderboardCriterion,
         priceSegment: 'all',
         brand: 'all',
         query: '',
@@ -431,10 +510,11 @@ export async function GET(request: NextRequest) {
         renderLeaderboardMarkdown({
           locale,
           observedAt,
-          category: 'smartphones',
-          criterion: 'combined',
+          category: leaderboardCategory,
+          criterion: leaderboardCriterion,
           items: ranked.slice(0, 20),
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
@@ -448,7 +528,8 @@ export async function GET(request: NextRequest) {
           locale,
           observedAt,
           merchants,
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
@@ -458,8 +539,22 @@ export async function GET(request: NextRequest) {
       if (!profile) {
         return notFoundResponse('Merchant not found');
       }
+      const listingSlugs = Array.from(
+        new Set(
+          (profile.listings ?? [])
+            .slice(0, 15)
+            .map((l) => l.master_product?.slug)
+            .filter(
+              (s): s is string => typeof s === 'string' && s.trim().length > 0
+            )
+        )
+      );
+      const itemSlugs =
+        listingSlugs.length > 0
+          ? await getItemSlugsFor(listingSlugs).catch(() => null)
+          : null;
       const canonicalMerchantPath = `/merchants/${encodeURIComponent(
-        profile.slug || profile.id
+        profile.id || profile.slug || ''
       )}`;
       return markdownResponse(
         renderMerchantMarkdown({
@@ -467,7 +562,9 @@ export async function GET(request: NextRequest) {
           observedAt,
           canonicalPath: canonicalMerchantPath,
           profile,
-        })
+          itemSlugs,
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
@@ -499,13 +596,20 @@ export async function GET(request: NextRequest) {
         getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => null),
       ]);
       const canonicalVersusPath = versusHref(prodA.slug, prodB.slug, itemSlugs);
+      const withItemSlug = <T extends typeof prodA>(p: T) => {
+        const mapped =
+          itemSlugs && Object.hasOwn(itemSlugs, p.slug)
+            ? itemSlugs[p.slug]
+            : undefined;
+        return mapped && mapped !== p.slug ? { ...p, item_slug: mapped } : p;
+      };
       const scoreA = scoreMasterProductForLeaderboard(
-        prodA,
+        withItemSlug(prodA),
         'combined',
         filteredReviewCounts
       );
       const scoreB = scoreMasterProductForLeaderboard(
-        prodB,
+        withItemSlug(prodB),
         'combined',
         filteredReviewCounts
       );
@@ -519,25 +623,28 @@ export async function GET(request: NextRequest) {
           productB: prodB,
           scoreA,
           scoreB,
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
     const segments = cleanPath.slice(1).split('/');
     if (segments.length === 1) {
       const categorySlug = segments[0] as CanonicalCategorySlug;
-      const products = await getCachedMasterProducts({
+      const rawProducts = await getCachedMasterProducts({
         categorySlug,
-        limit: 24,
+        limit: 100,
         sort: 'rating_desc',
       });
+      const products = await groupCatalogRowsByItem(rawProducts);
       return markdownResponse(
         renderCategoryMarkdown({
           locale,
           observedAt,
           categorySlug,
           products,
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 
@@ -546,7 +653,11 @@ export async function GET(request: NextRequest) {
         CanonicalCategorySlug,
         string,
       ];
-      const itemContext = await resolveApiItemContext(slugSeg);
+      const requestedVariant = searchParams.get('v');
+      const itemContext = await resolveApiItemContext(
+        slugSeg,
+        requestedVariant
+      );
       const storedProduct = await getCachedMasterProductBySlug(
         itemContext ? itemContext.selected.slug : slugSeg
       );
@@ -588,11 +699,21 @@ export async function GET(request: NextRequest) {
 
       const variants = itemContext?.variants.map((v) => ({
         slug: v.slug,
+        variantKey: v.variant_key,
         label: v.variant_name || v.name || v.slug,
         minPrice: v.min_price,
       }));
+      const selectedVariantKey = itemContext?.sizeChosen
+        ? itemContext.selected.variant_key
+        : null;
       const canonicalProductPath = itemContext
-        ? `/${resolvedCategory}/${itemContext.item.slug}`
+        ? resolveCanonicalItemHref({
+            slug: itemContext.selected.slug,
+            categorySlug: resolvedCategory,
+            itemSlug: itemContext.item.slug,
+            variantKey: selectedVariantKey,
+            variantCount: itemContext.variants.length,
+          })
         : getMasterProductHref(product);
 
       return markdownResponse(
@@ -602,12 +723,15 @@ export async function GET(request: NextRequest) {
           canonicalPath: canonicalProductPath,
           product,
           categorySlug: resolvedCategory,
+          itemSlug: itemContext?.item.slug ?? null,
+          variantKey: selectedVariantKey,
           offers,
           priceHistory,
           reviewSummary,
           radarSignal,
           variants,
-        })
+        }),
+        { isNegotiated, isCookieCustomized }
       );
     }
 

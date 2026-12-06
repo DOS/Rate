@@ -143,6 +143,142 @@ function testFitNamesTitle() {
   const t0 = performance.now();
   shortenName(`Acme ${'1GB/2TB '.repeat(20_000)}`, 30);
   assert.ok(performance.now() - t0 < 300);
+
+  // DOS/Rate#2976: sibling MacBook versus pairs keep Max/Pro/Air and screen sizes distinct.
+  const siblingPairs: readonly (readonly [string, string, RegExp, RegExp])[] = [
+    [
+      'Apple MacBook Pro M5 Max 14 inch',
+      'Apple MacBook Pro M5 Pro 16 inch',
+      /\bMax\b.*\b14 inch\b/,
+      /\bPro\b.*\b16 inch\b/,
+    ],
+    [
+      'Apple MacBook Pro M5 Max 14 inch',
+      'Apple MacBook Pro M5 Max 16 inch',
+      /\bMax\b.*\b14 inch\b/,
+      /\bMax\b.*\b16 inch\b/,
+    ],
+    [
+      'Apple MacBook Air M5 13 inch',
+      'Apple MacBook Pro M5 Max 16 inch',
+      /\bAir\b.*\b13 inch\b/,
+      /\bMax\b.*\b16 inch\b/,
+    ],
+    [
+      'Apple MacBook Air M5 13 inch',
+      'Apple MacBook Pro M5 Pro 16 inch',
+      /\bAir\b.*\b13 inch\b/,
+      /\bPro\b.*\b16 inch\b/,
+    ],
+    [
+      'Apple MacBook Pro M5 Max 16 inch',
+      'Apple MacBook Pro M5 Pro 16 inch',
+      /\bMax\b.*\b16 inch\b/,
+      /\bPro\b.*\b16 inch\b/,
+    ],
+  ];
+  const siblingTitles = siblingPairs.map(([a, b]) => fitNamesTitle([a, b]));
+  assert.equal(
+    new Set(siblingTitles).size,
+    siblingPairs.length,
+    `Expected all sibling titles distinct: ${siblingTitles.join(' | ')}`
+  );
+  for (let i = 0; i < siblingPairs.length; i++) {
+    const title = siblingTitles[i]!;
+    const [, , leftRe, rightRe] = siblingPairs[i]!;
+    assert.ok(title.length <= MAX_TITLE_LENGTH, title);
+    const sides = title.split(' vs ');
+    assert.equal(sides.length, 2, title);
+    assert.match(sides[0]!, leftRe, title);
+    assert.match(sides[1]!, rightRe, title);
+  }
+
+  // Same 5 pairs with display-title category prefix, GPU cores, and RAM/storage blobs.
+  const fullDisplayPairs: readonly (readonly [
+    string,
+    string,
+    RegExp,
+    RegExp,
+  ])[] = [
+    [
+      'Laptop Apple MacBook Pro M5 Max 32-core GPU 14 inch 36GB/2TB',
+      'Laptop Apple MacBook Pro M5 Pro 20-core GPU 16 inch 24GB/1TB',
+      /\bMax\b.*\b14 inch\b/,
+      /\bPro\b.*\b16 inch\b/,
+    ],
+    [
+      'Laptop Apple MacBook Pro M5 Max 32-core GPU 14 inch 36GB/2TB',
+      'Laptop Apple MacBook Pro M5 Max 40-core GPU 16 inch 48GB/4TB',
+      /\bMax\b.*\b14 inch\b/,
+      /\bMax\b.*\b16 inch\b/,
+    ],
+    [
+      'Laptop Apple MacBook Air M5 10-core GPU 13 inch 16GB/512GB',
+      'Laptop Apple MacBook Pro M5 Max 32-core GPU 16 inch 36GB/2TB',
+      /\bAir\b.*\b13 inch\b/,
+      /\bMax\b.*\b16 inch\b/,
+    ],
+    [
+      'Laptop Apple MacBook Air M5 10-core GPU 13 inch 16GB/512GB',
+      'Laptop Apple MacBook Pro M5 Pro 20-core GPU 16 inch 24GB/1TB',
+      /\bAir\b.*\b13 inch\b/,
+      /\bPro\b.*\b16 inch\b/,
+    ],
+    [
+      'Laptop Apple MacBook Pro M5 Max 32-core GPU 16 inch 36GB/2TB',
+      'Laptop Apple MacBook Pro M5 Pro 20-core GPU 16 inch 24GB/1TB',
+      /\bMax\b.*\b16 inch\b/,
+      /\bPro\b.*\b16 inch\b/,
+    ],
+  ];
+  const fullDisplayTitles = fullDisplayPairs.map(([a, b]) =>
+    fitNamesTitle([a, b])
+  );
+  assert.equal(
+    new Set(fullDisplayTitles).size,
+    fullDisplayPairs.length,
+    `Expected all full display sibling titles distinct: ${fullDisplayTitles.join(' | ')}`
+  );
+  for (let i = 0; i < fullDisplayPairs.length; i++) {
+    const title = fullDisplayTitles[i]!;
+    const [, , leftRe, rightRe] = fullDisplayPairs[i]!;
+    assert.ok(title.length <= MAX_TITLE_LENGTH, title);
+    const sides = title.split(' vs ');
+    assert.equal(sides.length, 2, title);
+    assert.match(sides[0]!, leftRe, title);
+    assert.match(sides[1]!, rightRe, title);
+  }
+
+  // Same-model same-size siblings that differ only in storage or long-prefix CPU tier stay distinct.
+  const storageOnly = fitNamesTitle([
+    'Apple MacBook Pro M5 Max 16 inch 36GB/2TB',
+    'Apple MacBook Pro M5 Max 16 inch 48GB/4TB',
+  ]);
+  assert.ok(storageOnly.length <= MAX_TITLE_LENGTH, storageOnly);
+  assert.match(storageOnly, /36GB\/2TB/);
+  assert.match(storageOnly, /48GB\/4TB/);
+
+  const longPrefixTiers = fitNamesTitle([
+    'Dell Precision 5690 Mobile Workstation Core Ultra 9 16 inch',
+    'Dell Precision 5690 Mobile Workstation Core Ultra 7 16 inch',
+  ]);
+  assert.ok(longPrefixTiers.length <= MAX_TITLE_LENGTH, longPrefixTiers);
+  assert.match(longPrefixTiers, /Ultra 9/);
+  assert.match(longPrefixTiers, /Ultra 7/);
+
+  // Tight single-name shortenName keeps Max/Pro distinct even at 30 chars.
+  const shortMax = shortenName(
+    'Apple MacBook Pro M5 Max 32-core GPU 14 inch 36GB/2TB',
+    30
+  );
+  const shortPro = shortenName(
+    'Apple MacBook Pro M5 Pro 20-core GPU 14 inch 24GB/1TB',
+    30
+  );
+  assert.ok(shortMax.length <= 30, shortMax);
+  assert.ok(shortPro.length <= 30, shortPro);
+  assert.match(shortMax, /\bMax\b.*14 inch/);
+  assert.match(shortPro, /\bPro\b.*14 inch/);
 }
 
 function testLaptopSpecBlobAndVariants() {

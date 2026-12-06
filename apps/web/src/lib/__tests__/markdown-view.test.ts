@@ -8,11 +8,16 @@ import {
 } from '../rate-api';
 import { ALL_CANONICAL_CATEGORY_SLUGS } from '../rate-domain';
 import {
+  MARKDOWN_COOKIE_LOCALE_HEADER,
+  MARKDOWN_NEGOTIATED_HEADER,
+  createMarkdownNegotiationProof,
   formatMarkdownStars5,
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
+  resolvePreferredMarkdownLocale,
   renderAboutMarkdown,
+  verifyMarkdownNegotiationProof,
   renderCategoryMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
@@ -161,6 +166,65 @@ async function runTests() {
       `prefersMarkdownAccept(${JSON.stringify(header)})`
     );
   }
+
+  // 1b. resolvePreferredMarkdownLocale RFC 9110 Accept-Language q-weight parser
+  for (const [acceptLang, expectedLocale] of [
+    [null, 'vi'],
+    ['', 'vi'],
+    ['   ', 'vi'],
+    ['en-US,en;q=0.9,vi;q=0.5', 'en'],
+    ['cs-CZ,cs;q=0.9,en;q=0.8', 'cs'],
+    ['vi-VN,vi;q=0.9,en;q=0.8', 'vi'],
+    ['fr-FR, de-DE;q=0.9', 'vi'],
+    ['en;q=0, vi;q=0.5', 'vi'],
+    ['en;q=0, cs;q=0.7', 'cs'],
+    ['en;q=0.5, cs;q=0.9', 'cs'],
+    ['en;q=bad, cs;q=0.5', 'cs'],
+    ['*, *;q=0.5', 'vi'],
+    ['vi_VN', 'vi'],
+    ['en_GB', 'en'],
+    ['cs_CZ;q=1.0, en;q=0.8', 'cs'],
+  ] as const) {
+    assert.equal(
+      resolvePreferredMarkdownLocale(acceptLang),
+      expectedLocale,
+      `resolvePreferredMarkdownLocale(${JSON.stringify(acceptLang)})`
+    );
+  }
+
+  // 1c. HMAC negotiation proof creation & verification
+  const validProofHdr = createMarkdownNegotiationProof('/compare', 'en', false);
+  const validProofCookie = createMarkdownNegotiationProof(
+    '/compare',
+    'en',
+    true
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/compare', 'en', false),
+    true
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofCookie, '/compare', 'en', true),
+    true
+  );
+  assert.equal(verifyMarkdownNegotiationProof('1', '/compare', 'en'), false);
+  assert.equal(verifyMarkdownNegotiationProof('', '/compare', 'en'), false);
+  assert.equal(verifyMarkdownNegotiationProof(null, '/compare', 'en'), false);
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/deals', 'en', false),
+    false,
+    'proof bound to /compare must fail on /deals'
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/compare', 'vi', false),
+    false,
+    'proof bound to en must fail on vi'
+  );
+  assert.equal(
+    verifyMarkdownNegotiationProof(validProofHdr, '/compare', 'en', true),
+    false,
+    'cookieless proof must fail if cookie flag is spoofed'
+  );
 
   // 2. isMarkdownNegotiablePath & normalizeMarkdownPath
   for (const validPath of [
@@ -664,12 +728,294 @@ async function runTests() {
   const merchantMd = renderMerchantMarkdown({
     locale: 'en',
     observedAt: FIXED_OBSERVED_AT,
-    canonicalPath: '/merchants/anker.vn',
+    canonicalPath: '/merchants/m-unanalyzed',
     profile: unanalyzedMerchant,
   });
   assertCleanMarkdown(merchantMd, 'renderMerchantMarkdown');
   assert.ok(merchantMd.includes('DOSafe Scam Risk: Unknown'));
   assert.ok(merchantMd.includes('AI Review Risk: Unanalyzed'));
+
+  // DOS/Rate#2988: default canonical URL uses profile.id, active listings resolve itemSlugs,
+  // category Markdown deduplicates grouped Item rows, and product Markdown emits ?v= links.
+  const merchantDefaultCanonicalMd = renderMerchantMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    profile: {
+      ...unanalyzedMerchant,
+      id: 'merchant-uuid-9001',
+      slug: 'anker.vn',
+      listings: [
+        {
+          id: 'listing-1',
+          platform: 'shopee',
+          platform_item_id: 'shop-item-1',
+          title: 'iPhone 16 Pro Max 256GB',
+          price_current: 28_990_000,
+          price_original: 34_990_000,
+          stock: 5,
+          historical_sold: 100,
+          historical_sold_display: '100+',
+          rating_star: 4.9,
+          rating_count: 30,
+          url: 'https://shopee.vn/item-1',
+          image: null,
+          availability: 'in_stock',
+          discount_analysis: null,
+          master_product: {
+            id: iphone.id,
+            slug: 'apple-iphone-16-pro-max-256gb',
+            name: 'Apple iPhone 16 Pro Max 256GB',
+            brand: 'Apple',
+            category_slug: 'smartphones',
+            market_min_price: 28_990_000,
+            market_max_price: 32_990_000,
+            merchant_count: 3,
+          },
+        },
+      ],
+    },
+    itemSlugs: Object.assign(Object.create(null) as Record<string, string>, {
+      'apple-iphone-16-pro-max-256gb': 'apple-iphone-16-pro-max',
+      __proto__: 'evil-proto',
+      toString: 'evil-tostring',
+    }),
+  });
+  assertCleanMarkdown(
+    merchantDefaultCanonicalMd,
+    'renderMerchantMarkdown #2988 canonical id + itemSlugs'
+  );
+  assert.ok(
+    merchantDefaultCanonicalMd
+      .split('\n')
+      .includes('Canonical URL: https://rate.vn/merchants/merchant-uuid-9001')
+  );
+  assert.equal(
+    merchantDefaultCanonicalMd.includes('/merchants/anker.vn'),
+    false,
+    'merchant canonical URL must use profile.id instead of profile.slug'
+  );
+  assert.ok(
+    extractMarkdownUrls(merchantDefaultCanonicalMd).has(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max'
+    ),
+    'merchant active listing must resolve to canonical Item URL'
+  );
+  assert.equal(
+    merchantDefaultCanonicalMd.includes('apple-iphone-16-pro-max-256gb'),
+    false,
+    'merchant active listing must not emit 308 variant slug'
+  );
+
+  const groupedCatMd = renderCategoryMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    categorySlug: 'smartphones',
+    products: [
+      {
+        ...iphone,
+        id: 'var-256',
+        slug: 'apple-iphone-16-pro-max-256gb',
+        name: 'Apple iPhone 16 Pro Max',
+        item_slug: 'apple-iphone-16-pro-max',
+      },
+      {
+        ...iphone,
+        id: 'var-512',
+        slug: 'apple-iphone-16-pro-max-512gb',
+        name: 'Apple iPhone 16 Pro Max',
+        item_slug: 'apple-iphone-16-pro-max',
+      },
+      galaxy,
+    ],
+  });
+  assertCleanMarkdown(groupedCatMd, 'renderCategoryMarkdown #2988 grouped');
+  assert.equal(
+    groupedCatMd.match(
+      /https:\/\/rate\.vn\/smartphones\/apple-iphone-16-pro-max\b/g
+    )?.length,
+    1,
+    'grouped category Markdown must deduplicate multi-variant Item'
+  );
+  assert.equal(
+    groupedCatMd.includes('apple-iphone-16-pro-max-256gb'),
+    false,
+    'grouped category Markdown must not emit 256gb variant slug'
+  );
+  assert.equal(
+    groupedCatMd.includes('apple-iphone-16-pro-max-512gb'),
+    false,
+    'grouped category Markdown must not emit 512gb variant slug'
+  );
+
+  const inheritedSlugMap = Object.assign(
+    Object.create({
+      'samsung-galaxy-s25-ultra-256gb': 'inherited-should-ignore',
+    }),
+    {
+      'apple-iphone-16-pro-max-256gb': 'apple-iphone-16-pro-max',
+      'apple-iphone-16-pro-max-512gb': 'apple-iphone-16-pro-max',
+      constructor: 'evil-constructor',
+    }
+  ) as Record<string, string>;
+  const mappedCatMd = renderCategoryMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    categorySlug: 'smartphones',
+    products: [
+      iphone,
+      {
+        ...iphone,
+        id: 'var-512-mapped',
+        slug: 'apple-iphone-16-pro-max-512gb',
+      },
+      galaxy,
+    ],
+    itemSlugs: inheritedSlugMap,
+  });
+  assertCleanMarkdown(mappedCatMd, 'renderCategoryMarkdown #2988 itemSlugs');
+  assert.equal(
+    mappedCatMd.match(
+      /https:\/\/rate\.vn\/smartphones\/apple-iphone-16-pro-max\b/g
+    )?.length,
+    1,
+    'itemSlugs lookup must deduplicate multi-variant Item'
+  );
+  const mappedCatUrls = extractMarkdownUrls(mappedCatMd);
+  assert.ok(
+    mappedCatUrls.has(
+      'https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb'
+    ),
+    'inherited prototype entries on itemSlugs must be ignored'
+  );
+  assert.equal(mappedCatMd.includes('inherited-should-ignore'), false);
+
+  const unsafeItemSlugCatMd = renderCategoryMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    categorySlug: 'smartphones',
+    products: [
+      {
+        ...iphone,
+        id: 'unsafe-item-slug-row',
+        slug: 'apple-iphone-16-pro-max-256gb',
+        item_slug: 'constructor',
+      },
+    ],
+  });
+  assertCleanMarkdown(
+    unsafeItemSlugCatMd,
+    'renderCategoryMarkdown #2988 unsafe item_slug fallback'
+  );
+  const unsafeItemSlugCatUrls = extractMarkdownUrls(unsafeItemSlugCatMd);
+  assert.ok(
+    unsafeItemSlugCatUrls.has(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+    ),
+    'unsafe item_slug must fall back safely to product.slug'
+  );
+  assert.equal(
+    unsafeItemSlugCatUrls.has('https://rate.vn/smartphones/constructor'),
+    false
+  );
+
+  const multiVariantProductMd = renderProductMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    product: iphone,
+    categorySlug: 'smartphones',
+    itemSlug: 'apple-iphone-16-pro-max',
+    variantKey: '512gb',
+    offers: productOffers,
+    variants: [
+      {
+        slug: 'apple-iphone-16-pro-max-256gb',
+        variantKey: '256gb',
+        label: '256GB',
+        minPrice: 28_990_000,
+      },
+      {
+        slug: 'apple-iphone-16-pro-max-512gb',
+        variantKey: '512gb',
+        label: '512GB',
+        minPrice: 34_990_000,
+      },
+    ],
+  });
+  assertCleanMarkdown(
+    multiVariantProductMd,
+    'renderProductMarkdown #2988 multi-variant'
+  );
+  assert.ok(
+    multiVariantProductMd
+      .split('\n')
+      .includes(
+        'Canonical URL: https://rate.vn/smartphones/apple-iphone-16-pro-max?v=512gb'
+      )
+  );
+  const multiVariantProductUrls = extractMarkdownUrls(multiVariantProductMd);
+  assert.ok(
+    multiVariantProductUrls.has(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb'
+    )
+  );
+  assert.ok(
+    multiVariantProductUrls.has(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max?v=512gb'
+    )
+  );
+  assert.equal(
+    multiVariantProductMd.includes(
+      '/smartphones/apple-iphone-16-pro-max-256gb'
+    ),
+    false
+  );
+  assert.equal(
+    multiVariantProductMd.includes(
+      '/smartphones/apple-iphone-16-pro-max-512gb'
+    ),
+    false
+  );
+
+  const singleVariantProductMd = renderProductMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    product: makeProduct({
+      id: 'single-var-1',
+      slug: 'nokia-8.1-64gb',
+      name: 'Nokia 8.1',
+    }),
+    categorySlug: 'smartphones',
+    itemSlug: 'nokia-8.1',
+    variantKey: 'constructor',
+    offers: [],
+    variants: [
+      {
+        slug: 'nokia-8.1-64gb',
+        variantKey: '64gb',
+        label: '64GB',
+        minPrice: 4_990_000,
+      },
+    ],
+  });
+  assertCleanMarkdown(
+    singleVariantProductMd,
+    'renderProductMarkdown #2988 single-variant'
+  );
+  assert.ok(
+    singleVariantProductMd
+      .split('\n')
+      .includes('Canonical URL: https://rate.vn/smartphones/nokia-8.1')
+  );
+  assert.equal(
+    singleVariantProductMd.includes('?v='),
+    false,
+    'single-variant Item or unsafe variantKey must not emit ?v='
+  );
+  assert.equal(
+    singleVariantProductMd.includes('nokia-8.1-64gb'),
+    false,
+    'single-variant Item link must use canonical Item slug'
+  );
 
   const dirMd = renderMerchantsDirectoryMarkdown({
     locale: 'en',
@@ -677,6 +1023,10 @@ async function runTests() {
     merchants: [unanalyzedMerchant],
   });
   assertCleanMarkdown(dirMd, 'renderMerchantsDirectoryMarkdown');
+  assert.ok(
+    extractMarkdownUrls(dirMd).has('https://rate.vn/merchants/m-unanalyzed'),
+    'merchants directory links must use canonical merchant.id'
+  );
 
   const stats: RatePlatformStats = {
     masterProductsCount: 120,
@@ -914,6 +1264,20 @@ async function runTests() {
     assert.ok(contactUrls.has(url), `renderContactUsMarkdown URL ${url}`);
   }
 
+  const macbook = makeProduct({
+    id: '11111111-1111-4111-8111-000000000003',
+    slug: 'apple-macbook-air-m4-13',
+    name: 'Apple MacBook Air M4 13',
+    brand: 'Apple',
+    min_price: 27_990_000,
+    expert_rating: 9.0,
+    rating_score: 4.9,
+    average_rating: 4.9,
+    user_rating_weighted: 4.9,
+    metadata: { category_slug: 'laptops' },
+    category_id: 'cat-laptops',
+  } as Partial<MasterProduct> & { id: string; slug: string; name: string });
+
   // 4. Route handler GET /api/v1/rate/markdown & OPTIONS
   const prevFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -932,7 +1296,11 @@ async function runTests() {
       'application/vnd.pgrst.object+json'
     );
     if (url.pathname === '/rest/v1/categories') {
-      const cat = { id: 'cat-1', slug: 'smartphones', name: 'Smartphones' };
+      const slugFilter = url.searchParams.get('slug');
+      const cat =
+        slugFilter === 'eq.laptops'
+          ? { id: 'cat-laptops', slug: 'laptops', name: 'Laptops' }
+          : { id: 'cat-1', slug: 'smartphones', name: 'Smartphones' };
       return new Response(JSON.stringify(isSingle ? cat : [cat]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -964,6 +1332,7 @@ async function runTests() {
     }
     if (url.pathname === '/rest/v1/master_products') {
       const slugFilter = url.searchParams.get('slug');
+      const catIdFilter = url.searchParams.get('category_id');
       if (slugFilter === 'eq.apple-iphone-16-pro-max-256gb') {
         return new Response(JSON.stringify(iphone), {
           status: 200,
@@ -976,7 +1345,29 @@ async function runTests() {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (catIdFilter === 'eq.cat-laptops') {
+        return new Response(JSON.stringify(isSingle ? macbook : [macbook]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       return new Response(JSON.stringify(isSingle ? null : []), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/rest/v1/rpc/search_master_products') {
+      const rpcBody =
+        typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as { p_category_id?: string })
+          : {};
+      if (rpcBody.p_category_id === 'cat-laptops') {
+        return new Response(JSON.stringify([macbook]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -1053,12 +1444,20 @@ async function runTests() {
         'text/markdown; charset=utf-8'
       );
       assert.equal(okRes.headers.get('x-robots-tag'), 'noindex');
-      assert.equal(okRes.headers.get('vary'), 'Accept');
+      assert.equal(
+        okRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(okRes.headers.get('vary'), 'Accept, Accept-Language');
       assert.equal(
         okRes.headers.get('cache-control'),
         'public, s-maxage=300, stale-while-revalidate=3600'
       );
       const body = await okRes.text();
+      assert.equal(
+        okRes.headers.get('x-markdown-tokens'),
+        String(Math.max(1, Math.ceil(body.length / 4)))
+      );
       assertCleanMarkdown(body, `GET /api/v1/rate/markdown?path=${okPath}`);
     }
 
@@ -1334,7 +1733,7 @@ async function runTests() {
           'text/markdown; charset=utf-8'
         );
         assert.equal(staticRes.headers.get('x-robots-tag'), 'noindex');
-        assert.equal(staticRes.headers.get('vary'), 'Accept');
+        assert.equal(staticRes.headers.get('vary'), 'Accept, Accept-Language');
         assert.equal(
           staticRes.headers.get('cache-control'),
           'public, s-maxage=3600, stale-while-revalidate=86400'
@@ -1390,7 +1789,9 @@ async function runTests() {
     const merchBody = await merchRes.text();
     assertCleanMarkdown(merchBody, 'canonical merchant path');
     assert.ok(
-      merchBody.includes('Canonical URL: https://rate.vn/merchants/anker.vn')
+      merchBody
+        .split('\n')
+        .includes('Canonical URL: https://rate.vn/merchants/m-unanalyzed')
     );
 
     const vsRes = await getMarkdownRoute(
@@ -1406,6 +1807,637 @@ async function runTests() {
         'Canonical URL: https://rate.vn/compare/apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb'
       )
     );
+
+    // DOS/Rate#2987: Negotiated Markdown with valid HMAC proof omits
+    // X-Robots-Tag: noindex on 200, emits Content-Signal + X-Markdown-Tokens,
+    // keeps noindex on 404 and forged proofs, isolates cookie-locale cache,
+    // and supports /leaderboard ?cat=&criterion= with strict 5-star ratings.
+    const { localeProxy } = await import('../../proxy');
+    for (const negPath of [
+      '/compare',
+      '/smartphones/apple-iphone-16-pro-max-256gb',
+      '/leaderboard',
+    ]) {
+      const proxyNegRes = localeProxy(
+        new NextRequest(`https://rate.vn${negPath}`, {
+          headers: {
+            host: 'rate.vn',
+            'x-forwarded-proto': 'https',
+            accept: 'text/markdown',
+            'accept-language': 'en-US,en;q=0.9',
+          },
+        })
+      );
+      assert.equal(proxyNegRes.headers.get('vary'), 'Accept, Accept-Language');
+      const proofHeader = proxyNegRes.headers.get(
+        `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+      );
+      assert.ok(proofHeader, `${negPath} proxy rewrite provides HMAC proof`);
+
+      const negRes = await getMarkdownRoute(
+        new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?path=${encodeURIComponent(negPath)}&locale=en`,
+          {
+            headers: {
+              [MARKDOWN_NEGOTIATED_HEADER]: proofHeader,
+            },
+          }
+        )
+      );
+      assert.equal(negRes.status, 200, `negotiated ${negPath} returns 200`);
+      assert.equal(
+        negRes.headers.get('x-robots-tag'),
+        null,
+        `negotiated ${negPath} must omit X-Robots-Tag: noindex`
+      );
+      assert.equal(
+        negRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(negRes.headers.get('vary'), 'Accept, Accept-Language');
+      const negBody = await negRes.text();
+      assert.equal(
+        negRes.headers.get('x-markdown-tokens'),
+        String(Math.max(1, Math.ceil(negBody.length / 4)))
+      );
+      assertCleanMarkdown(negBody, `negotiated ${negPath}`);
+    }
+
+    // Cookie-customized Markdown responses must emit Cache-Control: private, no-store
+    // to prevent poisoning shared CDN caches for cookieless agents.
+    const cookieProxyRes = localeProxy(
+      new NextRequest('https://rate.vn/compare', {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+          cookie: 'NEXT_LOCALE=en',
+        },
+      })
+    );
+    const cookieNegRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=en',
+        {
+          headers: {
+            [MARKDOWN_NEGOTIATED_HEADER]:
+              cookieProxyRes.headers.get(
+                `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+              ) ?? '',
+            [MARKDOWN_COOKIE_LOCALE_HEADER]:
+              cookieProxyRes.headers.get(
+                `x-middleware-request-${MARKDOWN_COOKIE_LOCALE_HEADER}`
+              ) ?? '',
+          },
+        }
+      )
+    );
+    assert.equal(cookieNegRes.status, 200);
+    assert.equal(cookieNegRes.headers.get('x-robots-tag'), null);
+    assert.equal(
+      cookieNegRes.headers.get('cache-control'),
+      'private, no-store'
+    );
+
+    // Negotiated 404 still keeps X-Robots-Tag: noindex.
+    const negNotFoundRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones/nonexistent-phone&locale=en',
+        {
+          headers: {
+            [MARKDOWN_NEGOTIATED_HEADER]: createMarkdownNegotiationProof(
+              '/smartphones/nonexistent-phone',
+              'en',
+              false
+            ),
+          },
+        }
+      )
+    );
+    assert.equal(negNotFoundRes.status, 404);
+    assert.equal(negNotFoundRes.headers.get('x-robots-tag'), 'noindex');
+    assert.equal(negNotFoundRes.headers.get('cache-control'), 'no-store');
+
+    // Direct /api/v1/rate/markdown with spoofed '1', wrong-path, or wrong-locale
+    // tokens MUST be rejected and still emit X-Robots-Tag: noindex.
+    for (const [label, forgedProof, extraHeaders] of [
+      ['static "1"', '1', {}],
+      ['wrong path', createMarkdownNegotiationProof('/deals', 'en', false), {}],
+      [
+        'wrong locale',
+        createMarkdownNegotiationProof('/compare', 'vi', false),
+        {},
+      ],
+      [
+        'mismatched cookie flag',
+        createMarkdownNegotiationProof('/compare', 'en', false),
+        { [MARKDOWN_COOKIE_LOCALE_HEADER]: '1' },
+      ],
+    ] as const) {
+      const spoofedDirectRes = await getMarkdownRoute(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=en',
+          {
+            headers: {
+              [MARKDOWN_NEGOTIATED_HEADER]: forgedProof,
+              ...extraHeaders,
+            },
+          }
+        )
+      );
+      assert.equal(spoofedDirectRes.status, 200);
+      assert.equal(
+        spoofedDirectRes.headers.get('x-robots-tag'),
+        'noindex',
+        `forged direct token (${label}) must keep X-Robots-Tag: noindex`
+      );
+    }
+
+    // /leaderboard?cat=laptops&criterion=camera renders laptops leaderboard Markdown
+    // with strict 5-star ratings and falls back safely on invalid cat.
+    const lbLaptopRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/leaderboard&locale=en&cat=laptops&criterion=camera',
+        {
+          headers: {
+            [MARKDOWN_NEGOTIATED_HEADER]: createMarkdownNegotiationProof(
+              '/leaderboard',
+              'en',
+              false
+            ),
+          },
+        }
+      )
+    );
+    assert.equal(lbLaptopRes.status, 200);
+    assert.equal(lbLaptopRes.headers.get('x-robots-tag'), null);
+    const lbLaptopBody = await lbLaptopRes.text();
+    assertCleanMarkdown(
+      lbLaptopBody,
+      '/leaderboard?cat=laptops&criterion=camera'
+    );
+    assert.ok(lbLaptopBody.includes('Category: laptops'));
+    assert.ok(lbLaptopBody.includes('Criterion: camera'));
+    assert.ok(lbLaptopBody.includes('Apple MacBook Air M4 13'));
+    assert.ok(lbLaptopBody.includes('★ 4.5/5'));
+
+    const lbInvalidCatRes = await getMarkdownRoute(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/leaderboard&locale=en&cat=__proto__&criterion=invalid'
+      )
+    );
+    assert.equal(lbInvalidCatRes.status, 200);
+    const lbInvalidCatBody = await lbInvalidCatRes.text();
+    assertCleanMarkdown(lbInvalidCatBody, '/leaderboard invalid cat fallback');
+    assert.ok(lbInvalidCatBody.includes('Category: smartphones'));
+    assert.ok(lbInvalidCatBody.includes('Criterion: combined'));
+
+    // DOS/Rate#2988 route tests with active Item model + merchant active listings
+    const itemIdIphone = '22222222-2222-4222-8222-000000000010';
+    const itemIdNokia = '22222222-2222-4222-8222-000000000020';
+    const var256Id = '33333333-3333-4333-8333-000000000256';
+    const var512Id = '33333333-3333-4333-8333-000000000512';
+    const varNokiaId = '33333333-3333-4333-8333-000000000064';
+    const merchantWithListingsId = '44444444-4444-4444-8444-000000000001';
+
+    const iphone256 = makeProduct({
+      id: var256Id,
+      slug: 'apple-iphone-16-256gb',
+      name: 'Apple iPhone 16 256GB',
+      min_price: 21_990_000,
+    });
+    const iphone512 = makeProduct({
+      id: var512Id,
+      slug: 'apple-iphone-16-512gb',
+      name: 'Apple iPhone 16 512GB',
+      min_price: 27_990_000,
+    });
+    const nokiaSole = makeProduct({
+      id: varNokiaId,
+      slug: 'nokia-item-only-64gb',
+      name: 'Nokia Item Only',
+      brand: 'Nokia',
+      min_price: 4_990_000,
+    });
+
+    const itemRowIphone = {
+      id: itemIdIphone,
+      item_key: 'apple:iphone-16',
+      slug: 'apple-iphone-16',
+      name: 'Apple iPhone 16',
+      brand: 'Apple',
+      model: 'iPhone 16',
+      category_id: 'cat-1',
+      default_variant_id: var256Id,
+      min_price: 21_990_000,
+      max_price: 27_990_000,
+      price_variant_count: 2,
+      merchant_count: 4,
+      listing_count: 8,
+      unknown_variant_listing_count: 0,
+      updated_at: FIXED_OBSERVED_AT,
+    };
+    const itemRowNokia = {
+      id: itemIdNokia,
+      item_key: 'nokia:item-only',
+      slug: 'nokia-item-only',
+      name: 'Nokia Item Only',
+      brand: 'Nokia',
+      model: 'Item Only',
+      category_id: 'cat-1',
+      default_variant_id: varNokiaId,
+      min_price: 4_990_000,
+      max_price: 4_990_000,
+      price_variant_count: 1,
+      merchant_count: 2,
+      listing_count: 2,
+      unknown_variant_listing_count: 0,
+      updated_at: FIXED_OBSERVED_AT,
+    };
+
+    const variantRow256 = {
+      id: var256Id,
+      item_id: itemIdIphone,
+      slug: 'apple-iphone-16-256gb',
+      name: 'Apple iPhone 16 256GB',
+      variant_key: '256gb',
+      variant_name: '256GB',
+      sort_order: 1,
+      storage_gb: 256,
+      min_price: 21_990_000,
+      max_price: 23_990_000,
+      merchant_count: 4,
+      status: 'published',
+    };
+    const variantRow512 = {
+      id: var512Id,
+      item_id: itemIdIphone,
+      slug: 'apple-iphone-16-512gb',
+      name: 'Apple iPhone 16 512GB',
+      variant_key: '512gb',
+      variant_name: '512GB',
+      sort_order: 2,
+      storage_gb: 512,
+      min_price: 27_990_000,
+      max_price: 29_990_000,
+      merchant_count: 3,
+      status: 'published',
+    };
+    const variantRowNokia = {
+      id: varNokiaId,
+      item_id: itemIdNokia,
+      slug: 'nokia-item-only-64gb',
+      name: 'Nokia Item Only',
+      variant_key: '64gb',
+      variant_name: '64GB',
+      sort_order: 1,
+      storage_gb: 64,
+      min_price: 4_990_000,
+      max_price: 4_990_000,
+      merchant_count: 2,
+      status: 'published',
+    };
+
+    const outerMockFetch = globalThis.fetch;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const urlStr =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const url = new URL(urlStr);
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((v, k) => {
+        headers[k.toLowerCase()] = v;
+      });
+      const isSingle = headers.accept?.includes(
+        'application/vnd.pgrst.object+json'
+      );
+
+      const paginatedJsonResponse = (
+        urlObj: URL,
+        allRows: readonly unknown[]
+      ) => {
+        const offset = Number(urlObj.searchParams.get('offset') ?? '0');
+        const limitParam = urlObj.searchParams.get('limit');
+        const limit = limitParam ? Number(limitParam) : allRows.length;
+        const sliced =
+          Number.isFinite(offset) && offset > 0
+            ? allRows.slice(offset, offset + limit)
+            : allRows.slice(0, limit);
+        return new Response(JSON.stringify(sliced), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      if (url.pathname === '/rest/v1/categories') {
+        const cat = { id: 'cat-1', slug: 'smartphones', name: 'Smartphones' };
+        return new Response(JSON.stringify(isSingle ? cat : [cat]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.pathname === '/rest/v1/rpc/search_master_products') {
+        return new Response(JSON.stringify([iphone256, iphone512, galaxy]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url.pathname === '/rest/v1/items') {
+        const slugFilter = url.searchParams.get('slug');
+        const idFilter = url.searchParams.get('id');
+        const allItems = [itemRowIphone, itemRowNokia];
+        if (slugFilter?.startsWith('eq.')) {
+          const target = slugFilter.slice(3);
+          const match = allItems.find((i) => i.slug === target) ?? null;
+          return new Response(
+            JSON.stringify(isSingle ? match : match ? [match] : []),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
+        }
+        if (idFilter?.startsWith('eq.')) {
+          const target = idFilter.slice(3);
+          const match = allItems.find((i) => i.id === target) ?? null;
+          return new Response(
+            JSON.stringify(isSingle ? match : match ? [match] : []),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
+        }
+        return paginatedJsonResponse(url, allItems);
+      }
+
+      if (url.pathname === '/rest/v1/master_products') {
+        const selectParam = url.searchParams.get('select') ?? '';
+        const slugFilter = url.searchParams.get('slug');
+        const idFilter = url.searchParams.get('id');
+        const itemIdFilter = url.searchParams.get('item_id');
+
+        if (selectParam === 'id,item_id') {
+          return paginatedJsonResponse(url, [
+            { id: var256Id, item_id: itemIdIphone },
+            { id: var512Id, item_id: itemIdIphone },
+          ]);
+        }
+        if (selectParam === 'slug,item_id,variant_key') {
+          return paginatedJsonResponse(url, [
+            variantRow256,
+            variantRow512,
+            variantRowNokia,
+          ]);
+        }
+        if (itemIdFilter?.startsWith('eq.')) {
+          const target = itemIdFilter.slice(3);
+          const rows = [variantRow256, variantRow512, variantRowNokia].filter(
+            (v) => v.item_id === target
+          );
+          return paginatedJsonResponse(url, rows);
+        }
+        if (itemIdFilter?.startsWith('in.(')) {
+          return paginatedJsonResponse(url, [
+            variantRow256,
+            variantRow512,
+            variantRowNokia,
+          ]);
+        }
+        if (idFilter?.startsWith('in.(')) {
+          return paginatedJsonResponse(url, [iphone256, iphone512]);
+        }
+        if (slugFilter?.startsWith('eq.')) {
+          const target = slugFilter.slice(3);
+          const allMasters = [iphone256, iphone512, nokiaSole];
+          const allVariants = [variantRow256, variantRow512, variantRowNokia];
+          const match = selectParam.includes('variant_key')
+            ? (allVariants.find((v) => v.slug === target) ?? null)
+            : (allMasters.find((m) => m.slug === target) ?? null);
+          return new Response(
+            JSON.stringify(isSingle ? match : match ? [match] : []),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
+        }
+      }
+
+      if (url.pathname === '/rest/v1/merchants') {
+        const orFilter = url.searchParams.get('or') ?? '';
+        const idFilter = url.searchParams.get('id') ?? '';
+        if (
+          orFilter.toLowerCase().includes('slug-only.vn') ||
+          idFilter === `eq.${merchantWithListingsId}`
+        ) {
+          return new Response(
+            JSON.stringify({
+              id: merchantWithListingsId,
+              platform: 'shopee',
+              platform_shop_id: 'shop-900',
+              name: 'Slug Only Official',
+              slug: 'slug-only.vn',
+              url: 'https://shopee.vn/slug-only.vn',
+              is_official: true,
+              rating_star: 4.9,
+              follower_count: 25_000,
+              location: 'Ho Chi Minh City',
+              risk_score: 5,
+              review_risk_score: 6,
+              review_risk_breakdown: { total_reviews: 20 },
+              created_at: FIXED_OBSERVED_AT,
+              updated_at: FIXED_OBSERVED_AT,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
+        }
+      }
+
+      if (url.pathname === '/rest/v1/products') {
+        const merchantFilter = url.searchParams.get('merchant_id');
+        if (merchantFilter === `eq.${merchantWithListingsId}`) {
+          return paginatedJsonResponse(url, [
+            {
+              id: 'prod-listing-1',
+              merchant_id: merchantWithListingsId,
+              platform: 'shopee',
+              platform_item_id: 'sp-1',
+              title: 'Apple iPhone 16 256GB',
+              price_current: 21_990_000,
+              price_original: 24_990_000,
+              currency: 'VND',
+              stock: 10,
+              historical_sold: 50,
+              historical_sold_display: '50+',
+              rating_star: 4.9,
+              rating_count: 15,
+              images: [],
+              url: 'https://shopee.vn/sp-1',
+              cluster_id: var256Id,
+              availability: 'in_stock',
+            },
+          ]);
+        }
+      }
+
+      return outerMockFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      // 1) Grouped category Markdown deduplicates variants and uses Item slug
+      const catItemRes = await getMarkdownRoute(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/smartphones&locale=en'
+        )
+      );
+      assert.equal(catItemRes.status, 200);
+      const catItemBody = await catItemRes.text();
+      assertCleanMarkdown(catItemBody, 'grouped /smartphones route');
+      assert.equal(
+        catItemBody.match(/https:\/\/rate\.vn\/smartphones\/apple-iphone-16\b/g)
+          ?.length,
+        1,
+        'route /smartphones must emit deduplicated Item link once'
+      );
+      assert.equal(
+        catItemBody.includes('apple-iphone-16-256gb'),
+        false,
+        'route /smartphones must not emit 256gb variant slug'
+      );
+      assert.equal(
+        catItemBody.includes('apple-iphone-16-512gb'),
+        false,
+        'route /smartphones must not emit 512gb variant slug'
+      );
+
+      // 2a) Product detail Markdown via Item slug (default unpinned view)
+      const itemDefaultRes = await getMarkdownRoute(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/smartphones/apple-iphone-16&locale=en'
+        )
+      );
+      assert.equal(itemDefaultRes.status, 200);
+      const itemDefaultBody = await itemDefaultRes.text();
+      assertCleanMarkdown(itemDefaultBody, 'Item default route');
+      assert.ok(
+        itemDefaultBody
+          .split('\n')
+          .includes(
+            'Canonical URL: https://rate.vn/smartphones/apple-iphone-16'
+          )
+      );
+      const itemDefaultUrls = extractMarkdownUrls(itemDefaultBody);
+      assert.ok(
+        itemDefaultUrls.has(
+          'https://rate.vn/smartphones/apple-iphone-16?v=256gb'
+        )
+      );
+      assert.ok(
+        itemDefaultUrls.has(
+          'https://rate.vn/smartphones/apple-iphone-16?v=512gb'
+        )
+      );
+      assert.equal(
+        itemDefaultBody.includes('/smartphones/apple-iphone-16-256gb'),
+        false
+      );
+      assert.equal(
+        itemDefaultBody.includes('/smartphones/apple-iphone-16-512gb'),
+        false
+      );
+
+      // 2b) Product detail Markdown via variant slug AND ?v=512gb (pins ?v=512gb canonical)
+      for (const variantQueryUrl of [
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-512gb&locale=en',
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones/apple-iphone-16&v=512gb&locale=en',
+      ]) {
+        const variantSlugRes = await getMarkdownRoute(
+          new NextRequest(variantQueryUrl)
+        );
+        assert.equal(variantSlugRes.status, 200);
+        const variantSlugBody = await variantSlugRes.text();
+        assertCleanMarkdown(
+          variantSlugBody,
+          `Variant route ${variantQueryUrl}`
+        );
+        assert.ok(
+          variantSlugBody
+            .split('\n')
+            .includes(
+              'Canonical URL: https://rate.vn/smartphones/apple-iphone-16?v=512gb'
+            )
+        );
+        assert.equal(
+          variantSlugBody.includes('/smartphones/apple-iphone-16-512gb'),
+          false
+        );
+      }
+
+      // 2c) Single-variant Item omits ?v=
+      const singleItemRes = await getMarkdownRoute(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/smartphones/nokia-item-only&locale=en'
+        )
+      );
+      assert.equal(singleItemRes.status, 200);
+      const singleItemBody = await singleItemRes.text();
+      assertCleanMarkdown(singleItemBody, 'Single-variant Item route');
+      assert.ok(
+        singleItemBody
+          .split('\n')
+          .includes(
+            'Canonical URL: https://rate.vn/smartphones/nokia-item-only'
+          )
+      );
+      assert.equal(singleItemBody.includes('?v='), false);
+
+      // 3) Merchant detail Markdown canonicalizes to profile.id & resolves item_slug for listings
+      const merchantItemRes = await getMarkdownRoute(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/merchants/slug-only.vn&locale=en'
+        )
+      );
+      assert.equal(merchantItemRes.status, 200);
+      const merchantItemBody = await merchantItemRes.text();
+      assertCleanMarkdown(merchantItemBody, 'Merchant Item slug route');
+      assert.ok(
+        merchantItemBody
+          .split('\n')
+          .includes(
+            `Canonical URL: https://rate.vn/merchants/${merchantWithListingsId}`
+          )
+      );
+      assert.equal(
+        merchantItemBody.includes('/merchants/slug-only.vn'),
+        false,
+        'merchant route must canonicalize to profile.id'
+      );
+      assert.ok(
+        extractMarkdownUrls(merchantItemBody).has(
+          'https://rate.vn/smartphones/apple-iphone-16'
+        ),
+        'merchant route active listing must resolve canonical Item slug'
+      );
+      assert.equal(
+        merchantItemBody.includes('apple-iphone-16-256gb'),
+        false,
+        'merchant route active listing must not emit variant slug'
+      );
+    } finally {
+      globalThis.fetch = outerMockFetch;
+    }
   } finally {
     globalThis.fetch = prevFetch;
   }

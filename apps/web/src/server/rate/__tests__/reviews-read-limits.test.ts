@@ -173,6 +173,48 @@ async function main() {
   };
   assert.equal(reviewsRateLimitKey(plainWithIp), '198.51.100.42');
 
+  // DOS/Rate#2986: Next.js 16 ReflectAdapter-style Proxy(Headers) keeps native
+  // target binding via the Proxy `get` trap instead of throwing ERR_INVALID_THIS.
+  const wrapHeaders = (targetHeaders: Headers): Headers =>
+    new Proxy(targetHeaders, {
+      get(target, prop) {
+        const v = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+  const proxiedWithIp = wrapHeaders(
+    new Headers({
+      'x-forwarded-for': '203.0.113.10',
+      'user-agent': 'Bot/1.0',
+      'accept-language': 'vi',
+    })
+  );
+  assert.equal(reviewsRateLimitKey(proxiedWithIp), '203.0.113.10');
+
+  const unproxiedAnonHeaders = new Headers({
+    'user-agent': 'Bot/1.0',
+    'accept-language': 'vi',
+  });
+  const proxiedAnonKey = reviewsRateLimitKey(wrapHeaders(unproxiedAnonHeaders));
+  assert.match(proxiedAnonKey, /^anon:[0-9a-f]{16}$/);
+  assert.equal(proxiedAnonKey, reviewsRateLimitKey(unproxiedAnonHeaders));
+  assert.notEqual(proxiedAnonKey, 'anon');
+  assert.notEqual(proxiedAnonKey, emptyHeadersKey);
+
+  const throwingGetTrapProxy = new Proxy(new Headers(), {
+    get() {
+      throw new Error('proxy get trap exploded');
+    },
+  });
+  assert.equal(reviewsRateLimitKey(throwingGetTrapProxy), 'anon');
+
+  const nonFnGetTrapProxy = new Proxy(new Headers(), {
+    get(_target, prop) {
+      return prop === 'get' ? 'not-a-function' : undefined;
+    },
+  });
+  assert.equal(reviewsRateLimitKey(nonFnGetTrapProxy), 'anon');
+
   // Huge headers (> 1024 chars) are capped at 1024 chars and control chars are stripped.
   const prefix1024 = 'x'.repeat(1024);
   const hugeA = new Headers({
