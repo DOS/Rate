@@ -493,7 +493,7 @@ export function resolveVersusPersona(
   return {
     persona: active,
     weights:
-      active === safePersona
+      active === persona
         ? sanitizeCriteriaWeights(weights)
         : sanitizeCriteriaWeights(PERSONA_WEIGHTS.default),
   };

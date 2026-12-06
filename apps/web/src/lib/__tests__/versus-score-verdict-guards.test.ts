@@ -480,6 +480,52 @@ describe('versus-score and versus-verdict prototype and input guards (DOS/Rate#3
         );
         assert.equal(lead?.values.weights, 'Custom Weights');
       }
+
+      // Invalid persona with non-default weights must fall back to PERSONA_WEIGHTS.default
+      const customWeights: CriteriaWeights = {
+        screen: 5,
+        performance: 10,
+        camera: 70,
+        battery: 10,
+        value: 5,
+      };
+      for (const invalidPersona of ['__proto__', 'unknown', 'toString']) {
+        const resolved = resolveVersusPersona(
+          itemA,
+          itemB,
+          invalidPersona as unknown as PersonaPresetKey,
+          customWeights
+        );
+        assert.equal(resolved.persona, 'default');
+        assert.deepEqual(resolved.weights, PERSONA_WEIGHTS.default);
+      }
+
+      // Own null or non-string labels[persona] must fall back to labels.custom
+      const labelsWithBadOwn = {
+        photography: null as unknown as string,
+        gaming: 123 as unknown as string,
+        custom: 'Custom Weights',
+      };
+      assert.equal(
+        versusVerdictFor(weighted, 'a', 'photography', labelsWithBadOwn, 'en')
+          .weightsLabel,
+        'Custom Weights'
+      );
+      assert.equal(
+        versusVerdictFor(weighted, 'a', 'gaming', labelsWithBadOwn, 'en')
+          .weightsLabel,
+        'Custom Weights'
+      );
+      assert.equal(
+        versusPersonaLeadCopy(
+          weighted,
+          'a',
+          'photography',
+          labelsWithBadOwn,
+          'en'
+        )?.values.weights,
+        'Custom Weights'
+      );
     } finally {
       for (const [target, key, desc] of prevDescriptors) {
         if (desc) {

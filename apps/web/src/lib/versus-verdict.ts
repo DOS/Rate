@@ -185,7 +185,7 @@ function resolveWeightsLabel(labels: unknown, persona: string): string | null {
   if (persona === 'default') return null;
   const direct = persona ? safeOwnProp(labels, persona) : undefined;
   const fallback = safeOwnProp(labels, 'custom');
-  return sanitizeNullableText(direct !== undefined ? direct : fallback);
+  return sanitizeNullableText(direct) ?? sanitizeNullableText(fallback);
 }
 
 /**
