@@ -58,7 +58,7 @@ assert.equal(staticPageLastModified('constructor'), undefined);
 const first = staticEntries(null);
 const second = staticEntries(null);
 for (const path of PAGES) {
-  const entry = first.find((e) => e.url === `https://rate.vn${path}`);
+  const entry = first.find((e) => new URL(e.url).pathname === path);
   assert.ok(entry, `${path}: listed`);
   assert.ok(entry.lastModified instanceof Date, `${path}: lastModified set`);
   assert.equal(
@@ -74,7 +74,7 @@ for (const path of PAGES) {
 }
 // Catalog pages are untouched: no dates, no lastmod.
 assert.equal(
-  first.find((e) => e.url === 'https://rate.vn/')?.lastModified,
+  first.find((e) => new URL(e.url).pathname === '/')?.lastModified,
   undefined
 );
 
