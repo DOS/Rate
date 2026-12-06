@@ -172,6 +172,8 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 // Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB / strict serializers).
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -405,7 +407,7 @@ export function resolveComboStoreIdentity(
 
 function sanitizeSafeOfferUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  if (LONE_SURROGATE_RE.test(raw)) return '';
+  if (HAS_LONE_SURROGATE_RE.test(raw)) return '';
   const trimmed = raw.replace(/\p{Cc}+/gu, '').trim();
   if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return '';
   try {

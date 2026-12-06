@@ -579,6 +579,30 @@ describe('combo-cart-optimizer prototype and input guards (DOS/Rate#3046)', () =
     const fallbackIdentity = resolveComboStoreIdentity({}, 'fb-\uD800-1');
     assert.equal(LONE_SURROGATE_RE.test(fallbackIdentity.offerId), false);
     assert.equal(fallbackIdentity.offerId, 'fb--1');
+
+    // Consecutive identical lone-surrogate URLs must all be rejected (stateless regex)
+    const badUrl = 'https://shopee.vn/item/\uD800';
+    const consecutiveRes = optimizeComboCart([
+      {
+        slug: 'stateless-1',
+        name: 'Stateless 1',
+        offers: [makeOffer('st-1', 'store-st', 1_000_000, { url: badUrl })],
+      },
+      {
+        slug: 'stateless-2',
+        name: 'Stateless 2',
+        offers: [makeOffer('st-2', 'store-st', 2_000_000, { url: badUrl })],
+      },
+      {
+        slug: 'stateless-3',
+        name: 'Stateless 3',
+        offers: [makeOffer('st-3', 'store-st', 3_000_000, { url: badUrl })],
+      },
+    ]);
+    assert.ok(consecutiveRes.singleStoreBest);
+    for (const alloc of consecutiveRes.singleStoreBest.allocations) {
+      assert.equal(alloc.offerUrl, '');
+    }
   });
 
   it('stays client-safe with zero node:* imports', () => {
