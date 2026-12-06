@@ -264,20 +264,20 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const rawMasterProduct = isPlainRecord(safeGetOwn(result, 'masterProduct'))
-      ? (safeGetOwn(result, 'masterProduct') as NonNullable<
+    const masterProductProp = safeGetOwn(result, 'masterProduct');
+    const matchedOfferProp = safeGetOwn(result, 'matchedOffer');
+    const merchantProfileProp = safeGetOwn(result, 'merchantProfile');
+
+    const rawMasterProduct = isPlainRecord(masterProductProp)
+      ? (masterProductProp as unknown as NonNullable<
           typeof result.masterProduct
         >)
       : null;
-    const rawMatchedOffer = isPlainRecord(safeGetOwn(result, 'matchedOffer'))
-      ? (safeGetOwn(result, 'matchedOffer') as NonNullable<
-          typeof result.matchedOffer
-        >)
+    const rawMatchedOffer = isPlainRecord(matchedOfferProp)
+      ? (matchedOfferProp as unknown as NonNullable<typeof result.matchedOffer>)
       : null;
-    const rawMerchantProfile = isPlainRecord(
-      safeGetOwn(result, 'merchantProfile')
-    )
-      ? (safeGetOwn(result, 'merchantProfile') as NonNullable<
+    const rawMerchantProfile = isPlainRecord(merchantProfileProp)
+      ? (merchantProfileProp as unknown as NonNullable<
           typeof result.merchantProfile
         >)
       : null;

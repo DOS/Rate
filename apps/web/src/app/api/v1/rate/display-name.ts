@@ -110,6 +110,8 @@ function readNextUrlLocale(request: object): string | null | undefined {
     return undefined;
   }
   if (!hasNextUrl) return undefined;
+  // Intentionally read outside the try block so throwing `nextUrl` getters
+  // propagate to route-level 500 `Cache-Control: no-store` error handlers.
   const nextUrl = (request as NextRequest).nextUrl;
   try {
     if (!nextUrl || typeof nextUrl !== 'object') return undefined;
