@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Để bản en và cs của Rate.vn được index</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1113;
+      --surface: #161a1e;
+      --surface-2: #1d2228;
+      --border: #2a313a;
+      --text: #e8edf2;
+      --muted: #9ba5b0;
+      --accent: #FF2E29;
+      --accent-soft: rgba(255, 46, 41, 0.14);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --code-bg: #0b0d0f;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 32px 16px 64px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; line-height: 1.65; }
+    .container { max-width: 980px; margin: 0 auto; }
+    h1 { font-size: 28px; margin: 12px 0 8px; letter-spacing: -0.02em; }
+    h2 { font-size: 20px; margin: 36px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); color: #fff; }
+    h3 { font-size: 16px; margin: 20px 0 8px; color: #fff; }
+    p, li { color: var(--text); }
+    .muted { color: var(--muted); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(255,46,41,0.35); }
+    .badge-green { background: var(--green-soft); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin: 14px 0; }
+    .card.rec { border-color: rgba(34,197,94,0.45); }
+    .card.warn { border-color: rgba(245,158,11,0.45); }
+    .table-wrap { overflow-x: auto; margin: 12px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 760px; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--surface-2); color: #fff; }
+    code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+    .q { border-left: 3px solid var(--accent); padding-left: 12px; margin: 16px 0; }
+    .q strong { color: #fff; }
+    a { color: #ff6b66; }
+    ul { padding-left: 22px; }
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <span class="badge badge-accent">Đề xuất · cần JOY quyết</span>
+  <h1>Để bản en và cs của Rate.vn được Google và mạng xã hội thấy</h1>
+  <p class="muted">Issue <a href="https://github.com/DOS/Rate/issues/3005">DOS/Rate#3005</a> (từ audit Open Graph #3000). Ngày 2026-12-06. Chỉ nghiên cứu: không đổi route hay hành vi ngôn ngữ trong issue này.</p>
+
+  <h2>1. Tóm tắt và khuyến nghị</h2>
+  <div class="card rec">
+    <p><strong>Khuyến nghị: phương án B, thêm tiền tố đường dẫn <code>/en</code> và <code>/cs</code> cho bản en và cs, giữ tiếng Việt ở URL không tiền tố.</strong> Triển khai theo hai pha: pha 1 chỉ vi và en (có hreflang, sitemap, canonical riêng từng ngôn ngữ), pha 2 thêm cs nếu pha 1 cho thấy lượng truy cập và chất lượng bản dịch đáng.</p>
+    <ul>
+      <li>Hiện nay một URL trả ba nội dung khác nhau theo cookie <code>NEXT_LOCALE</code>. Googlebot, Facebook, Zalo và X không có cookie của người dùng, nên theo quan sát luôn nhận bản tiếng Việt (chưa đo riêng từng crawler xã hội). Bản en và cs chưa bao giờ được index hay hiện trong ảnh chia sẻ.</li>
+      <li>Chỉ phương án B (và D, tốn công hơn nhiều) cho mỗi ngôn ngữ một URL riêng, đúng cách Google khuyến nghị cho site đa ngôn ngữ. Phương án C là loại URL yếu hơn, phương án A giữ nguyên vấn đề.</li>
+      <li>Tác động ISR và CSP nhỏ: mỗi ngôn ngữ đã có mục ISR riêng, bộ phân loại CSP của #1348 đã bỏ tiền tố ngôn ngữ. Chi phí chính là chạy ISR cho gấp ba số URL mà crawler sẽ gọi và việc di chuyển link cũ.</li>
+      <li><strong>Đây là đảo ngược một quyết định chủ động của JOY</strong> (issue #31, 2026-10-15, bỏ slug <code>/en</code> <code>/cs</code> để đổi ngôn ngữ giữ nguyên URL). Vì vậy chỉ JOY được quyết; mục 7 liệt kê câu hỏi cần trả lời.</li>
+    </ul>
+  </div>
+
+  <h2>2. Hiện trạng đo được (rate.vn, đọc-chỉ, 2026-12-06)</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Quan sát</th><th>Kết quả</th></tr>
+    <tr><td><code>GET /about-us</code> không cookie, <code>Accept-Language: en</code></td><td><code>lang="vi"</code>, tiêu đề tiếng Việt, <code>og:locale=vi_VN</code>. Accept-Language không đổi HTML.</td></tr>
+    <tr><td>Cùng URL với <code>NEXT_LOCALE=en</code> và <code>=cs</code></td><td>HTML en và cs đầy đủ, <code>og:locale</code> en_US và cs_CZ. Header <code>Vary</code> không có Cookie.</td></tr>
+    <tr><td>Thẻ canonical cả ba bản</td><td>Cùng <code>https://rate.vn/about-us</code>. Không có <code>hreflang</code>, không có <code>og:locale:alternate</code>.</td></tr>
+    <tr><td>Sitemap</td><td>2.084 URL, không có <code>xhtml:link</code>. Ba ngôn ngữ sẽ là 6.252 URL, dưới trần 50.000 trong <code>SITEMAP_MAX_TOTAL_URLS</code>.</td></tr>
+    <tr><td>Đổi ngôn ngữ (LocaleSwitcher)</td><td>Ghi cookie rồi <code>router.replace</code> trên cùng đường dẫn. Link chia sẻ từ trang en vì thế không mang ngôn ngữ.</td></tr>
+    <tr><td>URL có tiền tố hôm nay</td><td><code>/en/x</code> được proxy trả 308 về <code>/x</code> và ghi cookie. Không bao giờ có nội dung riêng để index.</td></tr>
+  </table></div>
+  <p class="muted">Cơ chế cache (suy từ code và quan sát, chưa đo khóa cache trực tiếp): <code>localePrefix: 'never'</code> khiến next-intl chọn ngôn ngữ ngay trong proxy và rewrite sang <code>/[locale]/...</code> trước khi CDN tra cache, nên mỗi ngôn ngữ có mục ISR riêng dù URL ngoài như nhau. Vì vậy cookie không làm vỡ ISR.</p>
+
+  <h2>3. Lịch sử: vì sao rate.vn dùng cookie</h2>
+  <ul>
+    <li><strong>Trước 2026-10-15:</strong> <code>localePrefix: 'as-needed'</code>, <code>localeCookie: false</code>. Tiếng Việt không tiền tố, en và cs có <code>/en</code> <code>/cs</code>.</li>
+    <li><strong>2026-10-15, issue #31 (Phase 4.18, commit 13a5dc4b), yêu cầu trực tiếp của JOY:</strong> "Đổi ngôn ngữ giữ nguyên URL, không thêm slug /en /cs /vi". Chuyển sang <code>localePrefix: 'never'</code> cộng cookie <code>NEXT_LOCALE</code> một năm, proxy bắt mọi <code>/en</code> <code>/vi</code> <code>/cs</code> rồi 308 về URL sạch, bỏ slug khỏi toàn bộ canonical. Issue không ghi lý do SEO; mục tiêu nêu là URL sạch và đổi ngôn ngữ không đổi URL. Chưa thấy ghi nhận tính đến chuyện crawler không gửi cookie.</li>
+    <li><strong>2026-10-23, issue #765:</strong> audit thấy mọi <code>hreflang</code> cùng một href (không hợp lệ). Cách sửa là gỡ hreflang "cho đến khi mỗi ngôn ngữ có URL riêng". Tức là việc thiếu URL riêng đã được ghi nhận từ đó.</li>
+    <li><strong>2026-12-04 và 12-06, PR #2692 và issue #2987:</strong> content negotiation Markdown cho AI agent. Agent không cookie được chọn ngôn ngữ theo Accept-Language, chỉ trên đường Markdown, không đổi HTML.</li>
+    <li><strong>Đã đầu tư vào en và cs:</strong> các audit rò rỉ ngôn ngữ #2631 (en) và #2795 (cs), nhiều sửa lỗi định dạng số, ngày, tên màu, giá trị thông số. Hiện toàn bộ công đó chỉ người dùng đã chọn ngôn ngữ mới thấy.</li>
+  </ul>
+
+  <h2>4. So sánh các phương án</h2>
+  <div class="table-wrap"><table>
+    <tr><th></th><th>A. Giữ cookie, chỉ vi được index</th><th>B. Tiền tố <code>/en</code> <code>/cs</code> (khuyến nghị)</th><th>C. <code>?lang=en</code></th><th>D. Subdomain <code>en.rate.vn</code></th></tr>
+    <tr><td><strong>SEO</strong></td><td>Chỉ vi được index. en và cs không bao giờ xuất hiện trên Google. Không có hreflang.</td><td>Mỗi ngôn ngữ một URL, canonical riêng, hreflang vi, en, cs và x-default. Đúng khuyến nghị của Google.</td><td>Google chấp nhận nhưng không khuyến khích tham số cho ngôn ngữ. Dễ nhân bản URL, dễ bị gộp, tín hiệu yếu hơn.</td><td>Được. Google coi là site riêng: phải gom tín hiệu liên kết, mỗi subdomain thêm một property Search Console.</td></tr>
+    <tr><td><strong>Ảnh chia sẻ (Facebook, Zalo, X)</strong></td><td>Luôn tiếng Việt, vì crawler không cookie. Link chia sẻ từ trang en vẫn ra bản vi.</td><td>Nút chia sẻ và LocaleSwitcher phát URL có tiền tố, nên preview đúng ngôn ngữ. Thêm <code>og:locale:alternate</code> hợp lệ.</td><td>Preview đúng nếu link mang <code>?lang</code>. Facebook và Zalo có thể coi tham số là cùng trang và dùng cache cũ.</td><td>Preview đúng.</td></tr>
+    <tr><td><strong>ISR và cache</strong></td><td>Không đổi.</td><td>Không thêm cơ chế: mỗi ngôn ngữ đã có mục ISR riêng. Khóa cache thành đường dẫn thật (gọn hơn rewrite). Chi phí: crawler gọi gấp ba URL, lần render đầu mỗi URL chạm DB. Cần kiểm tra route revalidate bao phủ cả ba biến thể.</td><td>Đọc <code>searchParams</code> làm trang thành động và mất ISR (layout đã ghi chú). Phải xử lý trong proxy bằng rewrite, phức tạp và dễ sai.</td><td>Cùng ISR, nhưng ba deployment domain, ba bộ cache CDN và rewrite theo host.</td></tr>
+    <tr><td><strong>CSP</strong></td><td>Không đổi.</td><td>Không đổi chính sách. <code>isCachedPagePath</code> (#1348) đã bỏ tiền tố <code>/vi|en|cs</code> nên phân loại giữ đúng; cần thêm test cho đường có tiền tố vì hiện proxy 308 trước khi phân loại.</td><td>Không đổi chính sách, nhưng URL có query: phải đảm bảo bộ phân loại không phụ thuộc query.</td><td><code>connect-src</code>, <code>form-action</code> và host cho Supabase, OAuth cần liệt kê thêm host. Mỗi subdomain có một header CSP riêng cần giữ đồng bộ.</td></tr>
+    <tr><td><strong>Công sức</strong></td><td>Không.</td><td>Vừa: đổi routing sang <code>as-needed</code>, bỏ rule 308, hàm sinh canonical và hreflang dùng chung, sitemap kèm alternates, robots, JSON-LD, test. Khoảng một epic nhỏ chia 4 đến 6 PR.</td><td>Vừa đến lớn vì phải giữ ISR.</td><td>Lớn: DNS và domain Vercel, cookie phiên Supabase phải mở rộng sang <code>.rate.vn</code>, CORS, redirect OAuth, ba sitemap, ba property Search Console.</td></tr>
+    <tr><td><strong>Rủi ro di chuyển</strong></td><td>Không.</td><td>Thấp đến vừa: link <code>/en/...</code> cũ hiện 308 về URL sạch rồi hiển thị theo cookie, sau thay đổi sẽ trả thẳng bản en (tốt hơn). Link không tiền tố không đổi. Phải giữ canonical tự trỏ, tránh vòng redirect.</td><td>Vừa: nhân bản URL và nguy cơ canonical sai.</td><td>Cao: đổi domain quan trọng, rủi ro phiên đăng nhập và SEO.</td></tr>
+    <tr><td><strong>Đảo ngược được không</strong></td><td>Không cần.</td><td>Có: đặt lại 308 về URL sạch và routing <code>never</code>. Nhưng URL đã bị index thì lưu thành redirect.</td><td>Có.</td><td>Khó.</td></tr>
+  </table></div>
+
+  <div class="card warn">
+    <p><strong>Phương án E (loại): tự chọn ngôn ngữ theo Accept-Language trên cùng URL.</strong> Theo tài liệu Google về site đa ngôn ngữ, trang tự đổi ngôn ngữ theo header thường không được crawl đủ, và crawler không mang Accept-Language của người dùng, nên không giải quyết được vấn đề (chưa đo riêng từng crawler xã hội). Hơn nữa vẫn là một URL cho ba nội dung. Chỉ đường Markdown dùng cách này (đã có, #2987).</p>
+  </div>
+
+  <h2>5. Tác động ISR và CSP (chi tiết cho phương án B)</h2>
+  <h3>ISR và cache</h3>
+  <ul>
+    <li>Hiện <code>generateStaticParams()</code> trả mảng rỗng, <code>revalidate = 86400</code>, nên mỗi trang render ở yêu cầu đầu rồi được cache. Các URL có tiền tố sẽ dùng đúng cơ chế đó, không cần render thêm lúc build.</li>
+    <li>Số URL crawler thấy tăng gấp ba (2.084 lên 6.252 theo sitemap). Lần render đầu của mỗi URL gọi DB, nên nên mở sitemap en theo từng nhóm và theo dõi tải Supabase.</li>
+    <li>Route <code>api/v1/rate/revalidate</code> hiện đã xoá cache cả <code>p</code> và <code>/${locale}${p}</code> cho mọi ngôn ngữ (#491), nên bản en và cs không bị cũ. Khi chuyển sang <code>as-needed</code>, đường cache của bản vi đổi, vòng lặp này phải được kiểm lại.</li>
+    <li>Nếu chọn chuyển hướng theo cookie (mục 6, B1), phải kiểm tra trên Preview rằng CDN không cache phản hồi chuyển hướng đó cho người khác.</li>
+  </ul>
+  <h3>CSP (#1348)</h3>
+  <ul>
+    <li>Chính sách cached và strict giữ nguyên. <code>isCachedPagePath</code> đã bỏ tiền tố ngôn ngữ nên <code>/en/about-us</code> được phân loại như <code>/about-us</code>.</li>
+    <li>Điểm cần làm: <code>csp-routes.test.ts</code> đã có các ca có tiền tố (<code>/vi/about-us</code>, <code>/en</code>, <code>/cs/faq</code>, <code>/en/smartphones</code>) nhưng bốn trang xác thực chỉ được thử không tiền tố. Cần mở rộng các ca đó (<code>/en/login</code> phải ở chính sách strict) và thêm ca có tiền tố vào <code>proxy.test.ts</code>, vì hiện proxy 308 trước khi phân loại.</li>
+    <li>Báo cáo CSP: nhãn <code>policy=cached</code> và <code>strict</code> không phụ thuộc ngôn ngữ, nên không cần đổi endpoint.</li>
+  </ul>
+  <h3>Những chỗ khác bị chạm</h3>
+  <ul>
+    <li><code>robots.txt</code> đang <code>Disallow: /login</code> và <code>/watchlist</code>, không phủ <code>/en/login</code>, <code>/cs/watchlist</code>. Phải thêm biến thể có tiền tố.</li>
+    <li>Sitemap cần <code>alternates.languages</code> cho từng URL, và x-default trỏ về bản vi.</li>
+    <li>Hàm canonical, <code>og:url</code>, JSON-LD (<code>inLanguage</code>, <code>url</code>) và mọi <code>generateMetadata</code> phải đi qua một helper chung để không tự trỏ về bản vi.</li>
+    <li>Content negotiation Markdown (<code>normalizeMarkdownPath</code>) và <code>llms.txt</code> phải hiểu đường có tiền tố.</li>
+    <li>Audit link nội bộ #2938 đã kiểm tra link giữ ngôn ngữ, dùng lại làm kiểm thử chấp nhận.</li>
+  </ul>
+
+  <h2>6. Cookie và người dùng hiện tại (quyết định kèm theo B)</h2>
+  <div class="card">
+    <p>Với <code>as-needed</code>, URL không tiền tố luôn là tiếng Việt cho crawler. Câu hỏi là người đã chọn en bằng cookie vào lại <code>/x</code> thì sao:</p>
+    <ul>
+      <li><strong>B1 (khuyến nghị):</strong> chỉ khi có cookie <code>NEXT_LOCALE</code> do người dùng tự đặt thì chuyển 307 sang <code>/en/x</code>. Không dùng Accept-Language để chuyển. Crawler không có cookie nên không bị ảnh hưởng, người dùng cũ không đổi trải nghiệm. Cần kiểm tra trên Preview rằng CDN không cache redirect này.</li>
+      <li><strong>B2:</strong> không chuyển tự động, chỉ LocaleSwitcher dẫn tới <code>/en/x</code>. Sạch nhất về SEO nhưng người dùng cũ phải chọn lại một lần.</li>
+    </ul>
+    <p><strong>Phải xử lý rõ khi đổi sang <code>as-needed</code>:</strong> <code>navigation.ts</code> đang đặt <code>localeDetection: true</code> và một test kiến trúc (<code>core-rate-architecture-01-sections-001-023.test.ts</code>) ghim giá trị này. Hôm nay proxy đặt sẵn cookie <code>vi</code> (<code>proxy.ts</code>) nên Accept-Language không làm gì. Với <code>as-needed</code>, next-intl có thể chuyển hướng người vào lần đầu theo Accept-Language, trái với B1. Cần tắt hoặc kiểm soát cơ chế này (và cập nhật test ghim) ngay ở bước 2.</p>
+  </div>
+
+  <h2>7. Câu hỏi cho JOY</h2>
+  <div class="q"><strong>1. Có đảo quyết định bỏ slug của #31 không?</strong> Nếu giữ trải nghiệm "URL không đổi khi đổi ngôn ngữ" là ưu tiên hơn việc index bản en và cs, chọn A và ghi nhận rằng en và cs chỉ phục vụ người dùng đã chọn ngôn ngữ.</div>
+  <div class="q"><strong>2. Nếu chọn B: pha 1 chỉ en, hay cả en và cs?</strong> Tiếng Séc cho một site giá và đánh giá tại Việt Nam có lẽ ít nhu cầu tìm kiếm; khuyến nghị bắt đầu bằng vi và en.</div>
+  <div class="q"><strong>3. Cookie:</strong> B1 (chuyển theo cookie) hay B2 (không chuyển)?</div>
+
+  <h2>8. Kế hoạch nếu JOY duyệt B (chưa làm, chỉ để ước lượng)</h2>
+  <ol>
+    <li>Helper canonical và hreflang dùng chung, test chặn lệch, chưa bật.</li>
+    <li>Routing <code>as-needed</code>, bỏ rule 308 cho en và cs, kiểm soát <code>localeDetection</code> và cookie đặt sẵn (cập nhật test kiến trúc đang ghim), test proxy và CSP cho đường có tiền tố, cập nhật robots.</li>
+    <li>Sitemap alternates và x-default, <code>og:locale:alternate</code>, JSON-LD.</li>
+    <li>LocaleSwitcher và nút chia sẻ phát URL có tiền tố, cookie B1 hoặc B2.</li>
+    <li>Kiểm trên Preview: header, canonical, hreflang đối xứng, header <code>Link rel=alternate</code> tự động của next-intl (<code>alternateLinks</code>) không trùng hay mâu thuẫn với hreflang tự khai, CDN không cache redirect cookie. Gửi sitemap lên Search Console, theo dõi tải DB và <code>/api/csp-report</code>.</li>
+  </ol>
+  <p class="muted">Tiêu chí nghiệm thu mỗi pha sẽ nằm trong issue riêng sau khi JOY chọn. Issue #3005 chỉ nghiệm thu bản đề xuất này, không đổi hành vi.</p>
+
+</div>
+</body>
+</html>
