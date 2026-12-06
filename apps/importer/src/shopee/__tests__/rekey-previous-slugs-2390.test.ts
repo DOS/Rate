@@ -1326,8 +1326,13 @@ test('three pairs to one absent new key are all blocked, not three renames', asy
   assert.equal(plan.rows, 0);
   for (const p of plan.pairs) {
     assert.deepEqual(p.steps, []);
-    assert.match(p.reason ?? '', /3 pairs rename to the same master key aqua:aqr-t160fa:unknown/);
-    assert.match(p.reason ?? '', /does not exist yet/);
+    assert.match(
+      p.reason ?? '',
+      /3 pairs \(.*\) rename to the same .*master key aqua:aqr-t160fa:unknown/
+    );
+    assert.equal(p.listings, 2);
+    assert.match(p.reason ?? '', /none of them has yet/);
+    assert.equal((p.reason ?? '').split('; ').length, 1);
     assert.match(p.reason ?? '', /aqr-t160faps.*aqr-t160fabs.*aqr-t160fagg/);
     assert.match(p.reason ?? '', /first run.*later run/);
   }
@@ -1438,5 +1443,17 @@ test('validateRekeyPairs accepts a shared new key: the plan decides by what exis
   assert.throws(
     () => validateRekeyPairs([AQUA_PAIRS[0]!, { ...AQUA_PAIRS[0]!, newKey: 'aqua:x:unknown' }]),
     /old key repeated/
+  );
+});
+
+test('siblings that keep the Item key are not blocked for sharing that Item', async () => {
+  const db = new FakeDb();
+  const a = db.addMaster('x:foo:a', { listings: 1 });
+  db.addSibling(a, 'x:foo:b');
+  const pairs = [{ oldKey: 'x:foo:a', newKey: 'x:foo:c' }];
+  const plan = await planRekey(db.store(), pairs);
+  assert.deepEqual(
+    plan.pairs.map(p => p.status),
+    ['rename']
   );
 });

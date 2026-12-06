@@ -731,39 +731,48 @@ export async function planPair(
  * result independent of the order of the pairs.
  */
 function blockRenameCollisions(plans: readonly RekeyPairPlan[]): RekeyPairPlan[] {
-  const claims = new Map<string, number[]>();
-  const claim = (target: string, index: number): void => {
-    const list = claims.get(target);
-    if (list) list.push(index);
-    else claims.set(target, [index]);
+  // target -> pair index -> the row that takes it: two pairs on one Item (siblings that keep
+  // the Item key) both rewrite that Item to the same value, which collides with nothing.
+  const claims = new Map<string, Map<number, string>>();
+  const claim = (target: string, index: number, row: string): void => {
+    const owners = claims.get(target) ?? new Map<number, string>();
+    owners.set(index, row);
+    claims.set(target, owners);
   };
   plans.forEach((plan, index) => {
     if (plan.status !== 'rename') return;
     for (const step of plan.steps) {
       if (step.kind === 'master_rename') {
-        claim(`master key ${step.toKey}`, index);
-        claim(`master slug ${step.toSlug}`, index);
+        claim(`master key ${step.toKey}`, index, step.masterId);
+        claim(`master slug ${step.toSlug}`, index, step.masterId);
       } else if (step.kind === 'item_rename') {
-        claim(`Item key ${step.toKey}`, index);
-        claim(`Item slug ${step.toSlug}`, index);
+        claim(`Item key ${step.toKey}`, index, step.itemId);
+        claim(`Item slug ${step.toSlug}`, index, step.itemId);
       }
     }
   });
+  // One reason per set of colliding pairs, naming every target they share.
+  const groups = new Map<string, { indexes: number[]; targets: string[] }>();
+  for (const [target, owners] of claims) {
+    if (new Set(owners.values()).size < 2) continue;
+    const indexes = [...owners.keys()].sort((a, b) => a - b);
+    const id = indexes.join(',');
+    const group = groups.get(id) ?? { indexes, targets: [] };
+    group.targets.push(target);
+    groups.set(id, group);
+  }
   const reasons = new Map<number, string[]>();
-  for (const [target, indexes] of claims) {
-    const unique = [...new Set(indexes)];
-    if (unique.length < 2) continue;
-    const olds = unique.map(i => plans[i]!.pair.oldKey).join(', ');
-    const reason = `${unique.length} pairs rename to the same ${target}, which does not exist yet (${olds}): rename one in a first run, then merge the rest in a later run`;
-    for (const i of unique) {
-      const list = reasons.get(i);
-      if (list) list.push(reason);
-      else reasons.set(i, [reason]);
-    }
+  for (const { indexes, targets } of groups.values()) {
+    const olds = indexes.map(i => plans[i]!.pair.oldKey).join(', ');
+    const reason = `${indexes.length} pairs (${olds}) rename to the same ${targets.join(', ')}, which none of them has yet: rename one in a first run, then merge the rest in a later run`;
+    for (const i of indexes) reasons.set(i, [...(reasons.get(i) ?? []), reason]);
   }
   return plans.map((plan, index) => {
     const found = reasons.get(index);
-    return found ? blocked(plan.pair, [...new Set(found)].join('; ')) : plan;
+    if (!found) return plan;
+    const result = blocked(plan.pair, found.join('; '));
+    // Keep the listing count so the dry run still shows what the old master holds.
+    return plan.listings === undefined ? result : { ...result, listings: plan.listings };
   });
 }
 
