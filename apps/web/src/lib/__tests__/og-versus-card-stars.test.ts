@@ -94,7 +94,10 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   }
 }
 
-// An organization side with only an expert score keeps the stars word, in every locale.
+// An organization side with only an expert score shows Expert + drawn star + score, never worded "/ 5 stars" (#3013).
+const EXPERT_LABEL_STAR_4_2 = new RegExp(
+  `<div[^>]*>(Chuyên gia|Expert|Experti)</div><svg[^>]*>${STAR_PATH}[^>]*></path></svg><div[^>]*>4[.,]2<`
+);
 for (const locale of ['vi', 'en', 'cs'] as const) {
   const org = card(2, 1);
   const orgCard: VersusTruthCardData = {
@@ -106,10 +109,16 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
       expertScore10: 8.4,
     },
   };
+  const orgHtml = html(orgCard, locale);
   assert.match(
-    html(orgCard, locale),
-    /(Chuyên gia|Expert|Experti) 4[.,]2 \/ 5 (stars|sao|hvězd)/,
-    `${locale} org expert score has its stars word`
+    orgHtml,
+    EXPERT_LABEL_STAR_4_2,
+    `${locale} org expert score renders Expert label + star icon beside number`
+  );
+  assert.doesNotMatch(
+    orgHtml,
+    /\/ 5 (stars|sao|hvězd)/,
+    `${locale} org expert score must not use worded "/ 5 stars"`
   );
 }
 
