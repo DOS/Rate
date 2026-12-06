@@ -1180,6 +1180,136 @@ async function main() {
   await assertPngRendersCleanly(projectVersus, 'unpriced-place-versus');
   await assertPngRendersCleanly(bankVersus, 'service-pct-versus');
 
+  // Regression guard for DOS/Rate#3012: portrait (4:5, format=social) versus cards
+  // must keep full-height non-overlapping product boxes instead of collapsing to ~60px,
+  // while landscape (format=og) keeps its side-by-side flex:1 layout unchanged.
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const portraitHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(monVersus, 'social', locale)
+    );
+    const portraitBoxes = portraitHtml.match(
+      /style="[^"]*background:#161a1e[^"]*"/g
+    );
+    assert.equal(
+      portraitBoxes?.length,
+      2,
+      `monVersus(${locale}/social) must render 2 product boxes`
+    );
+    for (const boxStyle of portraitBoxes ?? []) {
+      assert.ok(
+        boxStyle.includes('min-height:340px'),
+        `monVersus(${locale}/social) box must set min-height:340px, got ${boxStyle}`
+      );
+      assert.ok(
+        boxStyle.includes('width:100%') && boxStyle.includes('flex-shrink:0'),
+        `monVersus(${locale}/social) box must set width:100% and flex-shrink:0, got ${boxStyle}`
+      );
+      assert.equal(
+        /(?:^|[";])flex:1(?:[;"]|$)/.test(boxStyle),
+        false,
+        `monVersus(${locale}/social) box must not set flex:1 inside column container, got ${boxStyle}`
+      );
+    }
+
+    const landscapeHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(monVersus, 'og', locale)
+    );
+    const landscapeBoxes = landscapeHtml.match(
+      /style="[^"]*background:#161a1e[^"]*"/g
+    );
+    assert.equal(
+      landscapeBoxes?.length,
+      2,
+      `monVersus(${locale}/og) must render 2 product boxes`
+    );
+    for (const boxStyle of landscapeBoxes ?? []) {
+      assert.ok(
+        /(?:^|[";])flex:1(?:[;"]|$)/.test(boxStyle),
+        `monVersus(${locale}/og) landscape box must keep flex:1, got ${boxStyle}`
+      );
+      assert.equal(
+        boxStyle.includes('min-height:340px'),
+        false,
+        `monVersus(${locale}/og) landscape box must not add portrait min-height, got ${boxStyle}`
+      );
+    }
+
+    // Verify rendered portrait PNG pixels: scan x=900 (inside both product boxes,
+    // clear of the centered VS circle and left-aligned header badge) for the #161a1e
+    // box fill and confirm two tall, vertically separated boxes (>= 300px each).
+    const socialBytes: Buffer = Buffer.from(
+      await renderOgTruthCardPng(monVersus, 'social', locale)
+    );
+    const rendered: {
+      data: Buffer;
+      info: { width: number; height: number; channels: number };
+    } = await sharp(socialBytes)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const { data: rawRgba, info } = rendered;
+    assert.equal(info.width, SOCIAL_TRUTH_CARD_WIDTH);
+    assert.equal(info.height, SOCIAL_TRUTH_CARD_HEIGHT);
+
+    const sampleX = 900;
+    const isBoxFill = (y: number) => {
+      const idx = (y * info.width + sampleX) * info.channels;
+      const r = rawRgba[idx] ?? 0;
+      const g = rawRgba[idx + 1] ?? 0;
+      const b = rawRgba[idx + 2] ?? 0;
+      return (
+        Math.abs(r - 0x16) <= 3 &&
+        Math.abs(g - 0x1a) <= 3 &&
+        Math.abs(b - 0x1e) <= 3
+      );
+    };
+
+    const bands: Array<{ start: number; end: number }> = [];
+    let bandStart = -1;
+    let gapRun = 0;
+    for (let y = 200; y < info.height - 140; y += 1) {
+      if (isBoxFill(y)) {
+        if (bandStart === -1) bandStart = y;
+        gapRun = 0;
+      } else if (bandStart !== -1) {
+        gapRun += 1;
+        // Allow small internal text/divider interruptions inside a box (< 40px),
+        // split into separate boxes on the ~112px VS separator gap.
+        if (gapRun >= 50) {
+          bands.push({ start: bandStart, end: y - gapRun });
+          bandStart = -1;
+          gapRun = 0;
+        }
+      }
+    }
+    if (bandStart !== -1) {
+      bands.push({ start: bandStart, end: info.height - 141 - gapRun });
+    }
+
+    assert.equal(
+      bands.length,
+      2,
+      `monVersus(${locale}/social) PNG must show 2 distinct vertically separated product boxes, got ${JSON.stringify(bands)}`
+    );
+    const [topBox, bottomBox] = bands;
+    assert.ok(topBox && bottomBox);
+    const topHeight = topBox.end - topBox.start;
+    const bottomHeight = bottomBox.end - bottomBox.start;
+    const verticalGap = bottomBox.start - topBox.end;
+    assert.ok(
+      topHeight >= 300,
+      `monVersus(${locale}/social) top product box must be >= 300px tall, got ${topHeight}px`
+    );
+    assert.ok(
+      bottomHeight >= 300,
+      `monVersus(${locale}/social) bottom product box must be >= 300px tall, got ${bottomHeight}px`
+    );
+    assert.ok(
+      verticalGap >= 80,
+      `monVersus(${locale}/social) product boxes must not overlap (gap >= 80px), got ${verticalGap}px`
+    );
+  }
+
   // End-to-end GET handler checks against stubbed Supabase fetch.
   const orgRes = await GET(
     new NextRequest(
