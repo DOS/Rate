@@ -68,13 +68,21 @@ export interface CustomWeightedScoreResult {
 }
 
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const HEX_BIN_OCT_RE = /^[+-]?0[xbo]/i;
 const PRESET_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const WEIGHT_TOKEN_DECIMAL_RE = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const MAX_QUERY_PARAM_LEN = 256;
 const MAX_WEIGHT_TOKENS = 16;
+const MAX_CRITERIA_INPUT_SCAN = 1_024;
+const MAX_PRODUCTS_SCAN = 5_000;
 
-const UNSAFE_OBJECT_KEYS = new Set<string>([
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set<string>([
   '__proto__',
   'constructor',
   'prototype',
@@ -82,20 +90,272 @@ const UNSAFE_OBJECT_KEYS = new Set<string>([
   'valueOf',
 ]);
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownValue(record: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_OBJECT_KEYS.has(key)) return undefined;
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownValue(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
 }
 
 function setSafeKey<V>(target: Record<string, V>, key: string, value: V): void {
   if (UNSAFE_OBJECT_KEYS.has(key)) return;
-  target[key] = value;
+  setOwnProperty(target, key, value);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnCriterionKeySet(
+  raw: unknown,
+  allowedKeys?: ReadonlySet<RatingCriterionKey>
+): Set<RatingCriterionKey> {
+  const out = new Set<RatingCriterionKey>();
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  const scanLimit = Math.min(keys.length, MAX_CRITERIA_INPUT_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const entry = raw[Number(key)];
+      if (
+        typeof entry === 'string' &&
+        !HAS_LONE_SURROGATE_RE.test(entry) &&
+        isRatingCriterionKey(entry) &&
+        (!allowedKeys || allowedKeys.has(entry))
+      ) {
+        out.add(entry);
+        if (allowedKeys && out.size === allowedKeys.size) break;
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function readFirstOwnString(raw: readonly unknown[]): string | undefined {
+  const length = safeArrayLength(raw);
+  if (length === 0) return undefined;
+  try {
+    if (!Object.hasOwn(raw, '0')) return undefined;
+    const first = raw[0];
+    return typeof first === 'string' && !HAS_LONE_SURROGATE_RE.test(first)
+      ? first
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildCriterionKeys(criteria: readonly RatingCriterion[]): {
+  keys: RatingCriterionKey[];
+  keySet: Set<RatingCriterionKey>;
+} {
+  const keys: RatingCriterionKey[] = [];
+  const keySet = new Set<RatingCriterionKey>();
+  for (let i = 0; i < criteria.length; i += 1) {
+    const key = criteria[i]!.key;
+    appendItem(keys, key);
+    keySet.add(key);
+  }
+  return { keys, keySet };
+}
+
+function resolveEffectiveActiveKeys(
+  allKeys: readonly RatingCriterionKey[],
+  allKeySet: ReadonlySet<RatingCriterionKey>,
+  availableCriteria: unknown
+): {
+  activeKeys: RatingCriterionKey[];
+  activeKeySet: Set<RatingCriterionKey>;
+  hasExplicitFilter: boolean;
+} {
+  const parsed = readOwnCriterionKeySet(availableCriteria, allKeySet);
+  if (parsed.size === 0) {
+    const fallbackKeys: RatingCriterionKey[] = [];
+    for (let i = 0; i < allKeys.length; i += 1) {
+      appendItem(fallbackKeys, allKeys[i]!);
+    }
+    return {
+      activeKeys: fallbackKeys,
+      activeKeySet: new Set<RatingCriterionKey>(allKeys),
+      hasExplicitFilter: false,
+    };
+  }
+  const activeKeys: RatingCriterionKey[] = [];
+  for (let i = 0; i < allKeys.length; i += 1) {
+    const key = allKeys[i]!;
+    if (parsed.has(key)) {
+      appendItem(activeKeys, key);
+    }
+  }
+  return {
+    activeKeys,
+    activeKeySet: parsed,
+    hasExplicitFilter: true,
+  };
+}
+
+function copyWeightsRecord(
+  source: Readonly<Record<RatingCriterionKey, number>>,
+  orderedKeys: readonly RatingCriterionKey[]
+): Record<RatingCriterionKey, number> {
+  const out = {} as Record<RatingCriterionKey, number>;
+  for (let i = 0; i < orderedKeys.length; i += 1) {
+    const key = orderedKeys[i]!;
+    const raw = ownValue(source, key);
+    setSafeKey(
+      out,
+      key,
+      typeof raw === 'number' && Number.isFinite(raw) ? normalizeZero(raw) : 0
+    );
+  }
+  return out;
+}
+
+function toSafeProductSnapshot(rawProduct: unknown): MasterProduct {
+  if (!isPlainRecord(rawProduct)) {
+    return { slug: '' } as MasterProduct;
+  }
+  const out: Record<string, unknown> = {};
+  const rawSlug = ownValue(rawProduct, 'slug');
+  setOwnProperty(
+    out,
+    'slug',
+    typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
+      ? rawSlug
+      : ''
+  );
+
+  const rawName = ownValue(rawProduct, 'name');
+  if (typeof rawName === 'string' && !HAS_LONE_SURROGATE_RE.test(rawName)) {
+    setOwnProperty(out, 'name', rawName);
+  }
+  const rawModel = ownValue(rawProduct, 'model');
+  if (typeof rawModel === 'string' && !HAS_LONE_SURROGATE_RE.test(rawModel)) {
+    setOwnProperty(out, 'model', rawModel);
+  }
+  const rawCategoryId = ownValue(rawProduct, 'category_id');
+  if (
+    typeof rawCategoryId === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(rawCategoryId)
+  ) {
+    setOwnProperty(out, 'category_id', rawCategoryId);
+  }
+
+  const rawMeta = ownValue(rawProduct, 'metadata');
+  if (isPlainRecord(rawMeta)) {
+    const metaCategorySlug = ownValue(rawMeta, 'category_slug');
+    if (
+      typeof metaCategorySlug === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(metaCategorySlug)
+    ) {
+      const safeMeta: Record<string, unknown> = {};
+      setOwnProperty(safeMeta, 'category_slug', metaCategorySlug);
+      setOwnProperty(out, 'metadata', safeMeta);
+    }
+  }
+
+  const rawSpecs = ownValue(rawProduct, 'specifications');
+  if (isPlainRecord(rawSpecs)) {
+    const specsCategorySlug = ownValue(rawSpecs, 'category_slug');
+    if (
+      typeof specsCategorySlug === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(specsCategorySlug)
+    ) {
+      const safeSpecs: Record<string, unknown> = {};
+      setOwnProperty(safeSpecs, 'category_slug', specsCategorySlug);
+      setOwnProperty(out, 'specifications', safeSpecs);
+    }
+  }
+
+  const rawRatingScore = ownValue(rawProduct, 'rating_score');
+  if (rawRatingScore !== undefined) {
+    setOwnProperty(out, 'rating_score', rawRatingScore);
+  }
+  const rawUserRatingWeighted = ownValue(rawProduct, 'user_rating_weighted');
+  if (rawUserRatingWeighted !== undefined) {
+    setOwnProperty(out, 'user_rating_weighted', rawUserRatingWeighted);
+  }
+  const rawAverageRating = ownValue(rawProduct, 'average_rating');
+  if (rawAverageRating !== undefined) {
+    setOwnProperty(out, 'average_rating', rawAverageRating);
+  }
+  const rawTotalReviews = ownValue(rawProduct, 'total_reviews');
+  if (rawTotalReviews !== undefined) {
+    setOwnProperty(out, 'total_reviews', rawTotalReviews);
+  }
+
+  return out as unknown as MasterProduct;
 }
 
 /**
@@ -106,21 +366,23 @@ function setSafeKey<V>(target: Record<string, V>, key: string, value: V): void {
 export function sanitizeSliderWeight(value: unknown, fallback = 0): number {
   const safeFallback =
     typeof fallback === 'number' && Number.isFinite(fallback)
-      ? Math.max(0, Math.min(100, Math.round(fallback)))
+      ? normalizeZero(Math.max(0, Math.min(100, Math.round(fallback))))
       : 0;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return safeFallback;
-    return Math.max(0, Math.min(100, Math.round(value)));
+    return normalizeZero(Math.max(0, Math.min(100, Math.round(value))));
   }
   if (typeof value === 'string') {
-    if (/\p{Cc}/u.test(value)) return safeFallback;
+    if (HAS_CONTROL_CHAR_RE.test(value) || HAS_LONE_SURROGATE_RE.test(value)) {
+      return safeFallback;
+    }
     const trimmed = value.trim();
     if (!trimmed || trimmed.length > 16 || HEX_BIN_OCT_RE.test(trimmed)) {
       return safeFallback;
     }
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) return safeFallback;
-    return Math.max(0, Math.min(100, Math.round(parsed)));
+    return normalizeZero(Math.max(0, Math.min(100, Math.round(parsed))));
   }
   return safeFallback;
 }
@@ -131,7 +393,9 @@ export function sanitizeSliderWeight(value: unknown, fallback = 0): number {
  * rather than clamping huge or negative query input silently.
  */
 function parseStrictQueryWeight(raw: string): number | null {
-  if (/\p{Cc}/u.test(raw)) return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
   const trimmed = raw.trim();
   if (
     !trimmed ||
@@ -144,20 +408,27 @@ function parseStrictQueryWeight(raw: string): number | null {
   if (!Number.isFinite(num) || num < 0 || num > 100) {
     return null;
   }
-  return Math.round(num);
+  return normalizeZero(Math.round(num));
 }
 
 function normalizeCategorySlugInput(
   categorySlug: string | null | undefined
 ): string {
-  if (typeof categorySlug !== 'string' || categorySlug.length > 64) {
+  if (
+    typeof categorySlug !== 'string' ||
+    categorySlug.length > 64 ||
+    HAS_LONE_SURROGATE_RE.test(categorySlug)
+  ) {
     return 'smartphones';
   }
   const cleaned = categorySlug
     .replace(CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase();
-  return cleaned || 'smartphones';
+  if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned)) {
+    return 'smartphones';
+  }
+  return cleaned;
 }
 
 /**
@@ -169,10 +440,26 @@ export function defaultCategoryWeights(
 ): Record<RatingCriterionKey, number> {
   const cat = normalizeCategorySlugInput(categorySlug);
   const out = {} as Record<RatingCriterionKey, number>;
-  for (const criterion of getRatingCriteria(cat)) {
-    setSafeKey(out, criterion.key, criterion.weight);
+  const criteria = getRatingCriteria(cat);
+  for (let i = 0; i < criteria.length; i += 1) {
+    const criterion = criteria[i]!;
+    setSafeKey(out, criterion.key, normalizeZero(criterion.weight));
   }
   return out;
+}
+
+interface RemainderEntry {
+  readonly key: RatingCriterionKey;
+  readonly index: number;
+  readonly w: number;
+  readonly floor: number;
+  readonly rem: number;
+}
+
+function compareRemainderEntry(a: RemainderEntry, b: RemainderEntry): number {
+  if (b.rem !== a.rem) return b.rem - a.rem;
+  if (b.w !== a.w) return b.w - a.w;
+  return a.index - b.index;
 }
 
 /**
@@ -185,40 +472,57 @@ function largestRemainderPercent(
 ): Partial<Record<RatingCriterionKey, number>> {
   const out: Partial<Record<RatingCriterionKey, number>> = {};
   let sum = 0;
-  for (const key of orderedKeys) {
-    const w = weights[key] ?? 0;
+  for (let i = 0; i < orderedKeys.length; i += 1) {
+    const key = orderedKeys[i]!;
+    const raw = ownValue(weights, key);
+    const w = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
     if (w > 0) sum += w;
   }
   if (sum <= 0) {
-    for (const key of orderedKeys) setSafeKey(out, key, 0);
+    for (let i = 0; i < orderedKeys.length; i += 1) {
+      setSafeKey(out, orderedKeys[i]!, 0);
+    }
     return out;
   }
-  const entries = orderedKeys.map((key, index) => {
-    const w = Math.max(0, weights[key] ?? 0);
+  const entries: RemainderEntry[] = [];
+  let floorSum = 0;
+  for (let index = 0; index < orderedKeys.length; index += 1) {
+    const key = orderedKeys[index]!;
+    const raw = ownValue(weights, key);
+    const w =
+      typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : 0;
     const scaled = w * 100;
     const floor = Math.floor(scaled / sum);
     const rem = scaled % sum;
-    return { key, index, w, floor, rem };
-  });
-  let remainder = 100 - entries.reduce((acc, item) => acc + item.floor, 0);
-  const byRemainder = [...entries].sort((a, b) => {
-    if (b.rem !== a.rem) return b.rem - a.rem;
-    if (b.w !== a.w) return b.w - a.w;
-    return a.index - b.index;
-  });
+    floorSum += floor;
+    appendItem(entries, { key, index, w, floor, rem });
+  }
+  let remainder = 100 - floorSum;
+  const byRemainder: RemainderEntry[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i]!;
+    appendItem(byRemainder, item);
+    let j = byRemainder.length - 1;
+    while (j > 0 && compareRemainderEntry(byRemainder[j - 1]!, item) > 0) {
+      setOwnProperty(byRemainder, j, byRemainder[j - 1]!);
+      j -= 1;
+    }
+    setOwnProperty(byRemainder, j, item);
+  }
   const bonusKeys = new Set<RatingCriterionKey>();
-  for (let i = 0; i < byRemainder.length && remainder > 0; i++) {
+  for (let i = 0; i < byRemainder.length && remainder > 0; i += 1) {
     const candidate = byRemainder[i];
     if (candidate && candidate.w > 0) {
       bonusKeys.add(candidate.key);
       remainder -= 1;
     }
   }
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
     setSafeKey(
       out,
       entry.key,
-      entry.floor + (bonusKeys.has(entry.key) ? 1 : 0)
+      normalizeZero(entry.floor + (bonusKeys.has(entry.key) ? 1 : 0))
     );
   }
   return out;
@@ -238,31 +542,24 @@ export function normalizeCategoryWeights(
 ): NormalizedCategoryWeights {
   const cat = normalizeCategorySlugInput(categorySlug);
   const criteria = getRatingCriteria(cat);
-  const allKeys = criteria.map((c) => c.key);
-  const activeSet =
-    availableCriteria && availableCriteria.length > 0
-      ? new Set<RatingCriterionKey>(
-          availableCriteria.filter((k) => allKeys.includes(k))
-        )
-      : null;
-  const effectiveActiveKeys =
-    activeSet && activeSet.size > 0
-      ? allKeys.filter((k) => activeSet.has(k))
-      : allKeys;
+  const { keys: allKeys, keySet: allKeySet } = buildCriterionKeys(criteria);
+  const { activeKeys: effectiveActiveKeys, activeKeySet } =
+    resolveEffectiveActiveKeys(allKeys, allKeySet, availableCriteria);
 
   const defaults = defaultCategoryWeights(cat);
-  const record = isPlainObject(rawWeights) ? rawWeights : null;
+  const record = isPlainRecord(rawWeights) ? rawWeights : null;
 
   const sliderWeights = {} as Record<RatingCriterionKey, number>;
   let activeRawSum = 0;
 
   if (record) {
-    for (const criterion of criteria) {
+    for (let i = 0; i < criteria.length; i += 1) {
+      const criterion = criteria[i]!;
       const rawVal = ownValue(record, criterion.key);
       const safeVal =
         rawVal === undefined ? 0 : sanitizeSliderWeight(rawVal, 0);
       setSafeKey(sliderWeights, criterion.key, safeVal);
-      if (effectiveActiveKeys.includes(criterion.key)) {
+      if (activeKeySet.has(criterion.key)) {
         activeRawSum += safeVal;
       }
     }
@@ -270,26 +567,46 @@ export function normalizeCategoryWeights(
 
   if (!record || activeRawSum <= 0) {
     const resetNormalized = {} as Record<RatingCriterionKey, number>;
-    for (const key of allKeys) setSafeKey(resetNormalized, key, 0);
+    for (let i = 0; i < allKeys.length; i += 1) {
+      setSafeKey(resetNormalized, allKeys[i]!, 0);
+    }
     const activeShares = largestRemainderPercent(effectiveActiveKeys, defaults);
-    for (const key of effectiveActiveKeys) {
-      setSafeKey(resetNormalized, key, activeShares[key] ?? 0);
+    for (let i = 0; i < effectiveActiveKeys.length; i += 1) {
+      const key = effectiveActiveKeys[i]!;
+      const share = ownValue(activeShares, key);
+      setSafeKey(
+        resetNormalized,
+        key,
+        typeof share === 'number' && Number.isFinite(share)
+          ? normalizeZero(share)
+          : 0
+      );
     }
     return {
-      sliderWeights: { ...defaults },
+      sliderWeights: copyWeightsRecord(defaults, allKeys),
       normalizedPercent: resetNormalized,
       wasAllZeroReset: true,
     };
   }
 
   const normalizedPercent = {} as Record<RatingCriterionKey, number>;
-  for (const key of allKeys) setSafeKey(normalizedPercent, key, 0);
+  for (let i = 0; i < allKeys.length; i += 1) {
+    setSafeKey(normalizedPercent, allKeys[i]!, 0);
+  }
   const activeShares = largestRemainderPercent(
     effectiveActiveKeys,
     sliderWeights
   );
-  for (const key of effectiveActiveKeys) {
-    setSafeKey(normalizedPercent, key, activeShares[key] ?? 0);
+  for (let i = 0; i < effectiveActiveKeys.length; i += 1) {
+    const key = effectiveActiveKeys[i]!;
+    const share = ownValue(activeShares, key);
+    setSafeKey(
+      normalizedPercent,
+      key,
+      typeof share === 'number' && Number.isFinite(share)
+        ? normalizeZero(share)
+        : 0
+    );
   }
 
   return {
@@ -299,38 +616,42 @@ export function normalizeCategoryWeights(
   };
 }
 
-const PRESET_URL_ALIASES: Readonly<Record<string, UseCasePresetId>> = {
-  balanced: 'default',
-  none: 'default',
-  standard: 'default',
-  photography: 'camera',
-  photo: 'camera',
-  vlog: 'camera',
-  value_hunter: 'value',
-  best_value: 'value',
-  anc: 'commute_anc',
-  commute: 'commute_anc',
-  calls: 'calls_work',
-  meetings: 'calls_work',
-  music: 'audiophile',
-  sound: 'audiophile',
-  study: 'study_work',
-  productivity: 'study_work',
-  health: 'fitness',
-};
+const PRESET_URL_ALIASES: ReadonlyMap<string, UseCasePresetId> = new Map<
+  string,
+  UseCasePresetId
+>([
+  ['balanced', 'default'],
+  ['none', 'default'],
+  ['standard', 'default'],
+  ['photography', 'camera'],
+  ['photo', 'camera'],
+  ['vlog', 'camera'],
+  ['value_hunter', 'value'],
+  ['best_value', 'value'],
+  ['anc', 'commute_anc'],
+  ['commute', 'commute_anc'],
+  ['calls', 'calls_work'],
+  ['meetings', 'calls_work'],
+  ['music', 'audiophile'],
+  ['sound', 'audiophile'],
+  ['study', 'study_work'],
+  ['productivity', 'study_work'],
+  ['health', 'fitness'],
+]);
 
 function mapCategoryPresetAlias(
   categorySlug: string | null | undefined,
   cleaned: string
 ): string {
   if (cleaned === 'business') {
-    const cat = (categorySlug ?? '').toLowerCase().trim();
+    const cat = normalizeCategorySlugInput(categorySlug);
     if (cat === 'laptops') return 'office';
     if (cat === 'tablets') return 'study_work';
     if (cat === 'smartwatches') return 'smart_daily';
   }
-  if (ownValue(PRESET_URL_ALIASES, cleaned) !== undefined) {
-    return PRESET_URL_ALIASES[cleaned]!;
+  const aliased = PRESET_URL_ALIASES.get(cleaned);
+  if (aliased !== undefined) {
+    return aliased;
   }
   return cleaned;
 }
@@ -346,7 +667,11 @@ export function resolveCategoryPreset(
   const cat = normalizeCategorySlugInput(categorySlug);
   const presets = getRatingUseCasePresets(cat);
   const defaultPreset = presets[0]!;
-  if (typeof presetInput !== 'string' || presetInput.length > 64) {
+  if (
+    typeof presetInput !== 'string' ||
+    presetInput.length > 64 ||
+    HAS_LONE_SURROGATE_RE.test(presetInput)
+  ) {
     return defaultPreset;
   }
   const cleaned = presetInput
@@ -361,8 +686,11 @@ export function resolveCategoryPreset(
     return defaultPreset;
   }
   const targetId = mapCategoryPresetAlias(cat, cleaned);
-  const matched = presets.find((p) => p.id === targetId);
-  return matched ?? defaultPreset;
+  for (let i = 0; i < presets.length; i += 1) {
+    const preset = presets[i]!;
+    if (preset.id === targetId) return preset;
+  }
+  return defaultPreset;
 }
 
 /**
@@ -373,25 +701,35 @@ export function availableCategoryUseCasePresets(
   categorySlug: string | null | undefined,
   availableCriteria: readonly RatingCriterionKey[]
 ): RatingUseCasePreset[] {
-  if (!availableCriteria || availableCriteria.length === 0) return [];
   const cat = normalizeCategorySlugInput(categorySlug);
-  const availableSet = new Set<RatingCriterionKey>(availableCriteria);
-  const presets = getRatingUseCasePresets(cat);
   const criteria = getRatingCriteria(cat);
-  if (!criteria.some((c) => availableSet.has(c.key))) return [];
-  return presets.filter((preset) => {
-    if (preset.id === 'default') return true;
+  const { keySet: allKeySet } = buildCriterionKeys(criteria);
+  const availableSet = readOwnCriterionKeySet(availableCriteria, allKeySet);
+  if (availableSet.size === 0) return [];
+  const presets = getRatingUseCasePresets(cat);
+  const out: RatingUseCasePreset[] = [];
+  for (let i = 0; i < presets.length; i += 1) {
+    const preset = presets[i]!;
+    if (preset.id === 'default') {
+      appendItem(out, preset);
+      continue;
+    }
     let leadKey: RatingCriterionKey | null = null;
     let leadWeight = -1;
-    for (const c of criteria) {
-      const w = preset.weights[c.key] ?? 0;
+    for (let j = 0; j < criteria.length; j += 1) {
+      const c = criteria[j]!;
+      const rawW = ownValue(preset.weights, c.key);
+      const w = typeof rawW === 'number' && Number.isFinite(rawW) ? rawW : 0;
       if (w > leadWeight) {
         leadWeight = w;
         leadKey = c.key;
       }
     }
-    return leadKey !== null && availableSet.has(leadKey);
-  });
+    if (leadKey !== null && availableSet.has(leadKey)) {
+      appendItem(out, preset);
+    }
+  }
+  return out;
 }
 
 export function isDefaultCategoryWeights(
@@ -403,17 +741,12 @@ export function isDefaultCategoryWeights(
   if (mode === 'default') return true;
   const cat = normalizeCategorySlugInput(categorySlug);
   const criteria = getRatingCriteria(cat);
-  const allKeys = criteria.map((c) => c.key);
-  const activeSet =
-    availableCriteria && availableCriteria.length > 0
-      ? new Set<RatingCriterionKey>(
-          availableCriteria.filter((k) => allKeys.includes(k))
-        )
-      : null;
-  const activeKeys =
-    activeSet && activeSet.size > 0
-      ? allKeys.filter((k) => activeSet.has(k))
-      : allKeys;
+  const { keys: allKeys, keySet: allKeySet } = buildCriterionKeys(criteria);
+  const { activeKeys } = resolveEffectiveActiveKeys(
+    allKeys,
+    allKeySet,
+    availableCriteria
+  );
 
   const normalized = normalizeCategoryWeights(cat, weights, availableCriteria);
   if (normalized.wasAllZeroReset) return true;
@@ -421,14 +754,20 @@ export function isDefaultCategoryWeights(
 
   let sliderSum = 0;
   let defaultSum = 0;
-  for (const key of activeKeys) {
-    sliderSum += normalized.sliderWeights[key] ?? 0;
-    defaultSum += defaults[key] ?? 0;
+  for (let i = 0; i < activeKeys.length; i += 1) {
+    const key = activeKeys[i]!;
+    const rawW = ownValue(normalized.sliderWeights, key);
+    const rawD = ownValue(defaults, key);
+    sliderSum += typeof rawW === 'number' && Number.isFinite(rawW) ? rawW : 0;
+    defaultSum += typeof rawD === 'number' && Number.isFinite(rawD) ? rawD : 0;
   }
   if (sliderSum <= 0 || defaultSum <= 0) return true;
-  for (const key of activeKeys) {
-    const w = normalized.sliderWeights[key] ?? 0;
-    const d = defaults[key] ?? 0;
+  for (let i = 0; i < activeKeys.length; i += 1) {
+    const key = activeKeys[i]!;
+    const rawW = ownValue(normalized.sliderWeights, key);
+    const rawD = ownValue(defaults, key);
+    const w = typeof rawW === 'number' && Number.isFinite(rawW) ? rawW : 0;
+    const d = typeof rawD === 'number' && Number.isFinite(rawD) ? rawD : 0;
     if (w * defaultSum !== d * sliderSum) {
       return false;
     }
@@ -448,13 +787,12 @@ export function serializeWeightsParam(
 ): string {
   const cat = normalizeCategorySlugInput(categorySlug);
   const criteria = getRatingCriteria(cat);
-  const allKeys = criteria.map((c) => c.key);
-  const activeSet =
-    availableCriteria && availableCriteria.length > 0
-      ? new Set<RatingCriterionKey>(
-          availableCriteria.filter((k) => allKeys.includes(k))
-        )
-      : null;
+  const { keys: allKeys, keySet: allKeySet } = buildCriterionKeys(criteria);
+  const { activeKeySet, hasExplicitFilter } = resolveEffectiveActiveKeys(
+    allKeys,
+    allKeySet,
+    availableCriteria
+  );
   const normalized = normalizeCategoryWeights(
     cat,
     rawWeights,
@@ -462,16 +800,39 @@ export function serializeWeightsParam(
   );
   if (normalized.wasAllZeroReset) return '';
   const parts: string[] = [];
-  for (const criterion of criteria) {
-    if (activeSet && activeSet.size > 0 && !activeSet.has(criterion.key)) {
+  for (let i = 0; i < criteria.length; i += 1) {
+    const criterion = criteria[i]!;
+    if (hasExplicitFilter && !activeKeySet.has(criterion.key)) {
       continue;
     }
-    const weight = normalized.sliderWeights[criterion.key] ?? 0;
+    const rawWeight = ownValue(normalized.sliderWeights, criterion.key);
+    const weight =
+      typeof rawWeight === 'number' && Number.isFinite(rawWeight)
+        ? normalizeZero(rawWeight)
+        : 0;
     if (weight > 0) {
-      parts.push(`${criterion.key}:${weight}`);
+      appendItem(parts, `${criterion.key}:${weight}`);
     }
   }
   return parts.join(',');
+}
+
+function legacyKeyToCanonical(
+  cat: string,
+  validKeys: ReadonlySet<RatingCriterionKey>,
+  key: string
+): RatingCriterionKey | null {
+  if (key === 'screen') {
+    return cat === 'earbuds'
+      ? 'sound'
+      : validKeys.has('display')
+        ? 'display'
+        : null;
+  }
+  if (isRatingCriterionKey(key) && validKeys.has(key)) {
+    return key;
+  }
+  return null;
 }
 
 /**
@@ -483,39 +844,32 @@ export function parseWeightsParam(
   categorySlug: string | null | undefined,
   rawParam: unknown
 ): Record<RatingCriterionKey, number> | null {
-  if (typeof rawParam !== 'string' || rawParam.length > MAX_QUERY_PARAM_LEN) {
+  if (
+    typeof rawParam !== 'string' ||
+    rawParam.length > MAX_QUERY_PARAM_LEN ||
+    HAS_CONTROL_CHAR_RE.test(rawParam) ||
+    HAS_LONE_SURROGATE_RE.test(rawParam)
+  ) {
     return null;
   }
-  if (/\p{Cc}/u.test(rawParam)) return null;
   const trimmed = rawParam.trim();
   if (!trimmed || trimmed.length > MAX_QUERY_PARAM_LEN) return null;
 
   const cat = normalizeCategorySlugInput(categorySlug);
   const criteria = getRatingCriteria(cat);
-  const validKeys = new Set<RatingCriterionKey>(criteria.map((c) => c.key));
-  const legacyKeyToCanonical = (key: string): RatingCriterionKey | null => {
-    if (key === 'screen') {
-      return cat === 'earbuds'
-        ? 'sound'
-        : validKeys.has('display')
-          ? 'display'
-          : null;
-    }
-    if (isRatingCriterionKey(key) && validKeys.has(key)) {
-      return key;
-    }
-    return null;
-  };
+  const { keySet: validKeys } = buildCriterionKeys(criteria);
 
   const tokens = trimmed.split(',');
   if (tokens.length === 0 || tokens.length > MAX_WEIGHT_TOKENS) return null;
 
   const parsed = {} as Record<RatingCriterionKey, number>;
-  for (const c of criteria) setSafeKey(parsed, c.key, 0);
+  for (let i = 0; i < criteria.length; i += 1) {
+    setSafeKey(parsed, criteria[i]!.key, 0);
+  }
   const seenKeys = new Set<RatingCriterionKey>();
 
-  for (const rawToken of tokens) {
-    const token = rawToken.trim();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!.trim();
     if (!token) return null;
     const colonIdx = token.indexOf(':');
     if (colonIdx <= 0 || token.indexOf(':', colonIdx + 1) !== -1) {
@@ -526,7 +880,7 @@ export function parseWeightsParam(
     if (!rawKey || UNSAFE_OBJECT_KEYS.has(rawKey)) {
       return null;
     }
-    const canonicalKey = legacyKeyToCanonical(rawKey);
+    const canonicalKey = legacyKeyToCanonical(cat, validKeys, rawKey);
     if (!canonicalKey || seenKeys.has(canonicalKey)) {
       return null;
     }
@@ -539,8 +893,11 @@ export function parseWeightsParam(
   }
 
   let finalPositiveSum = 0;
-  for (const c of criteria) {
-    finalPositiveSum += parsed[c.key] ?? 0;
+  for (let i = 0; i < criteria.length; i += 1) {
+    const val = ownValue(parsed, criteria[i]!.key);
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      finalPositiveSum += val;
+    }
   }
   if (seenKeys.size === 0 || finalPositiveSum <= 0) {
     return null;
@@ -555,24 +912,45 @@ type SearchParamsInput =
   | null
   | undefined;
 
+function isUrlSearchParams(value: unknown): value is URLSearchParams {
+  try {
+    return value instanceof URLSearchParams;
+  } catch {
+    return false;
+  }
+}
+
 function readFirstSearchParam(
   input: SearchParamsInput,
   key: 'preset' | 'weights'
 ): string | undefined {
   if (!input) return undefined;
   if (typeof input === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(input)) return undefined;
     const q = input.startsWith('?') ? input.slice(1) : input;
     if (q.length > 2048) return undefined;
     const sp = new URLSearchParams(q);
-    return sp.get(key) ?? undefined;
+    const val = sp.get(key);
+    return val !== null && !HAS_LONE_SURROGATE_RE.test(val) ? val : undefined;
   }
-  if (input instanceof URLSearchParams) {
-    return input.get(key) ?? undefined;
+  if (isUrlSearchParams(input)) {
+    try {
+      const val = input.get(key);
+      return typeof val === 'string' && !HAS_LONE_SURROGATE_RE.test(val)
+        ? val
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
-  if (isPlainObject(input)) {
+  if (isPlainRecord(input)) {
     const v = ownValue(input, key);
-    if (typeof v === 'string') return v;
-    if (Array.isArray(v) && typeof v[0] === 'string') return v[0];
+    if (typeof v === 'string') {
+      return HAS_LONE_SURROGATE_RE.test(v) ? undefined : v;
+    }
+    if (safeIsArray(v)) {
+      return readFirstOwnString(v);
+    }
   }
   return undefined;
 }
@@ -587,26 +965,27 @@ export function parseUseCaseWeightsFromParams(
   params: SearchParamsInput,
   availableCriteria?: readonly RatingCriterionKey[]
 ): ParsedUseCaseUrlState {
+  const cat = normalizeCategorySlugInput(categorySlug);
   const rawWeights = readFirstSearchParam(params, 'weights');
   if (rawWeights !== undefined && rawWeights.trim() !== '') {
-    const parsedWeights = parseWeightsParam(categorySlug, rawWeights);
+    const parsedWeights = parseWeightsParam(cat, rawWeights);
     if (parsedWeights) {
       const normalized = normalizeCategoryWeights(
-        categorySlug,
+        cat,
         parsedWeights,
         availableCriteria
       );
       if (!normalized.wasAllZeroReset) {
         const isDef = isDefaultCategoryWeights(
-          categorySlug,
+          cat,
           'custom',
           normalized.sliderWeights,
           availableCriteria
         );
         if (isDef) {
           const defNorm = normalizeCategoryWeights(
-            categorySlug,
-            defaultCategoryWeights(categorySlug),
+            cat,
+            defaultCategoryWeights(cat),
             availableCriteria
           );
           return {
@@ -626,18 +1005,23 @@ export function parseUseCaseWeightsFromParams(
 
   const rawPreset = readFirstSearchParam(params, 'preset');
   if (rawPreset !== undefined && rawPreset.trim() !== '') {
-    const preset = resolveCategoryPreset(categorySlug, rawPreset);
-    const allowed =
-      availableCriteria && availableCriteria.length > 0
-        ? availableCategoryUseCasePresets(categorySlug, availableCriteria).some(
-            (p) => p.id === preset.id
-          )
-        : true;
-    const effectivePreset = allowed
-      ? preset
-      : getRatingUseCasePresets(categorySlug)[0]!;
+    const preset = resolveCategoryPreset(cat, rawPreset);
+    const hasAvailableCriteria =
+      safeIsArray(availableCriteria) && safeArrayLength(availableCriteria) > 0;
+    let allowed = true;
+    if (hasAvailableCriteria) {
+      const offered = availableCategoryUseCasePresets(cat, availableCriteria);
+      allowed = false;
+      for (let i = 0; i < offered.length; i += 1) {
+        if (offered[i]!.id === preset.id) {
+          allowed = true;
+          break;
+        }
+      }
+    }
+    const effectivePreset = allowed ? preset : getRatingUseCasePresets(cat)[0]!;
     const normalized = normalizeCategoryWeights(
-      categorySlug,
+      cat,
       effectivePreset.weights,
       availableCriteria
     );
@@ -649,8 +1033,8 @@ export function parseUseCaseWeightsFromParams(
   }
 
   const defNorm = normalizeCategoryWeights(
-    categorySlug,
-    defaultCategoryWeights(categorySlug),
+    cat,
+    defaultCategoryWeights(cat),
     availableCriteria
   );
   return {
@@ -671,9 +1055,13 @@ export function mergeUseCaseQueryIntoSearch(
   weights: unknown,
   availableCriteria?: readonly RatingCriterionKey[]
 ): string {
-  const cleanSearch = currentSearch.startsWith('?')
-    ? currentSearch.slice(1)
-    : currentSearch;
+  const safeSearch =
+    typeof currentSearch === 'string'
+      ? currentSearch.replace(LONE_SURROGATE_RE, '')
+      : '';
+  const cleanSearch = safeSearch.startsWith('?')
+    ? safeSearch.slice(1)
+    : safeSearch;
   const params = new URLSearchParams(cleanSearch);
   params.delete('preset');
   params.delete('weights');
@@ -689,7 +1077,10 @@ export function mergeUseCaseQueryIntoSearch(
       );
       if (encoded) params.set('weights', encoded);
     } else {
-      params.set('preset', mode);
+      const resolved = resolveCategoryPreset(categorySlug, mode);
+      if (resolved.id !== 'default') {
+        params.set('preset', resolved.id);
+      }
     }
   }
 
@@ -699,16 +1090,18 @@ export function mergeUseCaseQueryIntoSearch(
 
 function toSafePositiveNumber(raw: unknown): number {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    return Number.isFinite(raw) && raw > 0 ? normalizeZero(raw) : 0;
   }
   if (typeof raw === 'string') {
-    if (/\p{Cc}/u.test(raw)) return 0;
+    if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+      return 0;
+    }
     const cleaned = raw.trim();
     if (!cleaned || cleaned.length > 32 || HEX_BIN_OCT_RE.test(cleaned)) {
       return 0;
     }
     const n = Number(cleaned);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    return Number.isFinite(n) && n > 0 ? normalizeZero(n) : 0;
   }
   return 0;
 }
@@ -744,32 +1137,52 @@ function legacyAliasesForCriterion(
 function legacyBreakdownFallback(
   categorySlug: string,
   key: RatingCriterionKey,
-  breakdown: LeaderboardCriteriaBreakdown | null | undefined
+  breakdown: unknown
 ): number | null {
-  if (!breakdown || !isPlainObject(breakdown)) return null;
+  if (!isPlainRecord(breakdown)) return null;
   let candidate: unknown;
   if (key === 'display' && categorySlug !== 'earbuds') {
-    candidate = breakdown.screen;
+    candidate = ownValue(breakdown, 'screen');
   } else if (key === 'sound' && categorySlug === 'earbuds') {
-    candidate = breakdown.screen;
+    candidate = ownValue(breakdown, 'screen');
   } else if (key === 'anc' && categorySlug === 'earbuds') {
-    candidate = breakdown.camera;
+    candidate = ownValue(breakdown, 'camera');
   } else if (
     key === 'performance' &&
     (categorySlug === 'smartphones' ||
       categorySlug === 'tablets' ||
       categorySlug === 'laptops')
   ) {
-    candidate = breakdown.performance;
+    candidate = ownValue(breakdown, 'performance');
   } else if (key === 'camera' && categorySlug === 'smartphones') {
-    candidate = breakdown.camera;
+    candidate = ownValue(breakdown, 'camera');
   } else if (key === 'battery') {
-    candidate = breakdown.battery;
+    candidate = ownValue(breakdown, 'battery');
   } else if (key === 'value') {
-    candidate = breakdown.value;
+    candidate = ownValue(breakdown, 'value');
   }
   const n = toSafePositiveNumber(candidate);
   return n > 0 && n <= 5 ? n : null;
+}
+
+function readCommunityCriterionScore(
+  community: unknown,
+  key: string,
+  minWriters: number
+): number | null {
+  const entry = ownValue(community, key);
+  if (!isPlainRecord(entry)) return null;
+  const writers = toSafePositiveNumber(ownValue(entry, 'writers'));
+  const score = toSafePositiveNumber(ownValue(entry, 'score'));
+  return writers >= minWriters && score > 0 && score <= 5 ? score : null;
+}
+
+function readExpertCriterionScore(expert: unknown, key: string): number | null {
+  const v = toSafePositiveNumber(ownValue(expert, key));
+  if (v > 0 && v <= 10) {
+    return normalizeZero(roundScore(Math.min(5, v > 5 ? v / 2 : v), 2));
+  }
+  return null;
 }
 
 /**
@@ -783,59 +1196,69 @@ export function extractCategoryCriteriaScores(
   minWriters: number = CRITERION_RANK_WRITERS,
   fallbackBreakdown?: LeaderboardCriteriaBreakdown | null
 ): Record<RatingCriterionKey, number | null> {
-  const safeProduct = isPlainObject(product) ? product : {};
+  const safeProduct = isPlainRecord(product) ? product : null;
   const effectiveMinWriters = Math.max(
     1,
-    Number.isFinite(minWriters) ? minWriters : CRITERION_RANK_WRITERS
+    typeof minWriters === 'number' && Number.isFinite(minWriters)
+      ? minWriters
+      : CRITERION_RANK_WRITERS
   );
-  const resolvedCat =
-    typeof categorySlug === 'string' && categorySlug.trim()
-      ? normalizeCategorySlugInput(categorySlug)
-      : normalizeCategorySlugInput(
-          getMasterProductCategorySlug(safeProduct as MasterProduct)
+  let resolvedCat: string;
+  if (
+    typeof categorySlug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(categorySlug) &&
+    categorySlug.trim()
+  ) {
+    resolvedCat = normalizeCategorySlugInput(categorySlug);
+  } else {
+    let inferred = 'smartphones';
+    if (safeProduct) {
+      try {
+        inferred = getMasterProductCategorySlug(
+          toSafeProductSnapshot(safeProduct)
         );
-  const community = isPlainObject(safeProduct.criteria_scores)
-    ? safeProduct.criteria_scores
-    : {};
-  const expert = isPlainObject(safeProduct.expert_criteria_scores)
-    ? safeProduct.expert_criteria_scores
-    : {};
-
-  const readCommunity = (k: string): number | null => {
-    const entry = ownValue(community, k);
-    if (!isPlainObject(entry)) return null;
-    const writers = toSafePositiveNumber(ownValue(entry, 'writers'));
-    const score = toSafePositiveNumber(ownValue(entry, 'score'));
-    return writers >= effectiveMinWriters && score > 0 && score <= 5
-      ? score
-      : null;
-  };
-
-  const readExpert = (k: string): number | null => {
-    const v = toSafePositiveNumber(ownValue(expert, k));
-    if (v > 0 && v <= 10) {
-      return roundScore(Math.min(5, v > 5 ? v / 2 : v), 2);
-    }
-    return null;
-  };
-
-  const out = {} as Record<RatingCriterionKey, number | null>;
-  for (const criterion of getRatingCriteria(resolvedCat)) {
-    const keysToTry = [
-      criterion.key,
-      ...legacyAliasesForCriterion(resolvedCat, criterion.key),
-    ];
-    let resolvedScore: number | null = null;
-    for (const k of keysToTry) {
-      const comm = readCommunity(k);
-      if (comm !== null) {
-        resolvedScore = comm;
-        break;
+      } catch {
+        inferred = 'smartphones';
       }
     }
-    if (resolvedScore === null) {
-      for (const k of keysToTry) {
-        const exp = readExpert(k);
+    resolvedCat = normalizeCategorySlugInput(inferred);
+  }
+  const rawCommunity = safeProduct
+    ? ownValue(safeProduct, 'criteria_scores')
+    : undefined;
+  const community = isPlainRecord(rawCommunity) ? rawCommunity : null;
+  const rawExpert = safeProduct
+    ? ownValue(safeProduct, 'expert_criteria_scores')
+    : undefined;
+  const expert = isPlainRecord(rawExpert) ? rawExpert : null;
+
+  const out = {} as Record<RatingCriterionKey, number | null>;
+  const criteria = getRatingCriteria(resolvedCat);
+  for (let i = 0; i < criteria.length; i += 1) {
+    const criterion = criteria[i]!;
+    const keysToTry: string[] = [];
+    appendItem(keysToTry, criterion.key);
+    const aliases = legacyAliasesForCriterion(resolvedCat, criterion.key);
+    for (let j = 0; j < aliases.length; j += 1) {
+      appendItem(keysToTry, aliases[j]!);
+    }
+    let resolvedScore: number | null = null;
+    if (community) {
+      for (let j = 0; j < keysToTry.length; j += 1) {
+        const comm = readCommunityCriterionScore(
+          community,
+          keysToTry[j]!,
+          effectiveMinWriters
+        );
+        if (comm !== null) {
+          resolvedScore = comm;
+          break;
+        }
+      }
+    }
+    if (resolvedScore === null && expert) {
+      for (let j = 0; j < keysToTry.length; j += 1) {
+        const exp = readExpertCriterionScore(expert, keysToTry[j]!);
         if (exp !== null) {
           resolvedScore = exp;
           break;
@@ -869,23 +1292,55 @@ export function scoredCategoryCriteriaForProducts(
   const cat = normalizeCategorySlugInput(categorySlug);
   const criteria = getRatingCriteria(cat);
   const scored = new Set<RatingCriterionKey>();
-  for (const entry of items) {
-    if (!entry) continue;
-    const map = extractCategoryCriteriaScores(
-      entry.product,
-      cat,
-      minWriters,
-      entry.rankCriteria
-    );
-    for (const c of criteria) {
-      const val = map[c.key];
-      if (typeof val === 'number' && val > 0) {
-        scored.add(c.key);
+  if (safeIsArray(items)) {
+    const length = safeArrayLength(items);
+    if (length > 0) {
+      let keys: string[] = [];
+      try {
+        keys = Object.keys(items);
+      } catch {
+        keys = [];
+      }
+      let scanned = 0;
+      for (let i = 0; i < keys.length && scanned < MAX_PRODUCTS_SCAN; i += 1) {
+        const key = keys[i]!;
+        if (!isArrayIndexKey(key, length)) continue;
+        scanned += 1;
+        let entry: unknown;
+        try {
+          if (!Object.hasOwn(items, key)) continue;
+          entry = items[Number(key)];
+        } catch {
+          continue;
+        }
+        if (!isPlainRecord(entry)) continue;
+        const map = extractCategoryCriteriaScores(
+          ownValue(entry, 'product') as
+            Partial<MasterProduct> | null | undefined,
+          cat,
+          minWriters,
+          ownValue(entry, 'rankCriteria') as
+            LeaderboardCriteriaBreakdown | null | undefined
+        );
+        for (let j = 0; j < criteria.length; j += 1) {
+          const c = criteria[j]!;
+          const val = ownValue(map, c.key);
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            scored.add(c.key);
+          }
+        }
+        if (scored.size === criteria.length) break;
       }
     }
-    if (scored.size === criteria.length) break;
   }
-  return criteria.map((c) => c.key).filter((k) => scored.has(k));
+  const out: RatingCriterionKey[] = [];
+  for (let i = 0; i < criteria.length; i += 1) {
+    const key = criteria[i]!.key;
+    if (scored.has(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
 }
 
 /**
@@ -897,9 +1352,26 @@ export function sharedCategoryCriteriaForPair(
   scoresA: CategoryCriteriaScores,
   scoresB: CategoryCriteriaScores
 ): RatingCriterionKey[] {
-  return getRatingCriteria(normalizeCategorySlugInput(categorySlug))
-    .map((c) => c.key)
-    .filter((k) => (scoresA?.[k] ?? 0) > 0 && (scoresB?.[k] ?? 0) > 0);
+  const criteria = getRatingCriteria(normalizeCategorySlugInput(categorySlug));
+  const out: RatingCriterionKey[] = [];
+  for (let i = 0; i < criteria.length; i += 1) {
+    const key = criteria[i]!.key;
+    const rawA = ownValue(scoresA, key);
+    const rawB = ownValue(scoresB, key);
+    if (
+      typeof rawA === 'number' &&
+      Number.isFinite(rawA) &&
+      rawA > 0 &&
+      rawA <= 5 &&
+      typeof rawB === 'number' &&
+      Number.isFinite(rawB) &&
+      rawB > 0 &&
+      rawB <= 5
+    ) {
+      appendItem(out, key);
+    }
+  }
+  return out;
 }
 
 /**
@@ -923,29 +1395,51 @@ export function computeCustomWeightedScore5(
 ): CustomWeightedScoreResult {
   const cat = normalizeCategorySlugInput(categorySlug);
   const criteria = getRatingCriteria(cat);
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawOnlyCriteria = safeOptions
+    ? ownValue(safeOptions, 'onlyCriteria')
+    : undefined;
   const allowedSet =
-    options?.onlyCriteria !== undefined
-      ? new Set<RatingCriterionKey>(options.onlyCriteria)
+    rawOnlyCriteria !== undefined
+      ? readOwnCriterionKeySet(rawOnlyCriteria)
       : null;
-  const candidateCriteria: readonly RatingCriterion[] = allowedSet
-    ? criteria.filter((c) => allowedSet.has(c.key))
-    : criteria;
+  const candidateCriteria: RatingCriterion[] = [];
+  for (let i = 0; i < criteria.length; i += 1) {
+    const criterion = criteria[i]!;
+    if (!allowedSet || allowedSet.has(criterion.key)) {
+      appendItem(candidateCriteria, criterion);
+    }
+  }
 
-  const rawOfficial =
-    options?.officialScore5 !== undefined
-      ? options.officialScore5
-      : options?.product
-        ? resolveCompareEffectiveUserRating(options.product as MasterProduct)
-        : 0;
+  const rawOptOfficial = safeOptions
+    ? ownValue(safeOptions, 'officialScore5')
+    : undefined;
+  const rawOptProduct = safeOptions
+    ? ownValue(safeOptions, 'product')
+    : undefined;
+  let rawOfficial: unknown = 0;
+  if (rawOptOfficial !== undefined) {
+    rawOfficial = rawOptOfficial;
+  } else if (isPlainRecord(rawOptProduct)) {
+    try {
+      rawOfficial = resolveCompareEffectiveUserRating(
+        toSafeProductSnapshot(rawOptProduct)
+      );
+    } catch {
+      rawOfficial = 0;
+    }
+  }
   const officialScore5 =
     typeof rawOfficial === 'number' &&
     Number.isFinite(rawOfficial) &&
     rawOfficial > 0
-      ? Math.min(5, rawOfficial)
+      ? normalizeZero(Math.min(5, rawOfficial))
       : 0;
-  const displayedOfficialScore5 = displayedScore5(officialScore5);
+  const displayedOfficialScore5 = normalizeZero(
+    displayedScore5(officialScore5)
+  );
 
-  if (candidateCriteria.length === 0 || !isPlainObject(rawWeights)) {
+  if (candidateCriteria.length === 0 || !isPlainRecord(rawWeights)) {
     return {
       customScore5: null,
       displayedCustomScore5: null,
@@ -957,7 +1451,10 @@ export function computeCustomWeightedScore5(
     };
   }
 
-  const candidateKeys = candidateCriteria.map((c) => c.key);
+  const candidateKeys: RatingCriterionKey[] = [];
+  for (let i = 0; i < candidateCriteria.length; i += 1) {
+    appendItem(candidateKeys, candidateCriteria[i]!.key);
+  }
   const normalized = normalizeCategoryWeights(cat, rawWeights, candidateKeys);
   if (normalized.wasAllZeroReset) {
     return {
@@ -971,16 +1468,23 @@ export function computeCustomWeightedScore5(
     };
   }
 
-  const safeScores = isPlainObject(criteriaScores) ? criteriaScores : {};
+  const safeScores = isPlainRecord(criteriaScores) ? criteriaScores : null;
 
   let weightedSum = 0;
   let weightSum = 0;
   const contributingKeys: RatingCriterionKey[] = [];
   const contributingWeights: Record<string, number> = {};
 
-  for (const criterion of candidateCriteria) {
-    const rawScore = ownValue(safeScores, criterion.key);
-    const weight = normalized.sliderWeights[criterion.key] ?? 0;
+  for (let i = 0; i < candidateCriteria.length; i += 1) {
+    const criterion = candidateCriteria[i]!;
+    const rawScore = safeScores
+      ? ownValue(safeScores, criterion.key)
+      : undefined;
+    const rawWeight = ownValue(normalized.sliderWeights, criterion.key);
+    const weight =
+      typeof rawWeight === 'number' && Number.isFinite(rawWeight)
+        ? rawWeight
+        : 0;
     if (
       typeof rawScore !== 'number' ||
       !Number.isFinite(rawScore) ||
@@ -992,8 +1496,8 @@ export function computeCustomWeightedScore5(
     }
     weightedSum += rawScore * weight;
     weightSum += weight;
-    contributingKeys.push(criterion.key);
-    contributingWeights[criterion.key] = weight;
+    appendItem(contributingKeys, criterion.key);
+    setSafeKey(contributingWeights, criterion.key, weight);
   }
 
   if (weightSum <= 0) {
@@ -1008,8 +1512,10 @@ export function computeCustomWeightedScore5(
     };
   }
 
-  const customScore5 = Math.min(5, roundScore(weightedSum / weightSum, 2));
-  const displayedCustomScore5 = displayedScore5(customScore5);
+  const customScore5 = normalizeZero(
+    Math.min(5, roundScore(weightedSum / weightSum, 2))
+  );
+  const displayedCustomScore5 = normalizeZero(displayedScore5(customScore5));
   const effectiveSharesPercent = largestRemainderPercent(
     contributingKeys,
     contributingWeights
@@ -1038,21 +1544,32 @@ export function formatNormalizedWeightSummary(
   availableCriteria?: readonly RatingCriterionKey[]
 ): string {
   const cat = normalizeCategorySlugInput(categorySlug);
-  const allowed =
-    availableCriteria && availableCriteria.length > 0
-      ? new Set<RatingCriterionKey>(availableCriteria)
-      : null;
+  const safeLocale =
+    typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
+      ? locale
+      : undefined;
+  const criteria = getRatingCriteria(cat);
+  const { keySet: allKeySet } = buildCriterionKeys(criteria);
+  const allowed = readOwnCriterionKeySet(availableCriteria, allKeySet);
+  const hasFilter = allowed.size > 0;
   const parts: string[] = [];
-  for (const criterion of getRatingCriteria(cat)) {
-    if (allowed && !allowed.has(criterion.key)) continue;
-    const pct = normalizedPercent[criterion.key] ?? 0;
+  for (let i = 0; i < criteria.length; i += 1) {
+    const criterion = criteria[i]!;
+    if (hasFilter && !allowed.has(criterion.key)) continue;
+    const rawPct = ownValue(normalizedPercent, criterion.key);
+    const pct =
+      typeof rawPct === 'number' && Number.isFinite(rawPct)
+        ? normalizeZero(rawPct)
+        : 0;
     if (pct <= 0) continue;
+    const rawCustomLabel = ownValue(criterionLabels, criterion.key);
     const label =
-      (criterionLabels &&
-      Object.prototype.hasOwnProperty.call(criterionLabels, criterion.key)
-        ? criterionLabels[criterion.key]
-        : undefined) || getRatingCriterionLabel(criterion, locale);
-    parts.push(`${label} ${formatPercent(pct, locale)}`);
+      (typeof rawCustomLabel === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(rawCustomLabel) &&
+      rawCustomLabel.trim()
+        ? rawCustomLabel
+        : undefined) || getRatingCriterionLabel(criterion, safeLocale);
+    appendItem(parts, `${label} ${formatPercent(pct, safeLocale)}`);
   }
   return parts.join(' · ');
 }
@@ -1064,16 +1581,41 @@ export function resolveLocalizedPresetName(
   presetLabels?: Readonly<Partial<Record<UseCasePresetId, string>>>,
   customLabel = 'Custom'
 ): string {
-  if (mode === 'custom') return customLabel;
+  const safeCustomLabel =
+    typeof customLabel === 'string'
+      ? customLabel.replace(LONE_SURROGATE_RE, '')
+      : 'Custom';
+  if (mode === 'custom') return safeCustomLabel;
   if (
-    presetLabels &&
-    Object.prototype.hasOwnProperty.call(presetLabels, mode)
+    typeof mode === 'string' &&
+    !UNSAFE_OBJECT_KEYS.has(mode) &&
+    !HAS_LONE_SURROGATE_RE.test(mode)
   ) {
-    const fromCopy = presetLabels[mode];
-    if (typeof fromCopy === 'string' && fromCopy.trim()) return fromCopy;
+    const fromCopy = ownValue(presetLabels, mode);
+    if (
+      typeof fromCopy === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(fromCopy) &&
+      fromCopy.trim()
+    ) {
+      return fromCopy;
+    }
   }
+  const safeLocale =
+    typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
+      ? locale
+      : undefined;
   const preset = resolveCategoryPreset(categorySlug, mode);
-  return getRatingUseCasePresetLabel(preset, locale);
+  return getRatingUseCasePresetLabel(preset, safeLocale);
+}
+
+function readNormWeight(
+  norm: Readonly<Record<RatingCriterionKey, number>>,
+  key: RatingCriterionKey
+): number {
+  const raw = ownValue(norm, key);
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? normalizeZero(raw)
+    : 0;
 }
 
 /**
@@ -1096,70 +1638,83 @@ export function toLegacyCriteriaWeights(
     return {
       screen: 0,
       performance:
-        (norm.comfort ?? 0) + (norm.calls ?? 0) + (norm.connectivity ?? 0),
-      camera: (norm.sound ?? 0) + (norm.anc ?? 0),
-      battery: norm.battery ?? 0,
-      value: norm.value ?? 0,
+        readNormWeight(norm, 'comfort') +
+        readNormWeight(norm, 'calls') +
+        readNormWeight(norm, 'connectivity'),
+      camera: readNormWeight(norm, 'sound') + readNormWeight(norm, 'anc'),
+      battery: readNormWeight(norm, 'battery'),
+      value: readNormWeight(norm, 'value'),
     };
   }
   if (cat === 'smartwatches') {
     return {
-      screen: (norm.display ?? 0) + (norm.design ?? 0),
-      performance: norm.apps ?? 0,
-      camera: norm.health ?? 0,
-      battery: norm.battery ?? 0,
-      value: norm.value ?? 0,
+      screen: readNormWeight(norm, 'display') + readNormWeight(norm, 'design'),
+      performance: readNormWeight(norm, 'apps'),
+      camera: readNormWeight(norm, 'health'),
+      battery: readNormWeight(norm, 'battery'),
+      value: readNormWeight(norm, 'value'),
     };
   }
   if (cat === 'laptops') {
     return {
-      screen: (norm.display ?? 0) + (norm.design ?? 0) + (norm.keyboard ?? 0),
+      screen:
+        readNormWeight(norm, 'display') +
+        readNormWeight(norm, 'design') +
+        readNormWeight(norm, 'keyboard'),
       performance:
-        (norm.performance ?? 0) +
-        (norm.thermals ?? 0) +
-        (norm.connectivity ?? 0),
+        readNormWeight(norm, 'performance') +
+        readNormWeight(norm, 'thermals') +
+        readNormWeight(norm, 'connectivity'),
       camera: 0,
-      battery: norm.battery ?? 0,
-      value: norm.value ?? 0,
+      battery: readNormWeight(norm, 'battery'),
+      value: readNormWeight(norm, 'value'),
     };
   }
   if (cat === 'tablets') {
     return {
-      screen: (norm.display ?? 0) + (norm.design ?? 0),
-      performance: (norm.performance ?? 0) + (norm.software ?? 0),
-      camera: (norm.sound ?? 0) + (norm.camera ?? 0),
-      battery: norm.battery ?? 0,
-      value: norm.value ?? 0,
+      screen: readNormWeight(norm, 'display') + readNormWeight(norm, 'design'),
+      performance:
+        readNormWeight(norm, 'performance') + readNormWeight(norm, 'software'),
+      camera: readNormWeight(norm, 'sound') + readNormWeight(norm, 'camera'),
+      battery: readNormWeight(norm, 'battery'),
+      value: readNormWeight(norm, 'value'),
     };
   }
   // Criteria v7 (DOS/Rate#2065): every criterion lands in one of the buckets,
   // so the legacy weights still add up to 100.
   if (cat === 'tvs') {
     return {
-      screen: (norm.display ?? 0) + (norm.design ?? 0),
+      screen: readNormWeight(norm, 'display') + readNormWeight(norm, 'design'),
       performance:
-        (norm.software ?? 0) + (norm.gaming ?? 0) + (norm.connectivity ?? 0),
-      camera: norm.sound ?? 0,
+        readNormWeight(norm, 'software') +
+        readNormWeight(norm, 'gaming') +
+        readNormWeight(norm, 'connectivity'),
+      camera: readNormWeight(norm, 'sound'),
       battery: 0,
-      value: norm.value ?? 0,
+      value: readNormWeight(norm, 'value'),
     };
   }
   if (cat === 'monitors') {
     return {
-      screen: (norm.color ?? 0) + (norm.brightness ?? 0) + (norm.design ?? 0),
-      performance: (norm.response_time ?? 0) + (norm.connectivity ?? 0),
+      screen:
+        readNormWeight(norm, 'color') +
+        readNormWeight(norm, 'brightness') +
+        readNormWeight(norm, 'design'),
+      performance:
+        readNormWeight(norm, 'response_time') +
+        readNormWeight(norm, 'connectivity'),
       camera: 0,
       battery: 0,
-      value: norm.value ?? 0,
+      value: readNormWeight(norm, 'value'),
     };
   }
   if (cat === 'cameras') {
     return {
-      screen: norm.design ?? 0,
-      performance: norm.performance ?? 0,
-      camera: (norm.camera ?? 0) + (norm.video ?? 0),
-      battery: norm.battery ?? 0,
-      value: norm.value ?? 0,
+      screen: readNormWeight(norm, 'design'),
+      performance: readNormWeight(norm, 'performance'),
+      camera: readNormWeight(norm, 'camera') + readNormWeight(norm, 'video'),
+      battery: readNormWeight(norm, 'battery'),
+      value: readNormWeight(norm, 'value'),
     };
   }
   // Criteria v8 (DOS/Rate#2070 & #2082): map all non-electronics and Real Estate
@@ -1167,79 +1722,82 @@ export function toLegacyCriteriaWeights(
   // weights always sum to 100.
   return {
     screen:
-      (norm.display ?? 0) +
-      (norm.design ?? 0) +
-      (norm.ambiance ?? 0) +
-      (norm.room_quality ?? 0) +
-      (norm.cleanliness ?? 0) +
-      (norm.hygiene ?? 0) +
-      (norm.packaging ?? 0) +
-      (norm.skin_feel ?? 0) +
-      (norm.comfort ?? 0) +
-      (norm.safety ?? 0) +
-      (norm.build_quality ?? 0) +
-      (norm.amenities ?? 0) +
-      (norm.handover_quality ?? 0) +
-      (norm.structural_quality ?? 0) +
-      (norm.finishing_me ?? 0) +
-      (norm.security_hygiene ?? 0) +
-      (norm.consistency ?? 0),
+      readNormWeight(norm, 'display') +
+      readNormWeight(norm, 'design') +
+      readNormWeight(norm, 'ambiance') +
+      readNormWeight(norm, 'room_quality') +
+      readNormWeight(norm, 'cleanliness') +
+      readNormWeight(norm, 'hygiene') +
+      readNormWeight(norm, 'packaging') +
+      readNormWeight(norm, 'skin_feel') +
+      readNormWeight(norm, 'comfort') +
+      readNormWeight(norm, 'safety') +
+      readNormWeight(norm, 'build_quality') +
+      readNormWeight(norm, 'amenities') +
+      readNormWeight(norm, 'handover_quality') +
+      readNormWeight(norm, 'structural_quality') +
+      readNormWeight(norm, 'finishing_me') +
+      readNormWeight(norm, 'security_hygiene') +
+      readNormWeight(norm, 'consistency'),
     performance:
-      (norm.performance ?? 0) +
-      (norm.software ?? 0) +
-      (norm.cooling ?? 0) +
-      (norm.capacity ?? 0) +
-      (norm.wash_quality ?? 0) +
-      (norm.filtration ?? 0) +
-      (norm.noise ?? 0) +
-      (norm.features ?? 0) +
-      (norm.ease_of_use ?? 0) +
-      (norm.service_quality ?? 0) +
-      (norm.service_attitude ?? 0) +
-      (norm.attitude ?? 0) +
-      (norm.speed ?? 0) +
-      (norm.effectiveness ?? 0) +
-      (norm.location ?? 0) +
-      (norm.service ?? 0) +
-      (norm.reliability ?? 0) +
-      (norm.management_ops ?? 0) +
-      (norm.delivery_timeliness ?? 0) +
-      (norm.schedule_adherence ?? 0) +
-      (norm.response_attitude ?? 0) +
-      (norm.maintenance ?? 0) +
-      (norm.convenience ?? 0) +
-      (norm.digital_experience ?? 0) +
-      (norm.uptime_reliability ?? 0) +
-      (norm.support_quality ?? 0) +
-      (norm.network_speed ?? 0) +
-      (norm.customer_service ?? 0),
+      readNormWeight(norm, 'performance') +
+      readNormWeight(norm, 'software') +
+      readNormWeight(norm, 'cooling') +
+      readNormWeight(norm, 'capacity') +
+      readNormWeight(norm, 'wash_quality') +
+      readNormWeight(norm, 'filtration') +
+      readNormWeight(norm, 'noise') +
+      readNormWeight(norm, 'features') +
+      readNormWeight(norm, 'ease_of_use') +
+      readNormWeight(norm, 'service_quality') +
+      readNormWeight(norm, 'service_attitude') +
+      readNormWeight(norm, 'attitude') +
+      readNormWeight(norm, 'speed') +
+      readNormWeight(norm, 'effectiveness') +
+      readNormWeight(norm, 'location') +
+      readNormWeight(norm, 'service') +
+      readNormWeight(norm, 'reliability') +
+      readNormWeight(norm, 'management_ops') +
+      readNormWeight(norm, 'delivery_timeliness') +
+      readNormWeight(norm, 'schedule_adherence') +
+      readNormWeight(norm, 'response_attitude') +
+      readNormWeight(norm, 'maintenance') +
+      readNormWeight(norm, 'convenience') +
+      readNormWeight(norm, 'digital_experience') +
+      readNormWeight(norm, 'uptime_reliability') +
+      readNormWeight(norm, 'support_quality') +
+      readNormWeight(norm, 'network_speed') +
+      readNormWeight(norm, 'customer_service'),
     camera:
-      (norm.camera ?? 0) +
-      (norm.food_quality ?? 0) +
-      (norm.ingredients ?? 0) +
-      (norm.tolerance ?? 0) +
-      (norm.quality ?? 0) +
-      (norm.rewards ?? 0) +
-      (norm.interest_rate ?? 0) +
-      (norm.legal_progress ?? 0) +
-      (norm.legal_track_record ?? 0) +
-      (norm.transparency ?? 0) +
-      (norm.safety_compliance ?? 0) +
-      (norm.financial_transparency ?? 0) +
-      (norm.fees_transparency ?? 0) +
-      (norm.security_features ?? 0) +
-      (norm.pricing_transparency ?? 0),
+      readNormWeight(norm, 'camera') +
+      readNormWeight(norm, 'food_quality') +
+      readNormWeight(norm, 'ingredients') +
+      readNormWeight(norm, 'tolerance') +
+      readNormWeight(norm, 'quality') +
+      readNormWeight(norm, 'rewards') +
+      readNormWeight(norm, 'interest_rate') +
+      readNormWeight(norm, 'legal_progress') +
+      readNormWeight(norm, 'legal_track_record') +
+      readNormWeight(norm, 'transparency') +
+      readNormWeight(norm, 'safety_compliance') +
+      readNormWeight(norm, 'financial_transparency') +
+      readNormWeight(norm, 'fees_transparency') +
+      readNormWeight(norm, 'security_features') +
+      readNormWeight(norm, 'pricing_transparency'),
     battery:
-      (norm.battery ?? 0) +
-      (norm.energy_efficiency ?? 0) +
-      (norm.filter_cost ?? 0) +
-      (norm.durability ?? 0) +
-      (norm.after_sales ?? 0) +
-      (norm.warranty ?? 0) +
-      (norm.product_ecosystem ?? 0) +
-      (norm.coverage_infrastructure ?? 0) +
-      (norm.equipment_ecosystem ?? 0),
-    value: (norm.value ?? 0) + (norm.price ?? 0) + (norm.pricing_value ?? 0),
+      readNormWeight(norm, 'battery') +
+      readNormWeight(norm, 'energy_efficiency') +
+      readNormWeight(norm, 'filter_cost') +
+      readNormWeight(norm, 'durability') +
+      readNormWeight(norm, 'after_sales') +
+      readNormWeight(norm, 'warranty') +
+      readNormWeight(norm, 'product_ecosystem') +
+      readNormWeight(norm, 'coverage_infrastructure') +
+      readNormWeight(norm, 'equipment_ecosystem'),
+    value:
+      readNormWeight(norm, 'value') +
+      readNormWeight(norm, 'price') +
+      readNormWeight(norm, 'pricing_value'),
   };
 }
 
