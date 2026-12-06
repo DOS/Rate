@@ -1062,7 +1062,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch|(?:smart|\bmi)[\s-]{0,2}band|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {
@@ -1090,14 +1090,14 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'monitors';
   }
   if (
-    /macbook|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
+    /macbook|galaxy[\s-]{0,2}book|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
       t
     )
   ) {
     return 'laptops';
   }
   if (
-    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
+    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
       t
     )
   ) {
@@ -3934,6 +3934,34 @@ const APPLE_SIZE_PATTERNS: Record<string, [RegExp, RegExp]> = {
 };
 
 /**
+ * Where an own size starts when it follows a gifted Apple product's bare name with no end
+ * marker in between: "tặng AirPods 4 15 inch" is the 15 inch MacBook with an AirPods gift
+ * (DOS/Rate#3098, #1441). Only a size written with its unit counts, and only when nothing
+ * but the gifted product's name (family word, line words, generation, storage) sits
+ * between: "tặng ốp iPhone 15 inch" or "tặng AirPods 4 kèm ốp 13 inch" still lose it.
+ * Returns -1 when there is none.
+ */
+const GIFTED_PRODUCT_NAME_ONLY =
+  /^(?:[\s,-]|(?<![\p{L}\d])(?:apple|iphone|ipad|airpods|macbook|mac|mini|studio|vision|watch|air|pro|max|plus|ultra|se|series|gen|usb-c|lightning|[a-z]?\d{1,2}(?:[.,]\d)?(?:gb|tb)?)(?![\p{L}\d]))+$/iu;
+const GIFT_MARKER_ONLY = /^(?:tặng|kèm|\+)(?:\s+(?:tặng|kèm|thêm))*$/iu;
+function sizeAfterGiftedProduct(
+  productPart: string,
+  giftStart: number,
+  otherAt: number,
+  family: string
+): number {
+  // The gifted thing must be the Apple product itself, not an accessory for it ("tặng ốp iPhone").
+  if (!GIFT_MARKER_ONLY.test(productPart.slice(giftStart, otherAt).trim())) return -1;
+  const marked = APPLE_SIZE_PATTERNS[family]?.[0];
+  if (!marked) return -1;
+  const tail = productPart.slice(otherAt);
+  const hit = new RegExp(marked.source, marked.flags.replace(/[gy]/g, '')).exec(tail);
+  if (!hit) return -1;
+  const sizeAt = hit.index + (hit[0].length - hit[0].trimStart().length);
+  return GIFTED_PRODUCT_NAME_ONLY.test(tail.slice(0, sizeAt)) ? otherAt + sizeAt : -1;
+}
+
+/**
  * The size of an Apple line sold in more than one: "11", "12.9" or "13" for an iPad Pro
  * or Air, "13" or "15" for a MacBook Air, "13" to "16" for a MacBook Pro, "42mm" or
  * "46mm" for a Watch Series or SE. Read from the product's own part of the title, after
@@ -3992,7 +4020,10 @@ function readAppleSize(model: string, rawTitle: string): string {
     for (;;) {
       const next = productPart.slice(end).search(GIFT_PHRASE_END);
       if (next < 0) {
-        end = -1;
+        // No end marker: the rest is gift, except an own-line size right after the gifted
+        // product's name ("MacBook Air M3 tặng AirPods 4 15 inch 16GB 512GB").
+        end =
+          family === 'watch' ? -1 : sizeAfterGiftedProduct(productPart, gift.start, end, family);
         break;
       }
       end += next;
