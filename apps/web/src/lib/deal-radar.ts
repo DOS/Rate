@@ -384,6 +384,57 @@ export function buildRadarIndex(
   return map;
 }
 
+/**
+ * The radar payload a client export needs, cut to the given products
+ * (DOS/Rate#3147). The category page sent the whole payload (up to 50 deals,
+ * traps and spreads with offer URLs, merchant names and explanations: 120 KB
+ * raw in the HTML) to a toolbar whose exports read only the verdict and three
+ * percentages per product. `buildRadarIndex` over the result gives the same
+ * `radarExportFields`, `radarCsvCells` and `radarMarkdownCell` as over the full
+ * payload for every slug in `slugs`; a slug with no signal stays out.
+ */
+export function slimRadarForSlugs(
+  payload: CrossPlatformDealRadarResponse | null | undefined,
+  slugs: Iterable<string>
+): CrossPlatformDealRadarResponse | null {
+  if (!isPlainRecord(payload)) return null;
+  const index = buildRadarIndex(payload);
+  const genuineDeals: CrossPlatformDealRadarItem[] = [];
+  const fakeSaleTraps: CrossPlatformDealRadarItem[] = [];
+  const priceSpreadLeaders: CrossPlatformPriceSpreadItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of slugs) {
+    const slug = normalizeRadarSlug(raw);
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    const signal = getRadarSignal(index, slug);
+    if (signal.genuineDeal) {
+      genuineDeals.push({
+        productSlug: slug,
+        verdict: signal.genuineDeal.verdict,
+        savingsVsMedianPct: signal.savingsPct,
+      } as CrossPlatformDealRadarItem);
+    }
+    if (signal.fakeSaleTrap) {
+      fakeSaleTraps.push({
+        productSlug: slug,
+        fakeMarkupPct: signal.fakeMarkupPct,
+      } as CrossPlatformDealRadarItem);
+    }
+    if (signal.priceSpread) {
+      priceSpreadLeaders.push({
+        productSlug: slug,
+        spreadPct: signal.spreadPct,
+      } as CrossPlatformPriceSpreadItem);
+    }
+  }
+  return {
+    genuineDeals,
+    fakeSaleTraps,
+    priceSpreadLeaders,
+  } as CrossPlatformDealRadarResponse;
+}
+
 function isNativeMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
   if (value === null || typeof value !== 'object') return false;
   try {

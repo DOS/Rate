@@ -3,7 +3,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import type { EntityType } from '@repo/shared-data';
 import { saleStateLabelKey, type SaleState } from '@/lib/sale-state';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import type { RadarSignal } from '@/lib/deal-radar';
@@ -211,7 +211,7 @@ export default function ProductCard({
   return (
     <article className="rate-card rate-product-card h-full">
       <div className="rate-product-card-media">
-        <Link
+        <IntentLink
           href={href}
           className="rate-product-card-media-link"
           tabIndex={-1}
@@ -240,7 +240,7 @@ export default function ProductCard({
           ) : (
             <ImagePlaceholder category={categoryPath} entityType={entityType} />
           )}
-        </Link>
+        </IntentLink>
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact
@@ -262,7 +262,7 @@ export default function ProductCard({
         <p className="rate-product-card-meta">{meta.join(' · ')}</p>
 
         <h3 className="rate-product-card-title">
-          <Link href={href}>
+          <IntentLink href={href}>
             {name}
             {verified && (
               <SpriteIcon
@@ -272,7 +272,7 @@ export default function ProductCard({
                 aria-label={t('verified')}
               />
             )}
-          </Link>
+          </IntentLink>
         </h3>
 
         <div className="rate-product-card-scores">
@@ -317,12 +317,12 @@ export default function ProductCard({
             {sizeChips.map((chip) => (
               <li key={chip.href}>
                 <Badge variant="outline" asChild>
-                  <Link
+                  <IntentLink
                     href={chip.href}
                     aria-label={`${name} ${localizeVariantLabel(chip.label, locale)}`}
                   >
                     {localizeVariantLabel(chip.label, locale)}
-                  </Link>
+                  </IntentLink>
                 </Badge>
               </li>
             ))}
@@ -414,20 +414,23 @@ export default function ProductCard({
 
           <div className="rate-product-card-cta">
             <Button variant="primary" size="sm" asChild>
-              <Link href={href} aria-label={t('viewDetailsAria', { name })}>
+              <IntentLink
+                href={href}
+                aria-label={t('viewDetailsAria', { name })}
+              >
                 {t('viewDetails')}
-              </Link>
+              </IntentLink>
             </Button>
             {!isOrganization && (
               <Button variant="outline" size="sm" asChild>
-                <Link
+                <IntentLink
                   href={`/inspect?q=${encodeURIComponent(safeSlug)}`}
                   title={t('priceHistoryTitle')}
                   aria-label={t('priceHistoryAria', { name })}
                 >
                   <SpriteIcon name="graphUpArrow" aria-hidden="true" />
                   <span>{t('priceHistory')}</span>
-                </Link>
+                </IntentLink>
               </Button>
             )}
           </div>
