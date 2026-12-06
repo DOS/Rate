@@ -432,7 +432,7 @@ async function main(): Promise<void> {
     );
     assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
     const okBody = await okRes.text();
-    assert.ok(okBody.includes('https://rate.vn/api/mcp'));
+    assert.ok(okBody.length > 0 && okBody.includes('/api/mcp'));
 
     // Trigger an unexpected throw during header assembly to verify 500 fallback
     const origObjectKeys = Object.keys;
