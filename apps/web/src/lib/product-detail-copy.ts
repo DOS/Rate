@@ -14,10 +14,68 @@ export type BayesianTierKey =
   | 'bayesianTierSmoothed'
   | 'bayesianTierPrior';
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHITESPACE_CONTROL_CHAR_RE = /[\t\n\v\f\r\u0085]/g;
 const COPY_CONTROL_CHAR_RE = /\p{Cc}/gu;
+const WHITESPACE_RUN_GLOBAL_RE = /\s+/g;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 
 const GENERIC_VARIANT_NAME_RE = /^(?:standard|default|tiêu chuẩn|mặc định)$/i;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeLocaleInput(locale: unknown): string | undefined {
+  return typeof locale === 'string' ? locale : undefined;
+}
 
 /**
  * Returns a meaningful single-variant label, or null when the stored
@@ -28,24 +86,29 @@ export function resolveDisplayVariantName(
   variantName: string | null | undefined
 ): string | null {
   if (typeof variantName !== 'string') return null;
-  const trimmed = variantName
+  const trimmed = sanitizeLoneSurrogates(variantName)
     .normalize('NFC')
     .replace(WHITESPACE_CONTROL_CHAR_RE, ' ')
     .replace(COPY_CONTROL_CHAR_RE, '')
-    .replace(/\s+/g, ' ')
+    .replace(WHITESPACE_RUN_GLOBAL_RE, ' ')
     .trim();
   if (!trimmed || GENERIC_VARIANT_NAME_RE.test(trimmed)) return null;
   return trimmed;
 }
 
 function parseDecimalDetailNumber(value: unknown): number {
-  if (typeof value === 'number') return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : Number.NaN;
+  }
   if (typeof value === 'string') {
-    const cleaned = value.replace(COPY_CONTROL_CHAR_RE, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+    const cleaned = sanitizeLoneSurrogates(value)
+      .replace(COPY_CONTROL_CHAR_RE, '')
+      .trim();
+    if (!cleaned || cleaned.length > 32 || RADIX_PREFIX_RE.test(cleaned)) {
       return Number.NaN;
     }
-    return Number(cleaned);
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
   }
   return Number.NaN;
 }
@@ -54,7 +117,9 @@ function parseDecimalDetailNumber(value: unknown): number {
 export function bayesianTierKey(
   summary: Pick<BayesianRatingSummary, 'confidenceTier' | 'effectiveWeightSum'>
 ): BayesianTierKey {
-  switch (summary?.confidenceTier) {
+  if (!isPlainRecord(summary)) return 'bayesianTierPrior';
+  const tier = ownProp(summary, 'confidenceTier');
+  switch (tier) {
     case 'high':
       return 'bayesianTierHigh';
     case 'medium':
@@ -62,7 +127,9 @@ export function bayesianTierKey(
     case 'low':
       return 'bayesianTierLow';
     default: {
-      const weightSum = parseDecimalDetailNumber(summary?.effectiveWeightSum);
+      const weightSum = parseDecimalDetailNumber(
+        ownProp(summary, 'effectiveWeightSum')
+      );
       return Number.isFinite(weightSum) && weightSum > 0
         ? 'bayesianTierSmoothed'
         : 'bayesianTierPrior';
@@ -92,37 +159,37 @@ export type RadarExplanation =
       };
     };
 
-const vnd = (value: unknown, locale?: string | null) => {
+function vnd(value: unknown, locale?: string): string {
   const num = parseDecimalDetailNumber(value);
   const safe =
     Number.isFinite(num) && num > 0
-      ? Math.min(Math.round(num), MAX_VALID_VND_PRICE)
+      ? normalizeZero(Math.min(Math.round(num), MAX_VALID_VND_PRICE))
       : 0;
   return formatNumber(safe, locale);
-};
+}
 
-const safePctString = (
-  value: unknown,
-  locale?: string | null,
-  max = 10_000
-): string => {
+function safePctString(value: unknown, locale?: string, max = 10_000): string {
   const num = parseDecimalDetailNumber(value);
   if (!Number.isFinite(num) || num <= 0) return '0';
   return formatPlainPercent(Math.min(num, max), locale);
-};
+}
 
-const offerCountString = (value: unknown): string | null => {
+function offerCountString(value: unknown): string | null {
   const num = parseDecimalDetailNumber(value);
   // A median needs at least two offers; deals.ts never makes one from fewer.
   return Number.isFinite(num) && num >= 2
     ? String(Math.min(Math.floor(num), 10_000))
     : null;
-};
+}
 
-const safeLabelText = (value: unknown, maxLen: number): string => {
+function safeLabelText(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
-  return value.replace(COPY_CONTROL_CHAR_RE, '').trim().slice(0, maxLen);
-};
+  const cleaned = sanitizeLoneSurrogates(value)
+    .replace(COPY_CONTROL_CHAR_RE, '')
+    .trim();
+  const sliced = cleaned.slice(0, maxLen);
+  return sanitizeLoneSurrogates(sliced);
+}
 
 /**
  * Message key and values for the radar note under the product header. Values
@@ -132,44 +199,52 @@ export function radarExplanation(
   signal: Pick<RadarSignal, 'verdict' | 'genuineDeal' | 'fakeSaleTrap'>,
   locale?: string | null
 ): RadarExplanation | null {
-  if (!signal || typeof signal !== 'object') return null;
-  if (signal.verdict === 'genuine_deal' && signal.genuineDeal) {
-    const deal = signal.genuineDeal;
+  if (!isPlainRecord(signal)) return null;
+  const safeLocale = safeLocaleInput(locale);
+  const verdict = ownProp(signal, 'verdict');
+
+  if (verdict === 'genuine_deal') {
+    const deal = ownProp(signal, 'genuineDeal');
+    if (!isPlainRecord(deal)) return null;
     // No offer count, no sentence: never print a number we do not know.
-    const count = offerCountString(deal.marketOfferCount);
+    const count = offerCountString(ownProp(deal, 'marketOfferCount'));
     if (count == null) return null;
     return {
       key: 'radarExplanationGenuineDeal',
       values: {
-        savings: vnd(deal.savingsVsMedianVnd, locale),
-        pct: safePctString(deal.savingsVsMedianPct, locale),
-        merchant: safeLabelText(deal.merchantName, 200),
-        platform: safeLabelText(deal.platform, 64).toUpperCase(),
+        savings: vnd(ownProp(deal, 'savingsVsMedianVnd'), safeLocale),
+        pct: safePctString(ownProp(deal, 'savingsVsMedianPct'), safeLocale),
+        merchant: safeLabelText(ownProp(deal, 'merchantName'), 200),
+        platform: safeLabelText(ownProp(deal, 'platform'), 64).toUpperCase(),
         count,
       },
     };
   }
-  const trap = signal.fakeSaleTrap;
-  if (
-    signal.verdict === 'fake_sale_trap' &&
-    trap &&
-    trap.priceOriginal != null
-  ) {
-    const current = parseDecimalDetailNumber(trap.priceCurrent);
-    const floor = parseDecimalDetailNumber(trap.marketMinPrice);
+
+  if (verdict === 'fake_sale_trap') {
+    const trap = ownProp(signal, 'fakeSaleTrap');
+    if (!isPlainRecord(trap)) return null;
+    const priceOriginal = ownProp(trap, 'priceOriginal');
+    if (priceOriginal == null) return null;
+    const current = parseDecimalDetailNumber(ownProp(trap, 'priceCurrent'));
+    const floor = parseDecimalDetailNumber(ownProp(trap, 'marketMinPrice'));
     const rawDiff = current - floor;
     return {
       key: 'radarExplanationFakeSale',
       values: {
-        original: vnd(trap.priceOriginal, locale),
-        markupPct: safePctString(trap.fakeMarkupPct, locale),
-        claimedPct: safePctString(trap.claimedDiscountPct, locale),
+        original: vnd(priceOriginal, safeLocale),
+        markupPct: safePctString(ownProp(trap, 'fakeMarkupPct'), safeLocale),
+        claimedPct: safePctString(
+          ownProp(trap, 'claimedDiscountPct'),
+          safeLocale
+        ),
         aboveFloor: vnd(
           Number.isFinite(rawDiff) && rawDiff > 0 ? rawDiff : 0,
-          locale
+          safeLocale
         ),
       },
     };
   }
+
   return null;
 }
