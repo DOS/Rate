@@ -14,6 +14,7 @@ import {
   type CustomFields,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
+import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
 
 export { detectProductOrigin, type ProductOrigin };
@@ -917,7 +918,7 @@ export function isAccessoryTitle(
   ) {
     return false;
   }
-  const t = typeof title === 'string' ? title.normalize('NFC') : '';
+  const t = typeof title === 'string' ? foldLookalikes(title).normalize('NFC') : '';
   // What the title sells, not a gift it opens with: "Ốp lưng tặng kèm khi mua iPhone 16 Pro
   // Max" sells the iPhone (DOS/Rate#1407).
   const ownPart = ownProductPart(t);
@@ -989,7 +990,8 @@ export function detectCategorySlug(
   if (cleanHint && CANONICAL_CATEGORY_SLUGS.has(cleanHint)) {
     return cleanHint;
   }
-  const raw = typeof title === 'string' ? stripControlChars(title).normalize('NFC') : '';
+  const raw =
+    typeof title === 'string' ? foldLookalikes(stripControlChars(title)).normalize('NFC') : '';
   const t = raw.toLowerCase();
   // A gift or bundle after the product is not its category: "AirPods Pro 2 tặng dây Apple
   // Watch" is earbuds, "iPhone 15 Plus tặng đồng hồ thông minh" a phone (DOS/Rate#1407). An own
@@ -8045,7 +8047,7 @@ export class ProductNormalizer {
         : undefined);
     const title =
       typeof safeRaw.title === 'string'
-        ? stripControlChars(safeRaw.title)
+        ? foldLookalikes(stripControlChars(safeRaw.title))
             .normalize('NFC')
             .replace(/\s+/g, ' ')
             .trim()
