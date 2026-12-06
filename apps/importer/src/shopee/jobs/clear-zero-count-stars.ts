@@ -17,7 +17,12 @@
  *   master and Item, reads it back and compares it; when it cannot be written and verified nothing is
  *   changed. Rollback is `rating_star = <snapshot star>` per listing id, then the same two refreshes.
  * - A refresh that fails does not undo the star update (the snapshot allows that); the job still
- *   tries every other refresh, then exits with an error listing the ones that failed.
+ *   tries every other refresh, then exits with an error listing the ones that failed. A run that
+ *   stops half way refreshes the masters and Items of the listings it already cleared, because a
+ *   re-run no longer lists them. Failed refreshes are then run by hand with the ids in the error.
+ * - The two refresh RPCs read prices, availability and the Item's rating roll-up, not
+ *   `products.rating_star`; they are run because ingest runs them after any listing change, and
+ *   they are harmless when nothing changes. The visible effect of this job is the cleared star.
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/clear-zero-count-stars.ts
@@ -484,6 +489,31 @@ async function callRpc(
   if (errorMessage !== null) throw new Error(errorMessage);
 }
 
+function distinct(values: ReadonlyArray<string | null>): string[] {
+  return [...new Set(values.filter((v): v is string => v !== null))].sort();
+}
+
+/** Market stats of each master first, then the stats of each Item (the order ingest uses). Never throws. */
+async function refreshStats(
+  supabase: unknown,
+  masterIds: readonly string[],
+  itemIds: readonly string[]
+): Promise<{ refreshed: number; failures: string[] }> {
+  const failures: string[] = [];
+  let refreshed = 0;
+  const run = async (name: string, param: string, id: string): Promise<void> => {
+    try {
+      await callRpc(supabase, name, { [param]: id });
+      refreshed += 1;
+    } catch (err) {
+      failures.push(`${name}(${id}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  for (const id of masterIds) await run('refresh_master_market_stats', 'p_master_id', id);
+  for (const id of itemIds) await run('refresh_item_stats', 'p_item_id', id);
+  return { refreshed, failures };
+}
+
 export async function clearZeroCountStarsWith(
   supabase: RateSupabaseClient,
   args: ClearStarsArgs,
@@ -536,47 +566,34 @@ export async function clearZeroCountStarsWith(
   logger.info('stars.snapshot', `Snapshot written: ${snapshotPath}`);
 
   let written = 0;
+  const done: StarListing[] = [];
   for (const l of plan.listings) {
-    let rows: number;
+    let stop: string | null = null;
     try {
-      rows = await updateListing(supabase, l);
+      const rows = await updateListing(supabase, l);
+      if (rows !== 1) {
+        stop = `Listing ${l.id} changed since the read (${rows} row(s) updated, expected 1): stopped`;
+      }
     } catch (err) {
-      throw new Error(
-        `Updating listing ${l.id} failed: ${err instanceof Error ? err.message : String(err)} (${written} written before it)`
-      );
+      stop = `Updating listing ${l.id} failed: ${err instanceof Error ? err.message : String(err)}`;
     }
-    if (rows !== 1) {
+    if (stop !== null) {
+      // A re-run cannot list the rows already cleared, so refresh what was written before stopping.
+      const partial = await refreshStats(
+        supabase,
+        distinct(done.map(d => d.masterId)),
+        distinct(done.map(d => d.itemId))
+      );
       throw new Error(
-        `Listing ${l.id} changed since the read (${rows} row(s) updated, expected 1): stopped (${written} written before it)`
+        `${stop} (${written} written before it, snapshot ${snapshotPath}; refreshed the masters and Items of those ${written}${partial.failures.length > 0 ? `, but ${partial.failures.length} refresh(es) failed, run them by hand: ${partial.failures.join('; ')}` : ''})`
       );
     }
     written += 1;
+    done.push(l);
     logger.info('stars.written', `${l.id}: star ${l.star} -> 0`, { listingId: l.id });
   }
 
-  // Market stats first, then the Item stats built on them (the order ingest uses).
-  const failures: string[] = [];
-  let refreshed = 0;
-  for (const masterId of plan.masterIds) {
-    try {
-      await callRpc(supabase, 'refresh_master_market_stats', { p_master_id: masterId });
-      refreshed += 1;
-    } catch (err) {
-      failures.push(
-        `refresh_master_market_stats(${masterId}): ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  }
-  for (const itemId of plan.itemIds) {
-    try {
-      await callRpc(supabase, 'refresh_item_stats', { p_item_id: itemId });
-      refreshed += 1;
-    } catch (err) {
-      failures.push(
-        `refresh_item_stats(${itemId}): ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  }
+  const { refreshed, failures } = await refreshStats(supabase, plan.masterIds, plan.itemIds);
   logger.info(
     'stars.refreshed',
     `${refreshed} of ${plan.masterIds.length + plan.itemIds.length} refresh(es) done`,
@@ -584,7 +601,7 @@ export async function clearZeroCountStarsWith(
   );
   if (failures.length > 0) {
     throw new Error(
-      `${written} star(s) cleared, snapshot ${snapshotPath}, but ${failures.length} refresh(es) failed (re-run the failed refreshes): ${failures.join('; ')}`
+      `${written} star(s) cleared, snapshot ${snapshotPath}, but ${failures.length} refresh(es) failed; call the failed RPCs by hand (the job cannot list cleared rows again): ${failures.join('; ')}`
     );
   }
   return { plan, written, refreshed, snapshotPath };

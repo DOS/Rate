@@ -350,13 +350,17 @@ test('a listing that gained a review after the plan is not overwritten and stops
   const { writer } = memoryWriter();
   await assert.rejects(
     clearZeroCountStarsWith(client, baseArgs({ apply: true, expect: 3 }), writer),
-    new RegExp(`Listing ${U(2)} changed since the read .*stopped \\(1 written before it\\)`)
+    new RegExp(`Listing ${U(2)} changed since the read .*stopped \\(1 written before it, snapshot `)
   );
   assert.equal(tables.products[0]!.rating_star, 0);
   assert.equal(tables.products[1]!.rating_star, '4.50');
   assert.equal(tables.products[2]!.rating_star, '5.00');
-  // A stopped run refreshes nothing.
-  assert.deepEqual(rpcs, []);
+  // The stopped run still refreshes the master and Item of the one listing it cleared (a re-run
+  // would no longer list it).
+  assert.deepEqual(rpcs, [
+    `refresh_master_market_stats(${U(101)})`,
+    `refresh_item_stats(${U(201)})`,
+  ]);
 });
 
 test('a listing whose star changed after the plan is not overwritten', async () => {
@@ -369,7 +373,7 @@ test('a listing whose star changed after the plan is not overwritten', async () 
   const { writer } = memoryWriter();
   await assert.rejects(
     clearZeroCountStarsWith(client, baseArgs({ apply: true, expect: 3 }), writer),
-    /changed since the read .*\(0 written before it\)/
+    /changed since the read .*\(0 written before it, snapshot /
   );
   assert.equal(tables.products[0]!.rating_star, '3.00');
 });
@@ -380,7 +384,7 @@ test('a failed update names the listing and what was written before it', async (
   const { writer } = memoryWriter();
   await assert.rejects(
     clearZeroCountStarsWith(client, baseArgs({ apply: true, expect: 3 }), writer),
-    new RegExp(`Updating listing ${U(3)} failed: boom \\(2 written before it\\)`)
+    new RegExp(`Updating listing ${U(3)} failed: boom \\(2 written before it, snapshot `)
   );
 });
 
@@ -392,7 +396,7 @@ test('a failed refresh does not stop the other refreshes and is reported with th
   const { writer } = memoryWriter();
   await assert.rejects(
     clearZeroCountStarsWith(client, baseArgs({ apply: true, expect: 3 }), writer),
-    /3 star\(s\) cleared, snapshot \/memory\/snapshot\.json, but 1 refresh\(es\) failed .*refresh_master_market_stats\(.*101\): rpc boom/
+    /3 star\(s\) cleared, snapshot \/memory\/snapshot\.json, but 1 refresh\(es\) failed; .*refresh_master_market_stats\(.*101\): rpc boom/
   );
   assert.equal(rpcs.length, 4);
   assert.equal(tables.products[0]!.rating_star, 0);
