@@ -268,9 +268,11 @@ export interface CatalogRobotsOptions {
 }
 
 /**
- * Returns `{ index: false, follow: true }` for faceted/filtered/search URLs
- * and out-of-range paginated URLs (`page > maxPage`), or `undefined` for
- * indexable pages (inheriting layout defaults).
+ * Returns `{ index: false, follow: true }` for faceted/filtered/search URLs,
+ * out-of-range paginated URLs (`page > maxPage`) and categories with no
+ * published item (`totalItems === 0`, DOS/Rate#3166: an empty listing is a
+ * soft-404 candidate and turns indexable by itself once it has data), or
+ * `undefined` for indexable pages (inheriting layout defaults).
  */
 export function catalogRobotsMetadata(
   rawSearch: Record<string, string | readonly string[] | undefined> | undefined,
@@ -286,6 +288,9 @@ export function catalogRobotsMetadata(
     Number.isFinite(totalItems) &&
     totalItems >= 0
   ) {
+    if (totalItems === 0) {
+      return { index: false, follow: true };
+    }
     const cleanPage = getCleanCatalogPageNumber(rawSearch);
     if (cleanPage >= 2) {
       const rawPageSize = safeOwnProp(options, 'pageSize');
@@ -295,8 +300,7 @@ export function catalogRobotsMetadata(
         rawPageSize >= 1
           ? Math.floor(rawPageSize)
           : CATALOG_PAGE_SIZE;
-      const maxPage =
-        totalItems > 0 ? Math.max(1, Math.ceil(totalItems / pageSize)) : 1;
+      const maxPage = Math.max(1, Math.ceil(totalItems / pageSize));
       if (cleanPage > maxPage) {
         return { index: false, follow: true };
       }
