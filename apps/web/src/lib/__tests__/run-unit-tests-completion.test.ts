@@ -11,6 +11,7 @@ import {
   importsNodeTest,
   incompleteReason,
 } from '../../../../../scripts/lib/test-completion.mjs';
+import { assertLinearTime } from './timing';
 
 // DOS/Rate#2909: a test whose last promise never settles makes Node exit with
 // code 0 before the later assertions run. The runner reads the line the file
@@ -179,17 +180,22 @@ function main() {
     'completion line also printed earlier in the file'
   );
 
-  // Linear on long inputs (< 300 ms).
-  for (const source of [
-    `console.log('${'a'.repeat(200_000)}`,
-    "console.log('\\\\".repeat(20_000),
-    "console.log('x passed'); ".repeat(20_000),
-    '`${'.repeat(50_000),
-  ]) {
-    const t0 = performance.now();
-    marker(source);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 300, `took ${ms.toFixed(0)} ms`);
+  // Linear on long inputs (growth ratio, DOS/Rate#3117).
+  const longSources: Array<[(count: number) => string, number]> = [
+    [(count) => `console.log('${'a'.repeat(count)}`, 200_000],
+    [(count) => "console.log('\\\\".repeat(count), 20_000],
+    [(count) => "console.log('x passed'); ".repeat(count), 20_000],
+    [(count) => '`${'.repeat(count), 50_000],
+  ];
+  for (const [i, [makeSource, n]] of longSources.entries()) {
+    assertLinearTime(
+      `completion marker on long input ${i}`,
+      (count) => {
+        const source = makeSource(count);
+        return () => marker(source);
+      },
+      n
+    );
   }
 
   console.log('✅ unit runner completion marker suite passed (DOS/Rate#2909)');

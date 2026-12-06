@@ -9,7 +9,7 @@ import {
   resolveDisplayTitleCategorySlug,
   withFormattedDisplayName,
 } from '../product-display-title';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 function runTests() {
   // 1. Exports and category resolution
@@ -674,14 +674,15 @@ function runTests() {
   assert.ok(emojiLongOut.length <= 260, `clipped len: ${emojiLongOut.length}`);
   assert.doesNotMatch(emojiLongOut, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 
-  // 9. Bounded linear-time ReDoS check (< 50ms on 5,000-char adversarial payloads)
-  const adversarialPayloads = [
-    `${'-\t\t'.repeat(1670)}`,
-    `(${'-'.repeat(4998)}`,
-    `${'Vietcombank '.repeat(420)}Tiết kiệm 12 tháng`,
-    `${'FPT '.repeat(1200)}Giga 1Gbps`,
-    `${'Mastercard Platinum '.repeat(250)}`,
-    `${'4 vCPU 8GB RAM 80GB NVMe '.repeat(200)}`,
+  // 9. Bounded linear-time ReDoS check on ~5,000-char adversarial payloads (growth ratio,
+  // DOS/Rate#3117): [payload for `count` repeats, the repeat count of the 5,000-char payload].
+  const adversarialPayloads: Array<[(count: number) => string, number]> = [
+    [(count) => `${'-\t\t'.repeat(count)}`, 1670],
+    [(count) => `(${'-'.repeat(count)}`, 4998],
+    [(count) => `${'Vietcombank '.repeat(count)}Tiết kiệm 12 tháng`, 420],
+    [(count) => `${'FPT '.repeat(count)}Giga 1Gbps`, 1200],
+    [(count) => `${'Mastercard Platinum '.repeat(count)}`, 250],
+    [(count) => `${'4 vCPU 8GB RAM 80GB NVMe '.repeat(count)}`, 200],
   ];
 
   // Warm up regex compilation before timing
@@ -690,35 +691,43 @@ function runTests() {
   formatProductDisplayTitle(vpbankCard, 'cs');
   formatProductDisplayTitle(nhanHoaVps, 'vi');
 
-  const elapsedMs = timeBest(() => {
-    for (const payload of adversarialPayloads) {
-      for (const cat of [
-        'bank-savings',
-        'internet-telecom',
-        'credit-cards',
-        'vps-hosting',
-      ] as const) {
-        for (const locale of ['vi', 'en', 'cs'] as const) {
-          const res = formatProductDisplayTitle(
-            {
-              name: payload,
-              brand: 'Vietcombank',
-              category_slug: cat,
-            },
-            locale
-          );
-          assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
-        }
-      }
-    }
-  }, 50).ms;
-  assert.ok(
-    elapsedMs < 50,
-    `Expected linear ReDoS-safe service formatting (< 50ms), got ${elapsedMs.toFixed(2)}ms`
-  );
+  let slowestLinearRatio = 0;
+  for (const [i, [makePayload, n]] of adversarialPayloads.entries()) {
+    const { ratio } = assertLinearTime(
+      `service formatting on adversarial payload ${i}`,
+      (count) => {
+        const payload = makePayload(count);
+        return () => {
+          for (const cat of [
+            'bank-savings',
+            'internet-telecom',
+            'credit-cards',
+            'vps-hosting',
+          ] as const) {
+            for (const locale of ['vi', 'en', 'cs'] as const) {
+              const res = formatProductDisplayTitle(
+                {
+                  name: payload,
+                  brand: 'Vietcombank',
+                  category_slug: cat,
+                },
+                locale
+              );
+              assert.ok(
+                res.length <= 260,
+                `bounded output length: ${res.length}`
+              );
+            }
+          }
+        };
+      },
+      n
+    );
+    slowestLinearRatio = Math.max(slowestLinearRatio, ratio);
+  }
 
   console.warn(
-    `✅ service-display-title suite passed (ReDoS check: ${elapsedMs.toFixed(2)}ms)`
+    `✅ service-display-title suite passed (ReDoS growth ratio: ${slowestLinearRatio.toFixed(1)}x per 4x input)`
   );
 }
 

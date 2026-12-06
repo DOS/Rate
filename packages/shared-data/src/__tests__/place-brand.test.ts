@@ -4,6 +4,7 @@ import {
   cleanPlaceBrand,
   foreignBranchLabelInBrand,
 } from '../rules/index.js';
+import { assertLinearTime } from './timing.js';
 
 function testCleansTheReportedBrand(): void {
   // DOS/Rate#2200: a Thu Duc gym carried another branch's name.
@@ -108,19 +109,21 @@ function testTrailingSeparatorsParityAndAdversarialTiming(): void {
     assert.equal(cleanPlaceBrand(input), expected, input);
   }
 
-  const adversarialMatch =
-    'Anytime Fitness' +
-    ',;:|/\\-\u2013\u2014()[] \u00a0'.repeat(3500) +
-    ' Sec-7 Dwarka Delhi';
-  const adversarialMiss = 'Anytime Fitness' + ', '.repeat(25000) + '!';
-  const start = performance.now();
-  assert.equal(cleanPlaceBrand(adversarialMatch), 'Anytime Fitness');
-  assert.equal(cleanPlaceBrand(adversarialMiss), adversarialMiss);
-  const elapsedMs = performance.now() - start;
-  assert.equal(
-    elapsedMs < 50,
-    true,
-    `cleanPlaceBrand adversarial input took ${elapsedMs.toFixed(2)}ms`
+  assertLinearTime(
+    'cleanPlaceBrand adversarial input',
+    (count) => {
+      const adversarialMatch =
+        'Anytime Fitness' +
+        ',;:|/\\-\u2013\u2014()[] \u00a0'.repeat(Math.floor(count / 14)) +
+        ' Sec-7 Dwarka Delhi';
+      const adversarialMiss =
+        'Anytime Fitness' + ', '.repeat(Math.floor(count / 2)) + '!';
+      return () => {
+        assert.equal(cleanPlaceBrand(adversarialMatch), 'Anytime Fitness');
+        assert.equal(cleanPlaceBrand(adversarialMiss), adversarialMiss);
+      };
+    },
+    50_000
   );
 }
 

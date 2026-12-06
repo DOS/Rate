@@ -17,7 +17,7 @@ import {
   localizeCsSpecText,
 } from '../spec-localizer-cs';
 import { CS_SPEC_FIXTURE } from './fixtures-cs-2799';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cs = (raw: string) => localizeSpecValue(raw, 'cs');
@@ -187,33 +187,41 @@ function main() {
   }
   assert.match(read('../spec-localizer.ts'), /from '\.\/spec-localizer-cs'/);
 
-  // Adversarial input stays linear in cs too (ReDoS guard, < 50 ms each).
-  for (const input of [
-    ' '.repeat(50_000),
-    'nhân '.repeat(10_000),
-    `(${' '.repeat(50_000)}`,
-    'có '.repeat(15_000),
-    'up to '.repeat(8_000),
-    '1,'.repeat(25_000),
-    `Released 2026, ${'October '.repeat(5_000)}`,
-  ]) {
-    const ms = timeBest(() => {
-      localizeSpecValue(input, 'cs');
-      localizeKeySpecText(input, 'cs');
-    }, 50).ms;
-    assert.ok(ms < 50, `cs adversarial input took ${ms.toFixed(1)} ms`);
+  // Adversarial input stays linear in cs too (ReDoS guard; growth ratio, DOS/Rate#3117).
+  const csAdversarial: Array<[(count: number) => string, number]> = [
+    [(count) => ' '.repeat(count), 50_000],
+    [(count) => 'nhân '.repeat(count), 10_000],
+    [(count) => `(${' '.repeat(count)}`, 50_000],
+    [(count) => 'có '.repeat(count), 15_000],
+    [(count) => 'up to '.repeat(count), 8_000],
+    [(count) => '1,'.repeat(count), 25_000],
+    [(count) => `Released 2026, ${'October '.repeat(count)}`, 5_000],
+  ];
+  for (const [i, [makeInput, n]] of csAdversarial.entries()) {
+    assertLinearTime(
+      `cs adversarial input ${i}`,
+      (count) => {
+        const input = makeInput(count);
+        return () => {
+          localizeSpecValue(input, 'cs');
+          localizeKeySpecText(input, 'cs');
+        };
+      },
+      n
+    );
   }
 
   // Every rule, run alone, stays linear on long digit runs: a `(\d+)` group
-  // must not restart at each digit of the run (< 50 ms on 40k characters).
-  const runs = [
-    '1'.repeat(40_000),
-    `${'1'.repeat(40_000)}x`,
-    '1 '.repeat(20_000),
-    '1.'.repeat(20_000),
-    '1,'.repeat(20_000),
-    '1 %'.repeat(13_000),
-    `${'1'.repeat(20_000)}${' '.repeat(20_000)}`,
+  // must not restart at each digit of the run (growth ratio on up to 40k characters,
+  // DOS/Rate#3117).
+  const runs: Array<[(count: number) => string, number]> = [
+    [(count) => '1'.repeat(count), 40_000],
+    [(count) => `${'1'.repeat(count)}x`, 40_000],
+    [(count) => '1 '.repeat(count), 20_000],
+    [(count) => '1.'.repeat(count), 20_000],
+    [(count) => '1,'.repeat(count), 20_000],
+    [(count) => '1 %'.repeat(count), 13_000],
+    [(count) => `${'1'.repeat(count)}${' '.repeat(count)}`, 20_000],
   ];
   const rules = [
     ...RECURRING_VI_TO_EN,
@@ -222,11 +230,14 @@ function main() {
   ].map(([re]) => re);
   assert.ok(rules.length > 200);
   for (const re of rules) {
-    for (const run of runs) {
-      const ms = timeBest(() => run.replace(re, ''), 50).ms;
-      assert.ok(
-        ms < 50,
-        `${re.source.slice(0, 80)} took ${ms.toFixed(0)} ms on ${run.slice(0, 6)}...`
+    for (const [i, [makeRun, n]] of runs.entries()) {
+      assertLinearTime(
+        `${re.source.slice(0, 80)} on digit run ${i}`,
+        (count) => {
+          const run = makeRun(count);
+          return () => run.replace(re, '');
+        },
+        n
       );
     }
   }

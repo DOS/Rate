@@ -14,14 +14,10 @@ import type {
   OfferDiscountAnalysis,
 } from '../../../lib/rate-domain';
 import type { VerdictTranslator } from '../../../lib/discount-verdict-copy';
-import { timeBest } from '../../../lib/__tests__/timing';
+import { assertLinearTime } from '../../../lib/__tests__/timing';
 
-const MAX_ADVERSARIAL_MS = 50;
-
-function measureMs<T>(fn: () => T): { result: T; elapsedMs: number } {
-  const { result, ms } = timeBest(fn, MAX_ADVERSARIAL_MS);
-  return { result, elapsedMs: ms };
-}
+// DOS/Rate#3117: adversarial inputs are judged by growth (n/4 vs n repeats), never by a budget.
+const ADVERSARIAL_N = 50_000;
 
 function makeCatalogTranslator(
   overrides: Partial<Record<CatalogMarkdownKey, string>> = {}
@@ -141,29 +137,34 @@ function runCatalogHeaderTests() {
   assert.equal(formatCatalogMarkdownPriceHeader('  ', 'MIXED'), '  ');
   assert.equal(formatCatalogMarkdownPriceHeader(' (VND)', 'MIXED'), ' (VND)');
 
-  // 50,000-char adversarial whitespace inputs must stay linear (< 50 ms).
-  const spaces50k = ' '.repeat(50_000);
-  const trailingSpaces50k = `Giá${spaces50k}`;
-  const sandwichedSpaces50k = `a${spaces50k}x`;
-  const paddedVnd50k = `Price${spaces50k}(VND)`;
+  // Adversarial whitespace inputs must stay linear in their length.
+  const spaces = (count: number) => ' '.repeat(count);
+  const trailingSpaces = (count: number) => `Giá${spaces(count)}`;
+  const sandwichedSpaces = (count: number) => `a${spaces(count)}x`;
+  const paddedVnd = (count: number) => `Price${spaces(count)}(VND)`;
 
-  for (const [label, input, expectedPct] of [
-    ['spaces50k', spaces50k, `${spaces50k} (PCT)`],
-    ['trailingSpaces50k', trailingSpaces50k, 'Giá (PCT)'],
+  for (const [label, build, expectedPct] of [
+    ['spaces', spaces, (count: number) => `${spaces(count)} (PCT)`],
+    ['trailingSpaces', trailingSpaces, () => 'Giá (PCT)'],
     [
-      'sandwichedSpaces50k',
-      sandwichedSpaces50k,
-      `${sandwichedSpaces50k} (PCT)`,
+      'sandwichedSpaces',
+      sandwichedSpaces,
+      (count: number) => `${sandwichedSpaces(count)} (PCT)`,
     ],
-    ['paddedVnd50k', paddedVnd50k, 'Price (PCT)'],
+    ['paddedVnd', paddedVnd, () => 'Price (PCT)'],
   ] as const) {
-    const { result, elapsedMs } = measureMs(() =>
-      formatCatalogMarkdownPriceHeader(input, 'PCT')
+    assert.equal(
+      formatCatalogMarkdownPriceHeader(build(ADVERSARIAL_N), 'PCT'),
+      expectedPct(ADVERSARIAL_N),
+      `Unexpected PCT result for ${label}`
     );
-    assert.equal(result, expectedPct, `Unexpected PCT result for ${label}`);
-    assert.ok(
-      elapsedMs < MAX_ADVERSARIAL_MS,
-      `formatCatalogMarkdownPriceHeader(${label}) took ${elapsedMs.toFixed(2)} ms (>= ${MAX_ADVERSARIAL_MS} ms)`
+    assertLinearTime(
+      `formatCatalogMarkdownPriceHeader(${label})`,
+      (count) => {
+        const input = build(count);
+        return () => formatCatalogMarkdownPriceHeader(input, 'PCT');
+      },
+      ADVERSARIAL_N
     );
   }
 
@@ -216,24 +217,27 @@ function runCatalogHeaderTests() {
     'MIXED catalog markdown strips (VND) suffix'
   );
 
-  for (const adversarialHeader of [spaces50k, trailingSpaces50k]) {
-    const { result, elapsedMs } = measureMs(() =>
-      buildCatalogMarkdown(
-        [pctProduct],
-        'Savings accounts',
-        () => null,
-        'vi',
-        makeCatalogTranslator({ 'toolbar.mdColMinPrice': adversarialHeader }),
-        'savings-accounts'
-      )
+  const buildAdversarialCatalog = (header: string) => () =>
+    buildCatalogMarkdown(
+      [pctProduct],
+      'Savings accounts',
+      () => null,
+      'vi',
+      makeCatalogTranslator({ 'toolbar.mdColMinPrice': header }),
+      'savings-accounts'
     );
+  for (const [label, build] of [
+    ['spaces', spaces],
+    ['trailingSpaces', trailingSpaces],
+  ] as const) {
     assert.ok(
-      result.includes('(PCT)'),
+      buildAdversarialCatalog(build(ADVERSARIAL_N))().includes('(PCT)'),
       'buildCatalogMarkdown renders PCT header on adversarial input'
     );
-    assert.ok(
-      elapsedMs < MAX_ADVERSARIAL_MS,
-      `buildCatalogMarkdown adversarial took ${elapsedMs.toFixed(2)} ms (>= ${MAX_ADVERSARIAL_MS} ms)`
+    assertLinearTime(
+      `buildCatalogMarkdown(${label})`,
+      (count) => buildAdversarialCatalog(build(count)),
+      ADVERSARIAL_N
     );
   }
 }
@@ -257,29 +261,31 @@ function runPriceHistoryHeaderTests() {
   assert.equal(formatPriceHistoryPriceHeader('(VND)', 'PCT'), ' (%)');
   assert.equal(formatPriceHistoryPriceHeader('Price', 'PCT'), 'Price');
 
-  // 50,000-char adversarial whitespace inputs must stay linear (< 50 ms).
-  const spaces50k = ' '.repeat(50_000);
-  const trailingSpaces50k = `Price${spaces50k}`;
-  const sandwichedSpaces50k = `a${spaces50k}x`;
-  const paddedVnd50k = `Price${spaces50k}(VND)`;
+  // Adversarial whitespace inputs must stay linear in their length.
+  const spaces = (count: number) => ' '.repeat(count);
+  const trailingSpaces = (count: number) => `Price${spaces(count)}`;
+  const sandwichedSpaces = (count: number) => `a${spaces(count)}x`;
+  const paddedVnd = (count: number) => `Price${spaces(count)}(VND)`;
 
-  for (const [label, input, expected] of [
-    ['spaces50k', spaces50k, spaces50k],
-    ['trailingSpaces50k', trailingSpaces50k, trailingSpaces50k],
-    ['sandwichedSpaces50k', sandwichedSpaces50k, sandwichedSpaces50k],
-    ['paddedVnd50k', paddedVnd50k, 'Price (%)'],
+  for (const [label, build, expected] of [
+    ['spaces', spaces, (input: string) => input],
+    ['trailingSpaces', trailingSpaces, (input: string) => input],
+    ['sandwichedSpaces', sandwichedSpaces, (input: string) => input],
+    ['paddedVnd', paddedVnd, () => 'Price (%)'],
   ] as const) {
-    const { result, elapsedMs } = measureMs(() =>
-      formatPriceHistoryPriceHeader(input, 'PCT')
-    );
+    const fullInput = build(ADVERSARIAL_N);
     assert.equal(
-      result,
-      expected,
+      formatPriceHistoryPriceHeader(fullInput, 'PCT'),
+      expected(fullInput),
       `Unexpected price history header for ${label}`
     );
-    assert.ok(
-      elapsedMs < MAX_ADVERSARIAL_MS,
-      `formatPriceHistoryPriceHeader(${label}) took ${elapsedMs.toFixed(2)} ms (>= ${MAX_ADVERSARIAL_MS} ms)`
+    assertLinearTime(
+      `formatPriceHistoryPriceHeader(${label})`,
+      (count) => {
+        const input = build(count);
+        return () => formatPriceHistoryPriceHeader(input, 'PCT');
+      },
+      ADVERSARIAL_N
     );
   }
 
@@ -319,33 +325,36 @@ function runPriceHistoryHeaderTests() {
     'PCT price history markdown converts (VND) headers to (%)'
   );
 
-  for (const adversarialLabel of [spaces50k, trailingSpaces50k]) {
-    const { result, elapsedMs } = measureMs(() =>
-      buildPriceHistoryMarkdown({
-        productName: 'Adversarial Rate',
-        currency: 'PCT',
-        categorySlug: 'savings-accounts',
-        history: summary,
-        offerAnalyses,
-        t: (key, values) => {
-          if (key === 'priceHistoryMdHeading') {
-            return `### ${values?.name ?? ''}`;
-          }
-          return key === 'priceHistoryMdColCurrentPrice'
-            ? adversarialLabel
-            : key;
-        },
-        tVerdict,
-        locale: 'en',
-      })
-    );
+  const buildAdversarialHistory = (label: string) => () =>
+    buildPriceHistoryMarkdown({
+      productName: 'Adversarial Rate',
+      currency: 'PCT',
+      categorySlug: 'savings-accounts',
+      history: summary,
+      offerAnalyses,
+      t: (key, values) => {
+        if (key === 'priceHistoryMdHeading') {
+          return `### ${values?.name ?? ''}`;
+        }
+        return key === 'priceHistoryMdColCurrentPrice' ? label : key;
+      },
+      tVerdict,
+      locale: 'en',
+    });
+  for (const [label, build] of [
+    ['spaces', spaces],
+    ['trailingSpaces', trailingSpaces],
+  ] as const) {
     assert.ok(
-      result.includes('Adversarial Rate'),
+      buildAdversarialHistory(build(ADVERSARIAL_N))().includes(
+        'Adversarial Rate'
+      ),
       'buildPriceHistoryMarkdown returns formatted markdown for adversarial input'
     );
-    assert.ok(
-      elapsedMs < MAX_ADVERSARIAL_MS,
-      `buildPriceHistoryMarkdown adversarial took ${elapsedMs.toFixed(2)} ms (>= ${MAX_ADVERSARIAL_MS} ms)`
+    assertLinearTime(
+      `buildPriceHistoryMarkdown(${label})`,
+      (count) => buildAdversarialHistory(build(count)),
+      ADVERSARIAL_N
     );
   }
 }

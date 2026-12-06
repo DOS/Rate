@@ -4,6 +4,7 @@ import { localizeKeySpecText } from '../key-spec-text';
 import { localizeSpecValue } from '../spec-localizer';
 import { csSpecLeftovers } from '../spec-localizer-cs';
 import { CS_SWEEP_FIXTURE } from './fixtures-cs-2799-sweep';
+import { assertLinearTime } from './timing';
 
 const cs = (raw: string) => localizeSpecValue(raw, 'cs');
 
@@ -149,29 +150,33 @@ function main() {
     'Tmavě modrá',
   ]);
 
-  // Every new rule stays linear on long adversarial runs (< 50 ms).
-  const RUNS = [
-    '1.'.repeat(20_000),
-    '1,'.repeat(20_000),
-    '1'.repeat(40_000),
-    `${'1'.repeat(20_000)}-level`,
-    `${'A1'.repeat(15_000)}P lens`,
-    `${'1.'.repeat(15_000)}M colors`,
-    `${'1,'.repeat(15_000)}-level auto brightness`,
-    `${'(Đen, '.repeat(8_000)}`,
-    ` mm (${'Đen, '.repeat(8_000)}`,
-    '2026 '.repeat(8_000),
-    `up to ${'1.5 '.repeat(8_000)}`,
-    'and '.repeat(10_000),
-    'with a 60W+ adapter '.repeat(2_000),
-    '(Nano-SIM model; 1 mAh is the '.repeat(2_000),
-    'Launched in India in 2025, '.repeat(2_000),
+  // Every new rule stays linear on long adversarial runs (growth ratio, DOS/Rate#3117).
+  const RUNS: Array<[(count: number) => string, number]> = [
+    [(count) => '1.'.repeat(count), 20_000],
+    [(count) => '1,'.repeat(count), 20_000],
+    [(count) => '1'.repeat(count), 40_000],
+    [(count) => `${'1'.repeat(count)}-level`, 20_000],
+    [(count) => `${'A1'.repeat(count)}P lens`, 15_000],
+    [(count) => `${'1.'.repeat(count)}M colors`, 15_000],
+    [(count) => `${'1,'.repeat(count)}-level auto brightness`, 15_000],
+    [(count) => `${'(Đen, '.repeat(count)}`, 8_000],
+    [(count) => ` mm (${'Đen, '.repeat(count)}`, 8_000],
+    [(count) => '2026 '.repeat(count), 8_000],
+    [(count) => `up to ${'1.5 '.repeat(count)}`, 8_000],
+    [(count) => 'and '.repeat(count), 10_000],
+    [(count) => 'with a 60W+ adapter '.repeat(count), 2_000],
+    [(count) => '(Nano-SIM model; 1 mAh is the '.repeat(count), 2_000],
+    [(count) => 'Launched in India in 2025, '.repeat(count), 2_000],
   ];
-  for (const run of RUNS) {
-    const t0 = performance.now();
-    cs(run);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 300, `${run.slice(0, 30)} took ${ms.toFixed(0)} ms`);
+  for (const [i, [makeRun, n]] of RUNS.entries()) {
+    assertLinearTime(
+      `cs sweep on adversarial run ${i}`,
+      (count) => {
+        const run = makeRun(count);
+        return () => cs(run);
+      },
+      n
+    );
   }
 
   console.log('✅ Czech spec glossary sweep suite passed (DOS/Rate#2799)');

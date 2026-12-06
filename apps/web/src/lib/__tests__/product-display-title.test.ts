@@ -18,7 +18,7 @@ import {
 } from '../hero-products';
 import { buildCustomFieldDisplayRows } from '../custom-fields-display';
 import { NBSP } from '../locale-format';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 function runTests() {
   // 1. TV inch model-code fallback & false-positive prevention
@@ -2075,24 +2075,23 @@ function runTests() {
     'Apple iPhone 16 Pro Max 256GB'
   );
 
-  // ReDoS safety guard on pathological repeated separator input
-  const { result: redosResult, ms: redosElapsedMs } = timeBest(
-    () =>
-      formatProductDisplayTitle(
-        {
-          name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(50)}`,
-          brand: 'Sony',
-          model: 'WF-1000XM5',
-          category_slug: 'earbuds',
-        },
-        'en'
-      ),
-    50
-  );
-  assert.equal(redosResult, 'Sony WF-1000XM5');
-  assert.ok(
-    redosElapsedMs < 50,
-    `Expected ReDoS-safe cleanModelRemainder < 50ms, got ${redosElapsedMs.toFixed(2)}ms`
+  // ReDoS safety guard on pathological repeated separator input (growth ratio, DOS/Rate#3117)
+  const formatRepeatedSeparators = (count: number) =>
+    formatProductDisplayTitle(
+      {
+        name: `Tai nghe Sony WF-1000XM5 ${'-\t\t'.repeat(count)}`,
+        brand: 'Sony',
+        model: 'WF-1000XM5',
+        category_slug: 'earbuds',
+      },
+      'en'
+    );
+  assert.equal(formatRepeatedSeparators(50), 'Sony WF-1000XM5');
+  // The input is only 150 characters, too short to time: grow it far beyond that.
+  assertLinearTime(
+    'cleanModelRemainder on repeated separators',
+    (count) => () => formatRepeatedSeparators(count),
+    4_000
   );
 
   // Strict same-locale & cross-locale idempotency across tablets, smartwatches, earbuds
@@ -3441,13 +3440,12 @@ function runTests() {
     cs: 'Notebook Apple MacBook Pro M4 Max 40-core GPU 16" 48GB/1TB',
   });
 
-  // Pathological whitespace / nested paren inputs complete in linear time (< 50ms)
-  const {
-    result: [spacesOnly, deepNestedParens],
-    ms: laptopRedosElapsedMs,
-  } = timeBest(
-    () =>
-      [
+  // Pathological whitespace / nested paren inputs complete in linear time (growth ratio,
+  // DOS/Rate#3117). `count` scales every adversarial piece: 50,000 / 5,000 / 20,000 at full size.
+  const laptopAdversarial = (count: number) => {
+    const unit = Math.max(1, Math.floor(count / 10));
+    return [
+      () =>
         formatProductDisplayTitle(
           {
             name: 'Apple MacBook Pro M4 Pro 14 inch',
@@ -3457,13 +3455,14 @@ function runTests() {
             specifications: {
               category_slug: 'laptops',
               hardware: {
-                chipset: ' '.repeat(50_000),
-                gpu: `a${' '.repeat(50_000)}x`,
+                chipset: ' '.repeat(count),
+                gpu: `a${' '.repeat(count)}x`,
               },
             },
           },
           'en'
         ),
+      () =>
         formatProductDisplayTitle(
           {
             name: 'Apple MacBook Pro M4 Pro 14 inch',
@@ -3473,22 +3472,27 @@ function runTests() {
             specifications: {
               category_slug: 'laptops',
               hardware: {
-                chipset: `${'(a('.repeat(5_000)}b${')'.repeat(5_000)}`,
-                gpu: `M4 Pro 16-core GPU (${'x'.repeat(20_000)})`,
+                chipset: `${'(a('.repeat(unit)}b${')'.repeat(unit)}`,
+                gpu: `M4 Pro 16-core GPU (${'x'.repeat(count * 0.4)})`,
               },
             },
           },
           'en'
         ),
-      ] as const,
-    50
+    ] as const;
+  };
+  const [spacesOnly, deepNestedParens] = laptopAdversarial(50_000).map((run) =>
+    run()
   );
   assert.equal(spacesOnly, 'Apple MacBook Pro M4 Pro a x 14"');
   assert.equal(deepNestedParens, 'Apple MacBook Pro M4 Pro 16-core GPU 14"');
-  assert.ok(
-    laptopRedosElapsedMs < 50,
-    `Expected linear-time laptop hardware compaction (< 50ms), got ${laptopRedosElapsedMs.toFixed(2)}ms`
-  );
+  for (const [i, label] of ['spaces', 'nested parentheses'].entries()) {
+    assertLinearTime(
+      `laptop hardware compaction on ${label}`,
+      (count) => laptopAdversarial(count)[i]!,
+      50_000
+    );
+  }
 
   // Appliance SKUs with unclosed trailing parentheses
   const applianceUnclosedParenFixtures = [
@@ -3882,148 +3886,152 @@ function runTests() {
     );
   }
 
-  // 23f. Adversarial 50,000-char linear-time checks (< 50 ms each)
-  const spaces50k = ' '.repeat(50_000);
-  const aSpacesX50k = `a${spaces50k}x`;
-  const slashes50k = '/'.repeat(50_000);
-  const pipes50k = '|'.repeat(50_000);
-  const commas50k = ','.repeat(50_000);
-  const dashes50k = '-'.repeat(50_000);
-  const sizeSpacesXl50k = `size${spaces50k}xl`;
+  // 23f. Adversarial 50,000-char linear-time checks (growth ratio, DOS/Rate#3117)
+  const buildAdversarialCases = (
+    count: number
+  ): ReadonlyArray<readonly [string, () => string]> => {
+    const spaces50k = ' '.repeat(count);
+    const aSpacesX50k = `a${spaces50k}x`;
+    const slashes50k = '/'.repeat(count);
+    const pipes50k = '|'.repeat(count);
+    const commas50k = ','.repeat(count);
+    const dashes50k = '-'.repeat(count);
+    const sizeSpacesXl50k = `size${spaces50k}xl`;
 
-  const adversarialCases: ReadonlyArray<readonly [string, () => string]> = [
-    [
-      'laptops cleanModelRemainder spaces50k',
-      () =>
-        formatProductDisplayTitle(
-          { name: spaces50k, brand: 'Dell', category_slug: 'laptops' },
-          'en'
-        ),
-    ],
-    [
-      'laptops cleanModelRemainder aSpacesX50k',
-      () =>
-        formatProductDisplayTitle(
-          { name: aSpacesX50k, brand: 'Dell', category_slug: 'laptops' },
-          'en'
-        ),
-    ],
-    [
-      'laptops cleanModelRemainder slashes50k',
-      () =>
-        formatProductDisplayTitle(
-          { name: slashes50k, brand: 'Dell', category_slug: 'laptops' },
-          'en'
-        ),
-    ],
-    [
-      'laptops cleanModelRemainder pipes50k',
-      () =>
-        formatProductDisplayTitle(
-          { name: pipes50k, brand: 'Dell', category_slug: 'laptops' },
-          'en'
-        ),
-    ],
-    [
-      'laptops cleanModelRemainder commas50k',
-      () =>
-        formatProductDisplayTitle(
-          { name: commas50k, brand: 'Dell', category_slug: 'laptops' },
-          'en'
-        ),
-    ],
-    [
-      'laptops cleanModelRemainder dashes50k',
-      () =>
-        formatProductDisplayTitle(
-          { name: dashes50k, brand: 'Dell', category_slug: 'laptops' },
-          'en'
-        ),
-    ],
-    [
-      'laptops hasNormalizedHardwareToken aSpacesX50k',
-      () =>
-        formatProductDisplayTitle(
-          {
-            name: 'ASUS VivoBook 15',
-            brand: 'ASUS',
-            category_slug: 'laptops',
-            specifications: {
+    return [
+      [
+        'laptops cleanModelRemainder spaces50k',
+        () =>
+          formatProductDisplayTitle(
+            { name: spaces50k, brand: 'Dell', category_slug: 'laptops' },
+            'en'
+          ),
+      ],
+      [
+        'laptops cleanModelRemainder aSpacesX50k',
+        () =>
+          formatProductDisplayTitle(
+            { name: aSpacesX50k, brand: 'Dell', category_slug: 'laptops' },
+            'en'
+          ),
+      ],
+      [
+        'laptops cleanModelRemainder slashes50k',
+        () =>
+          formatProductDisplayTitle(
+            { name: slashes50k, brand: 'Dell', category_slug: 'laptops' },
+            'en'
+          ),
+      ],
+      [
+        'laptops cleanModelRemainder pipes50k',
+        () =>
+          formatProductDisplayTitle(
+            { name: pipes50k, brand: 'Dell', category_slug: 'laptops' },
+            'en'
+          ),
+      ],
+      [
+        'laptops cleanModelRemainder commas50k',
+        () =>
+          formatProductDisplayTitle(
+            { name: commas50k, brand: 'Dell', category_slug: 'laptops' },
+            'en'
+          ),
+      ],
+      [
+        'laptops cleanModelRemainder dashes50k',
+        () =>
+          formatProductDisplayTitle(
+            { name: dashes50k, brand: 'Dell', category_slug: 'laptops' },
+            'en'
+          ),
+      ],
+      [
+        'laptops hasNormalizedHardwareToken aSpacesX50k',
+        () =>
+          formatProductDisplayTitle(
+            {
+              name: 'ASUS VivoBook 15',
+              brand: 'ASUS',
               category_slug: 'laptops',
-              hardware: { gpu: aSpacesX50k },
+              specifications: {
+                category_slug: 'laptops',
+                hardware: { gpu: aSpacesX50k },
+              },
             },
-          },
-          'en'
-        ),
-    ],
-    [
-      'cameras formatCameraTitle spaces50k before mm',
-      () =>
-        formatProductDisplayTitle(
-          {
-            name: `Canon EOS R50 Kit 18-45${spaces50k}mm`,
-            brand: 'Canon',
-            category_slug: 'cameras',
-          },
-          'en'
-        ),
-    ],
-    [
-      'supplements normalizeSlashSpacing slashes50k & spaces50k',
-      () =>
-        formatProductDisplayTitle(
-          {
-            name: `Blackmores Vitamin C ${slashes50k}`,
-            brand: 'Blackmores',
-            category_slug: 'supplements',
-            specifications: {
+            'en'
+          ),
+      ],
+      [
+        'cameras formatCameraTitle spaces50k before mm',
+        () =>
+          formatProductDisplayTitle(
+            {
+              name: `Canon EOS R50 Kit 18-45${spaces50k}mm`,
+              brand: 'Canon',
+              category_slug: 'cameras',
+            },
+            'en'
+          ),
+      ],
+      [
+        'supplements normalizeSlashSpacing slashes50k & spaces50k',
+        () =>
+          formatProductDisplayTitle(
+            {
+              name: `Blackmores Vitamin C ${slashes50k}`,
+              brand: 'Blackmores',
               category_slug: 'supplements',
-              custom_fields: {
-                serving_size: `60 viên${spaces50k}/${spaces50k}hộp`,
+              specifications: {
+                category_slug: 'supplements',
+                custom_fields: {
+                  serving_size: `60 viên${spaces50k}/${spaces50k}hộp`,
+                },
               },
             },
-          },
-          'vi'
-        ),
-    ],
-    [
-      'mother-baby parseClothingOrDiaperSize sizeSpacesXl50k',
-      () =>
-        formatProductDisplayTitle(
-          {
-            name: `Huggies Dry Pants ${spaces50k}`,
-            brand: 'Huggies',
-            category_slug: 'mother-baby',
-            specifications: {
+            'vi'
+          ),
+      ],
+      [
+        'mother-baby parseClothingOrDiaperSize sizeSpacesXl50k',
+        () =>
+          formatProductDisplayTitle(
+            {
+              name: `Huggies Dry Pants ${spaces50k}`,
+              brand: 'Huggies',
               category_slug: 'mother-baby',
-              custom_fields: {
-                product_type: 'diaper',
-                weight_or_size: sizeSpacesXl50k,
+              specifications: {
+                category_slug: 'mother-baby',
+                custom_fields: {
+                  product_type: 'diaper',
+                  weight_or_size: sizeSpacesXl50k,
+                },
               },
             },
-          },
-          'en'
-        ),
-    ],
-    [
-      'bank-savings cleanServiceRemainder aSpacesX50k',
-      () =>
-        formatProductDisplayTitle(
-          {
-            name: `Vietcombank ${aSpacesX50k}`,
-            brand: 'Vietcombank',
-            category_slug: 'bank-savings',
-          },
-          'vi'
-        ),
-    ],
-  ];
+            'en'
+          ),
+      ],
+      [
+        'bank-savings cleanServiceRemainder aSpacesX50k',
+        () =>
+          formatProductDisplayTitle(
+            {
+              name: `Vietcombank ${aSpacesX50k}`,
+              brand: 'Vietcombank',
+              category_slug: 'bank-savings',
+            },
+            'vi'
+          ),
+      ],
+    ];
+  };
 
-  for (const [label, fn] of adversarialCases) {
-    const elapsedMs = timeBest(fn, 50).ms;
-    assert.ok(
-      elapsedMs < 50,
-      `Expected ${label} to run in < 50 ms, took ${elapsedMs.toFixed(1)} ms`
+  for (const [i, [label]] of buildAdversarialCases(4).entries()) {
+    assertLinearTime(
+      label,
+      (count) => buildAdversarialCases(count)[i]![1],
+      50_000
     );
   }
 

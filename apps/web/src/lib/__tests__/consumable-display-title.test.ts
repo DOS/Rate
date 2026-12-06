@@ -9,7 +9,7 @@ import {
   resolveDisplayTitleCategorySlug,
   withFormattedDisplayName,
 } from '../product-display-title';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 function runTests() {
   // 1. Exports and category resolution
@@ -557,14 +557,15 @@ function runTests() {
   );
   assert.equal(oversizedBrandOut, 'Serum B5 30ml');
 
-  // 8. Linear runtime ReDoS check (< 50ms on 5,000-char adversarial payloads)
-  const adversarialInputs = [
-    `${'-\t\t'.repeat(1670)}`,
-    `(${'-'.repeat(4998)}`,
-    `${'Anua '.repeat(1000)}Toner 250ml`,
-    `${'SPF 50+ PA++++ 50ml '.repeat(250)}`,
-    `${'Vitamin D3 2 viên/ngày '.repeat(220)}`,
-    `${'Số 1 Size L 54 miếng '.repeat(240)}`,
+  // 8. Linear runtime ReDoS check on ~5,000-char adversarial payloads (growth ratio,
+  // DOS/Rate#3117): [payload for `count` repeats, the repeat count of the 5,000-char payload].
+  const adversarialInputs: Array<[(count: number) => string, number]> = [
+    [(count) => `${'-\t\t'.repeat(count)}`, 1670],
+    [(count) => `(${'-'.repeat(count)}`, 4998],
+    [(count) => `${'Anua '.repeat(count)}Toner 250ml`, 1000],
+    [(count) => `${'SPF 50+ PA++++ 50ml '.repeat(count)}`, 250],
+    [(count) => `${'Vitamin D3 2 viên/ngày '.repeat(count)}`, 220],
+    [(count) => `${'Số 1 Size L 54 miếng '.repeat(count)}`, 240],
   ];
 
   // Warm up regex compilation before timing
@@ -572,30 +573,40 @@ function runTests() {
   formatProductDisplayTitle(blackmoresOmega, 'vi');
   formatProductDisplayTitle(aptamilFormula, 'vi');
 
-  const elapsedMs = timeBest(() => {
-    for (const payload of adversarialInputs) {
-      for (const cat of ['cosmetics', 'supplements', 'mother-baby'] as const) {
-        for (const locale of ['vi', 'en', 'cs'] as const) {
-          const res = formatProductDisplayTitle(
-            {
-              name: payload,
-              brand: 'Anua',
-              category_slug: cat,
-            },
-            locale
-          );
-          assert.ok(res.length <= 260, `bounded output length: ${res.length}`);
-        }
-      }
-    }
-  }, 50).ms;
-  assert.ok(
-    elapsedMs < 50,
-    `Expected linear ReDoS-safe consumable formatting (< 50ms), got ${elapsedMs.toFixed(2)}ms`
-  );
+  for (const [i, [makePayload, n]] of adversarialInputs.entries()) {
+    assertLinearTime(
+      `consumable formatting on adversarial payload ${i}`,
+      (count) => {
+        const payload = makePayload(count);
+        return () => {
+          for (const cat of [
+            'cosmetics',
+            'supplements',
+            'mother-baby',
+          ] as const) {
+            for (const locale of ['vi', 'en', 'cs'] as const) {
+              const res = formatProductDisplayTitle(
+                {
+                  name: payload,
+                  brand: 'Anua',
+                  category_slug: cat,
+                },
+                locale
+              );
+              assert.ok(
+                res.length <= 260,
+                `bounded output length: ${res.length}`
+              );
+            }
+          }
+        };
+      },
+      n
+    );
+  }
 
   console.warn(
-    `✅ consumable-display-title suite passed (ReDoS check: ${elapsedMs.toFixed(2)}ms)`
+    `✅ consumable-display-title suite passed (ReDoS growth-ratio check)`
   );
 }
 
