@@ -75,6 +75,99 @@ async function main() {
     'only an http(s) Supabase URL is added'
   );
 
+  // DOS/Rate#1348: a cached page has no nonce in its HTML, so its policy asks for none.
+  const supabaseOption = { supabaseUrl: 'https://abc.supabase.co/rest/v1' };
+  const cachedPolicy = buildContentSecurityPolicy('n0nce', {
+    ...supabaseOption,
+    cached: true,
+  });
+  const cachedDirective = (name: string) =>
+    cachedPolicy
+      .split('; ')
+      .find((d) => d.startsWith(`${name} `))
+      ?.slice(name.length + 1);
+  assert.equal(
+    cachedDirective('script-src'),
+    "'self' 'unsafe-inline'",
+    'cached: this origin and inline scripts, no nonce, hash or strict-dynamic'
+  );
+  assert.doesNotMatch(cachedPolicy, /nonce-|strict-dynamic|sha256-/);
+  // Inline scripts are allowed on a cached page, event-handler attributes are not: an
+  // injected `onerror=` still reports as `script-src-attr`, as under the strict policy.
+  assert.equal(cachedDirective('script-src-attr'), "'none'");
+  assert.equal(
+    directive('script-src-attr'),
+    undefined,
+    'the strict policy falls back'
+  );
+  assert.equal(
+    cachedPolicy.split('; ').indexOf("script-src-attr 'none'"),
+    cachedPolicy.split('; ').findIndex((d) => d.startsWith('script-src ')) + 1,
+    'script-src-attr follows script-src'
+  );
+  // Its reports are tagged and grouped apart from the strict policy's (DOS/Rate#1323).
+  assert.equal(cachedDirective('report-uri'), '/api/csp-report?policy=cached');
+  assert.equal(cachedDirective('report-to'), 'csp-cached');
+  assert.equal(directive('report-uri'), '/api/csp-report');
+  assert.equal(directive('report-to'), 'csp');
+  // Every other directive is the strict policy's, so cached pages keep that coverage.
+  const others = (p: string) =>
+    p
+      .split('; ')
+      .filter(
+        (d) => !/^(script-src|script-src-attr|report-uri|report-to) /.test(d)
+      );
+  assert.deepEqual(others(cachedPolicy), others(policy));
+  assert.equal(
+    buildReportingEndpoints({ cached: true }),
+    'csp-cached="/api/csp-report?policy=cached", csp-inline="/api/csp-report?policy=inline"'
+  );
+  assert.equal(
+    buildReportingEndpoints({ cached: false }),
+    buildReportingEndpoints()
+  );
+  assert.equal(
+    buildReportingEndpoints({ cached: 'yes' as never }),
+    buildReportingEndpoints()
+  );
+  // A custom report endpoint still wins, and is still sanitised.
+  assert.equal(
+    buildContentSecurityPolicy('', { cached: true, reportTo: 'bad group' })
+      .split('; ')
+      .find((d) => d.startsWith('report-to ')),
+    'report-to csp-cached'
+  );
+  assert.match(
+    buildContentSecurityPolicy('', { cached: true, dev: true }),
+    /script-src 'self' 'unsafe-inline' 'unsafe-eval'/
+  );
+  // Only the boolean `true` selects it, and an inherited `cached` is ignored.
+  assert.equal(
+    buildContentSecurityPolicy('n0nce', {
+      ...supabaseOption,
+      cached: 'yes' as never,
+    }),
+    policy
+  );
+  Object.defineProperty(Object.prototype, 'cached', {
+    value: true,
+    configurable: true,
+  });
+  try {
+    assert.equal(buildContentSecurityPolicy('n0nce', supabaseOption), policy);
+  } finally {
+    delete (Object.prototype as { cached?: boolean }).cached;
+  }
+  // The header value keeps the measured inline-script policy second.
+  assert.equal(
+    buildReportOnlyCsp('', { ...supabaseOption, cached: true }),
+    `${cachedPolicy}, ${buildInlineScriptPolicy()}`
+  );
+  assert.match(
+    buildReportOnlyCsp('n0nce'),
+    /^default-src 'self'; script-src 'self' 'nonce-n0nce' /
+  );
+
   // The proxy: the same policy on the response and on the forwarded request.
   const { NextRequest } = await import('next/server');
   const { localeProxy } = await import('../../proxy');
@@ -452,6 +545,37 @@ async function main() {
     );
     assert.equal(lines.length, before + 1, 'the inline policy logs apart');
     assert.match(lines[lines.length - 1]!, /"policy":"inline"/);
+    // A cached page's policy is its own line too, never counted as the strict one (#1348).
+    await POST(
+      new Request('https://rate.vn/api/csp-report?policy=cached', {
+        method: 'POST',
+        headers: { 'content-type': 'application/csp-report' },
+        body: JSON.stringify({
+          'csp-report': {
+            'document-uri': 'https://rate.vn/smartphones',
+            'effective-directive': 'script-src-elem',
+            'blocked-uri': 'inline',
+          },
+        }),
+      })
+    );
+    assert.equal(lines.length, before + 2, 'the cached policy logs apart');
+    assert.match(lines[lines.length - 1]!, /"policy":"cached"/);
+    // An unknown tag is the strict policy's, so a made-up value cannot add a group.
+    await POST(
+      new Request('https://rate.vn/api/csp-report?policy=whatever', {
+        method: 'POST',
+        headers: { 'content-type': 'application/csp-report' },
+        body: JSON.stringify({
+          'csp-report': {
+            'document-uri': 'https://rate.vn/smartphones',
+            'effective-directive': 'script-src-elem',
+            'blocked-uri': 'https://x.example/a.js',
+          },
+        }),
+      })
+    );
+    assert.match(lines[lines.length - 1]!, /"policy":"strict"/);
 
     // A Reporting API batch (`report-to`, application/reports+json): one POST holds many
     // reports, each read and de-duplicated like a legacy one (DOS/Rate#2239).

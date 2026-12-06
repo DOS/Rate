@@ -5,6 +5,11 @@ import PageShell from '../components/page-shell';
 import RateAuthPortal from '@/components/auth/RateAuthPortal';
 import ClientMessages from '@/components/providers/ClientMessages';
 
+// A sign-in screen gains nothing from the cache and carries no cached HTML to keep in
+// step with the page CSP: it renders per request, so it gets the strict nonce policy
+// (DOS/Rate#1348, src/lib/csp-routes.ts).
+export const dynamic = 'force-dynamic';
+
 export async function generateMetadata({
   params,
 }: {

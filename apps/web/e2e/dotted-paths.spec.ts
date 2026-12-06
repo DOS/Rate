@@ -61,8 +61,9 @@ for (const locale of ['vi', 'en'] as const) {
 
 // Dotted dynamic page routes (/merchants/:id, /compare/:versus, and
 // /:category/:slug) pass through proxy.ts and render their target route (or its
-// localized route-level not-found state when absent) with page CSP nonces
-// instead of being rewritten to /vi/__not-found (DOS/Rate#1807).
+// localized route-level not-found state when absent) with the page CSP of a cached
+// page (no nonce, DOS/Rate#1348) instead of being rewritten to /vi/__not-found
+// (DOS/Rate#1807).
 const DOTTED_DYNAMIC_PAGES = [
   '/merchants/anker.vn',
   '/merchants/viettel.store',
@@ -79,7 +80,8 @@ for (const path of DOTTED_DYNAMIC_PAGES) {
     expect(res.headers()['content-security-policy'], path).toBeUndefined();
     const reportOnly =
       res.headers()['content-security-policy-report-only'] ?? '';
-    expect(reportOnly, path).toMatch(/script-src [^;]*'nonce-[A-Za-z0-9+/=]+'/);
+    expect(reportOnly, path).toMatch(/script-src 'self' 'unsafe-inline';/);
+    expect(reportOnly, path).not.toMatch(/nonce-|strict-dynamic/);
   });
 }
 

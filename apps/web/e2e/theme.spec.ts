@@ -117,10 +117,11 @@ test('the phone menu offers the three themes by name', async ({ page }) => {
   await expect(page.locator('html')).toHaveAttribute('data-bs-theme', 'dark');
 });
 
-// The theme script runs on cached pages, which carry no nonce, so the CSP
-// allows it by hash: the hash in the policy must be the script's own.
+// The theme script runs before paint on every page, so the nonce policy of a page
+// rendered per request allows it by hash: the hash in the policy must be the
+// script's own. Cached pages get `'unsafe-inline'` instead (DOS/Rate#1348).
 test('the theme script is allowed by its CSP hash', async ({ request }) => {
-  const res = await request.get('/');
+  const res = await request.get('/inspect');
   const policy = res.headers()['content-security-policy-report-only'] ?? '';
   const html = await res.text();
   // The one inline script that sets the theme, wherever <head> puts it.
@@ -128,6 +129,15 @@ test('the theme script is allowed by its CSP hash', async ({ request }) => {
   expect(script).toContain('data-bs-theme');
   const hash = createHash('sha256').update(script!).digest('base64');
   expect(policy).toContain(`'sha256-${hash}'`);
+});
+
+test('the theme script of a cached page is allowed by its CSP', async ({
+  request,
+}) => {
+  const res = await request.get('/');
+  const policy = res.headers()['content-security-policy-report-only'] ?? '';
+  expect(await res.text()).toMatch(/<script>[^<]*data-bs-theme[^<]*<\/script>/);
+  expect(policy).toMatch(/script-src 'self' 'unsafe-inline';/);
 });
 
 // The page brightness of a computed background color (0 black, 255 white).
