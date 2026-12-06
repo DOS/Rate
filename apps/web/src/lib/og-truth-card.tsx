@@ -1842,7 +1842,15 @@ function renderVersusSideBox(params: {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        flex: 1,
+        ...(params.isPortrait
+          ? {
+              width: '100%',
+              minHeight: 340,
+              flexShrink: 0,
+            }
+          : {
+              flex: 1,
+            }),
         background: '#161a1e',
         border: params.isWinner
           ? '2px solid #FF2E29'
@@ -2077,6 +2085,7 @@ function renderVersusCardElement(
             alignItems: 'center',
             justifyContent: 'center',
             alignSelf: 'center',
+            flexShrink: 0,
             width: isPortrait ? 68 : 56,
             height: isPortrait ? 68 : 56,
             borderRadius: 9999,
