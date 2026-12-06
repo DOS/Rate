@@ -11,17 +11,26 @@ export type SaleState =
   | 'not_listed'
   | 'no_stock';
 
-export const SALE_STATES: readonly SaleState[] = [
+export const SALE_STATES: readonly SaleState[] = Object.freeze([
   'on_sale',
   'sold_out',
   'discontinued',
   'coming_soon',
   'not_listed',
   'no_stock',
-];
+]);
 
 /** Values JOY can set in `master_products.metadata.vn_sale_state`. */
-const CURATED_STATES = new Set<SaleState>(['discontinued', 'coming_soon']);
+const CURATED_STATES: ReadonlySet<string> = new Set<SaleState>([
+  'discontinued',
+  'coming_soon',
+]);
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 // GSMArena-style launch status, e.g. "Discontinued" or "Coming soon. Exp.
 // release 2026, Q4".
@@ -29,6 +38,11 @@ const DISCONTINUED_STATUS_RE = /\b(?:discontinued|cancell?ed)\b/i;
 // "Announced" is left out: free-text statuses say "Announced 2024,
 // available" for models long on sale.
 const COMING_STATUS_RE = /\b(?:coming soon|rumou?red)\b/i;
+// Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 export interface SaleStateInput {
   /** The lowest plausible in-stock price; 0 or less when none. */
@@ -43,13 +57,106 @@ export interface SaleStateInput {
   availabilityStatus?: unknown;
 }
 
-const curatedState = (metadata: unknown): SaleState | null => {
-  if (!metadata || typeof metadata !== 'object') return null;
-  const value = (metadata as Record<string, unknown>).vn_sale_state;
-  return typeof value === 'string' && CURATED_STATES.has(value as SaleState)
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  if (Set.prototype.has.call(UNSAFE_KEYS, key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function readSafeFinitePrice(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : null;
+  }
+  if (typeof value === 'string' && !HAS_LONE_SURROGATE_RE.test(value)) {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+  }
+  return null;
+}
+
+function readSafeListingCount(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  const normalized = normalizeZero(value);
+  return normalized >= 0 ? normalized : undefined;
+}
+
+function curatedState(metadata: unknown): SaleState | null {
+  if (!isPlainRecord(metadata)) return null;
+  const value = ownProp(metadata, 'vn_sale_state');
+  return typeof value === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    Set.prototype.has.call(CURATED_STATES, value)
     ? (value as SaleState)
     : null;
-};
+}
+
+function resolveSaleState(
+  rawMinPrice: unknown,
+  rawListingCount: unknown,
+  metadata: unknown,
+  availabilityStatus: unknown
+): SaleState {
+  const minPrice = readSafeFinitePrice(rawMinPrice);
+  if (minPrice !== null && minPrice > 0) return 'on_sale';
+
+  const curated = curatedState(metadata);
+  if (curated) return curated;
+
+  const listingCount = readSafeListingCount(rawListingCount);
+  if (listingCount !== undefined && listingCount > 0) return 'sold_out';
+
+  const status =
+    typeof availabilityStatus === 'string'
+      ? availabilityStatus.replace(LONE_SURROGATE_RE, '')
+      : '';
+  if (DISCONTINUED_STATUS_RE.test(status)) return 'discontinued';
+  if (COMING_STATUS_RE.test(status)) return 'coming_soon';
+
+  return listingCount === 0 ? 'not_listed' : 'no_stock';
+}
 
 /**
  * In order:
@@ -60,18 +167,13 @@ const curatedState = (metadata: unknown): SaleState | null => {
  * - `not_listed` when no store lists it, `no_stock` when that is unknown.
  */
 export function masterSaleState(input: SaleStateInput): SaleState {
-  const minPrice = Number(input.minPrice ?? 0);
-  if (Number.isFinite(minPrice) && minPrice > 0) return 'on_sale';
-  const curated = curatedState(input.metadata);
-  if (curated) return curated;
-  if ((input.listingCount ?? 0) > 0) return 'sold_out';
-  const status =
-    typeof input.availabilityStatus === 'string'
-      ? input.availabilityStatus
-      : '';
-  if (DISCONTINUED_STATUS_RE.test(status)) return 'discontinued';
-  if (COMING_STATUS_RE.test(status)) return 'coming_soon';
-  return input.listingCount === 0 ? 'not_listed' : 'no_stock';
+  if (!isPlainRecord(input)) return 'no_stock';
+  return resolveSaleState(
+    ownProp(input, 'minPrice'),
+    ownProp(input, 'listingCount'),
+    ownProp(input, 'metadata'),
+    ownProp(input, 'availabilityStatus')
+  );
 }
 
 /** The `saleState` locale key for a state other than `on_sale`. */
@@ -101,7 +203,22 @@ export function listingCountForSaleState(
   listings: number,
   inStockListings: number
 ): number | undefined {
-  return inStockListings > 0 ? undefined : listings;
+  if (
+    typeof inStockListings !== 'number' ||
+    !Number.isFinite(inStockListings) ||
+    inStockListings < 0
+  ) {
+    return undefined;
+  }
+  if (normalizeZero(inStockListings) > 0) return undefined;
+  if (
+    typeof listings !== 'number' ||
+    !Number.isFinite(listings) ||
+    listings < 0
+  ) {
+    return undefined;
+  }
+  return normalizeZero(listings);
 }
 
 /**
@@ -116,12 +233,19 @@ export function saleStateOfMaster(
   },
   listingCount?: number
 ): SaleState {
-  const specs = master.specifications as
-    { availability?: { status?: unknown } } | null | undefined;
-  return masterSaleState({
-    minPrice: master.min_price,
+  if (!isPlainRecord(master)) return 'no_stock';
+  const rawSpecs = ownProp(master, 'specifications');
+  const rawAvailability = isPlainRecord(rawSpecs)
+    ? ownProp(rawSpecs, 'availability')
+    : undefined;
+  const availabilityStatus = isPlainRecord(rawAvailability)
+    ? ownProp(rawAvailability, 'status')
+    : undefined;
+
+  return resolveSaleState(
+    ownProp(master, 'min_price'),
     listingCount,
-    metadata: master.metadata,
-    availabilityStatus: specs?.availability?.status,
-  });
+    ownProp(master, 'metadata'),
+    availabilityStatus
+  );
 }
