@@ -37,6 +37,8 @@ const RULES = [
   'landmark-one-main',
   'landmark-no-duplicate-main',
   'landmark-main-is-top-level',
+  'landmark-banner-is-top-level',
+  'landmark-no-duplicate-banner',
   'region',
   'heading-order',
 ];
@@ -103,7 +105,7 @@ for (const path of SKIP_LINK_PAGES) {
     await expect
       .poll(() =>
         page.evaluate(() => {
-          const header = document.querySelector('div.header');
+          const header = document.querySelector('header.header');
           const first = document.querySelector(
             'main#main-content :is(h1, h2, nav, p)'
           );
@@ -136,4 +138,71 @@ test('the skip link speaks the page language', async ({ page }) => {
   await expect(page.locator('a.rate-skip-link')).toHaveText(
     'Přeskočit na hlavní obsah'
   );
+});
+
+// DOS/Rate#3090: the navbar is the page's banner landmark (it was a div), exactly one per
+// page, and a name only sits on an element that exposes it.
+for (const path of SKIP_LINK_PAGES) {
+  test(`the navbar is the only banner landmark on ${path}`, async ({
+    page,
+  }) => {
+    await page.goto(path);
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByRole('banner')).toHaveCount(1);
+    await expect(page.locator('header.header')).toHaveCount(1);
+  });
+}
+
+test('names sit on elements that expose them (filter drawer, colour list)', async ({
+  page,
+}) => {
+  await page.goto('/smartphones');
+  await page.waitForLoadState('networkidle');
+  // The closed drawer has no role, so it carries no aria-labelledby either.
+  await expect(page.locator('#filterSlider')).toHaveCount(1);
+  await expect(
+    page.locator('#filterSlider:not([role])[aria-labelledby]')
+  ).toHaveCount(0);
+  // The seeded watch is the product with colours.
+  await page.goto('/smartwatches/e2e-hero-watch-49mm-64gb');
+  await page.waitForLoadState('networkidle');
+  await expect(page.locator('.rate-pdv-colors')).toHaveCount(1);
+  await expect(
+    page.locator('.rate-pdv-colors[role="group"][aria-label]')
+  ).toHaveCount(1);
+});
+
+// DOS/Rate#3089: a product's image link next to its title link was a second tab stop and
+// read the name twice. It is hidden from assistive tech and the tab order, like the cards.
+test('the leaderboard has no image-only link that repeats a title link', async ({
+  page,
+}) => {
+  await page.goto('/leaderboard');
+  await page.waitForLoadState('networkidle');
+  const repeated = await page.evaluate(() => {
+    // Rows rendered: their image links are the hidden ones.
+    if (document.querySelectorAll('a[aria-hidden="true"] img').length === 0) {
+      return ['no leaderboard image links rendered'];
+    }
+    const links = [
+      ...document.querySelectorAll<HTMLAnchorElement>('a[href]'),
+    ].filter(
+      (a) => a.getAttribute('aria-hidden') !== 'true' && a.tabIndex >= 0
+    );
+    const textHrefs = new Set(
+      links
+        .filter((a) => (a.textContent ?? '').trim() !== '')
+        .map((a) => a.getAttribute('href'))
+    );
+    return links
+      .filter(
+        (a) =>
+          (a.textContent ?? '').trim() === '' &&
+          a.querySelector('img') !== null &&
+          textHrefs.has(a.getAttribute('href'))
+      )
+      .map((a) => a.getAttribute('href'))
+      .slice(0, 5);
+  });
+  expect(repeated).toEqual([]);
 });

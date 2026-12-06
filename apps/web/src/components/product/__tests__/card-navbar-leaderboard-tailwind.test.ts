@@ -581,7 +581,7 @@ async function main() {
         })
       );
       for (const hook of [
-        'class="header header-light"',
+        '<header class="header header-light"',
         'id="navigation"',
         'class="nav-toggle"',
         'aria-controls="rate-nav-menu"',

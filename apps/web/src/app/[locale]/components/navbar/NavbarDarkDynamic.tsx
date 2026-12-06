@@ -366,7 +366,7 @@ export function NavbarDarkDynamic({
 
   return (
     <>
-      <div
+      <header
         className={`header header-light${scroll ? ' header-fixed' : ''}`}
         data-sticky-element=""
       >
@@ -651,7 +651,7 @@ export function NavbarDarkDynamic({
             </div>
           </nav>
         </div>
-      </div>
+      </header>
       <div className="clear-both"></div>
     </>
   );

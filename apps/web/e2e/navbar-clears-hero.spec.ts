@@ -17,7 +17,7 @@ for (const path of PAGES) {
   test(`${path} starts below the navbar on a phone`, async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     expect((await page.goto(path))?.status()).toBe(200);
-    const header = page.locator('div.header').first();
+    const header = page.locator('header.header').first();
     const headerBox = await header.boundingBox();
     expect(headerBox).not.toBeNull();
     const firstText = page
@@ -41,7 +41,7 @@ test('the navbar stays on top while scrolling on a phone', async ({ page }) => {
   await expect
     .poll(async () =>
       Math.abs(
-        (await page.locator('div.header').first().boundingBox())?.y ?? 999
+        (await page.locator('header.header').first().boundingBox())?.y ?? 999
       )
     )
     .toBeLessThanOrEqual(1);
