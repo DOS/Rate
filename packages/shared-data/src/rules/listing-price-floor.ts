@@ -67,6 +67,8 @@ const PLACE_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'english-centers',
   'real-estate-projects',
   'bank-branches',
+  'hospitals-clinics',
+  'schools',
 ]);
 const ORGANIZATION_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'real-estate-developers',

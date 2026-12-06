@@ -63,7 +63,9 @@
       "banks": "Ngân hàng",
       "bank-branches": "Chi nhánh NH",
       "hosting-providers": "Hosting & cloud",
-      "telecom-providers": "Nhà mạng & viễn thông"
+      "telecom-providers": "Nhà mạng & viễn thông",
+      "hospitals-clinics": "Bệnh viện & phòng khám",
+      "schools": "Trường học"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
@@ -122,7 +124,9 @@
         "banks": "Ngân hàng",
         "bank-branches": "Chi nhánh & PGD ngân hàng",
         "hosting-providers": "Nhà cung cấp hosting & cloud",
-        "telecom-providers": "Nhà mạng & viễn thông"
+        "telecom-providers": "Nhà mạng & viễn thông",
+        "hospitals-clinics": "Bệnh viện & phòng khám",
+        "schools": "Trường học"
       },
       "bannerTitle": "Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua",
       "bannerDesc": "Dán link sản phẩm Shopee, Lazada, Tiki hoặc đặt mức giá mục tiêu để không bao giờ mua nhầm khuyến mãi ảo.",
@@ -526,7 +530,11 @@
     "catHostingProvidersUnit": "nhà cung cấp",
     "catTelecomProviders": "Nhà mạng & viễn thông",
     "catTelecomProvidersUnit": "nhà mạng",
-    "breadcrumbAriaLabel": "Đường dẫn"
+    "breadcrumbAriaLabel": "Đường dẫn",
+    "catHospitalsClinics": "Bệnh viện & phòng khám",
+    "catHospitalsClinicsUnit": "cơ sở y tế",
+    "catSchools": "Trường học",
+    "catSchoolsUnit": "trường học"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -726,7 +734,11 @@
     "tabHostingProviders": "Hosting & cloud",
     "catTelecomProviders": "Nhà mạng & viễn thông",
     "tabTelecomProviders": "Nhà mạng & viễn thông",
-    "breadcrumbAriaLabel": "Đường dẫn"
+    "breadcrumbAriaLabel": "Đường dẫn",
+    "catHospitalsClinics": "Bệnh viện & phòng khám",
+    "tabHospitalsClinics": "Bệnh viện & phòng khám",
+    "catSchools": "Trường học",
+    "tabSchools": "Trường học"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -2051,7 +2063,9 @@
     "catDescBanks": "Đánh giá ngân hàng tại Việt Nam theo độ an toàn, app ngân hàng số, biểu phí và sản phẩm phát hành",
     "catDescBankBranches": "Đánh giá chất lượng phục vụ, tốc độ quầy giao dịch, ATM/CDM 24/7 và vị trí chi nhánh ngân hàng",
     "catDescHostingProviders": "Đánh giá nhà cung cấp hosting, VPS & cloud theo độ ổn định SLA, hiệu năng, hỗ trợ 24/7 và bảo mật",
-    "catDescTelecomProviders": "Đánh giá nhà mạng & ISP viễn thông theo tốc độ mạng, vùng phủ hạ tầng, CSKH và minh bạch giá cước"
+    "catDescTelecomProviders": "Đánh giá nhà mạng & ISP viễn thông theo tốc độ mạng, vùng phủ hạ tầng, CSKH và minh bạch giá cước",
+    "catDescHospitalsClinics": "Đánh giá bệnh viện & phòng khám theo chuyên môn bác sĩ, vệ sinh, thời gian chờ, thái độ và minh bạch viện phí",
+    "catDescSchools": "Đánh giá trường học theo chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình và học phí"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
@@ -2569,6 +2583,16 @@
         "titleCount": "Xếp hạng nhà mạng & viễn thông ({count} nhà mạng) | Rate.vn",
         "titleDefault": "Bảng xếp hạng nhà mạng & viễn thông tại Việt Nam | Rate.vn",
         "description": "Đánh giá nhà mạng và ISP tại Việt Nam theo tốc độ mạng, vùng phủ hạ tầng, bảo trì CSKH, minh bạch giá cước và hệ sinh thái thiết bị trên Rate.vn."
+      },
+      "hospitals-clinics": {
+        "titleCount": "Xếp hạng bệnh viện & phòng khám ({count} cơ sở) | Rate.vn",
+        "titleDefault": "Bảng xếp hạng bệnh viện & phòng khám tại Việt Nam | Rate.vn",
+        "description": "Đánh giá bệnh viện và phòng khám tại Việt Nam theo chuyên môn bác sĩ, cơ sở vật chất, thời gian chờ, thái độ điều dưỡng và minh bạch viện phí trên Rate.vn."
+      },
+      "schools": {
+        "titleCount": "Xếp hạng trường học ({count} trường) | Rate.vn",
+        "titleDefault": "Bảng xếp hạng trường học tại Việt Nam | Rate.vn",
+        "description": "Đánh giá trường học tại Việt Nam từ mầm non đến đại học theo chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình học và học phí trên Rate.vn."
       }
     },
     "sortOptions": {
@@ -3006,6 +3030,20 @@
         "title": "Nhà mạng & viễn thông",
         "subtitle": "Đánh giá tốc độ mạng, vùng phủ sóng hạ tầng, lắp đặt bảo trì, minh bạch hợp đồng và hệ sinh thái thiết bị",
         "searchPlaceholder": "Tìm nhà mạng (Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...",
+        "presets": {},
+        "features": {}
+      },
+      "hospitals-clinics": {
+        "title": "Bệnh viện & phòng khám",
+        "subtitle": "Đánh giá chuyên môn bác sĩ, cơ sở vật chất, thời gian chờ, thái độ điều dưỡng và minh bạch viện phí",
+        "searchPlaceholder": "Tìm bệnh viện, phòng khám, chuyên khoa, quận/huyện...",
+        "presets": {},
+        "features": {}
+      },
+      "schools": {
+        "title": "Trường học",
+        "subtitle": "Đánh giá chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình học và học phí",
+        "searchPlaceholder": "Tìm trường học, mầm non, tiểu học, THCS, THPT, đại học...",
         "presets": {},
         "features": {}
       }

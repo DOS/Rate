@@ -944,6 +944,8 @@ const PLACE_CATEGORIES = new Set<string>([
   'english-centers',
   'real-estate-projects',
   'bank-branches',
+  'hospitals-clinics',
+  'schools',
 ]);
 const SERVICE_CATEGORIES = new Set<string>([
   'services',
@@ -1077,6 +1079,12 @@ const HOSTING_PROVIDERS_MENTION_RE =
 const TELECOM_PROVIDERS_MENTION_RE =
   /(?<![\p{L}\d])(?:nhà\s*mạng|viễn\s*thông|isp|cáp\s*quang|internet|băng\s*thông|tốc\s*độ\s*mạng|độ\s*trễ|latency|ping|vnnic|i[\s-]*speed|cáp\s*biển|phủ\s*sóng|4g|5g|modem|router|mesh|esim|lắp\s*mạng|bảo\s*trì|tổng\s*đài|gói\s*cước)(?![\p{L}\d])/iu;
 
+const HOSPITALS_CLINICS_MENTION_RE =
+  /(?<![\p{L}\p{N}])(?:bệnh\s*viện|phòng\s*khám|đa\s*khoa|chuyên\s*khoa|bác\s*sĩ|điều\s*dưỡng|y\s*tá|khám\s*(?:bệnh|sức\s*khỏe|nhi|sản|mắt|tổng\s*quát)|chẩn\s*đoán|xét\s*nghiệm|siêu\s*âm|chụp\s*x[\s-]*quang|mri|nội\s*trú|ngoại\s*trú|cấp\s*cứu|tiêm\s*chủng|vắc[\s-]*xin|viện\s*phí|bhyt|bảo\s*hiểm\s*y\s*tế|lấy\s*số|xếp\s*hàng|vô\s*trùng|hospital|clinic|doctor|nurse)(?![\p{L}\p{N}])/iu;
+
+const SCHOOLS_MENTION_RE =
+  /(?<![\p{L}\p{N}])(?:trường\s*(?:học|mầm\s*non|tiểu\s*học|thcs|thpt|đại\s*học|cao\s*đẳng|quốc\s*tế|song\s*ngữ|liên\s*cấp)?|giáo\s*viên|thầy\s*cô|giảng\s*viên|học\s*sinh|sinh\s*viên|phụ\s*huynh|học\s*phí|phụ\s*phí|học\s*bổng|chương\s*trình\s*học|giảng\s*dạy|phòng\s*học|cơ\s*sở\s*vật\s*chất|bán\s*trú|căn\s*tin|sân\s*chơi|tốt\s*nghiệp|ban\s*giám\s*hiệu|school|teacher|tuition|campus|university|kindergarten)(?![\p{L}\p{N}])/iu;
+
 const CATEGORY_DOMAIN_MENTION_RE: Readonly<Record<string, RegExp>> = {
   'dental-clinics': DENTAL_CLINIC_MENTION_RE,
   'gyms-fitness': GYM_FITNESS_MENTION_RE,
@@ -1102,6 +1110,8 @@ const CATEGORY_DOMAIN_MENTION_RE: Readonly<Record<string, RegExp>> = {
   'bank-branches': BANK_BRANCHES_MENTION_RE,
   'hosting-providers': HOSTING_PROVIDERS_MENTION_RE,
   'telecom-providers': TELECOM_PROVIDERS_MENTION_RE,
+  'hospitals-clinics': HOSPITALS_CLINICS_MENTION_RE,
+  schools: SCHOOLS_MENTION_RE,
 };
 
 // Intrinsic product/packaging feedback for Wave E3 consumables (keeps courier-only remarks excluded).

@@ -4081,7 +4081,7 @@ function testWaveE1E2Readiness(): void {
   assert.equal(rules.RATING_CRITERIA_V2_VERSION, 2);
   assert.equal(rules.RATING_CRITERIA_V3_VERSION, 3);
   assert.equal(rules.RATING_CRITERIA_CATEGORIES.length, 6);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 37);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 39);
 
   const expectedWeights: Record<string, Record<string, number>> = {
     tvs: {
@@ -5558,7 +5558,7 @@ function testNonElectronicsCriteriaV8(): void {
     'washing-machines',
   ];
   assert.deepEqual([...rules.V8_RATING_CRITERIA_CATEGORIES].sort(), rebuilt);
-  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 37);
+  assert.equal(rules.RATING_CRITERIA_ALL_CATEGORIES.length, 39);
 
   const expectedPrevVersion: Record<string, number> = {
     services: 1,
@@ -6625,11 +6625,21 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   assert.ok(rules.BANK_BRANCH_SERVICE_CODES.includes(sampleBranchService));
   assert.equal(
     rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.length,
-    9
+    11
   );
   assert.ok(
     rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.includes(
       'bank-branches'
+    )
+  );
+  assert.ok(
+    rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.includes(
+      'hospitals-clinics'
+    )
+  );
+  assert.ok(
+    rules.RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.includes(
+      'schools'
     )
   );
   assert.deepEqual(
@@ -6716,6 +6726,91 @@ function testRelatedItemsAndRealEstateReadiness(): void {
       0
     );
   }
+
+  // Hospitals & Clinics + Schools (#3139): Place categories, v8 criteria, & part_of_chain.
+  assert.equal(RATE_ROUTES.HOSPITALS_CLINICS, '/hospitals-clinics');
+  assert.equal(RATE_ROUTES.SCHOOLS, '/schools');
+  assert.equal(rules.RATING_CRITERIA_HOSPITAL_CLINIC_VERSION, 8);
+  assert.equal(rules.RATING_CRITERIA_SCHOOL_VERSION, 8);
+  assert.deepEqual(
+    [...rules.HOSPITAL_CLINIC_RATING_CRITERIA_CATEGORIES],
+    ['hospitals-clinics']
+  );
+  assert.deepEqual([...rules.SCHOOL_RATING_CRITERIA_CATEGORIES], ['schools']);
+  assert.equal(rules.getRatingCriteriaVersion('hospitals-clinics'), 8);
+  assert.equal(rules.getRatingCriteriaVersion('schools'), 8);
+  assert.equal(rules.hasRatingCriteria('hospitals-clinics'), true);
+  assert.equal(rules.hasRatingCriteria('schools'), true);
+  assert.deepEqual(snap('hospitals-clinics'), [
+    'service_quality:30:-:1',
+    'hygiene:20:-:0',
+    'speed:20:-:0',
+    'service_attitude:15:-:0',
+    'transparency:15:-:0',
+  ]);
+  assert.deepEqual(snap('schools'), [
+    'service_quality:30:-:1',
+    'quality:20:-:0',
+    'service_attitude:20:-:0',
+    'effectiveness:15:-:0',
+    'value:15:-:0',
+  ]);
+  for (const slug of ['hospitals-clinics', 'schools'] as const) {
+    const list = rules.getRatingCriteria(slug);
+    assert.equal(
+      list.reduce((acc, cr) => acc + cr.weight, 0),
+      100,
+      `Sum 100 for ${slug}`
+    );
+    assert.equal(
+      list.filter((cr) => cr.required).length,
+      1,
+      `1 required for ${slug}`
+    );
+    for (const cr of list) {
+      assert.ok(cr.label.vi && cr.label.en && cr.label.cs);
+    }
+    assert.deepEqual(
+      [...rules.getCategorySpecTemplate(slug).groups],
+      ['availability', 'regulatory']
+    );
+    assert.equal(
+      rules.minimumListingPriceVnd(['Place Name'], { categorySlug: slug }),
+      0
+    );
+  }
+  assert.equal(
+    rules.assignPointCriterion(
+      'hospitals-clinics',
+      null,
+      'Bác sĩ khám bệnh rất tận tâm và chẩn đoán chính xác'
+    ),
+    'service_quality'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'hospitals-clinics',
+      null,
+      'Viện phí minh bạch, áp dụng BHYT rõ ràng'
+    ),
+    'transparency'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'schools',
+      null,
+      'Giáo viên giảng dạy tận tâm và có chuyên môn cao'
+    ),
+    'service_quality'
+  );
+  assert.equal(
+    rules.assignPointCriterion(
+      'schools',
+      null,
+      'Học phí hợp lý và đáng tiền so với chương trình'
+    ),
+    'value'
+  );
   assert.deepEqual(
     [...rules.HOSTING_PROVIDER_TYPE_CODES],
     ['vn_hosting_vps', 'vn_enterprise_cloud', 'global_cloud']

@@ -584,6 +584,27 @@ const CATEGORY_CRITERION_HINTS: Readonly<Record<string, Readonly<Record<string, 
     equipment_ecosystem:
       'chất lượng modem/router Wi-Fi 6/Mesh đi kèm, gói combo truyền hình, eSIM và app nhà mạng',
   },
+  'hospitals-clinics': {
+    service_quality:
+      'chuyên môn bác sĩ, độ chính xác khi chẩn đoán, hiệu quả khám chữa bệnh và tư vấn điều trị',
+    hygiene: 'độ sạch sẽ, vô trùng phòng khám/phòng bệnh, máy móc xét nghiệm và cơ sở vật chất',
+    speed:
+      'thời gian chờ lấy số, đặt lịch khám, thủ tục tiếp nhận và tốc độ trả kết quả xét nghiệm',
+    service_attitude: 'thái độ điều dưỡng, y tá, lễ tân, hướng dẫn người bệnh và chăm sóc hậu khám',
+    transparency:
+      'minh bạch viện phí, bảng giá dịch vụ, áp dụng BHYT và không phát sinh chi phí ẩn',
+  },
+  schools: {
+    service_quality:
+      'chất lượng giảng dạy, trình độ chuyên môn, sự tận tâm và phương pháp sư phạm của giáo viên',
+    quality: 'cơ sở vật chất, phòng học, sân chơi, thư viện, bữa ăn bán trú và môi trường học tập',
+    service_attitude:
+      'cách quản trị của nhà trường, giao tiếp với phụ huynh và sự đồng hành cùng học sinh',
+    effectiveness:
+      'chương trình học, lộ trình phát triển kỹ năng, chất lượng ngoại ngữ và kết quả đầu ra',
+    value:
+      'mức học phí, minh bạch phụ phí, chính sách học bổng và giá trị nhận được so với chi phí',
+  },
 };
 
 const CRITERION_HINT_MAP: ReadonlyMap<string, string> = toLookupMap(CRITERION_HINTS);
@@ -624,6 +645,8 @@ const PLACE_CATEGORY_SLUGS = new Set([
   'english-centers',
   'real-estate-projects',
   'bank-branches',
+  'hospitals-clinics',
+  'schools',
 ]);
 const SERVICE_CATEGORY_SLUGS = new Set([
   'services',
@@ -780,6 +803,30 @@ Kết quả: {"ref": 3, "points": [
   {"kind": "pro", "criterion_key": "location", "body": "Chi nhánh mặt tiền dễ tìm", "evidence": "chi nhánh ngay mặt tiền dễ tìm"},
   {"kind": "pro", "criterion_key": "transparency", "body": "Giải thích biểu phí, lãi suất rõ ràng", "evidence": "giải thích biểu phí và lãi suất rõ ràng"},
   {"kind": "con", "criterion_key": "location", "body": "Chỗ gửi xe máy hơi hẹp", "evidence": "chỗ gửi xe máy hơi hẹp"}]}`,
+  'hospitals-clinics': `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "bác sĩ khám kỹ, giải thích bệnh rõ ràng, phòng khám sạch sẽ nhưng sáng thứ hai xếp hàng lấy số chờ hơi lâu"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Bác sĩ khám kỹ, giải thích bệnh rõ ràng", "evidence": "bác sĩ khám kỹ, giải thích bệnh rõ ràng"},
+  {"kind": "pro", "criterion_key": "hygiene", "body": "Phòng khám sạch sẽ", "evidence": "phòng khám sạch sẽ"},
+  {"kind": "con", "criterion_key": "speed", "body": "Sáng thứ hai xếp hàng lấy số chờ lâu", "evidence": "sáng thứ hai xếp hàng lấy số chờ hơi lâu"}]}
+Review ref 2: "hôm nay mình đi khám sức khỏe ở bệnh viện này nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "điều dưỡng hỗ trợ nhiệt tình, báo giá viện phí và BHYT minh bạch trước khi làm xét nghiệm"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "service_attitude", "body": "Điều dưỡng hỗ trợ nhiệt tình", "evidence": "điều dưỡng hỗ trợ nhiệt tình"},
+  {"kind": "pro", "criterion_key": "transparency", "body": "Báo giá viện phí và BHYT minh bạch", "evidence": "báo giá viện phí và BHYT minh bạch"}]}`,
+  schools: `Ví dụ (minh hoạ, không phải review thật):
+Review ref 1: "giáo viên tận tâm, cơ sở vật chất phòng học mới và sạch nhưng học phí tăng hơi nhanh mỗi năm"
+Kết quả: {"ref": 1, "points": [
+  {"kind": "pro", "criterion_key": "service_quality", "body": "Giáo viên tận tâm với học sinh", "evidence": "giáo viên tận tâm"},
+  {"kind": "pro", "criterion_key": "quality", "body": "Cơ sở vật chất phòng học mới và sạch", "evidence": "cơ sở vật chất phòng học mới và sạch"},
+  {"kind": "con", "criterion_key": "value", "body": "Học phí tăng hơi nhanh mỗi năm", "evidence": "học phí tăng hơi nhanh mỗi năm"}]}
+Review ref 2: "con mình đang học ở trường này năm nay nha mọi người"
+Kết quả: {"ref": 2, "points": []}
+Review ref 3: "chương trình học song ngữ giúp bé tiến bộ rõ rệt, nhà trường trao đổi rất sát với phụ huynh"
+Kết quả: {"ref": 3, "points": [
+  {"kind": "pro", "criterion_key": "effectiveness", "body": "Chương trình song ngữ giúp học sinh tiến bộ rõ", "evidence": "chương trình học song ngữ giúp bé tiến bộ rõ rệt"},
+  {"kind": "pro", "criterion_key": "service_attitude", "body": "Nhà trường trao đổi sát với phụ huynh", "evidence": "nhà trường trao đổi rất sát với phụ huynh"}]}`,
 };
 
 const EXAMPLES = `Ví dụ (minh hoạ, không phải review thật):

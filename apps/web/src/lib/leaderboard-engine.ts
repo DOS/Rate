@@ -163,6 +163,8 @@ export const VALID_LEADERBOARD_CATEGORIES: readonly CanonicalCategorySlug[] = [
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ] as const;
 
 const VALID_LEADERBOARD_CATEGORY_SET: ReadonlySet<string> = new Set(
@@ -526,7 +528,8 @@ export function leaderboardCriteriaForCategory(
     categorySlug === 'credit-cards' ||
     categorySlug === 'real-estate-projects' ||
     categorySlug === 'property-management' ||
-    categorySlug === 'chains'
+    categorySlug === 'chains' ||
+    categorySlug === 'schools'
   ) {
     return ['value'];
   }
@@ -536,7 +539,8 @@ export function leaderboardCriteriaForCategory(
     categorySlug === 'banks' ||
     categorySlug === 'bank-branches' ||
     categorySlug === 'hosting-providers' ||
-    categorySlug === 'telecom-providers'
+    categorySlug === 'telecom-providers' ||
+    categorySlug === 'hospitals-clinics'
   ) {
     return [];
   }

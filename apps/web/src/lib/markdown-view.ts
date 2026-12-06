@@ -1417,7 +1417,7 @@ export function renderCompareHubMarkdown(
     '',
     '## Comparison Integrity & 5-Star Rating Policy',
     '',
-    '- Enforces the Same-Category Comparison Lock across all 36 canonical categories using standardized category-scoped specification groups and verified multi-store floor prices.',
+    '- Enforces the Same-Category Comparison Lock across all 38 canonical categories using standardized category-scoped specification groups and verified multi-store floor prices.',
     '- Head-to-head versus comparisons support optional persona presets and custom criteria weights while preserving transparent buyer and expert ratings.',
     '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`1-5` stars, formatted as `★ X.X/5`).',
     '',

@@ -435,6 +435,8 @@ const SPEC_TEMPLATES: Readonly<Record<string, CategorySpecTemplate>> = {
   'bank-branches': NON_HARDWARE_TEMPLATE,
   'hosting-providers': NON_HARDWARE_TEMPLATE,
   'telecom-providers': NON_HARDWARE_TEMPLATE,
+  'hospitals-clinics': NON_HARDWARE_TEMPLATE,
+  schools: NON_HARDWARE_TEMPLATE,
 };
 Object.freeze(SPEC_TEMPLATES);
 

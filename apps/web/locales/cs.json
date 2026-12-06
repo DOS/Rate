@@ -63,7 +63,9 @@
       "banks": "Banky",
       "bank-branches": "Pobočky bank",
       "hosting-providers": "Hosting a cloud",
-      "telecom-providers": "Operátoři"
+      "telecom-providers": "Operátoři",
+      "hospitals-clinics": "Nemocnice a kliniky",
+      "schools": "Školy"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
@@ -122,7 +124,9 @@
         "banks": "Banky",
         "bank-branches": "Pobočky bank",
         "hosting-providers": "Poskytovatelé hostingu a cloudu",
-        "telecom-providers": "Telekomunikační operátoři"
+        "telecom-providers": "Telekomunikační operátoři",
+        "hospitals-clinics": "Nemocnice a kliniky",
+        "schools": "Školy"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -526,7 +530,11 @@
     "catHostingProvidersUnit": "poskytovatelů",
     "catTelecomProviders": "Telekomunikační operátoři",
     "catTelecomProvidersUnit": "operátorů",
-    "breadcrumbAriaLabel": "Drobečková navigace"
+    "breadcrumbAriaLabel": "Drobečková navigace",
+    "catHospitalsClinics": "Nemocnice a kliniky",
+    "catHospitalsClinicsUnit": "zařízení",
+    "catSchools": "Školy",
+    "catSchoolsUnit": "školy"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -726,7 +734,11 @@
     "tabHostingProviders": "Hosting a cloud",
     "catTelecomProviders": "Operátoři",
     "tabTelecomProviders": "Operátoři",
-    "breadcrumbAriaLabel": "Drobečková navigace"
+    "breadcrumbAriaLabel": "Drobečková navigace",
+    "catHospitalsClinics": "Nemocnice a kliniky",
+    "tabHospitalsClinics": "Nemocnice a kliniky",
+    "catSchools": "Školy",
+    "tabSchools": "Školy"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -2051,7 +2063,9 @@
     "catDescBanks": "Hodnocení bank ve Vietnamu podle bezpečnosti, mobilní aplikace, poplatků a finančních produktů",
     "catDescBankBranches": "Hodnocení bankovních poboček podle kvality obsluhy, rychlosti, bankomatů 24/7 a lokality",
     "catDescHostingProviders": "Hodnocení poskytovatelů hostingu, VPS a cloudu podle SLA, výkonu infrastruktury, podpory 24/7 a zabezpečení",
-    "catDescTelecomProviders": "Hodnocení telekomunikačních operátorů podle rychlosti sítě, pokrytí, servisu a transparentnosti cen"
+    "catDescTelecomProviders": "Hodnocení telekomunikačních operátorů podle rychlosti sítě, pokrytí, servisu a transparentnosti cen",
+    "catDescHospitalsClinics": "Hodnocení nemocnic a klinik podle odbornosti lékařů, hygieny, čekací doby, přístupu personálu a transparentnosti cen",
+    "catDescSchools": "Hodnocení škol podle kvality výuky, vybavení, komunikace s rodiči, studijního programu a školného"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",
@@ -2569,6 +2583,16 @@
         "titleCount": "Žebříček telekomunikačních operátorů ({count, plural, one {# operátor} few {# operátoři} other {# operátorů}}) | Rate.vn",
         "titleDefault": "Žebříček telekomunikačních operátorů a ISP | Rate.vn",
         "description": "Porovnejte telekomunikační operátory a ISP podle rychlosti sítě, pokrytí infrastruktury, kvality servisu a transparentnosti cen na Rate.vn."
+      },
+      "hospitals-clinics": {
+        "titleCount": "Žebříček nemocnic a klinik ({count} zařízení) | Rate.vn",
+        "titleDefault": "Žebříček nemocnic a klinik ve Vietnamu | Rate.vn",
+        "description": "Porovnejte nemocnice a kliniky ve Vietnamu podle odbornosti lékařů, hygieny, čekací doby, přístupu personálu a transparentnosti cen na Rate.vn."
+      },
+      "schools": {
+        "titleCount": "Žebříček škol ({count} škol) | Rate.vn",
+        "titleDefault": "Žebříček škol ve Vietnamu | Rate.vn",
+        "description": "Porovnejte školy ve Vietnamu podle kvality výuky, vybavení, komunikace s rodiči, studijního programu a školného na Rate.vn."
       }
     },
     "sortOptions": {
@@ -3006,6 +3030,20 @@
         "title": "Telekomunikační operátoři",
         "subtitle": "Porovnejte rychlost sítě, pokrytí infrastruktury, servis, transparentnost cen a zařízení",
         "searchPlaceholder": "Hledat operátora (Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...",
+        "presets": {},
+        "features": {}
+      },
+      "hospitals-clinics": {
+        "title": "Nemocnice a kliniky",
+        "subtitle": "Hodnocení odbornosti lékařů, vybavení a hygieny, čekací doby, přístupu personálu a transparentnosti cen",
+        "searchPlaceholder": "Hledat nemocnice, kliniky, obory, čtvrti...",
+        "presets": {},
+        "features": {}
+      },
+      "schools": {
+        "title": "Školy",
+        "subtitle": "Hodnocení kvality výuky, vybavení školy, komunikace s rodiči, studijního programu a školného",
+        "searchPlaceholder": "Hledat školy, školky, základní, střední a vysoké školy...",
         "presets": {},
         "features": {}
       }

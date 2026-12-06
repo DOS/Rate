@@ -280,10 +280,12 @@ function renderHeroCategoryIcon(categorySlug: string) {
     case 'homestays':
       return <BsHouseHeart {...props} />;
     case 'dental-clinics':
+    case 'hospitals-clinics':
       return <BsHospital {...props} />;
     case 'gyms-fitness':
       return <BsPersonArmsUp {...props} />;
     case 'english-centers':
+    case 'schools':
       return <BsMortarboard {...props} />;
     case 'credit-cards':
       return <BsCreditCard2Front {...props} />;

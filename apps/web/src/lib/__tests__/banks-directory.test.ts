@@ -179,7 +179,7 @@ async function main() {
   );
 
   // 1. Canonical 'banks' registration, routes, criteria v8, BankOrCreditUnion JSON-LD, custom fields.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 36);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 38);
   assert.deepEqual([...BANK_ORGANIZATION_CATEGORY_SLUGS], ['banks']);
   assert.ok(ORGANIZATION_CATEGORY_SLUGS.includes('banks'));
   assert.equal(isCanonicalCategorySlug('banks'), true);

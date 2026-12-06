@@ -29,6 +29,8 @@ export type PlaceJsonLdType =
   | 'ExerciseGym'
   | 'DaySpa'
   | 'EducationalOrganization'
+  | 'Hospital'
+  | 'School'
   | 'Residence'
   | 'LocalBusiness';
 
@@ -693,6 +695,16 @@ const PLACE_KIND_LABELS: Readonly<
     en: 'bank branch',
     cs: 'pobočka banky',
   },
+  'hospitals-clinics': {
+    vi: 'bệnh viện và phòng khám',
+    en: 'hospital or clinic',
+    cs: 'nemocnice a klinika',
+  },
+  schools: {
+    vi: 'trường học',
+    en: 'school',
+    cs: 'škola',
+  },
 };
 
 /** A place title stays within 60 characters, as a search result shows it (DOS/Rate#2253). */
@@ -902,6 +914,10 @@ export function resolvePlaceJsonLdType(
       return 'DaySpa';
     case 'english-centers':
       return 'EducationalOrganization';
+    case 'hospitals-clinics':
+      return 'Hospital';
+    case 'schools':
+      return 'School';
     case 'real-estate-projects':
       return 'Residence';
     default:

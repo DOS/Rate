@@ -3963,8 +3963,8 @@ test('31-category v7/v8 criteria scoring, legacy fallback, LeaderboardExplorer, 
     );
   }
 
-  // 2. All 36 canonical categories derive criteria dynamically from getRatingCriteria.
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 36);
+  // 2. All 38 canonical categories derive criteria dynamically from getRatingCriteria.
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 38);
   for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
     const expectedKeys = getRatingCriteria(slug).map((c) => c.key);
     assert.deepEqual(

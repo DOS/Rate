@@ -1518,6 +1518,47 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     pricePresets: [],
     featureCheckboxes: [],
   },
+
+  'hospitals-clinics': {
+    categorySlug: 'hospitals-clinics',
+    directorySlug: 'places',
+    directoryName: 'Địa điểm & lưu trú',
+    categoryTitle: 'Bệnh viện & Phòng khám',
+    categorySubtitle:
+      'Đánh giá chuyên môn bác sĩ, cơ sở vật chất, thời gian chờ, thái độ điều dưỡng và minh bạch viện phí tại bệnh viện và phòng khám',
+    searchPlaceholder: 'Tìm bệnh viện, phòng khám, chuyên khoa, quận/huyện...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  schools: {
+    categorySlug: 'schools',
+    directorySlug: 'places',
+    directoryName: 'Địa điểm & lưu trú',
+    categoryTitle: 'Trường học',
+    categorySubtitle:
+      'Đánh giá chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình học và học phí tại các trường học Việt Nam',
+    searchPlaceholder:
+      'Tìm trường học, mầm non, tiểu học, THCS, THPT, đại học...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {
