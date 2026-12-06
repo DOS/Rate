@@ -339,24 +339,31 @@ function readErrorDetails(error: unknown): {
       status: undefined,
     };
   }
-  if (error instanceof Error) {
+  let isErrorInstance = false;
+  try {
+    isErrorInstance = error instanceof Error;
+  } catch {
+    isErrorInstance = false;
+  }
+  if (isErrorInstance) {
+    const errObj = error as Error;
     let code: unknown;
     let status: unknown;
     try {
-      code = Object.hasOwn(error, 'code')
-        ? (error as unknown as Record<string, unknown>).code
+      code = Object.hasOwn(errObj, 'code')
+        ? (errObj as unknown as Record<string, unknown>).code
         : undefined;
     } catch {
       code = undefined;
     }
     try {
-      status = Object.hasOwn(error, 'status')
-        ? (error as unknown as Record<string, unknown>).status
+      status = Object.hasOwn(errObj, 'status')
+        ? (errObj as unknown as Record<string, unknown>).status
         : undefined;
     } catch {
       status = undefined;
     }
-    const msg = safeErrorMessage(error);
+    const msg = safeErrorMessage(errObj);
     return {
       code,
       message: msg.length > 0 ? msg : undefined,

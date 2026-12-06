@@ -1126,5 +1126,19 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
       await getHostingProviderTypeFacets({ client: missingSchemaClient }),
       []
     );
+
+    // Revoked Proxy as DB error must reject cleanly with RateDataUnavailableError (no uncaught TypeError)
+    const revErr = Proxy.revocable({}, {});
+    revErr.revoke();
+    const revokedErrorClient = createStubClient({
+      rpc: async () => ({
+        data: null,
+        error: revErr.proxy as unknown as { message: string },
+      }),
+    });
+    await assert.rejects(
+      () => getHostingProviderTypeFacets({ client: revokedErrorClient }),
+      RateDataUnavailableError
+    );
   });
 });
