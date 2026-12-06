@@ -33,6 +33,19 @@ const PROVIDER_COUNT_CHUNK_SIZE = 20;
 const PROVIDER_SOURCE_CHUNK_SIZE = 100;
 const PROVIDER_REL_PAGE_SIZE = 1000;
 const PROVIDER_REL_MAX_PAGES = 20;
+const MAX_PROVIDER_SLUGS_BATCH = 250;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 export type ServiceProviderOrganizationCategorySlug =
   'hosting-providers' | 'telecom-providers';
@@ -45,12 +58,139 @@ const SERVICE_PROVIDER_SOURCE_BY_ORG: ReadonlyMap<
   ['telecom-providers', 'internet-telecom'],
 ]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return sanitizeLoneSurrogates(err.message);
+    }
+    return typeof err === 'string'
+      ? sanitizeLoneSurrogates(err)
+      : sanitizeLoneSurrogates(String(err));
+  } catch {
+    return '';
+  }
+}
+
+function extractCleanProviderSlugs(
+  providerSlugs: unknown,
+  sort: boolean
+): string[] {
+  const ownItems = readOwnArrayItems(providerSlugs);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < ownItems.length; i += 1) {
+    const clean = sanitizeRelationSlug(ownItems[i]);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    appendItem(out, clean);
+    if (!sort && out.length >= MAX_PROVIDER_SLUGS_BATCH) {
+      break;
+    }
+  }
+  if (sort) {
+    out.sort();
+    if (out.length > MAX_PROVIDER_SLUGS_BATCH) {
+      return out.slice(0, MAX_PROVIDER_SLUGS_BATCH);
+    }
+  }
+  return out;
 }
 
 export interface ServiceProviderDirectoryQuery {
@@ -82,13 +222,73 @@ export interface ServiceProviderDirectoryClient {
   from: (table: string) => ServiceProviderDirectoryQuery;
 }
 
+function resolveClientMethod<T extends (...args: never[]) => unknown>(
+  target: object,
+  methodName: 'rpc' | 'from'
+): T | null {
+  try {
+    let cur: object | null = target;
+    let depth = 0;
+    while (cur && cur !== Object.prototype && depth < 16) {
+      if (Object.hasOwn(cur, methodName)) {
+        const fn = (cur as Record<string, unknown>)[methodName];
+        return typeof fn === 'function' ? (fn as T) : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function wrapServiceProviderClient(
+  candidate: unknown
+): ServiceProviderDirectoryClient | null {
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    safeIsArray(candidate)
+  ) {
+    return null;
+  }
+  const rpc = resolveClientMethod<ServiceProviderDirectoryClient['rpc']>(
+    candidate,
+    'rpc'
+  );
+  const from = resolveClientMethod<ServiceProviderDirectoryClient['from']>(
+    candidate,
+    'from'
+  );
+  if (!rpc && !from) {
+    return null;
+  }
+  return {
+    rpc: rpc
+      ? (...args) => rpc.apply(candidate, args)
+      : () => {
+          throw new Error(
+            'ServiceProviderDirectoryClient.rpc is not a function'
+          );
+        },
+    from: from
+      ? (...args) => from.apply(candidate, args)
+      : () => {
+          throw new Error(
+            'ServiceProviderDirectoryClient.from is not a function'
+          );
+        },
+  };
+}
+
 function resolveClient(deps?: {
   readonly client?: ServiceProviderDirectoryClient;
 }): ServiceProviderDirectoryClient {
   if (isPlainRecord(deps)) {
-    const candidate = ownProp(deps, 'client');
-    if (isPlainRecord(candidate)) {
-      return candidate as unknown as ServiceProviderDirectoryClient;
+    const wrapped = wrapServiceProviderClient(ownProp(deps, 'client'));
+    if (wrapped) {
+      return wrapped;
     }
   }
   return getRateClient() as unknown as ServiceProviderDirectoryClient;
@@ -100,15 +300,18 @@ function emptyNullProtoRecord(): Record<string, number> {
 
 function readDbResponse(raw: unknown): {
   data: unknown;
-  error: Record<string, unknown> | null;
+  error: unknown;
+  hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null };
+    return { data: null, error: null, hasError: false };
   }
   const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
   return {
     data: ownProp(raw, 'data'),
-    error: isPlainRecord(rawError) ? rawError : null,
+    error: hasError ? rawError : null,
+    hasError,
   };
 }
 
@@ -117,21 +320,67 @@ function readErrorDetails(error: unknown): {
   message: string | undefined;
   status: unknown;
 } {
-  if (!isPlainRecord(error)) {
-    return { code: undefined, message: undefined, status: undefined };
+  if (isPlainRecord(error)) {
+    const rawMessage = ownProp(error, 'message');
+    return {
+      code: ownProp(error, 'code'),
+      message:
+        typeof rawMessage === 'string'
+          ? sanitizeLoneSurrogates(rawMessage)
+          : undefined,
+      status: ownProp(error, 'status'),
+    };
   }
-  const rawMessage = ownProp(error, 'message');
-  return {
-    code: ownProp(error, 'code'),
-    message: typeof rawMessage === 'string' ? rawMessage : undefined,
-    status: ownProp(error, 'status'),
-  };
+  if (typeof error === 'string') {
+    const clean = sanitizeLoneSurrogates(error);
+    return {
+      code: undefined,
+      message: clean.length > 0 ? clean : undefined,
+      status: undefined,
+    };
+  }
+  let isErrorInstance = false;
+  try {
+    isErrorInstance = error instanceof Error;
+  } catch {
+    isErrorInstance = false;
+  }
+  if (isErrorInstance) {
+    const errObj = error as Error;
+    let code: unknown;
+    let status: unknown;
+    try {
+      code = Object.hasOwn(errObj, 'code')
+        ? (errObj as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      code = undefined;
+    }
+    try {
+      status = Object.hasOwn(errObj, 'status')
+        ? (errObj as unknown as Record<string, unknown>).status
+        : undefined;
+    } catch {
+      status = undefined;
+    }
+    const msg = safeErrorMessage(errObj);
+    return {
+      code,
+      message: msg.length > 0 ? msg : undefined,
+      status,
+    };
+  }
+  return { code: undefined, message: undefined, status: undefined };
 }
 
 function isMissingServiceProviderRpcOrSchemaError(error: unknown): boolean {
-  if (!isPlainRecord(error)) return false;
-  if (isItemRelationsMissingSchemaError(error)) return true;
-  const { message, status } = readErrorDetails(error);
+  if (isPlainRecord(error) && isItemRelationsMissingSchemaError(error)) {
+    return true;
+  }
+  const { code, message, status } = readErrorDetails(error);
+  if (typeof code === 'string' && isItemRelationsMissingSchemaError({ code })) {
+    return true;
+  }
   if (status === 404) return true;
   if (
     typeof message === 'string' &&
@@ -143,7 +392,7 @@ function isMissingServiceProviderRpcOrSchemaError(error: unknown): boolean {
 }
 
 function throwOrIgnoreMissingSchema(
-  error: Record<string, unknown>,
+  error: unknown,
   logMessage: string,
   errorSubject: string,
   extraContext?: Record<string, unknown>
@@ -164,14 +413,23 @@ function throwOrIgnoreMissingSchema(
 }
 
 function parseFacetCount(rawCountField: unknown): number | null {
-  const rawCount =
-    typeof rawCountField === 'number'
-      ? rawCountField
-      : typeof rawCountField === 'string' && rawCountField.trim() !== ''
-        ? Number(rawCountField.trim())
-        : Number.NaN;
+  let rawCount = Number.NaN;
+  if (typeof rawCountField === 'number') {
+    rawCount = rawCountField;
+  } else if (typeof rawCountField === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(rawCountField)) return null;
+    const trimmed = rawCountField.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      NON_DECIMAL_PREFIX_RE.test(trimmed)
+    ) {
+      return null;
+    }
+    rawCount = Number(trimmed);
+  }
   if (!Number.isFinite(rawCount) || rawCount <= 0) return null;
-  const floored = Math.floor(rawCount);
+  const floored = normalizeZero(Math.floor(rawCount));
   return floored > 0 ? floored : null;
 }
 
@@ -181,9 +439,11 @@ function normalizeProviderTypeFacets<TCode extends string>(
   typeField: 'hosting_provider_type' | 'telecom_provider_type',
   sanitizeType: (rawType: unknown) => TCode | null
 ): Array<{ code: TCode; count: number }> {
-  if (!Array.isArray(raw)) return [];
+  const rows = readOwnArrayItems(raw);
+  if (rows.length === 0) return [];
   const countsByType = new Map<TCode, number>();
-  for (const row of raw) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
     if (!isPlainRecord(row)) continue;
     const rawType = ownProp(row, 'provider_type') ?? ownProp(row, typeField);
     const cleanType = sanitizeType(rawType);
@@ -199,19 +459,24 @@ function normalizeProviderTypeFacets<TCode extends string>(
       Math.max(countsByType.get(cleanType) ?? 0, safeCount)
     );
   }
-  return orderedCodes
-    .filter((code) => countsByType.has(code))
-    .map((code) => ({
-      code,
-      count: countsByType.get(code)!,
-    }));
+  const out: Array<{ code: TCode; count: number }> = [];
+  for (let i = 0; i < orderedCodes.length; i += 1) {
+    const code = orderedCodes[i]!;
+    const count = countsByType.get(code);
+    if (count !== undefined) {
+      appendItem(out, { code, count });
+    }
+  }
+  return out;
 }
 
 function normalizeUuidList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
+  const entries = readOwnArrayItems(raw);
+  if (entries.length === 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const entry of raw) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
     const candidate =
       typeof entry === 'string'
         ? entry
@@ -221,7 +486,7 @@ function normalizeUuidList(raw: unknown): string[] {
     const id = sanitizeRelationUuid(candidate);
     if (id && !seen.has(id)) {
       seen.add(id);
-      out.push(id);
+      appendItem(out, id);
     }
   }
   return out;
@@ -234,11 +499,11 @@ async function fetchProviderTypeFacets<TFacet>(
   normalize: (raw: unknown) => TFacet[],
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<TFacet[]> {
-  const { data, error } = readDbResponse(
+  const { data, error, hasError } = readDbResponse(
     await resolveClient(deps).rpc(rpcName, {})
   );
 
-  if (error) {
+  if (hasError) {
     throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject);
     return [];
   }
@@ -258,11 +523,11 @@ async function fetchProviderItemIdsByType<TCode extends string>(
   const cleanType = sanitizeType(providerType);
   if (!cleanType) return [];
 
-  const { data, error } = readDbResponse(
+  const { data, error, hasError } = readDbResponse(
     await resolveClient(deps).rpc(rpcName, { p_provider_type: cleanType })
   );
 
-  if (error) {
+  if (hasError) {
     throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject, {
       providerType: cleanType,
     });
@@ -279,15 +544,21 @@ async function fetchProviderItemIdsByType<TCode extends string>(
 export function normalizeHostingProviderTypeFacets(
   raw: unknown
 ): HostingProviderTypeFacet[] {
-  return normalizeProviderTypeFacets<HostingProviderTypeCode>(
+  const normalized = normalizeProviderTypeFacets<HostingProviderTypeCode>(
     raw,
     HOSTING_PROVIDER_TYPE_CODES,
     'hosting_provider_type',
     sanitizeHostingProviderType
-  ).map(({ code, count }) => ({
-    hosting_provider_type: code,
-    provider_count: count,
-  }));
+  );
+  const out: HostingProviderTypeFacet[] = [];
+  for (let i = 0; i < normalized.length; i += 1) {
+    const entry = normalized[i]!;
+    appendItem(out, {
+      hosting_provider_type: entry.code,
+      provider_count: entry.count,
+    });
+  }
+  return out;
 }
 
 /**
@@ -297,15 +568,21 @@ export function normalizeHostingProviderTypeFacets(
 export function normalizeTelecomProviderTypeFacets(
   raw: unknown
 ): TelecomProviderTypeFacet[] {
-  return normalizeProviderTypeFacets<TelecomProviderTypeCode>(
+  const normalized = normalizeProviderTypeFacets<TelecomProviderTypeCode>(
     raw,
     TELECOM_PROVIDER_TYPE_CODES,
     'telecom_provider_type',
     sanitizeTelecomProviderType
-  ).map(({ code, count }) => ({
-    telecom_provider_type: code,
-    provider_count: count,
-  }));
+  );
+  const out: TelecomProviderTypeFacet[] = [];
+  for (let i = 0; i < normalized.length; i += 1) {
+    const entry = normalized[i]!;
+    appendItem(out, {
+      telecom_provider_type: entry.code,
+      provider_count: entry.count,
+    });
+  }
+  return out;
 }
 
 /**
@@ -387,26 +664,26 @@ export async function getProviderServiceCountsBatch(
     typeof orgCategorySlug === 'string'
       ? SERVICE_PROVIDER_SOURCE_BY_ORG.get(orgCategorySlug)
       : undefined;
-  if (!sourceCategorySlug || !Array.isArray(providerSlugs)) {
+  if (!sourceCategorySlug || !safeIsArray(providerSlugs)) {
     return emptyNullProtoRecord();
   }
 
-  const cleanSlugs = Array.from(
-    new Set(
-      providerSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
-    )
-  ).slice(0, 250);
+  const cleanSlugs = extractCleanProviderSlugs(providerSlugs, false);
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
-  const { data: catRows, error: catError } = readDbResponse(
+  const {
+    data: catRows,
+    error: catError,
+    hasError: hasCatError,
+  } = readDbResponse(
     await db
       .from('categories')
       .select('id, slug')
       .in('slug', [orgCategorySlug, sourceCategorySlug])
   );
 
-  if (catError) {
+  if (hasCatError) {
     throwOrIgnoreMissingSchema(
       catError,
       'provider service count category lookup failed',
@@ -418,12 +695,16 @@ export async function getProviderServiceCountsBatch(
 
   let orgCategoryId: string | null = null;
   let sourceCategoryId: string | null = null;
-  for (const row of Array.isArray(catRows) ? catRows : []) {
+  const categoryRows = readOwnArrayItems(catRows);
+  for (let i = 0; i < categoryRows.length; i += 1) {
+    const row = categoryRows[i];
     if (!isPlainRecord(row)) continue;
     const id = sanitizeRelationUuid(ownProp(row, 'id'));
     const rawSlug = ownProp(row, 'slug');
     const slug =
-      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+      typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
+        ? rawSlug.trim().toLowerCase()
+        : '';
     if (!id || !slug) continue;
     if (slug === orgCategorySlug) {
       orgCategoryId = id;
@@ -439,7 +720,7 @@ export async function getProviderServiceCountsBatch(
   const itemIdToSlug = new Map<string, string>();
   for (let i = 0; i < cleanSlugs.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
-    const { data, error } = readDbResponse(
+    const { data, error, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, slug')
@@ -448,7 +729,7 @@ export async function getProviderServiceCountsBatch(
         .in('slug', chunk)
     );
 
-    if (error) {
+    if (hasError) {
       throwOrIgnoreMissingSchema(
         error,
         'provider service count target items lookup failed',
@@ -458,7 +739,9 @@ export async function getProviderServiceCountsBatch(
       return emptyNullProtoRecord();
     }
 
-    for (const row of Array.isArray(data) ? data : []) {
+    const itemRows = readOwnArrayItems(data);
+    for (let r = 0; r < itemRows.length; r += 1) {
+      const row = itemRows[r];
       if (!isPlainRecord(row)) continue;
       const id = sanitizeRelationUuid(ownProp(row, 'id'));
       const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
@@ -468,7 +751,10 @@ export async function getProviderServiceCountsBatch(
     }
   }
 
-  const providerItemIds = Array.from(itemIdToSlug.keys());
+  const providerItemIds: string[] = [];
+  for (const id of itemIdToSlug.keys()) {
+    appendItem(providerItemIds, id);
+  }
   if (providerItemIds.length === 0) return emptyNullProtoRecord();
 
   const plansByProvider = new Map<string, Set<string>>();
@@ -478,7 +764,7 @@ export async function getProviderServiceCountsBatch(
     for (let page = 0; page < PROVIDER_REL_MAX_PAGES; page++) {
       const from = page * PROVIDER_REL_PAGE_SIZE;
       const to = from + PROVIDER_REL_PAGE_SIZE - 1;
-      const { data, error } = readDbResponse(
+      const { data, error, hasError } = readDbResponse(
         await db
           .from('item_relations')
           .select('target_item_id, source_item_id')
@@ -490,7 +776,7 @@ export async function getProviderServiceCountsBatch(
           .range(from, to)
       );
 
-      if (error) {
+      if (hasError) {
         throwOrIgnoreMissingSchema(
           error,
           'provider service count relations lookup failed',
@@ -500,8 +786,9 @@ export async function getProviderServiceCountsBatch(
         return emptyNullProtoRecord();
       }
 
-      const rows = Array.isArray(data) ? data : [];
-      for (const row of rows) {
+      const rows = readOwnArrayItems(data);
+      for (let r = 0; r < rows.length; r += 1) {
+        const row = rows[r];
         if (!isPlainRecord(row)) continue;
         const rawRelType = ownProp(row, 'relation_type');
         if (rawRelType !== undefined && rawRelType !== 'provided_by') {
@@ -526,7 +813,10 @@ export async function getProviderServiceCountsBatch(
   if (allSourceIds.size === 0) return emptyNullProtoRecord();
 
   const publishedSourceIds = new Set<string>();
-  const candidateSources = Array.from(allSourceIds);
+  const candidateSources: string[] = [];
+  for (const sourceId of allSourceIds) {
+    appendItem(candidateSources, sourceId);
+  }
   for (
     let i = 0;
     i < candidateSources.length;
@@ -536,7 +826,7 @@ export async function getProviderServiceCountsBatch(
       i,
       i + PROVIDER_SOURCE_CHUNK_SIZE
     );
-    const { data, error } = readDbResponse(
+    const { data, error, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, category_id')
@@ -545,7 +835,7 @@ export async function getProviderServiceCountsBatch(
         .in('id', sourceChunk)
     );
 
-    if (error) {
+    if (hasError) {
       throwOrIgnoreMissingSchema(
         error,
         'provider service source verification failed',
@@ -555,7 +845,9 @@ export async function getProviderServiceCountsBatch(
       return emptyNullProtoRecord();
     }
 
-    for (const row of Array.isArray(data) ? data : []) {
+    const sourceRows = readOwnArrayItems(data);
+    for (let r = 0; r < sourceRows.length; r += 1) {
+      const row = sourceRows[r];
       if (!isPlainRecord(row)) continue;
       const sourceId = sanitizeRelationUuid(ownProp(row, 'id'));
       const sourceCatId = sanitizeRelationUuid(ownProp(row, 'category_id'));
@@ -582,12 +874,7 @@ export async function getProviderServiceCountsBatch(
 
   const counts = emptyNullProtoRecord();
   for (const [slug, count] of countBySlug.entries()) {
-    Object.defineProperty(counts, slug, {
-      value: count,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwnProperty(counts, slug, count);
   }
   return counts;
 }
@@ -605,7 +892,7 @@ function withSafeServiceProviderCache<TArgs extends unknown[], TResult>(
     try {
       return await cachedFn(...args);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorMessage(err);
       if (
         msg.includes('incrementalCache') ||
         msg.includes('Invariant: incrementalCache missing') ||
@@ -670,17 +957,11 @@ export function getCachedProviderServiceCountsBatch(
   if (
     typeof orgCategorySlug !== 'string' ||
     !SERVICE_PROVIDER_SOURCE_BY_ORG.has(orgCategorySlug) ||
-    !Array.isArray(providerSlugs)
+    !safeIsArray(providerSlugs)
   ) {
     return Promise.resolve(emptyNullProtoRecord());
   }
-  const cleanSorted = Array.from(
-    new Set(
-      providerSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
-    )
-  )
-    .sort()
-    .slice(0, 250);
+  const cleanSorted = extractCleanProviderSlugs(providerSlugs, true);
   if (cleanSorted.length === 0) return Promise.resolve(emptyNullProtoRecord());
   return _getCachedProviderServiceCountsBatch(
     orgCategorySlug,
