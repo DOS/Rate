@@ -7,6 +7,143 @@ import { itemVariantLabel } from './item-page';
 import { productMarketStats } from './product-market-stats';
 import { getMasterProductCategorySlug } from './rate-domain-core';
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MASTER_SIBLING_KEY_RE =
+  /^([a-z0-9][a-z0-9-]{0,59}):([a-z0-9][a-z0-9.-]{0,119}):[a-z0-9.-]{1,60}$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems<T>(raw: unknown): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)] as T);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function ownString(obj: unknown, key: string): string {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+}
+
+function ownOptionalString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : null;
+}
+
+function ownFiniteNonNegativeNumber(obj: unknown, key: string): number | null {
+  const value = ownProp(obj, key);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return normalizeZero(value);
+}
+
+function isSafeMap(value: unknown): value is ReadonlyMap<string, string> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return value instanceof Map && typeof value.get === 'function';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The model part of a `brand:model:variant` key, "apple:iphone-16e:" for
  * "apple:iphone-16e:128gb": every variant of that model shares it. Empty for
@@ -15,11 +152,10 @@ import { getMasterProductCategorySlug } from './rate-domain-core';
  * (DOS/Rate#1436).
  */
 export function masterSiblingKeyPrefix(modelKey: unknown): string {
-  if (typeof modelKey !== 'string') return '';
-  const match =
-    /^([a-z0-9][a-z0-9-]{0,59}):([a-z0-9][a-z0-9.-]{0,119}):[a-z0-9.-]{1,60}$/.exec(
-      modelKey
-    );
+  if (typeof modelKey !== 'string' || HAS_LONE_SURROGATE_RE.test(modelKey)) {
+    return '';
+  }
+  const match = MASTER_SIBLING_KEY_RE.exec(modelKey);
   return match ? `${match[1]}:${match[2]}:` : '';
 }
 
@@ -43,8 +179,55 @@ interface SiblingRow {
   merchant_count?: unknown;
 }
 
-const isUnknownVariant = (row: SiblingRow) =>
-  row.model_key.endsWith(':unknown');
+interface NormalizedSiblingRow {
+  slug: string;
+  name: string;
+  variantName: string | null;
+  modelKey: string;
+  storageGb: number | null;
+  minPrice: number;
+}
+
+function isUnknownModelKey(modelKey: string): boolean {
+  return modelKey.endsWith(':unknown');
+}
+
+function safeMinPrice(row: Record<string, unknown>): number {
+  const snapshot = {
+    min_price: ownProp(row, 'min_price'),
+    max_price: ownProp(row, 'max_price'),
+    merchant_count: ownProp(row, 'merchant_count'),
+  };
+  try {
+    const stats = productMarketStats(snapshot);
+    const minPrice = stats.minPrice;
+    return typeof minPrice === 'number' &&
+      Number.isFinite(minPrice) &&
+      minPrice > 0
+      ? normalizeZero(minPrice)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function normalizeSiblingRow(raw: unknown): NormalizedSiblingRow | null {
+  if (!isPlainRecord(raw)) return null;
+  const slug = ownString(raw, 'slug');
+  if (!slug) return null;
+  const name = ownString(raw, 'name');
+  const modelKey = ownString(raw, 'model_key');
+  const variantName = ownOptionalString(raw, 'variant_name');
+  const storageGb = ownFiniteNonNegativeNumber(raw, 'storage_gb');
+  return {
+    slug,
+    name,
+    variantName,
+    modelKey,
+    storageGb,
+    minPrice: safeMinPrice(raw),
+  };
+}
 
 /**
  * The siblings whose category, resolved the way the product route resolves it
@@ -58,10 +241,28 @@ export function siblingsInCategory<
   categorySlug: string,
   categorySlugById: ReadonlyMap<string, string>
 ): T[] {
-  return siblings.filter(
-    (row) =>
-      getMasterProductCategorySlug(row, categorySlugById) === categorySlug
-  );
+  if (typeof categorySlug !== 'string') return [];
+  const targetSlug = sanitizeLoneSurrogates(categorySlug);
+  if (!targetSlug) return [];
+
+  const safeMap: ReadonlyMap<string, string> = isSafeMap(categorySlugById)
+    ? categorySlugById
+    : new Map<string, string>();
+  const items = readOwnArrayItems<T>(siblings);
+  const matched: T[] = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const row = items[i];
+    if (!isPlainRecord(row)) continue;
+    try {
+      if (getMasterProductCategorySlug(row, safeMap) === targetSlug) {
+        appendItem(matched, row);
+      }
+    } catch {
+      // Skip rows with throwing getters or malformed nested records.
+    }
+  }
+  return matched;
 }
 
 /**
@@ -78,38 +279,80 @@ export function buildProductVariantLinks(
   current: SiblingRow,
   siblings: readonly SiblingRow[]
 ): ProductVariantLink[] | null {
-  const rows = [current, ...siblings]
-    .filter(
-      (row, i, all) =>
-        all.findIndex((other) => other.slug === row.slug) === i &&
-        (row.slug === current.slug || !isUnknownVariant(row))
-    )
-    .sort(
-      (a, b) =>
-        (a.storage_gb ?? Number.MAX_SAFE_INTEGER) -
-          (b.storage_gb ?? Number.MAX_SAFE_INTEGER) ||
-        a.slug.localeCompare(b.slug)
-    );
+  const normalizedCurrent = normalizeSiblingRow(current);
+  if (!normalizedCurrent) return null;
+
+  const seenSlugs = new Set<string>();
+  const rows: NormalizedSiblingRow[] = [];
+
+  seenSlugs.add(normalizedCurrent.slug);
+  appendItem(rows, normalizedCurrent);
+
+  const safeSiblings = readOwnArrayItems<unknown>(siblings);
+  for (let i = 0; i < safeSiblings.length; i += 1) {
+    const candidate = normalizeSiblingRow(safeSiblings[i]);
+    if (!candidate) continue;
+    if (seenSlugs.has(candidate.slug)) continue;
+    if (
+      candidate.slug !== normalizedCurrent.slug &&
+      isUnknownModelKey(candidate.modelKey)
+    ) {
+      continue;
+    }
+    seenSlugs.add(candidate.slug);
+    appendItem(rows, candidate);
+  }
+
   if (rows.length < 2) return null;
-  const labels = rows.map((row) =>
-    isUnknownVariant(row) && !row.variant_name?.trim() && !row.storage_gb
-      ? null
-      : itemVariantLabel({
-          variant_key: row.model_key.slice(row.model_key.lastIndexOf(':') + 1),
-          variant_name: row.variant_name,
-          storage_gb: row.storage_gb,
-        })
+
+  rows.sort(
+    (a, b) =>
+      (a.storageGb ?? Number.MAX_SAFE_INTEGER) -
+        (b.storageGb ?? Number.MAX_SAFE_INTEGER) || a.slug.localeCompare(b.slug)
   );
-  return rows.map((row, i) => {
+
+  const labels: (string | null)[] = [];
+  const labelCounts = new Map<string, number>();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    let label: string | null = null;
+    if (!(
+      isUnknownModelKey(row.modelKey) &&
+      !row.variantName?.trim() &&
+      !row.storageGb
+    )) {
+      try {
+        const computed = itemVariantLabel({
+          variant_key: row.modelKey.slice(row.modelKey.lastIndexOf(':') + 1),
+          variant_name: row.variantName,
+          storage_gb: row.storageGb,
+        });
+        label =
+          typeof computed === 'string'
+            ? sanitizeLoneSurrogates(computed)
+            : null;
+      } catch {
+        label = null;
+      }
+    }
+    appendItem(labels, label);
+    if (label !== null) {
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+  }
+
+  const links: ProductVariantLink[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
     const label = labels[i] ?? null;
-    return {
+    const isUnique = label === null || (labelCounts.get(label) ?? 0) <= 1;
+    appendItem(links, {
       slug: row.slug,
-      label:
-        label === null || labels.indexOf(label) === labels.lastIndexOf(label)
-          ? label
-          : row.name,
-      minPrice: productMarketStats(row).minPrice,
-      current: row.slug === current.slug,
-    };
-  });
+      label: isUnique ? label : row.name,
+      minPrice: row.minPrice,
+      current: row.slug === normalizedCurrent.slug,
+    });
+  }
+  return links;
 }
