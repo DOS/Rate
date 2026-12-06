@@ -31,13 +31,221 @@ import {
 
 const DAY_MS = 86_400_000;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const VALID_WINDOW_STATUSES: ReadonlySet<string> = new Set<OmnibusWindowStatus>(
+  [
+    'omnibus_30d_certified',
+    'partial_window',
+    'blackout_gap',
+    'insufficient_history',
+  ]
+);
+const VALID_VERDICTS: ReadonlySet<string> = new Set<OmnibusAuditVerdict>([
+  'fake_strikethrough_above_floor',
+  'exaggerated_strikethrough',
+  'verified_omnibus_reduction',
+  'below_30d_floor',
+  'at_or_above_30d_floor',
+  'unverified_window',
+]);
+const VALID_CYCLE_SIGNALS: ReadonlySet<string> = new Set<Cycle90dSignalKind>([
+  'buy_now_floor',
+  'fair_market',
+  'above_recent_floor',
+  'insufficient_data',
+]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function setItem<T>(list: T[], index: number, item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, index, desc);
+}
+
+function readDenseOwnArray(raw: unknown): unknown[] {
+  if (!safeIsArray(raw)) return [];
+  let length: number;
+  try {
+    length = raw.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return [];
+  }
+  const items: unknown[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(items, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return items;
+}
+
+function copyDenseArray<T>(items: readonly T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    appendItem(out, items[i]!);
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : null;
+}
+
+function nonNegIntOrZero(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function sanitizeTextWithoutLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function normalizeCurrencySafe(currency: unknown): 'VND' | 'PCT' {
+  if (typeof currency !== 'string' || HAS_LONE_SURROGATE_RE.test(currency)) {
+    return 'VND';
+  }
+  return normalizePriceCurrency(currency);
+}
+
+function isNativeSet(value: unknown): value is ReadonlySet<unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    Set.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnSetStrings(raw: unknown): string[] {
+  if (raw === null || typeof raw !== 'object') return [];
+  const out: string[] = [];
+  if (isNativeSet(raw)) {
+    try {
+      for (const item of Set.prototype.values.call(raw)) {
+        if (typeof item === 'string') {
+          appendItem(out, item);
+        }
+      }
+    } catch {
+      return out;
+    }
+    return out;
+  }
+  if (!isPlainRecord(raw)) return [];
+  try {
+    if (!Object.hasOwn(raw, Symbol.iterator)) return [];
+    const iterFn = (raw as Record<PropertyKey, unknown>)[Symbol.iterator];
+    if (typeof iterFn !== 'function') return [];
+    const iterator = (iterFn as () => Iterator<unknown>).call(raw);
+    if (!iterator || typeof iterator.next !== 'function') return [];
+    let step = iterator.next();
+    while (!step.done) {
+      if (typeof step.value === 'string') {
+        appendItem(out, step.value);
+      }
+      step = iterator.next();
+    }
+  } catch {
+    return out;
+  }
+  return out;
+}
+
+function isRecordOfferUnavailable(record: Record<string, unknown>): boolean {
+  const availability = ownProp(record, 'availability');
+  if (
+    availability !== 'in_stock' &&
+    availability !== 'out_of_stock' &&
+    availability !== 'discontinued'
+  ) {
+    return false;
+  }
+  return isOfferUnavailable({ availability });
+}
+
+function sanitizeOfferIdToken(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = sanitizeTextWithoutLoneSurrogates(raw)
+    .replace(CONTROL_CHAR_RE, '')
+    .trim();
+  return cleaned && !UNSAFE_KEYS.has(cleaned) ? cleaned : '';
 }
 
 /** Full days required before certifying EU Omnibus Article 6a 30-day prior floor. */
@@ -214,15 +422,16 @@ export interface FormattedOmnibusAuditCopy {
 
 function parseStrictFiniteNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : null;
+    return Number.isFinite(raw) ? normalizeZero(raw) : null;
   }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return null;
     const cleaned = raw.replace(CONTROL_CHAR_RE, '').trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return null;
     }
     const num = Number(cleaned);
-    return Number.isFinite(num) ? num : null;
+    return Number.isFinite(num) ? normalizeZero(num) : null;
   }
   return null;
 }
@@ -231,7 +440,7 @@ function resolveOmnibusMinFloor(
   rawFloor: number | null | undefined,
   currency?: string | null
 ): number {
-  const normalizedCurrency = normalizePriceCurrency(currency);
+  const normalizedCurrency = normalizeCurrencySafe(currency);
   if (
     typeof rawFloor === 'number' &&
     Number.isFinite(rawFloor) &&
@@ -239,7 +448,7 @@ function resolveOmnibusMinFloor(
   ) {
     return rawFloor === 0
       ? 0
-      : sanitizeCurrencyPriceValue(rawFloor, normalizedCurrency);
+      : normalizeZero(sanitizeCurrencyPriceValue(rawFloor, normalizedCurrency));
   }
   return normalizedCurrency === 'PCT' ? 0 : MINIMUM_EARBUDS_PRICE_FLOOR_VND;
 }
@@ -249,12 +458,14 @@ export function sanitizeOmnibusPriceVnd(
   minFloorVnd?: number,
   currency?: string | null
 ): number | null {
-  const normalizedCurrency = normalizePriceCurrency(currency);
+  const normalizedCurrency = normalizeCurrencySafe(currency);
   const parsed = parseStrictFiniteNumber(raw);
   if (parsed == null || parsed <= 0 || parsed > MAX_VALID_VND_PRICE) {
     return null;
   }
-  const sanitized = sanitizeCurrencyPriceValue(parsed, normalizedCurrency);
+  const sanitized = normalizeZero(
+    sanitizeCurrencyPriceValue(parsed, normalizedCurrency)
+  );
   if (sanitized <= 0 || sanitized > MAX_VALID_VND_PRICE) {
     return null;
   }
@@ -267,17 +478,24 @@ export function sanitizeOmnibusPriceVnd(
 
 function parseRecordedAtMs(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
-  }
-  if (raw instanceof Date) {
-    const ms = raw.getTime();
-    return Number.isFinite(ms) && ms > 0 ? ms : null;
+    return Number.isFinite(raw) && raw > 0
+      ? normalizeZero(Math.round(raw))
+      : null;
   }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return null;
     const cleaned = raw.replace(CONTROL_CHAR_RE, '').trim();
     if (!cleaned || cleaned.length > 64) return null;
     const ms = Date.parse(cleaned);
-    return Number.isFinite(ms) && ms > 0 ? ms : null;
+    return Number.isFinite(ms) && ms > 0 ? normalizeZero(ms) : null;
+  }
+  if (raw !== null && typeof raw === 'object') {
+    try {
+      const ms = Date.prototype.getTime.call(raw);
+      return Number.isFinite(ms) && ms > 0 ? normalizeZero(ms) : null;
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -320,6 +538,14 @@ interface SeriesPoint {
   readonly recordedMs: number;
 }
 
+function addExcludedOfferId(excludedIds: Set<string>, raw: unknown): void {
+  const trimmed = sanitizeOfferIdToken(raw);
+  if (!trimmed) return;
+  excludedIds.add(trimmed);
+  const clean = normalizeOfferId(trimmed);
+  if (clean) excludedIds.add(clean);
+}
+
 function buildOfferExclusionSets(params: {
   readonly referenceOffers?: readonly OmnibusReferenceOfferInput[] | null;
   readonly unavailableOfferIds?: ReadonlySet<string> | null;
@@ -331,58 +557,50 @@ function buildOfferExclusionSets(params: {
   inStockPlausibleOffers: { id: string; price_current: number }[];
 } {
   const excludedIds = new Set<string>();
-  const markExcluded = (raw: string | null | undefined) => {
-    if (!raw) return;
-    const trimmed = raw.trim();
-    if (trimmed) excludedIds.add(trimmed);
-    const clean = normalizeOfferId(trimmed);
-    if (clean) excludedIds.add(clean);
-  };
-  for (const set of [params.unavailableOfferIds, params.implausibleOfferIds]) {
-    if (!set) continue;
-    for (const id of set) markExcluded(id);
+  const unavailableIds = readOwnSetStrings(params.unavailableOfferIds);
+  for (let i = 0; i < unavailableIds.length; i += 1) {
+    addExcludedOfferId(excludedIds, unavailableIds[i]);
+  }
+  const implausibleIds = readOwnSetStrings(params.implausibleOfferIds);
+  for (let i = 0; i < implausibleIds.length; i += 1) {
+    addExcludedOfferId(excludedIds, implausibleIds[i]);
   }
 
-  const safeRefOffers = Array.isArray(params.referenceOffers)
-    ? params.referenceOffers.filter((o): o is OmnibusReferenceOfferInput =>
-        Boolean(o && typeof o === 'object' && !Array.isArray(o))
-      )
-    : [];
-
+  const rawRefOffers = readDenseOwnArray(params.referenceOffers);
   const inStockSized: { id: string; price_current: number }[] = [];
   const pricedAll: { rawId: string; id: string; price_current: number }[] = [];
-  for (const off of safeRefOffers) {
-    const rawIdCandidate =
-      typeof off.id === 'string' && off.id.trim()
-        ? off.id
-        : typeof off.product_id === 'string'
-          ? off.product_id
-          : '';
-    const rawId = rawIdCandidate.trim();
+  for (let i = 0; i < rawRefOffers.length; i += 1) {
+    const off = rawRefOffers[i];
+    if (!isPlainRecord(off)) continue;
+    const idFromId = sanitizeOfferIdToken(ownProp(off, 'id'));
+    const rawId = idFromId || sanitizeOfferIdToken(ownProp(off, 'product_id'));
     const id = normalizeOfferId(rawId) || rawId;
     const price = sanitizeOmnibusPriceVnd(
-      off.price_current,
+      ownProp(off, 'price_current'),
       params.minFloorVnd,
       params.currency
     );
-    if (price != null) pricedAll.push({ rawId, id, price_current: price });
+    if (price != null) {
+      appendItem(pricedAll, { rawId, id, price_current: price });
+    }
     if (
       (rawId && excludedIds.has(rawId)) ||
       (id && excludedIds.has(id)) ||
-      isOfferUnavailable(off) ||
-      off.implausiblyLow === true ||
+      isRecordOfferUnavailable(off) ||
+      ownProp(off, 'implausiblyLow') === true ||
       price == null
     ) {
-      markExcluded(rawId);
+      addExcludedOfferId(excludedIds, rawId);
       continue;
     }
-    inStockSized.push({ id, price_current: price });
+    appendItem(inStockSized, { id, price_current: price });
   }
 
   const baitIdsFromInStock = implausiblyLowOfferIds(inStockSized);
   for (const bId of baitIdsFromInStock) excludedIds.add(bId);
   if (inStockSized.length > 0) {
-    for (const off of pricedAll) {
+    for (let i = 0; i < pricedAll.length; i += 1) {
+      const off = pricedAll[i]!;
       if (
         isOfferImplausiblyLowAgainstInStock(
           off,
@@ -390,14 +608,14 @@ function buildOfferExclusionSets(params: {
           baitIdsFromInStock
         )
       ) {
-        markExcluded(off.rawId);
+        addExcludedOfferId(excludedIds, off.rawId);
       }
     }
   }
 
-  const inStockPlausibleOffers = plausibleOffers(inStockSized).sort(
-    (a, b) => a.price_current - b.price_current
-  );
+  const inStockPlausibleOffers = copyDenseArray(
+    plausibleOffers(inStockSized)
+  ).sort((a, b) => a.price_current - b.price_current);
   return { excludedIds, inStockPlausibleOffers };
 }
 
@@ -414,7 +632,7 @@ function buildEffectiveSeries(
   mode: 'offer' | 'market'
 ): { series: SeriesPoint[]; nonBaitPoints: CleanHistoryPoint[] } {
   if (points.length === 0) return { series: [], nonBaitPoints: [] };
-  const sorted = [...points].sort(
+  const sorted = copyDenseArray(points).sort(
     (a, b) => a.recordedMs - b.recordedMs || a.priceVnd - b.priceVnd
   );
 
@@ -422,38 +640,54 @@ function buildEffectiveSeries(
   // cross-offer outlier detection on each offer's latest observed price so a
   // bait listing inside raw points cannot set the 30d or 90d floor.
   const latestByOffer = new Map<string, number>();
-  for (const pt of sorted) {
+  for (let i = 0; i < sorted.length; i += 1) {
+    const pt = sorted[i]!;
     latestByOffer.set(pt.offerKey, pt.priceVnd);
   }
-  const offerEntries = Array.from(latestByOffer.entries());
+  const offerKeys: string[] = [];
+  const offerPrices: number[] = [];
+  for (const [k, p] of latestByOffer.entries()) {
+    appendItem(offerKeys, k);
+    appendItem(offerPrices, p);
+  }
   const autoBaitKeys = new Set<string>();
-  if (offerEntries.length >= 3) {
-    const flagged = implausiblyLowIndexes(offerEntries.map(([, p]) => p));
+  if (offerKeys.length >= 3) {
+    const flagged = implausiblyLowIndexes(offerPrices);
     for (const idx of flagged) {
-      const key = offerEntries[idx]?.[0];
+      const key = offerKeys[idx];
       if (key) autoBaitKeys.add(key);
     }
   }
 
-  const filtered =
-    autoBaitKeys.size > 0
-      ? sorted.filter((pt) => !autoBaitKeys.has(pt.offerKey))
-      : sorted;
+  const filtered: CleanHistoryPoint[] = [];
+  if (autoBaitKeys.size > 0) {
+    for (let i = 0; i < sorted.length; i += 1) {
+      const pt = sorted[i]!;
+      if (!autoBaitKeys.has(pt.offerKey)) {
+        appendItem(filtered, pt);
+      }
+    }
+  } else {
+    for (let i = 0; i < sorted.length; i += 1) {
+      appendItem(filtered, sorted[i]!);
+    }
+  }
   if (filtered.length === 0) return { series: [], nonBaitPoints: [] };
 
   if (mode === 'offer' || latestByOffer.size <= 1) {
     const out: SeriesPoint[] = [];
-    for (const pt of filtered) {
+    for (let i = 0; i < filtered.length; i += 1) {
+      const pt = filtered[i]!;
       const prev = out[out.length - 1];
       if (prev && prev.recordedMs === pt.recordedMs) {
         if (pt.priceVnd < prev.priceVnd) {
-          out[out.length - 1] = {
+          setItem(out, out.length - 1, {
             recordedMs: pt.recordedMs,
             priceVnd: pt.priceVnd,
-          };
+          });
         }
       } else {
-        out.push({ recordedMs: pt.recordedMs, priceVnd: pt.priceVnd });
+        appendItem(out, { recordedMs: pt.recordedMs, priceVnd: pt.priceVnd });
       }
     }
     return { series: out, nonBaitPoints: filtered };
@@ -495,7 +729,7 @@ function buildEffectiveSeries(
       }
     }
     if (Number.isFinite(minActive)) {
-      out.push({ recordedMs: tMs, priceVnd: minActive });
+      appendItem(out, { recordedMs: tMs, priceVnd: minActive });
     }
   }
   return { series: out, nonBaitPoints: filtered };
@@ -522,9 +756,13 @@ function evaluate90dCycleFromSeries(params: {
 }): Cycle90dEvaluation {
   const { series, anchorMs, currentInStockPriceVnd, currency } = params;
   const cutoff90dMs = anchorMs - CYCLE_90D_WINDOW_DAYS * DAY_MS;
-  const in90d = series.filter(
-    (pt) => pt.recordedMs >= cutoff90dMs && pt.recordedMs <= anchorMs
-  );
+  const in90d: SeriesPoint[] = [];
+  for (let i = 0; i < series.length; i += 1) {
+    const pt = series[i]!;
+    if (pt.recordedMs >= cutoff90dMs && pt.recordedMs <= anchorMs) {
+      appendItem(in90d, pt);
+    }
+  }
   if (in90d.length === 0) return EMPTY_CYCLE_90D;
 
   const earliest90dMs = in90d[0]!.recordedMs;
@@ -537,7 +775,8 @@ function evaluate90dCycleFromSeries(params: {
   // Bucket into 24-hour day slots anchored at `anchorMs` so burst crawls on a
   // single day never overweight one day in the 90-day empirical distribution.
   const dailyMinByBucket = new Map<number, number>();
-  for (const pt of in90d) {
+  for (let i = 0; i < in90d.length; i += 1) {
+    const pt = in90d[i]!;
     const dayBucket = Math.max(
       0,
       Math.floor((anchorMs - pt.recordedMs) / DAY_MS)
@@ -549,9 +788,11 @@ function evaluate90dCycleFromSeries(params: {
   }
 
   const observedPointDays = dailyMinByBucket.size;
-  const sortedDailyPrices = Array.from(dailyMinByBucket.values()).sort(
-    (a, b) => a - b
-  );
+  const sortedDailyPrices: number[] = [];
+  for (const val of dailyMinByBucket.values()) {
+    appendItem(sortedDailyPrices, val);
+  }
+  sortedDailyPrices.sort((a, b) => a - b);
   const rawLow90d = sortedDailyPrices[0] ?? null;
   const rawHigh90d = sortedDailyPrices[sortedDailyPrices.length - 1] ?? null;
   const low90dVnd =
@@ -646,7 +887,7 @@ function extractCleanHistoryPoints(params: {
   readonly explicitAnchorMs: number | null;
   readonly currency?: string | null;
 }): CleanHistoryPoint[] {
-  const rawPoints = Array.isArray(params.points) ? params.points : [];
+  const rawPoints = readDenseOwnArray(params.points);
   const peerMedianVnd =
     params.inStockPlausibleOffers.length >= 2
       ? params.inStockPlausibleOffers[
@@ -655,13 +896,18 @@ function extractCleanHistoryPoints(params: {
       : null;
   const cleanPoints: CleanHistoryPoint[] = [];
 
-  for (const pt of rawPoints) {
-    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
-    if (pt.source === 'live_listing') continue;
-    if (isOfferUnavailable(pt) || pt.implausiblyLow === true) continue;
+  for (let i = 0; i < rawPoints.length; i += 1) {
+    const pt = rawPoints[i];
+    if (!isPlainRecord(pt)) continue;
+    if (ownProp(pt, 'source') === 'live_listing') continue;
+    if (
+      isRecordOfferUnavailable(pt) ||
+      ownProp(pt, 'implausiblyLow') === true
+    ) {
+      continue;
+    }
 
-    const rawOfferId =
-      typeof pt.product_id === 'string' ? pt.product_id.trim() : '';
+    const rawOfferId = sanitizeOfferIdToken(ownProp(pt, 'product_id'));
     const canonOfferId = normalizeOfferId(rawOfferId);
     if (
       (canonOfferId && params.excludedIds.has(canonOfferId)) ||
@@ -671,7 +917,7 @@ function extractCleanHistoryPoints(params: {
     }
 
     const priceVnd = sanitizeOmnibusPriceVnd(
-      pt.price,
+      ownProp(pt, 'price'),
       params.minFloorVnd,
       params.currency
     );
@@ -683,7 +929,7 @@ function extractCleanHistoryPoints(params: {
       continue;
     }
 
-    const recordedMs = parseRecordedAtMs(pt.recorded_at);
+    const recordedMs = parseRecordedAtMs(ownProp(pt, 'recorded_at'));
     if (recordedMs == null) continue;
     if (
       params.explicitAnchorMs != null &&
@@ -692,7 +938,7 @@ function extractCleanHistoryPoints(params: {
       continue;
     }
 
-    cleanPoints.push({
+    appendItem(cleanPoints, {
       offerKey: canonOfferId || rawOfferId || '__default__',
       priceVnd,
       recordedMs,
@@ -714,17 +960,34 @@ export function resolveOmnibusReferenceAnchorMs(params: {
   readonly minValidPriceVnd?: number | null;
   readonly currency?: string | null;
 }): number | null {
-  const currency = normalizePriceCurrency(params.currency);
-  const minFloorVnd = resolveOmnibusMinFloor(params.minValidPriceVnd, currency);
+  if (!isPlainRecord(params)) return null;
+  const currency = normalizeCurrencySafe(ownProp(params, 'currency'));
+  const rawMinValidPriceVnd = ownProp(params, 'minValidPriceVnd');
+  const minFloorVnd = resolveOmnibusMinFloor(
+    typeof rawMinValidPriceVnd === 'number' ? rawMinValidPriceVnd : undefined,
+    currency
+  );
   const { excludedIds, inStockPlausibleOffers } = buildOfferExclusionSets({
-    referenceOffers: params.referenceOffers,
-    unavailableOfferIds: params.unavailableOfferIds,
-    implausibleOfferIds: params.implausibleOfferIds,
+    referenceOffers: ownProp(
+      params,
+      'referenceOffers'
+    ) as EvaluateOmnibusPriceAuditParams['referenceOffers'],
+    unavailableOfferIds: ownProp(
+      params,
+      'unavailableOfferIds'
+    ) as EvaluateOmnibusPriceAuditParams['unavailableOfferIds'],
+    implausibleOfferIds: ownProp(
+      params,
+      'implausibleOfferIds'
+    ) as EvaluateOmnibusPriceAuditParams['implausibleOfferIds'],
     minFloorVnd,
     currency,
   });
   const cleanPoints = extractCleanHistoryPoints({
-    points: params.points,
+    points: ownProp(
+      params,
+      'points'
+    ) as EvaluateOmnibusPriceAuditParams['points'],
     excludedIds,
     inStockPlausibleOffers,
     minFloorVnd,
@@ -734,6 +997,47 @@ export function resolveOmnibusReferenceAnchorMs(params: {
   const { series } = buildEffectiveSeries(cleanPoints, 'market');
   return series.length > 0 ? series[series.length - 1]!.recordedMs : null;
 }
+function createUnverifiedAuditResult(fields: {
+  readonly currentPriceVnd: number | null;
+  readonly claimedOriginalPriceVnd: number | null;
+  readonly claimedDiscountVnd: number | null;
+  readonly claimedDiscountPct: number | null;
+  readonly observedSpanDays: number;
+  readonly validObservationCount: number;
+  readonly cycle90d: Cycle90dEvaluation;
+  readonly currency: 'VND' | 'PCT';
+}): OmnibusPriceAuditResult {
+  return {
+    currentPriceVnd: fields.currentPriceVnd,
+    claimedOriginalPriceVnd: fields.claimedOriginalPriceVnd,
+    claimedDiscountVnd: fields.claimedDiscountVnd,
+    claimedDiscountPct: fields.claimedDiscountPct,
+    priorFloorPriceVnd: null,
+    observedSpanDays: fields.observedSpanDays,
+    windowDaysUsed: 0,
+    isOmnibusCertified: false,
+    hasBlackoutGap: false,
+    windowStatus: 'insufficient_history',
+    verdict: 'unverified_window',
+    deltaVsPriorFloorVnd: null,
+    deltaVsPriorFloorPct: null,
+    claimedVsPriorFloorMarkupVnd: null,
+    claimedVsPriorFloorMarkupPct: null,
+    validObservationCount: fields.validObservationCount,
+    cycle90d: fields.cycle90d,
+    currency: fields.currency,
+  };
+}
+
+function computeSignedCurrencyDelta(
+  a: number,
+  b: number,
+  currency: 'VND' | 'PCT'
+): number {
+  const raw = currency === 'PCT' ? Math.round((a - b) * 100) / 100 : a - b;
+  return normalizeZero(raw);
+}
+
 export function evaluateOmnibusPriceAudit(
   params: EvaluateOmnibusPriceAuditParams
 ): OmnibusPriceAuditResult {
@@ -744,10 +1048,7 @@ export function evaluateOmnibusPriceAudit(
         currentPriceVnd: null,
       };
 
-  const rawCurrency = ownProp(safeParams, 'currency');
-  const currency = normalizePriceCurrency(
-    typeof rawCurrency === 'string' ? rawCurrency : null
-  );
+  const currency = normalizeCurrencySafe(ownProp(safeParams, 'currency'));
   const rawMinValidPriceVnd = ownProp(safeParams, 'minValidPriceVnd');
   const minFloorVnd = resolveOmnibusMinFloor(
     typeof rawMinValidPriceVnd === 'number' ? rawMinValidPriceVnd : undefined,
@@ -816,25 +1117,26 @@ export function evaluateOmnibusPriceAudit(
     safeParams,
     'currentInStockPriceVnd'
   );
-  const resolvedInStockPrice = (() => {
-    if (rawCurrentInStockPriceVnd !== undefined) {
-      if (rawCurrentInStockPriceVnd === null) return null;
+  let resolvedInStockPrice: number | null;
+  if (rawCurrentInStockPriceVnd !== undefined) {
+    if (rawCurrentInStockPriceVnd === null) {
+      resolvedInStockPrice = null;
+    } else {
       const candidate = sanitizeOmnibusPriceVnd(
         rawCurrentInStockPriceVnd,
         minFloorVnd,
         currency
       );
-      if (
+      resolvedInStockPrice =
         candidate != null &&
         inStockPlausibleOffers.length >= 2 &&
         isImplausiblyLowPrice(candidate, inStockPlausibleOffers)
-      ) {
-        return null;
-      }
-      return candidate;
+          ? null
+          : candidate;
     }
-    return currentPriceVnd;
-  })();
+  } else {
+    resolvedInStockPrice = currentPriceVnd;
+  }
 
   const rawReferenceTimestampMs = ownProp(safeParams, 'referenceTimestampMs');
   const explicitAnchorMs =
@@ -859,33 +1161,17 @@ export function evaluateOmnibusPriceAudit(
   const mode = ownProp(safeParams, 'mode') === 'market' ? 'market' : 'offer';
   const { series, nonBaitPoints } = buildEffectiveSeries(cleanPoints, mode);
 
-  const unverified = (
-    observedSpanDays: number,
-    validObservationCount: number,
-    cycle90d: Cycle90dEvaluation
-  ): OmnibusPriceAuditResult => ({
-    currentPriceVnd,
-    claimedOriginalPriceVnd,
-    claimedDiscountVnd,
-    claimedDiscountPct,
-    priorFloorPriceVnd: null,
-    observedSpanDays,
-    windowDaysUsed: 0,
-    isOmnibusCertified: false,
-    hasBlackoutGap: false,
-    windowStatus: 'insufficient_history',
-    verdict: 'unverified_window',
-    deltaVsPriorFloorVnd: null,
-    deltaVsPriorFloorPct: null,
-    claimedVsPriorFloorMarkupVnd: null,
-    claimedVsPriorFloorMarkupPct: null,
-    validObservationCount,
-    cycle90d,
-    currency,
-  });
-
   if (series.length === 0) {
-    return unverified(0, 0, EMPTY_CYCLE_90D);
+    return createUnverifiedAuditResult({
+      currentPriceVnd,
+      claimedOriginalPriceVnd,
+      claimedDiscountVnd,
+      claimedDiscountPct,
+      observedSpanDays: 0,
+      validObservationCount: 0,
+      cycle90d: EMPTY_CYCLE_90D,
+      currency,
+    });
   }
 
   const seriesLatestMs = series[series.length - 1]!.recordedMs;
@@ -906,7 +1192,16 @@ export function evaluateOmnibusPriceAudit(
   // Require multi-day actual observations (>= 1 full day between real points
   // and >= 2 timestamps) before reporting any prior floor at all.
   if (series.length < 2 || seriesSpanMs < DAY_MS || currentPriceVnd == null) {
-    return unverified(observedSpanDays, series.length, cycle90d);
+    return createUnverifiedAuditResult({
+      currentPriceVnd,
+      claimedOriginalPriceVnd,
+      claimedDiscountVnd,
+      claimedDiscountPct,
+      observedSpanDays,
+      validObservationCount: series.length,
+      cycle90d,
+      currency,
+    });
   }
 
   const windowStartMs = anchorMs - OMNIBUS_WINDOW_DAYS * DAY_MS;
@@ -917,11 +1212,12 @@ export function evaluateOmnibusPriceAudit(
 
   let carryInPoint: SeriesPoint | null = null;
   const inWindowPoints: SeriesPoint[] = [];
-  for (const pt of series) {
+  for (let i = 0; i < series.length; i += 1) {
+    const pt = series[i]!;
     if (pt.recordedMs <= windowStartMs) {
       if (mode === 'offer') carryInPoint = pt;
     } else if (pt.recordedMs <= anchorMs) {
-      inWindowPoints.push(pt);
+      appendItem(inWindowPoints, pt);
     }
   }
 
@@ -934,7 +1230,8 @@ export function evaluateOmnibusPriceAudit(
       string,
       { priceVnd: number; recordedMs: number }
     >();
-    for (const pt of nonBaitPoints) {
+    for (let i = 0; i < nonBaitPoints.length; i += 1) {
+      const pt = nonBaitPoints[i]!;
       if (pt.recordedMs > windowStartMs) break;
       const prev = boundaryOffers.get(pt.offerKey);
       if (
@@ -966,16 +1263,16 @@ export function evaluateOmnibusPriceAudit(
   if (spansFull30d) {
     const checkTimes: number[] = [];
     if (carryInPoint) {
-      checkTimes.push(carryInPoint.recordedMs);
+      appendItem(checkTimes, carryInPoint.recordedMs);
     } else {
-      checkTimes.push(windowStartMs);
+      appendItem(checkTimes, windowStartMs);
     }
-    for (const pt of inWindowPoints) {
-      checkTimes.push(pt.recordedMs);
+    for (let i = 0; i < inWindowPoints.length; i += 1) {
+      appendItem(checkTimes, inWindowPoints[i]!.recordedMs);
     }
-    checkTimes.push(anchorMs);
+    appendItem(checkTimes, anchorMs);
 
-    for (let i = 1; i < checkTimes.length; i++) {
+    for (let i = 1; i < checkTimes.length; i += 1) {
       if (checkTimes[i]! - checkTimes[i - 1]! > maxGapMs) {
         hasBlackoutGap = true;
         break;
@@ -983,25 +1280,38 @@ export function evaluateOmnibusPriceAudit(
     }
   }
 
-  const windowCandidates: SeriesPoint[] = spansFull30d
-    ? [
-        ...(carryInPoint && windowStartMs - carryInPoint.recordedMs <= maxGapMs
-          ? [carryInPoint]
-          : []),
-        ...inWindowPoints,
-      ]
-    : [...series];
+  const windowCandidates: SeriesPoint[] = [];
+  if (spansFull30d) {
+    if (carryInPoint && windowStartMs - carryInPoint.recordedMs <= maxGapMs) {
+      appendItem(windowCandidates, carryInPoint);
+    }
+    for (let i = 0; i < inWindowPoints.length; i += 1) {
+      appendItem(windowCandidates, inWindowPoints[i]!);
+    }
+  } else {
+    for (let i = 0; i < series.length; i += 1) {
+      appendItem(windowCandidates, series[i]!);
+    }
+  }
 
-  const distinctWindowDays = new Set(
-    inWindowPoints.map((pt) => Math.floor((anchorMs - pt.recordedMs) / DAY_MS))
-  ).size;
+  const distinctWindowDayBuckets = new Set<number>();
+  for (let i = 0; i < inWindowPoints.length; i += 1) {
+    distinctWindowDayBuckets.add(
+      Math.floor((anchorMs - inWindowPoints[i]!.recordedMs) / DAY_MS)
+    );
+  }
+  const distinctWindowDays = distinctWindowDayBuckets.size;
 
   // Separate the current price event tail from prior observations when the price
   // changed within the recent campaign window (`<= 7` days), so a genuine sale
   // starting today compares against the prior floor rather than against itself.
-  const hasPriceVariationInWindow = windowCandidates.some(
-    (pt) => pt.priceVnd !== currentPriceVnd
-  );
+  let hasPriceVariationInWindow = false;
+  for (let i = 0; i < windowCandidates.length; i += 1) {
+    if (windowCandidates[i]!.priceVnd !== currentPriceVnd) {
+      hasPriceVariationInWindow = true;
+      break;
+    }
+  }
   const tailCutoffMs = hasPriceVariationInWindow
     ? anchorMs - MAX_CURRENT_EVENT_TAIL_DAYS * DAY_MS
     : anchorMs - 12 * 3_600_000;
@@ -1015,10 +1325,10 @@ export function evaluateOmnibusPriceAudit(
       break;
     }
   }
-  const priorCandidates = windowCandidates.slice(0, trimEnd);
 
   let priorFloorPriceVnd: number | null = null;
-  for (const pt of priorCandidates) {
+  for (let i = 0; i < trimEnd; i += 1) {
+    const pt = windowCandidates[i]!;
     if (priorFloorPriceVnd == null || pt.priceVnd < priorFloorPriceVnd) {
       priorFloorPriceVnd = pt.priceVnd;
     }
@@ -1048,12 +1358,13 @@ export function evaluateOmnibusPriceAudit(
         ? OMNIBUS_WINDOW_DAYS
         : Math.min(OMNIBUS_WINDOW_DAYS - 1, Math.max(1, observedSpanDays));
 
-  const signedCurrencyDelta = (a: number, b: number): number =>
-    currency === 'PCT' ? Math.round((a - b) * 100) / 100 : a - b;
-
   const deltaVsPriorFloorVnd =
     priorFloorPriceVnd != null
-      ? signedCurrencyDelta(currentPriceVnd, priorFloorPriceVnd)
+      ? computeSignedCurrencyDelta(
+          currentPriceVnd,
+          priorFloorPriceVnd,
+          currency
+        )
       : null;
   const deltaVsPriorFloorPct =
     deltaVsPriorFloorVnd != null && priorFloorPriceVnd != null
@@ -1062,7 +1373,11 @@ export function evaluateOmnibusPriceAudit(
 
   const claimedVsPriorFloorMarkupVnd =
     claimedOriginalPriceVnd != null && priorFloorPriceVnd != null
-      ? signedCurrencyDelta(claimedOriginalPriceVnd, priorFloorPriceVnd)
+      ? computeSignedCurrencyDelta(
+          claimedOriginalPriceVnd,
+          priorFloorPriceVnd,
+          currency
+        )
       : null;
   const claimedVsPriorFloorMarkupPct =
     claimedVsPriorFloorMarkupVnd != null && priorFloorPriceVnd != null
@@ -1124,6 +1439,20 @@ export function evaluateOmnibusPriceAudit(
   };
 }
 
+function fallbackOmnibusTranslator(key: OmnibusVerdictMessageKey): string {
+  return key;
+}
+
+function formatAuditPriceOrDash(
+  amount: number | null,
+  currency: 'VND' | 'PCT',
+  locale: string | undefined
+): string {
+  return amount != null && Number.isFinite(amount) && amount > 0
+    ? formatListingPrice(normalizeZero(amount), currency, locale)
+    : '-';
+}
+
 /**
  * Formats an `OmnibusPriceAuditResult` into locale-ready strings and semantic
  * WCAG contrast tones (`good` / `warn` / `bad` / `neutral`) for `vi`, `en`, `cs`.
@@ -1134,40 +1463,79 @@ export function formatOmnibusAuditCopy(
   locale?: string | null,
   currency?: string | null
 ): FormattedOmnibusAuditCopy {
-  const {
-    windowStatus: ws,
-    verdict: vd,
-    currentPriceVnd: curVnd,
-    claimedOriginalPriceVnd: origVnd,
-    claimedDiscountPct: claimPct,
-    priorFloorPriceVnd: flrVnd,
-    windowDaysUsed: days,
-    isOmnibusCertified: cert,
-    deltaVsPriorFloorVnd: dVnd,
-    deltaVsPriorFloorPct: dPct,
-    claimedVsPriorFloorMarkupVnd: mkVnd,
-    claimedVsPriorFloorMarkupPct: mkPct,
-    cycle90d: c,
-  } = audit;
-  const resolvedCurrency = normalizePriceCurrency(currency ?? audit.currency);
-  const fmtVnd = (amount: number) =>
-    formatListingPrice(amount, resolvedCurrency, locale);
-  const priceOrDash = (amount: number | null) =>
-    amount != null && amount > 0 ? fmtVnd(amount) : '-';
-  // Every number passed through here is a percent argument.
-  const fmtNum = (num: number) => formatPlainPercent(num, locale);
+  const safeAudit: Record<string, unknown> = isPlainRecord(audit) ? audit : {};
+  const rawWs = ownProp(safeAudit, 'windowStatus');
+  const ws: OmnibusWindowStatus =
+    typeof rawWs === 'string' && VALID_WINDOW_STATUSES.has(rawWs)
+      ? (rawWs as OmnibusWindowStatus)
+      : 'insufficient_history';
+  const rawVd = ownProp(safeAudit, 'verdict');
+  const vd: OmnibusAuditVerdict =
+    typeof rawVd === 'string' && VALID_VERDICTS.has(rawVd)
+      ? (rawVd as OmnibusAuditVerdict)
+      : 'unverified_window';
+  const curVnd = finiteOrNull(ownProp(safeAudit, 'currentPriceVnd'));
+  const origVnd = finiteOrNull(ownProp(safeAudit, 'claimedOriginalPriceVnd'));
+  const claimPct = finiteOrNull(ownProp(safeAudit, 'claimedDiscountPct'));
+  const flrVnd = finiteOrNull(ownProp(safeAudit, 'priorFloorPriceVnd'));
+  const days = nonNegIntOrZero(ownProp(safeAudit, 'windowDaysUsed'));
+  const cert = ownProp(safeAudit, 'isOmnibusCertified') === true;
+  const dVnd = finiteOrNull(ownProp(safeAudit, 'deltaVsPriorFloorVnd'));
+  const dPct = finiteOrNull(ownProp(safeAudit, 'deltaVsPriorFloorPct'));
+  const mkVnd = finiteOrNull(
+    ownProp(safeAudit, 'claimedVsPriorFloorMarkupVnd')
+  );
+  const mkPct = finiteOrNull(
+    ownProp(safeAudit, 'claimedVsPriorFloorMarkupPct')
+  );
+
+  const rawCycle = ownProp(safeAudit, 'cycle90d');
+  const safeCycle: Record<string, unknown> = isPlainRecord(rawCycle)
+    ? rawCycle
+    : {};
+  const rawCycleSignal = ownProp(safeCycle, 'signal');
+  const c: Cycle90dEvaluation = {
+    signal:
+      typeof rawCycleSignal === 'string' &&
+      VALID_CYCLE_SIGNALS.has(rawCycleSignal)
+        ? (rawCycleSignal as Cycle90dSignalKind)
+        : 'insufficient_data',
+    percentile: finiteOrNull(ownProp(safeCycle, 'percentile')),
+    topPercentileDisplay: finiteOrNull(
+      ownProp(safeCycle, 'topPercentileDisplay')
+    ),
+    low90dVnd: finiteOrNull(ownProp(safeCycle, 'low90dVnd')),
+    high90dVnd: finiteOrNull(ownProp(safeCycle, 'high90dVnd')),
+    median90dVnd: finiteOrNull(ownProp(safeCycle, 'median90dVnd')),
+    aboveFloorVnd: finiteOrNull(ownProp(safeCycle, 'aboveFloorVnd')),
+    aboveFloorPct: finiteOrNull(ownProp(safeCycle, 'aboveFloorPct')),
+    observedPointDays: nonNegIntOrZero(ownProp(safeCycle, 'observedPointDays')),
+    observedSpanDays90d: nonNegIntOrZero(
+      ownProp(safeCycle, 'observedSpanDays90d')
+    ),
+  };
+
+  const safeT: OmnibusVerdictTranslator =
+    typeof t === 'function' ? t : fallbackOmnibusTranslator;
+  const safeLocale =
+    typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
+      ? locale
+      : undefined;
+  const resolvedCurrency = normalizeCurrencySafe(
+    currency ?? ownProp(safeAudit, 'currency')
+  );
 
   const isFake = vd === 'fake_strikethrough_above_floor';
   const isExag = vd === 'exaggerated_strikethrough';
 
   const statusBadgeText =
     ws === 'omnibus_30d_certified'
-      ? t('oOk')
+      ? safeT('oOk')
       : ws === 'partial_window'
-        ? t('oPart', { days })
+        ? safeT('oPart', { days })
         : ws === 'blackout_gap'
-          ? t('oGap')
-          : t('oPend');
+          ? safeT('oGap')
+          : safeT('oPend');
   const statusBadgeTone: 'good' | 'warn' | 'bad' | 'neutral' =
     ws === 'omnibus_30d_certified'
       ? isFake
@@ -1179,15 +1547,22 @@ export function formatOmnibusAuditCopy(
 
   const claimedBadgeText =
     origVnd != null && claimPct != null
-      ? t('oClaim', { pct: fmtNum(claimPct), original: fmtVnd(origVnd) })
+      ? safeT('oClaim', {
+          pct: formatPlainPercent(normalizeZero(claimPct), safeLocale),
+          original: formatListingPrice(
+            normalizeZero(origVnd),
+            resolvedCurrency,
+            safeLocale
+          ),
+        })
       : null;
 
   let currentSubText: string;
   let currentSubTone: 'bad' | 'good' | 'neutral' = 'neutral';
   if (origVnd == null) {
-    currentSubText = t('oNoOrig');
+    currentSubText = safeT('oNoOrig');
   } else if (flrVnd == null) {
-    currentSubText = t('oNeed');
+    currentSubText = safeT('oNeed');
   } else if (
     (isFake ||
       isExag ||
@@ -1196,58 +1571,84 @@ export function formatOmnibusAuditCopy(
     mkVnd > 0 &&
     mkPct != null
   ) {
-    currentSubText = t('oMarkup', {
-      markup: fmtVnd(mkVnd),
-      pct: fmtNum(mkPct),
+    currentSubText = safeT('oMarkup', {
+      markup: formatListingPrice(
+        normalizeZero(mkVnd),
+        resolvedCurrency,
+        safeLocale
+      ),
+      pct: formatPlainPercent(normalizeZero(mkPct), safeLocale),
     });
     currentSubTone = isFake || isExag ? 'bad' : 'neutral';
   } else {
-    currentSubText = t('oAlign');
+    currentSubText = safeT('oAlign');
     currentSubTone = cert && origVnd <= flrVnd ? 'good' : 'neutral';
   }
 
   const colFloorTitle =
     ws === 'omnibus_30d_certified'
-      ? t('oOk')
+      ? safeT('oOk')
       : ws === 'partial_window'
-        ? t('oPart', { days })
-        : t('oFlr');
+        ? safeT('oPart', { days })
+        : safeT('oFlr');
 
   let floorDeltaText: string;
   let floorDeltaTone: 'good' | 'bad' | 'neutral' = 'neutral';
   if (flrVnd == null || dVnd == null || dPct == null) {
-    floorDeltaText = t('oNeed');
+    floorDeltaText = safeT('oNeed');
   } else if (dVnd < 0) {
-    floorDeltaText = t('oDrop', {
-      pct: fmtNum(Math.abs(dPct)),
-      amount: fmtVnd(Math.abs(dVnd)),
+    floorDeltaText = safeT('oDrop', {
+      pct: formatPlainPercent(normalizeZero(Math.abs(dPct)), safeLocale),
+      amount: formatListingPrice(
+        normalizeZero(Math.abs(dVnd)),
+        resolvedCurrency,
+        safeLocale
+      ),
     });
     floorDeltaTone = 'good';
   } else if (dVnd > 0) {
-    floorDeltaText = t(isFake ? 'oFake' : 'oUp', {
-      pct: fmtNum(dPct),
-      amount: fmtVnd(dVnd),
+    floorDeltaText = safeT(isFake ? 'oFake' : 'oUp', {
+      pct: formatPlainPercent(normalizeZero(dPct), safeLocale),
+      amount: formatListingPrice(
+        normalizeZero(dVnd),
+        resolvedCurrency,
+        safeLocale
+      ),
     });
     floorDeltaTone = 'bad';
   } else if (isFake) {
-    floorDeltaText = t('oFake', { pct: fmtNum(0), amount: fmtVnd(0) });
+    floorDeltaText = safeT('oFake', {
+      pct: formatPlainPercent(0, safeLocale),
+      amount: formatListingPrice(0, resolvedCurrency, safeLocale),
+    });
     floorDeltaTone = 'bad';
   } else {
-    floorDeltaText = t('oFlat');
+    floorDeltaText = safeT('oFlat');
   }
 
   const floorDisclaimerText =
     ws === 'partial_window'
-      ? t('oNoteP', { days })
+      ? safeT('oNoteP', { days })
       : ws === 'blackout_gap'
-        ? t('oNoteG')
+        ? safeT('oNoteG')
         : null;
 
   let cycleValueText: string;
   let cycleValueTone: 'good' | 'bad' | 'neutral' = 'neutral';
   const rngSub =
     c.low90dVnd != null && c.high90dVnd != null
-      ? t('oRng', { low: fmtVnd(c.low90dVnd), high: fmtVnd(c.high90dVnd) })
+      ? safeT('oRng', {
+          low: formatListingPrice(
+            normalizeZero(c.low90dVnd),
+            resolvedCurrency,
+            safeLocale
+          ),
+          high: formatListingPrice(
+            normalizeZero(c.high90dVnd),
+            resolvedCurrency,
+            safeLocale
+          ),
+        })
       : null;
   let cycleSubText: string;
 
@@ -1256,7 +1657,12 @@ export function formatOmnibusAuditCopy(
     c.topPercentileDisplay != null &&
     rngSub != null
   ) {
-    cycleValueText = t('oBuy', { pct: fmtNum(c.topPercentileDisplay) });
+    cycleValueText = safeT('oBuy', {
+      pct: formatPlainPercent(
+        normalizeZero(c.topPercentileDisplay),
+        safeLocale
+      ),
+    });
     cycleValueTone = 'good';
     cycleSubText = rngSub;
   } else if (
@@ -1264,39 +1670,55 @@ export function formatOmnibusAuditCopy(
     c.percentile != null &&
     rngSub != null
   ) {
-    cycleValueText = t('oFair', { pct: fmtNum(c.percentile) });
+    cycleValueText = safeT('oFair', {
+      pct: formatPlainPercent(normalizeZero(c.percentile), safeLocale),
+    });
     cycleSubText = rngSub;
   } else if (
     c.signal === 'above_recent_floor' &&
     c.aboveFloorVnd != null &&
     rngSub != null
   ) {
-    cycleValueText = t('oWait', { gap: fmtVnd(c.aboveFloorVnd) });
+    cycleValueText = safeT('oWait', {
+      gap: formatListingPrice(
+        normalizeZero(c.aboveFloorVnd),
+        resolvedCurrency,
+        safeLocale
+      ),
+    });
     cycleValueTone = 'bad';
     cycleSubText = rngSub;
   } else {
-    cycleValueText = t('oCycP');
-    cycleSubText = t('oCycN', {
+    cycleValueText = safeT('oCycP');
+    cycleSubText = safeT('oCycN', {
       points: c.observedPointDays,
       days: c.observedSpanDays90d,
     });
   }
 
   return {
-    cardTitle: t('oTitle'),
+    cardTitle: safeT('oTitle'),
     statusBadgeText,
     statusBadgeTone,
-    colCurrentTitle: t('oCur'),
-    currentPriceText: priceOrDash(curVnd),
+    colCurrentTitle: safeT('oCur'),
+    currentPriceText: formatAuditPriceOrDash(
+      curVnd,
+      resolvedCurrency,
+      safeLocale
+    ),
     claimedBadgeText,
     currentSubText,
     currentSubTone,
     colFloorTitle,
-    floorPriceText: priceOrDash(flrVnd),
+    floorPriceText: formatAuditPriceOrDash(
+      flrVnd,
+      resolvedCurrency,
+      safeLocale
+    ),
     floorDeltaText,
     floorDeltaTone,
     floorDisclaimerText,
-    colCycleTitle: t('oCyc'),
+    colCycleTitle: safeT('oCyc'),
     cycleValueText,
     cycleValueTone,
     cycleSubText,
@@ -1309,9 +1731,22 @@ const validPosAmount = (
 ): number | null => {
   const n = parseStrictFiniteNumber(v);
   if (n == null || n <= 0 || n > MAX_VALID_VND_PRICE) return null;
-  const r = sanitizeCurrencyPriceValue(n, currency);
+  const r = normalizeZero(
+    sanitizeCurrencyPriceValue(n, normalizeCurrencySafe(currency))
+  );
   return r > 0 && r <= MAX_VALID_VND_PRICE ? r : null;
 };
+
+function readSafeSignalCurrency(
+  obj: Record<string, unknown> | null
+): string | undefined {
+  if (!obj) return undefined;
+  const rawCurrency = ownProp(obj, 'currency');
+  return typeof rawCurrency === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(rawCurrency)
+    ? rawCurrency
+    : undefined;
+}
 
 /**
  * Seasonal sale campaign filter predicate for `/deals` (`DealFinderWorkspace`).
@@ -1328,18 +1763,11 @@ export function matchesSeasonalSaleFilter(
   const fakeSaleTrap = isPlainRecord(rawFakeSaleTrap) ? rawFakeSaleTrap : null;
   const rawPriceSpread = ownProp(signal, 'priceSpread');
   const priceSpread = isPlainRecord(rawPriceSpread) ? rawPriceSpread : null;
-  const readCurrency = (
-    obj: Record<string, unknown> | null
-  ): string | undefined => {
-    if (!obj) return undefined;
-    const rawCurrency = ownProp(obj, 'currency');
-    return typeof rawCurrency === 'string' ? rawCurrency : undefined;
-  };
   const signalCurrency =
-    readCurrency(signal) ??
-    readCurrency(genuineDeal) ??
-    readCurrency(fakeSaleTrap) ??
-    readCurrency(priceSpread);
+    readSafeSignalCurrency(signal) ??
+    readSafeSignalCurrency(genuineDeal) ??
+    readSafeSignalCurrency(fakeSaleTrap) ??
+    readSafeSignalCurrency(priceSpread);
   if (mode === 'genuine_sale_drops') {
     const savingsPct = ownProp(signal, 'savingsPct');
     return Boolean(
@@ -1382,14 +1810,23 @@ export function countSeasonalSaleCampaignDeals<T extends { slug: string }>(
   genuineSaleCount: number;
   inflatedWarningCount: number;
 } {
-  if (!Array.isArray(deals)) {
+  if (typeof getSignal !== 'function') {
     return { genuineSaleCount: 0, inflatedWarningCount: 0 };
   }
+  const safeDeals = readDenseOwnArray(deals);
   let genuineSaleCount = 0;
   let inflatedWarningCount = 0;
-  for (const d of deals) {
-    if (!d || typeof d.slug !== 'string') continue;
-    const sig = getSignal(d.slug);
+  for (let i = 0; i < safeDeals.length; i += 1) {
+    const d = safeDeals[i];
+    if (!isPlainRecord(d)) continue;
+    const slug = ownProp(d, 'slug');
+    if (typeof slug !== 'string' || HAS_LONE_SURROGATE_RE.test(slug)) continue;
+    let sig: RadarSignal | null | undefined;
+    try {
+      sig = getSignal(slug);
+    } catch {
+      continue;
+    }
     if (matchesSeasonalSaleFilter(sig, 'genuine_sale_drops')) {
       genuineSaleCount++;
     }
