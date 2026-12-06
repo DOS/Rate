@@ -1,6 +1,12 @@
-import { devices, expect, test, type Page } from '@playwright/test';
+import { devices, expect, test } from '@playwright/test';
 import { DEVICE_IMAGE_RENDITIONS } from '../src/lib/device-image-renditions';
-import { PERF_BUDGET_ANNOTATION } from './perf-budget-reporter';
+import {
+  KB,
+  recordHeadroom,
+  recordTransfers,
+  summary,
+  type Budget,
+} from './perf-budget-lib';
 
 // Performance budget for the main pages on a phone (DOS/Rate#1496): what a
 // first load transfers, so this cycle's wins (#1330, #1415, #1416, #1419)
@@ -9,13 +15,15 @@ import { PERF_BUDGET_ANNOTATION } from './perf-budget-reporter';
 // serves. Budgets are today's numbers plus about 10%; a deliberate increase
 // is a one-line change here, made in review with the numbers the failure
 // prints.
+//
+// These numbers are for the e2e seed (two smartphones, a CI build with
+// placeholder keys), not for what visitors get: on 2026-12-06 Production
+// transferred 73 KB of HTML and 407 KB of JS on /smartphones against 43 KB and
+// 303 KB here (DOS/Rate#3071). `perf-budget-production.spec.ts` holds the
+// Production figures and runs weekly against https://rate.vn.
 const { defaultBrowserType: _, ...phone } = devices['Pixel 7'];
 test.use(phone);
 
-type Kind = 'html' | 'js' | 'css' | 'prefetch';
-type Budget = Record<Kind, number>;
-
-const KB = 1024;
 // Measured on CI on 2026-10-30 (E2E job, PR #1497), KB of HTML / JS / CSS /
 // prefetch: home 39.5 / 320.3 / 43.5 / 0; category 39.9 / 338.8 / 45.4 /
 // 6.3-7.9; product 50.8 / 352.1 / 43.5 / 1.7-5.7; merchant 29.9 / 313.7 /
@@ -49,81 +57,6 @@ const PAGES: Record<string, { path: string; budget: Budget; photo?: string }> =
       photo: 'apple-iphone-16-pro-max-256gb',
     },
   };
-
-type Transfer = { url: string; kind: Kind | 'other'; bytes: number };
-
-/**
- * Every response the page loads, with its bytes on the wire (response
- * headers included, the same on every run), and how many tracked requests
- * are still loading.
- */
-async function recordTransfers(page: Page) {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Network.enable');
-  const pending = new Map<string, Omit<Transfer, 'bytes'>>();
-  const done: Transfer[] = [];
-  cdp.on('Network.requestWillBeSent', (e) => {
-    // The page never navigates here, so every RSC request is a prefetch,
-    // with or without the next-router-prefetch header (a full prefetch
-    // sends none).
-    const kind: Transfer['kind'] =
-      e.type === 'Document'
-        ? 'html'
-        : new URL(e.request.url).searchParams.has('_rsc')
-          ? 'prefetch'
-          : e.type === 'Script'
-            ? 'js'
-            : e.type === 'Stylesheet'
-              ? 'css'
-              : 'other';
-    pending.set(e.requestId, { url: e.request.url, kind });
-  });
-  cdp.on('Network.loadingFinished', (e) => {
-    const req = pending.get(e.requestId);
-    pending.delete(e.requestId);
-    if (req) done.push({ ...req, bytes: e.encodedDataLength });
-  });
-  cdp.on('Network.loadingFailed', (e) => {
-    pending.delete(e.requestId);
-  });
-  const inFlight = () =>
-    [...pending.values()].filter((r) => r.kind !== 'other').length;
-  return { transfers: done, inFlight };
-}
-
-function summary(transfers: Transfer[], kind: Kind) {
-  const files = transfers.filter((t) => t.kind === kind);
-  const total = files.reduce((sum, t) => sum + t.bytes, 0);
-  const largest = [...files]
-    .sort((a, b) => b.bytes - a.bytes)
-    .slice(0, 5)
-    .map((t) => `${(t.bytes / KB).toFixed(1)} KB ${new URL(t.url).pathname}`)
-    .join('\n  ');
-  return { total, largest };
-}
-
-// DOS/Rate#2833: a passing run used to say nothing, so a page creeping toward
-// its limit showed only when an unrelated PR failed. Each page records its
-// sizes and budgets as test annotations; `perf-budget-reporter.ts` reads them
-// at the end of the run and writes one headroom table (job step summary or
-// output) and a warning for a page under 3% headroom.
-function recordHeadroom(
-  name: string,
-  budget: Budget,
-  totals: Record<Kind, number>
-) {
-  for (const kind of ['html', 'js', 'css', 'prefetch'] as const) {
-    test.info().annotations.push({
-      type: PERF_BUDGET_ANNOTATION,
-      description: JSON.stringify({
-        page: name,
-        kind,
-        total: totals[kind],
-        budget: budget[kind],
-      }),
-    });
-  }
-}
 
 for (const [name, { path, budget, photo }] of Object.entries(PAGES)) {
   test(`${name} stays within its phone budget`, async ({ page }) => {

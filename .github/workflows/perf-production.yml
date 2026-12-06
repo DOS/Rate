@@ -1,0 +1,45 @@
+name: Production perf budget
+
+# What a visitor really loads on a phone from https://rate.vn (DOS/Rate#3071).
+# The E2E job measures a two-product seed; this one measures the live site,
+# read only, once a week and on demand. It fails when a page passes its
+# Production budget (apps/web/e2e/perf-budget-production.spec.ts).
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  perf-production:
+    name: Perf budget (Production)
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        uses: ./.github/actions/setup-playwright
+
+      - name: Measure https://rate.vn against the Production budget
+        env:
+          PERF_PRODUCTION: '1'
+          E2E_BASE_URL: https://rate.vn
+        run: pnpm exec playwright test -c apps/web/e2e/playwright.config.ts perf-budget-production
