@@ -79,6 +79,12 @@ const CODE_RULES: ReadonlyArray<{ name: string; pattern: RegExp }> = [
     name: 'a 0-10 score interpolated as text',
     pattern: new RegExp(`(?:\\$\\{|(?<![=\\w])\\{)\\s*${SCORE10_IDENT}\\s*\\}`),
   },
+  {
+    // "${score} / 5 stars" / "/ 5 sao" / "/ 5 hvězd" (DOS/Rate#3013):
+    // ratings show a star beside the number (`★ 3.2` or inline SVG star in OG cards).
+    name: 'a worded "/ 5 stars" rating instead of a star beside the number',
+    pattern: /\/\s*5\s+(?:stars?|sao|hvězd)\b/i,
+  },
 ];
 
 /** Strings that name the 10-point scale in a message catalog. */
@@ -162,6 +168,9 @@ const brokenCode: ReadonlyArray<string> = [
   "const t = 'Expert /10';",
   'return <small>Expert score /10</small>;',
   'const t = `Điểm 8,4 / 10`;',
+  'const t = `${score} / 5 stars (Bayes)`;',
+  'const t = `Chuyên gia ${score} / 5 sao`;',
+  'const t = `Experti ${score} / 5 hvězd`;',
 ];
 for (const sample of brokenCode) {
   assert.notEqual(

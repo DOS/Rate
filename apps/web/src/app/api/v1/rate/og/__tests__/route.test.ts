@@ -822,40 +822,97 @@ async function main() {
     hasFakeSaleTrap: true,
   };
 
-  for (const locale of ['vi', 'en', 'cs'] as const) {
-    const devHtml = renderToStaticMarkup(
-      buildOgTruthCardElement(devProductCard, 'og', locale)
+  const FORBIDDEN_WORDED_STAR_RE = /\/\s*5\s+(?:stars?|sao|hvězd)/i;
+  const STAR_PATH_SNIPPET = '<path d="M3.612 15.443';
+  const expertPrefixByLocale = {
+    vi: 'Chuyên gia',
+    en: 'Expert',
+    cs: 'Experti',
+  } as const;
+  const starThenScore = (score: string) =>
+    new RegExp(
+      `${STAR_PATH_SNIPPET}[^>]*></path></svg><div[^>]*>${score.replace('.', '\\.')}<`
     );
-    assertHtmlExcludesAll(
-      devHtml,
-      FORBIDDEN_ORG_RETAIL_TOKENS,
-      `devProductCard(${locale})`
-    );
-    assert.ok(
-      devHtml.includes(locale === 'en' ? '4.4 / 5' : '4,4 / 5'),
-      `devProductCard(${locale}) must show 5-star user score`
-    );
-    assert.ok(
-      devHtml.includes(locale === 'en' ? '4.3 / 5' : '4,3 / 5'),
-      `devProductCard(${locale}) must show halved 5-star expert score (8.6 -> 4.3 / 5)`
-    );
-    assert.ok(
-      devHtml.includes('38'),
-      `devProductCard(${locale}) must show authentic review count`
+  const expertStarThenScore = (locale: 'vi' | 'en' | 'cs', score: string) =>
+    new RegExp(
+      `<div[^>]*>${expertPrefixByLocale[locale]}</div><svg[^>]*>${STAR_PATH_SNIPPET}[^>]*></path></svg><div[^>]*>${score.replace('.', '\\.')}<`
     );
 
-    const contractorHtml = renderToStaticMarkup(
-      buildOgTruthCardElement(expert5StarOrgCard, 'social', locale)
-    );
-    assertHtmlExcludesAll(
-      contractorHtml,
-      [...FORBIDDEN_ORG_RETAIL_TOKENS, '6.2', '6,2'],
-      `contractorOrgCard(${locale})`
-    );
-    assert.ok(
-      contractorHtml.includes(locale === 'en' ? '3.1 / 5' : '3,1 / 5'),
-      `contractorOrgCard(${locale}) must halve expertScore10 6.2 -> 3.1 / 5`
-    );
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    for (const format of ['og', 'social'] as const) {
+      const devHtml = renderToStaticMarkup(
+        buildOgTruthCardElement(devProductCard, format, locale)
+      );
+      assertHtmlExcludesAll(
+        devHtml,
+        FORBIDDEN_ORG_RETAIL_TOKENS,
+        `devProductCard(${locale}/${format})`
+      );
+      assert.doesNotMatch(
+        devHtml,
+        FORBIDDEN_WORDED_STAR_RE,
+        `devProductCard(${locale}/${format}) must not write worded "/ 5 stars"`
+      );
+      const user44 = locale === 'en' ? '4.4' : '4,4';
+      const expert43 = locale === 'en' ? '4.3' : '4,3';
+      assert.match(
+        devHtml,
+        starThenScore(user44),
+        `devProductCard(${locale}/${format}) must render star icon beside 5-star user score`
+      );
+      assert.ok(
+        devHtml.includes('(Bayes)'),
+        `devProductCard(${locale}/${format}) must keep (Bayes) note on rating pill`
+      );
+      assert.match(
+        devHtml,
+        expertStarThenScore(locale, expert43),
+        `devProductCard(${locale}/${format}) must render Expert label + star icon beside halved expert score (8.6 -> 4.3)`
+      );
+      assert.ok(
+        devHtml.includes('38'),
+        `devProductCard(${locale}/${format}) must show authentic review count`
+      );
+
+      const contractorHtml = renderToStaticMarkup(
+        buildOgTruthCardElement(expert5StarOrgCard, format, locale)
+      );
+      assertHtmlExcludesAll(
+        contractorHtml.replace(/<svg[\s\S]*?<\/svg>/g, ''),
+        [...FORBIDDEN_ORG_RETAIL_TOKENS, '6.2', '6,2'],
+        `contractorOrgCard(${locale}/${format})`
+      );
+      assert.doesNotMatch(
+        contractorHtml,
+        FORBIDDEN_WORDED_STAR_RE,
+        `contractorOrgCard(${locale}/${format}) must not write worded "/ 5 stars"`
+      );
+      const expert31 = locale === 'en' ? '3.1' : '3,1';
+      assert.match(
+        contractorHtml,
+        expertStarThenScore(locale, expert31),
+        `contractorOrgCard(${locale}/${format}) must halve expertScore10 6.2 -> Expert star 3.1`
+      );
+
+      const retailHtml = renderToStaticMarkup(
+        buildOgTruthCardElement(retailProductCard, format, locale)
+      );
+      assert.doesNotMatch(
+        retailHtml,
+        FORBIDDEN_WORDED_STAR_RE,
+        `retailProductCard(${locale}/${format}) must not write worded "/ 5 stars"`
+      );
+      assert.match(
+        retailHtml,
+        starThenScore(locale === 'en' ? '4.8' : '4,8'),
+        `retailProductCard(${locale}/${format}) must render star icon beside user score`
+      );
+      assert.match(
+        retailHtml,
+        expertStarThenScore(locale, locale === 'en' ? '4.4' : '4,4'),
+        `retailProductCard(${locale}/${format}) must render Expert label + star icon beside expert score`
+      );
+    }
 
     const devVersusHtml = renderToStaticMarkup(
       buildOgTruthCardElement(devVersus, 'og', locale)
@@ -864,6 +921,11 @@ async function main() {
       devVersusHtml,
       [...FORBIDDEN_ORG_RETAIL_TOKENS, 'DEVICE'],
       `devVersus(${locale})`
+    );
+    assert.doesNotMatch(
+      devVersusHtml,
+      FORBIDDEN_WORDED_STAR_RE,
+      `devVersus(${locale}) must not write worded "/ 5 stars"`
     );
     const expectedSingleWin =
       locale === 'en'
@@ -909,6 +971,11 @@ async function main() {
         html,
         FORBIDDEN_ORG_RETAIL_TOKENS,
         `${label}(${locale})`
+      );
+      assert.doesNotMatch(
+        html,
+        FORBIDDEN_WORDED_STAR_RE,
+        `${label}(${locale}) must not write worded "/ 5 stars"`
       );
     }
 
@@ -1169,6 +1236,7 @@ async function main() {
   }
 
   // Real PNG rendering across all locales and formats.
+  await assertPngRendersCleanly(retailProductCard, 'retail-product');
   await assertPngRendersCleanly(devProductCard, 'organization-product');
   await assertPngRendersCleanly(chainProductCard, 'organization-chains');
   await assertPngRendersCleanly(bankOrgProductCard, 'organization-banks');
