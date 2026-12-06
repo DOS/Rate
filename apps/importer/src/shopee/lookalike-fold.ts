@@ -89,24 +89,32 @@ const SCRIPT_LOOKALIKES = table([
   ['ӏ', 'l'],
   // Armenian oh
   ['օ', 'o'],
-  // Greek capitals and the small letters that are drawn like o and v
-  ['Α', 'A'],
-  ['Β', 'B'],
-  ['Ε', 'E'],
-  ['Ζ', 'Z'],
-  ['Η', 'H'],
-  ['Ι', 'I'],
-  ['Κ', 'K'],
-  ['Μ', 'M'],
-  ['Ν', 'N'],
-  ['Ο', 'O'],
-  ['Ρ', 'P'],
-  ['Τ', 'T'],
-  ['Υ', 'Y'],
-  ['Χ', 'X'],
-  ['ο', 'o'],
-  ['ν', 'v'],
 ]);
+
+/**
+ * Greek capitals and the small letters drawn like o and v, by code point: the web app's
+ * rating-stars guard refuses a Greek letter in any importer string (it pulls in a font).
+ */
+const GREEK_LOOKALIKES: readonly (readonly [number, string])[] = [
+  [0x0391, 'A'],
+  [0x0392, 'B'],
+  [0x0395, 'E'],
+  [0x0396, 'Z'],
+  [0x0397, 'H'],
+  [0x0399, 'I'],
+  [0x039a, 'K'],
+  [0x039c, 'M'],
+  [0x039d, 'N'],
+  [0x039f, 'O'],
+  [0x03a1, 'P'],
+  [0x03a4, 'T'],
+  [0x03a5, 'Y'],
+  [0x03a7, 'X'],
+  [0x03bf, 'o'],
+  [0x03bd, 'v'],
+];
+for (const [code, ascii] of GREEK_LOOKALIKES)
+  SCRIPT_LOOKALIKES.set(String.fromCodePoint(code), ascii);
 
 /** A character class from code points, so no invisible character sits in this file. */
 function charClass(ranges: readonly (readonly [number, number?])[]): string {

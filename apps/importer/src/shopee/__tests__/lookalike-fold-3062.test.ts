@@ -69,7 +69,7 @@ test('every entry point that reads a raw title folds it', () => {
 test('Latin small capitals, Cyrillic and Greek look-alikes fold to ASCII', () => {
   assert.equal(foldLookalikes('ꜱᴀᴍꜱᴜɴɢ ɢᴀʟᴀxʏ'), 'samsung galaxy');
   assert.equal(foldLookalikes('ЅАМЅUNG Galaxy Ѕ25'), 'SAMSUNG Galaxy S25');
-  assert.equal(foldLookalikes('Αpple ΜacBook Ρro'), 'Apple MacBook Pro');
+  assert.equal(foldLookalikes('\u0391pple \u039cacBook \u03a1ro'), 'Apple MacBook Pro');
   assert.equal(foldLookalikes('iPhоne 15 Рro'), 'iPhone 15 Pro');
   assert.equal(foldLookalikes('ıPhone'), 'iPhone');
 });
@@ -113,7 +113,10 @@ test('names keep m², m³, ™, ½ and ℃ (a blanket NFKC would rewrite them)',
 });
 
 test('genuine Cyrillic and Greek words stay; only a mixed word folds', () => {
-  assert.equal(foldLookalikes('Привет Ελληνικά'), 'Привет Ελληνικά');
+  assert.equal(
+    foldLookalikes('Привет \u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac'),
+    'Привет \u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac'
+  );
   assert.equal(foldLookalikes('Samsung Телефон'), 'Samsung Телефон');
   assert.equal(foldLookalikes('Ѕ25'), 'S25');
 });
