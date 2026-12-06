@@ -31,7 +31,12 @@ import {
   versusHref,
   type CompareResolution,
 } from '@/lib/item-compare';
-import { getItemSlugsFor, whenItemModel } from '@/server/rate/item-directory';
+import { resolveCanonicalItemHref } from '@/lib/item-canonical-href';
+import {
+  getItemSlugsFor,
+  groupCatalogRowsByItem,
+  whenItemModel,
+} from '@/server/rate/item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
@@ -492,7 +497,8 @@ export async function GET(request: NextRequest) {
       const scoped = allProducts.map((p) =>
         applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
       );
-      const ranked = rankMasterProductsForLeaderboard(scoped, {
+      const grouped = await groupCatalogRowsByItem(scoped);
+      const ranked = rankMasterProductsForLeaderboard(grouped, {
         category: leaderboardCategory,
         criterion: leaderboardCriterion,
         priceSegment: 'all',
@@ -533,8 +539,22 @@ export async function GET(request: NextRequest) {
       if (!profile) {
         return notFoundResponse('Merchant not found');
       }
+      const listingSlugs = Array.from(
+        new Set(
+          (profile.listings ?? [])
+            .slice(0, 15)
+            .map((l) => l.master_product?.slug)
+            .filter(
+              (s): s is string => typeof s === 'string' && s.trim().length > 0
+            )
+        )
+      );
+      const itemSlugs =
+        listingSlugs.length > 0
+          ? await getItemSlugsFor(listingSlugs).catch(() => null)
+          : null;
       const canonicalMerchantPath = `/merchants/${encodeURIComponent(
-        profile.slug || profile.id
+        profile.id || profile.slug || ''
       )}`;
       return markdownResponse(
         renderMerchantMarkdown({
@@ -542,6 +562,7 @@ export async function GET(request: NextRequest) {
           observedAt,
           canonicalPath: canonicalMerchantPath,
           profile,
+          itemSlugs,
         }),
         { isNegotiated, isCookieCustomized }
       );
@@ -575,13 +596,20 @@ export async function GET(request: NextRequest) {
         getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => null),
       ]);
       const canonicalVersusPath = versusHref(prodA.slug, prodB.slug, itemSlugs);
+      const withItemSlug = <T extends typeof prodA>(p: T) => {
+        const mapped =
+          itemSlugs && Object.hasOwn(itemSlugs, p.slug)
+            ? itemSlugs[p.slug]
+            : undefined;
+        return mapped && mapped !== p.slug ? { ...p, item_slug: mapped } : p;
+      };
       const scoreA = scoreMasterProductForLeaderboard(
-        prodA,
+        withItemSlug(prodA),
         'combined',
         filteredReviewCounts
       );
       const scoreB = scoreMasterProductForLeaderboard(
-        prodB,
+        withItemSlug(prodB),
         'combined',
         filteredReviewCounts
       );
@@ -603,11 +631,12 @@ export async function GET(request: NextRequest) {
     const segments = cleanPath.slice(1).split('/');
     if (segments.length === 1) {
       const categorySlug = segments[0] as CanonicalCategorySlug;
-      const products = await getCachedMasterProducts({
+      const rawProducts = await getCachedMasterProducts({
         categorySlug,
-        limit: 24,
+        limit: 100,
         sort: 'rating_desc',
       });
+      const products = await groupCatalogRowsByItem(rawProducts);
       return markdownResponse(
         renderCategoryMarkdown({
           locale,
@@ -624,7 +653,11 @@ export async function GET(request: NextRequest) {
         CanonicalCategorySlug,
         string,
       ];
-      const itemContext = await resolveApiItemContext(slugSeg);
+      const requestedVariant = searchParams.get('v');
+      const itemContext = await resolveApiItemContext(
+        slugSeg,
+        requestedVariant
+      );
       const storedProduct = await getCachedMasterProductBySlug(
         itemContext ? itemContext.selected.slug : slugSeg
       );
@@ -666,11 +699,21 @@ export async function GET(request: NextRequest) {
 
       const variants = itemContext?.variants.map((v) => ({
         slug: v.slug,
+        variantKey: v.variant_key,
         label: v.variant_name || v.name || v.slug,
         minPrice: v.min_price,
       }));
+      const selectedVariantKey = itemContext?.sizeChosen
+        ? itemContext.selected.variant_key
+        : null;
       const canonicalProductPath = itemContext
-        ? `/${resolvedCategory}/${itemContext.item.slug}`
+        ? resolveCanonicalItemHref({
+            slug: itemContext.selected.slug,
+            categorySlug: resolvedCategory,
+            itemSlug: itemContext.item.slug,
+            variantKey: selectedVariantKey,
+            variantCount: itemContext.variants.length,
+          })
         : getMasterProductHref(product);
 
       return markdownResponse(
@@ -680,6 +723,8 @@ export async function GET(request: NextRequest) {
           canonicalPath: canonicalProductPath,
           product,
           categorySlug: resolvedCategory,
+          itemSlug: itemContext?.item.slug ?? null,
+          variantKey: selectedVariantKey,
           offers,
           priceHistory,
           reviewSummary,
