@@ -94,4 +94,49 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   }
 }
 
+// An organization side with only an expert score keeps the stars word, in every locale.
+for (const locale of ['vi', 'en', 'cs'] as const) {
+  const org = card(2, 1);
+  const orgCard: VersusTruthCardData = {
+    ...org,
+    itemA: {
+      ...org.itemA,
+      entityType: 'organization',
+      categoryPath: '/banks',
+      expertScore10: 8.4,
+    },
+  };
+  assert.match(
+    html(orgCard, locale),
+    /(Chuyên gia|Expert|Experti) 4[.,]2 \/ 5 (stars|sao|hvězd)/,
+    `${locale} org expert score has its stars word`
+  );
+}
+
+// A tie with wins keeps the dead-heat badge and the wins lines, with no leader tag.
+for (const locale of ['vi', 'en', 'cs'] as const) {
+  const tie = html(card(2, 2, 'tie'), locale);
+  assert.match(
+    tie,
+    /Dead heat|Cân tài cân sức|Vyrovnaný souboj/,
+    `${locale} tie badge`
+  );
+  assert.doesNotMatch(
+    tie,
+    /LEADER|DẪN ĐẦU|VÍTĚZ/,
+    `${locale} tie has no leader tag`
+  );
+  assert.match(
+    tie,
+    /criterion win|tiêu chí|kritéri/,
+    `${locale} tie keeps wins`
+  );
+}
+
+// An unrated side shows "Unrated", not a star score.
+assert.match(
+  html({ ...card(1, 0), itemB: { ...card(1, 0).itemB, score5: 0 } }, 'en'),
+  /Unrated/
+);
+
 console.log('✅ og versus card stars suite passed');

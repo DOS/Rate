@@ -1025,7 +1025,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
         : 'Nezávislé sledování cenové historie',
     bayesianPill: (score) => `${score} / 5 hvězd (Bayes)`,
     unratedPill: 'Zatím málo hodnocení',
-    expertPill: (score) => `Experti ${score} / 5`,
+    expertPill: (score) => `Experti ${score} / 5 hvězd`,
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
