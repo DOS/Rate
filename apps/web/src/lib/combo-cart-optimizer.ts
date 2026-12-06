@@ -163,29 +163,167 @@ interface NormalizedCandidateOffer {
   priceVnd: number;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+// Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB / strict serializers).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are still
+  // read exclusively via safeOwnProp, while Date/Map/Set/class instances are rejected.
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function safeOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function forOwnArrayElements(
+  raw: unknown,
+  visit: (element: unknown) => boolean | void
+): number {
+  if (!safeIsArray(raw)) return 0;
+  const length = safeArrayLength(raw);
+  if (length === 0) return 0;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return 0;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let element: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      element = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    visited += 1;
+    if (visit(element) === false) break;
+  }
+  return visited;
+}
+
+function isNativeSet(value: unknown): value is ReadonlySet<unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    Set.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
 }
 
 function cleanText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen);
+    .trim();
+  return clipCodePoints(cleaned, maxLen).trim();
 }
 
 function cleanKeyPart(raw: unknown, maxLen = 128): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
     .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, maxLen);
+    .trim();
+  return clipCodePoints(cleaned, maxLen);
 }
 
 const GENERIC_FALLBACK_MERCHANT_NAMES = new Set([
@@ -209,29 +347,32 @@ export function resolveComboStoreIdentity(
 ): ComboStoreIdentity {
   const offerRecord = isPlainRecord(offer) ? offer : null;
   const rawMerchant = offerRecord
-    ? ownProp(offerRecord, 'merchant')
+    ? safeOwnProp(offerRecord, 'merchant')
     : undefined;
   const merchant = isPlainRecord(rawMerchant) ? rawMerchant : null;
   const cleanMerchantPlat = cleanKeyPart(
-    merchant ? ownProp(merchant, 'platform') : undefined,
+    merchant ? safeOwnProp(merchant, 'platform') : undefined,
     40
   ).toLowerCase();
   const cleanOfferPlat = cleanKeyPart(
-    offerRecord ? ownProp(offerRecord, 'platform') : undefined,
+    offerRecord ? safeOwnProp(offerRecord, 'platform') : undefined,
     40
   ).toLowerCase();
   const platform = cleanMerchantPlat || cleanOfferPlat || 'shopee';
   const cleanMerchantId = cleanKeyPart(
-    merchant ? ownProp(merchant, 'id') : undefined,
+    merchant ? safeOwnProp(merchant, 'id') : undefined,
     128
   );
   const rawName = cleanText(
-    merchant ? ownProp(merchant, 'name') : undefined,
+    merchant ? safeOwnProp(merchant, 'name') : undefined,
     160
   );
+  const safeFallbackOfferId = cleanKeyPart(fallbackOfferId, 128) || 'offer';
   const cleanOfferId =
-    cleanKeyPart(offerRecord ? ownProp(offerRecord, 'id') : undefined, 128) ||
-    fallbackOfferId;
+    cleanKeyPart(
+      offerRecord ? safeOwnProp(offerRecord, 'id') : undefined,
+      128
+    ) || safeFallbackOfferId;
   const merchantName = rawName || platform.toUpperCase();
 
   if (cleanMerchantId) {
@@ -266,6 +407,7 @@ export function resolveComboStoreIdentity(
 
 function sanitizeSafeOfferUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
+  if (HAS_LONE_SURROGATE_RE.test(raw)) return '';
   const trimmed = raw.replace(/\p{Cc}+/gu, '').trim();
   if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return '';
   try {
@@ -309,16 +451,16 @@ function resolveOfferRiskScore(merchant: unknown): number | null {
   if (!isPlainRecord(merchant)) {
     return null;
   }
-  const raw = ownProp(merchant, 'risk_score');
+  const raw = safeOwnProp(merchant, 'risk_score');
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     return null;
   }
-  return Math.max(0, Math.min(100, raw));
+  return normalizeZero(Math.max(0, Math.min(100, raw)));
 }
 
 function computeTrustScore(riskScore: number | null): number | null {
-  if (riskScore === null) return null;
-  return Math.round((100 - riskScore) * 100) / 100;
+  if (riskScore === null || !Number.isFinite(riskScore)) return null;
+  return normalizeZero(Math.round((100 - riskScore) * 100) / 100);
 }
 
 function normalizeOfferAvailability(raw: unknown): OfferAvailability | null {
@@ -345,15 +487,15 @@ function normalizeOptions(options?: ComboCartOptimizeOptions): {
   const safeOpts: Record<string, unknown> = isPlainRecord(options)
     ? options
     : {};
-  const officialOnly = ownProp(safeOpts, 'officialOnly') === true;
+  const officialOnly = safeOwnProp(safeOpts, 'officialOnly') === true;
 
-  const rawMinTrust = ownProp(safeOpts, 'minTrust');
+  const rawMinTrust = safeOwnProp(safeOpts, 'minTrust');
   const minTrust =
     typeof rawMinTrust === 'number' && Number.isFinite(rawMinTrust)
       ? Math.max(0, Math.min(100, rawMinTrust))
       : COMBO_CART_DEFAULT_MIN_TRUST;
 
-  const rawMaxStores = ownProp(safeOpts, 'maxStores');
+  const rawMaxStores = safeOwnProp(safeOpts, 'maxStores');
   const maxStores =
     typeof rawMaxStores === 'number' && Number.isFinite(rawMaxStores)
       ? Math.max(
@@ -362,7 +504,7 @@ function normalizeOptions(options?: ComboCartOptimizeOptions): {
         )
       : COMBO_CART_DEFAULT_MAX_STORES;
 
-  const rawShipping = ownProp(safeOpts, 'shippingVndPerOrder');
+  const rawShipping = safeOwnProp(safeOpts, 'shippingVndPerOrder');
   const shippingVndPerOrder =
     typeof rawShipping === 'number' && Number.isFinite(rawShipping)
       ? Math.max(
@@ -373,9 +515,9 @@ function normalizeOptions(options?: ComboCartOptimizeOptions): {
 
   return {
     officialOnly,
-    minTrust: minTrust === 0 ? 0 : minTrust,
-    maxStores,
-    shippingVndPerOrder: shippingVndPerOrder === 0 ? 0 : shippingVndPerOrder,
+    minTrust: normalizeZero(minTrust),
+    maxStores: normalizeZero(maxStores),
+    shippingVndPerOrder: normalizeZero(shippingVndPerOrder),
   };
 }
 
@@ -386,24 +528,50 @@ function buildCombinedBaitIdSet(
   // Keep natural bait detection on real offer IDs only; ID-less offers are
   // handled by object identity inside isOfferImplausiblyLowAgainstInStock.
   const combined = implausiblyLowOfferIds(inStockSnapshots);
-  if (callerBaitIds) {
-    const candidateIter = Array.isArray(callerBaitIds)
-      ? callerBaitIds
-      : callerBaitIds instanceof Set ||
-          (isPlainRecord(callerBaitIds) &&
-            typeof ownProp(callerBaitIds, 'values') === 'function')
-        ? (callerBaitIds as ReadonlySet<string>).values()
-        : null;
-    if (
-      candidateIter &&
-      typeof (candidateIter as Iterable<unknown>)[Symbol.iterator] ===
-        'function'
-    ) {
-      for (const rawId of candidateIter) {
+  if (!callerBaitIds) {
+    return combined;
+  }
+  if (safeIsArray(callerBaitIds)) {
+    forOwnArrayElements(callerBaitIds, (rawId) => {
+      const normalized = normalizeOfferId(rawId);
+      if (normalized) {
+        combined.add(normalized);
+      }
+    });
+    return combined;
+  }
+  if (isNativeSet(callerBaitIds)) {
+    try {
+      for (const rawId of Set.prototype.values.call(callerBaitIds)) {
         const normalized = normalizeOfferId(rawId);
         if (normalized) {
           combined.add(normalized);
         }
+      }
+    } catch {
+      // Ignore exotic or revoked Set-like objects.
+    }
+    return combined;
+  }
+  if (isPlainRecord(callerBaitIds)) {
+    const valuesFn = safeOwnProp(callerBaitIds, 'values');
+    if (typeof valuesFn === 'function') {
+      try {
+        const iter = (valuesFn as () => unknown).call(callerBaitIds);
+        if (
+          iter !== null &&
+          typeof iter === 'object' &&
+          typeof (iter as Iterable<unknown>)[Symbol.iterator] === 'function'
+        ) {
+          for (const rawId of iter as Iterable<unknown>) {
+            const normalized = normalizeOfferId(rawId);
+            if (normalized) {
+              combined.add(normalized);
+            }
+          }
+        }
+      } catch {
+        // Ignore throwing custom iterables.
       }
     }
   }
@@ -429,13 +597,13 @@ function computeAvgTrustScore(
   let sum = 0;
   let count = 0;
   for (const a of allocations) {
-    if (a.trustScore !== null) {
+    if (a.trustScore !== null && Number.isFinite(a.trustScore)) {
       sum += a.trustScore;
       count += 1;
     }
   }
   if (count === 0) return null;
-  return Math.round((sum / count) * 100) / 100;
+  return normalizeZero(Math.round((sum / count) * 100) / 100);
 }
 
 function toAllocation(
@@ -483,7 +651,7 @@ function buildPlanFromSelections(
     if (!alloc.isOfficial) allOfficial = false;
     const existing = byStore.get(internalKey);
     if (existing) {
-      existing.items.push(alloc);
+      appendItem(existing.items, alloc);
       existing.itemsSubtotalVnd += alloc.priceVnd;
     } else {
       byStore.set(internalKey, {
@@ -571,6 +739,170 @@ function canonicalAllocationKey(
   );
 }
 
+function getOrCreateStoreId(
+  internalStoreKeyToId: Map<string, number>,
+  internalStoreKey: string
+): number {
+  const existing = internalStoreKeyToId.get(internalStoreKey);
+  if (existing !== undefined) return existing;
+  const next = internalStoreKeyToId.size;
+  internalStoreKeyToId.set(internalStoreKey, next);
+  return next;
+}
+
+interface BranchAndBoundState {
+  readonly k: number;
+  readonly maxStores: number;
+  readonly shippingVndPerOrder: number;
+  readonly orderedCandidates: readonly (readonly NormalizedCandidateOffer[])[];
+  readonly suffixMinPrices: Float64Array;
+  readonly storeFreq: Int32Array;
+  readonly currentBySearchDepth: (NormalizedCandidateOffer | null)[];
+  searchNodesVisited: number;
+  nodeCapReached: boolean;
+  bestSelections: NormalizedCandidateOffer[] | null;
+  bestMetrics: PlanComparisonMetrics | null;
+}
+
+function runBranchAndBound(
+  state: BranchAndBoundState,
+  depth: number,
+  currentSubtotal: number,
+  distinctStores: number
+): void {
+  if (state.searchNodesVisited >= COMBO_CART_MAX_SEARCH_NODES) {
+    state.nodeCapReached = true;
+    return;
+  }
+  state.searchNodesVisited += 1;
+
+  const {
+    k,
+    maxStores,
+    shippingVndPerOrder,
+    orderedCandidates,
+    suffixMinPrices,
+    storeFreq,
+    currentBySearchDepth,
+  } = state;
+
+  if (depth === k) {
+    const selectionsInItemOrder: NormalizedCandidateOffer[] = [];
+    for (let d = 0; d < k; d++) {
+      appendItem(selectionsInItemOrder, currentBySearchDepth[d]!);
+    }
+    for (let d = 0; d < k; d++) {
+      const picked = currentBySearchDepth[d]!;
+      setOwnProperty(selectionsInItemOrder, picked.itemIndex, picked);
+    }
+    const totalVnd = currentSubtotal + distinctStores * shippingVndPerOrder;
+    const allOfficial = selectionsInItemOrder.every((s) => s.isOfficial);
+    const avgTrustScore = computeAvgTrustScore(selectionsInItemOrder);
+    const candidateMetrics: PlanComparisonMetrics = {
+      totalVnd,
+      distinctStoreCount: distinctStores,
+      allOfficial,
+      avgTrustScore,
+      canonicalKey: canonicalAllocationKey(selectionsInItemOrder),
+    };
+    if (isBetterMultiPlan(candidateMetrics, state.bestMetrics)) {
+      state.bestMetrics = candidateMetrics;
+      state.bestSelections = selectionsInItemOrder;
+    }
+    return;
+  }
+
+  // Compute admissible lower bound and minimum final store count for depth..k-1
+  let lowerBoundTotal: number;
+  let minStoresNeeded: number;
+  if (distinctStores === maxStores) {
+    let remMinCost = 0;
+    for (let j = depth; j < k; j++) {
+      let minUsedPrice = -1;
+      for (const cand of orderedCandidates[j]!) {
+        if (storeFreq[cand.storeId]! > 0) {
+          minUsedPrice = cand.priceVnd;
+          break; // orderedCandidates[j] is sorted by priceVnd ascending
+        }
+      }
+      if (minUsedPrice < 0) {
+        return; // Impossible to complete without exceeding maxStores
+      }
+      remMinCost += minUsedPrice;
+    }
+    minStoresNeeded = distinctStores;
+    lowerBoundTotal =
+      currentSubtotal + remMinCost + distinctStores * shippingVndPerOrder;
+  } else {
+    let needsNewStore = distinctStores === 0;
+    if (!needsNewStore) {
+      for (let j = depth; j < k; j++) {
+        let hasUsed = false;
+        for (const cand of orderedCandidates[j]!) {
+          if (storeFreq[cand.storeId]! > 0) {
+            hasUsed = true;
+            break;
+          }
+        }
+        if (!hasUsed) {
+          needsNewStore = true;
+          break;
+        }
+      }
+    }
+    minStoresNeeded = distinctStores + (needsNewStore ? 1 : 0);
+    if (minStoresNeeded > maxStores) {
+      return;
+    }
+    lowerBoundTotal =
+      currentSubtotal +
+      suffixMinPrices[depth]! +
+      minStoresNeeded * shippingVndPerOrder;
+  }
+
+  if (
+    state.bestMetrics !== null &&
+    (lowerBoundTotal > state.bestMetrics.totalVnd ||
+      (lowerBoundTotal === state.bestMetrics.totalVnd &&
+        minStoresNeeded > state.bestMetrics.distinctStoreCount))
+  ) {
+    return;
+  }
+
+  const candidates = orderedCandidates[depth]!;
+  const remSuffix = suffixMinPrices[depth + 1]!;
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    if (state.searchNodesVisited >= COMBO_CART_MAX_SEARCH_NODES) {
+      state.nodeCapReached = true;
+      return;
+    }
+    const cand = candidates[idx]!;
+    const prevCount = storeFreq[cand.storeId]!;
+    const nextDistinct = distinctStores + (prevCount === 0 ? 1 : 0);
+    if (nextDistinct > maxStores) {
+      continue;
+    }
+    const nextSubtotal = currentSubtotal + cand.priceVnd;
+    const childMinTotal =
+      nextSubtotal + remSuffix + nextDistinct * shippingVndPerOrder;
+    if (
+      state.bestMetrics !== null &&
+      (childMinTotal > state.bestMetrics.totalVnd ||
+        (childMinTotal === state.bestMetrics.totalVnd &&
+          nextDistinct > state.bestMetrics.distinctStoreCount))
+    ) {
+      continue;
+    }
+
+    storeFreq[cand.storeId] = prevCount + 1;
+    setOwnProperty(currentBySearchDepth, depth, cand);
+    runBranchAndBound(state, depth + 1, nextSubtotal, nextDistinct);
+    setOwnProperty(currentBySearchDepth, depth, null);
+    storeFreq[cand.storeId] = prevCount;
+  }
+}
+
 /**
  * Solves single-store (exact intersection) and bounded multi-store branch-and-bound
  * purchasing plans across 2 to 5 distinct items.
@@ -579,7 +911,7 @@ export function optimizeComboCart(
   rawItems: readonly ComboCartItemInput[],
   options?: ComboCartOptimizeOptions
 ): ComboCartOptimizationResult {
-  if (!Array.isArray(rawItems)) {
+  if (!safeIsArray(rawItems)) {
     throw new RangeError(
       'Combo cart optimizer requires an array of 2 to 5 items.'
     );
@@ -594,21 +926,22 @@ export function optimizeComboCart(
 
   const seenSlugs = new Set<string>();
   const items: NormalizedComboItem[] = [];
-  for (const rawItem of rawItems) {
-    if (!isPlainRecord(rawItem)) continue;
-    const slug = cleanKeyPart(ownProp(rawItem, 'slug'), 160);
-    if (!slug) continue;
+  forOwnArrayElements(rawItems, (rawItem) => {
+    if (!isPlainRecord(rawItem)) return;
+    const slug = cleanKeyPart(safeOwnProp(rawItem, 'slug'), 160);
+    if (!slug) return;
     const lowerSlug = slug.toLowerCase();
-    if (seenSlugs.has(lowerSlug)) continue;
+    if (seenSlugs.has(lowerSlug)) return;
     seenSlugs.add(lowerSlug);
-    const rawOffersVal = ownProp(rawItem, 'offers');
-    items.push({
+    const rawOffersVal = safeOwnProp(rawItem, 'offers');
+    appendItem(items, {
       slug,
-      name: cleanText(ownProp(rawItem, 'name'), 240) || slug,
-      offers: Array.isArray(rawOffersVal) ? rawOffersVal : [],
-      implausiblyLowOfferIds: ownProp(rawItem, 'implausiblyLowOfferIds'),
+      name: cleanText(safeOwnProp(rawItem, 'name'), 240) || slug,
+      offers: safeIsArray(rawOffersVal) ? rawOffersVal : [],
+      implausiblyLowOfferIds: safeOwnProp(rawItem, 'implausiblyLowOfferIds'),
     });
-  }
+    if (items.length > COMBO_CART_MAX_ITEMS) return false;
+  });
 
   if (
     items.length < COMBO_CART_MIN_ITEMS ||
@@ -624,13 +957,6 @@ export function optimizeComboCart(
   const maxAllowedRiskScaled = Math.round((100 - minTrust) * 1_000_000);
 
   const internalStoreKeyToId = new Map<string, number>();
-  const getStoreId = (internalStoreKey: string): number => {
-    const existing = internalStoreKeyToId.get(internalStoreKey);
-    if (existing !== undefined) return existing;
-    const next = internalStoreKeyToId.size;
-    internalStoreKeyToId.set(internalStoreKey, next);
-    return next;
-  };
 
   const dedupedPerItem: Map<string, NormalizedCandidateOffer>[] = [];
   const sortedOffersPerItem: NormalizedCandidateOffer[][] = [];
@@ -657,17 +983,17 @@ export function optimizeComboCart(
     }
 
     const inStockEntries: InStockEntry[] = [];
-    for (const rawOffer of rawOffers) {
-      if (!isPlainRecord(rawOffer)) continue;
+    const totalOffers = forOwnArrayElements(rawOffers, (rawOffer) => {
+      if (!isPlainRecord(rawOffer)) return;
       const avail = normalizeOfferAvailability(
-        ownProp(rawOffer, 'availability')
+        safeOwnProp(rawOffer, 'availability')
       );
-      const rawPlatform = ownProp(rawOffer, 'platform');
-      const rawObservedAt = ownProp(rawOffer, 'observed_at');
-      const rawPrice = ownProp(rawOffer, 'price_current');
-      if (!isValidIntegerVndPrice(rawPrice)) continue;
-      const rawId = ownProp(rawOffer, 'id');
-      const rawTitle = ownProp(rawOffer, 'title');
+      const rawPlatform = safeOwnProp(rawOffer, 'platform');
+      const rawObservedAt = safeOwnProp(rawOffer, 'observed_at');
+      const rawPrice = safeOwnProp(rawOffer, 'price_current');
+      if (!isValidIntegerVndPrice(rawPrice)) return;
+      const rawId = safeOwnProp(rawOffer, 'id');
+      const rawTitle = safeOwnProp(rawOffer, 'title');
 
       const plausibilitySnapshot: PlausibilitySnapshot = {
         id: typeof rawId === 'string' ? rawId : '',
@@ -677,13 +1003,13 @@ export function optimizeComboCart(
         availability: avail,
         observed_at: typeof rawObservedAt === 'string' ? rawObservedAt : null,
       };
-      if (!isOfferCurrent(plausibilitySnapshot)) continue;
+      if (!isOfferCurrent(plausibilitySnapshot)) return;
 
-      inStockEntries.push({
+      appendItem(inStockEntries, {
         rawOffer,
         plausibilitySnapshot,
       });
-    }
+    });
 
     const inStockSnapshots = inStockEntries.map(
       (entry) => entry.plausibilitySnapshot
@@ -717,10 +1043,10 @@ export function optimizeComboCart(
         continue;
       }
 
-      const rawMerchant = ownProp(entry.rawOffer, 'merchant');
+      const rawMerchant = safeOwnProp(entry.rawOffer, 'merchant');
       const merchant = isPlainRecord(rawMerchant) ? rawMerchant : null;
       const isOfficial =
-        merchant !== null && ownProp(merchant, 'is_official') === true;
+        merchant !== null && safeOwnProp(merchant, 'is_official') === true;
       if (officialOnly && !isOfficial) {
         continue;
       }
@@ -747,7 +1073,7 @@ export function optimizeComboCart(
         offerId: storeIdentity.offerId,
         offerTitle:
           cleanText(entry.plausibilitySnapshot.title, 320) || item.name,
-        offerUrl: sanitizeSafeOfferUrl(ownProp(entry.rawOffer, 'url')),
+        offerUrl: sanitizeSafeOfferUrl(safeOwnProp(entry.rawOffer, 'url')),
         platform: storeIdentity.platform,
         internalStoreKey: storeIdentity.internalKey,
         storeKey: storeIdentity.storeKey,
@@ -769,7 +1095,10 @@ export function optimizeComboCart(
       .sort(compareItemOffers)
       .map((entry) => ({
         ...entry,
-        storeId: getStoreId(entry.internalStoreKey),
+        storeId: getOrCreateStoreId(
+          internalStoreKeyToId,
+          entry.internalStoreKey
+        ),
       }));
 
     const itemMap = new Map<string, NormalizedCandidateOffer>();
@@ -777,16 +1106,16 @@ export function optimizeComboCart(
       itemMap.set(c.internalStoreKey, c);
     }
 
-    dedupedPerItem.push(itemMap);
-    sortedOffersPerItem.push(dedupedSorted);
+    appendItem(dedupedPerItem, itemMap);
+    appendItem(sortedOffersPerItem, dedupedSorted);
     if (dedupedSorted.length === 0) {
-      uncoveredSlugs.push(item.slug);
+      appendItem(uncoveredSlugs, item.slug);
     }
 
-    itemDiagnostics.push({
+    appendItem(itemDiagnostics, {
       slug: item.slug,
       name: item.name,
-      totalOffers: rawOffers.length,
+      totalOffers,
       inStockValidOffers: inStockEntries.length,
       baitExcludedCount,
       qualifyingOfferCount: dedupedSorted.length,
@@ -825,7 +1154,7 @@ export function optimizeComboCart(
           coversAll = false;
           break;
         }
-        selections.push(match);
+        appendItem(selections, match);
         subtotal += match.priceVnd;
         if (!match.isOfficial) allOfficial = false;
       }
@@ -895,7 +1224,7 @@ export function optimizeComboCart(
     ) {
       const offer = sorted[idx]!;
       picked.add(offer.internalStoreKey);
-      combined.push(offer);
+      appendItem(combined, offer);
     }
 
     for (
@@ -908,7 +1237,7 @@ export function optimizeComboCart(
       if (picked.has(offer.internalStoreKey)) continue;
       if ((storeItemFrequency.get(offer.internalStoreKey) ?? 0) >= 2) {
         picked.add(offer.internalStoreKey);
-        combined.push(offer);
+        appendItem(combined, offer);
       }
     }
 
@@ -916,7 +1245,7 @@ export function optimizeComboCart(
       candidateTrimmed = true;
     }
 
-    candidateOffersPerItem.push(combined);
+    appendItem(candidateOffersPerItem, combined);
     itemDiagnostics[i]!.candidateStoreCount = combined.length;
   }
 
@@ -953,7 +1282,7 @@ export function optimizeComboCart(
     const orderedCandidates = searchOrder.map(
       (origIdx) => candidateOffersPerItem[origIdx]!
     );
-    const suffixMinPrices = new Array<number>(k + 1).fill(0);
+    const suffixMinPrices = new Float64Array(k + 1);
     for (let d = k - 1; d >= 0; d--) {
       suffixMinPrices[d] =
         suffixMinPrices[d + 1]! + orderedCandidates[d]![0]!.priceVnd;
@@ -961,136 +1290,29 @@ export function optimizeComboCart(
 
     const totalStores = internalStoreKeyToId.size;
     const storeFreq = new Int32Array(totalStores);
-    const currentBySearchDepth = new Array<NormalizedCandidateOffer | null>(
-      k
-    ).fill(null);
+    const currentBySearchDepth: (NormalizedCandidateOffer | null)[] = [];
+    for (let d = 0; d < k; d++) {
+      appendItem(currentBySearchDepth, null);
+    }
 
-    const dfs = (
-      depth: number,
-      currentSubtotal: number,
-      distinctStores: number
-    ): void => {
-      if (searchNodesVisited >= COMBO_CART_MAX_SEARCH_NODES) {
-        nodeCapReached = true;
-        return;
-      }
-      searchNodesVisited += 1;
-
-      if (depth === k) {
-        const selectionsInItemOrder = new Array<NormalizedCandidateOffer>(k);
-        for (let d = 0; d < k; d++) {
-          const picked = currentBySearchDepth[d]!;
-          selectionsInItemOrder[picked.itemIndex] = picked;
-        }
-        const totalVnd = currentSubtotal + distinctStores * shippingVndPerOrder;
-        const allOfficial = selectionsInItemOrder.every((s) => s.isOfficial);
-        const avgTrustScore = computeAvgTrustScore(selectionsInItemOrder);
-        const candidateMetrics: PlanComparisonMetrics = {
-          totalVnd,
-          distinctStoreCount: distinctStores,
-          allOfficial,
-          avgTrustScore,
-          canonicalKey: canonicalAllocationKey(selectionsInItemOrder),
-        };
-        if (isBetterMultiPlan(candidateMetrics, bestMetrics)) {
-          bestMetrics = candidateMetrics;
-          bestSelections = selectionsInItemOrder;
-        }
-        return;
-      }
-
-      // Compute admissible lower bound and minimum final store count for depth..k-1
-      let lowerBoundTotal: number;
-      let minStoresNeeded: number;
-      if (distinctStores === maxStores) {
-        let remMinCost = 0;
-        for (let j = depth; j < k; j++) {
-          let minUsedPrice = -1;
-          for (const cand of orderedCandidates[j]!) {
-            if (storeFreq[cand.storeId]! > 0) {
-              minUsedPrice = cand.priceVnd;
-              break; // orderedCandidates[j] is sorted by priceVnd ascending
-            }
-          }
-          if (minUsedPrice < 0) {
-            return; // Impossible to complete without exceeding maxStores
-          }
-          remMinCost += minUsedPrice;
-        }
-        minStoresNeeded = distinctStores;
-        lowerBoundTotal =
-          currentSubtotal + remMinCost + distinctStores * shippingVndPerOrder;
-      } else {
-        let needsNewStore = distinctStores === 0;
-        if (!needsNewStore) {
-          for (let j = depth; j < k; j++) {
-            let hasUsed = false;
-            for (const cand of orderedCandidates[j]!) {
-              if (storeFreq[cand.storeId]! > 0) {
-                hasUsed = true;
-                break;
-              }
-            }
-            if (!hasUsed) {
-              needsNewStore = true;
-              break;
-            }
-          }
-        }
-        minStoresNeeded = distinctStores + (needsNewStore ? 1 : 0);
-        if (minStoresNeeded > maxStores) {
-          return;
-        }
-        lowerBoundTotal =
-          currentSubtotal +
-          suffixMinPrices[depth]! +
-          minStoresNeeded * shippingVndPerOrder;
-      }
-
-      if (
-        bestMetrics !== null &&
-        (lowerBoundTotal > bestMetrics.totalVnd ||
-          (lowerBoundTotal === bestMetrics.totalVnd &&
-            minStoresNeeded > bestMetrics.distinctStoreCount))
-      ) {
-        return;
-      }
-
-      const candidates = orderedCandidates[depth]!;
-      const remSuffix = suffixMinPrices[depth + 1]!;
-
-      for (let idx = 0; idx < candidates.length; idx++) {
-        if (searchNodesVisited >= COMBO_CART_MAX_SEARCH_NODES) {
-          nodeCapReached = true;
-          return;
-        }
-        const cand = candidates[idx]!;
-        const prevCount = storeFreq[cand.storeId]!;
-        const nextDistinct = distinctStores + (prevCount === 0 ? 1 : 0);
-        if (nextDistinct > maxStores) {
-          continue;
-        }
-        const nextSubtotal = currentSubtotal + cand.priceVnd;
-        const childMinTotal =
-          nextSubtotal + remSuffix + nextDistinct * shippingVndPerOrder;
-        if (
-          bestMetrics !== null &&
-          (childMinTotal > bestMetrics.totalVnd ||
-            (childMinTotal === bestMetrics.totalVnd &&
-              nextDistinct > bestMetrics.distinctStoreCount))
-        ) {
-          continue;
-        }
-
-        storeFreq[cand.storeId] = prevCount + 1;
-        currentBySearchDepth[depth] = cand;
-        dfs(depth + 1, nextSubtotal, nextDistinct);
-        currentBySearchDepth[depth] = null;
-        storeFreq[cand.storeId] = prevCount;
-      }
+    const state: BranchAndBoundState = {
+      k,
+      maxStores,
+      shippingVndPerOrder,
+      orderedCandidates,
+      suffixMinPrices,
+      storeFreq,
+      currentBySearchDepth,
+      searchNodesVisited,
+      nodeCapReached,
+      bestSelections,
+      bestMetrics,
     };
 
-    dfs(0, 0, 0);
+    runBranchAndBound(state, 0, 0, 0);
+    searchNodesVisited = state.searchNodesVisited;
+    nodeCapReached = state.nodeCapReached;
+    bestSelections = state.bestSelections;
 
     if (bestSelections) {
       multiStoreOptimal = buildPlanFromSelections(
@@ -1103,16 +1325,20 @@ export function optimizeComboCart(
 
   const savingsVsSingleStoreVnd =
     singleStoreBest && multiStoreOptimal
-      ? Math.max(0, singleStoreBest.totalVnd - multiStoreOptimal.totalVnd)
+      ? normalizeZero(
+          Math.max(0, singleStoreBest.totalVnd - multiStoreOptimal.totalVnd)
+        )
       : 0;
   const savingsVsSingleStorePct =
     singleStoreBest &&
     multiStoreOptimal &&
     singleStoreBest.totalVnd > 0 &&
     savingsVsSingleStoreVnd > 0
-      ? Math.round(
-          (savingsVsSingleStoreVnd / singleStoreBest.totalVnd) * 1000
-        ) / 10
+      ? normalizeZero(
+          Math.round(
+            (savingsVsSingleStoreVnd / singleStoreBest.totalVnd) * 1000
+          ) / 10
+        )
       : 0;
 
   return {
