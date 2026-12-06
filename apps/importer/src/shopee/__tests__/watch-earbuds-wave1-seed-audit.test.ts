@@ -306,9 +306,16 @@ test('the cellular Apple Watch masters of #2535 are distinct from the GPS ones (
   ] as const) {
     assert.equal(splitModelKey(normalize(title).model_key)?.itemKey, itemKey, title);
   }
-  // A GPS title stays on the GPS Item.
-  assert.equal(
-    splitModelKey(normalize('Apple Watch Series 12 GPS 42mm viền nhôm').model_key)?.itemKey,
-    'apple:watch-series-12-42mm'
-  );
+  // A GPS title, or one offering both radios, stays on the GPS Item.
+  for (const title of [
+    'Apple Watch Series 12 GPS 42mm viền nhôm',
+    'Apple Watch Series 12 GPS + Cellular 42mm viền nhôm',
+    'Apple Watch Series 12 GPS + Cellular 42mm Viền Titan',
+  ]) {
+    assert.equal(
+      splitModelKey(normalize(title).model_key)?.itemKey,
+      'apple:watch-series-12-42mm',
+      title
+    );
+  }
 });
