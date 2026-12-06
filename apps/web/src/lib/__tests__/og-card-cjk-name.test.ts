@@ -71,6 +71,39 @@ assert.equal(
   }),
   'Hotel, District 1, Ho Chi Minh City'
 );
+// The services category has its own label in every locale, not an English slug word.
+assert.equal(
+  resolveOgCardName(CJK, '/services', 'service', 'vi', 60),
+  'Dịch vụ'
+);
+assert.equal(
+  resolveOgCardName(CJK, '/services', 'service', 'en', 60),
+  'Services'
+);
+assert.equal(
+  resolveOgCardName(CJK, '/services', 'service', 'cs', 60),
+  'Služby'
+);
+// Slug and category fallbacks in vi and cs, location fallback in cs.
+for (const locale of ['vi', 'cs'] as const) {
+  assert.equal(
+    resolveOgCardName(CJK, '/smartphones', null, locale, 72, {
+      slug: 'iphone-16-pro',
+    }),
+    'Iphone 16 Pro'
+  );
+  assert.equal(resolveOgCardName(CJK, null, null, locale, 72), 'Rate.vn');
+  assert.ok(
+    resolveOgCardName(CJK, '/hotels', 'place', locale, 72, {
+      location: 'Quận 1, TP.HCM',
+    }).endsWith('Quận 1, TP.HCM')
+  );
+}
+// Only the leading place-vn marker is dropped; a real word `place` stays.
+assert.equal(
+  resolveOgCardName(CJK, null, null, 'en', 72, { slug: 'market-place-cafe' }),
+  'Market Place Cafe'
+);
 // Every category the site lists resolves to a non-empty name for a CJK-only name.
 for (const cat of [
   'hotels',

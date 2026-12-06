@@ -197,6 +197,7 @@ const OG_SERVICE_CATEGORY_LABELS: Readonly<
     en: 'VPS & hosting',
     cs: 'VPS a hosting',
   },
+  services: { vi: 'Dịch vụ', en: 'Services', cs: 'Služby' },
 };
 
 /**
@@ -236,7 +237,9 @@ function ogSlugWords(slug: unknown): string {
   if (tokens.length > 0 && OG_SLUG_HASH_RE.test(tokens[tokens.length - 1]!)) {
     tokens.pop();
   }
-  const words = tokens.filter((t) => t !== 'place' && t !== 'vn');
+  // Only the leading `place-vn-` marker is dropped, so `market-place-cafe` keeps its word.
+  while (tokens[0] === 'place' || tokens[0] === 'vn') tokens.shift();
+  const words = tokens;
   if (words.length === 0) return '';
   return words
     .map((w) => `${w.charAt(0).toUpperCase()}${w.slice(1)}`)
