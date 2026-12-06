@@ -39,7 +39,8 @@ import { createImporterLogger } from '../logger.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('ClearZeroCountStarsJob');
-const MAX_LISTINGS = 1000;
+// Below PostgREST's max_rows (1000), so the plan read (MAX_LISTINGS + 1 rows) is never cut silently.
+const MAX_LISTINGS = 500;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CLI_ARG_LENGTH = 4096;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
@@ -470,6 +471,7 @@ async function updateListing(supabase: unknown, l: StarListing): Promise<number>
     rating_star: 0,
   });
   q = callClientMethod(q, 'eq', 'id', l.id);
+  q = callClientMethod(q, 'eq', 'origin', 'crawl');
   q = callClientMethod(q, 'eq', 'rating_star', l.star);
   q = callClientMethod(q, 'eq', 'rating_count', 0);
   q = callClientMethod(q, 'select', 'id');

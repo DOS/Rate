@@ -58,7 +58,7 @@ function fakeClient(tables: Tables, opts: FakeOpts = {}) {
       let limit = Infinity;
       const matching = () =>
         rows
-          .filter(r => eq.every(([c, v]) => r[c] === v))
+          .filter(r => eq.every(([c, v]) => String(r[c]) === String(v)))
           .filter(r => gt.every(([c, v]) => Number(r[c]) > v))
           .filter(r => !inFilter || inFilter[1].includes(r[inFilter[0]]));
       const builder = {
@@ -253,7 +253,7 @@ test('planClearStars reports a row it cannot read and refuses a huge match', asy
   assert.deepEqual(plan.skipped, [{ id: U(7), reason: 'rating_star is not a plain number' }]);
 
   const big = fresh();
-  for (let i = 0; i < 1001; i += 1) {
+  for (let i = 0; i < 501; i += 1) {
     big.products.push({
       id: U(1000 + i),
       origin: 'crawl',
@@ -263,7 +263,7 @@ test('planClearStars reports a row it cannot read and refuses a huge match', asy
       item_id: null,
     });
   }
-  await assert.rejects(planClearStars(fakeClient(big).client), /More than 1000 listings match/);
+  await assert.rejects(planClearStars(fakeClient(big).client), /More than 500 listings match/);
 });
 
 test('dry run writes nothing, takes no snapshot and calls no RPC', async () => {
@@ -318,9 +318,9 @@ test('apply takes the snapshot first, clears the stars with guards, then refresh
   );
   // Every update repeats the old star and the zero count as conditions.
   assert.deepEqual(conditions, [
-    `products:${U(1)}:id=${U(1)},rating_star=5.00,rating_count=0`,
-    `products:${U(2)}:id=${U(2)},rating_star=4.50,rating_count=0`,
-    `products:${U(3)}:id=${U(3)},rating_star=5.00,rating_count=0`,
+    `products:${U(1)}:id=${U(1)},origin=crawl,rating_star=5.00,rating_count=0`,
+    `products:${U(2)}:id=${U(2)},origin=crawl,rating_star=4.50,rating_count=0`,
+    `products:${U(3)}:id=${U(3)},origin=crawl,rating_star=5.00,rating_count=0`,
   ]);
   assert.deepEqual(rpcs, [
     `refresh_master_market_stats(${U(101)})`,
@@ -500,4 +500,30 @@ test('the file snapshot writer writes, reads back and never overwrites', async (
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('stars that arrive as numbers (what PostgREST sends) are cleared with the same guards', async () => {
+  const tables = fresh();
+  tables.products = [
+    {
+      id: U(1),
+      origin: 'crawl',
+      rating_star: 5,
+      rating_count: 0,
+      cluster_id: U(101),
+      item_id: U(201),
+    },
+  ];
+  const { client, conditions } = fakeClient(tables);
+  const { writer, snapshots } = memoryWriter();
+  const result = await clearZeroCountStarsWith(
+    client,
+    baseArgs({ apply: true, expect: 1 }),
+    writer
+  );
+  assert.equal(result.written, 1);
+  assert.equal(snapshots[0]!.listings[0]!.ratingStar, '5');
+  assert.deepEqual(conditions, [
+    `products:${U(1)}:id=${U(1)},origin=crawl,rating_star=5,rating_count=0`,
+  ]);
 });
