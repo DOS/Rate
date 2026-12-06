@@ -24,6 +24,8 @@ import type { ShopeeProduct } from '../types.js';
 const WATCH_KEYS = [
   'apple:watch-se-3-40mm:64gb',
   'apple:watch-se-3-44mm:64gb',
+  'apple:watch-series-12-42mm-cellular-titanium:64gb',
+  'apple:watch-series-12-42mm-cellular:64gb',
   'apple:watch-series-12-42mm:64gb',
   'apple:watch-series-12-46mm:64gb',
   'apple:watch-ultra-4:64gb',
@@ -58,7 +60,7 @@ const strip = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
 const groups = (seed: (typeof SEEDS)[number]) =>
   Object.keys(seed.specifications).filter(k => k !== 'category_slug');
 
-test('the wave holds exactly the five watches and three earbuds, with unique keys and slugs', () => {
+test('the wave holds exactly the seven watches and three earbuds, with unique keys and slugs', () => {
   assert.deepEqual(SEEDS.map(s => s.model_key).sort(), [...WATCH_KEYS, ...EARBUD_KEYS].sort());
   for (const field of ['model_key', 'slug'] as const) {
     const values = FLAGSHIP_DEVICES_TO_SEED.map(seed => seed[field]);
@@ -153,8 +155,13 @@ test('earbuds have no display, camera or cellular group; watches name cellular a
     assert.match(cellular.technology ?? '', /RedCap for LTE/, seed.model_key);
     // 5G is on the English pages only; the Vietnam pages (sold units) state LTE.
     assert.doesNotMatch(JSON.stringify(cellular), /\b5G\b|\bn\d{1,2}\b/, seed.model_key);
-    if (!seed.model_key.includes('ultra')) {
+    // A cellular master (#3087) holds only cellular watches, so it states the radio plainly.
+    const cellularMaster = /-cellular(?:-titanium)?:/.test(seed.model_key);
+    if (!seed.model_key.includes('ultra') && !cellularMaster) {
       assert.match(cellular.technology ?? '', /GPS \+ Cellular models only/, seed.model_key);
+    }
+    if (cellularMaster) {
+      assert.doesNotMatch(cellular.technology ?? '', /models only/, seed.model_key);
     }
     assert.equal(seed.storage_gb, 64, seed.model_key);
     assert.equal(seed.specifications.hardware?.storage_gb, 64, seed.model_key);
@@ -270,4 +277,38 @@ test('near misses never land on a wave key', () => {
     const key = normalize(title).model_key;
     assert.ok(!keys.has(splitModelKey(key)?.itemKey ?? ''), `${title} -> ${key}`);
   }
+});
+
+test('the cellular Apple Watch masters of #2535 are distinct from the GPS ones (#3087)', () => {
+  const gps = SEEDS.find(s => s.model_key === 'apple:watch-series-12-42mm:64gb')!;
+  const aluminium = SEEDS.find(s => s.model_key === 'apple:watch-series-12-42mm-cellular:64gb')!;
+  const titanium = SEEDS.find(
+    s => s.model_key === 'apple:watch-series-12-42mm-cellular-titanium:64gb'
+  )!;
+  assert.equal(aluminium.specifications.design?.weight_g, 31.5);
+  assert.equal(titanium.specifications.design?.weight_g, 36.5);
+  assert.notEqual(aluminium.slug, gps.slug);
+  assert.notEqual(titanium.slug, aluminium.slug);
+  // The live titles of the 2026-12-06 crawl land on these Items, not on the GPS one.
+  for (const [title, itemKey] of [
+    [
+      'Apple Watch Series 12 5G 42mm Viền nhôm Vàng Nhạt dây cao su Be Cát - S/M',
+      'apple:watch-series-12-42mm-cellular',
+    ],
+    [
+      'Apple Watch Series 12 Viền Titan Cellular 42mm Dây quấn Milan Titan',
+      'apple:watch-series-12-42mm-cellular-titanium',
+    ],
+    [
+      'Apple Watch Series 12 42mm (5G) Viền Titan vàng Dây Thép MJGL4SA/A',
+      'apple:watch-series-12-42mm-cellular-titanium',
+    ],
+  ] as const) {
+    assert.equal(splitModelKey(normalize(title).model_key)?.itemKey, itemKey, title);
+  }
+  // A GPS title stays on the GPS Item.
+  assert.equal(
+    splitModelKey(normalize('Apple Watch Series 12 GPS 42mm viền nhôm').model_key)?.itemKey,
+    'apple:watch-series-12-42mm'
+  );
 });
