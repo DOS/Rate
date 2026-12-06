@@ -1997,8 +1997,40 @@ async function runTrustAndMerchantsJsonLdSuite() {
           }),
       };
     }
+    if (
+      req === '@/components/home/HeroSearchInspector' ||
+      req === '@/components/contact/CommunityQuarantineSubmitForm' ||
+      req === '@/components/inspect/DeepInspectWorkspace' ||
+      req === '@/components/compare/CompareWorkspace'
+    ) {
+      return {
+        __esModule: true,
+        default: () => React.createElement('div'),
+      };
+    }
+    if (req === '@/server/rate/compare-selection') {
+      return {
+        getComparePageSelection: async () => ({
+          catalogCandidates: [],
+          rawCandidateSlugs: [],
+          activeCategory: 'smartphones',
+          initialProducts: [],
+          hasExplicitSlugs: false,
+          resolvedSelection: {},
+        }),
+        getRequestedComparison: async () => ({ products: [] }),
+        parseCompareSlugs: () => [],
+      };
+    }
+    if (req === '@/server/rate/item-directory') {
+      return {
+        getItemSlugsFor: async () => null,
+      };
+    }
     if (req === '@/server/rate') {
       return {
+        getCachedMasterProducts: async () => [],
+        getCachedInspectProductOrShopUrl: async () => null,
         getCachedMerchantsList: async () => mockMerchants,
         getCachedPopulatedCategorySlugs: async () => ['smartphones'],
         getCachedRatePlatformStats: async () => ({
@@ -2033,13 +2065,19 @@ async function runTrustAndMerchantsJsonLdSuite() {
       { default: FaqPage },
       { default: MerchantsDirectoryPage },
       { default: AboutUsPage },
+      { default: ContactUsPage },
       { default: PrivacyPolicyPage },
+      { default: InspectPage },
+      { default: ComparePhonesPage },
     ] = await Promise.all([
       import('../../components/seo/StaticPageJsonLd'),
       import('../../app/[locale]/faq/page'),
       import('../../app/[locale]/merchants/page'),
       import('../../app/[locale]/about-us/page'),
+      import('../../app/[locale]/contact-us/page'),
       import('../../app/[locale]/privacy-policy/page'),
+      import('../../app/[locale]/inspect/page'),
+      import('../../app/[locale]/compare/page'),
     ]);
 
     const countBreadcrumbNodes = (scripts: Record<string, unknown>[]) =>
@@ -2330,14 +2368,48 @@ async function runTrustAndMerchantsJsonLdSuite() {
       return node;
     };
 
-    for (const [pageLabel, PageComp, expectedType, expectedPath] of [
-      ['about-us', AboutUsPage, 'AboutPage', '/about-us'],
-      ['privacy-policy', PrivacyPolicyPage, 'WebPage', '/privacy-policy'],
+    for (const [pageLabel, renderPage, expectedType, expectedPath] of [
+      [
+        'about-us',
+        () => AboutUsPage({ params: Promise.resolve({ locale: 'en' }) }),
+        'AboutPage',
+        '/about-us',
+      ],
+      [
+        'contact-us',
+        () => ContactUsPage({ params: Promise.resolve({ locale: 'en' }) }),
+        'ContactPage',
+        '/contact-us',
+      ],
+      [
+        'privacy-policy',
+        () => PrivacyPolicyPage({ params: Promise.resolve({ locale: 'en' }) }),
+        'WebPage',
+        '/privacy-policy',
+      ],
+      [
+        'inspect',
+        () =>
+          InspectPage({
+            params: Promise.resolve({ locale: 'en' }),
+            searchParams: Promise.resolve({}),
+          }),
+        'WebPage',
+        '/inspect',
+      ],
+      [
+        'compare',
+        () =>
+          ComparePhonesPage({
+            params: Promise.resolve({ locale: 'en' }),
+            searchParams: Promise.resolve({}),
+          }),
+        'WebPage',
+        '/compare',
+      ],
     ] as const) {
       const renderedHtml = renderToStaticMarkup(
-        await resolveStaticPageJsonLd(
-          await PageComp({ params: Promise.resolve({ locale: 'en' }) })
-        )
+        await resolveStaticPageJsonLd(await renderPage())
       );
       const pageScripts = extractJsonLdScripts(renderedHtml);
       assert.equal(
@@ -2355,6 +2427,12 @@ async function runTrustAndMerchantsJsonLdSuite() {
         pageLabel
       );
       assert.equal(graph[0]!['@type'], 'BreadcrumbList');
+      assert.deepEqual(
+        (graph[0]!.itemListElement as Array<{ item: string }>).map(
+          (entry) => entry.item
+        ),
+        [SITE_URL, `${SITE_URL}${expectedPath}`]
+      );
       assert.equal(graph[1]!['@type'], expectedType);
       assert.equal(graph[1]!.url, `${SITE_URL}${expectedPath}`);
     }
