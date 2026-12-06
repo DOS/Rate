@@ -205,6 +205,8 @@ const CATEGORY_DESC_KEYS = {
   'bank-branches': 'catDescBankBranches',
   'hosting-providers': 'catDescHostingProviders',
   'telecom-providers': 'catDescTelecomProviders',
+  'hospitals-clinics': 'catDescHospitalsClinics',
+  schools: 'catDescSchools',
 } as const;
 
 type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
@@ -261,12 +263,14 @@ function getCategoryIcon(slug: string) {
     case 'homestays':
       return <BsHouseHeart />;
     case 'dental-clinics':
+    case 'hospitals-clinics':
       return <BsHospital />;
     case 'gyms-fitness':
       return <BsPersonArmsUp />;
     case 'spas-aesthetics':
       return <BsStars />;
     case 'english-centers':
+    case 'schools':
       return <BsMortarboard />;
     case 'credit-cards':
       return <BsCreditCard2Front />;

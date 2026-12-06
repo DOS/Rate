@@ -6,6 +6,7 @@ import {
   formatDecimal,
   formatDecimalMachine,
   toFormatLocale,
+  type FormatLocale,
 } from './locale-format';
 
 /** The colour band of a rating: green, orange or red stars. */
@@ -16,9 +17,70 @@ const RATING_GOOD_MIN = 4.0;
 /** At or above this (and below good) the stars are orange; below, red. */
 const RATING_FAIR_MIN = 3.0;
 
+const POSITIVE_DECIMAL_RE = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+
+const LOCALE_TAG_MAP: ReadonlyMap<FormatLocale, string> = new Map<
+  FormatLocale,
+  string
+>([
+  ['vi', 'vi-VN'],
+  ['en', 'en-US'],
+  ['cs', 'cs-CZ'],
+]);
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+const COUNT_FORMAT_OPTS: Intl.NumberFormatOptions = (() => {
+  const opts = Object.create(null) as Intl.NumberFormatOptions;
+  setOwnProperty(opts, 'maximumFractionDigits', 0);
+  return opts;
+})();
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function normalizeScoreDigits(digits: unknown): number {
+  if (typeof digits !== 'number' || !Number.isInteger(digits) || digits < 0) {
+    return 1;
+  }
+  return normalizeZero(Math.min(6, digits));
+}
+
+function safeLocaleInput(locale: unknown): string | undefined {
+  return typeof locale === 'string' ? locale : undefined;
+}
+
+function parseSafeRatingNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : Number.NaN;
+  }
+  if (typeof value === 'string') {
+    const cleaned = value.trim();
+    if (!cleaned || cleaned.length > 64 || RADIX_PREFIX_RE.test(cleaned)) {
+      return Number.NaN;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
+  }
+  return Number.NaN;
+}
+
 /** A finite rating above 0, kept within 0-5; anything else is no rating. */
 export function displayRating(value: unknown): number | null {
-  const n = typeof value === 'number' ? value : Number(value);
+  const n = parseSafeRatingNumber(value);
   if (!Number.isFinite(n) || n <= 0) return null;
   return Math.min(5, n);
 }
@@ -30,11 +92,11 @@ export function displayRating(value: unknown): number | null {
  * (DOS/Rate#1647). Non-finite or non-positive values print zero (`0.0`).
  */
 export function formatScoreFixed(value: number, digits = 1): string {
-  const d = Number.isInteger(digits) && digits >= 0 ? Math.min(6, digits) : 1;
-  if (!Number.isFinite(value) || value <= 0) {
+  const d = normalizeScoreDigits(digits);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return d === 0 ? '0' : `0.${'0'.repeat(d)}`;
   }
-  const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
+  const match = POSITIVE_DECIMAL_RE.exec(String(value));
   if (!match) return value.toFixed(d);
   const digitsOnly = match[1] + (match[2] ?? '');
   const fracLen = (match[2] ?? '').length;
@@ -56,7 +118,8 @@ export function formatScoreFixed(value: number, digits = 1): string {
 
 /** Decimal-safe half-up rounding to `digits` decimals (`0` when `<= 0`). */
 export function roundScore(value: number, digits = 1): number {
-  return Number(formatScoreFixed(value, digits));
+  const rounded = Number(formatScoreFixed(value, digits));
+  return Number.isFinite(rounded) ? normalizeZero(rounded) : 0;
 }
 
 /**
@@ -69,7 +132,9 @@ export function roundScore(value: number, digits = 1): number {
  * binary float, which sits just under 4.35, and gives 4.3 (DOS/Rate#1631).
  */
 export function displayedScore5(score: number): number {
-  return Number.isFinite(score) && score > 0 ? roundScore(score, 1) : 0;
+  return typeof score === 'number' && Number.isFinite(score) && score > 0
+    ? roundScore(score, 1)
+    : 0;
 }
 
 /** The value at the printed precision, rounded half up on the decimal value. */
@@ -91,7 +156,10 @@ export function ratingTone(value: number, digits = 1): RatingTone {
 /** Filled share of the five stars, 0-100, as printed. */
 export function ratingFillPercent(value: number, digits = 1): number {
   const shown = shownValue(value, digits);
-  return Math.max(0, Math.min(100, (shown / 5) * 100));
+  const pct = (shown / 5) * 100;
+  return normalizeZero(
+    Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0))
+  );
 }
 
 /**
@@ -104,7 +172,8 @@ export function formatRatingValue(
   locale: string | null | undefined,
   digits = 1
 ): string {
-  return formatDecimal(shownValue(value, digits), locale, digits);
+  const d = normalizeScoreDigits(digits);
+  return formatDecimal(shownValue(value, d), safeLocaleInput(locale), d);
 }
 
 /**
@@ -116,7 +185,8 @@ export function formatRatingAttr(
   locale: string | null | undefined,
   digits = 1
 ): string {
-  return formatDecimalMachine(shownValue(value, digits), locale, digits);
+  const d = normalizeScoreDigits(digits);
+  return formatDecimalMachine(shownValue(value, d), safeLocaleInput(locale), d);
 }
 
 /**
@@ -127,9 +197,13 @@ export function formatRatingCount(
   count: number,
   locale: string | null | undefined
 ): string {
-  const n = Math.max(0, Math.round(count));
-  const tag = { vi: 'vi-VN', en: 'en-US', cs: 'cs-CZ' }[toFormatLocale(locale)];
-  return n.toLocaleString(tag, { maximumFractionDigits: 0 });
+  const n =
+    typeof count === 'number' && Number.isFinite(count) && count > 0
+      ? normalizeZero(Math.round(count))
+      : 0;
+  const tag =
+    LOCALE_TAG_MAP.get(toFormatLocale(safeLocaleInput(locale))) ?? 'vi-VN';
+  return n.toLocaleString(tag, COUNT_FORMAT_OPTS);
 }
 
 /**
@@ -140,7 +214,7 @@ export function formatRatingCount(
  * Returns null when there is no score above 0.
  */
 export function expertScore10ToStars5(score10: unknown): number | null {
-  const n = typeof score10 === 'number' ? score10 : Number(score10);
+  const n = parseSafeRatingNumber(score10);
   if (!Number.isFinite(n) || n <= 0) return null;
   const stars = displayedScore5(Math.min(10, n) / 2);
   return stars > 0 ? stars : null;

@@ -48,6 +48,8 @@ import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import {
   BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  SCHOOL_PLACE_CATEGORY_SLUGS,
   ORGANIZATION_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   UNKEYED_MODEL_SEGMENT,
@@ -419,6 +421,8 @@ export const WAVE_E_ALL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  ...HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  ...SCHOOL_PLACE_CATEGORY_SLUGS,
   ...ORGANIZATION_CATEGORY_SLUGS,
 ];
 
@@ -1316,6 +1320,11 @@ function resolveWaveForCategory(categorySlug: string): CrawledWave | null {
   )
     return 'real_estate';
   if (BANK_BRANCH_PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) return 'wave_2';
+  if (
+    HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug) ||
+    SCHOOL_PLACE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)
+  )
+    return 'wave_e4';
   return null;
 }
 

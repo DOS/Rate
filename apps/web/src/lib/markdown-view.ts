@@ -482,7 +482,7 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
 
   if (populatedCats.length > 0) {
     lines.push('## Categories', '');
-    for (const cat of populatedCats.slice(0, 36)) {
+    for (const cat of populatedCats.slice(0, 38)) {
       const catUrl = safeRateCanonicalUrl(cat.routeHref || `/${cat.slug}`);
       lines.push(
         `- [${escapeMarkdownText(cat.slug, 64)}](${catUrl}): ${formatRatingCount(cat.productCount, locale)} items`
@@ -1417,7 +1417,7 @@ export function renderCompareHubMarkdown(
     '',
     '## Comparison Integrity & 5-Star Rating Policy',
     '',
-    '- Enforces the Same-Category Comparison Lock across all 36 canonical categories using standardized category-scoped specification groups and verified multi-store floor prices.',
+    '- Enforces the Same-Category Comparison Lock across all 38 canonical categories using standardized category-scoped specification groups and verified multi-store floor prices.',
     '- Head-to-head versus comparisons support optional persona presets and custom criteria weights while preserving transparent buyer and expert ratings.',
     '- All user-facing ratings (buyer, expert, criteria, and combined scores) are strictly normalized and displayed on the 5-star scale (`1-5` stars, formatted as `★ X.X/5`).',
     '',

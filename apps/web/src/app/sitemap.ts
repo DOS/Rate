@@ -31,6 +31,7 @@ import {
   versusLastModified,
   type SitemapLastModified,
 } from '@/lib/sitemap-lastmod';
+import { staticPageLastModified } from '@/lib/static-page-lastmod';
 
 const log = createLogger('sitemap');
 const baseUrl = (env.APP_PUBLIC_URL || 'https://rate.vn').replace(/\/$/, '');
@@ -46,8 +47,8 @@ const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 // Which change time a fixed page carries (DOS/Rate#786): 'catalog' pages show
 // the newest product change, 'merchants' the newest product or store change,
 // a category slug the newest change in that category, and null pages (info
-// and tools) no lastmod: Google trusts lastmod only when it is accurate, and
-// the render time is not.
+// and tools) a fixed content date from static-page-lastmod.ts (DOS/Rate#3148):
+// Google trusts lastmod only when it is accurate, and the render time is not.
 type StaticDate = 'catalog' | 'merchants' | CanonicalCategorySlug | null;
 
 const STATIC_PAGES: Array<{
@@ -131,7 +132,7 @@ const STATIC_PAGES: Array<{
   },
 ];
 
-function staticEntries(
+export function staticEntries(
   dates: SitemapLastModified | null,
   latestMerchant?: Date
 ): MetadataRoute.Sitemap {
@@ -153,13 +154,15 @@ function staticEntries(
   return [...STATIC_PAGES, ...populatedWavePages].map(
     ({ path, date, changeFrequency, priority }) => {
       const lastModified =
-        !dates || date === null
-          ? undefined
-          : date === 'catalog'
-            ? dates.latest
-            : date === 'merchants'
-              ? newestOf(dates.latest, latestMerchant)
-              : dates.byCategory.get(date);
+        date === null
+          ? staticPageLastModified(path)
+          : !dates
+            ? undefined
+            : date === 'catalog'
+              ? dates.latest
+              : date === 'merchants'
+                ? newestOf(dates.latest, latestMerchant)
+                : dates.byCategory.get(date);
       return {
         url: `${baseUrl}${path}`,
         ...(lastModified ? { lastModified } : {}),

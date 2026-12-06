@@ -66,42 +66,226 @@ const SEEDING_TIERS: readonly MerchantSeedingTier[] = [
   'elevated',
 ];
 
+const ALLOWED_SORTS: ReadonlySet<string> = new Set(SORTS);
+const ALLOWED_RISK_TIERS: ReadonlySet<string> = new Set(RISK_TIERS);
+const ALLOWED_SEEDING_TIERS: ReadonlySet<string> = new Set(SEEDING_TIERS);
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
 const SAFE_PLATFORM_FILTER_REGEX = /^(?=.*[a-z0-9])[a-z0-9_-]{1,40}$/;
+const DISALLOWED_PLATFORM_RE =
+  /^(?:0+|null|undefined|nan|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
+const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const WHITESPACE_RE = /\s+/g;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 const MAX_MERCHANT_DIRECTORY_SCAN = 5_000;
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function isMerchantRecord(
+  value: unknown
+): value is MerchantSummary & Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Preserve compatibility for plain-prototype records created via Object.create({ ... })
+  // (their inherited properties are still ignored by ownProp), while rejecting built-ins
+  // (Date, Map, Set, RegExp) and class instances.
+  if (typeof proto !== 'object' || safeIsArray(proto)) {
+    return false;
+  }
+  try {
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnMerchantRecords(
+  raw: unknown
+): Array<MerchantSummary & Record<string, unknown>> {
+  const out: Array<MerchantSummary & Record<string, unknown>> = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (out.length >= MAX_MERCHANT_DIRECTORY_SCAN) break;
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const item = raw[Number(key)];
+      if (isMerchantRecord(item)) {
+        appendItem(out, item);
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function normalizeQueryString(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(WHITESPACE_RE, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+function normalizeToken(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHAR_RE, '')
+    .trim()
+    .toLowerCase();
+}
+
+function toCleanLower(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  return sanitizeLoneSurrogates(val)
+    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(WHITESPACE_RE, ' ')
+    .trim()
+    .toLowerCase();
 }
 
 function pickAllowedOption<T extends string>(
   value: unknown,
-  allowed: readonly T[],
+  allowed: ReadonlySet<string>,
   fallback: T
 ): T {
-  return typeof value === 'string' && allowed.includes(value as T)
+  return typeof value === 'string' && allowed.has(value)
     ? (value as T)
     : fallback;
+}
+
+function pickNormalizedAllowedOption<T extends string>(
+  raw: string | null | undefined,
+  allowed: ReadonlySet<string>,
+  fallback: T
+): T {
+  const v = normalizeToken(raw);
+  return allowed.has(v) ? (v as T) : fallback;
 }
 
 function hasOwnReviewRiskEvidence(rawBreakdown: unknown): boolean {
   if (!isPlainRecord(rawBreakdown)) {
     return hasReviewRiskEvidence(undefined);
   }
-  return hasReviewRiskEvidence({
-    total_reviews: ownProp(rawBreakdown, 'total_reviews'),
-  });
+  const rawTotal = ownProp(rawBreakdown, 'total_reviews');
+  try {
+    return hasReviewRiskEvidence({
+      total_reviews: rawTotal,
+    });
+  } catch {
+    return hasReviewRiskEvidence(undefined);
+  }
 }
 
 function isValidMerchantPlatform(raw: string): boolean {
   return (
-    SAFE_PLATFORM_FILTER_REGEX.test(raw) &&
-    !/^(?:0+|null|undefined|nan|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i.test(
-      raw
-    )
+    SAFE_PLATFORM_FILTER_REGEX.test(raw) && !DISALLOWED_PLATFORM_RE.test(raw)
   );
 }
 
@@ -109,7 +293,7 @@ function isOfficialMerchantFlag(value: unknown): boolean {
   return (
     value === true ||
     value === 1 ||
-    (typeof value === 'string' && value.trim().toLowerCase() === 'true')
+    (typeof value === 'string' && normalizeToken(value) === 'true')
   );
 }
 
@@ -121,43 +305,40 @@ export function parseMerchantDirectoryFilters(
     return { ...DEFAULT_MERCHANT_DIRECTORY_FILTERS };
   }
   const safeGet = (key: string): string => {
-    const raw = get(key);
-    return typeof raw === 'string' ? raw : '';
+    try {
+      const raw = get(key);
+      return typeof raw === 'string' ? raw : '';
+    } catch {
+      return '';
+    }
   };
-  const pick = <T extends string>(
-    raw: string | null | undefined,
-    allowed: readonly T[],
-    fallback: T
-  ): T => {
-    const v = (typeof raw === 'string' ? raw : '')
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .toLowerCase() as T;
-    return allowed.includes(v) ? v : fallback;
-  };
-  const official = (safeGet('official') || safeGet('officialOnly'))
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
-  const rawPlatform = (safeGet('platform') || 'all')
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  const official = normalizeToken(
+    safeGet('official') || safeGet('officialOnly')
+  );
+  const rawPlatform = normalizeToken(safeGet('platform') || 'all');
   const platform =
     rawPlatform !== 'all' && isValidMerchantPlatform(rawPlatform)
       ? rawPlatform
       : 'all';
   return {
-    query: safeGet('q')
-      .replace(/\p{Cc}+/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 160),
+    query: normalizeQueryString(safeGet('q')),
     platform,
     officialOnly: official === 'true' || official === '1',
-    riskTier: pick(safeGet('risk'), RISK_TIERS, 'all'),
-    seedingTier: pick(safeGet('seeding'), SEEDING_TIERS, 'all'),
-    sortBy: pick(safeGet('sort'), SORTS, 'trust_desc'),
+    riskTier: pickNormalizedAllowedOption(
+      safeGet('risk'),
+      ALLOWED_RISK_TIERS,
+      'all'
+    ),
+    seedingTier: pickNormalizedAllowedOption(
+      safeGet('seeding'),
+      ALLOWED_SEEDING_TIERS,
+      'all'
+    ),
+    sortBy: pickNormalizedAllowedOption(
+      safeGet('sort'),
+      ALLOWED_SORTS,
+      'trust_desc'
+    ),
   };
 }
 
@@ -174,31 +355,26 @@ export function merchantDirectoryFilterParams(
   const rawOfficialOnly = safeFilters
     ? ownProp(safeFilters, 'officialOnly')
     : undefined;
-  const riskTier = pickAllowedOption(
+  const riskTier = pickAllowedOption<MerchantRiskTier>(
     safeFilters ? ownProp(safeFilters, 'riskTier') : undefined,
-    RISK_TIERS,
+    ALLOWED_RISK_TIERS,
     'all'
   );
-  const seedingTier = pickAllowedOption(
+  const seedingTier = pickAllowedOption<MerchantSeedingTier>(
     safeFilters ? ownProp(safeFilters, 'seedingTier') : undefined,
-    SEEDING_TIERS,
+    ALLOWED_SEEDING_TIERS,
     'all'
   );
-  const sortBy = pickAllowedOption(
+  const sortBy = pickAllowedOption<MerchantSortOption>(
     safeFilters ? ownProp(safeFilters, 'sortBy') : undefined,
-    SORTS,
+    ALLOWED_SORTS,
     'trust_desc'
   );
-  const safeQuery = (typeof rawQuery === 'string' ? rawQuery : '')
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160);
+  const safeQuery = normalizeQueryString(rawQuery);
   if (safeQuery) params.set('q', safeQuery);
-  const safePlatform = (typeof rawPlatform === 'string' ? rawPlatform : 'all')
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  const safePlatform = normalizeToken(
+    typeof rawPlatform === 'string' ? rawPlatform : 'all'
+  );
   if (safePlatform !== 'all' && isValidMerchantPlatform(safePlatform)) {
     params.set('platform', safePlatform);
   }
@@ -216,21 +392,27 @@ export function merchantDirectoryFilterParams(
 }
 
 function toSafeScore100(value: unknown, fallback = 0): number {
-  if (typeof value !== 'number' && typeof value !== 'string') return fallback;
+  const safeFallback = normalizeZero(fallback);
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    return safeFallback;
+  }
   let n = Number.NaN;
   if (typeof value === 'number') {
     n = value;
   } else {
-    const cleaned = value.replace(/\p{Cc}+/gu, '').trim();
+    if (HAS_LONE_SURROGATE_RE.test(value)) return safeFallback;
+    const cleaned = value.replace(CONTROL_CHAR_RE, '').trim();
     if (
       cleaned.length > 0 &&
       cleaned.length <= 32 &&
-      !/^[+-]?0[xbo]/i.test(cleaned)
+      !NON_DECIMAL_PREFIX_RE.test(cleaned)
     ) {
       n = Number(cleaned);
     }
   }
-  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : fallback;
+  return Number.isFinite(n)
+    ? normalizeZero(Math.min(100, Math.max(0, n)))
+    : safeFallback;
 }
 
 function toSafeCount(value: unknown): number {
@@ -239,44 +421,35 @@ function toSafeCount(value: unknown): number {
   if (typeof value === 'number') {
     n = value;
   } else {
-    const cleaned = value.replace(/\p{Cc}+/gu, '').trim();
+    if (HAS_LONE_SURROGATE_RE.test(value)) return 0;
+    const cleaned = value.replace(CONTROL_CHAR_RE, '').trim();
     if (
       cleaned.length > 0 &&
       cleaned.length <= 32 &&
-      !/^[+-]?0[xbo]/i.test(cleaned)
+      !NON_DECIMAL_PREFIX_RE.test(cleaned)
     ) {
       n = Number(cleaned);
     }
   }
-  return Number.isFinite(n) && n > 0 ? Math.min(100_000_000, Math.floor(n)) : 0;
+  return Number.isFinite(n) && n > 0
+    ? normalizeZero(Math.min(100_000_000, Math.floor(n)))
+    : 0;
 }
 
 export function summarizeMerchantDirectory(
   merchants: readonly MerchantSummary[]
 ): MerchantDirectorySummary {
-  const safeMerchants = Array.isArray(merchants)
-    ? merchants
-        .filter((m): m is MerchantSummary & Record<string, unknown> =>
-          isPlainRecord(m)
-        )
-        .slice(0, MAX_MERCHANT_DIRECTORY_SCAN)
-    : [];
-  const platformCounts: Record<string, number> = {};
+  const safeMerchants = readOwnMerchantRecords(merchants);
+  const platformCountMap = new Map<string, number>();
   let official = 0;
   let safe = 0;
   let trustSum = 0;
   let scored = 0;
-  for (const m of safeMerchants) {
-    const rawPlatform = ownProp(m, 'platform');
-    const p = (typeof rawPlatform === 'string' ? rawPlatform : '')
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .toLowerCase();
+  for (let i = 0; i < safeMerchants.length; i += 1) {
+    const m = safeMerchants[i]!;
+    const p = normalizeToken(ownProp(m, 'platform'));
     if (isValidMerchantPlatform(p)) {
-      const prev = Object.hasOwn(platformCounts, p)
-        ? (platformCounts[p] ?? 0)
-        : 0;
-      platformCounts[p] = prev + 1;
+      platformCountMap.set(p, (platformCountMap.get(p) ?? 0) + 1);
     }
     if (isOfficialMerchantFlag(ownProp(m, 'is_official'))) official += 1;
     // A store with no trust score is neither safe nor part of the average
@@ -288,12 +461,16 @@ export function summarizeMerchantDirectory(
     trustSum += trustScore;
     scored += 1;
   }
+  const platformCounts: Record<string, number> = {};
+  for (const [platform, count] of platformCountMap.entries()) {
+    setOwnProperty(platformCounts, platform, count);
+  }
   const total = safeMerchants.length;
   return {
     total,
     official,
     safe,
-    avgTrust: scored > 0 ? Math.round(trustSum / scored) : null,
+    avgTrust: scored > 0 ? normalizeZero(Math.round(trustSum / scored)) : null,
     platformCounts,
   };
 }
@@ -303,75 +480,49 @@ export function filterMerchantDirectory(
   merchants: readonly MerchantSummary[],
   filters: MerchantDirectoryFilters
 ): MerchantSummary[] {
-  const safeMerchants = Array.isArray(merchants)
-    ? merchants
-        .filter((m): m is MerchantSummary & Record<string, unknown> =>
-          isPlainRecord(m)
-        )
-        .slice(0, MAX_MERCHANT_DIRECTORY_SCAN)
-    : [];
+  const safeMerchants = readOwnMerchantRecords(merchants);
   const safeFilters = isPlainRecord(filters) ? filters : null;
   const rawFilterPlatform = safeFilters
     ? ownProp(safeFilters, 'platform')
     : undefined;
-  const rawPlatform = (
+  const rawPlatform = normalizeToken(
     typeof rawFilterPlatform === 'string' ? rawFilterPlatform : 'all'
-  )
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  );
   const platform =
     rawPlatform !== 'all' && isValidMerchantPlatform(rawPlatform)
       ? rawPlatform
       : 'all';
   const officialOnly =
     (safeFilters ? ownProp(safeFilters, 'officialOnly') : undefined) === true;
-  const riskTier = pickAllowedOption(
+  const riskTier = pickAllowedOption<MerchantRiskTier>(
     safeFilters ? ownProp(safeFilters, 'riskTier') : undefined,
-    RISK_TIERS,
+    ALLOWED_RISK_TIERS,
     'all'
   );
-  const seedingTier = pickAllowedOption(
+  const seedingTier = pickAllowedOption<MerchantSeedingTier>(
     safeFilters ? ownProp(safeFilters, 'seedingTier') : undefined,
-    SEEDING_TIERS,
+    ALLOWED_SEEDING_TIERS,
     'all'
   );
-  const sortBy = pickAllowedOption(
+  const sortBy = pickAllowedOption<MerchantSortOption>(
     safeFilters ? ownProp(safeFilters, 'sortBy') : undefined,
-    SORTS,
+    ALLOWED_SORTS,
     'trust_desc'
   );
   const rawFilterQuery = safeFilters
     ? ownProp(safeFilters, 'query')
     : undefined;
-  const kw = (typeof rawFilterQuery === 'string' ? rawFilterQuery : '')
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160)
-    .toLowerCase();
-  const toCleanLower = (val: unknown): string =>
-    typeof val === 'string'
-      ? val
-          .replace(/\p{Cc}+/gu, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .toLowerCase()
-      : '';
-  const filtered = safeMerchants.filter((m) => {
-    const rawMerchantPlatform = ownProp(m, 'platform');
-    const mPlatform =
-      typeof rawMerchantPlatform === 'string'
-        ? rawMerchantPlatform
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .toLowerCase()
-        : '';
+  const kw = normalizeQueryString(rawFilterQuery).toLowerCase();
+
+  const filtered: Array<MerchantSummary & Record<string, unknown>> = [];
+  for (let i = 0; i < safeMerchants.length; i += 1) {
+    const m = safeMerchants[i]!;
+    const mPlatform = normalizeToken(ownProp(m, 'platform'));
     if (platform !== 'all' && mPlatform !== platform) {
-      return false;
+      continue;
     }
     if (officialOnly && !isOfficialMerchantFlag(ownProp(m, 'is_official'))) {
-      return false;
+      continue;
     }
     const rawTrustScore = ownProp(m, 'trust_score');
     const trustScore = toSafeScore100(rawTrustScore);
@@ -383,20 +534,20 @@ export function filterMerchantDirectory(
     const reviewRiskKnown = hasOwnReviewRiskEvidence(
       ownProp(m, 'review_risk_breakdown')
     );
-    if (riskTier !== 'all' && !trustKnown) return false;
-    if (riskTier === 'safe' && trustScore < 80) return false;
+    if (riskTier !== 'all' && !trustKnown) continue;
+    if (riskTier === 'safe' && trustScore < 80) continue;
     if (riskTier === 'moderate' && (trustScore < 60 || trustScore >= 80)) {
-      return false;
+      continue;
     }
-    if (riskTier === 'warning' && trustScore >= 60) return false;
+    if (riskTier === 'warning' && trustScore >= 60) continue;
     if (seedingTier === 'low' && (!reviewRiskKnown || reviewRiskScore > 15)) {
-      return false;
+      continue;
     }
     if (
       seedingTier === 'elevated' &&
       (!reviewRiskKnown || reviewRiskScore <= 15)
     ) {
-      return false;
+      continue;
     }
     if (kw) {
       const hit =
@@ -404,10 +555,11 @@ export function filterMerchantDirectory(
         toCleanLower(ownProp(m, 'platform_shop_id')).includes(kw) ||
         mPlatform.includes(kw) ||
         toCleanLower(ownProp(m, 'slug')).includes(kw);
-      if (!hit) return false;
+      if (!hit) continue;
     }
-    return true;
-  });
+    appendItem(filtered, m);
+  }
+
   return filtered.sort((a, b) => {
     // A store with no trust score sorts after every scored one (DOS/Rate#1484).
     const aRawTrust = ownProp(a, 'trust_score');
@@ -455,14 +607,19 @@ export function pageMerchantDirectory(
   const matching = filterMerchantDirectory(merchants, filters);
   const start =
     typeof offset === 'number' && Number.isFinite(offset) && offset >= 0
-      ? Math.min(100_000, Math.floor(offset))
+      ? normalizeZero(Math.min(100_000, Math.floor(offset)))
       : 0;
   const safeLimit =
     typeof limit === 'number' && Number.isFinite(limit) && limit >= 0
-      ? Math.min(500, Math.floor(limit))
+      ? normalizeZero(Math.min(500, Math.floor(limit)))
       : MERCHANT_PAGE_SIZE;
+  const end = Math.min(matching.length, start + safeLimit);
+  const items: MerchantSummary[] = [];
+  for (let i = start; i < end; i += 1) {
+    appendItem(items, matching[i]!);
+  }
   return {
-    items: matching.slice(start, start + safeLimit),
+    items,
     matched: matching.length,
     offset: start,
   };

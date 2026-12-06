@@ -87,7 +87,7 @@ async function main() {
   );
 
   // 1. Canonical registration, Place classification, routes, & part_of_chain source allowlist
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 36);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 38);
   assert.deepEqual([...BANK_BRANCH_PLACE_CATEGORY_SLUGS], ['bank-branches']);
   assert.equal(isCanonicalCategorySlug('bank-branches'), true);
   assert.equal(isPlaceCategorySlug('bank-branches'), true);
@@ -101,7 +101,7 @@ async function main() {
 
   assert.equal(
     RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.length,
-    9
+    11
   );
   assert.ok(
     RELATION_TYPES_CATALOG.part_of_chain.allowedSourceCategories.includes(
@@ -812,7 +812,7 @@ async function main() {
   assert.equal(schema.priceRangeMillion.max, 0);
 
   assert.equal(ALL_PLACE_CATEGORY_SLUGS.includes('bank-branches'), true);
-  assert.equal(ALL_PLACE_CATEGORY_SLUGS.length, 10);
+  assert.equal(ALL_PLACE_CATEGORY_SLUGS.length, 12);
   assert.equal(
     SUPPORTED_PLACE_CATEGORY_ENUM.options.includes('bank-branches'),
     true
@@ -830,12 +830,12 @@ async function main() {
     }).ok,
     true
   );
-  assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 36);
+  assert.equal(MCP_SUPPORTED_CATEGORY_COUNT, 38);
   const llmsTxt = buildRateLlmsTxt();
   assert.ok(llmsTxt.includes('bank-branches'));
   assert.ok(
     llmsTxt.includes(
-      'Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`'
+      'Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`'
     )
   );
 

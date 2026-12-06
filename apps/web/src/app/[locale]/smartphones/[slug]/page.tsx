@@ -3030,6 +3030,10 @@ export async function ProductDetailView({
                                   case 'banks':
                                   case 'bank-branches':
                                     return <BsBank {...iconProps} />;
+                                  case 'hospitals-clinics':
+                                    return <BsHospital {...iconProps} />;
+                                  case 'schools':
+                                    return <BsMortarboard {...iconProps} />;
                                   default:
                                     return <BsPhone {...iconProps} />;
                                 }

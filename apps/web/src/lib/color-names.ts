@@ -140,29 +140,127 @@ const COLOR_PHRASES_CS: ReadonlyArray<readonly [string, string]> = [
   ['Titan', 'Titan'],
 ];
 
+const DIACRITICS_GLOBAL_RE = /\p{M}+/gu;
+const VI_D_GLOBAL_RE = /[đĐ]/g;
+const WHITESPACE_SPLIT_RE = /\s+/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
+
 /** Lowercase, accents stripped, đ as d: "Than" and "Thân" compare equal. */
 const fold = (word: string): string =>
   word
     .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .replace(/[đĐ]/g, 'd')
+    .replace(DIACRITICS_GLOBAL_RE, '')
+    .replace(VI_D_GLOBAL_RE, 'd')
     .toLowerCase();
 
-const tokensOf = (text: string): string[] =>
-  text.normalize('NFC').split(/\s+/).filter(Boolean);
+const tokensOf = (text: string): string[] => {
+  const parts = text.normalize('NFC').split(WHITESPACE_SPLIT_RE);
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part) appendItem(out, part);
+  }
+  return out;
+};
+
+interface ColorPhrase {
+  readonly words: readonly string[];
+  readonly out: string;
+}
 
 // Longest phrase first, so a compound wins over the single colors in it.
-const phrasesOf = (list: ReadonlyArray<readonly [string, string]>) =>
+const phrasesOf = (
+  list: ReadonlyArray<readonly [string, string]>
+): ReadonlyArray<ColorPhrase> =>
   list
     .map(([vi, out]) => ({
       words: tokensOf(vi).map((w) => w.toLowerCase()),
       out,
     }))
     .sort((a, b) => b.words.length - a.words.length);
-const PHRASES = {
-  en: phrasesOf(COLOR_PHRASES_EN),
-  cs: phrasesOf(COLOR_PHRASES_CS),
-};
+
+const PHRASES: ReadonlyMap<'en' | 'cs', ReadonlyArray<ColorPhrase>> = new Map([
+  ['en', phrasesOf(COLOR_PHRASES_EN)],
+  ['cs', phrasesOf(COLOR_PHRASES_CS)],
+]);
 
 /**
  * Vietnamese words without diacritics that can be left over next to a mapped
@@ -201,24 +299,41 @@ export function localizeColorName(
   raw: string | null | undefined,
   locale?: string
 ): string {
-  const text = typeof raw === 'string' ? raw.trim() : '';
-  const lang = normalizeRateLocale(locale);
+  const text =
+    typeof raw === 'string' ? sanitizeLoneSurrogates(raw).trim() : '';
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const lang = normalizeRateLocale(safeLocale);
   if (!text || (lang !== 'en' && lang !== 'cs')) return text;
-  const phrases = PHRASES[lang];
+  const phrases = PHRASES.get(lang);
+  if (!phrases) return text;
   const tokens = tokensOf(text);
   const out: string[] = [];
   for (let i = 0; i < tokens.length;) {
-    const hit = phrases.find((phrase) =>
-      phrase.words.every((w, k) => tokens[i + k]?.toLowerCase() === w)
-    );
+    let hit: ColorPhrase | undefined;
+    for (let p = 0; p < phrases.length; p += 1) {
+      const phrase = phrases[p]!;
+      if (i + phrase.words.length > tokens.length) continue;
+      let matched = true;
+      for (let k = 0; k < phrase.words.length; k += 1) {
+        if (tokens[i + k]!.toLowerCase() !== phrase.words[k]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        hit = phrase;
+        break;
+      }
+    }
     if (hit) {
-      out.push(hit.out);
+      appendItem(out, hit.out);
       i += hit.words.length;
       continue;
     }
-    const token = tokens[i] ?? '';
+    const token = tokens[i]!;
     if (isVietnameseWord(token)) return text;
-    out.push(token);
+    appendItem(out, token);
     i += 1;
   }
   return out.join(' ');
@@ -229,7 +344,15 @@ export function localizeColorNames(
   raw: readonly (string | null | undefined)[] | null | undefined,
   locale?: string
 ): string[] {
-  return (raw ?? [])
-    .map((c) => localizeColorName(c, locale))
-    .filter((c) => c !== '');
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const out: string[] = [];
+  forEachOwnArrayItem(raw, (entry) => {
+    if (typeof entry !== 'string') return;
+    const localized = localizeColorName(entry, safeLocale);
+    if (localized !== '') {
+      appendItem(out, localized);
+    }
+  });
+  return out;
 }

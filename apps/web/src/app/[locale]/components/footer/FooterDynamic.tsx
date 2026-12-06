@@ -87,6 +87,8 @@ export default async function FooterDynamic({
     'bank-branches',
     'hosting-providers',
     'telecom-providers',
+    'hospitals-clinics',
+    'schools',
   ]
     .filter((slug) => populatedCategorySlugs?.includes(slug))
     .map((slug) => ({

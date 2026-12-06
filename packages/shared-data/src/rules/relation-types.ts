@@ -291,6 +291,8 @@ const RELATION_TYPES_CATALOG: Readonly<
       'spas-aesthetics',
       'english-centers',
       'bank-branches',
+      'hospitals-clinics',
+      'schools',
     ]),
     allowedTargetCategories: Object.freeze(['chains', 'banks']),
     isClickableField: true,

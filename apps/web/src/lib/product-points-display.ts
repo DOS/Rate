@@ -330,6 +330,8 @@ const LEGACY_CRITERION_MAP: Readonly<
   'bank-branches': {},
   'hosting-providers': {},
   'telecom-providers': {},
+  'hospitals-clinics': {},
+  schools: {},
 };
 
 const CRITERION_KEY_RE = /^[a-z_]{2,32}$/;

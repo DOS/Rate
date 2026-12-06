@@ -25,6 +25,8 @@ import {
 } from '@/lib/product-market-stats';
 import {
   BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  SCHOOL_PLACE_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   REVIEW_REPORT_REASONS,
   WAVE_E4_PLACE_CATEGORY_SLUGS,
@@ -1900,6 +1902,8 @@ const VALID_PRODUCT_CATEGORY_SLUGS = new Set([
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ]);
 
 const VALID_BRAND_TOKEN_REGEX =
@@ -1986,6 +1990,8 @@ export const ALL_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...WAVE_E5_PLACE_CATEGORY_SLUGS,
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
+  ...HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  ...SCHOOL_PLACE_CATEGORY_SLUGS,
 ] as const;
 
 export interface CatalogLocationSectorFilters {

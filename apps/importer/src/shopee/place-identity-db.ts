@@ -217,6 +217,13 @@ const textOrNullProp = (row: unknown, key: string): string | null => {
   return cleaned !== '' ? cleaned : null;
 };
 
+/** A numeric column: PostgREST sends float8 as a number and numeric as a string. */
+const numberOrNullProp = (row: unknown, key: string): number | null => {
+  const value = ownProp(row, key);
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+
 function toIdentityRow(master: Row, detail: Row): PlaceIdentityRow {
   return {
     id: strProp(master, 'id'),
@@ -228,11 +235,14 @@ function toIdentityRow(master: Row, detail: Row): PlaceIdentityRow {
     address: textOrNullProp(detail, 'address'),
     geohash7: strOrNullProp(detail, 'geohash7'),
     createdAt: strProp(master, 'created_at'),
+    lat: numberOrNullProp(detail, 'geo_lat'),
+    lng: numberOrNullProp(detail, 'geo_lng'),
+    sourceId: strOrNullProp(ownProp(detail, 'source_ids'), 'overture'),
   };
 }
 
 const MASTER_COLUMNS = 'id, model_key, slug, name, category_id, created_at';
-const DETAIL_COLUMNS = 'master_id, province_code, address, geohash7';
+const DETAIL_COLUMNS = 'master_id, province_code, address, geohash7, geo_lat, geo_lng, source_ids';
 
 /** Every published place master with its place_details row (masters without details are left out). */
 export async function readPublishedPlaceIdentityRows(

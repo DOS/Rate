@@ -1518,6 +1518,47 @@ export const CATEGORY_FILTER_SCHEMAS: Record<string, CategoryFilterSchema> = {
     pricePresets: [],
     featureCheckboxes: [],
   },
+
+  'hospitals-clinics': {
+    categorySlug: 'hospitals-clinics',
+    directorySlug: 'places',
+    directoryName: 'Địa điểm & lưu trú',
+    categoryTitle: 'Bệnh viện & Phòng khám',
+    categorySubtitle:
+      'Đánh giá chuyên môn bác sĩ, cơ sở vật chất, thời gian chờ, thái độ điều dưỡng và minh bạch viện phí tại bệnh viện và phòng khám',
+    searchPlaceholder: 'Tìm bệnh viện, phòng khám, chuyên khoa, quận/huyện...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
+
+  schools: {
+    categorySlug: 'schools',
+    directorySlug: 'places',
+    directoryName: 'Địa điểm & lưu trú',
+    categoryTitle: 'Trường học',
+    categorySubtitle:
+      'Đánh giá chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình học và học phí tại các trường học Việt Nam',
+    searchPlaceholder:
+      'Tìm trường học, mầm non, tiểu học, THCS, THPT, đại học...',
+    defaultBrands: [],
+    ramOptionsGb: [],
+    storageOptionsGb: [],
+    priceRangeMillion: {
+      min: 0,
+      max: 0,
+      step: 1,
+    },
+    pricePresets: [],
+    featureCheckboxes: [],
+  },
 };
 
 const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {
@@ -1609,8 +1650,23 @@ const MAX_DYNAMIC_BRANDS = 100;
 const MAX_BRAND_NAME_LEN = 128;
 const MAX_STORAGE_GB = 1_048_576;
 const CATEGORY_CONTROL_CHAR_RE = /\p{Cc}/gu;
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const VALID_DIRECTORY_SLUGS = new Set<CategoryFilterSchema['directorySlug']>([
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const BRAND_ALNUM_RE = /[\p{L}\p{N}]/u;
+const DISALLOWED_BRAND_RE =
+  /^(?:0+|null|undefined|nan|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
+const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const VALID_DIRECTORY_SLUGS: ReadonlySet<
+  CategoryFilterSchema['directorySlug']
+> = new Set<CategoryFilterSchema['directorySlug']>([
   'tech_electronics',
   'services',
   'retail',
@@ -1618,19 +1674,153 @@ const VALID_DIRECTORY_SLUGS = new Set<CategoryFilterSchema['directorySlug']>([
   'organizations',
 ]);
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow objects created via Object.create(plainObject) while rejecting
+  // built-in instances (Date, Map, Set, RegExp) and class instances.
+  try {
+    if (Object.prototype.toString.call(value) !== '[object Object]') {
+      return false;
+    }
+    if (Object.hasOwn(proto as object, 'constructor')) {
+      return false;
+    }
+    const parentProto = Object.getPrototypeOf(proto as object);
+    return parentProto === Object.prototype || parentProto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function copyArray<T>(items: readonly T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    appendItem(out, items[i]!);
+  }
+  return out;
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown, maxItems?: number): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (maxItems !== undefined && out.length >= maxItems) break;
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
-  for (const key of Object.keys(obj)) {
-    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-    copy[key] = obj[key];
+  let keys: string[];
+  try {
+    keys = Object.keys(obj);
+  } catch {
+    return copy;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    let val: unknown;
+    try {
+      if (!Object.hasOwn(obj, key)) continue;
+      val = obj[key];
+    } catch {
+      continue;
+    }
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) continue;
+      val = normalizeZero(val);
+    } else if (typeof val === 'string') {
+      val = sanitizeLoneSurrogates(val);
+    }
+    setOwnProperty(copy, key, val);
   }
   return copy;
 }
@@ -1645,15 +1835,78 @@ function isValidDirectorySlug(
 }
 
 function finiteNumberOrFallback(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : normalizeZero(fallback);
 }
 
 function filterFiniteNumbers(value: unknown, fallback: number[]): number[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (n): n is number => typeof n === 'number' && Number.isFinite(n)
-      )
-    : [...fallback];
+  if (!safeIsArray(value)) {
+    return copyArray(fallback);
+  }
+  const items = readOwnArrayItems(value);
+  const out: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const entry = items[i];
+    if (typeof entry === 'number' && Number.isFinite(entry)) {
+      appendItem(out, normalizeZero(entry));
+    }
+  }
+  return out;
+}
+
+function filterStrings(value: unknown, fallback: string[]): string[] {
+  if (!safeIsArray(value)) {
+    return copyArray(fallback);
+  }
+  const items = readOwnArrayItems(value);
+  const out: string[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const entry = items[i];
+    if (typeof entry === 'string') {
+      appendItem(out, sanitizeLoneSurrogates(entry));
+    }
+  }
+  return out;
+}
+
+function safeTranslate(t: unknown, key: string): string {
+  if (typeof t !== 'function') return key;
+  try {
+    const result = (t as (k: string) => unknown)(key);
+    return typeof result === 'string' ? sanitizeLoneSurrogates(result) : key;
+  } catch {
+    return key;
+  }
+}
+
+function appendNormalizedBrands(
+  candidates: readonly unknown[],
+  canonicalByLower: ReadonlyMap<string, string>,
+  seenLower: Set<string>,
+  mergedBrands: string[]
+): void {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    if (typeof candidate !== 'string') continue;
+    const trimmed = sanitizeLoneSurrogates(
+      sanitizeLoneSurrogates(candidate)
+        .replace(CATEGORY_CONTROL_CHAR_RE, '')
+        .trim()
+        .slice(0, MAX_BRAND_NAME_LEN)
+    );
+    if (
+      !trimmed ||
+      !BRAND_ALNUM_RE.test(trimmed) ||
+      DISALLOWED_BRAND_RE.test(trimmed)
+    ) {
+      continue;
+    }
+    const lower = trimmed.toLowerCase();
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    appendItem(mergedBrands, canonicalByLower.get(lower) ?? trimmed);
+  }
 }
 
 export function getCategoryFilterSchema(
@@ -1662,48 +1915,39 @@ export function getCategoryFilterSchema(
 ): CategoryFilterSchema {
   const safeSlug =
     typeof categorySlug === 'string'
-      ? categorySlug.replace(CATEGORY_CONTROL_CHAR_RE, '').trim()
+      ? sanitizeLoneSurrogates(categorySlug)
+          .replace(CATEGORY_CONTROL_CHAR_RE, '')
+          .trim()
       : 'smartphones';
-  const base: CategoryFilterSchema = Object.hasOwn(
-    CATEGORY_FILTER_SCHEMAS,
-    safeSlug
-  )
-    ? CATEGORY_FILTER_SCHEMAS[safeSlug]!
-    : DEFAULT_SMARTPHONE_SCHEMA;
+  const base: CategoryFilterSchema =
+    !UNSAFE_KEYS.has(safeSlug) &&
+    Object.hasOwn(CATEGORY_FILTER_SCHEMAS, safeSlug)
+      ? CATEGORY_FILTER_SCHEMAS[safeSlug]!
+      : DEFAULT_SMARTPHONE_SCHEMA;
 
   const canonicalByLower = new Map<string, string>();
-  for (const defBrand of base.defaultBrands) {
-    const trimmed = defBrand.trim();
+  for (let i = 0; i < base.defaultBrands.length; i += 1) {
+    const trimmed = base.defaultBrands[i]!.trim();
     if (trimmed) {
       canonicalByLower.set(trimmed.toLowerCase(), trimmed);
     }
   }
 
-  const safeDynamic = Array.isArray(dynamicBrands)
-    ? dynamicBrands.slice(0, MAX_DYNAMIC_BRANDS)
-    : [];
+  const safeDynamic = readOwnArrayItems(dynamicBrands, MAX_DYNAMIC_BRANDS);
   const seenLower = new Set<string>();
   const mergedBrands: string[] = [];
-  for (const candidate of [...safeDynamic, ...base.defaultBrands]) {
-    if (typeof candidate !== 'string') continue;
-    const trimmed = candidate
-      .replace(CATEGORY_CONTROL_CHAR_RE, '')
-      .trim()
-      .slice(0, MAX_BRAND_NAME_LEN);
-    if (
-      !trimmed ||
-      !/[\p{L}\p{N}]/u.test(trimmed) ||
-      /^(?:0+|null|undefined|nan|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i.test(
-        trimmed
-      )
-    ) {
-      continue;
-    }
-    const lower = trimmed.toLowerCase();
-    if (seenLower.has(lower)) continue;
-    seenLower.add(lower);
-    mergedBrands.push(canonicalByLower.get(lower) ?? trimmed);
-  }
+  appendNormalizedBrands(
+    safeDynamic,
+    canonicalByLower,
+    seenLower,
+    mergedBrands
+  );
+  appendNormalizedBrands(
+    base.defaultBrands,
+    canonicalByLower,
+    seenLower,
+    mergedBrands
+  );
 
   return {
     ...base,
@@ -1721,6 +1965,7 @@ export function localizeCategoryFilterSchema(
   const rawSlug = ownProp(safeSchema, 'categorySlug');
   const slug =
     typeof rawSlug === 'string' &&
+    !UNSAFE_KEYS.has(rawSlug) &&
     Object.hasOwn(CATEGORY_FILTER_SCHEMAS, rawSlug)
       ? rawSlug
       : 'smartphones';
@@ -1731,10 +1976,10 @@ export function localizeCategoryFilterSchema(
     ? rawDirectorySlug
     : fallbackSchema.directorySlug;
 
-  const rawDefaultBrands = ownProp(safeSchema, 'defaultBrands');
-  const defaultBrands = Array.isArray(rawDefaultBrands)
-    ? rawDefaultBrands.filter((b): b is string => typeof b === 'string')
-    : [...fallbackSchema.defaultBrands];
+  const defaultBrands = filterStrings(
+    ownProp(safeSchema, 'defaultBrands'),
+    fallbackSchema.defaultBrands
+  );
 
   const ramOptionsGb = filterFiniteNumbers(
     ownProp(safeSchema, 'ramOptionsGb'),
@@ -1765,52 +2010,74 @@ export function localizeCategoryFilterSchema(
 
   const rawPresets = ownProp(safeSchema, 'pricePresets');
   const rawFeatures = ownProp(safeSchema, 'featureCheckboxes');
-  const presets: unknown[] = Array.isArray(rawPresets)
-    ? rawPresets
+  const presets: unknown[] = safeIsArray(rawPresets)
+    ? readOwnArrayItems(rawPresets)
     : fallbackSchema.pricePresets;
-  const features: unknown[] = Array.isArray(rawFeatures)
-    ? rawFeatures
+  const features: unknown[] = safeIsArray(rawFeatures)
+    ? readOwnArrayItems(rawFeatures)
     : fallbackSchema.featureCheckboxes;
+
+  const localizedPresets: PricePresetOption[] = [];
+  for (let i = 0; i < presets.length; i += 1) {
+    const preset = presets[i];
+    if (!isPlainRecord(preset)) continue;
+    const rawId = ownProp(preset, 'id');
+    const presetId =
+      typeof rawId === 'string' ? sanitizeLoneSurrogates(rawId) : '';
+    const item = copyOwnRecord(preset);
+    setOwnProperty(item, 'id', presetId);
+    setOwnProperty(
+      item,
+      'label',
+      safeTranslate(t, `schemas.${slug}.presets.${presetId}`)
+    );
+    appendItem(localizedPresets, item as unknown as PricePresetOption);
+  }
+
+  const localizedFeatures: SpecFeatureOption[] = [];
+  for (let i = 0; i < features.length; i += 1) {
+    const feat = features[i];
+    if (!isPlainRecord(feat)) continue;
+    const rawKey = ownProp(feat, 'key');
+    const featKey =
+      typeof rawKey === 'string' ? sanitizeLoneSurrogates(rawKey) : '';
+    const item = copyOwnRecord(feat);
+    setOwnProperty(item, 'key', featKey);
+    setOwnProperty(
+      item,
+      'label',
+      safeTranslate(t, `schemas.${slug}.features.${featKey}.label`)
+    );
+    setOwnProperty(
+      item,
+      'description',
+      safeTranslate(t, `schemas.${slug}.features.${featKey}.desc`)
+    );
+    appendItem(localizedFeatures, item as unknown as SpecFeatureOption);
+  }
 
   return {
     categorySlug: slug,
     directorySlug,
     directoryName:
       directorySlug === 'services'
-        ? t('schemas.directoryServices')
+        ? safeTranslate(t, 'schemas.directoryServices')
         : directorySlug === 'retail'
-          ? t('schemas.directoryRetail')
+          ? safeTranslate(t, 'schemas.directoryRetail')
           : directorySlug === 'places'
-            ? t('schemas.directoryPlaces')
+            ? safeTranslate(t, 'schemas.directoryPlaces')
             : directorySlug === 'organizations'
-              ? t('schemas.directoryOrganizations')
-              : t('schemas.directoryTech'),
-    categoryTitle: t(`schemas.${slug}.title`),
-    categorySubtitle: t(`schemas.${slug}.subtitle`),
-    searchPlaceholder: t(`schemas.${slug}.searchPlaceholder`),
+              ? safeTranslate(t, 'schemas.directoryOrganizations')
+              : safeTranslate(t, 'schemas.directoryTech'),
+    categoryTitle: safeTranslate(t, `schemas.${slug}.title`),
+    categorySubtitle: safeTranslate(t, `schemas.${slug}.subtitle`),
+    searchPlaceholder: safeTranslate(t, `schemas.${slug}.searchPlaceholder`),
     defaultBrands,
     ramOptionsGb,
     storageOptionsGb,
     priceRangeMillion,
-    pricePresets: presets.filter(isPlainRecord).map((preset) => {
-      const rawId = ownProp(preset, 'id');
-      const presetId = typeof rawId === 'string' ? rawId : '';
-      return {
-        ...(copyOwnRecord(preset) as unknown as PricePresetOption),
-        id: presetId,
-        label: t(`schemas.${slug}.presets.${presetId}`),
-      };
-    }),
-    featureCheckboxes: features.filter(isPlainRecord).map((feat) => {
-      const rawKey = ownProp(feat, 'key');
-      const featKey = typeof rawKey === 'string' ? rawKey : '';
-      return {
-        ...(copyOwnRecord(feat) as unknown as SpecFeatureOption),
-        key: featKey as SpecFeatureOption['key'],
-        label: t(`schemas.${slug}.features.${featKey}.label`),
-        description: t(`schemas.${slug}.features.${featKey}.desc`),
-      };
-    }),
+    pricePresets: localizedPresets,
+    featureCheckboxes: localizedFeatures,
   };
 }
 
@@ -1821,8 +2088,14 @@ export function formatStorageLabel(gb: number): string {
   }
   let n: number;
   if (typeof rawGb === 'string') {
-    const cleaned = rawGb.replace(CATEGORY_CONTROL_CHAR_RE, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+    const cleaned = sanitizeLoneSurrogates(rawGb)
+      .replace(CATEGORY_CONTROL_CHAR_RE, '')
+      .trim();
+    if (
+      !cleaned ||
+      cleaned.length > 32 ||
+      NON_DECIMAL_PREFIX_RE.test(cleaned)
+    ) {
       return '0GB';
     }
     n = Number(cleaned);
@@ -1832,8 +2105,9 @@ export function formatStorageLabel(gb: number): string {
   if (!Number.isFinite(n) || n <= 0 || n > MAX_STORAGE_GB) {
     return '0GB';
   }
+  n = normalizeZero(n);
   if (n >= 1024) {
-    const tb = Number((n / 1024).toFixed(2));
+    const tb = normalizeZero(Number((n / 1024).toFixed(2)));
     if (Math.abs(tb * 1024 - n) < 1e-6) {
       return `${tb}TB`;
     }

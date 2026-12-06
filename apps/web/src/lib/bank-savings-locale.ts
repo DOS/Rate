@@ -9,43 +9,76 @@ import { toFormatLocale, type FormatLocale } from './locale-format';
 
 type Unit = 'month' | 'week' | 'day' | 'year';
 
-const UNIT_FORMS: Readonly<
-  Record<Unit, { en: [string, string]; cs: [string, string, string] }>
-> = {
-  month: { en: ['month', 'months'], cs: ['měsíc', 'měsíce', 'měsíců'] },
-  week: { en: ['week', 'weeks'], cs: ['týden', 'týdny', 'týdnů'] },
-  day: { en: ['day', 'days'], cs: ['den', 'dny', 'dní'] },
-  year: { en: ['year', 'years'], cs: ['rok', 'roky', 'let'] },
-};
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const WHITESPACE_RE = /\s+/g;
 
-const UNIT_BY_WORD: Readonly<Record<string, Unit>> = {
-  tháng: 'month',
-  thang: 'month',
-  month: 'month',
-  months: 'month',
-  tuần: 'week',
-  tuan: 'week',
-  week: 'week',
-  weeks: 'week',
-  ngày: 'day',
-  ngay: 'day',
-  day: 'day',
-  days: 'day',
-  năm: 'year',
-  nam: 'year',
-  year: 'year',
-  years: 'year',
-};
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
 
-const NO_TERM: Readonly<Record<'en' | 'cs', string>> = {
-  en: 'No term',
-  cs: 'Bez výpovědní lhůty',
-};
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
 
-const UNDER: Readonly<Record<'en' | 'cs', string>> = {
-  en: 'Under',
-  cs: 'Méně než',
-};
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+const MAX_FRACTION_2_OPTS: Intl.NumberFormatOptions = (() => {
+  const opts = Object.create(null) as Intl.NumberFormatOptions;
+  setOwnProperty(opts, 'maximumFractionDigits', 2);
+  return opts;
+})();
+
+const UNIT_FORMS: ReadonlyMap<
+  Unit,
+  { en: readonly [string, string]; cs: readonly [string, string, string] }
+> = new Map([
+  [
+    'month',
+    { en: ['month', 'months'], cs: ['měsíc', 'měsíce', 'měsíců'] } as const,
+  ],
+  ['week', { en: ['week', 'weeks'], cs: ['týden', 'týdny', 'týdnů'] } as const],
+  ['day', { en: ['day', 'days'], cs: ['den', 'dny', 'dní'] } as const],
+  ['year', { en: ['year', 'years'], cs: ['rok', 'roky', 'let'] } as const],
+]);
+
+const UNIT_BY_WORD: ReadonlyMap<string, Unit> = new Map([
+  ['tháng', 'month'],
+  ['thang', 'month'],
+  ['month', 'month'],
+  ['months', 'month'],
+  ['tuần', 'week'],
+  ['tuan', 'week'],
+  ['week', 'week'],
+  ['weeks', 'week'],
+  ['ngày', 'day'],
+  ['ngay', 'day'],
+  ['day', 'day'],
+  ['days', 'day'],
+  ['năm', 'year'],
+  ['nam', 'year'],
+  ['year', 'year'],
+  ['years', 'year'],
+]);
+
+const NO_TERM_EN = 'No term';
+const NO_TERM_CS = 'Bez výpovědní lhůty';
+const UNDER_EN = 'Under';
+const UNDER_CS = 'Méně než';
 
 // "12 tháng", "1-3 tuần", "7 ngày", "12 months": a count or a range, a unit.
 // Counts are bounded and the pieces are linear, so no backtracking blow-up.
@@ -66,16 +99,22 @@ const NO_TERM_RE =
 function countText(raw: string, loc: 'en' | 'cs'): string {
   const n = Number(raw.replace(',', '.'));
   if (!Number.isFinite(n)) return raw;
-  return n.toLocaleString(loc === 'en' ? 'en-US' : 'cs-CZ', {
-    maximumFractionDigits: 2,
-  });
+  const safeN = normalizeZero(n);
+  return safeN.toLocaleString(
+    loc === 'en' ? 'en-US' : 'cs-CZ',
+    MAX_FRACTION_2_OPTS
+  );
 }
 
 function unitText(unit: Unit, count: number, loc: 'en' | 'cs'): string {
-  const forms = UNIT_FORMS[unit];
-  if (loc === 'en') return count === 1 ? forms.en[0] : forms.en[1];
-  if (count === 1) return forms.cs[0];
-  if (Number.isInteger(count) && count >= 2 && count <= 4) return forms.cs[1];
+  const forms = UNIT_FORMS.get(unit);
+  if (!forms) return '';
+  const safeCount = normalizeZero(count);
+  if (loc === 'en') return safeCount === 1 ? forms.en[0] : forms.en[1];
+  if (safeCount === 1) return forms.cs[0];
+  if (Number.isInteger(safeCount) && safeCount >= 2 && safeCount <= 4) {
+    return forms.cs[1];
+  }
   return forms.cs[2];
 }
 
@@ -86,7 +125,7 @@ function countUnit(
   loc: 'en' | 'cs',
   sep: string = loc === 'cs' ? '\u00a0' : ' '
 ): string | null {
-  const unit = UNIT_BY_WORD[word.toLowerCase()];
+  const unit = UNIT_BY_WORD.get(word.toLowerCase());
   if (!unit) return null;
   const last = Number((end ?? start).replace(',', '.'));
   if (!Number.isFinite(last)) return null;
@@ -112,19 +151,22 @@ export function localizeBankTenorLabel(
   label: string,
   locale?: string | null
 ): string | null {
+  if (typeof label !== 'string') return null;
   const loc = pageLocale(locale);
   if (!loc) return null;
-  const text = label.trim().replace(/\s+/g, ' ');
+  const text = sanitizeLoneSurrogates(label).trim().replace(WHITESPACE_RE, ' ');
   if (!text || text.length > 64) return null;
-  if (NO_TERM_RE.test(text)) return NO_TERM[loc];
+  if (NO_TERM_RE.test(text)) return loc === 'en' ? NO_TERM_EN : NO_TERM_CS;
   const under = UNDER_RE.exec(text);
   if (under?.[1] && under[2]) {
     const body = countUnit(under[1], undefined, under[2], loc);
-    return body ? `${UNDER[loc]} ${body}` : null;
+    if (!body) return null;
+    return `${loc === 'en' ? UNDER_EN : UNDER_CS} ${body}`;
   }
   const tenor = TENOR_RE.exec(text);
-  if (tenor?.[1] && tenor[3])
+  if (tenor?.[1] && tenor[3]) {
     return countUnit(tenor[1], tenor[2], tenor[3], loc);
+  }
   return null;
 }
 
@@ -132,34 +174,38 @@ export function localizeBankTenorLabel(
 // before a product's own name (`Tiết kiệm An Sinh`) is not one: that name stays
 // as stored. A phrase ends at a
 // letter boundary, so a longer word is never cut.
-const PHRASES: ReadonlyArray<
-  readonly [RegExp, Readonly<Record<'en' | 'cs', string>>]
-> = [
+const PHRASES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [
     /(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}tại\s{1,3}quầy(?![\p{L}\d])/giu,
-    { en: 'Over-the-counter savings', cs: 'Spoření na pobočce' },
+    'Over-the-counter savings',
+    'Spoření na pobočce',
   ],
   [
     /(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}(?:trực\s{1,3}tuyến|online)(?![\p{L}\d])/giu,
-    { en: 'Online savings', cs: 'Online spoření' },
+    'Online savings',
+    'Online spoření',
   ],
   [
     /(?<![\p{L}\d])tiết\s{1,3}kiệm\s{1,3}VND(?![\p{L}\d])/giu,
-    { en: 'VND Savings', cs: 'Spoření VND' },
+    'VND Savings',
+    'Spoření VND',
   ],
   [
     /(?<![\p{L}\d])tiết\s{1,3}kiệm(?=\s{0,3}(?:$|\d|\())/giu,
-    { en: 'Savings', cs: 'Spoření' },
+    'Savings',
+    'Spoření',
   ],
   [
     /(?<![\p{L}\d])tại\s{1,3}quầy(?![\p{L}\d])/giu,
-    { en: 'Over-the-counter', cs: 'Na pobočce' },
+    'Over-the-counter',
+    'Na pobočce',
   ],
+  [/(?<![\p{L}\d])trực\s{1,3}tuyến(?![\p{L}\d])/giu, 'Online', 'Online'],
   [
-    /(?<![\p{L}\d])trực\s{1,3}tuyến(?![\p{L}\d])/giu,
-    { en: 'Online', cs: 'Online' },
+    /(?<![\p{L}\d])không\s{1,3}kỳ\s{1,3}hạn(?![\p{L}\d])/giu,
+    NO_TERM_EN,
+    NO_TERM_CS,
   ],
-  [/(?<![\p{L}\d])không\s{1,3}kỳ\s{1,3}hạn(?![\p{L}\d])/giu, NO_TERM],
 ];
 
 const INLINE_TENOR_RE = new RegExp(
@@ -184,14 +230,19 @@ export function localizeBankSavingsText(
   text: string,
   locale?: string | null
 ): string {
+  if (typeof text !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(text);
   const loc = pageLocale(locale);
-  if (!loc || !text) return text;
-  let out = text.normalize('NFC');
-  for (const [pattern, map] of PHRASES) out = out.replace(pattern, map[loc]);
+  if (!loc || !clean) return clean;
+  let out = clean.normalize('NFC');
+  for (let i = 0; i < PHRASES.length; i += 1) {
+    const [pattern, enText, csText] = PHRASES[i]!;
+    out = out.replace(pattern, loc === 'en' ? enText : csText);
+  }
   out = out.replace(
     INLINE_TENOR_RE,
     (whole: string, start: string, end: string | undefined, word: string) =>
       countUnit(start, end, word, loc, ' ') ?? whole
   );
-  return VI_LETTER_RE.test(out) ? text : out;
+  return VI_LETTER_RE.test(out) ? clean : out;
 }

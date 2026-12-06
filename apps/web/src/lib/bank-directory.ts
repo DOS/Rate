@@ -22,10 +22,25 @@ const BANK_COUNT_CHUNK_SIZE = 20;
 const BANK_SOURCE_CHUNK_SIZE = 100;
 const BANK_REL_PAGE_SIZE = 1000;
 const BANK_REL_MAX_PAGES = 20;
+const MAX_BANK_SLUGS_BATCH = 250;
 const BANK_PRODUCT_SOURCE_CATEGORIES = [
   'credit-cards',
   'bank-savings',
 ] as const;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const MISSING_SCHEMA_MESSAGE_RE =
+  /could not find the function|schema cache|does not exist/i;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 export interface BankDirectoryQuery {
   select: (columns: string) => BankDirectoryQuery;
@@ -50,44 +65,133 @@ export interface BankDirectoryClient {
   from: (table: string) => BankDirectoryQuery;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
   return proto === Object.prototype || proto === null;
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown): unknown[] {
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
     }
   }
   return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return sanitizeLoneSurrogates(err.message);
+    }
+    return typeof err === 'string'
+      ? sanitizeLoneSurrogates(err)
+      : sanitizeLoneSurrogates(String(err));
+  } catch {
+    return '';
+  }
 }
 
 function resolveClientMethod<T extends (...args: never[]) => unknown>(
   target: object,
   methodName: 'rpc' | 'from'
 ): T | null {
-  let cur: object | null = target;
-  while (cur && cur !== Object.prototype) {
-    if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
-      const fn = (cur as Record<string, unknown>)[methodName];
-      return typeof fn === 'function' ? (fn as T) : null;
+  try {
+    let cur: object | null = target;
+    let depth = 0;
+    while (cur && cur !== Object.prototype && depth < 16) {
+      if (Object.hasOwn(cur, methodName)) {
+        const fn = (cur as Record<string, unknown>)[methodName];
+        return typeof fn === 'function' ? (fn as T) : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
     }
-    cur = Object.getPrototypeOf(cur);
+  } catch {
+    return null;
   }
   return null;
 }
@@ -96,7 +200,7 @@ function wrapBankClient(candidate: unknown): BankDirectoryClient | null {
   if (
     typeof candidate !== 'object' ||
     candidate === null ||
-    Array.isArray(candidate)
+    safeIsArray(candidate)
   ) {
     return null;
   }
@@ -160,33 +264,69 @@ function readErrorDetails(error: unknown): {
   message: string | undefined;
   status: unknown;
 } {
-  if (!isPlainRecord(error)) {
+  if (isPlainRecord(error)) {
+    const rawMessage = ownProp(error, 'message');
+    return {
+      code: ownProp(error, 'code'),
+      message:
+        typeof rawMessage === 'string'
+          ? sanitizeLoneSurrogates(rawMessage)
+          : undefined,
+      status: ownProp(error, 'status'),
+    };
+  }
+  if (typeof error === 'string') {
+    const clean = sanitizeLoneSurrogates(error);
     return {
       code: undefined,
-      message:
-        typeof error === 'string' && error.length > 0 ? error : undefined,
+      message: clean.length > 0 ? clean : undefined,
       status: undefined,
     };
   }
-  const rawMessage = ownProp(error, 'message');
-  return {
-    code: ownProp(error, 'code'),
-    message: typeof rawMessage === 'string' ? rawMessage : undefined,
-    status: ownProp(error, 'status'),
-  };
+  let isErrorInstance = false;
+  try {
+    isErrorInstance = error instanceof Error;
+  } catch {
+    isErrorInstance = false;
+  }
+  if (isErrorInstance) {
+    const errObj = error as Error;
+    let code: unknown;
+    let status: unknown;
+    try {
+      code = Object.hasOwn(errObj, 'code')
+        ? (errObj as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      code = undefined;
+    }
+    try {
+      status = Object.hasOwn(errObj, 'status')
+        ? (errObj as unknown as Record<string, unknown>).status
+        : undefined;
+    } catch {
+      status = undefined;
+    }
+    const msg = safeErrorMessage(errObj);
+    return {
+      code,
+      message: msg.length > 0 ? msg : undefined,
+      status,
+    };
+  }
+  return { code: undefined, message: undefined, status: undefined };
 }
 
 function isMissingBankRpcOrSchemaError(error: unknown): boolean {
-  if (!isPlainRecord(error)) return false;
+  if (isPlainRecord(error) && isItemRelationsMissingSchemaError(error)) {
+    return true;
+  }
   const { code, message, status } = readErrorDetails(error);
-  if (isItemRelationsMissingSchemaError({ code })) {
+  if (typeof code === 'string' && isItemRelationsMissingSchemaError({ code })) {
     return true;
   }
   if (status === 404) return true;
-  if (
-    typeof message === 'string' &&
-    /could not find the function|schema cache|does not exist/i.test(message)
-  ) {
+  if (typeof message === 'string' && MISSING_SCHEMA_MESSAGE_RE.test(message)) {
     return true;
   }
   return false;
@@ -214,14 +354,23 @@ function throwOrIgnoreMissingSchema(
 }
 
 function parseFacetCount(rawCountField: unknown): number | null {
-  const rawCount =
-    typeof rawCountField === 'number'
-      ? rawCountField
-      : typeof rawCountField === 'string' && rawCountField.trim() !== ''
-        ? Number(rawCountField.trim())
-        : Number.NaN;
+  let rawCount = Number.NaN;
+  if (typeof rawCountField === 'number') {
+    rawCount = rawCountField;
+  } else if (typeof rawCountField === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(rawCountField)) return null;
+    const trimmed = rawCountField.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      NON_DECIMAL_PREFIX_RE.test(trimmed)
+    ) {
+      return null;
+    }
+    rawCount = Number(trimmed);
+  }
   if (!Number.isFinite(rawCount) || rawCount <= 0) return null;
-  const floored = Math.floor(rawCount);
+  const floored = normalizeZero(Math.floor(rawCount));
   return floored > 0 ? floored : null;
 }
 
@@ -230,9 +379,11 @@ function parseFacetCount(rawCountField: unknown): number | null {
  * ordered facets with positive counts.
  */
 export function normalizeBankTypeFacets(raw: unknown): BankTypeFacet[] {
-  if (!Array.isArray(raw)) return [];
+  const rows = readOwnArrayItems(raw);
+  if (rows.length === 0) return [];
   const countsByType = new Map<BankTypeCode, number>();
-  for (const row of denseArrayElements(raw)) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
     if (!isPlainRecord(row)) continue;
     const cleanType = sanitizeBankType(ownProp(row, 'bank_type'));
     if (!cleanType) continue;
@@ -244,19 +395,27 @@ export function normalizeBankTypeFacets(raw: unknown): BankTypeFacet[] {
       Math.max(countsByType.get(cleanType) ?? 0, safeCount)
     );
   }
-  return BANK_TYPE_CODES.filter((code) => countsByType.has(code)).map(
-    (code) => ({
-      bank_type: code,
-      bank_count: countsByType.get(code)!,
-    })
-  );
+  const out: BankTypeFacet[] = [];
+  for (let i = 0; i < BANK_TYPE_CODES.length; i += 1) {
+    const code = BANK_TYPE_CODES[i]!;
+    const count = countsByType.get(code);
+    if (count !== undefined) {
+      appendItem(out, {
+        bank_type: code,
+        bank_count: count,
+      });
+    }
+  }
+  return out;
 }
 
 function normalizeUuidList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
+  const entries = readOwnArrayItems(raw);
+  if (entries.length === 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const entry of denseArrayElements(raw)) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
     const candidate =
       typeof entry === 'string'
         ? entry
@@ -266,7 +425,7 @@ function normalizeUuidList(raw: unknown): string[] {
     const id = sanitizeRelationUuid(candidate);
     if (id && !seen.has(id)) {
       seen.add(id);
-      out.push(id);
+      appendItem(out, id);
     }
   }
   return out;
@@ -325,16 +484,26 @@ export async function getBankItemIdsByType(
   return normalizeUuidList(data);
 }
 
-function collectValidBankSlugs(bankSlugs: unknown): string[] {
-  if (!Array.isArray(bankSlugs)) return [];
-  const slugSet = new Set<string>();
-  for (const rawSlug of denseArrayElements(bankSlugs)) {
-    const clean = sanitizeRelationSlug(rawSlug);
-    if (clean) {
-      slugSet.add(clean);
+function extractCleanBankSlugs(bankSlugs: unknown, sort: boolean): string[] {
+  const ownItems = readOwnArrayItems(bankSlugs);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < ownItems.length; i += 1) {
+    const clean = sanitizeRelationSlug(ownItems[i]);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    appendItem(out, clean);
+    if (!sort && out.length >= MAX_BANK_SLUGS_BATCH) {
+      break;
     }
   }
-  return Array.from(slugSet);
+  if (sort) {
+    out.sort();
+    if (out.length > MAX_BANK_SLUGS_BATCH) {
+      return out.slice(0, MAX_BANK_SLUGS_BATCH);
+    }
+  }
+  return out;
 }
 
 /**
@@ -346,7 +515,10 @@ export async function getBankProductCountsBatch(
   bankSlugs: readonly string[],
   deps?: { readonly client?: BankDirectoryClient }
 ): Promise<Record<string, number>> {
-  const cleanSlugs = collectValidBankSlugs(bankSlugs).slice(0, 250);
+  if (!safeIsArray(bankSlugs)) {
+    return emptyNullProtoRecord();
+  }
+  const cleanSlugs = extractCleanBankSlugs(bankSlugs, false);
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
@@ -372,12 +544,16 @@ export async function getBankProductCountsBatch(
 
   let banksCategoryId: string | null = null;
   const allowedProductCategoryIds = new Set<string>();
-  for (const row of denseArrayElements(catRows)) {
+  const categoryRows = readOwnArrayItems(catRows);
+  for (let i = 0; i < categoryRows.length; i += 1) {
+    const row = categoryRows[i];
     if (!isPlainRecord(row)) continue;
     const id = sanitizeRelationUuid(ownProp(row, 'id'));
     const rawSlug = ownProp(row, 'slug');
     const slug =
-      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+      typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
+        ? rawSlug.trim().toLowerCase()
+        : '';
     if (!id || !slug) continue;
     if (slug === 'banks') {
       banksCategoryId = id;
@@ -411,7 +587,9 @@ export async function getBankProductCountsBatch(
       return emptyNullProtoRecord();
     }
 
-    for (const row of denseArrayElements(data)) {
+    const itemRows = readOwnArrayItems(data);
+    for (let r = 0; r < itemRows.length; r += 1) {
+      const row = itemRows[r];
       if (!isPlainRecord(row)) continue;
       const id = sanitizeRelationUuid(ownProp(row, 'id'));
       const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
@@ -421,7 +599,10 @@ export async function getBankProductCountsBatch(
     }
   }
 
-  const bankItemIds = Array.from(itemIdToSlug.keys());
+  const bankItemIds: string[] = [];
+  for (const id of itemIdToSlug.keys()) {
+    appendItem(bankItemIds, id);
+  }
   if (bankItemIds.length === 0) return emptyNullProtoRecord();
 
   const productsByBank = new Map<string, Set<string>>();
@@ -452,8 +633,9 @@ export async function getBankProductCountsBatch(
         return emptyNullProtoRecord();
       }
 
-      const rawRows = Array.isArray(data) ? data : [];
-      for (const row of denseArrayElements(rawRows)) {
+      const rows = readOwnArrayItems(data);
+      for (let r = 0; r < rows.length; r += 1) {
+        const row = rows[r];
         if (!isPlainRecord(row)) continue;
         const rawRelType = ownProp(row, 'relation_type');
         if (rawRelType !== undefined && rawRelType !== 'issued_by') {
@@ -471,15 +653,21 @@ export async function getBankProductCountsBatch(
         allSourceIds.add(sourceId);
       }
 
-      if (rawRows.length < BANK_REL_PAGE_SIZE) break;
+      if (rows.length < BANK_REL_PAGE_SIZE) break;
     }
   }
 
   if (allSourceIds.size === 0) return emptyNullProtoRecord();
 
   const publishedSourceIds = new Set<string>();
-  const candidateSources = Array.from(allSourceIds);
-  const allowedCategoryIdList = Array.from(allowedProductCategoryIds);
+  const candidateSources: string[] = [];
+  for (const sourceId of allSourceIds) {
+    appendItem(candidateSources, sourceId);
+  }
+  const allowedCategoryIdList: string[] = [];
+  for (const catId of allowedProductCategoryIds) {
+    appendItem(allowedCategoryIdList, catId);
+  }
   for (let i = 0; i < candidateSources.length; i += BANK_SOURCE_CHUNK_SIZE) {
     const sourceChunk = candidateSources.slice(i, i + BANK_SOURCE_CHUNK_SIZE);
     const { data, error, hasError } = readDbResponse(
@@ -500,7 +688,9 @@ export async function getBankProductCountsBatch(
       return emptyNullProtoRecord();
     }
 
-    for (const row of denseArrayElements(data)) {
+    const sourceRows = readOwnArrayItems(data);
+    for (let r = 0; r < sourceRows.length; r += 1) {
+      const row = sourceRows[r];
       if (!isPlainRecord(row)) continue;
       const sourceId = sanitizeRelationUuid(ownProp(row, 'id'));
       const sourceCatId = sanitizeRelationUuid(ownProp(row, 'category_id'));
@@ -531,12 +721,7 @@ export async function getBankProductCountsBatch(
 
   const counts = emptyNullProtoRecord();
   for (const [slug, count] of countBySlug.entries()) {
-    Object.defineProperty(counts, slug, {
-      value: count,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwnProperty(counts, slug, count);
   }
   return counts;
 }
@@ -554,7 +739,7 @@ function withSafeBankCache<TArgs extends unknown[], TResult>(
     try {
       return await cachedFn(...args);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorMessage(err);
       if (
         msg.includes('incrementalCache') ||
         msg.includes('Invariant: incrementalCache missing') ||
@@ -590,7 +775,10 @@ const _getCachedBankProductCountsBatch = cache((sortedCsv: string) =>
 export function getCachedBankProductCountsBatch(
   bankSlugs: readonly string[]
 ): Promise<Record<string, number>> {
-  const cleanSorted = collectValidBankSlugs(bankSlugs).sort().slice(0, 250);
+  if (!safeIsArray(bankSlugs)) {
+    return Promise.resolve(emptyNullProtoRecord());
+  }
+  const cleanSorted = extractCleanBankSlugs(bankSlugs, true);
   if (cleanSorted.length === 0) return Promise.resolve(emptyNullProtoRecord());
   return _getCachedBankProductCountsBatch(cleanSorted.join(','));
 }

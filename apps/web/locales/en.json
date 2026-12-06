@@ -63,7 +63,9 @@
       "banks": "Banks",
       "bank-branches": "Bank branches",
       "hosting-providers": "Hosting providers",
-      "telecom-providers": "Telecom providers"
+      "telecom-providers": "Telecom providers",
+      "hospitals-clinics": "Hospitals & clinics",
+      "schools": "Schools"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -122,7 +124,9 @@
         "banks": "Banks",
         "bank-branches": "Bank branches & offices",
         "hosting-providers": "Hosting & cloud providers",
-        "telecom-providers": "Telecom & ISP providers"
+        "telecom-providers": "Telecom & ISP providers",
+        "hospitals-clinics": "Hospitals & clinics",
+        "schools": "Schools"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -526,7 +530,11 @@
     "catHostingProvidersUnit": "providers",
     "catTelecomProviders": "Telecom & ISP providers",
     "catTelecomProvidersUnit": "providers",
-    "breadcrumbAriaLabel": "Breadcrumb"
+    "breadcrumbAriaLabel": "Breadcrumb",
+    "catHospitalsClinics": "Hospitals & clinics",
+    "catHospitalsClinicsUnit": "facilities",
+    "catSchools": "Schools",
+    "catSchoolsUnit": "schools"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -726,7 +734,11 @@
     "tabHostingProviders": "Hosting providers",
     "catTelecomProviders": "Telecom & ISP",
     "tabTelecomProviders": "Telecom providers",
-    "breadcrumbAriaLabel": "Breadcrumb"
+    "breadcrumbAriaLabel": "Breadcrumb",
+    "catHospitalsClinics": "Hospitals & clinics",
+    "tabHospitalsClinics": "Hospitals & clinics",
+    "catSchools": "Schools",
+    "tabSchools": "Schools"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -2051,7 +2063,9 @@
     "catDescBanks": "Compare banks in Vietnam by safety, digital banking app, fee transparency, and issued products",
     "catDescBankBranches": "Compare bank branches and transaction offices by service quality, queue speed, 24/7 ATM/CDM, and location",
     "catDescHostingProviders": "Compare hosting, VPS & cloud providers by uptime SLA, infrastructure performance, 24/7 support, and security",
-    "catDescTelecomProviders": "Compare telecom & ISP carriers by network speed, infrastructure coverage, support, and pricing transparency"
+    "catDescTelecomProviders": "Compare telecom & ISP carriers by network speed, infrastructure coverage, support, and pricing transparency",
+    "catDescHospitalsClinics": "Compare hospitals and clinics by medical expertise, hygiene, wait time, staff attitude, and cost transparency",
+    "catDescSchools": "Compare schools by teaching quality, campus facilities, parent care, curriculum outcomes, and tuition value"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",
@@ -2569,6 +2583,16 @@
         "titleCount": "Telecom & ISP provider rankings ({count, plural, one {# carrier} other {# carriers}}) | Rate.vn",
         "titleDefault": "Telecom & ISP provider rankings in Vietnam | Rate.vn",
         "description": "Compare telecom and ISP carriers by network speed, infrastructure coverage, maintenance support, pricing transparency, and equipment on Rate.vn."
+      },
+      "hospitals-clinics": {
+        "titleCount": "Hospitals & clinics rankings ({count, plural, one {# facility} other {# facilities}}) | Rate.vn",
+        "titleDefault": "Hospitals & clinics rankings in Vietnam | Rate.vn",
+        "description": "Compare hospitals and clinics in Vietnam by medical expertise, facilities and hygiene, wait time, staff attitude, and cost transparency on Rate.vn."
+      },
+      "schools": {
+        "titleCount": "Schools rankings ({count, plural, one {# school} other {# schools}}) | Rate.vn",
+        "titleDefault": "Schools rankings in Vietnam | Rate.vn",
+        "description": "Compare schools in Vietnam from preschool to university by teaching quality, facilities, administration, curriculum outcomes, and tuition value on Rate.vn."
       }
     },
     "sortOptions": {
@@ -3006,6 +3030,20 @@
         "title": "Telecom & ISP providers",
         "subtitle": "Compare network speed, infrastructure coverage, maintenance support, pricing transparency, and equipment",
         "searchPlaceholder": "Search carrier (Viettel Telecom, VNPT, FPT Telecom, MobiFone, Wintel)...",
+        "presets": {},
+        "features": {}
+      },
+      "hospitals-clinics": {
+        "title": "Hospitals & clinics",
+        "subtitle": "Compare medical expertise, facilities and hygiene, wait time, staff attitude, and cost transparency",
+        "searchPlaceholder": "Search hospitals, clinics, specialties, districts...",
+        "presets": {},
+        "features": {}
+      },
+      "schools": {
+        "title": "Schools",
+        "subtitle": "Compare teaching quality, campus facilities, parent communication, curriculum outcomes, and tuition value",
+        "searchPlaceholder": "Search schools, preschools, K-12, international schools, universities...",
         "presets": {},
         "features": {}
       }

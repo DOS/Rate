@@ -29,6 +29,149 @@ export const MAX_TITLE_LENGTH = 65;
 /** The longest meta description a search result shows uncut (DOS/Rate#793). */
 export const MAX_DESCRIPTION_LENGTH = 160;
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const WHITESPACE_GLOBAL_RE = /\s+/g;
+const HAS_WHITESPACE_RE = /\s/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const DANGLING_JOINER_RE = /(?<!\s)\s+(vs|và|-|\+|\||:)$/u;
+const INCH_WORD_RE = /^(?:inch|in)$/iu;
+const LEADING_SLASHES_RE = /^\/+/;
+const HTTP_SCHEME_PREFIX_RE = /^https?:\/\//i;
+const DOT_DOT_SEGMENT_RE = /(?:^|\/)\.\.(?:\/|$)/;
+const IPV4_HOST_RE = /^\d+(?:\.\d+){3}$/;
+const LOCAL_HOST_SUFFIX_RE = /\.(?:local|internal|localhost)$/i;
+const DISALLOWED_OG_SLUG_CHARS_RE = /[\s\p{Cc}\p{Cf}]/u;
+const ALL_ZEROS_RE = /^0+$/;
+const VERSUS_SPLIT_RE = /-vs-/i;
+const PRIVATE_172_HOST_RE = /^172\.(1[6-9]|2\d|3[01])\./;
+const TRAILING_DOTS_RE = /\.+$/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
+
+function readOwnArrayItems(raw: unknown, maxItems?: number): unknown[] {
+  const out: unknown[] = [];
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.floor(maxItems)
+      : Number.POSITIVE_INFINITY;
+  forEachOwnArrayItem(raw, (item) => {
+    appendItem(out, item);
+    if (out.length >= cap) return false;
+  });
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
 /**
  * The first candidate that fits a search result, longest first. When none
  * does, the last one is cut at a word boundary with an ellipsis
@@ -39,24 +182,30 @@ export function fitTitle(
   max: number = MAX_TITLE_LENGTH,
   locale?: string | null
 ): string {
-  if (!Array.isArray(candidates)) return '';
-  const rawMax = typeof max === 'number' ? max : NaN;
+  if (!safeIsArray(candidates)) return '';
+  const rawMax =
+    typeof max === 'number' && Number.isFinite(max)
+      ? normalizeZero(max)
+      : Number.NaN;
   const limit = Number.isFinite(rawMax)
     ? Math.max(1, Math.min(1000, Math.floor(rawMax)))
     : MAX_TITLE_LENGTH;
-  const cleanedCandidates = candidates
-    .slice(0, 50)
-    .map((c) =>
-      typeof c === 'string'
-        ? c
-            .slice(0, 2000)
-            .replace(/\p{Cc}+/gu, ' ')
-            .replace(/\s+/g, (run) => collapseRun(run, locale))
-            .trim()
-        : ''
-    )
-    .filter(Boolean);
-  for (const candidate of cleanedCandidates) {
+  const safeLocale = typeof locale === 'string' ? locale : undefined;
+  const cleanedCandidates: string[] = [];
+  let scanned = 0;
+  forEachOwnArrayItem(candidates, (c) => {
+    scanned += 1;
+    if (typeof c === 'string') {
+      const cleaned = sanitizeLoneSurrogates(c.slice(0, 2000))
+        .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+        .replace(WHITESPACE_GLOBAL_RE, (run) => collapseRun(run, safeLocale))
+        .trim();
+      if (cleaned) appendItem(cleanedCandidates, cleaned);
+    }
+    if (scanned >= 50) return false;
+  });
+  for (let i = 0; i < cleanedCandidates.length; i += 1) {
+    const candidate = cleanedCandidates[i]!;
     if (candidate.length <= limit) return candidate;
   }
   const last = cleanedCandidates[cleanedCandidates.length - 1];
@@ -69,9 +218,11 @@ export function fitTitle(
     cut += ch;
   }
   const space = cut.lastIndexOf(' ');
-  const kept = (space > limit / 2 ? cut.slice(0, space) : cut)
+  const kept = sanitizeLoneSurrogates(
+    space > limit / 2 ? cut.slice(0, space) : cut
+  )
     // No dangling joiner such as "vs" before the ellipsis.
-    .replace(/(?<!\s)\s+(vs|và|-|\+|\||:)$/u, '')
+    .replace(DANGLING_JOINER_RE, '')
     .trimEnd();
   return `${kept}…`;
 }
@@ -96,12 +247,12 @@ const MIN_HEAD_WITH_TAIL = 14;
 const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/u;
 
 function normalizeTitleText(value: string, locale?: string | null): string {
-  return typeof value === 'string'
-    ? value
-        .replace(/\p{Cc}+/gu, ' ')
-        .replace(/\s+/g, (run) => collapseRun(run, locale))
-        .trim()
-    : '';
+  if (typeof value !== 'string') return '';
+  const safeLocale = typeof locale === 'string' ? locale : undefined;
+  return sanitizeLoneSurrogates(value)
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(WHITESPACE_GLOBAL_RE, (run) => collapseRun(run, safeLocale))
+    .trim();
 }
 
 function stripGenericNamePrefix(clean: string): string {
@@ -174,48 +325,61 @@ export function shortenName(
   locale?: string | null
 ): string {
   const clean = normalizeTitleText(name, locale);
-  const limit = Number.isFinite(max) ? Math.max(1, Math.floor(max)) : 0;
+  const rawMax =
+    typeof max === 'number' && Number.isFinite(max)
+      ? normalizeZero(max)
+      : Number.NaN;
+  const limit = Number.isFinite(rawMax) ? Math.max(1, Math.floor(rawMax)) : 0;
   if (clean.length <= limit) return clean;
   const base = stripGenericNamePrefix(clean);
   if (base.length <= limit) return base;
 
   const tokens = base.split(' ');
-  const tail: string[] = [];
-  while (tokens.length > 2 && tail.length < 3) {
-    const last = tokens[tokens.length - 1]!;
+  let tokenCount = tokens.length;
+  let tailCount = 0;
+  while (tokenCount > 2 && tailCount < 3) {
+    const last = tokens[tokenCount - 1]!;
+    const firstTail = tailCount > 0 ? tokens[tokenCount] : undefined;
     // A bare number counts only as the size of the unit word after it ("14" before "inch").
     const sizeOfUnit =
       BARE_NUMBER_RE.test(last) &&
-      tail[0] !== undefined &&
-      /^(?:inch|in)$/iu.test(tail[0]);
+      firstTail !== undefined &&
+      INCH_WORD_RE.test(firstTail);
     if (!VARIANT_UNIT_TOKEN_RE.test(last) && !sizeOfUnit) break;
-    tail.unshift(tokens.pop()!);
+    tokenCount -= 1;
+    tailCount += 1;
   }
-  let tailText = tail.join(' ');
+  let tailText =
+    tailCount > 0
+      ? tokens.slice(tokenCount, tokenCount + tailCount).join(' ')
+      : '';
   let headBudget = limit - (tailText ? tailText.length + 2 : 1);
   // A tail that leaves the head too little room loses its last tokens (the storage after the
   // screen size), so "14 inch" still tells "… 14 inch 36GB/2TB" from "… 16 inch 36GB/2TB".
-  while (tail.length > 1 && headBudget < MIN_HEAD_WITH_TAIL) {
-    tail.pop();
-    tailText = tail.join(' ');
+  while (tailCount > 1 && headBudget < MIN_HEAD_WITH_TAIL) {
+    tailCount -= 1;
+    tailText = tokens.slice(tokenCount, tokenCount + tailCount).join(' ');
     headBudget = limit - (tailText.length + 2);
   }
   if (headBudget < 8) {
     // No room for both: the head, the name, wins.
-    tokens.push(...tail);
+    tokenCount += tailCount;
+    tailCount = 0;
     tailText = '';
     headBudget = limit - 1;
   }
+  const headTokens = tokens.slice(0, tokenCount);
   let head = '';
   let greedyCount = 0;
-  for (const token of tokens) {
+  for (let i = 0; i < headTokens.length; i += 1) {
+    const token = headTokens[i]!;
     const next = head ? `${head} ${token}` : token;
     if (next.length > headBudget) break;
     head = next;
     greedyCount += 1;
   }
   const middleElided = tryMiddleElideVariant(
-    tokens,
+    headTokens,
     greedyCount,
     tailText,
     limit
@@ -224,7 +388,7 @@ export function shortenName(
 
   if (!head) {
     // One long word: whole code points, as fitTitle cuts.
-    for (const ch of tokens[0] ?? '') {
+    for (const ch of headTokens[0] ?? '') {
       if (head.length + ch.length > headBudget) break;
       head += ch;
     }
@@ -242,26 +406,49 @@ function allocateAndShortenNames(
     items.length,
     max - separator.length * (items.length - 1)
   );
-  const allowed = new Array<number>(items.length).fill(0);
-  let pending = items.map((_, i) => i);
+  const allowed: number[] = [];
+  let pending: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    appendItem(allowed, 0);
+    appendItem(pending, i);
+  }
   while (pending.length > 0) {
     const share = Math.floor(remaining / pending.length);
-    const small = pending.filter((i) => items[i]!.length <= share);
+    const small: number[] = [];
+    const smallSet = new Set<number>();
+    for (let idx = 0; idx < pending.length; idx += 1) {
+      const i = pending[idx]!;
+      if (items[i]!.length <= share) {
+        appendItem(small, i);
+        smallSet.add(i);
+      }
+    }
     if (small.length === 0) {
       let extra = remaining - share * pending.length;
-      for (const i of pending) {
-        allowed[i] = share + (extra > 0 ? 1 : 0);
+      for (let idx = 0; idx < pending.length; idx += 1) {
+        const i = pending[idx]!;
+        setOwnProperty(allowed, i, share + (extra > 0 ? 1 : 0));
         if (extra > 0) extra -= 1;
       }
       break;
     }
-    for (const i of small) {
-      allowed[i] = items[i]!.length;
+    for (let idx = 0; idx < small.length; idx += 1) {
+      const i = small[idx]!;
+      setOwnProperty(allowed, i, items[i]!.length);
       remaining -= items[i]!.length;
     }
-    pending = pending.filter((i) => !small.includes(i));
+    const nextPending: number[] = [];
+    for (let idx = 0; idx < pending.length; idx += 1) {
+      const i = pending[idx]!;
+      if (!smallSet.has(i)) appendItem(nextPending, i);
+    }
+    pending = nextPending;
   }
-  return items.map((name, i) => shortenName(name, allowed[i]!, locale));
+  const shortened: string[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    appendItem(shortened, shortenName(items[i]!, allowed[i]!, locale));
+  }
+  return shortened;
 }
 
 function distinctSideCount(
@@ -306,7 +493,7 @@ function countSharedPrefixTokens(
       BARE_NUMBER_RE.test(tokensB[common - 1]!) ||
       (common < tokensB.length &&
         BARE_NUMBER_RE.test(tokensB[common]!) &&
-        !/^(?:inch|in)$/iu.test(tokensB[common + 1] ?? '') &&
+        !INCH_WORD_RE.test(tokensB[common + 1] ?? '') &&
         VARIANT_TIER_TOKEN_RE.test(tokensB[common - 1]!)) ||
       (common < tokensB.length &&
         VARIANT_TIER_TOKEN_RE.test(tokensB[common]!) &&
@@ -328,58 +515,90 @@ export function fitNamesTitle(
   max: number = MAX_TITLE_LENGTH,
   locale?: string | null
 ): string {
+  if (!safeIsArray(names)) return '';
   const separator = ' vs ';
-  const clean = names
-    .slice(0, 8)
-    .map((n) => shortenName(n, 1000, locale))
-    .filter(Boolean);
+  const limit =
+    typeof max === 'number' && Number.isFinite(max)
+      ? Math.max(1, Math.floor(normalizeZero(max)))
+      : MAX_TITLE_LENGTH;
+  const clean: string[] = [];
+  let scanned = 0;
+  forEachOwnArrayItem(names, (raw) => {
+    scanned += 1;
+    if (typeof raw === 'string') {
+      const shortened = shortenName(raw, 1000, locale);
+      if (shortened) appendItem(clean, shortened);
+    }
+    if (scanned >= 8) return false;
+  });
   if (clean.length === 0) return '';
-  if (clean.join(separator).length <= max) return clean.join(separator);
+  if (clean.join(separator).length <= limit) return clean.join(separator);
 
-  const working = clean.map((n) => stripGenericNamePrefix(n));
-  if (working.join(separator).length <= max) return working.join(separator);
+  const working: string[] = [];
+  const brandStripped: boolean[] = [];
+  for (let i = 0; i < clean.length; i += 1) {
+    appendItem(working, stripGenericNamePrefix(clean[i]!));
+    appendItem(brandStripped, false);
+  }
+  if (working.join(separator).length <= limit) return working.join(separator);
 
   const brand0 = working[0]!.split(' ')[0] ?? '';
-  const brandStripped = new Array<boolean>(working.length).fill(false);
   if (brand0) {
     const brand0Lower = brand0.toLowerCase();
-    for (let i = 1; i < working.length; i++) {
+    for (let i = 1; i < working.length; i += 1) {
       const parts = working[i]!.split(' ');
       if (parts.length >= 3 && parts[0]!.toLowerCase() === brand0Lower) {
-        working[i] = parts.slice(1).join(' ');
-        brandStripped[i] = true;
+        setOwnProperty(working, i, parts.slice(1).join(' '));
+        setOwnProperty(brandStripped, i, true);
       }
     }
   }
-  if (working.join(separator).length <= max) return working.join(separator);
+  if (working.join(separator).length <= limit) return working.join(separator);
 
   const baseDistinct = distinctSideCount(working, brand0, brandStripped);
-  const withoutGpu = working.map((n) =>
-    n.replace(GPU_CORE_COUNT_RE, '').replace(/\s+/g, ' ').trim()
-  );
-  if (distinctSideCount(withoutGpu, brand0, brandStripped) === baseDistinct) {
-    for (let i = 0; i < working.length; i++) working[i] = withoutGpu[i]!;
+  const withoutGpu: string[] = [];
+  for (let i = 0; i < working.length; i += 1) {
+    appendItem(
+      withoutGpu,
+      working[i]!.replace(GPU_CORE_COUNT_RE, '')
+        .replace(WHITESPACE_GLOBAL_RE, ' ')
+        .trim()
+    );
   }
-  if (working.join(separator).length <= max) return working.join(separator);
+  if (distinctSideCount(withoutGpu, brand0, brandStripped) === baseDistinct) {
+    for (let i = 0; i < working.length; i += 1) {
+      setOwnProperty(working, i, withoutGpu[i]!);
+    }
+  }
+  if (working.join(separator).length <= limit) return working.join(separator);
 
-  const withoutTrailingStorage = working.map(stripTrailingStorageAfterSize);
+  const withoutTrailingStorage: string[] = [];
+  for (let i = 0; i < working.length; i += 1) {
+    appendItem(
+      withoutTrailingStorage,
+      stripTrailingStorageAfterSize(working[i]!)
+    );
+  }
   if (
     distinctSideCount(withoutTrailingStorage, brand0, brandStripped) ===
     baseDistinct
   ) {
-    for (let i = 0; i < working.length; i++) {
-      working[i] = withoutTrailingStorage[i]!;
+    for (let i = 0; i < working.length; i += 1) {
+      setOwnProperty(working, i, withoutTrailingStorage[i]!);
     }
   }
-  if (working.join(separator).length <= max) return working.join(separator);
+  if (working.join(separator).length <= limit) return working.join(separator);
 
-  const direct = allocateAndShortenNames(working, max, separator, locale);
+  const direct = allocateAndShortenNames(working, limit, separator, locale);
   if (working.length < 2) return direct.join(separator);
 
-  const collapsed = [...working];
+  const collapsed: string[] = [];
+  for (let i = 0; i < working.length; i += 1) {
+    appendItem(collapsed, working[i]!);
+  }
   const keptTailTokens = new Map<number, readonly string[]>();
   const tokens0All = working[0]!.split(' ');
-  for (let i = 1; i < working.length; i++) {
+  for (let i = 1; i < working.length; i += 1) {
     const tokens0 = brandStripped[i] ? tokens0All.slice(1) : tokens0All;
     const tokensI = working[i]!.split(' ');
     const common = countSharedPrefixTokens(tokens0, tokensI);
@@ -389,7 +608,7 @@ export function fitNamesTitle(
       tokensI.length - common >= 2
     ) {
       const tailSlice = tokensI.slice(common);
-      collapsed[i] = `… ${tailSlice.join(' ')}`;
+      setOwnProperty(collapsed, i, `… ${tailSlice.join(' ')}`);
       keptTailTokens.set(i, tailSlice);
     }
   }
@@ -397,25 +616,38 @@ export function fitNamesTitle(
 
   const withPrefixCollapsed = allocateAndShortenNames(
     collapsed,
-    max,
+    limit,
     separator,
     locale
   );
-  const collapsedClean = Array.from(keptTailTokens.keys()).every(
-    (i) => !withPrefixCollapsed[i]!.startsWith('……')
-  );
-  const directLostDistinction =
-    collapsedClean &&
-    (distinctSideCount(direct, brand0, brandStripped) < baseDistinct ||
-      Array.from(keptTailTokens.entries()).some(([i, tailSlice]) => {
-        const dTokens = new Set(direct[i]!.toLowerCase().split(' '));
+  let collapsedClean = true;
+  for (const idx of keptTailTokens.keys()) {
+    if (withPrefixCollapsed[idx]!.startsWith('……')) {
+      collapsedClean = false;
+      break;
+    }
+  }
+  let directLostDistinction = false;
+  if (collapsedClean) {
+    if (distinctSideCount(direct, brand0, brandStripped) < baseDistinct) {
+      directLostDistinction = true;
+    } else {
+      for (const [idx, tailSlice] of keptTailTokens.entries()) {
+        const dTokens = new Set(direct[idx]!.toLowerCase().split(' '));
         const cTokens = new Set(
-          withPrefixCollapsed[i]!.toLowerCase().split(' ')
+          withPrefixCollapsed[idx]!.toLowerCase().split(' ')
         );
-        return tailSlice.some(
-          (t) => cTokens.has(t.toLowerCase()) && !dTokens.has(t.toLowerCase())
-        );
-      }));
+        for (let tIdx = 0; tIdx < tailSlice.length; tIdx += 1) {
+          const lower = tailSlice[tIdx]!.toLowerCase();
+          if (cTokens.has(lower) && !dTokens.has(lower)) {
+            directLostDistinction = true;
+            break;
+          }
+        }
+        if (directLostDistinction) break;
+      }
+    }
+  }
 
   return (directLostDistinction ? withPrefixCollapsed : direct).join(separator);
 }
@@ -458,9 +690,16 @@ export interface EntityMetadataTitles {
 export function resolveEntityMetadataTitles(
   input: EntityMetadataTitleInput
 ): EntityMetadataTitles {
-  const locale = input.locale ?? undefined;
+  if (!isPlainRecord(input)) {
+    return { title: '', openGraphTitle: '' };
+  }
+  const rawLocale = ownProp(input, 'locale');
+  const locale = typeof rawLocale === 'string' ? rawLocale : undefined;
+  const rawPlaceTitle = ownProp(input, 'placeTitle');
   const cleanPlaceTitle =
-    typeof input.placeTitle === 'string' ? input.placeTitle.trim() : '';
+    typeof rawPlaceTitle === 'string'
+      ? sanitizeLoneSurrogates(rawPlaceTitle).trim()
+      : '';
   if (cleanPlaceTitle) {
     return {
       title: cleanPlaceTitle,
@@ -469,17 +708,33 @@ export function resolveEntityMetadataTitles(
     };
   }
 
+  const rawCategorySlug = ownProp(input, 'categorySlug');
   const normalizedCategorySlug =
-    typeof input.categorySlug === 'string'
-      ? input.categorySlug.replace(/^\/+/, '').trim().toLowerCase()
+    typeof rawCategorySlug === 'string'
+      ? sanitizeLoneSurrogates(rawCategorySlug)
+          .replace(LEADING_SLASHES_RE, '')
+          .trim()
+          .toLowerCase()
       : '';
+  const rawName = ownProp(input, 'name');
+  const safeName =
+    typeof rawName === 'string' ? sanitizeLoneSurrogates(rawName) : '';
+
   if (normalizedCategorySlug === 'chains') {
-    const chainCandidates = [
-      typeof input.chainTitleFull === 'string' ? input.chainTitleFull : '',
-      typeof input.chainTitleShort === 'string' ? input.chainTitleShort : '',
-      `${input.name} | Rate.vn`,
-      shortenName(input.name, MAX_TITLE_LENGTH, locale),
-    ].filter(Boolean);
+    const rawChainTitleFull = ownProp(input, 'chainTitleFull');
+    const rawChainTitleShort = ownProp(input, 'chainTitleShort');
+    const chainCandidates: string[] = [];
+    if (typeof rawChainTitleFull === 'string' && rawChainTitleFull) {
+      appendItem(chainCandidates, rawChainTitleFull);
+    }
+    if (typeof rawChainTitleShort === 'string' && rawChainTitleShort) {
+      appendItem(chainCandidates, rawChainTitleShort);
+    }
+    if (safeName) {
+      appendItem(chainCandidates, `${safeName} | Rate.vn`);
+      const shortened = shortenName(safeName, MAX_TITLE_LENGTH, locale);
+      if (shortened) appendItem(chainCandidates, shortened);
+    }
     const chainTitle = fitTitle(chainCandidates, MAX_TITLE_LENGTH, locale);
     return {
       title: chainTitle,
@@ -488,21 +743,31 @@ export function resolveEntityMetadataTitles(
     };
   }
 
-  const title = fitTitle(
-    [
-      ...(input.hasPrice && Array.isArray(input.priceCandidates)
-        ? input.priceCandidates
-        : []),
-      `${input.name} | Rate.vn`,
-      // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
-      shortenName(input.name, MAX_TITLE_LENGTH, locale),
-    ],
-    undefined,
-    locale
-  );
+  const titleCandidates: string[] = [];
+  if (ownProp(input, 'hasPrice') === true) {
+    const rawPriceCandidates = ownProp(input, 'priceCandidates');
+    forEachOwnArrayItem(rawPriceCandidates, (candidate) => {
+      if (typeof candidate === 'string') {
+        appendItem(titleCandidates, candidate);
+      }
+      if (titleCandidates.length >= 48) return false;
+    });
+  }
+  if (safeName) {
+    appendItem(titleCandidates, `${safeName} | Rate.vn`);
+    // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
+    const shortened = shortenName(safeName, MAX_TITLE_LENGTH, locale);
+    if (shortened) appendItem(titleCandidates, shortened);
+  }
+  const title = fitTitle(titleCandidates, undefined, locale);
+  const rawProductOgTitle = ownProp(input, 'productOgTitle');
+  const openGraphTitle =
+    typeof rawProductOgTitle === 'string'
+      ? sanitizeLoneSurrogates(rawProductOgTitle)
+      : '';
   return {
     title,
-    openGraphTitle: input.productOgTitle,
+    openGraphTitle,
   };
 }
 
@@ -512,8 +777,12 @@ export function resolveEntityMetadataTitles(
  */
 export function absoluteUrl(pathOrUrl: string): string {
   if (typeof pathOrUrl !== 'string') return SITE_URL;
-  const cleaned = pathOrUrl.replace(/\p{Cc}+/gu, '').trim();
-  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return SITE_URL;
+  const cleaned = sanitizeLoneSurrogates(pathOrUrl)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .trim();
+  if (!cleaned || cleaned.length > 2048 || HAS_WHITESPACE_RE.test(cleaned)) {
+    return SITE_URL;
+  }
   if (
     cleaned.startsWith('//') ||
     cleaned.startsWith('/\\') ||
@@ -522,10 +791,10 @@ export function absoluteUrl(pathOrUrl: string): string {
     return SITE_URL;
   }
   try {
-    const isAbsolute = /^https?:\/\//i.test(cleaned);
+    const isAbsolute = HTTP_SCHEME_PREFIX_RE.test(cleaned);
     if (
       !isAbsolute &&
-      (cleaned.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(cleaned))
+      (cleaned.includes('\\') || DOT_DOT_SEGMENT_RE.test(cleaned))
     ) {
       return SITE_URL;
     }
@@ -543,8 +812,8 @@ export function absoluteUrl(pathOrUrl: string): string {
       host.endsWith('.') ||
       host.includes('..') ||
       !host.includes('.') ||
-      /^\d+(?:\.\d+){3}$/.test(host) ||
-      /\.(?:local|internal|localhost)$/i.test(host) ||
+      IPV4_HOST_RE.test(host) ||
+      LOCAL_HOST_SUFFIX_RE.test(host) ||
       Boolean(parsed.port)
     ) {
       return SITE_URL;
@@ -576,26 +845,21 @@ export function siteJsonLd(
   knowsAbout?: readonly string[]
 ) {
   const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
-  const safeDescription =
-    typeof description === 'string'
-      ? description
-          .replace(/\p{Cc}+/gu, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 500)
-      : '';
+  const safeDescription = cleanJsonLdText(description, 500);
   const safeKnowsAbout: string[] = [];
-  if (Array.isArray(knowsAbout)) {
-    for (let i = 0; i < knowsAbout.length; i++) {
-      if (!Object.prototype.hasOwnProperty.call(knowsAbout, i)) continue;
-      let rawEntry: unknown;
-      try {
-        rawEntry = knowsAbout[i];
-      } catch {
-        continue;
-      }
-      const cleanEntry = cleanJsonLdText(rawEntry, 200);
-      if (cleanEntry) safeKnowsAbout.push(cleanEntry);
+  forEachOwnArrayItem(knowsAbout, (rawEntry) => {
+    const cleanEntry = cleanJsonLdText(rawEntry, 200);
+    if (cleanEntry) appendItem(safeKnowsAbout, cleanEntry);
+    if (safeKnowsAbout.length >= 100) return false;
+  });
+  const knowsAboutList: string[] = [];
+  if (safeKnowsAbout.length > 0) {
+    for (let i = 0; i < safeKnowsAbout.length; i += 1) {
+      appendItem(knowsAboutList, safeKnowsAbout[i]!);
+    }
+  } else {
+    for (let i = 0; i < SITE_KNOWS_ABOUT_EN.length; i += 1) {
+      appendItem(knowsAboutList, SITE_KNOWS_ABOUT_EN[i]!);
     }
   }
   const organizationId = `${SITE_URL}/#organization`;
@@ -614,11 +878,12 @@ export function siteJsonLd(
         contactPoint: {
           '@type': 'ContactPoint',
           contactType: 'customer support',
-          email: 'security@rate.vn',
+          // The general channel is the contact-us page (DOS/Rate#3148). The only
+          // address that page prints is the security and partnership one, which is
+          // not a customer-support contact, so no email is published here.
           url: `${SITE_URL}/contact-us`,
         },
-        knowsAbout:
-          safeKnowsAbout.length > 0 ? safeKnowsAbout : [...SITE_KNOWS_ABOUT_EN],
+        knowsAbout: knowsAboutList,
       },
       {
         '@type': 'WebSite',
@@ -641,11 +906,11 @@ export function siteJsonLd(
   };
 }
 
-const OG_LOCALES: Record<string, string> = {
-  vi: 'vi_VN',
-  en: 'en_US',
-  cs: 'cs_CZ',
-};
+const OG_LOCALES: ReadonlyMap<OgTruthCardLocale, string> = new Map([
+  ['vi', 'vi_VN'],
+  ['en', 'en_US'],
+  ['cs', 'cs_CZ'],
+]);
 
 export const OG_TRUTH_CARD_WIDTH = 1200;
 export const OG_TRUTH_CARD_HEIGHT = 630;
@@ -656,6 +921,10 @@ export const OG_COMBO_SHIPPING_PRESETS = [
   0, 15_000, 20_000, 25_000, 30_000, 40_000, 50_000, 100_000,
 ] as const;
 
+const OG_COMBO_SHIPPING_PRESETS_SET: ReadonlySet<number> = new Set(
+  OG_COMBO_SHIPPING_PRESETS
+);
+
 export type OgComboShippingPreset = (typeof OG_COMBO_SHIPPING_PRESETS)[number];
 
 export function isOgComboShippingPreset(
@@ -664,27 +933,20 @@ export function isOgComboShippingPreset(
   return (
     typeof value === 'number' &&
     Number.isSafeInteger(value) &&
-    (OG_COMBO_SHIPPING_PRESETS as readonly number[]).includes(value)
+    OG_COMBO_SHIPPING_PRESETS_SET.has(normalizeZero(value))
   );
 }
 
 export function isOgComboMinTrust(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value >= 0 &&
-    value <= 100 &&
-    value % 5 === 0
-  );
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return false;
+  const n = normalizeZero(value);
+  return n >= 0 && n <= 100 && n % 5 === 0;
 }
 
 export function isOgComboMaxStores(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value >= 1 &&
-    value <= 5
-  );
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return false;
+  const n = normalizeZero(value);
+  return n >= 1 && n <= 5;
 }
 
 export type OgTruthCardLocale = 'vi' | 'en' | 'cs';
@@ -748,8 +1010,8 @@ const DISALLOWED_OG_SLUG_TOKENS = new Set([
 export function normalizeOgLocale(locale: unknown): OgTruthCardLocale {
   const cleaned =
     typeof locale === 'string'
-      ? locale
-          .replace(/\p{Cc}+/gu, '')
+      ? sanitizeLoneSurrogates(locale)
+          .replace(CONTROL_CHARS_GLOBAL_RE, '')
           .trim()
           .toLowerCase()
       : '';
@@ -760,13 +1022,13 @@ export function isValidOgSlug(slug: unknown, maxLength = 120): boolean {
   if (typeof slug !== 'string') return false;
   const safeMax =
     typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
-      ? Math.min(240, Math.floor(maxLength))
+      ? Math.min(240, Math.floor(normalizeZero(maxLength)))
       : 120;
   if (
     !slug ||
     slug.length > safeMax ||
-    /[\s\p{Cc}\p{Cf}]/u.test(slug) ||
-    slug in Object.prototype
+    HAS_LONE_SURROGATE_RE.test(slug) ||
+    DISALLOWED_OG_SLUG_CHARS_RE.test(slug)
   ) {
     return false;
   }
@@ -775,9 +1037,10 @@ export function isValidOgSlug(slug: unknown, maxLength = 120): boolean {
     OG_CATALOG_SLUG_REGEX.test(slug) &&
     (!slug.includes('.') || OG_VERSUS_SIDE_LEADING_RE.test(slug)) &&
     !slug.startsWith('.') &&
-    !/^0+$/.test(slug) &&
+    !ALL_ZEROS_RE.test(slug) &&
     !slug.endsWith('.') &&
     !slug.includes('..') &&
+    !UNSAFE_KEYS.has(lower) &&
     !DISALLOWED_OG_SLUG_TOKENS.has(lower)
   );
 }
@@ -785,8 +1048,9 @@ export function isValidOgSlug(slug: unknown, maxLength = 120): boolean {
 export function isValidOgVariantKey(variant: unknown): variant is string {
   return (
     typeof variant === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(variant) &&
     OG_VARIANT_KEY_REGEX.test(variant) &&
-    !(variant in Object.prototype) &&
+    !UNSAFE_KEYS.has(variant) &&
     !DISALLOWED_OG_SLUG_TOKENS.has(variant)
   );
 }
@@ -796,18 +1060,24 @@ export function parseOgVersusPair(
   maxSlugLength = 120,
   keepCase = false
 ): [string, string] | null {
-  if (typeof versus !== 'string') return null;
-  const trimmed = versus.replace(/\p{Cc}+/gu, '').trim();
+  if (typeof versus !== 'string' || HAS_LONE_SURROGATE_RE.test(versus)) {
+    return null;
+  }
+  const trimmed = versus.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
   const safeMax =
     typeof maxSlugLength === 'number' &&
     Number.isFinite(maxSlugLength) &&
     maxSlugLength > 0
-      ? Math.min(240, Math.floor(maxSlugLength))
+      ? Math.min(240, Math.floor(normalizeZero(maxSlugLength)))
       : 120;
-  if (!trimmed || trimmed.length > safeMax * 2 + 4 || /\s/.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.length > safeMax * 2 + 4 ||
+    HAS_WHITESPACE_RE.test(trimmed)
+  ) {
     return null;
   }
-  const parts = trimmed.split(/-vs-/i);
+  const parts = trimmed.split(VERSUS_SPLIT_RE);
   if (parts.length !== 2) return null;
   const rawA = parts[0] ?? '';
   const rawB = parts[1] ?? '';
@@ -825,61 +1095,75 @@ export function parseOgVersusPair(
   return [sideA, sideB];
 }
 
-export function buildOgTruthCardPath(target: OgTruthCardTarget): string {
-  if (!target || typeof target !== 'object') return SHARE_IMAGE.url;
-  const locale = normalizeOgLocale(target.locale);
-  const format: OgTruthCardFormat =
-    target.format === 'social' ? 'social' : 'og';
-  const params = new URLSearchParams();
+function appendQueryParam(parts: string[], key: string, value: string): void {
+  appendItem(parts, `${key}=${encodeURIComponent(value)}`);
+}
 
-  if (target.type === 'product') {
-    const cleanSlug =
-      typeof target.slug === 'string'
-        ? target.slug.replace(/\p{Cc}+/gu, '').trim()
-        : '';
-    if (!isValidOgSlug(cleanSlug)) return SHARE_IMAGE.url;
-    params.set('type', 'product');
-    params.set('slug', cleanSlug);
-    if (typeof target.variant === 'string' && target.variant.trim()) {
-      const cleanVar = target.variant.trim().toLowerCase();
-      if (!isValidOgVariantKey(cleanVar)) return SHARE_IMAGE.url;
-      params.set('variant', cleanVar);
+export function buildOgTruthCardPath(target: OgTruthCardTarget): string {
+  if (!isPlainRecord(target)) return SHARE_IMAGE.url;
+  const locale = normalizeOgLocale(ownProp(target, 'locale'));
+  const rawFormat = ownProp(target, 'format');
+  const format: OgTruthCardFormat = rawFormat === 'social' ? 'social' : 'og';
+  const rawType = ownProp(target, 'type');
+  const queryParts: string[] = [];
+
+  if (rawType === 'product') {
+    const rawSlug = ownProp(target, 'slug');
+    if (typeof rawSlug !== 'string' || HAS_LONE_SURROGATE_RE.test(rawSlug)) {
+      return SHARE_IMAGE.url;
     }
-  } else if (target.type === 'versus') {
-    const pair = parseOgVersusPair(target.versus, 120, true);
+    const cleanSlug = rawSlug.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
+    if (!isValidOgSlug(cleanSlug)) return SHARE_IMAGE.url;
+    appendQueryParam(queryParts, 'type', 'product');
+    appendQueryParam(queryParts, 'slug', cleanSlug);
+    const rawVariant = ownProp(target, 'variant');
+    if (typeof rawVariant === 'string' && rawVariant.trim()) {
+      if (HAS_LONE_SURROGATE_RE.test(rawVariant)) return SHARE_IMAGE.url;
+      const cleanVar = rawVariant.trim().toLowerCase();
+      if (!isValidOgVariantKey(cleanVar)) return SHARE_IMAGE.url;
+      appendQueryParam(queryParts, 'variant', cleanVar);
+    }
+  } else if (rawType === 'versus') {
+    const pair = parseOgVersusPair(ownProp(target, 'versus'), 120, true);
     if (!pair) return SHARE_IMAGE.url;
-    params.set('type', 'versus');
-    params.set('versus', `${pair[0]}-vs-${pair[1]}`);
-  } else if (target.type === 'deals') {
-    params.set('type', 'deals');
-  } else if (target.type === 'combo') {
-    if (!Array.isArray(target.items)) return SHARE_IMAGE.url;
+    appendQueryParam(queryParts, 'type', 'versus');
+    appendQueryParam(queryParts, 'versus', `${pair[0]}-vs-${pair[1]}`);
+  } else if (rawType === 'deals') {
+    appendQueryParam(queryParts, 'type', 'deals');
+  } else if (rawType === 'combo') {
+    const rawItems = ownProp(target, 'items');
+    if (!safeIsArray(rawItems)) return SHARE_IMAGE.url;
+    const ownItems = readOwnArrayItems(rawItems, 6);
     const cleanItems: string[] = [];
     const seenLower = new Set<string>();
-    for (const raw of target.items) {
-      if (typeof raw !== 'string') return SHARE_IMAGE.url;
-      const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+    for (let i = 0; i < ownItems.length; i += 1) {
+      const raw = ownItems[i];
+      if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+        return SHARE_IMAGE.url;
+      }
+      const cleaned = raw.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
       if (!isValidOgSlug(cleaned, 120) || !isValidComboSlugToken(cleaned)) {
         return SHARE_IMAGE.url;
       }
       const lower = cleaned.toLowerCase();
       if (seenLower.has(lower)) return SHARE_IMAGE.url;
       seenLower.add(lower);
-      cleanItems.push(cleaned);
+      appendItem(cleanItems, cleaned);
     }
     if (cleanItems.length < 2 || cleanItems.length > 5) {
       return SHARE_IMAGE.url;
     }
-    if (
-      target.officialOnly !== undefined &&
-      typeof target.officialOnly !== 'boolean'
-    ) {
+    const rawOfficialOnly = ownProp(target, 'officialOnly');
+    if (rawOfficialOnly !== undefined && typeof rawOfficialOnly !== 'boolean') {
       return SHARE_IMAGE.url;
     }
-    const officialOnly = Boolean(target.officialOnly);
-    const minTrust = target.minTrust ?? 80;
-    const maxStores = target.maxStores ?? 3;
-    const shippingVnd = target.shippingVnd ?? 0;
+    const officialOnly = Boolean(rawOfficialOnly);
+    const rawMinTrust = ownProp(target, 'minTrust');
+    const rawMaxStores = ownProp(target, 'maxStores');
+    const rawShippingVnd = ownProp(target, 'shippingVnd');
+    const minTrust = rawMinTrust ?? 80;
+    const maxStores = rawMaxStores ?? 3;
+    const shippingVnd = rawShippingVnd ?? 0;
     if (
       !isOgComboMinTrust(minTrust) ||
       !isOgComboMaxStores(maxStores) ||
@@ -887,42 +1171,42 @@ export function buildOgTruthCardPath(target: OgTruthCardTarget): string {
     ) {
       return SHARE_IMAGE.url;
     }
-    params.set('type', 'combo');
-    params.set('items', cleanItems.join(','));
-    params.set('officialOnly', officialOnly ? '1' : '0');
-    params.set('minTrust', String(minTrust));
-    params.set('maxStores', String(maxStores));
-    params.set('shippingVnd', String(shippingVnd));
+    appendQueryParam(queryParts, 'type', 'combo');
+    appendQueryParam(queryParts, 'items', cleanItems.join(','));
+    appendQueryParam(queryParts, 'officialOnly', officialOnly ? '1' : '0');
+    appendQueryParam(queryParts, 'minTrust', String(normalizeZero(minTrust)));
+    appendQueryParam(queryParts, 'maxStores', String(normalizeZero(maxStores)));
+    appendQueryParam(
+      queryParts,
+      'shippingVnd',
+      String(normalizeZero(shippingVnd))
+    );
   } else {
     return SHARE_IMAGE.url;
   }
 
-  params.set('locale', locale);
+  appendQueryParam(queryParts, 'locale', locale);
   if (format === 'social') {
-    params.set('format', 'social');
+    appendQueryParam(queryParts, 'format', 'social');
   }
-  if (target.download === true) {
-    params.set('download', '1');
+  if (ownProp(target, 'download') === true) {
+    appendQueryParam(queryParts, 'download', '1');
   }
-  return `/api/v1/rate/og?${params.toString()}`;
+  return `/api/v1/rate/og?${queryParts.join('&')}`;
 }
 
 export function buildOgTruthCardImage(
   target: OgTruthCardTarget & { readonly alt?: string | null }
 ) {
+  if (!isPlainRecord(target)) {
+    return SHARE_IMAGE;
+  }
   const relPath = buildOgTruthCardPath(target);
   if (relPath === SHARE_IMAGE.url) {
     return SHARE_IMAGE;
   }
-  const safeAlt =
-    typeof target.alt === 'string'
-      ? target.alt
-          .replace(/\p{Cc}+/gu, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 160) || 'Rate.vn'
-      : 'Rate.vn';
-  const isSocial = target.format === 'social';
+  const safeAlt = cleanJsonLdText(ownProp(target, 'alt'), 160) || 'Rate.vn';
+  const isSocial = ownProp(target, 'format') === 'social';
   return {
     url: absoluteUrl(relPath),
     width: isSocial ? SOCIAL_TRUTH_CARD_WIDTH : OG_TRUTH_CARD_WIDTH,
@@ -940,7 +1224,15 @@ export function productJsonLdImagesOrCard<T>(
   images: readonly T[],
   cardImageUrl: string
 ): (T | string)[] {
-  return images.length > 0 ? [...images] : [cardImageUrl];
+  const ownImages = readOwnArrayItems(images) as T[];
+  if (ownImages.length > 0) return ownImages;
+  const safeCard =
+    typeof cardImageUrl === 'string'
+      ? sanitizeLoneSurrogates(cardImageUrl)
+      : SHARE_IMAGE.url;
+  const fallback: (T | string)[] = [];
+  appendItem(fallback, safeCard);
+  return fallback;
 }
 
 export function defaultTwitterCard(
@@ -953,10 +1245,28 @@ export function defaultTwitterCard(
       }
     | string = SHARE_IMAGE
 ) {
+  let safeImage:
+    | {
+        readonly url: string;
+        readonly width?: number;
+        readonly height?: number;
+        readonly alt?: string;
+      }
+    | string = SHARE_IMAGE;
+  if (typeof image === 'string') {
+    safeImage = sanitizeLoneSurrogates(image);
+  } else if (isPlainRecord(image)) {
+    safeImage = image as {
+      readonly url: string;
+      readonly width?: number;
+      readonly height?: number;
+      readonly alt?: string;
+    };
+  }
   return {
     card: 'summary_large_image' as const,
     site: '@rate_vn',
-    images: [image],
+    images: [safeImage],
   };
 }
 
@@ -968,16 +1278,8 @@ export function defaultTwitterCard(
  * page's resolved title and description.
  */
 export function defaultOpenGraph(locale: string) {
-  const cleanLocale =
-    typeof locale === 'string'
-      ? locale
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-      : '';
-  const resolvedOgLocale = Object.hasOwn(OG_LOCALES, cleanLocale)
-    ? OG_LOCALES[cleanLocale]!
-    : OG_LOCALES.vi;
+  const cleanLocale = normalizeOgLocale(locale);
+  const resolvedOgLocale = OG_LOCALES.get(cleanLocale) ?? 'vi_VN';
   return {
     type: 'website' as const,
     siteName: 'Rate.vn',
@@ -991,7 +1293,9 @@ export function defaultOpenGraph(locale: string) {
  * canonical URL (DOS/Rate#2254). Next fills the title and description from the page's own.
  */
 export function pageOpenGraph(locale: string, url: string) {
-  return { ...defaultOpenGraph(locale), url };
+  const safeUrl =
+    typeof url === 'string' ? sanitizeLoneSurrogates(url) : SITE_URL;
+  return { ...defaultOpenGraph(locale), url: safeUrl };
 }
 
 export type StaticPageType =
@@ -1002,11 +1306,25 @@ export interface FaqEntry {
   readonly answer: string;
 }
 
+const VALID_STATIC_PAGE_TYPES: ReadonlySet<StaticPageType> = new Set([
+  'WebPage',
+  'AboutPage',
+  'ContactPage',
+  'FAQPage',
+  'CollectionPage',
+]);
+
 function truncateCodePoints(text: string, max: number): string {
-  if (text.length <= max) return text;
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max)
+      ? Math.max(0, Math.floor(normalizeZero(max)))
+      : 0;
+  if (safeMax === 0) return '';
+  const safeText = sanitizeLoneSurrogates(text);
+  if (safeText.length <= safeMax) return safeText;
   let out = '';
-  for (const ch of text) {
-    if (out.length + ch.length > max) break;
+  for (const ch of safeText) {
+    if (out.length + ch.length > safeMax) break;
     out += ch;
   }
   return out.trimEnd();
@@ -1014,24 +1332,11 @@ function truncateCodePoints(text: string, max: number): string {
 
 export function cleanJsonLdText(value: unknown, max: number): string {
   if (typeof value !== 'string') return '';
-  const collapsed = value
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
+  const collapsed = sanitizeLoneSurrogates(value)
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(WHITESPACE_GLOBAL_RE, ' ')
     .trim();
   return truncateCodePoints(collapsed, max);
-}
-
-function isPlainJsonLdRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function safeJsonLdOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
-  try {
-    return obj[key];
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -1050,8 +1355,8 @@ export function isPhysicalProductCategory(
     return false;
   }
   if (typeof categorySlug !== 'string') return false;
-  const clean = categorySlug
-    .replace(/\p{Cc}+/gu, '')
+  const clean = sanitizeLoneSurrogates(categorySlug)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
     .trim()
     .toLowerCase();
   return (
@@ -1080,37 +1385,38 @@ export function buildProductNotesItemList(
   lines: readonly string[],
   maxItems = 5
 ): ProductNotesItemList | undefined {
-  if (!Array.isArray(lines)) return undefined;
+  if (!safeIsArray(lines)) return undefined;
   const limit =
     typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
-      ? Math.min(20, Math.floor(maxItems))
+      ? Math.min(20, Math.floor(normalizeZero(maxItems)))
       : 5;
   const seen = new Set<string>();
   const items: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(lines, i)) continue;
-    let line: unknown;
-    try {
-      line = lines[i];
-    } catch {
-      continue;
-    }
+  forEachOwnArrayItem(lines, (line) => {
     const clean = cleanJsonLdText(line, 240);
-    if (!clean) continue;
+    if (!clean) return;
     const dedupeKey = clean.toLowerCase();
-    if (seen.has(dedupeKey)) continue;
+    if (seen.has(dedupeKey)) return;
     seen.add(dedupeKey);
-    items.push(clean);
-    if (items.length >= limit) break;
-  }
+    appendItem(items, clean);
+    if (items.length >= limit) return false;
+  });
   if (items.length === 0) return undefined;
+  const itemListElement: Array<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+  }> = [];
+  for (let index = 0; index < items.length; index += 1) {
+    appendItem(itemListElement, {
+      '@type': 'ListItem' as const,
+      position: index + 1,
+      name: items[index]!,
+    });
+  }
   return {
     '@type': 'ItemList',
-    itemListElement: items.map((name, index) => ({
-      '@type': 'ListItem',
-      position: index + 1,
-      name,
-    })),
+    itemListElement,
   };
 }
 
@@ -1123,26 +1429,23 @@ export function sanitizeProductNotesItemList(
   raw: unknown,
   maxItems = 5
 ): ProductNotesItemList | undefined {
-  if (!isPlainJsonLdRecord(raw)) return undefined;
-  if (safeJsonLdOwnProp(raw, '@type') !== 'ItemList') return undefined;
-  const rawElements = safeJsonLdOwnProp(raw, 'itemListElement');
-  if (!Array.isArray(rawElements)) return undefined;
+  if (!isPlainRecord(raw)) return undefined;
+  if (ownProp(raw, '@type') !== 'ItemList') return undefined;
+  const rawElements = ownProp(raw, 'itemListElement');
+  if (!safeIsArray(rawElements)) return undefined;
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.min(20, Math.floor(normalizeZero(maxItems)))
+      : 5;
   const names: string[] = [];
-  for (let i = 0; i < rawElements.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(rawElements, i)) continue;
-    let entry: unknown;
-    try {
-      entry = rawElements[i];
-    } catch {
-      continue;
-    }
-    if (!isPlainJsonLdRecord(entry)) continue;
-    const name = safeJsonLdOwnProp(entry, 'name');
+  forEachOwnArrayItem(rawElements, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const name = ownProp(entry, 'name');
     if (typeof name === 'string') {
-      names.push(name);
+      appendItem(names, name);
     }
-  }
-  return buildProductNotesItemList(names, maxItems);
+  });
+  return buildProductNotesItemList(names, limit);
 }
 
 export interface JsonLdReviewInput {
@@ -1180,8 +1483,10 @@ const ISO_DATE_ONLY_OR_DATETIME_RE =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 function sanitizeIsoDatePublished(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return undefined;
+  }
+  const cleaned = raw.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
   if (!cleaned || !ISO_DATE_ONLY_OR_DATETIME_RE.test(cleaned)) {
     return undefined;
   }
@@ -1196,33 +1501,24 @@ export function buildVerifiedReviewJsonLdNodes(
   reviews: readonly JsonLdReviewInput[],
   maxItems = 3
 ): VerifiedReviewJsonLdNode[] {
-  if (!Array.isArray(reviews)) return [];
+  if (!safeIsArray(reviews)) return [];
   const limit =
     typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
-      ? Math.min(20, Math.floor(maxItems))
+      ? Math.min(20, Math.floor(normalizeZero(maxItems)))
       : 3;
   const out: VerifiedReviewJsonLdNode[] = [];
-  for (let i = 0; i < reviews.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(reviews, i)) continue;
-    let review: unknown;
-    try {
-      review = reviews[i];
-    } catch {
-      continue;
-    }
-    if (!isPlainJsonLdRecord(review)) {
-      continue;
-    }
-    if (safeJsonLdOwnProp(review, 'include_in_rating') !== true) continue;
-    const verdict = safeJsonLdOwnProp(review, 'verdict');
+  forEachOwnArrayItem(reviews, (review) => {
+    if (!isPlainRecord(review)) return;
+    if (ownProp(review, 'include_in_rating') !== true) return;
+    const verdict = ownProp(review, 'verdict');
     if (
       verdict === 'fake' ||
       verdict === 'suspicious' ||
       verdict === 'unanalyzed'
     ) {
-      continue;
+      return;
     }
-    const helpfulnessWeight = safeJsonLdOwnProp(review, 'helpfulness_weight');
+    const helpfulnessWeight = ownProp(review, 'helpfulness_weight');
     if (
       helpfulnessWeight !== undefined &&
       helpfulnessWeight !== null &&
@@ -1230,54 +1526,51 @@ export function buildVerifiedReviewJsonLdNodes(
         !Number.isFinite(helpfulnessWeight) ||
         helpfulnessWeight <= 0)
     ) {
-      continue;
+      return;
     }
-    const authorName = cleanJsonLdText(
-      safeJsonLdOwnProp(review, 'author_name'),
-      120
-    );
-    if (!authorName) continue;
-    const rawRatingProp = safeJsonLdOwnProp(review, 'rating_star');
+    const authorName = cleanJsonLdText(ownProp(review, 'author_name'), 120);
+    if (!authorName) return;
+    const rawRatingProp = ownProp(review, 'rating_star');
     const rawRating =
       typeof rawRatingProp === 'number' ? rawRatingProp : Number.NaN;
     if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
-      continue;
+      return;
     }
-    const ratingValue = Number(rawRating.toFixed(2));
+    const ratingValue = normalizeZero(Number(rawRating.toFixed(2)));
     const reviewBody =
-      cleanJsonLdText(safeJsonLdOwnProp(review, 'writer_verdict'), 500) ||
-      cleanJsonLdText(safeJsonLdOwnProp(review, 'comment'), 500);
-    if (!reviewBody) continue;
+      cleanJsonLdText(ownProp(review, 'writer_verdict'), 500) ||
+      cleanJsonLdText(ownProp(review, 'comment'), 500);
+    if (!reviewBody) return;
     const datePublished = sanitizeIsoDatePublished(
-      safeJsonLdOwnProp(review, 'created_at')
+      ownProp(review, 'created_at')
     );
-    const rawPros = safeJsonLdOwnProp(review, 'writer_pros');
-    const rawCons = safeJsonLdOwnProp(review, 'writer_cons');
-    const positiveNotes = Array.isArray(rawPros)
-      ? buildProductNotesItemList(rawPros)
+    const rawPros = ownProp(review, 'writer_pros');
+    const rawCons = ownProp(review, 'writer_cons');
+    const positiveNotes = safeIsArray(rawPros)
+      ? buildProductNotesItemList(rawPros as readonly string[])
       : undefined;
-    const negativeNotes = Array.isArray(rawCons)
-      ? buildProductNotesItemList(rawCons)
+    const negativeNotes = safeIsArray(rawCons)
+      ? buildProductNotesItemList(rawCons as readonly string[])
       : undefined;
-    out.push({
-      '@type': 'Review',
+    appendItem(out, {
+      '@type': 'Review' as const,
       author: {
-        '@type': 'Person',
+        '@type': 'Person' as const,
         name: authorName,
       },
       ...(datePublished ? { datePublished } : {}),
       reviewRating: {
-        '@type': 'Rating',
+        '@type': 'Rating' as const,
         ratingValue,
-        bestRating: 5,
-        worstRating: 1,
+        bestRating: 5 as const,
+        worstRating: 1 as const,
       },
       reviewBody,
       ...(positiveNotes ? { positiveNotes } : {}),
       ...(negativeNotes ? { negativeNotes } : {}),
     });
-    if (out.length >= limit) break;
-  }
+    if (out.length >= limit) return false;
+  });
   return out;
 }
 
@@ -1290,78 +1583,65 @@ export function sanitizeVerifiedReviewJsonLdNodes(
   reviews: unknown,
   maxItems = 3
 ): VerifiedReviewJsonLdNode[] {
-  if (!Array.isArray(reviews)) return [];
+  if (!safeIsArray(reviews)) return [];
   const limit =
     typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
-      ? Math.min(20, Math.floor(maxItems))
+      ? Math.min(20, Math.floor(normalizeZero(maxItems)))
       : 3;
   const out: VerifiedReviewJsonLdNode[] = [];
-  for (let i = 0; i < reviews.length; i++) {
-    if (!Object.prototype.hasOwnProperty.call(reviews, i)) continue;
-    let entry: unknown;
-    try {
-      entry = reviews[i];
-    } catch {
-      continue;
-    }
-    if (!isPlainJsonLdRecord(entry)) continue;
-    if (safeJsonLdOwnProp(entry, '@type') !== 'Review') continue;
-    const rawAuthor = safeJsonLdOwnProp(entry, 'author');
-    if (!isPlainJsonLdRecord(rawAuthor)) continue;
-    if (safeJsonLdOwnProp(rawAuthor, '@type') !== 'Person') continue;
-    const authorName = cleanJsonLdText(
-      safeJsonLdOwnProp(rawAuthor, 'name'),
-      120
-    );
-    if (!authorName) continue;
-    const rawRatingObj = safeJsonLdOwnProp(entry, 'reviewRating');
-    if (!isPlainJsonLdRecord(rawRatingObj)) continue;
-    const rawBest = safeJsonLdOwnProp(rawRatingObj, 'bestRating');
-    if (rawBest !== undefined && rawBest !== 5) continue;
-    const rawWorst = safeJsonLdOwnProp(rawRatingObj, 'worstRating');
-    if (rawWorst !== undefined && rawWorst !== 1) continue;
-    const rawRatingVal = safeJsonLdOwnProp(rawRatingObj, 'ratingValue');
+  forEachOwnArrayItem(reviews, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    if (ownProp(entry, '@type') !== 'Review') return;
+    const rawAuthor = ownProp(entry, 'author');
+    if (!isPlainRecord(rawAuthor)) return;
+    if (ownProp(rawAuthor, '@type') !== 'Person') return;
+    const authorName = cleanJsonLdText(ownProp(rawAuthor, 'name'), 120);
+    if (!authorName) return;
+    const rawRatingObj = ownProp(entry, 'reviewRating');
+    if (!isPlainRecord(rawRatingObj)) return;
+    const rawBest = ownProp(rawRatingObj, 'bestRating');
+    if (rawBest !== undefined && rawBest !== 5) return;
+    const rawWorst = ownProp(rawRatingObj, 'worstRating');
+    if (rawWorst !== undefined && rawWorst !== 1) return;
+    const rawRatingVal = ownProp(rawRatingObj, 'ratingValue');
     if (
       typeof rawRatingVal !== 'number' ||
       !Number.isFinite(rawRatingVal) ||
       rawRatingVal < 1 ||
       rawRatingVal > 5
     ) {
-      continue;
+      return;
     }
-    const reviewBody = cleanJsonLdText(
-      safeJsonLdOwnProp(entry, 'reviewBody'),
-      500
-    );
-    if (!reviewBody) continue;
+    const reviewBody = cleanJsonLdText(ownProp(entry, 'reviewBody'), 500);
+    if (!reviewBody) return;
     const datePublished = sanitizeIsoDatePublished(
-      safeJsonLdOwnProp(entry, 'datePublished')
+      ownProp(entry, 'datePublished')
     );
     const positiveNotes = sanitizeProductNotesItemList(
-      safeJsonLdOwnProp(entry, 'positiveNotes')
+      ownProp(entry, 'positiveNotes')
     );
     const negativeNotes = sanitizeProductNotesItemList(
-      safeJsonLdOwnProp(entry, 'negativeNotes')
+      ownProp(entry, 'negativeNotes')
     );
-    out.push({
-      '@type': 'Review',
+    appendItem(out, {
+      '@type': 'Review' as const,
       author: {
-        '@type': 'Person',
+        '@type': 'Person' as const,
         name: authorName,
       },
       ...(datePublished ? { datePublished } : {}),
       reviewRating: {
-        '@type': 'Rating',
-        ratingValue: Number(rawRatingVal.toFixed(2)),
-        bestRating: 5,
-        worstRating: 1,
+        '@type': 'Rating' as const,
+        ratingValue: normalizeZero(Number(rawRatingVal.toFixed(2))),
+        bestRating: 5 as const,
+        worstRating: 1 as const,
       },
       reviewBody,
       ...(positiveNotes ? { positiveNotes } : {}),
       ...(negativeNotes ? { negativeNotes } : {}),
     });
-    if (out.length >= limit) break;
-  }
+    if (out.length >= limit) return false;
+  });
   return out;
 }
 
@@ -1391,9 +1671,11 @@ export interface SanitizedJsonLdOfferNode {
 }
 
 function sanitizeHttpsOfferUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
-  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return null;
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
+  const cleaned = raw.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
+  if (!cleaned || cleaned.length > 2048 || HAS_WHITESPACE_RE.test(cleaned)) {
+    return null;
+  }
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== 'https:') return null;
@@ -1407,8 +1689,8 @@ function sanitizeHttpsOfferUrl(raw: unknown): string | null {
       host.endsWith('.') ||
       host.includes('..') ||
       !host.includes('.') ||
-      /^\d+(?:\.\d+){3}$/.test(host) ||
-      /\.(?:local|internal|localhost)$/i.test(host) ||
+      IPV4_HOST_RE.test(host) ||
+      LOCAL_HOST_SUFFIX_RE.test(host) ||
       Boolean(parsed.port)
     ) {
       return null;
@@ -1417,6 +1699,28 @@ function sanitizeHttpsOfferUrl(raw: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+function insertSortedOffer(
+  top: SanitizedJsonLdOfferNode[],
+  node: SanitizedJsonLdOfferNode,
+  limit: number
+): void {
+  if (top.length >= limit && node.price >= top[limit - 1]!.price) {
+    return;
+  }
+  let pos = top.length;
+  for (let i = 0; i < top.length; i += 1) {
+    if (node.price < top[i]!.price) {
+      pos = i;
+      break;
+    }
+  }
+  const end = Math.min(top.length, limit - 1);
+  for (let i = end; i > pos; i -= 1) {
+    setOwnProperty(top, i, top[i - 1]!);
+  }
+  setOwnProperty(top, pos, node);
 }
 
 /**
@@ -1428,50 +1732,66 @@ export function sanitizeJsonLdOffers(
   isPhysicalProduct: boolean,
   maxOffers = 5
 ): SanitizedJsonLdOfferNode[] {
-  if (!Array.isArray(offers)) return [];
+  if (!safeIsArray(offers)) return [];
   const limit =
     typeof maxOffers === 'number' && Number.isFinite(maxOffers) && maxOffers > 0
-      ? Math.min(20, Math.floor(maxOffers))
+      ? Math.min(20, Math.floor(normalizeZero(maxOffers)))
       : 5;
-  const valid: SanitizedJsonLdOfferNode[] = [];
-  for (const offer of offers) {
-    if (!offer || typeof offer !== 'object' || Array.isArray(offer)) continue;
-    if (isOfferUnavailable(offer) || isOfferStale(offer)) continue;
-    if (
-      offer.currency !== undefined &&
-      offer.currency !== null &&
-      offer.currency !== 'VND'
-    ) {
-      continue;
+  const top: SanitizedJsonLdOfferNode[] = [];
+  const physical = isPhysicalProduct === true;
+  forEachOwnArrayItem(offers, (offer) => {
+    if (!isPlainRecord(offer)) return;
+    const rawAvailability = ownProp(offer, 'availability');
+    const rawPlatform = ownProp(offer, 'platform');
+    const rawObservedAt = ownProp(offer, 'observed_at');
+    const statusSnapshot = {
+      availability: rawAvailability as OfferAvailability | null | undefined,
+      platform: typeof rawPlatform === 'string' ? rawPlatform : null,
+      observed_at: typeof rawObservedAt === 'string' ? rawObservedAt : null,
+    };
+    try {
+      if (isOfferUnavailable(statusSnapshot) || isOfferStale(statusSnapshot)) {
+        return;
+      }
+    } catch {
+      return;
     }
-    const price =
-      typeof offer.price_current === 'number'
-        ? offer.price_current
-        : Number.NaN;
+    const currency = ownProp(offer, 'currency');
+    if (currency !== undefined && currency !== null && currency !== 'VND') {
+      return;
+    }
+    const rawPrice = ownProp(offer, 'price_current');
+    const price = typeof rawPrice === 'number' ? rawPrice : Number.NaN;
     if (!Number.isFinite(price) || price <= 0 || price > MAX_VALID_VND_PRICE) {
-      continue;
+      return;
     }
-    const safeUrl = sanitizeHttpsOfferUrl(offer.url);
-    if (!safeUrl) continue;
-    const sellerName = cleanJsonLdText(offer.merchant?.name, 120);
-    if (!sellerName) continue;
-    valid.push({
-      '@type': 'Offer',
-      priceCurrency: 'VND',
-      price,
-      availability: 'https://schema.org/InStock',
-      url: safeUrl,
-      ...(isPhysicalProduct
-        ? { itemCondition: 'https://schema.org/NewCondition' }
-        : {}),
-      seller: {
-        '@type': 'Organization',
-        name: sellerName,
+    const safeUrl = sanitizeHttpsOfferUrl(ownProp(offer, 'url'));
+    if (!safeUrl) return;
+    const rawMerchant = ownProp(offer, 'merchant');
+    const sellerName = isPlainRecord(rawMerchant)
+      ? cleanJsonLdText(ownProp(rawMerchant, 'name'), 120)
+      : '';
+    if (!sellerName) return;
+    insertSortedOffer(
+      top,
+      {
+        '@type': 'Offer',
+        priceCurrency: 'VND',
+        price: normalizeZero(price),
+        availability: 'https://schema.org/InStock',
+        url: safeUrl,
+        ...(physical
+          ? { itemCondition: 'https://schema.org/NewCondition' as const }
+          : {}),
+        seller: {
+          '@type': 'Organization',
+          name: sellerName,
+        },
       },
-    });
-  }
-  valid.sort((a, b) => a.price - b.price);
-  return valid.slice(0, limit);
+      limit
+    );
+  });
+  return top;
 }
 
 /**
@@ -1489,46 +1809,63 @@ export function staticPageJsonLd(input: {
   readonly locale: string;
   readonly faq?: readonly FaqEntry[];
 }) {
-  const locale =
-    input.locale === 'en' || input.locale === 'cs' ? input.locale : 'vi';
-  const url = absoluteUrl(input.path);
-  const questions = (input.faq ?? [])
-    .map((entry) => ({
-      question: cleanJsonLdText(entry.question, 300),
-      answer: cleanJsonLdText(entry.answer, 1000),
-    }))
-    .filter((entry) => entry.question && entry.answer);
-  const type =
-    input.type === 'FAQPage' && questions.length === 0 ? 'WebPage' : input.type;
+  const record = isPlainRecord(input) ? input : null;
+  const rawLocale = record ? ownProp(record, 'locale') : undefined;
+  const locale = rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const rawPath = record ? ownProp(record, 'path') : undefined;
+  const url = absoluteUrl(typeof rawPath === 'string' ? rawPath : '');
+  const rawFaq = record ? ownProp(record, 'faq') : undefined;
+  const mainEntity: Array<{
+    readonly '@type': 'Question';
+    readonly name: string;
+    readonly acceptedAnswer: {
+      readonly '@type': 'Answer';
+      readonly text: string;
+    };
+  }> = [];
+  forEachOwnArrayItem(rawFaq, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const question = cleanJsonLdText(ownProp(entry, 'question'), 300);
+    const answer = cleanJsonLdText(ownProp(entry, 'answer'), 1000);
+    if (!question || !answer) return;
+    appendItem(mainEntity, {
+      '@type': 'Question' as const,
+      name: question,
+      acceptedAnswer: { '@type': 'Answer' as const, text: answer },
+    });
+  });
+  const rawType = record ? ownProp(record, 'type') : undefined;
+  const baseType: StaticPageType =
+    typeof rawType === 'string' &&
+    VALID_STATIC_PAGE_TYPES.has(rawType as StaticPageType)
+      ? (rawType as StaticPageType)
+      : 'WebPage';
+  const type: StaticPageType =
+    baseType === 'FAQPage' && mainEntity.length === 0 ? 'WebPage' : baseType;
   return {
     '@context': 'https://schema.org',
     '@type': type,
     '@id': `${url}#webpage`,
     url,
-    name: cleanJsonLdText(input.name, 200),
-    description: cleanJsonLdText(input.description, 500),
+    name: cleanJsonLdText(record ? ownProp(record, 'name') : undefined, 200),
+    description: cleanJsonLdText(
+      record ? ownProp(record, 'description') : undefined,
+      500
+    ),
     inLanguage: locale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
-    ...(type === 'FAQPage'
-      ? {
-          mainEntity: questions.map((entry) => ({
-            '@type': 'Question',
-            name: entry.question,
-            acceptedAnswer: { '@type': 'Answer', text: entry.answer },
-          })),
-        }
-      : {}),
+    ...(type === 'FAQPage' ? { mainEntity } : {}),
   };
 }
 
 function sanitizeSiteUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
+  const cleaned = raw.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
   if (
     !cleaned ||
     cleaned.length > 2048 ||
-    /\s/.test(cleaned) ||
+    HAS_WHITESPACE_RE.test(cleaned) ||
     cleaned.includes('\\') ||
     cleaned.includes('..')
   ) {
@@ -1576,24 +1913,29 @@ export interface BreadcrumbListNode {
 export function buildBreadcrumbListNode(
   items: readonly BreadcrumbListInputItem[]
 ): BreadcrumbListNode | undefined {
-  if (!Array.isArray(items)) return undefined;
-  const valid: { name: string; item: string }[] = [];
-  for (const entry of items) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const name = cleanJsonLdText(entry.name, 200);
-    const item = sanitizeSiteUrl(entry.item);
-    if (!name || !item) continue;
-    valid.push({ name, item });
-  }
-  if (valid.length === 0) return undefined;
+  if (!safeIsArray(items)) return undefined;
+  const itemListElement: Array<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+    readonly item: string;
+  }> = [];
+  forEachOwnArrayItem(items, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const name = cleanJsonLdText(ownProp(entry, 'name'), 200);
+    const item = sanitizeSiteUrl(ownProp(entry, 'item'));
+    if (!name || !item) return;
+    appendItem(itemListElement, {
+      '@type': 'ListItem' as const,
+      position: itemListElement.length + 1,
+      name,
+      item,
+    });
+  });
+  if (itemListElement.length === 0) return undefined;
   return {
     '@type': 'BreadcrumbList',
-    itemListElement: valid.map((entry, index) => ({
-      '@type': 'ListItem',
-      position: index + 1,
-      name: entry.name,
-      item: entry.item,
-    })),
+    itemListElement,
   };
 }
 
@@ -1608,26 +1950,44 @@ export function developersWebApiJsonLd(options: {
   readonly homeLabel: string;
   readonly developersLabel: string;
 }) {
+  const record = isPlainRecord(options) ? options : null;
+  const rawLocale = record ? ownProp(record, 'locale') : undefined;
   const safeLocale =
-    options.locale === 'en' || options.locale === 'cs' ? options.locale : 'vi';
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const rawHomeLabel = record ? ownProp(record, 'homeLabel') : undefined;
+  const rawDevelopersLabel = record
+    ? ownProp(record, 'developersLabel')
+    : undefined;
   const breadcrumb = buildBreadcrumbListNode([
-    { name: options.homeLabel, item: SITE_URL },
-    { name: options.developersLabel, item: `${SITE_URL}/developers` },
+    {
+      name: typeof rawHomeLabel === 'string' ? rawHomeLabel : '',
+      item: SITE_URL,
+    },
+    {
+      name: typeof rawDevelopersLabel === 'string' ? rawDevelopersLabel : '',
+      item: `${SITE_URL}/developers`,
+    },
   ]);
   const webApiNode = {
     '@type': 'WebAPI' as const,
     '@id': `${SITE_URL}/developers#webapi`,
-    name: cleanJsonLdText(options.name, 200),
-    description: cleanJsonLdText(options.description, 500),
+    name: cleanJsonLdText(record ? ownProp(record, 'name') : undefined, 200),
+    description: cleanJsonLdText(
+      record ? ownProp(record, 'description') : undefined,
+      500
+    ),
     url: `${SITE_URL}/api/v1/rate/openapi.json`,
     documentation: `${SITE_URL}/developers`,
     termsOfService: `${SITE_URL}/privacy-policy`,
     inLanguage: safeLocale,
     provider: { '@id': `${SITE_URL}/#organization` },
   };
+  const graph: Array<BreadcrumbListNode | typeof webApiNode> = [];
+  if (breadcrumb) appendItem(graph, breadcrumb);
+  appendItem(graph, webApiNode);
   return {
     '@context': 'https://schema.org' as const,
-    '@graph': [...(breadcrumb ? [breadcrumb] : []), webApiNode],
+    '@graph': graph,
   };
 }
 
@@ -1660,37 +2020,45 @@ export function buildSummaryItemListNode(options: {
   readonly items: readonly SummaryItemListInputItem[];
   readonly maxItems?: number;
 }): SummaryItemListNode {
+  const record = isPlainRecord(options) ? options : null;
+  const rawMaxItems = record ? ownProp(record, 'maxItems') : undefined;
   const limit =
-    typeof options.maxItems === 'number' &&
-    Number.isFinite(options.maxItems) &&
-    options.maxItems > 0
-      ? Math.min(50, Math.floor(options.maxItems))
+    typeof rawMaxItems === 'number' &&
+    Number.isFinite(rawMaxItems) &&
+    rawMaxItems > 0
+      ? Math.min(50, Math.floor(normalizeZero(rawMaxItems)))
       : 15;
-  const valid: { name: string; url: string }[] = [];
-  if (Array.isArray(options.items)) {
-    for (const entry of options.items) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const itemName = cleanJsonLdText(entry.name, 200);
-      const itemUrl = sanitizeSiteUrl(entry.url);
-      if (!itemName || !itemUrl) continue;
-      valid.push({ name: itemName, url: itemUrl });
-      if (valid.length >= limit) break;
-    }
-  }
-  const cleanDescription = options.description
-    ? cleanJsonLdText(options.description, 500)
-    : '';
+  const itemListElement: Array<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+    readonly url: string;
+  }> = [];
+  const rawItems = record ? ownProp(record, 'items') : undefined;
+  forEachOwnArrayItem(rawItems, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const itemName = cleanJsonLdText(ownProp(entry, 'name'), 200);
+    const itemUrl = sanitizeSiteUrl(ownProp(entry, 'url'));
+    if (!itemName || !itemUrl) return;
+    appendItem(itemListElement, {
+      '@type': 'ListItem' as const,
+      position: itemListElement.length + 1,
+      name: itemName,
+      url: itemUrl,
+    });
+    if (itemListElement.length >= limit) return false;
+  });
+  const rawDescription = record ? ownProp(record, 'description') : undefined;
+  const cleanDescription =
+    typeof rawDescription === 'string'
+      ? cleanJsonLdText(rawDescription, 500)
+      : '';
   return {
     '@type': 'ItemList',
-    name: cleanJsonLdText(options.name, 200),
+    name: cleanJsonLdText(record ? ownProp(record, 'name') : undefined, 200),
     ...(cleanDescription ? { description: cleanDescription } : {}),
-    numberOfItems: valid.length,
-    itemListElement: valid.map((entry, index) => ({
-      '@type': 'ListItem',
-      position: index + 1,
-      name: entry.name,
-      url: entry.url,
-    })),
+    numberOfItems: itemListElement.length,
+    itemListElement,
   };
 }
 
@@ -1700,8 +2068,8 @@ export function buildSummaryItemListNode(options: {
  * embedded credentials, non-HTTP schemes, localhost, and private/link-local IPs.
  */
 export function safeExternalHttpUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const clean = raw.replace(/\p{Cc}+/gu, ' ').trim();
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
+  const clean = raw.replace(CONTROL_CHARS_GLOBAL_RE, ' ').trim();
   if (!clean) return null;
   try {
     const parsed = new URL(clean);
@@ -1711,7 +2079,7 @@ export function safeExternalHttpUrl(raw: unknown): string | null {
     if (parsed.username || parsed.password) {
       return null;
     }
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    const host = parsed.hostname.toLowerCase().replace(TRAILING_DOTS_RE, '');
     if (
       !host ||
       host === 'localhost' ||
@@ -1725,13 +2093,13 @@ export function safeExternalHttpUrl(raw: unknown): string | null {
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      PRIVATE_172_HOST_RE.test(host) ||
       host.startsWith('[') ||
       !host.includes('.')
     ) {
       return null;
     }
-    return parsed.toString().slice(0, 500);
+    return truncateCodePoints(parsed.toString(), 500);
   } catch {
     return null;
   }
@@ -1755,32 +2123,30 @@ export interface MerchantDetailJsonLdInput {
  * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714, #2989).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
-  const record = isPlainJsonLdRecord(input) ? input : null;
-  const rawIdVal = record ? safeJsonLdOwnProp(record, 'id') : undefined;
+  const record = isPlainRecord(input) ? input : null;
+  const rawIdVal = record ? ownProp(record, 'id') : undefined;
   const rawId =
     typeof rawIdVal === 'string'
-      ? rawIdVal.replace(/\p{Cc}+/gu, '').trim()
+      ? sanitizeLoneSurrogates(rawIdVal)
+          .replace(CONTROL_CHARS_GLOBAL_RE, '')
+          .trim()
       : '';
   const canonicalUrl = rawId
     ? absoluteUrl(`/merchants/${encodeURIComponent(rawId)}`)
     : absoluteUrl('/merchants');
   const safeName = cleanJsonLdText(
-    record ? safeJsonLdOwnProp(record, 'name') : undefined,
+    record ? ownProp(record, 'name') : undefined,
     200
   );
   const safeDescription = cleanJsonLdText(
-    record ? safeJsonLdOwnProp(record, 'description') : undefined,
+    record ? ownProp(record, 'description') : undefined,
     500
   );
   const safeSameAs = safeExternalHttpUrl(
-    record ? safeJsonLdOwnProp(record, 'externalUrl') : undefined
+    record ? ownProp(record, 'externalUrl') : undefined
   );
-  const rawRatingStar = record
-    ? safeJsonLdOwnProp(record, 'ratingStar')
-    : undefined;
-  const rawTotalReviews = record
-    ? safeJsonLdOwnProp(record, 'totalReviews')
-    : undefined;
+  const rawRatingStar = record ? ownProp(record, 'ratingStar') : undefined;
+  const rawTotalReviews = record ? ownProp(record, 'totalReviews') : undefined;
   const hasAggregateRating =
     typeof rawRatingStar === 'number' &&
     Number.isFinite(rawRatingStar) &&
@@ -1790,18 +2156,18 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     Number.isSafeInteger(rawTotalReviews) &&
     rawTotalReviews > 0;
   const rawReviews = record
-    ? (safeJsonLdOwnProp(record, 'recentReviews') ??
-      safeJsonLdOwnProp(record, 'reviews'))
+    ? (ownProp(record, 'recentReviews') ?? ownProp(record, 'reviews'))
     : undefined;
-  const safeReviews = Array.isArray(rawReviews)
-    ? buildVerifiedReviewJsonLdNodes(rawReviews, 3)
+  const safeReviews = safeIsArray(rawReviews)
+    ? buildVerifiedReviewJsonLdNodes(
+        rawReviews as readonly JsonLdReviewInput[],
+        3
+      )
     : [];
 
-  const homeLabelVal = record
-    ? safeJsonLdOwnProp(record, 'homeLabel')
-    : undefined;
+  const homeLabelVal = record ? ownProp(record, 'homeLabel') : undefined;
   const merchantsLabelVal = record
-    ? safeJsonLdOwnProp(record, 'merchantsLabel')
+    ? ownProp(record, 'merchantsLabel')
     : undefined;
   const breadcrumb = buildBreadcrumbListNode([
     {
@@ -1826,8 +2192,10 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
       ? {
           aggregateRating: {
             '@type': 'AggregateRating' as const,
-            ratingValue: Number((rawRatingStar as number).toFixed(2)),
-            reviewCount: rawTotalReviews as number,
+            ratingValue: normalizeZero(
+              Number((rawRatingStar as number).toFixed(2))
+            ),
+            reviewCount: normalizeZero(rawTotalReviews as number),
             bestRating: 5,
             worstRating: 1,
           },
@@ -1836,8 +2204,11 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
   };
 
+  const graph: Array<BreadcrumbListNode | typeof onlineStoreNode> = [];
+  if (breadcrumb) appendItem(graph, breadcrumb);
+  appendItem(graph, onlineStoreNode);
   return {
     '@context': 'https://schema.org' as const,
-    '@graph': [...(breadcrumb ? [breadcrumb] : []), onlineStoreNode],
+    '@graph': graph,
   };
 }

@@ -1354,7 +1354,9 @@ export type CanonicalCategorySlug =
   | 'banks'
   | 'bank-branches'
   | 'hosting-providers'
-  | 'telecom-providers';
+  | 'telecom-providers'
+  | 'hospitals-clinics'
+  | 'schools';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -1432,6 +1434,15 @@ export const BANK_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] 
 export const BANK_BRANCH_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['bank-branches'] as const;
 
+/** Hospitals & Clinics Place category (`entity_type = 'place'`, DOS/Rate#3139). */
+export const HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
+  ['hospitals-clinics'] as const;
+
+/** Schools Place category (`entity_type = 'place'`, DOS/Rate#3139). */
+export const SCHOOL_PLACE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  'schools',
+] as const;
+
 /** Hosting & Cloud provider organization category (`entity_type = 'organization'`, DOS/Rate#2382). */
 export const HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['hosting-providers'] as const;
@@ -1470,6 +1481,8 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
   ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
+  ...HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
+  ...SCHOOL_PLACE_CATEGORY_SLUGS,
 ] as const;
 
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(
@@ -1501,6 +1514,12 @@ const REAL_ESTATE_PLACE_CATEGORY_SLUG_SET = new Set<string>(
 );
 const BANK_BRANCH_PLACE_CATEGORY_SLUG_SET = new Set<string>(
   BANK_BRANCH_PLACE_CATEGORY_SLUGS
+);
+const HOSPITAL_CLINIC_PLACE_CATEGORY_SLUG_SET = new Set<string>(
+  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS
+);
+const SCHOOL_PLACE_CATEGORY_SLUG_SET = new Set<string>(
+  SCHOOL_PLACE_CATEGORY_SLUGS
 );
 const ORGANIZATION_CATEGORY_SLUG_SET = new Set<string>(
   ORGANIZATION_CATEGORY_SLUGS
@@ -1578,7 +1597,9 @@ export function isPlaceCategorySlug(value: unknown): boolean {
     isWaveE4PlaceCategorySlug(value) ||
     isWaveE5PlaceCategorySlug(value) ||
     isRealEstatePlaceCategorySlug(value) ||
-    isBankBranchPlaceCategorySlug(value)
+    isBankBranchPlaceCategorySlug(value) ||
+    isHospitalClinicPlaceCategorySlug(value) ||
+    isSchoolPlaceCategorySlug(value)
   );
 }
 
@@ -1586,6 +1607,17 @@ export function isBankBranchPlaceCategorySlug(value: unknown): boolean {
   return (
     typeof value === 'string' && BANK_BRANCH_PLACE_CATEGORY_SLUG_SET.has(value)
   );
+}
+
+export function isHospitalClinicPlaceCategorySlug(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    HOSPITAL_CLINIC_PLACE_CATEGORY_SLUG_SET.has(value)
+  );
+}
+
+export function isSchoolPlaceCategorySlug(value: unknown): boolean {
+  return typeof value === 'string' && SCHOOL_PLACE_CATEGORY_SLUG_SET.has(value);
 }
 
 export function isRealEstatePlaceCategorySlug(value: unknown): boolean {

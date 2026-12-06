@@ -54,20 +54,185 @@ const VALID_SOURCE_KINDS: ReadonlySet<ExpertSourceKind> = new Set([
   'public_telemetry',
 ]);
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const OWN_HOSTS: ReadonlySet<string> = new Set(['rate.vn', 'www.rate.vn']);
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_REGEX = /\p{Cc}/u;
+const CONTROL_CHARS_GLOBAL_REGEX = /\p{Cc}+/gu;
+// Case-insensitive like the locale matcher in src/proxy.ts (`/VI/x` too).
+const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/i;
+const MULTI_SLASH_PREFIX_REGEX = /^\/{2,}/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function cleanText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHARS_GLOBAL_REGEX, ' ')
+    .trim();
+}
+
+function extractEmbeddedSource(
+  raw: Record<string, unknown>
+): Record<string, unknown> | null {
+  const joined = ownProp(raw, 'expert_sources');
+  if (safeIsArray(joined)) {
+    try {
+      if (!Object.hasOwn(joined, '0')) return null;
+      const first = joined[0];
+      return isPlainRecord(first) ? first : null;
+    } catch {
+      return null;
+    }
+  }
+  return isPlainRecord(joined) ? joined : null;
+}
+
+function parsePositiveFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? normalizeZero(raw) : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = sanitizeLoneSurrogates(raw).trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? normalizeZero(n) : null;
+  }
+  return null;
+}
+
+function ownFiniteNumber(obj: unknown, key: string, fallback: number): number {
+  const value = ownProp(obj, key);
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : fallback;
+}
 
 export function isExpertCitationsMissingSchemaError(
   error: { code?: unknown } | null | undefined
 ): boolean {
-  return (
-    typeof error?.code === 'string' &&
-    EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(error.code)
-  );
+  if (error === null || typeof error !== 'object' || safeIsArray(error)) {
+    return false;
+  }
+  try {
+    if (!Object.hasOwn(error, 'code')) return false;
+    const code = (error as { code?: unknown }).code;
+    return (
+      typeof code === 'string' &&
+      EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code)
+    );
+  } catch {
+    return false;
+  }
 }
-
-const OWN_HOSTS = new Set(['rate.vn', 'www.rate.vn']);
-// Case-insensitive like the locale matcher in src/proxy.ts (`/VI/x` too).
-const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/i;
 
 /**
  * Accepts only valid `http:` or `https:` citation URLs with a non-empty host
@@ -78,7 +243,7 @@ const LOCALE_PREFIX_REGEX = /^\/(?:vi|en|cs)(?=\/|$)/i;
  */
 export function sanitizeCitationUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = sanitizeLoneSurrogates(raw).trim();
   if (!trimmed || CONTROL_CHAR_REGEX.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
@@ -92,7 +257,7 @@ export function sanitizeCitationUrl(raw: unknown): string | null {
       // `/vi//x` would otherwise become the protocol-relative-looking `//x`.
       const stripped = parsed.pathname
         .replace(LOCALE_PREFIX_REGEX, '')
-        .replace(/^\/{2,}/, '/');
+        .replace(MULTI_SLASH_PREFIX_REGEX, '/');
       parsed.pathname = stripped === '' ? '/' : stripped;
     }
     return parsed.toString();
@@ -122,12 +287,25 @@ export function formatCitationRawScore(
   ) {
     return '';
   }
-  const roundedScore = Math.round(rawScore * 100) / 100;
-  const roundedScaleMax = Math.round(rawScaleMax * 100) / 100;
-  if (roundedScaleMax === 100) {
-    return formatPercent(roundedScore, locale);
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : '';
+  const roundedScore = normalizeZero(
+    Math.round(normalizeZero(rawScore) * 100) / 100
+  );
+  const roundedScaleMax = normalizeZero(
+    Math.round(normalizeZero(rawScaleMax) * 100) / 100
+  );
+  if (
+    !Number.isFinite(roundedScore) ||
+    !Number.isFinite(roundedScaleMax) ||
+    roundedScaleMax <= 0
+  ) {
+    return '';
   }
-  return `${formatPlainNumber(roundedScore, locale)}/${formatPlainNumber(roundedScaleMax, locale)}`;
+  if (roundedScaleMax === 100) {
+    return formatPercent(roundedScore, safeLocale);
+  }
+  return `${formatPlainNumber(roundedScore, safeLocale)}/${formatPlainNumber(roundedScaleMax, safeLocale)}`;
 }
 
 /**
@@ -135,50 +313,16 @@ export function formatCitationRawScore(
  * hydration match across time zones.
  */
 export function formatCitationMonthYear(publishedAt: string): string {
-  if (typeof publishedAt !== 'string' || !publishedAt.trim()) return '';
-  const ms = Date.parse(publishedAt);
+  if (typeof publishedAt !== 'string') return '';
+  const cleaned = sanitizeLoneSurrogates(publishedAt).trim();
+  if (!cleaned || CONTROL_CHAR_REGEX.test(cleaned)) return '';
+  const ms = Date.parse(cleaned);
   if (!Number.isFinite(ms)) return '';
   const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return '';
   const month = String(date.getUTCMonth() + 1).padStart(2, '0');
   const year = date.getUTCFullYear();
   return `${month}/${year}`;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-}
-
-function cleanText(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw.replace(/\p{Cc}+/gu, ' ').trim();
-}
-
-function extractEmbeddedSource(
-  raw: Record<string, unknown>
-): Record<string, unknown> | null {
-  const joined = ownProp(raw, 'expert_sources');
-  if (Array.isArray(joined)) {
-    const first = joined[0];
-    return isPlainRecord(first) ? first : null;
-  }
-  return isPlainRecord(joined) ? joined : null;
-}
-
-function parsePositiveFiniteNumber(raw: unknown): number | null {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? raw : null;
-  }
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const n = Number(trimmed);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  }
-  return null;
 }
 
 /**
@@ -189,14 +333,16 @@ function parsePositiveFiniteNumber(raw: unknown): number | null {
 export function normalizeExpertCitationRows(
   rows: unknown[]
 ): ExpertCitationItem[] {
-  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const safeRows = readOwnArrayItems(rows);
+  if (safeRows.length === 0) return [];
 
   const dedupedBySlug = new Map<
     string,
     { item: ExpertCitationItem; publishedMs: number }
   >();
 
-  for (const raw of rows) {
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const raw = safeRows[i];
     if (!isPlainRecord(raw)) continue;
 
     if (ownProp(raw, 'status') !== 'published') continue;
@@ -248,7 +394,9 @@ export function normalizeExpertCitationRows(
     if (!publishedAt || !Number.isFinite(publishedMs)) continue;
 
     const testedVariantNoteRaw = cleanText(ownProp(raw, 'tested_variant_note'));
-    const normalizedScore10 = Math.round(normalizedScore5 * 2 * 10) / 10;
+    const normalizedScore10 = normalizeZero(
+      Math.round(normalizedScore5 * 2 * 10) / 10
+    );
 
     const item: ExpertCitationItem = {
       id,
@@ -271,30 +419,48 @@ export function normalizeExpertCitationRows(
     }
   }
 
-  return Array.from(dedupedBySlug.values())
-    .sort(
-      (a, b) =>
-        b.publishedMs - a.publishedMs ||
-        a.item.sourceSlug.localeCompare(b.item.sourceSlug)
-    )
-    .map((entry) => entry.item);
+  const entries: { item: ExpertCitationItem; publishedMs: number }[] = [];
+  for (const entry of dedupedBySlug.values()) {
+    appendItem(entries, entry);
+  }
+  entries.sort(
+    (a, b) =>
+      b.publishedMs - a.publishedMs ||
+      a.item.sourceSlug.localeCompare(b.item.sourceSlug)
+  );
+
+  const result: ExpertCitationItem[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    appendItem(result, entries[i]!.item);
+  }
+  return result;
 }
 
 export function toApiExpertCitation(
   citation: ExpertCitationItem
 ): ApiExpertCitation {
+  const rawKind = ownProp(citation, 'sourceKind');
+  const sourceKind: ExpertSourceKind =
+    typeof rawKind === 'string' &&
+    VALID_SOURCE_KINDS.has(rawKind as ExpertSourceKind)
+      ? (rawKind as ExpertSourceKind)
+      : 'editorial_publication';
+  const rawNote = ownProp(citation, 'testedVariantNote');
+  const testedVariantNote =
+    typeof rawNote === 'string' ? cleanText(rawNote) || null : null;
+
   return {
-    id: citation.id,
-    source_slug: citation.sourceSlug,
-    source_name: citation.sourceName,
-    source_domain: citation.sourceDomain,
-    source_kind: citation.sourceKind,
-    source_url: citation.sourceUrl,
-    raw_score: citation.rawScore,
-    raw_scale_max: citation.rawScaleMax,
-    normalized_score_5: citation.normalizedScore5,
-    normalized_score_10: citation.normalizedScore10,
-    tested_variant_note: citation.testedVariantNote,
-    published_at: citation.publishedAt,
+    id: cleanText(ownProp(citation, 'id')),
+    source_slug: cleanText(ownProp(citation, 'sourceSlug')),
+    source_name: cleanText(ownProp(citation, 'sourceName')),
+    source_domain: cleanText(ownProp(citation, 'sourceDomain')),
+    source_kind: sourceKind,
+    source_url: sanitizeCitationUrl(ownProp(citation, 'sourceUrl')) ?? '',
+    raw_score: ownFiniteNumber(citation, 'rawScore', 0),
+    raw_scale_max: ownFiniteNumber(citation, 'rawScaleMax', 0),
+    normalized_score_5: ownFiniteNumber(citation, 'normalizedScore5', 0),
+    normalized_score_10: ownFiniteNumber(citation, 'normalizedScore10', 0),
+    tested_variant_note: testedVariantNote,
+    published_at: cleanText(ownProp(citation, 'publishedAt')),
   };
 }

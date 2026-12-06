@@ -152,6 +152,8 @@ const categorySlugs = [
   'bank-branches',
   'hosting-providers',
   'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ] as const;
 
 for (const slug of categorySlugs) {

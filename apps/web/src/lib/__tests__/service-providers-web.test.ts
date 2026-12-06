@@ -145,7 +145,7 @@ async function main() {
   );
 
   // 1. Canonical registration, Organization classification, routes & provided_by contract
-  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 36);
+  assert.equal(ALL_CANONICAL_CATEGORY_SLUGS.length, 38);
   assert.deepEqual(
     [...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS],
     ['hosting-providers']

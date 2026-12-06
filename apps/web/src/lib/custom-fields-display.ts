@@ -1547,6 +1547,8 @@ export const CATEGORY_CUSTOM_FIELD_ORDER: Readonly<
     'asn_number',
     'official_website',
   ],
+  'hospitals-clinics': ['facility_type', 'equipment', 'amenities'],
+  schools: ['facility_type', 'facilities', 'amenities'],
   cosmetics: [
     'product_form',
     'volume_ml_g',
@@ -3079,6 +3081,16 @@ const CATEGORY_GROUP_HEADINGS: Readonly<Record<string, LocalizedText>> = {
     vi: 'Hồ sơ nhà mạng & Viễn thông',
     en: 'Telecom & ISP provider profile',
     cs: 'Profil telekomunikačního operátora',
+  },
+  'hospitals-clinics': {
+    vi: 'Thông tin bệnh viện & phòng khám',
+    en: 'Hospital & clinic details',
+    cs: 'Informace o nemocnici a klinice',
+  },
+  schools: {
+    vi: 'Thông tin trường học',
+    en: 'School details',
+    cs: 'Informace o škole',
   },
   cosmetics: {
     vi: 'Thành phần & phù hợp da',

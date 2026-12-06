@@ -42,6 +42,8 @@ export const RATE_ROUTES = {
   BANK_BRANCHES: '/bank-branches',
   HOSTING_PROVIDERS: '/hosting-providers',
   TELECOM_PROVIDERS: '/telecom-providers',
+  HOSPITALS_CLINICS: '/hospitals-clinics',
+  SCHOOLS: '/schools',
   DEALS: '/deals',
   LEADERBOARD: '/leaderboard',
   MERCHANTS: '/merchants',

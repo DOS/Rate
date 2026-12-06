@@ -553,6 +553,12 @@
   "categoryTelecomProviders": {
     "message": "Nhà mạng & Viễn thông"
   },
+  "categoryHospitalsClinics": {
+    "message": "Bệnh viện & Phòng khám"
+  },
+  "categorySchools": {
+    "message": "Trường học"
+  },
   "categoryFallback": {
     "message": "Thiết bị"
   },
