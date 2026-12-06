@@ -151,6 +151,96 @@ const SPACE = ' ';
 /** The bucket of a whole-review point ("Chung"). */
 export const GENERAL_POINTS = EMPTY;
 
+// Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB/UTF-8).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isPositiveFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, EMPTY);
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+function readOwnProperty(
+  record: Record<string, unknown>,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (!Object.prototype.hasOwnProperty.call(record, key))
+    return { ok: true, value: undefined };
+  try {
+    return { ok: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readDenseArrayElement<T>(
+  arr: readonly T[],
+  index: number
+):
+  | { ok: true; present: true; value: T }
+  | { ok: true; present: false }
+  | { ok: false } {
+  if (!Object.prototype.hasOwnProperty.call(arr, index))
+    return { ok: true, present: false };
+  try {
+    return { ok: true, present: true, value: arr[index] as T };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeDateMs(value: unknown): number | null {
+  if (!(value instanceof Date)) return null;
+  try {
+    const ms = Date.prototype.getTime.call(value);
+    return Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+function toTokenSet(values: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(values)) return out;
+  for (let i = 0; i < values.length; i += 1) {
+    const entry = readDenseArrayElement(values, i);
+    if (!entry.ok || !entry.present) continue;
+    if (typeof entry.value !== 'string') continue;
+    const cleaned = stripLoneSurrogates(entry.value);
+    if (cleaned.length > 0) out.add(cleaned);
+  }
+  return out;
+}
+
 // Intensifiers and particles that do not change what a line says
 // ("pin khá trâu" is "pin trâu").
 const FILLER = new Set([
@@ -198,7 +288,8 @@ function plainWord(word: string): string {
  * after it ("không_trâu").
  */
 export function pointTokens(text: string): string[] {
-  const words = comparablePoint(text)
+  if (!isString(text)) return [];
+  const words = comparablePoint(stripLoneSurrogates(text))
     .split(SPACE)
     .filter((word) => word && !FILLER.has(word));
   const tokens: string[] = [];
@@ -220,8 +311,8 @@ export function wordOverlap(
   a: readonly string[],
   b: readonly string[]
 ): number {
-  const left = new Set(a);
-  const right = new Set(b);
+  const left = toTokenSet(a);
+  const right = toTokenSet(b);
   if (left.size + right.size === 0) return 0;
   let shared = 0;
   for (const word of left) if (right.has(word)) shared += 1;
@@ -1018,6 +1109,20 @@ const CATEGORY_CRITERION_EXTRA_KEYWORDS: Readonly<
   },
 };
 
+const CRITERION_KEYWORDS_MAP: ReadonlyMap<string, readonly string[]> = new Map(
+  Object.entries(CRITERION_KEYWORDS)
+);
+
+const CATEGORY_CRITERION_EXTRA_KEYWORDS_MAP: ReadonlyMap<
+  string,
+  ReadonlyMap<string, readonly string[]>
+> = new Map(
+  Object.entries(CATEGORY_CRITERION_EXTRA_KEYWORDS).map(([slug, extras]) => [
+    slug,
+    new Map(Object.entries(extras)),
+  ])
+);
+
 /**
  * Whether a keyword's words appear in a line's words, in order. A line typed
  * without any diacritics ("pin trau, sac nhanh") matches the plain keyword;
@@ -1064,34 +1169,47 @@ export function assignPointCriterion(
   body: string,
   criteriaVersion?: number | null
 ): string | null {
-  const criteria = getRatingCriteria(categorySlug, criteriaVersion);
-  if (criterionKey && criteria.some((cr) => cr.key === criterionKey))
-    return criterionKey;
-  const categoryExtras =
-    typeof categorySlug === 'string' &&
-    Object.prototype.hasOwnProperty.call(
-      CATEGORY_CRITERION_EXTRA_KEYWORDS,
-      categorySlug
-    )
-      ? CATEGORY_CRITERION_EXTRA_KEYWORDS[categorySlug]
+  const safeSlug =
+    isString(categorySlug) && !hasLoneSurrogate(categorySlug)
+      ? categorySlug
       : undefined;
-  const words = comparablePoint(body).split(SPACE);
+  const safeVersion = isPositiveInteger(criteriaVersion)
+    ? criteriaVersion
+    : undefined;
+  const criteria = getRatingCriteria(safeSlug, safeVersion);
+  const safeCriterionKeys: string[] = [];
+  for (let i = 0; i < criteria.length; i += 1) {
+    const entry = readDenseArrayElement(criteria, i);
+    if (!entry.ok || !entry.present) continue;
+    const key = entry.value?.key;
+    if (isString(key) && key.length > 0 && !UNSAFE_KEYS.has(key)) {
+      safeCriterionKeys.push(key);
+    }
+  }
+  const safeCriterionKey =
+    isString(criterionKey) &&
+    criterionKey.length > 0 &&
+    !UNSAFE_KEYS.has(criterionKey) &&
+    !hasLoneSurrogate(criterionKey)
+      ? criterionKey
+      : null;
+  if (safeCriterionKey !== null && safeCriterionKeys.includes(safeCriterionKey))
+    return safeCriterionKey;
+  if (!isString(body)) return null;
+  const compared = comparablePoint(stripLoneSurrogates(body));
+  if (compared.length === 0) return null;
+  const categoryExtras =
+    safeSlug !== undefined
+      ? CATEGORY_CRITERION_EXTRA_KEYWORDS_MAP.get(safeSlug)
+      : undefined;
+  const words = compared.split(SPACE);
   const plainLine = words.every((word) => word === plainWord(word));
-  const perCriterion = criteria.map((criterion) => {
-    const base = Object.prototype.hasOwnProperty.call(
-      CRITERION_KEYWORDS,
-      criterion.key
-    )
-      ? CRITERION_KEYWORDS[criterion.key]!
-      : [];
-    const extra =
-      categoryExtras &&
-      Object.prototype.hasOwnProperty.call(categoryExtras, criterion.key)
-        ? categoryExtras[criterion.key]!
-        : [];
+  const perCriterion = safeCriterionKeys.map((key) => {
+    const base = CRITERION_KEYWORDS_MAP.get(key) ?? [];
+    const extra = categoryExtras?.get(key) ?? [];
     const keywords = extra.length > 0 ? [...base, ...extra] : base;
     return {
-      key: criterion.key,
+      key,
       matched: matchedKeywords(words, keywords, plainLine),
     };
   });
@@ -1119,25 +1237,44 @@ export function decayedWeight(
   writtenAt: Date,
   now: Date
 ): number {
-  if (!Number.isFinite(weight) || weight <= 0) return 0;
-  const age = Math.max(0, now.getTime() - writtenAt.getTime());
+  if (!isPositiveFiniteNumber(weight)) return 0;
+  const writtenAtMs = safeDateMs(writtenAt);
+  const nowMs = safeDateMs(now);
+  if (writtenAtMs === null || nowMs === null) return 0;
+  const age = Math.max(0, nowMs - writtenAtMs);
   return Math.min(weight, POINT_WEIGHT_CAP) * 0.5 ** (age / POINT_HALF_LIFE_MS);
 }
 
 interface Line {
-  source: PointLine;
+  id: string;
+  reviewId: string;
   /** The writer id, trimmed. */
   writer: string;
+  kind: PointKind;
   criterionKey: string | null;
+  /** Trimmed, lone-surrogate-free body text. */
+  body: string;
+  weight: number;
+  isExpert: boolean;
+  isAi: boolean;
   tokens: string[];
   form: string;
   writtenAt: Date;
 }
 
-function asDate(value: string | Date | null | undefined): Date {
-  if (value instanceof Date) return value;
-  // new Date(null) is 1970, not an unknown date.
-  return typeof value === 'string' ? new Date(value) : new Date(Number.NaN);
+function parseWrittenAt(value: unknown): Date | null {
+  if (value instanceof Date) {
+    const ms = safeDateMs(value);
+    return ms === null ? null : new Date(ms);
+  }
+  if (typeof value === 'string') {
+    if (hasLoneSurrogate(value)) return null;
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return null;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms) : null;
+  }
+  return null;
 }
 
 /**
@@ -1205,40 +1342,112 @@ function matchScore(a: readonly string[], b: readonly string[]): number {
 function countedLines(
   categorySlug: string | null | undefined,
   lines: readonly PointLine[],
-  now: Date,
+  nowMs: number,
   hideAiLines: boolean
 ): Line[] {
+  if (!Array.isArray(lines)) return [];
   const counted: Line[] = [];
   const seen = new Set<string>();
-  for (const source of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const entry = readDenseArrayElement(lines, i);
+    if (!entry.ok || !entry.present) continue;
+    const raw = entry.value;
+    if (!isPlainRecord(raw)) continue;
+
+    const idRes = readOwnProperty(raw, 'id');
+    if (!idRes.ok || typeof idRes.value !== 'string') continue;
+    const id = idRes.value;
+    if (id.trim().length === 0 || hasLoneSurrogate(id)) continue;
+
     // A line read twice counts once.
-    if (seen.has(source.id)) continue;
-    seen.add(source.id);
-    if (hideAiLines && isAiLine(source)) continue;
-    if (source.kind !== 'pro' && source.kind !== 'con') continue;
-    if (!Number.isFinite(source.weight) || source.weight <= 0) continue;
-    if (typeof source.writerId !== 'string' || !source.writerId.trim())
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const reviewIdRes = readOwnProperty(raw, 'reviewId');
+    if (!reviewIdRes.ok || typeof reviewIdRes.value !== 'string') continue;
+    const reviewId = reviewIdRes.value;
+    if (reviewId.trim().length === 0 || hasLoneSurrogate(reviewId)) continue;
+
+    const methodRes = readOwnProperty(raw, 'method');
+    if (!methodRes.ok) continue;
+    const isAi = methodRes.value === AI_METHOD;
+    if (hideAiLines && isAi) continue;
+
+    const kindRes = readOwnProperty(raw, 'kind');
+    if (!kindRes.ok || (kindRes.value !== 'pro' && kindRes.value !== 'con'))
       continue;
-    const dated = asDate(source.writtenAt);
-    if (Number.isNaN(dated.getTime())) continue;
+    const kind: PointKind = kindRes.value;
+
+    const weightRes = readOwnProperty(raw, 'weight');
+    if (
+      !weightRes.ok ||
+      typeof weightRes.value !== 'number' ||
+      !Number.isFinite(weightRes.value) ||
+      weightRes.value <= 0
+    )
+      continue;
+    const weight = weightRes.value;
+
+    const writerIdRes = readOwnProperty(raw, 'writerId');
+    if (
+      !writerIdRes.ok ||
+      typeof writerIdRes.value !== 'string' ||
+      hasLoneSurrogate(writerIdRes.value)
+    )
+      continue;
+    const writer = writerIdRes.value.trim();
+    if (!writer) continue;
+
+    const writtenAtRes = readOwnProperty(raw, 'writtenAt');
+    if (!writtenAtRes.ok) continue;
+    const dated = parseWrittenAt(writtenAtRes.value);
+    if (dated === null) continue;
     // A future date is now: it neither escapes decay nor keeps a point fresh.
-    const writtenAt = dated.getTime() > now.getTime() ? now : dated;
-    const body = String(source.body ?? EMPTY).trim();
+    const writtenAt = dated.getTime() > nowMs ? new Date(nowMs) : dated;
+
+    const bodyRes = readOwnProperty(raw, 'body');
+    if (!bodyRes.ok || typeof bodyRes.value !== 'string') continue;
+    const body = stripLoneSurrogates(bodyRes.value).trim();
     const length = [...body.normalize('NFKC')].length;
     if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX) continue;
     if (!hasContent(body)) continue;
-    if (source.kind === 'con' && isEvasiveCon(body)) continue;
+    if (kind === 'con' && isEvasiveCon(body)) continue;
     const tokens = pointTokens(body);
     if (tokens.length === 0) continue;
+
+    const isExpertRes = readOwnProperty(raw, 'isExpert');
+    if (!isExpertRes.ok) continue;
+    const isExpert = isExpertRes.value === true;
+
+    const criterionKeyRes = readOwnProperty(raw, 'criterionKey');
+    if (!criterionKeyRes.ok) continue;
+    const rawCriterionKey =
+      typeof criterionKeyRes.value === 'string' ? criterionKeyRes.value : null;
+
+    const criteriaVersionRes = readOwnProperty(raw, 'criteriaVersion');
+    if (!criteriaVersionRes.ok) continue;
+    const rawCriteriaVersion =
+      typeof criteriaVersionRes.value === 'number' &&
+      Number.isInteger(criteriaVersionRes.value) &&
+      criteriaVersionRes.value > 0
+        ? criteriaVersionRes.value
+        : undefined;
+
     counted.push({
-      source,
-      writer: source.writerId.trim(),
+      id,
+      reviewId,
+      writer,
+      kind,
       criterionKey: assignPointCriterion(
         categorySlug,
-        source.criterionKey,
-        source.body,
-        source.criteriaVersion
+        rawCriterionKey,
+        body,
+        rawCriteriaVersion
       ),
+      body,
+      weight,
+      isExpert,
+      isAi,
       tokens,
       form: tokens.join(SPACE),
       writtenAt,
@@ -1248,7 +1457,7 @@ function countedLines(
   return counted.sort(
     (a, b) =>
       a.writtenAt.getTime() - b.writtenAt.getTime() ||
-      (a.source.id < b.source.id ? -1 : a.source.id > b.source.id ? 1 : 0)
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );
 }
 
@@ -1267,7 +1476,7 @@ function clusterLines(lines: readonly Line[]): Line[][] {
       const leader = cluster[0]!;
       if (
         leader.criterionKey !== line.criterionKey ||
-        leader.source.kind !== line.source.kind
+        leader.kind !== line.kind
       )
         continue;
       const overlap = matchScore(leader.tokens, line.tokens);
@@ -1286,7 +1495,7 @@ function clusterLines(lines: readonly Line[]): Line[][] {
 function clusterLabel(lines: readonly Line[]): string {
   // The writers' own words when the cluster has any; AI lines label a
   // cluster only of AI lines (DOS/Rate#1531).
-  const written = lines.filter((line) => !isAiLine(line.source));
+  const written = lines.filter((line) => !line.isAi);
   const source = written.length > 0 ? written : lines;
   const forms = new Map<string, { writers: Set<string>; first: Line }>();
   for (const line of source) {
@@ -1301,11 +1510,7 @@ function clusterLabel(lines: readonly Line[]): string {
   let best: { writers: Set<string>; first: Line } | undefined;
   for (const entry of forms.values())
     if (!best || entry.writers.size > best.writers.size) best = entry;
-  return best!.first.source.body.trim().replace(/\s+/g, ' ');
-}
-
-function isAiLine(line: PointLine): boolean {
-  return line.method === AI_METHOD;
+  return best!.first.body.replace(/\s+/g, ' ');
 }
 
 // A constant, because the rules import check reads a quote on an export
@@ -1316,14 +1521,18 @@ const AI_METHOD = 'ai';
  * What a line adds for its writer: its decayed weight, or for an AI line
  * POINT_AI_WEIGHT_SHARE of that weight capped at POINT_WRITER_SHARE_CAP.
  */
-function lineSupport(line: Line, now: Date): number {
-  const weight = decayedWeight(line.source.weight, line.writtenAt, now);
-  return isAiLine(line.source)
+function lineSupport(line: Line, safeNow: Date): number {
+  const weight = decayedWeight(line.weight, line.writtenAt, safeNow);
+  return line.isAi
     ? POINT_AI_WEIGHT_SHARE * Math.min(weight, POINT_WRITER_SHARE_CAP)
     : weight;
 }
 
-function summarise(lines: readonly Line[], now: Date): PointCluster {
+function summarise(
+  lines: readonly Line[],
+  safeNow: Date,
+  nowMs: number
+): PointCluster {
   const leader = lines[0]!;
   // Each writer counts once, with their strongest line in the cluster.
   const writers = new Map<string, number>();
@@ -1331,16 +1540,16 @@ function summarise(lines: readonly Line[], now: Date): PointCluster {
   const ownWords = new Set<string>();
   let hasExpert = false;
   for (const line of lines) {
-    if (!isAiLine(line.source)) ownWords.add(line.writer);
-    const weight = lineSupport(line, now);
+    if (!line.isAi) ownWords.add(line.writer);
+    const weight = lineSupport(line, safeNow);
     writers.set(line.writer, Math.max(writers.get(line.writer) ?? 0, weight));
     // An expert counts while their line is fresh: an old expert line does not
     // lift a new single writer's point (design 5.3). An AI line is never an
     // expert's own words.
     if (
-      line.source.isExpert &&
-      !isAiLine(line.source) &&
-      now.getTime() - line.writtenAt.getTime() <= POINT_SILENT_MS
+      line.isExpert &&
+      !line.isAi &&
+      nowMs - line.writtenAt.getTime() <= POINT_SILENT_MS
     )
       hasExpert = true;
   }
@@ -1353,14 +1562,14 @@ function summarise(lines: readonly Line[], now: Date): PointCluster {
   const support = Math.round(rawSupport * 100) / 100;
   const firstSeen = leader.writtenAt;
   const lastSeen = lines[lines.length - 1]!.writtenAt;
-  const fresh = now.getTime() - lastSeen.getTime() <= POINT_SILENT_MS;
+  const fresh = nowMs - lastSeen.getTime() <= POINT_SILENT_MS;
   const passes =
     (writers.size >= POINT_MIN_WRITERS && shownSupport >= POINT_MIN_SUPPORT) ||
     hasExpert;
   return {
-    key: `${leader.criterionKey ?? GENERAL_POINTS}:${leader.source.kind}:${leader.source.id}`,
+    key: `${leader.criterionKey ?? GENERAL_POINTS}:${leader.kind}:${leader.id}`,
     criterionKey: leader.criterionKey,
-    kind: leader.source.kind,
+    kind: leader.kind,
     label: clusterLabel(lines),
     support,
     reviewerCount: writers.size,
@@ -1368,7 +1577,7 @@ function summarise(lines: readonly Line[], now: Date): PointCluster {
     hasExpert,
     firstSeen,
     lastSeen,
-    lineIds: lines.map((line) => line.source.id),
+    lineIds: lines.map((line) => line.id),
     visible: passes && fresh,
   };
 }
@@ -1404,11 +1613,21 @@ function sides(clusters: readonly PointCluster[], max: number): PointSides {
 function aiOnlyReviews(lines: readonly Line[]): number {
   const own = new Set<string>();
   const ai = new Set<string>();
-  for (const line of lines)
-    (isAiLine(line.source) ? ai : own).add(line.source.reviewId);
+  for (const line of lines) (line.isAi ? ai : own).add(line.reviewId);
   let count = 0;
   for (const reviewId of ai) if (!own.has(reviewId)) count += 1;
   return count;
+}
+
+function emptyProductPoints(updatedAt: Date): ProductPoints {
+  return {
+    clusters: [],
+    byCriterion: Object.create(null) as Record<string, PointSides>,
+    summary: { pros: [], cons: [] },
+    reviewCount: 0,
+    aiReviewCount: 0,
+    updatedAt,
+  };
 }
 
 /**
@@ -1425,24 +1644,32 @@ export function aggregateProductPoints(
   now: Date,
   options: ProductPointsOptions = {}
 ): ProductPoints {
-  const counted = countedLines(
-    categorySlug,
-    lines,
-    now,
-    options?.hideAiLines === true
-  );
+  const nowMs = safeDateMs(now);
+  if (nowMs === null) return emptyProductPoints(new Date(Number.NaN));
+  const safeNow = new Date(nowMs);
+  let hideAiLines = false;
+  if (isPlainRecord(options)) {
+    const hideRes = readOwnProperty(options, 'hideAiLines');
+    if (hideRes.ok && hideRes.value === true) hideAiLines = true;
+  }
+  const counted = countedLines(categorySlug, lines, nowMs, hideAiLines);
   const clusters = clusterLines(counted)
-    .map((cluster) => summarise(cluster, now))
+    .map((cluster) => summarise(cluster, safeNow, nowMs))
     .sort(byRank);
   const shown = clusters.filter((cl) => cl.visible);
-  const byCriterion: Record<string, PointSides> = {};
+  const byCriterion: Record<string, PointSides> = Object.create(null) as Record<
+    string,
+    PointSides
+  >;
   for (const key of new Set(
     shown.map((cl) => cl.criterionKey ?? GENERAL_POINTS)
-  ))
+  )) {
+    if (UNSAFE_KEYS.has(key)) continue;
     byCriterion[key] = sides(
       shown.filter((cl) => (cl.criterionKey ?? GENERAL_POINTS) === key),
       PRODUCT_CRITERION_POINTS_MAX
     );
+  }
   // Each side has its own five places, so a passing con is always kept in
   // the summary however many pros pass (design 5.1, "luôn giữ nhược điểm").
   const summary = sides(shown, PRODUCT_POINTS_MAX);
@@ -1450,7 +1677,7 @@ export function aggregateProductPoints(
     clusters,
     byCriterion,
     summary,
-    reviewCount: new Set(counted.map((line) => line.source.reviewId)).size,
+    reviewCount: new Set(counted.map((line) => line.reviewId)).size,
     aiReviewCount: aiOnlyReviews(counted),
     updatedAt: now,
   };
