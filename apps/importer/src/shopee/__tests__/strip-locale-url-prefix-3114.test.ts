@@ -631,3 +631,33 @@ test('the Supabase store pages by id and refuses a partial read', async () => {
     /refusing to plan on a partial read/
   );
 });
+
+test('apply refuses more rows than a snapshot (and so a revert) can hold', async () => {
+  const many = Array.from({ length: 5001 }, (_, i) => ({ id: ID(i + 1), url: own(`/vi/p${i}`) }));
+  const { store, updates } = fakeStore({ expert_citations: [], item_relations: many });
+  await assert.rejects(
+    runStrip(store, { apply: true, expect: 5001 }, { writeSnapshot: async () => 'x.json' }),
+    /exceed the 5000 a snapshot can hold/
+  );
+  assert.equal(updates.length, 0);
+});
+
+test('parseStripSnapshot treats ids that differ only in letter case as one row', () => {
+  const id = '0000000a-0000-4000-8000-00000000000a';
+  const row = {
+    table: 'item_relations',
+    column: 'source_url',
+    id,
+    old_url: own('/vi/x'),
+    new_url: own('/x'),
+  };
+  const snap = { kind: 'strip-locale-url-prefix', createdAt: '2026-12-06T10:00:00.000Z' };
+  assert.throws(
+    () => parseStripSnapshot({ ...snap, rows: [row, { ...row, id: id.toUpperCase() }] }),
+    /repeats/
+  );
+  assert.equal(
+    parseStripSnapshot({ ...snap, rows: [{ ...row, id: id.toUpperCase() }] }).rows[0]!.id,
+    id
+  );
+});

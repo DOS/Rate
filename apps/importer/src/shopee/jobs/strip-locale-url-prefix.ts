@@ -30,7 +30,9 @@
  *   stripped is refused, so an edited snapshot cannot write an arbitrary URL.
  *
  * It writes one column of one row per statement (the URL column), nothing else, and creates or
- * deletes no row.
+ * deletes no row. Database triggers still run on that update: updated_at moves, and
+ * expert_citations_before_write re-checks item_id against the master product (an inconsistent
+ * row raises and the run stops, reporting how far it got).
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts
@@ -327,13 +329,14 @@ export function parseStripSnapshot(raw: unknown): StripSnapshot {
     if (stripLocalePrefix(r.old_url) !== r.new_url) {
       return fail(`row ${i} new_url is not old_url without its locale prefix`);
     }
-    const key = `${target.table}:${r.id}`;
+    const id = r.id.toLowerCase();
+    const key = `${target.table}:${id}`;
     if (seen.has(key)) return fail(`row ${i} repeats ${key}`);
     seen.add(key);
     return {
       table: target.table,
       column: target.column,
-      id: r.id,
+      id,
       old_url: r.old_url,
       new_url: r.new_url,
     };
@@ -379,6 +382,11 @@ export async function runStrip(
       `${plan.blocked.length} row(s) blocked, nothing written: ${plan.blocked
         .map(b => `${b.table} ${b.id} (${b.blocked})`)
         .join('; ')}`
+    );
+  }
+  if (plan.changes.length > MAX_SNAPSHOT_ROWS) {
+    throw new Error(
+      `${plan.changes.length} rows exceed the ${MAX_SNAPSHOT_ROWS} a snapshot can hold (revert would refuse it): nothing written`
     );
   }
   let snapshotPath: string | undefined;
