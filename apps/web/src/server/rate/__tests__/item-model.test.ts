@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import enMessages from '../../../../locales/en.json';
 import { formatNumber } from '../../../lib/locale-format';
-import { timeBest } from '../../../lib/__tests__/timing';
+import { assertLinearTime } from '../../../lib/__tests__/timing';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -1361,29 +1361,34 @@ async function main() {
     { kind: 'redirect', to: '/smartphones/apple-iphone-16' }
   );
 
-  const adversarialPaths = [
-    `${'/'.repeat(49_999)}a`,
-    `a${'/'.repeat(49_999)}`,
-    `/smartphones${'/'.repeat(49_988)}`,
-    '/'.repeat(50_000),
+  // Linear in the path length (DOS/Rate#3117: a growth ratio, not a wall-clock budget).
+  const adversarialPaths: Array<[string, (count: number) => string]> = [
+    ['slashes then a', (count) => `${'/'.repeat(count - 1)}a`],
+    ['a then slashes', (count) => `a${'/'.repeat(count - 1)}`],
+    [
+      'category then slashes',
+      (count) => `/smartphones${'/'.repeat(count - 12)}`,
+    ],
+    ['only slashes', (count) => '/'.repeat(count)],
   ];
-  for (const adv of adversarialPaths) {
-    const { result: res, ms: elapsedMs } = timeBest(
-      () =>
-        planItemRoute({
-          ...base,
-          categoryBasePath: adv,
-          itemCategoryPath: adv,
-          resolution: { kind: 'item', item, variant: null },
-          requestedSlug: 'apple-iphone-16',
-          requestedVariant: null,
-        }),
-      50
-    );
-    assert.equal(res.kind, 'render');
-    assert.ok(
-      elapsedMs < 50,
-      `planItemRoute adversarial path took ${elapsedMs.toFixed(2)}ms (expected < 50ms)`
+  for (const [name, makePath] of adversarialPaths) {
+    const plan = (adv: string) =>
+      planItemRoute({
+        ...base,
+        categoryBasePath: adv,
+        itemCategoryPath: adv,
+        resolution: { kind: 'item', item, variant: null },
+        requestedSlug: 'apple-iphone-16',
+        requestedVariant: null,
+      });
+    assert.equal(plan(makePath(50_000)).kind, 'render');
+    assertLinearTime(
+      `planItemRoute ${name}`,
+      (count) => {
+        const adv = makePath(count);
+        return () => plan(adv);
+      },
+      50_000
     );
   }
 

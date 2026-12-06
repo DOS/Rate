@@ -4,7 +4,7 @@ import {
   localizedSpecValue,
   normalizeStorageExpansion,
 } from '../spec-localizer';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 function main() {
   console.warn('🧪 Spec localizer ReDoS hardening suite');
@@ -33,30 +33,33 @@ function main() {
     '1234x zoom quang học'
   );
 
-  // 50k adversarial ReDoS timing guard (< 50 ms)
+  // 50k adversarial ReDoS guard (growth ratio, DOS/Rate#3117)
   const opticalZoomRe = /(?<!\d)(\d{1,3}(?:\.\d{1,2})?x)\s+optical zoom\b/gi;
-  const adversarialInputs = [
-    '9'.repeat(50_000),
-    `5x${' '.repeat(50_000)}`,
-    ' '.repeat(50_000),
-    `a${' '.repeat(50_000)}x`,
-    '-'.repeat(50_000),
-    '5x '.repeat(15_000),
+  const adversarialInputs: Array<[(count: number) => string, number]> = [
+    [(count) => '9'.repeat(count), 50_000],
+    [(count) => `5x${' '.repeat(count)}`, 50_000],
+    [(count) => ' '.repeat(count), 50_000],
+    [(count) => `a${' '.repeat(count)}x`, 50_000],
+    [(count) => '-'.repeat(count), 50_000],
+    [(count) => '5x '.repeat(count), 15_000],
   ];
 
-  for (const input of adversarialInputs) {
-    const elapsedMs = timeBest(() => {
-      opticalZoomRe.lastIndex = 0;
-      opticalZoomRe.test(input);
-      input.replace(opticalZoomRe, 'zoom quang $1');
-      localizeSpecValue(input, 'vi');
-      localizedSpecValue(input, 'vi');
-      localizeSpecValue(input, 'cs');
-      normalizeStorageExpansion(input);
-    }, 50).ms;
-    assert.ok(
-      elapsedMs < 50,
-      `Expected < 50 ms on 50k adversarial spec input, got ${elapsedMs.toFixed(2)} ms`
+  for (const [i, [makeInput, n]] of adversarialInputs.entries()) {
+    assertLinearTime(
+      `spec localizer on adversarial input ${i}`,
+      (count) => {
+        const input = makeInput(count);
+        return () => {
+          opticalZoomRe.lastIndex = 0;
+          opticalZoomRe.test(input);
+          input.replace(opticalZoomRe, 'zoom quang $1');
+          localizeSpecValue(input, 'vi');
+          localizedSpecValue(input, 'vi');
+          localizeSpecValue(input, 'cs');
+          normalizeStorageExpansion(input);
+        };
+      },
+      n
     );
   }
 

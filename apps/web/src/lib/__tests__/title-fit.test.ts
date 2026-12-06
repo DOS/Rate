@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { MAX_TITLE_LENGTH, fitNamesTitle, shortenName } from '../seo';
 import { formatProductDisplayTitle } from '../product-display-title';
+import { assertLinearTime } from './timing';
 
 function testShortenName() {
   // A name that fits is untouched.
@@ -139,10 +140,15 @@ function testFitNamesTitle() {
       30
     ).endsWith('… 36GB/2TB')
   );
-  // Linear on a long run of storage-like tokens (< 300 ms).
-  const t0 = performance.now();
-  shortenName(`Acme ${'1GB/2TB '.repeat(20_000)}`, 30);
-  assert.ok(performance.now() - t0 < 300);
+  // Linear on a long run of storage-like tokens (growth ratio, DOS/Rate#3117).
+  assertLinearTime(
+    'shortenName on storage-like tokens',
+    (count) => {
+      const name = `Acme ${'1GB/2TB '.repeat(count)}`;
+      return () => shortenName(name, 30);
+    },
+    20_000
+  );
 
   // DOS/Rate#2976: sibling MacBook versus pairs keep Max/Pro/Air and screen sizes distinct.
   const siblingPairs: readonly (readonly [string, string, RegExp, RegExp])[] = [

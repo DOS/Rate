@@ -17,7 +17,7 @@ import {
   hasNonIndexableQueryParams,
 } from '../catalog-listing';
 import { MAX_DESCRIPTION_LENGTH, MAX_TITLE_LENGTH } from '../seo';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 console.warn('🧪 Catalogue faceted robots & metadata guard suite');
 
@@ -451,25 +451,28 @@ assert.deepEqual(catalogPaginatedMetadata(null as never), {
   description: '',
 });
 
-// 50k-space ReDoS timing check (< 50ms) for title/description/search helpers.
-const spaces50k = ' '.repeat(50_000);
-for (const adversarialInput of [
-  spaces50k,
-  `Category${spaces50k}| Rate.vn`,
-  `Category${spaces50k}(420 items)${spaces50k}| Rate.vn`,
-  `(${spaces50k}`,
-]) {
-  const elapsedMs = timeBest(() => {
-    const t = formatPaginatedCatalogTitle(adversarialInput, 2, 'en');
-    assert.ok(t.length <= MAX_TITLE_LENGTH);
-    const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'cs');
-    assert.ok(d.length <= MAX_DESCRIPTION_LENGTH);
-    hasNonIndexableQueryParams({ page: adversarialInput });
-    getCleanCatalogPageNumber({ page: adversarialInput });
-  }, 25).ms;
-  assert.ok(
-    elapsedMs < 50,
-    `Expected < 50 ms on 50k adversarial input, got ${elapsedMs.toFixed(2)} ms`
+// Linear-growth ReDoS check (DOS/Rate#3117) for title/description/search helpers on 50k spaces.
+const adversarialCatalogInputs: Array<(spaces: string) => string> = [
+  (spaces) => spaces,
+  (spaces) => `Category${spaces}| Rate.vn`,
+  (spaces) => `Category${spaces}(420 items)${spaces}| Rate.vn`,
+  (spaces) => `(${spaces}`,
+];
+for (const [i, makeInput] of adversarialCatalogInputs.entries()) {
+  assertLinearTime(
+    `catalog helpers on adversarial input ${i}`,
+    (count) => {
+      const adversarialInput = makeInput(' '.repeat(count));
+      return () => {
+        const t = formatPaginatedCatalogTitle(adversarialInput, 2, 'en');
+        assert.ok(t.length <= MAX_TITLE_LENGTH);
+        const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'cs');
+        assert.ok(d.length <= MAX_DESCRIPTION_LENGTH);
+        hasNonIndexableQueryParams({ page: adversarialInput });
+        getCleanCatalogPageNumber({ page: adversarialInput });
+      };
+    },
+    50_000
   );
 }
 

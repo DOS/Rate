@@ -8,7 +8,7 @@ import SpecText from '../../components/elementary/SpecText';
 import { isVietnamese } from '../content-lang';
 import { localizeKeySpecText, stripSourceMarkup } from '../key-spec-text';
 import { localizeSpecValue, localizedSpecValue } from '../spec-localizer';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -205,16 +205,23 @@ function main() {
     assert.match(read(rel), /<SpecText\b/, rel);
   }
 
-  // Adversarial input stays linear in en too (ReDoS guard, < 50 ms each).
-  for (const input of [
-    ' '.repeat(50_000),
-    'nhân '.repeat(10_000),
-    `[link-removed]${' '.repeat(50_000)}`,
-    `(${' '.repeat(50_000)}`,
-    'có '.repeat(15_000),
-  ]) {
-    const ms = timeBest(() => localizeSpecValue(input, 'en'), 50).ms;
-    assert.ok(ms < 50, `en adversarial input took ${ms.toFixed(1)} ms`);
+  // Adversarial input stays linear in en too (ReDoS guard; growth ratio, DOS/Rate#3117).
+  const enAdversarial: Array<[string, (count: number) => string, number]> = [
+    ['spaces', (count) => ' '.repeat(count), 50_000],
+    ['nhân', (count) => 'nhân '.repeat(count), 10_000],
+    ['link-removed', (count) => `[link-removed]${' '.repeat(count)}`, 50_000],
+    ['open paren', (count) => `(${' '.repeat(count)}`, 50_000],
+    ['có', (count) => 'có '.repeat(count), 15_000],
+  ];
+  for (const [name, makeInput, n] of enAdversarial) {
+    assertLinearTime(
+      `en adversarial ${name}`,
+      (count) => {
+        const input = makeInput(count);
+        return () => localizeSpecValue(input, 'en');
+      },
+      n
+    );
   }
 
   console.log('✅ English spec values suite passed (DOS/Rate#2633)');

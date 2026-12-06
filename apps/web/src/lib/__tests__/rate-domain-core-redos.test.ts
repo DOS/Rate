@@ -7,7 +7,7 @@ import {
   stripEcommerceNoiseTokens,
   stripTrailingReviewPunctuation,
 } from '../rate-domain-core';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 const baseReview = {
   rating_star: 5,
@@ -21,14 +21,6 @@ const baseReview = {
   include_in_rating: true,
   signals: null,
 };
-
-function assertUnderMs(label: string, maxMs: number, fn: () => void): void {
-  const elapsed = timeBest(fn, maxMs).ms;
-  assert.ok(
-    elapsed < maxMs,
-    `${label} exceeded ${maxMs} ms budget (took ${elapsed.toFixed(2)} ms)`
-  );
-}
 
 // 1. Parity tests for evaluateReviewTrustAssessment trailing punctuation cleanup
 {
@@ -138,87 +130,132 @@ function assertUnderMs(label: string, maxMs: number, fn: () => void): void {
   assert.ok(!sanitizedLong.includes('---'));
 }
 
-// 4. Adversarial 50,000-char linear-time timing tests (< 50 ms)
+// 4. Adversarial 50,000-char linear-time tests (growth ratio, DOS/Rate#3117)
 {
   const N = 50_000;
-  const BUDGET_MS = 50;
 
   // Benchmark rate-domain-core's trailing punctuation cleanup directly;
   // evaluateReviewTrustAssessment also calls reviewDepth from @repo/shared-data
   // which is outside rate-domain-core.ts scope.
-  assertUnderMs('stripTrailingReviewPunctuation spaces', BUDGET_MS, () => {
-    const input = `a${' '.repeat(N)}x`;
-    assert.equal(stripTrailingReviewPunctuation(input), input);
-  });
+  assertLinearTime(
+    'stripTrailingReviewPunctuation spaces',
+    (count) => {
+      const input = `a${' '.repeat(count)}x`;
+      return () => assert.equal(stripTrailingReviewPunctuation(input), input);
+    },
+    N
+  );
 
-  assertUnderMs('stripTrailingReviewPunctuation commas', BUDGET_MS, () => {
-    const input = `a${','.repeat(N)}x`;
-    assert.equal(stripTrailingReviewPunctuation(input), input);
-  });
+  assertLinearTime(
+    'stripTrailingReviewPunctuation commas',
+    (count) => {
+      const input = `a${','.repeat(count)}x`;
+      return () => assert.equal(stripTrailingReviewPunctuation(input), input);
+    },
+    N
+  );
 
-  assertUnderMs(
+  assertLinearTime(
     'stripTrailingReviewPunctuation dots and bangs',
-    BUDGET_MS,
-    () => {
-      const input = `a${'.!'.repeat(N / 2)}x`;
-      assert.equal(stripTrailingReviewPunctuation(input), input);
-    }
+    (count) => {
+      const input = `a${'.!'.repeat(count / 2)}x`;
+      return () => assert.equal(stripTrailingReviewPunctuation(input), input);
+    },
+    N
   );
 
-  assertUnderMs(
+  assertLinearTime(
     'stripTrailingReviewPunctuation trailing suffix',
-    BUDGET_MS,
-    () => {
-      assert.equal(
-        stripTrailingReviewPunctuation(`Giao hàng nhanh${' '.repeat(N)}...!!`),
-        'Giao hàng nhanh'
-      );
-    }
+    (count) => {
+      const input = `Giao hàng nhanh${' '.repeat(count)}...!!`;
+      return () =>
+        assert.equal(stripTrailingReviewPunctuation(input), 'Giao hàng nhanh');
+    },
+    N
   );
 
-  assertUnderMs('stripEcommerceNoiseTokens spaces', BUDGET_MS, () => {
-    assert.equal(stripEcommerceNoiseTokens(' '.repeat(N)), '');
-  });
+  assertLinearTime(
+    'stripEcommerceNoiseTokens spaces',
+    (count) => {
+      const input = ' '.repeat(count);
+      return () => assert.equal(stripEcommerceNoiseTokens(input), '');
+    },
+    N
+  );
 
-  assertUnderMs('stripEcommerceNoiseTokens pipes', BUDGET_MS, () => {
-    assert.equal(stripEcommerceNoiseTokens('|'.repeat(N)), '|'.repeat(N));
-  });
+  assertLinearTime(
+    'stripEcommerceNoiseTokens pipes',
+    (count) => {
+      const input = '|'.repeat(count);
+      return () => assert.equal(stripEcommerceNoiseTokens(input), input);
+    },
+    N
+  );
 
-  assertUnderMs('stripEcommerceNoiseTokens brackets', BUDGET_MS, () => {
-    assert.equal(stripEcommerceNoiseTokens('['.repeat(N)), '['.repeat(N));
-  });
+  assertLinearTime(
+    'stripEcommerceNoiseTokens brackets',
+    (count) => {
+      const input = '['.repeat(count);
+      return () => assert.equal(stripEcommerceNoiseTokens(input), input);
+    },
+    N
+  );
 
-  assertUnderMs('stripEcommerceNoiseTokens parens', BUDGET_MS, () => {
-    assert.equal(stripEcommerceNoiseTokens('('.repeat(N)), '('.repeat(N));
-  });
+  assertLinearTime(
+    'stripEcommerceNoiseTokens parens',
+    (count) => {
+      const input = '('.repeat(count);
+      return () => assert.equal(stripEcommerceNoiseTokens(input), input);
+    },
+    N
+  );
 
-  assertUnderMs('stripEcommerceNoiseTokens keyword + spaces', BUDGET_MS, () => {
-    const out = stripEcommerceNoiseTokens(`giao${' '.repeat(N)}x`);
-    assert.equal(out, 'giao x');
-  });
+  assertLinearTime(
+    'stripEcommerceNoiseTokens keyword + spaces',
+    (count) => {
+      const input = `giao${' '.repeat(count)}x`;
+      return () => assert.equal(stripEcommerceNoiseTokens(input), 'giao x');
+    },
+    N
+  );
 
-  assertUnderMs('isImageUrl adversarial host + space', BUDGET_MS, () => {
-    assert.equal(isImageUrl(`https://${'a'.repeat(N)} `), false);
-  });
+  assertLinearTime(
+    'isImageUrl adversarial host + space',
+    (count) => {
+      const input = `https://${'a'.repeat(count)} `;
+      return () => assert.equal(isImageUrl(input), false);
+    },
+    N
+  );
 
-  assertUnderMs('getMasterProductHref adversarial slashes', BUDGET_MS, () => {
-    assert.equal(
-      getMasterProductHref({ slug: `a${'/'.repeat(N)}x` }),
-      '/smartphones'
-    );
-  });
+  assertLinearTime(
+    'getMasterProductHref adversarial slashes',
+    (count) => {
+      const slug = `a${'/'.repeat(count)}x`;
+      return () => assert.equal(getMasterProductHref({ slug }), '/smartphones');
+    },
+    N
+  );
 
-  assertUnderMs('sanitizeAnPhatItemId adversarial slashes', BUDGET_MS, () => {
-    const out = sanitizeAnPhatItemId(`a${'/'.repeat(N)}x`);
-    assert.ok(out.startsWith('ap-a'));
-  });
+  assertLinearTime(
+    'sanitizeAnPhatItemId adversarial slashes',
+    (count) => {
+      const input = `a${'/'.repeat(count)}x`;
+      return () => assert.ok(sanitizeAnPhatItemId(input).startsWith('ap-a'));
+    },
+    N
+  );
 
-  assertUnderMs('sanitizeAnPhatItemId adversarial hyphens', BUDGET_MS, () => {
-    const out = sanitizeAnPhatItemId(`a${'-'.repeat(N)}x`);
-    assert.ok(out.startsWith('ap-a-'));
-  });
+  assertLinearTime(
+    'sanitizeAnPhatItemId adversarial hyphens',
+    (count) => {
+      const input = `a${'-'.repeat(count)}x`;
+      return () => assert.ok(sanitizeAnPhatItemId(input).startsWith('ap-a-'));
+    },
+    N
+  );
 }
 
 console.log(
-  'rate-domain-core-redos: parity and 50k adversarial timing tests passed'
+  'rate-domain-core-redos: parity and 50k adversarial growth-ratio tests passed'
 );

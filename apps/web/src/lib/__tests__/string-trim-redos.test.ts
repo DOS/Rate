@@ -14,13 +14,9 @@ import { buildItemRelationStructuredDataLinks } from '../place-details';
 import { formatProductDisplayTitle } from '../product-display-title';
 import { slugifyUrlKeyword } from '../rate-api';
 import { trimOuterChars, trimTrailingChars } from '../string-trim';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 const LIB_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
-
-function measureMs(fn: () => void): number {
-  return timeBest(fn, 50).ms;
-}
 
 function makeChainRelation(
   id: string,
@@ -231,110 +227,114 @@ function runTests() {
     'dong-ho-thong-minh'
   );
 
-  // 3. 50,000-char adversarial ReDoS inputs must complete in < 50ms.
+  // 3. 50,000-char adversarial ReDoS inputs must scale linearly (growth ratio, DOS/Rate#3117).
   const N = 50_000;
   for (const ch of ['/', '_', '-']) {
-    const prefix = `${ch.repeat(N)}a`;
-    const suffix = `a${ch.repeat(N)}`;
-    const mid = `a${ch.repeat(N)}a`;
-    const all = ch.repeat(N);
-
-    const elapsed = measureMs(() => {
-      assert.equal(trimOuterChars(prefix, ch), 'a');
-      assert.equal(trimOuterChars(suffix, ch), 'a');
-      assert.equal(trimOuterChars(mid, ch), mid);
-      assert.equal(trimOuterChars(all, ch), '');
-      assert.equal(trimTrailingChars(prefix, ch), prefix);
-      assert.equal(trimTrailingChars(suffix, ch), 'a');
-      assert.equal(trimTrailingChars(mid, ch), mid);
-      assert.equal(trimTrailingChars(all, ch), '');
-    });
-    assert.ok(
-      elapsed < 50,
-      `trim helpers on 50k '${ch}' inputs took ${elapsed.toFixed(2)}ms`
+    assertLinearTime(
+      `trim helpers on '${ch}' inputs`,
+      (count) => {
+        const prefix = `${ch.repeat(count)}a`;
+        const suffix = `a${ch.repeat(count)}`;
+        const mid = `a${ch.repeat(count)}a`;
+        const all = ch.repeat(count);
+        return () => {
+          assert.equal(trimOuterChars(prefix, ch), 'a');
+          assert.equal(trimOuterChars(suffix, ch), 'a');
+          assert.equal(trimOuterChars(mid, ch), mid);
+          assert.equal(trimOuterChars(all, ch), '');
+          assert.equal(trimTrailingChars(prefix, ch), prefix);
+          assert.equal(trimTrailingChars(suffix, ch), 'a');
+          assert.equal(trimTrailingChars(mid, ch), mid);
+          assert.equal(trimTrailingChars(all, ch), '');
+        };
+      },
+      N
     );
   }
 
-  const slashAdversarial = `a${'/'.repeat(N)}a`;
-  const dashAdversarial = `${'-'.repeat(N)}a`;
-  const underscoreAdversarial = `a${'_'.repeat(N)}a`;
-  const hugeBaseUrl = `https://rate.vn${'/'.repeat(N)}`;
-  const hugeSelfUrl = `https://rate.vn/restaurants/pho-thin${'/'.repeat(N)}`;
-
-  const moduleElapsed = measureMs(() => {
-    assert.equal(resolveVariantLabelKind(slashAdversarial), 'options');
-    assert.equal(sanitizeSlugFileToken(dashAdversarial, 'rate-card'), 'a');
-    assert.equal(
-      buildComboTruthCardFilename([dashAdversarial], 'og'),
-      'rate-truth-card-combo-a.png'
-    );
-    assert.equal(
-      formatCustomFieldEntry('two_way', underscoreAdversarial, 'en')?.value,
-      underscoreAdversarial
-    );
-    assert.equal(
-      formatProductDisplayTitle(
-        {
-          name: 'Test Item',
-          brand: 'Brand',
-          model: 'M1',
-          category_slug: slashAdversarial,
-          specifications: {
-            custom_fields: {
-              door_style: underscoreAdversarial,
-              drum_type: underscoreAdversarial,
-              product_form: underscoreAdversarial,
+  assertLinearTime(
+    'module helpers on adversarial inputs',
+    (count) => {
+      const slashAdversarial = `a${'/'.repeat(count)}a`;
+      const dashAdversarial = `${'-'.repeat(count)}a`;
+      const underscoreAdversarial = `a${'_'.repeat(count)}a`;
+      const hugeBaseUrl = `https://rate.vn${'/'.repeat(count)}`;
+      const hugeSelfUrl = `https://rate.vn/restaurants/pho-thin${'/'.repeat(count)}`;
+      return () => {
+        assert.equal(resolveVariantLabelKind(slashAdversarial), 'options');
+        assert.equal(sanitizeSlugFileToken(dashAdversarial, 'rate-card'), 'a');
+        assert.equal(
+          buildComboTruthCardFilename([dashAdversarial], 'og'),
+          'rate-truth-card-combo-a.png'
+        );
+        assert.equal(
+          formatCustomFieldEntry('two_way', underscoreAdversarial, 'en')?.value,
+          underscoreAdversarial
+        );
+        assert.equal(
+          formatProductDisplayTitle(
+            {
+              name: 'Test Item',
+              brand: 'Brand',
+              model: 'M1',
+              category_slug: slashAdversarial,
+              specifications: {
+                custom_fields: {
+                  door_style: underscoreAdversarial,
+                  drum_type: underscoreAdversarial,
+                  product_form: underscoreAdversarial,
+                },
+              },
             },
-          },
-        },
-        'en'
-      ),
-      'Test Item'
-    );
-    assert.deepEqual(
-      buildItemRelationStructuredDataLinks({
-        schemaType: 'LocalBusiness',
-        baseUrl: hugeBaseUrl,
-        selfUrl: hugeSelfUrl,
-        itemRelations: [
-          makeChainRelation(
-            '33333333-3333-4333-8333-333333333333',
-            'golden-gate',
-            'Golden Gate',
-            'chains'
+            'en'
           ),
-        ],
-      }),
-      {
-        branchOf: {
-          '@type': 'Organization',
-          name: 'Golden Gate',
-          url: 'https://rate.vn/chains/golden-gate',
-        },
-        parentOrganization: {
-          '@type': 'Organization',
-          name: 'Golden Gate',
-          url: 'https://rate.vn/chains/golden-gate',
-        },
-      }
-    );
-  });
-  assert.ok(
-    moduleElapsed < 50,
-    `module helpers on 50k adversarial inputs took ${moduleElapsed.toFixed(2)}ms`
+          'Test Item'
+        );
+        assert.deepEqual(
+          buildItemRelationStructuredDataLinks({
+            schemaType: 'LocalBusiness',
+            baseUrl: hugeBaseUrl,
+            selfUrl: hugeSelfUrl,
+            itemRelations: [
+              makeChainRelation(
+                '33333333-3333-4333-8333-333333333333',
+                'golden-gate',
+                'Golden Gate',
+                'chains'
+              ),
+            ],
+          }),
+          {
+            branchOf: {
+              '@type': 'Organization',
+              name: 'Golden Gate',
+              url: 'https://rate.vn/chains/golden-gate',
+            },
+            parentOrganization: {
+              '@type': 'Organization',
+              name: 'Golden Gate',
+              url: 'https://rate.vn/chains/golden-gate',
+            },
+          }
+        );
+      };
+    },
+    N
   );
 
-  const slugifyElapsed = measureMs(() => {
-    assert.equal(slugifyUrlKeyword(dashAdversarial), 'a');
-    assert.equal(
-      slugifyUrlKeyword(`${'-'.repeat(25_000)}iphone${'-'.repeat(25_000)}`),
-      'iphone'
-    );
-    assert.equal(slugifyUrlKeyword('-'.repeat(N)), '');
-  });
-  assert.ok(
-    slugifyElapsed < 50,
-    `slugifyUrlKeyword on 50k dash inputs took ${slugifyElapsed.toFixed(2)}ms`
+  assertLinearTime(
+    'slugifyUrlKeyword on dash inputs',
+    (count) => {
+      const dashAdversarial = `${'-'.repeat(count)}a`;
+      const both = `${'-'.repeat(count / 2)}iphone${'-'.repeat(count / 2)}`;
+      const allDashes = '-'.repeat(count);
+      return () => {
+        assert.equal(slugifyUrlKeyword(dashAdversarial), 'a');
+        assert.equal(slugifyUrlKeyword(both), 'iphone');
+        assert.equal(slugifyUrlKeyword(allDashes), '');
+      };
+    },
+    N
   );
 
   // 4. Regression guard: the modified files must not contain vulnerable trim

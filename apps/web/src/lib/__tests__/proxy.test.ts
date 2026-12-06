@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 // Next's build-time matcher compiler reads AsyncLocalStorage from globalThis
 // (normally populated by next/dist/server/node-environment).
@@ -479,22 +479,26 @@ async function main() {
     );
   }
 
-  // Linear-time guard against ReDoS across all compiled matchers.
-  for (const input of [
-    `/${'a'.repeat(20_000)}`,
-    `/merchants/${'a.'.repeat(10_000)}/c`,
-    `/${'a.'.repeat(10_000)}/c`,
-    `/merchants/${'.segments/'.repeat(2_000)}tail`,
-    `/${'a'.repeat(10_000)}\nb.png`,
-  ]) {
-    const elapsedMs = timeBest(() => {
-      byMiddleware(input);
-      staticCspRegex.test(input);
-      notFoundRewriteRegex.test(input);
-    }, 100).ms;
-    assert.ok(
-      elapsedMs < 100,
-      `route regexes must run in linear time (${elapsedMs.toFixed(2)}ms on ${input.length} chars)`
+  // Linear-time guard against ReDoS across all compiled matchers (growth ratio, DOS/Rate#3117).
+  const routeInputs: Array<[(count: number) => string, number]> = [
+    [(count) => `/${'a'.repeat(count)}`, 20_000],
+    [(count) => `/merchants/${'a.'.repeat(count)}/c`, 10_000],
+    [(count) => `/${'a.'.repeat(count)}/c`, 10_000],
+    [(count) => `/merchants/${'.segments/'.repeat(count)}tail`, 2_000],
+    [(count) => `/${'a'.repeat(count)}\nb.png`, 10_000],
+  ];
+  for (const [i, [makeInput, n]] of routeInputs.entries()) {
+    assertLinearTime(
+      `route regexes on adversarial input ${i}`,
+      (count) => {
+        const input = makeInput(count);
+        return () => {
+          byMiddleware(input);
+          staticCspRegex.test(input);
+          notFoundRewriteRegex.test(input);
+        };
+      },
+      n
     );
   }
 
