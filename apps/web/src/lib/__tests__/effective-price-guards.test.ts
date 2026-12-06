@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -505,14 +506,15 @@ describe('effective-price prototype, sparse-array, and calculation guards (DOS/R
       1_000_000
     );
 
-    const start = Date.now();
-    const selection = selectEffectivePriceBaseOffers(sparse, 30_000_000);
-    const elapsedMs = Date.now() - start;
-
-    assert.ok(
-      elapsedMs < 2000,
-      `sparse array selection should be fast, took ${elapsedMs}ms`
+    // Counts index reads, not milliseconds (DOS/Rate#3111).
+    const watch = createHoleWatch();
+    const selection = selectEffectivePriceBaseOffers(
+      watch.track(sparse),
+      30_000_000
     );
+
+    assert.ok(watch.indexReads > 0, 'the tracked array was never read');
+    watch.assertNoHoleScan();
     assert.equal(selection.bestPlausibleOffer?.offer.id, 'sparse-imp');
     assert.equal(selection.bestOfficialVnaOffer?.offer.id, 'sparse-vna');
     assert.equal(selection.bestPlausiblePriceVnd, 26_000_000);

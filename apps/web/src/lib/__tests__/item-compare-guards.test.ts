@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -544,22 +545,25 @@ describe('item-compare and compare-params prototype and input guards (DOS/Rate#3
     const hugeCategory = new Array<string>(10_000_000);
     hugeCategory[9_999_999] = 'earbuds';
 
-    const start = Date.now();
-    assert.equal(pickItemVariant(ITEM_16, hugeVariants, '128gb'), V_128);
-    assert.deepEqual(dedupeCompareTargets(hugeTargets), [
+    // Counts index reads, not milliseconds (DOS/Rate#3111).
+    const watch = createHoleWatch();
+    assert.equal(
+      pickItemVariant(ITEM_16, watch.track(hugeVariants), '128gb'),
+      V_128
+    );
+    assert.deepEqual(dedupeCompareTargets(watch.track(hugeTargets)), [
       { variantSlug: 'pixel-10', itemId: null },
     ]);
-    assert.deepEqual(inPairOrder(hugeCompared, ['pixel-10', 'other']), [
-      { slug: 'pixel-10' },
-      undefined,
-    ]);
-    assert.equal(compareCategoryParam({ category: hugeCategory }), undefined);
-    const elapsedMs = Date.now() - start;
-
-    assert.ok(
-      elapsedMs < 2_000,
-      `Expected fast own-key scan on huge sparse arrays, took ${elapsedMs}ms`
+    assert.deepEqual(
+      inPairOrder(watch.track(hugeCompared), ['pixel-10', 'other']),
+      [{ slug: 'pixel-10' }, undefined]
     );
+    assert.equal(
+      compareCategoryParam({ category: watch.track(hugeCategory) }),
+      undefined
+    );
+    assert.ok(watch.indexReads > 0, 'the tracked arrays were never read');
+    watch.assertNoHoleScan();
   });
 
   it('guards non-finite numbers, -0, Symbols, booleans, and throwing valueOf/toString inputs', async () => {
