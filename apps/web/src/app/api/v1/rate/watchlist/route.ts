@@ -47,6 +47,20 @@ import { sanitizeCurrencyPriceValue } from '@/lib/locale-format';
 const log = createLogger('api.watchlist');
 
 const RESOLVABLE_ITEM_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+const ZERO_ONLY_SLUG_RE = /^0+$/;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const CANDIDATE_ITEM_HREF_RE = /^\/[a-z][a-z0-9-]*\/[^/?#\s]+$/;
+const PRICE_ALERT_SLUG_RE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 const UNSAFE_ITEM_SLUG_TOKENS = new Set([
   '0',
   'null',
@@ -65,13 +79,167 @@ const UNSAFE_ITEM_SLUG_TOKENS = new Set([
   ),
 ]);
 
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnDenseElements<T>(list: unknown): T[] {
+  if (!safeIsArray(list)) return [];
+  const length = safeArrayLength(list);
+  if (length === 0) return [];
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(list);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownNames.length; i += 1) {
+    const key = ownNames[i];
+    if (typeof key !== 'string' || !ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number.parseInt(key, 10);
+    if (Number.isSafeInteger(index) && index >= 0 && index < length) {
+      appendItem(indices, index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const out: T[] = [];
+  for (let i = 0; i < indices.length; i += 1) {
+    const index = indices[i];
+    if (index === undefined) continue;
+    try {
+      if (Object.hasOwn(list, index)) {
+        appendItem(out, (list as readonly T[])[index] as T);
+      }
+    } catch {
+      // Skip throwing element getter
+    }
+  }
+  return out;
+}
+
+function readOwnProperty(
+  record: Record<string, unknown>,
+  key: string
+): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasUnsafeOwnKey(record: Record<string, unknown>): boolean {
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(record);
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < ownNames.length; i += 1) {
+    const key = ownNames[i];
+    if (typeof key === 'string' && UNSAFE_KEYS.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function cloneSafePlainRecord(value: unknown): Record<string, unknown> {
+  const out = Object.create(null) as Record<string, unknown>;
+  if (!isPlainRecord(value)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (typeof key !== 'string' || UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (Object.hasOwn(value, key)) {
+        setOwnProperty(out, key, value[key]);
+      }
+    } catch {
+      // Skip throwing property getter
+    }
+  }
+  return out;
+}
+
 function isResolvableWatchlistItemSlug(slug: unknown): slug is string {
   return (
     typeof slug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(slug) &&
     RESOLVABLE_ITEM_SLUG_REGEX.test(slug) &&
-    !/^0+$/.test(slug) &&
+    !ZERO_ONLY_SLUG_RE.test(slug) &&
     !slug.endsWith('.') &&
     !slug.includes('..') &&
+    !UNSAFE_KEYS.has(slug.toLowerCase()) &&
     !(slug in Object.prototype) &&
     !UNSAFE_ITEM_SLUG_TOKENS.has(slug.toLowerCase())
   );
@@ -81,16 +249,20 @@ async function resolveWatchlistItemCategorySlugs(
   categoryIds: readonly string[]
 ): Promise<Map<string, CanonicalCategorySlug | false>> {
   const out = new Map<string, CanonicalCategorySlug | false>();
-  if (categoryIds.length === 0) return out;
+  const denseIds = readOwnDenseElements<string>(categoryIds);
+  if (denseIds.length === 0) return out;
   let cachedById: ReadonlyMap<string, string>;
   try {
     cachedById = await getCachedCategorySlugById();
   } catch {
-    for (const id of categoryIds) out.set(id, false);
+    for (const id of denseIds) {
+      if (typeof id === 'string') out.set(id, false);
+    }
     return out;
   }
   await Promise.all(
-    categoryIds.map(async (id) => {
+    denseIds.map(async (id) => {
+      if (typeof id !== 'string') return;
       let rawSlug = cachedById.get(id);
       if (rawSlug === undefined) {
         try {
@@ -103,10 +275,10 @@ async function resolveWatchlistItemCategorySlugs(
             out.set(id, false);
             return;
           }
-          rawSlug =
-            typeof (data as { slug?: unknown } | null)?.slug === 'string'
-              ? (data as { slug: string }).slug
-              : undefined;
+          const slugProp = isPlainRecord(data)
+            ? readOwnProperty(data, 'slug')
+            : undefined;
+          rawSlug = typeof slugProp === 'string' ? slugProp : undefined;
         } catch {
           out.set(id, false);
           return;
@@ -114,8 +286,8 @@ async function resolveWatchlistItemCategorySlugs(
       }
       const norm =
         typeof rawSlug === 'string'
-          ? rawSlug
-              .replace(/\p{Cc}+/gu, '')
+          ? sanitizeLoneSurrogates(rawSlug)
+              .replace(CONTROL_CHARS_GLOBAL_RE, '')
               .trim()
               .toLowerCase()
           : '';
@@ -155,15 +327,16 @@ export function resolveWatchlistMerchantCount(
     typeof plausibleInStockOffersCount === 'number' &&
     Number.isFinite(plausibleInStockOffersCount) &&
     plausibleInStockOffersCount > 0
-      ? Math.min(10_000, Math.floor(plausibleInStockOffersCount))
+      ? normalizeZero(Math.min(10_000, Math.floor(plausibleInStockOffersCount)))
       : 0;
   if (
     typeof rawMerchantCount === 'number' ||
-    typeof rawMerchantCount === 'string'
+    (typeof rawMerchantCount === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(rawMerchantCount))
   ) {
     const n = parseFiniteDecimalInput(rawMerchantCount);
     if (Number.isFinite(n) && n >= 0) {
-      const floored = Math.min(10_000, Math.floor(n));
+      const floored = normalizeZero(Math.min(10_000, Math.floor(n)));
       if (floored > 0 || safeOffersCount === 0) {
         return floored;
       }
@@ -181,27 +354,34 @@ export async function OPTIONS() {
 
 // SQLSTATEs raised deliberately by rate.upsert_price_alert
 // (DOS-Me 20261017130000_rate_price_alert_auth_gate.sql).
-const RPC_REJECTIONS: Record<string, RpcRejection> = {
-  // the body is validated above, so this is the missing confirmed email
-  '22023': {
-    status: 422,
-    code: 'EMAIL_NOT_VERIFIED',
-    error: 'Tài khoản cần có email đã xác minh để nhận cảnh báo giá.',
-  },
-  P0002: { status: 404, code: 'NOT_FOUND', error: 'Không tìm thấy sản phẩm.' },
-  // not signed in, a Supabase anonymous sign-in, or another user's alert
-  '42501': {
-    status: 403,
-    code: 'FORBIDDEN',
-    error: 'Bạn cần đăng nhập bằng tài khoản thật để lưu cảnh báo giá.',
-  },
-  // more than 100 active alerts
-  '54000': {
-    status: 429,
-    code: 'RATE_LIMITED',
-    error: 'Bạn đã có quá 100 cảnh báo giá đang hoạt động.',
-  },
-};
+const RPC_REJECTIONS: Record<string, RpcRejection> = Object.assign(
+  Object.create(null) as Record<string, RpcRejection>,
+  {
+    // the body is validated above, so this is the missing confirmed email
+    '22023': {
+      status: 422,
+      code: 'EMAIL_NOT_VERIFIED',
+      error: 'Tài khoản cần có email đã xác minh để nhận cảnh báo giá.',
+    },
+    P0002: {
+      status: 404,
+      code: 'NOT_FOUND',
+      error: 'Không tìm thấy sản phẩm.',
+    },
+    // not signed in, a Supabase anonymous sign-in, or another user's alert
+    '42501': {
+      status: 403,
+      code: 'FORBIDDEN',
+      error: 'Bạn cần đăng nhập bằng tài khoản thật để lưu cảnh báo giá.',
+    },
+    // more than 100 active alerts
+    '54000': {
+      status: 429,
+      code: 'RATE_LIMITED',
+      error: 'Bạn đã có quá 100 cảnh báo giá đang hoạt động.',
+    },
+  }
+);
 
 /**
  * GET /api/v1/rate/watchlist?slugs=apple-iphone-16-128gb,apple-iphone-16-pro-max-256gb
@@ -212,7 +392,20 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const locale = parseApiDisplayLocale(request);
-    const slugs = parseWatchlistSlugsParam(searchParams.get('slugs'), 20);
+    const rawSlugsParam = searchParams.get('slugs');
+    const safeSlugsParam =
+      typeof rawSlugsParam === 'string' &&
+      HAS_LONE_SURROGATE_RE.test(rawSlugsParam)
+        ? rawSlugsParam.replace(LONE_SURROGATE_GLOBAL_RE, '\uFFFD')
+        : rawSlugsParam;
+    const slugs = readOwnDenseElements<string>(
+      parseWatchlistSlugsParam(safeSlugsParam, 20)
+    ).filter(
+      (slug) =>
+        typeof slug === 'string' &&
+        !UNSAFE_KEYS.has(slug) &&
+        !HAS_LONE_SURROGATE_RE.test(slug)
+    );
 
     if (slugs.length === 0) {
       return NextResponse.json(
@@ -285,13 +478,15 @@ export async function GET(request: NextRequest) {
         getMasterProductCategorySlug(master),
         master.entity_type
       );
-      const offers = isNonRetail ? [] : (offersByMaster.get(master.id) ?? []);
+      const offers = isNonRetail
+        ? []
+        : readOwnDenseElements<MerchantOffer>(offersByMaster.get(master.id));
       const { bestOffer, offerPlatforms } = selectBestOfferFromListings(offers);
       const plausibleOfferCount = countPlausibleInStockOffers(offers);
       const radarSignal = isNonRetail
         ? EMPTY_RADAR_SIGNAL
         : computeProductRadarSignal(master, offers);
-      const { currentMinPrice, currentMaxPrice } =
+      const { currentMinPrice: rawMinPrice, currentMaxPrice: rawMaxPrice } =
         // The stored stats every page shows: in stock, no bait prices
         // (DOS/Rate#802, #1141).
         resolveWatchlistMasterPriceBounds(
@@ -299,6 +494,8 @@ export async function GET(request: NextRequest) {
           bestOffer?.price,
           MAX_VALID_VND_PRICE
         );
+      const currentMinPrice = normalizeZero(rawMinPrice);
+      const currentMaxPrice = normalizeZero(rawMaxPrice);
       // RATE_ITEM_MODEL on: point straight to the canonical Item page
       // (`/<category>/<item-slug>`) in the Item's own category (#1281, #1829)
       // with no `?v=` query parameter and zero 308 redirect hops; off,
@@ -324,18 +521,13 @@ export async function GET(request: NextRequest) {
               slug: target.itemSlug,
               category_id: null,
               metadata: {
-                ...(master.metadata &&
-                typeof master.metadata === 'object' &&
-                !Array.isArray(master.metadata)
-                  ? master.metadata
-                  : {}),
+                ...cloneSafePlainRecord(master.metadata),
                 category_slug: resolvedItemCategory,
               },
             })
           : null;
       const productHref =
-        candidateItemHref &&
-        /^\/[a-z][a-z0-9-]*\/[^/?#\s]+$/.test(candidateItemHref)
+        candidateItemHref && CANDIDATE_ITEM_HREF_RE.test(candidateItemHref)
           ? candidateItemHref
           : getMasterProductHref(master);
 
@@ -376,15 +568,21 @@ export async function GET(request: NextRequest) {
       ] as const;
     });
 
-    const items: Record<string, (typeof entries)[number][1]> = {};
+    const items = Object.create(null) as Record<
+      string,
+      (typeof entries)[number][1]
+    >;
+    let itemCount = 0;
     for (const [slug, item] of entries) {
-      items[slug] = item;
+      if (UNSAFE_KEYS.has(slug)) continue;
+      setOwnProperty(items, slug, item);
+      itemCount += 1;
     }
 
     return NextResponse.json(
       {
         ok: true,
-        count: Object.keys(items).length,
+        count: itemCount,
         items,
       },
       {
@@ -399,7 +597,7 @@ export async function GET(request: NextRequest) {
     return jsonApiError(
       500,
       'Failed to fetch watchlist products',
-      error,
+      safeIsError(error) ? error : undefined,
       WATCHLIST_GET_ERROR_HEADERS
     );
   }
@@ -411,18 +609,21 @@ const PriceAlertBodySchema = z.object({
     .trim()
     .toLowerCase()
     .max(160)
-    .regex(/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/, 'Invalid product slug'),
+    .regex(PRICE_ALERT_SLUG_RE, 'Invalid product slug'),
   targetPrice: z.preprocess(
-    (val) =>
-      typeof val === 'number' || typeof val === 'string'
-        ? parseFiniteDecimalInput(val)
-        : Number.NaN,
+    (val) => {
+      if (typeof val === 'number') return parseFiniteDecimalInput(val);
+      if (typeof val === 'string' && !HAS_LONE_SURROGATE_RE.test(val)) {
+        return parseFiniteDecimalInput(val);
+      }
+      return Number.NaN;
+    },
     z
       .number()
       .finite()
       .positive('targetPrice must be greater than 0')
       .max(MAX_VALID_VND_PRICE)
-      .transform((v) => Math.round(v * 100) / 100)
+      .transform((v) => normalizeZero(Math.round(v * 100) / 100))
   ),
   locale: z.enum(['vi', 'en', 'cs']).catch('vi'),
 });
@@ -449,7 +650,54 @@ export async function POST(request: NextRequest) {
     );
     if (!auth.ok) return auth.response;
 
-    const parsed = PriceAlertBodySchema.safeParse(rawBody ?? {});
+    if (rawBody !== undefined && rawBody !== null && !isPlainRecord(rawBody)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Invalid request body',
+          code: 'INVALID_BODY',
+        },
+        { status: 400, headers: WATCHLIST_POST_HEADERS }
+      );
+    }
+    const safeBodyInput = Object.create(null) as Record<string, unknown>;
+    if (isPlainRecord(rawBody)) {
+      if (hasUnsafeOwnKey(rawBody)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Invalid request body',
+            code: 'INVALID_BODY',
+          },
+          { status: 400, headers: WATCHLIST_POST_HEADERS }
+        );
+      }
+      const rawSlug = readOwnProperty(rawBody, 'slug');
+      if (typeof rawSlug === 'string' && HAS_LONE_SURROGATE_RE.test(rawSlug)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Invalid product slug',
+            code: 'INVALID_BODY',
+          },
+          { status: 400, headers: WATCHLIST_POST_HEADERS }
+        );
+      }
+      if (rawSlug !== undefined) setOwnProperty(safeBodyInput, 'slug', rawSlug);
+      const rawTargetPrice = readOwnProperty(rawBody, 'targetPrice');
+      if (rawTargetPrice !== undefined) {
+        setOwnProperty(safeBodyInput, 'targetPrice', rawTargetPrice);
+      }
+      const rawLocale = readOwnProperty(rawBody, 'locale');
+      if (
+        typeof rawLocale === 'string' &&
+        !HAS_LONE_SURROGATE_RE.test(rawLocale)
+      ) {
+        setOwnProperty(safeBodyInput, 'locale', rawLocale);
+      }
+    }
+
+    const parsed = PriceAlertBodySchema.safeParse(safeBodyInput);
     if (!parsed.success) {
       return NextResponse.json(
         {
@@ -500,7 +748,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const offers = await getCachedMasterProductOffers(masterProduct.id);
+    const rawOffers = await getCachedMasterProductOffers(masterProduct.id);
+    const offers = readOwnDenseElements<MerchantOffer>(rawOffers);
     const { bestOffer, offerPlatforms } = selectBestOfferFromListings(offers);
     const radarSignal = computeProductRadarSignal(masterProduct, offers);
     const itemCurrency = resolveListingPriceCurrency({
@@ -508,11 +757,10 @@ export async function POST(request: NextRequest) {
       master: masterProduct,
       offers,
     });
-    const normalizedTargetPrice = sanitizeCurrencyPriceValue(
-      targetPrice,
-      itemCurrency
+    const normalizedTargetPrice = normalizeZero(
+      sanitizeCurrencyPriceValue(targetPrice, itemCurrency)
     );
-    if (normalizedTargetPrice <= 0) {
+    if (!Number.isFinite(normalizedTargetPrice) || normalizedTargetPrice <= 0) {
       return NextResponse.json(
         {
           ok: false,
@@ -522,11 +770,12 @@ export async function POST(request: NextRequest) {
         { status: 400, headers: WATCHLIST_POST_HEADERS }
       );
     }
-    const { currentMinPrice } = resolveWatchlistMasterPriceBounds(
+    const { currentMinPrice: rawMinPrice } = resolveWatchlistMasterPriceBounds(
       masterProduct,
       bestOffer?.price,
       MAX_VALID_VND_PRICE
     );
+    const currentMinPrice = normalizeZero(rawMinPrice);
     const isReached =
       currentMinPrice > 0 && currentMinPrice <= normalizedTargetPrice;
 
@@ -551,9 +800,15 @@ export async function POST(request: NextRequest) {
     }
 
     if (rpcError && !isMissingRpcError(rpcError)) {
+      const rpcErrCode = isPlainRecord(rpcError)
+        ? readOwnProperty(rpcError, 'code')
+        : undefined;
+      const rpcErrMessage = isPlainRecord(rpcError)
+        ? readOwnProperty(rpcError, 'message')
+        : undefined;
       log.error('upsert_price_alert failed', {
-        code: rpcError.code,
-        message: rpcError.message,
+        code: typeof rpcErrCode === 'string' ? rpcErrCode : undefined,
+        message: typeof rpcErrMessage === 'string' ? rpcErrMessage : undefined,
       });
       return NextResponse.json(
         {
@@ -566,19 +821,25 @@ export async function POST(request: NextRequest) {
     }
 
     if (!rpcError && rpcData) {
-      const safeRpcData =
-        typeof rpcData === 'object' && !Array.isArray(rpcData) ? rpcData : {};
+      const safeRpcData = cloneSafePlainRecord(rpcData);
+      const responseData = Object.create(null) as Record<string, unknown>;
+      for (const key of Object.keys(safeRpcData)) {
+        if (UNSAFE_KEYS.has(key)) continue;
+        setOwnProperty(responseData, key, safeRpcData[key]);
+      }
+      setOwnProperty(responseData, 'best_offer', bestOffer);
+      setOwnProperty(responseData, 'offer_platforms', offerPlatforms);
+      setOwnProperty(
+        responseData,
+        'deal_radar',
+        radarExportFields(radarSignal)
+      );
+      setOwnProperty(responseData, 'radar_signal', radarSignal);
       return NextResponse.json(
         {
           ok: true,
           persistedInCloud: true,
-          data: {
-            ...safeRpcData,
-            best_offer: bestOffer,
-            offer_platforms: offerPlatforms,
-            deal_radar: radarExportFields(radarSignal),
-            radar_signal: radarSignal,
-          },
+          data: responseData,
         },
         { status: 200, headers: WATCHLIST_POST_HEADERS }
       );
@@ -594,7 +855,7 @@ export async function POST(request: NextRequest) {
           master_product_id: masterProduct.id,
           slug: masterProduct.slug,
           name: masterProduct.name,
-          target_price: targetPrice,
+          target_price: normalizeZero(targetPrice),
           current_min_price: currentMinPrice,
           is_reached: isReached,
           best_offer: bestOffer,
@@ -607,11 +868,17 @@ export async function POST(request: NextRequest) {
       { status: 200, headers: WATCHLIST_POST_HEADERS }
     );
   } catch (error) {
-    log.error('POST failed', { error: serializeError(error) });
+    try {
+      log.error('POST failed', {
+        error: serializeError(safeIsError(error) ? error : String(error)),
+      });
+    } catch {
+      // Ignore logger failure on adversarial error objects
+    }
     return jsonApiError(
       500,
       'Internal server error',
-      error,
+      safeIsError(error) ? error : undefined,
       WATCHLIST_POST_HEADERS
     );
   }

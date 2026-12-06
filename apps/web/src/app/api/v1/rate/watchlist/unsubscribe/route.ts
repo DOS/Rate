@@ -32,19 +32,121 @@ const NO_STORE_HEADERS: Record<string, string> = {
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const DIGITS_ONLY_RE = /^\d{1,10}$/;
+const PORT_DIGITS_RE = /^\d{1,5}$/;
+const UNSAFE_HOST_CHARS_RE = /[\s\p{Cc}/\\@]/u;
+const WHITESPACE_OR_CONTROL_RE = /[\s\p{Cc}]/u;
+const MULTIPART_BOUNDARY_PRESENT_RE = /\bboundary\s*=/i;
+const MULTIPART_BOUNDARY_NORMALIZE_RE = /\bboundary\s*=\s*/i;
+const NEWLINE_GLOBAL_RE = /\n/g;
 const RESEND_AUDIENCE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const VERCEL_PREVIEW_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsUint8Array(value: unknown): value is Uint8Array {
+  try {
+    return value instanceof Uint8Array;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function readOwnProperty(
+  record: Record<string, unknown>,
+  key: string
+): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeHeaderGet(request: Request, name: string): string | null {
+  try {
+    const val = request.headers.get(name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
 
 function jsonNoStore(
   status: number,
   body: Record<string, unknown>,
   extraHeaders?: Record<string, string>
 ): NextResponse {
+  const safeExtra = Object.create(null) as Record<string, string>;
+  if (isPlainRecord(extraHeaders)) {
+    for (const key of Object.keys(extraHeaders)) {
+      if (UNSAFE_KEYS.has(key)) continue;
+      const val = readOwnProperty(extraHeaders, key);
+      if (typeof val === 'string') {
+        setOwnProperty(safeExtra, key, val);
+      }
+    }
+  }
   return NextResponse.json(body, {
     status,
     headers: {
       ...NO_STORE_HEADERS,
-      ...extraHeaders,
+      ...safeExtra,
     },
   });
 }
@@ -61,9 +163,15 @@ function collectTrustedPreviewHosts(): string[] {
     process.env.VERCEL_URL,
     process.env.VERCEL_BRANCH_URL,
   ]) {
-    const cleaned = candidate?.trim().toLowerCase() ?? '';
+    if (
+      typeof candidate !== 'string' ||
+      HAS_LONE_SURROGATE_RE.test(candidate)
+    ) {
+      continue;
+    }
+    const cleaned = candidate.trim().toLowerCase();
     if (cleaned && VERCEL_PREVIEW_HOST_RE.test(cleaned)) {
-      out.push(cleaned);
+      appendItem(out, cleaned);
     }
   }
   return out;
@@ -80,7 +188,7 @@ function resolveSafeRedirectOrigin(request: Request): string {
       (reqUrl.protocol === 'http:' || reqUrl.protocol === 'https:') &&
       !reqUrl.username &&
       !reqUrl.password &&
-      (reqUrl.port === '' || /^\d{1,5}$/.test(reqUrl.port))
+      (reqUrl.port === '' || PORT_DIGITS_RE.test(reqUrl.port))
     ) {
       return reqUrl.origin;
     }
@@ -100,12 +208,14 @@ function canonicalizeHostHeaderOrigin(
   protocol: string,
   rawHost: string | null | undefined
 ): string | null {
-  if (typeof rawHost !== 'string') return null;
+  if (typeof rawHost !== 'string' || HAS_LONE_SURROGATE_RE.test(rawHost)) {
+    return null;
+  }
   const trimmed = rawHost.trim();
   if (
     !trimmed ||
     trimmed.length > 255 ||
-    /[\s\p{Cc}/\\@]/u.test(trimmed) ||
+    UNSAFE_HOST_CHARS_RE.test(trimmed) ||
     trimmed.startsWith('.') ||
     trimmed.endsWith('.') ||
     trimmed.includes('..')
@@ -130,18 +240,22 @@ function canonicalizeHostHeaderOrigin(
  * (`same-origin` when present), and default-port normalization (`:443` / `:80`).
  */
 function isTrustedSameOriginPost(request: Request): boolean {
-  const secFetchSite =
-    request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? '';
+  const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
+  if (rawSecFetchSite !== null && HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) {
+    return false;
+  }
+  const secFetchSite = rawSecFetchSite?.trim().toLowerCase() ?? '';
   if (secFetchSite !== '' && secFetchSite !== 'same-origin') {
     return false;
   }
 
-  const rawOrigin = request.headers.get('origin');
+  const rawOrigin = safeHeaderGet(request, 'origin');
   if (
     typeof rawOrigin !== 'string' ||
     !rawOrigin ||
     rawOrigin.length > 2048 ||
-    /[\s\p{Cc}]/u.test(rawOrigin)
+    HAS_LONE_SURROGATE_RE.test(rawOrigin) ||
+    WHITESPACE_OR_CONTROL_RE.test(rawOrigin)
   ) {
     return false;
   }
@@ -186,14 +300,13 @@ function isTrustedSameOriginPost(request: Request): boolean {
   }
 
   const proto = reqUrl.protocol === 'http:' ? 'http:' : 'https:';
-  const forwardedHost = request.headers
-    .get('x-forwarded-host')
+  const forwardedHost = safeHeaderGet(request, 'x-forwarded-host')
     ?.split(',')[0]
     ?.trim();
   const forwardedOrigin = canonicalizeHostHeaderOrigin(proto, forwardedHost);
   const directOrigin = canonicalizeHostHeaderOrigin(
     proto,
-    request.headers.get('host') ?? reqUrl.host
+    safeHeaderGet(request, 'host') ?? reqUrl.host
   );
 
   // Only prefer X-Forwarded-Host when set by Vercel or when it already resolves
@@ -209,12 +322,15 @@ function isTrustedSameOriginPost(request: Request): boolean {
 }
 
 function isCrossSiteFetchMetadata(request: Request): boolean {
-  const secFetchSite =
-    request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? '';
+  const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
+  if (rawSecFetchSite !== null && HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) {
+    return true;
+  }
+  const secFetchSite = rawSecFetchSite?.trim().toLowerCase() ?? '';
   if (secFetchSite !== '' && secFetchSite !== 'same-origin') {
     return true;
   }
-  if (request.headers.get('origin') !== null) {
+  if (safeHeaderGet(request, 'origin') !== null) {
     return !isTrustedSameOriginPost(request);
   }
   return false;
@@ -223,8 +339,10 @@ function isCrossSiteFetchMetadata(request: Request): boolean {
 function resolveLocalizedWatchlistPath(
   rawLocale: string | null | undefined
 ): '/watchlist' | '/vi/watchlist' | '/en/watchlist' | '/cs/watchlist' {
-  const cleaned =
-    typeof rawLocale === 'string' ? rawLocale.trim().toLowerCase() : '';
+  if (typeof rawLocale !== 'string' || HAS_LONE_SURROGATE_RE.test(rawLocale)) {
+    return '/watchlist';
+  }
+  const cleaned = rawLocale.trim().toLowerCase();
   if (cleaned === 'vi') return '/vi/watchlist';
   if (cleaned === 'en') return '/en/watchlist';
   if (cleaned === 'cs') return '/cs/watchlist';
@@ -239,17 +357,21 @@ async function readBoundedRawBody(
   | { kind: 'too_large' }
   | { kind: 'malformed' }
 > {
-  const rawLength = request.headers.get('content-length');
+  const safeMaxBytes =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
+      ? normalizeZero(Math.floor(maxBytes))
+      : MAX_UNSUBSCRIBE_BODY_BYTES;
+  const rawLength = safeHeaderGet(request, 'content-length');
   if (rawLength !== null && rawLength.trim() !== '') {
     const trimmedLength = rawLength.trim();
     if (!DIGITS_ONLY_RE.test(trimmedLength)) {
       return { kind: 'malformed' };
     }
-    const declared = Number(trimmedLength);
-    if (!Number.isSafeInteger(declared)) {
+    const declared = Number.parseInt(trimmedLength, 10);
+    if (!Number.isSafeInteger(declared) || declared < 0) {
       return { kind: 'malformed' };
     }
-    if (declared > maxBytes) {
+    if (declared > safeMaxBytes) {
       return { kind: 'too_large' };
     }
   }
@@ -282,12 +404,21 @@ async function readBoundedRawBody(
         return { kind: 'malformed' };
       }
       if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) {
+      if (!safeIsUint8Array(value)) {
+        await reader.cancel().catch(() => undefined);
+        return { kind: 'malformed' };
+      }
+      const chunkLen = value.byteLength;
+      if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
+        await reader.cancel().catch(() => undefined);
+        return { kind: 'malformed' };
+      }
+      size += chunkLen;
+      if (size > safeMaxBytes) {
         await reader.cancel().catch(() => undefined);
         return { kind: 'too_large' };
       }
-      chunks.push(value);
+      appendItem(chunks, value);
     }
   } catch {
     await reader.cancel().catch(() => undefined);
@@ -298,7 +429,9 @@ async function readBoundedRawBody(
 
   const combined = new Uint8Array(size);
   let offset = 0;
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i];
+    if (!chunk) continue;
     combined.set(chunk, offset);
     offset += chunk.byteLength;
   }
@@ -310,13 +443,24 @@ function hasCaseInsensitiveOneClickPair(
 ): boolean {
   let matchCount = 0;
   let matchedOneClick = false;
-  for (const [key, val] of entries) {
-    if (key.trim().toLowerCase() === 'list-unsubscribe') {
-      matchCount += 1;
-      if (typeof val === 'string' && val.trim().toLowerCase() === 'one-click') {
-        matchedOneClick = true;
+  try {
+    for (const [key, val] of entries) {
+      if (typeof key !== 'string' || HAS_LONE_SURROGATE_RE.test(key)) {
+        continue;
+      }
+      if (key.trim().toLowerCase() === 'list-unsubscribe') {
+        matchCount += 1;
+        if (
+          typeof val === 'string' &&
+          !HAS_LONE_SURROGATE_RE.test(val) &&
+          val.trim().toLowerCase() === 'one-click'
+        ) {
+          matchedOneClick = true;
+        }
       }
     }
+  } catch {
+    return false;
   }
   return matchCount === 1 && matchedOneClick;
 }
@@ -325,11 +469,14 @@ async function parseMultipartOneClick(
   rawContentType: string,
   bytes: Uint8Array
 ): Promise<boolean> {
-  if (!/\bboundary\s*=/i.test(rawContentType)) {
+  if (
+    HAS_LONE_SURROGATE_RE.test(rawContentType) ||
+    !MULTIPART_BOUNDARY_PRESENT_RE.test(rawContentType)
+  ) {
     return false;
   }
   const normalizedContentType = rawContentType.replace(
-    /\bboundary\s*=\s*/i,
+    MULTIPART_BOUNDARY_NORMALIZE_RE,
     'boundary='
   );
   const tryParse = async (payload: Uint8Array): Promise<boolean> => {
@@ -348,7 +495,9 @@ async function parseMultipartOneClick(
     try {
       const text = UTF8_FATAL_DECODER.decode(bytes);
       if (!text.includes('\r\n') && text.includes('\n')) {
-        const crlfBytes = new TextEncoder().encode(text.replace(/\n/g, '\r\n'));
+        const crlfBytes = new TextEncoder().encode(
+          text.replace(NEWLINE_GLOBAL_RE, '\r\n')
+        );
         return await tryParse(crlfBytes);
       }
     } catch {
@@ -364,8 +513,11 @@ type ExtractedPostToken =
 async function extractPostUnsubscribeToken(
   request: Request
 ): Promise<ExtractedPostToken> {
-  const rawContentType = request.headers.get('content-type') ?? '';
-  if (rawContentType.length > MAX_CONTENT_TYPE_HEADER_LENGTH) {
+  const rawContentType = safeHeaderGet(request, 'content-type') ?? '';
+  if (
+    rawContentType.length > MAX_CONTENT_TYPE_HEADER_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(rawContentType)
+  ) {
     return {
       ok: false,
       response: jsonNoStore(400, {
@@ -382,6 +534,7 @@ async function extractPostUnsubscribeToken(
   } catch {
     queryToken = '';
   }
+  const queryTokenHasLoneSurrogate = HAS_LONE_SURROGATE_RE.test(queryToken);
 
   if (mediaType === 'application/json') {
     if (!isTrustedSameOriginPost(request)) {
@@ -418,11 +571,7 @@ async function extractPostUnsubscribeToken(
     try {
       const jsonText = UTF8_FATAL_DECODER.decode(bodyRead.bytes);
       parsed = JSON.parse(jsonText, (key, value) => {
-        if (
-          key === '__proto__' ||
-          key === 'constructor' ||
-          key === 'prototype'
-        ) {
+        if (UNSAFE_KEYS.has(key)) {
           sawForbiddenKey = true;
           return undefined;
         }
@@ -439,12 +588,7 @@ async function extractPostUnsubscribeToken(
       };
     }
 
-    if (
-      sawForbiddenKey ||
-      !parsed ||
-      typeof parsed !== 'object' ||
-      Array.isArray(parsed)
-    ) {
+    if (sawForbiddenKey || !isPlainRecord(parsed)) {
       return {
         ok: false,
         response: jsonNoStore(400, {
@@ -455,10 +599,17 @@ async function extractPostUnsubscribeToken(
       };
     }
 
-    const rawBodyToken = (parsed as Record<string, unknown>).token;
+    const rawBodyToken = readOwnProperty(parsed, 'token');
     const bodyToken =
-      typeof rawBodyToken === 'string' ? rawBodyToken.trim() : '';
-    if (!bodyToken || (queryToken && queryToken !== bodyToken)) {
+      typeof rawBodyToken === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(rawBodyToken)
+        ? rawBodyToken.trim()
+        : '';
+    if (
+      !bodyToken ||
+      queryTokenHasLoneSurrogate ||
+      (queryToken && queryToken !== bodyToken)
+    ) {
       return {
         ok: false,
         response: jsonNoStore(400, {
@@ -531,7 +682,7 @@ async function extractPostUnsubscribeToken(
       };
     }
 
-    if (!queryToken) {
+    if (!queryToken || queryTokenHasLoneSurrogate) {
       return {
         ok: false,
         response: jsonNoStore(400, {
@@ -544,15 +695,18 @@ async function extractPostUnsubscribeToken(
     return { ok: true, token: queryToken };
   }
 
-  const rawLength = request.headers.get('content-length')?.trim() ?? '';
-  if (
-    DIGITS_ONLY_RE.test(rawLength) &&
-    Number(rawLength) > MAX_UNSUBSCRIBE_BODY_BYTES
-  ) {
-    return {
-      ok: false,
-      response: payloadTooLargeResponse(NO_STORE_HEADERS),
-    };
+  const rawLength = safeHeaderGet(request, 'content-length')?.trim() ?? '';
+  if (DIGITS_ONLY_RE.test(rawLength)) {
+    const parsedLength = Number.parseInt(rawLength, 10);
+    if (
+      Number.isSafeInteger(parsedLength) &&
+      parsedLength > MAX_UNSUBSCRIBE_BODY_BYTES
+    ) {
+      return {
+        ok: false,
+        response: payloadTooLargeResponse(NO_STORE_HEADERS),
+      };
+    }
   }
   if (isCrossSiteFetchMetadata(request)) {
     return {
@@ -593,7 +747,9 @@ function resolvePersistenceConfig():
   }
   if (resendKeyRaw && resendAudienceRaw) {
     if (
-      /[\s\p{Cc}]/u.test(resendKeyRaw) ||
+      HAS_LONE_SURROGATE_RE.test(resendKeyRaw) ||
+      HAS_LONE_SURROGATE_RE.test(resendAudienceRaw) ||
+      WHITESPACE_OR_CONTROL_RE.test(resendKeyRaw) ||
       !RESEND_AUDIENCE_ID_RE.test(resendAudienceRaw)
     ) {
       return {
@@ -607,7 +763,10 @@ function resolvePersistenceConfig():
   const rawWebhook = process.env.RATE_UNSUBSCRIBE_WEBHOOK_URL?.trim() ?? '';
   let webhookUrl: string | null = null;
   if (rawWebhook) {
-    if (!isSafeUnsubscribeWebhookUrl(rawWebhook)) {
+    if (
+      HAS_LONE_SURROGATE_RE.test(rawWebhook) ||
+      !isSafeUnsubscribeWebhookUrl(rawWebhook)
+    ) {
       return {
         ok: false,
         error: 'Unsubscribe webhook URL must be a public https:// endpoint',
@@ -696,7 +855,8 @@ async function persistUnsubscribeSuppression(
   const tasks: Promise<boolean>[] = [];
 
   if (config.resend) {
-    tasks.push(
+    appendItem(
+      tasks,
       upsertResendUnsubscribedContact(
         config.resend.apiKey,
         config.resend.audienceId,
@@ -706,16 +866,22 @@ async function persistUnsubscribeSuppression(
   }
 
   if (config.webhookUrl) {
-    const webhookBody = JSON.stringify({
-      event: 'price_alert.unsubscribed',
-      ...verified,
-      unsubscribedAt: new Date().toISOString(),
-    });
+    const webhookPayload = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(webhookPayload, 'event', 'price_alert.unsubscribed');
+    if (isPlainRecord(verified)) {
+      for (const key of Object.keys(verified)) {
+        if (UNSAFE_KEYS.has(key)) continue;
+        setOwnProperty(webhookPayload, key, readOwnProperty(verified, key));
+      }
+    }
+    setOwnProperty(webhookPayload, 'unsubscribedAt', new Date().toISOString());
+    const webhookBody = JSON.stringify(webhookPayload);
     const sigHex = createHmac('sha256', secret)
       .update(webhookBody, 'utf8')
       .digest('hex');
     const targetUrl = config.webhookUrl;
-    tasks.push(
+    appendItem(
+      tasks,
       fetch(targetUrl, {
         method: 'POST',
         headers: {
@@ -748,7 +914,7 @@ async function persistUnsubscribeSuppression(
   }
 
   const outcomes = await Promise.all(tasks);
-  return outcomes.length > 0 && outcomes.every(Boolean);
+  return outcomes.length > 0 && outcomes.every((item) => item === true);
 }
 
 export async function OPTIONS() {
@@ -768,50 +934,72 @@ export async function OPTIONS() {
  * localized /watchlist confirmation banner.
  */
 export async function GET(request: NextRequest) {
-  const secret = normalizeAlertUnsubscribeSecret(
-    process.env.RATE_ALERT_UNSUBSCRIBE_SECRET
-  );
-  if (!secret) {
-    return jsonNoStore(503, {
-      ok: false,
-      code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
-      error: 'Unsubscribe verification is not configured',
-    });
-  }
-
-  let searchParams: URLSearchParams;
   try {
-    searchParams = new URL(request.url).searchParams;
-  } catch {
-    return jsonNoStore(400, {
+    const secret = normalizeAlertUnsubscribeSecret(
+      process.env.RATE_ALERT_UNSUBSCRIBE_SECRET
+    );
+    if (!secret) {
+      return jsonNoStore(503, {
+        ok: false,
+        code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+        error: 'Unsubscribe verification is not configured',
+      });
+    }
+
+    let searchParams: URLSearchParams;
+    try {
+      searchParams = new URL(request.url).searchParams;
+    } catch {
+      return jsonNoStore(400, {
+        ok: false,
+        code: 'MALFORMED_TOKEN',
+        error: 'Malformed request URL',
+      });
+    }
+
+    const rawToken = searchParams.get('token')?.trim() ?? '';
+    if (HAS_LONE_SURROGATE_RE.test(rawToken)) {
+      return jsonNoStore(400, {
+        ok: false,
+        code: 'MALFORMED_TOKEN',
+        error: 'Malformed unsubscribe token',
+      });
+    }
+    const verified = verifyAlertUnsubscribeToken(rawToken, secret);
+    if (!verified.ok) {
+      return jsonNoStore(400, {
+        ok: false,
+        code: verified.code,
+        error: verified.error,
+      });
+    }
+
+    const origin = resolveSafeRedirectOrigin(request);
+    const path = resolveLocalizedWatchlistPath(searchParams.get('locale'));
+    const redirectUrl = new URL(path, origin);
+    redirectUrl.searchParams.set('unsubscribe', rawToken);
+
+    return new NextResponse(null, {
+      status: 303,
+      headers: {
+        ...NO_STORE_HEADERS,
+        Location: redirectUrl.toString(),
+      },
+    });
+  } catch (error) {
+    try {
+      log.error('GET /watchlist/unsubscribe failed', {
+        error: serializeError(safeIsError(error) ? error : error),
+      });
+    } catch {
+      // Ignore logger failure on adversarial error objects
+    }
+    return jsonNoStore(500, {
       ok: false,
-      code: 'MALFORMED_TOKEN',
-      error: 'Malformed request URL',
+      code: 'INTERNAL_ERROR',
+      error: 'Internal server error',
     });
   }
-
-  const rawToken = searchParams.get('token')?.trim() ?? '';
-  const verified = verifyAlertUnsubscribeToken(rawToken, secret);
-  if (!verified.ok) {
-    return jsonNoStore(400, {
-      ok: false,
-      code: verified.code,
-      error: verified.error,
-    });
-  }
-
-  const origin = resolveSafeRedirectOrigin(request);
-  const path = resolveLocalizedWatchlistPath(searchParams.get('locale'));
-  const redirectUrl = new URL(path, origin);
-  redirectUrl.searchParams.set('unsubscribe', rawToken);
-
-  return new NextResponse(null, {
-    status: 303,
-    headers: {
-      ...NO_STORE_HEADERS,
-      Location: redirectUrl.toString(),
-    },
-  });
 }
 
 /**
@@ -907,9 +1095,13 @@ export async function POST(request: NextRequest) {
       unsubscribed: true,
     });
   } catch (error) {
-    log.error('POST /watchlist/unsubscribe failed', {
-      error: serializeError(error),
-    });
+    try {
+      log.error('POST /watchlist/unsubscribe failed', {
+        error: serializeError(safeIsError(error) ? error : error),
+      });
+    } catch {
+      // Ignore logger failure on adversarial error objects
+    }
     return jsonNoStore(500, {
       ok: false,
       code: 'INTERNAL_ERROR',
