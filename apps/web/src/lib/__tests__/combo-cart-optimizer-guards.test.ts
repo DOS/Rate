@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -375,6 +376,17 @@ describe('combo-cart-optimizer prototype and input guards (DOS/Rate#3046)', () =
       Object.defineProperty(target, key, desc as PropertyDescriptor);
     };
 
+    // The sparse-scan proof counts index reads, not milliseconds (DOS/Rate#3111), on the clean
+    // prototypes: a Proxy cannot share a test with a polluted `Object.prototype.get`.
+    const watch = createHoleWatch();
+    optimizeComboCart(watch.track(sparseItems), {
+      minTrust: 80,
+      maxStores: 3,
+      shippingVndPerOrder: 30_000,
+    });
+    assert.ok(watch.indexReads > 0, 'the tracked array was never read');
+    watch.assertNoHoleScan();
+
     try {
       defineRaw(Array.prototype, '0', {
         configurable: true,
@@ -405,18 +417,12 @@ describe('combo-cart-optimizer prototype and input guards (DOS/Rate#3046)', () =
         },
       });
 
-      const start = Date.now();
       const res = optimizeComboCart(sparseItems, {
         minTrust: 80,
         maxStores: 3,
         shippingVndPerOrder: 30_000,
       });
-      const elapsedMs = Date.now() - start;
 
-      assert.ok(
-        elapsedMs < 2000,
-        `sparse array optimization should be fast, took ${elapsedMs}ms`
-      );
       assert.equal(pollutedSetterHits, 0);
       assert.equal(res.diagnostics.itemCount, 3);
       assert.equal(res.diagnostics.itemDiagnostics[0]!.totalOffers, 2);

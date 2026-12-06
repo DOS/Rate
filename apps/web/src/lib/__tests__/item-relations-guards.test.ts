@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createHoleWatch } from './sparse-guard';
 import {
   EMPTY_ITEM_RELATIONS,
   getCachedCategoryRelationFacets,
@@ -523,14 +524,18 @@ describe('item-relations prototype and graph guards (DOS/Rate#3078)', () => {
   });
 
   it('handles sparse huge arrays without scanning holes', () => {
-    const hugeForward = new Array<unknown>(10_000_000);
-    hugeForward[9_999_999] = VALID_FORWARD_ENTRY;
-    const hugeFacets = new Array<unknown>(10_000_000);
-    hugeFacets[9_999_999] = VALID_FACET_ENTRY;
-    const hugeSearchList = new Array<string>(10_000_000);
-    hugeSearchList[9_999_999] = 'vinhomes';
+    // Counts index reads, not milliseconds (DOS/Rate#3111): a hole scan reads ten million keys.
+    const watch = createHoleWatch();
+    const rawForward = new Array<unknown>(10_000_000);
+    rawForward[9_999_999] = VALID_FORWARD_ENTRY;
+    const hugeForward = watch.track(rawForward);
+    const rawFacets = new Array<unknown>(10_000_000);
+    rawFacets[9_999_999] = VALID_FACET_ENTRY;
+    const hugeFacets = watch.track(rawFacets);
+    const rawSearchList = new Array<string>(10_000_000);
+    rawSearchList[9_999_999] = 'vinhomes';
+    const hugeSearchList = watch.track(rawSearchList);
 
-    const start = Date.now();
     const payload = normalizeItemRelationsPayload({
       forward: hugeForward,
       reverse: [],
@@ -540,17 +545,14 @@ describe('item-relations prototype and graph guards (DOS/Rate#3078)', () => {
     const parsed = parseActiveRelationFilters({
       rel_developed_by: hugeSearchList,
     });
-    const elapsedMs = Date.now() - start;
 
     assert.equal(payload.forward.length, 1);
     assert.equal(payload.forward[0]!.item.slug, 'vinhomes');
     assert.equal(facets.length, 1);
     assert.equal(facets[0]!.targets[0]!.slug, 'vinhomes');
     assert.deepEqual(parsed, { developed_by: ['vinhomes'] });
-    assert.ok(
-      elapsedMs < 2_000,
-      `Expected fast own-key scan on huge sparse arrays, took ${elapsedMs}ms`
-    );
+    assert.ok(watch.indexReads > 0, 'the tracked arrays were never read');
+    watch.assertNoHoleScan();
   });
 
   it('guards non-finite numbers, -0, hex/octal/binary strings, Symbols, and throwing coercion inputs', () => {

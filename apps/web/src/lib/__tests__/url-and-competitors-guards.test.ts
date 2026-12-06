@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -282,15 +283,12 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
       });
       sparsePlatforms[500_000] = 'lazada';
 
-      const t0 = Date.now();
+      const watch = createHoleWatch();
       const parsed = parseMerchantDirectoryUrlState('?platform=lazada', {
-        validPlatforms: sparsePlatforms,
+        validPlatforms: watch.track(sparsePlatforms),
       });
       assert.equal(parsed.platform, 'lazada');
-      assert.ok(
-        Date.now() - t0 < 2_000,
-        'sparse validPlatforms scan must be fast'
-      );
+      watch.assertNoHoleScan();
 
       const throwingState = {} as MerchantDirectoryUrlState;
       for (const key of [
@@ -491,12 +489,12 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
       sparseSlugs[200_000] = 'iphone-16';
       sparseSlugs[900_000] = 'airpods-pro';
 
-      const t0 = Date.now();
+      const slugsWatch = createHoleWatch();
       assert.equal(
-        buildWatchlistComboHref(sparseSlugs),
+        buildWatchlistComboHref(slugsWatch.track(sparseSlugs)),
         '/watchlist?items=iphone-16,airpods-pro'
       );
-      assert.ok(Date.now() - t0 < 2_000, 'sparse slugs scan must be fast');
+      slugsWatch.assertNoHoleScan();
 
       assert.equal(isValidComboSlugToken('iphone-16\uD800'), false);
       assert.equal(isValidComboSlugToken('__proto__'), false);
@@ -575,12 +573,12 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
       sparseNames[400_000] = 'iphone-16\uD800';
       sparseNames[800_000] = 'airpods-pro';
 
-      const t0 = Date.now();
+      const namesWatch = createHoleWatch();
       assert.equal(
-        buildComboTruthCardFilename(sparseNames, 'social'),
+        buildComboTruthCardFilename(namesWatch.track(sparseNames), 'social'),
         'rate-truth-card-combo-iphone-16-airpods-pro-4x5.png'
       );
-      assert.ok(Date.now() - t0 < 2_000, 'sparse filename scan must be fast');
+      namesWatch.assertNoHoleScan();
     });
   });
 
@@ -651,14 +649,14 @@ describe('merchant-directory-url, combo-cart-links, and product-competitors guar
       sparsePeers[500_000] = { slug: 'xiaomi-15', min_price: 21_000_000 };
       sparsePeers[900_000] = { slug: 'pixel-9', min_price: 19_500_000 };
 
-      const t0 = Date.now();
+      const peersWatch = createHoleWatch();
       const ranked = rankRelatedCompetitors(
-        sparsePeers as never,
+        peersWatch.track(sparsePeers) as never,
         'self',
         20_000_000,
         5
       );
-      assert.ok(Date.now() - t0 < 2_000, 'sparse peers scan must be fast');
+      peersWatch.assertNoHoleScan();
       assert.deepEqual(
         ranked.map((p) => p.slug),
         ['pixel-9', 'xiaomi-15', 'galaxy-s25']
