@@ -28,6 +28,67 @@ const GPS_RE = /(?<![\p{L}\d])gps(?![\p{L}\d])/iu;
 const TITANIUM_RE = /(?<![\p{L}\d])(?:titan|titanium)(?![\p{L}\d])/iu;
 const FORMULA_RE = /(?<![\p{L}\d])(?:sữa|sua|milk|formula)(?![\p{L}\d])/iu;
 const APPLE_WATCH_RE = /^\s*apple\s+watch(?![\p{L}])/iu;
+// Samsung's numbered Galaxy Watch line (Watch6 to Watch9). Ultra, Classic, FE and Pro are other
+// models with their own keys and gain no size or LTE (DOS/Rate#3026).
+const SAMSUNG_WATCH_RE = /^\s*samsung\s+galaxy\s+watch\s?\d{1,2}(?![\p{L}\d])/iu;
+const SAMSUNG_OTHER_LINE_RE = /(?<![\p{L}\d])(?:classic|fe|pro|ultra)(?![\p{L}\d])/iu;
+// Every Samsung watch has Wi-Fi, so it says nothing about the radio: only Bluetooth, BT and GPS
+// name the base (Bluetooth) model.
+const BLUETOOTH_RE = /(?<![\p{L}\d])(?:bluetooth|bt|gps)(?![\p{L}\d])/iu;
+// One case size or a list of sizes ("44mm", "40/44mm", "40 & 44mm", "40 và 44mm").
+const SAMSUNG_SIZE_RE =
+  /(?<![\p{L}\d])(?<!\d[.,])(\d{2}(?:\s*(?:\/|&|,|\+|-|và|va|hoặc|hoac|or|and)\s*\d{2})*)\s?mm(?![\p{L}\d])/giu;
+const SAMSUNG_CASE_SIZES: ReadonlySet<number> = new Set([40, 44]);
+
+export interface SamsungWatchVariant {
+  /** Case sizes in mm the name states (only the 40 and 44 mm cases Samsung sells). */
+  readonly sizes: ReadonlySet<number>;
+  /** True when the name offers LTE, 4G, eSIM or cellular and names no Bluetooth, GPS or Wi-Fi. */
+  readonly lte: boolean;
+}
+
+/**
+ * The case size and connectivity a Samsung Galaxy Watch name states (DOS/Rate#3026). A name that
+ * lists both sizes ("40/44mm") or both radios ("Bluetooth/LTE") offers both options: it states
+ * no single size and is not an LTE-only watch. Bluetooth is the base connectivity.
+ */
+export function readSamsungWatchVariant(name: string): SamsungWatchVariant {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  const sizes = new Set<number>();
+  for (const match of text.matchAll(SAMSUNG_SIZE_RE)) {
+    for (const digits of match[1]!.match(/\d{2}/g) ?? []) {
+      const size = Number(digits);
+      if (SAMSUNG_CASE_SIZES.has(size)) sizes.add(size);
+    }
+  }
+  return { sizes, lte: CELLULAR_RE.test(text) && !BLUETOOTH_RE.test(text) };
+}
+
+/** True when the text names another Galaxy Watch line (Classic, FE, Pro, Ultra). */
+export function namesSamsungOtherWatchLine(text: string): boolean {
+  return SAMSUNG_OTHER_LINE_RE.test(String(text ?? '').slice(0, 1000));
+}
+
+/** True for a numbered Samsung Galaxy Watch name (not Ultra, Classic, FE or Pro). */
+export function isSamsungNumberedWatch(name: string): boolean {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  return SAMSUNG_WATCH_RE.test(text) && !SAMSUNG_OTHER_LINE_RE.test(text);
+}
+
+/**
+ * A Samsung watch name with the case size and LTE its row's key states. The two surviving masters
+ * of DOS/Rate#3026 keep an unsized name ("Samsung Galaxy Watch9") under a sized key
+ * (`samsung:galaxy-watch9-40mm`): the size rule reads the key, so a 44 mm title does not link into
+ * the 40 mm master. A name or key that states nothing is returned as it is.
+ */
+export function withSamsungKeyVariant(name: string, key: string | null | undefined): string {
+  const match = /^samsung:galaxy-watch\d{1,2}-(40|44)mm(-lte)?(?::|$)/iu.exec(String(key ?? ''));
+  return match ? `${name} ${match[1]}mm${match[2] ? ' LTE' : ''}` : name;
+}
 /** Two packs within this ratio are one pack with a rounded label (800 g and 850 g). */
 const PACK_LABEL_TOLERANCE = 0.08;
 
@@ -62,8 +123,9 @@ function samePack(a: number, b: number): boolean {
  * The variant facts on which two names of one category disagree. Formula names (mother-baby
  * names with "sữa", "milk" or "formula") disagree on pack size, unless a pack is a label away
  * from the other's, when exactly one states a pack, and on stage, when both state one. Apple Watch names disagree on
- * connectivity and case material when exactly one of them departs from the base. Everything else
- * (other watch brands, other categories) keys through its own rules. An empty list means the
+ * connectivity and case material when exactly one of them departs from the base. Samsung Galaxy
+ * Watch names (Watch6 to Watch9) disagree on connectivity the same way and on case size when both
+ * state one. Everything else (other watch brands, other categories) keys through its own rules. An empty list means the
  * names may be the same product.
  */
 export function conflictingVariantAttributes(
@@ -92,6 +154,21 @@ export function conflictingVariantAttributes(
     const right = readVariantAttributes(b);
     if (left.connectivity !== right.connectivity) conflicts.push('connectivity');
     if (left.material !== right.material) conflicts.push('material');
+  } else if (
+    categorySlug === 'smartwatches' &&
+    isSamsungNumberedWatch(a) &&
+    isSamsungNumberedWatch(b)
+  ) {
+    const left = readSamsungWatchVariant(a);
+    const right = readSamsungWatchVariant(b);
+    // A size conflicts only when both names state exactly one and they differ: an unsized
+    // title may be either case (DOS/Rate#3026). LTE is a departure from the Bluetooth base.
+    if (left.sizes.size === 1 && right.sizes.size === 1) {
+      const [l] = left.sizes;
+      const [r] = right.sizes;
+      if (l !== r) conflicts.push('size');
+    }
+    if (left.lte !== right.lte) conflicts.push('connectivity');
   }
   return conflicts;
 }

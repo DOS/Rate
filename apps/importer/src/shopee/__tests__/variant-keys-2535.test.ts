@@ -147,21 +147,21 @@ test('smartwatches: a cellular or titanium watch keys apart from the GPS alumini
       'apple:watch-series-12-42mm-cellular-titanium:unknown',
       'Apple Watch Series 12 42mm Cellular Titanium',
     ],
+    // Samsung Galaxy Watch keys by case size and LTE (DOS/Rate#3026, variant-keys-watch-samsung).
     [
       'Samsung Galaxy Watch8 Bluetooth 44mm',
-      'samsung:galaxy-watch8:32gb',
-      'Samsung Galaxy Watch8 32GB',
+      'samsung:galaxy-watch8-44mm:32gb',
+      'Samsung Galaxy Watch8 44mm 32GB',
     ],
     [
       'Samsung Galaxy Watch8 GPS Chính Hãng',
       'samsung:galaxy-watch8:32gb',
       'Samsung Galaxy Watch8 32GB',
     ],
-    // Samsung's seeds keep LTE and Bluetooth in one Item: one key.
     [
       'Samsung Galaxy Watch8 LTE 44mm dây silicone',
-      'samsung:galaxy-watch8:32gb',
-      'Samsung Galaxy Watch8 32GB',
+      'samsung:galaxy-watch8-44mm-lte:32gb',
+      'Samsung Galaxy Watch8 44mm LTE 32GB',
     ],
     // "GPS + Cellular" offers both options in one listing: the base key (DOS/Rate#1422).
     [
@@ -332,7 +332,10 @@ test('the guard stays out of the way: promo text, label drift, other brands, GPS
   const watch = (a: string, b: string) => conflictingVariantAttributes(a, b, 'smartwatches');
   assert.deepEqual(watch('Garmin Forerunner 265 LTE', 'Garmin Forerunner 265'), []);
   assert.deepEqual(watch('Huawei Watch GT 5 Titanium', 'Huawei Watch GT 5'), []);
-  assert.deepEqual(watch('Samsung Galaxy Watch8 LTE 44mm', 'Samsung Galaxy Watch8 44mm'), []);
+  // Samsung Galaxy Watch8 LTE is its own master now (DOS/Rate#3026); Ultra still is not split.
+  assert.deepEqual(watch('Samsung Galaxy Watch8 LTE 44mm', 'Samsung Galaxy Watch8 44mm'), [
+    'connectivity',
+  ]);
   assert.deepEqual(watch('Samsung Galaxy Watch Ultra Titanium', 'Samsung Galaxy Watch Ultra'), []);
   // A seed master named "GPS + Cellular" does not block a plain Apple Watch title.
   assert.deepEqual(
