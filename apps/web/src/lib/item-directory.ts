@@ -48,10 +48,234 @@ export interface ItemLinkInput {
   }[];
 }
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const WHITESPACE_RE = /\s+/g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems<T>(raw: unknown): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)] as T);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function ownString(obj: unknown, key: string): string {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+}
+
+function ownOptionalString(obj: unknown, key: string): string | null {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : null;
+}
+
+function isSafeMap<K, V>(value: unknown): value is ReadonlyMap<K, V> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return value instanceof Map && typeof value.get === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function safeMapGet<K, V>(map: unknown, key: K): V | undefined {
+  if (!isSafeMap<K, V>(map)) return undefined;
+  try {
+    return map.get(key);
+  } catch {
+    return undefined;
+  }
+}
+
+function isSafeSet<V>(value: unknown): value is ReadonlySet<V> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return value instanceof Set && typeof value.has === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function safeSetHas<V>(set: unknown, value: V): boolean {
+  if (!isSafeSet<V>(set)) return false;
+  try {
+    return set.has(value);
+  } catch {
+    return false;
+  }
+}
+
+function copyOwnPlainProps<T extends Record<string, unknown>>(source: T): T {
+  const out = {} as Record<string, unknown>;
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return out as T;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(source, key)) continue;
+      setOwnProperty(out, key, source[key]);
+    } catch {
+      // Ignore throwing getters on individual row fields.
+    }
+  }
+  return out as T;
+}
+
 const positivePrice = (raw: unknown): number => {
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? normalizeZero(raw) : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? normalizeZero(n) : 0;
+  }
+  return 0;
 };
+
+const nonNegativeCount = (raw: unknown): number => {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? normalizeZero(raw) : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? normalizeZero(n) : 0;
+  }
+  return 0;
+};
+
+function sanitizeVariantChips(rawVariants: unknown): ItemVariantChip[] {
+  const out: ItemVariantChip[] = [];
+  const items = readOwnArrayItems<unknown>(rawVariants);
+  for (let i = 0; i < items.length; i += 1) {
+    const v = items[i];
+    if (!isPlainRecord(v)) continue;
+    const id = ownString(v, 'id');
+    const variantKey = ownString(v, 'variant_key');
+    const rawVariantName = ownString(v, 'variant_name').trim();
+    const rawStorage = ownProp(v, 'storage_gb');
+    const storageGb =
+      typeof rawStorage === 'number' && Number.isFinite(rawStorage)
+        ? normalizeZero(rawStorage)
+        : null;
+    const chip = {} as ItemVariantChip;
+    setOwnProperty(chip, 'id', id);
+    setOwnProperty(chip, 'variant_key', variantKey);
+    if (rawVariantName) {
+      setOwnProperty(chip, 'variant_name', rawVariantName);
+    }
+    setOwnProperty(chip, 'storage_gb', storageGb);
+    setOwnProperty(chip, 'min_price', positivePrice(ownProp(v, 'min_price')));
+    appendItem(out, chip);
+  }
+  return out;
+}
 
 /**
  * One row per Item, in the order of each Item's first (best-ranked) variant;
@@ -65,56 +289,68 @@ export function groupRowsByItem<T extends MasterProduct>(
 ): Array<T & ItemCatalogRow> {
   const out: Array<T & ItemCatalogRow> = [];
   const byItem = new Map<string, number>();
-  for (const row of rows) {
-    const link = row?.id ? links.get(row.id) : undefined;
-    if (!link) {
-      out.push(row as T & ItemCatalogRow);
+  const safeRows = readOwnArrayItems<T>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const rowId = ownString(row, 'id');
+    const link = rowId
+      ? safeMapGet<string, ItemLinkInput>(links, rowId)
+      : undefined;
+    const linkItem =
+      link && isPlainRecord(link) ? ownProp(link, 'item') : undefined;
+    const itemId = isPlainRecord(linkItem) ? ownString(linkItem, 'id') : '';
+    if (!link || !isPlainRecord(linkItem) || !itemId) {
+      appendItem(out, row as T & ItemCatalogRow);
       continue;
     }
-    const min = positivePrice(row.min_price);
-    const max = Math.max(positivePrice(row.max_price), min);
-    const at = byItem.get(link.item.id);
+    const min = positivePrice(ownProp(row, 'min_price'));
+    const max = Math.max(positivePrice(ownProp(row, 'max_price')), min);
+    const at = byItem.get(itemId);
     if (at === undefined) {
-      byItem.set(link.item.id, out.length);
-      out.push({
-        ...row,
-        name: link.item.name || row.name,
-        min_price: min,
-        max_price: max,
-        merchant_count: Math.max(
-          Number(link.item.merchant_count) || 0,
-          Number(row.merchant_count) || 0
-        ),
-        item_slug: link.item.slug,
-        item_variants: link.variants.map((v) => ({
-          id: v.id,
-          variant_key: v.variant_key,
-          ...(typeof v.variant_name === 'string' && v.variant_name.trim()
-            ? { variant_name: v.variant_name.trim() }
-            : {}),
-          storage_gb: v.storage_gb,
-          min_price: positivePrice(v.min_price),
-        })),
-      });
+      byItem.set(itemId, out.length);
+      const itemName = ownString(linkItem, 'name') || ownString(row, 'name');
+      const itemSlug = ownString(linkItem, 'slug');
+      const merchantCount = Math.max(
+        nonNegativeCount(ownProp(linkItem, 'merchant_count')),
+        nonNegativeCount(ownProp(row, 'merchant_count'))
+      );
+      const card = copyOwnPlainProps(row as Record<string, unknown>) as T &
+        ItemCatalogRow;
+      setOwnProperty(card, 'name', itemName);
+      setOwnProperty(card, 'min_price', min);
+      setOwnProperty(card, 'max_price', max);
+      setOwnProperty(card, 'merchant_count', merchantCount);
+      setOwnProperty(card, 'item_slug', itemSlug);
+      setOwnProperty(
+        card,
+        'item_variants',
+        sanitizeVariantChips(ownProp(link, 'variants'))
+      );
+      appendItem(out, card);
       continue;
     }
     const card = out[at]!;
-    const cardMin = positivePrice(card.min_price);
-    const cardMax = Math.max(positivePrice(card.max_price), max);
+    const cardMin = positivePrice(ownProp(card, 'min_price'));
+    const cardMax = Math.max(positivePrice(ownProp(card, 'max_price')), max);
     if (min > 0 && (cardMin === 0 || min < cardMin)) {
       // The cheapest size stands for the Item: its slug is what compare and
       // the watchlist save, so the card's "from" price is that size's price.
-      out[at] = {
-        ...row,
-        name: card.name,
-        min_price: min,
-        max_price: cardMax,
-        merchant_count: card.merchant_count,
-        item_slug: card.item_slug,
-        item_variants: card.item_variants,
-      };
+      const replaced = copyOwnPlainProps(row as Record<string, unknown>) as T &
+        ItemCatalogRow;
+      setOwnProperty(replaced, 'name', ownString(card, 'name'));
+      setOwnProperty(replaced, 'min_price', min);
+      setOwnProperty(replaced, 'max_price', cardMax);
+      setOwnProperty(
+        replaced,
+        'merchant_count',
+        nonNegativeCount(ownProp(card, 'merchant_count'))
+      );
+      setOwnProperty(replaced, 'item_slug', ownString(card, 'item_slug'));
+      setOwnProperty(replaced, 'item_variants', ownProp(card, 'item_variants'));
+      setOwnProperty(out, at, replaced);
     } else {
-      card.max_price = cardMax;
+      setOwnProperty(card, 'max_price', cardMax);
     }
   }
   return out;
@@ -125,7 +361,8 @@ export function catalogRowSlug(row: {
   slug: string;
   item_slug?: string;
 }): string {
-  return row.item_slug || row.slug;
+  if (!isPlainRecord(row)) return '';
+  return ownString(row, 'item_slug') || ownString(row, 'slug');
 }
 
 /**
@@ -141,7 +378,9 @@ export function displayPlaceBrand(
 export function displayPlaceBrand(
   brand: string | null | undefined
 ): string | null {
-  return typeof brand === 'string' ? cleanPlaceBrand(brand) : (brand ?? null);
+  return typeof brand === 'string'
+    ? cleanPlaceBrand(sanitizeLoneSurrogates(brand))
+    : null;
 }
 
 /**
@@ -154,26 +393,37 @@ export function countBrandsByItem(
   rows: readonly { brand: string; key: string }[],
   options: { placeCategory?: boolean } = {}
 ): { name: string; count: number }[] {
+  const placeCategory = ownProp(options, 'placeCategory') === true;
   const byLower = new Map<string, { name: string; keys: Set<string> }>();
-  for (const r of rows) {
-    const brand = typeof r.brand === 'string' ? r.brand.trim() : '';
-    if (!brand || !r.key) continue;
-    if (options.placeCategory && brandHasForeignBranchLabel(brand)) continue;
+  const safeRows = readOwnArrayItems<unknown>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const r = safeRows[i];
+    if (!isPlainRecord(r)) continue;
+    const brand = ownString(r, 'brand').trim();
+    const key = ownString(r, 'key');
+    if (!brand || !key) continue;
+    if (placeCategory && brandHasForeignBranchLabel(brand)) continue;
     const lower = brand.toLowerCase();
     const entry = byLower.get(lower);
     if (entry) {
-      entry.keys.add(r.key);
+      entry.keys.add(key);
       // Prefer a cased spelling ("Apple") over an all-lowercase one.
       if (entry.name === entry.name.toLowerCase() && brand !== lower) {
         entry.name = brand;
       }
     } else {
-      byLower.set(lower, { name: brand, keys: new Set([r.key]) });
+      byLower.set(lower, { name: brand, keys: new Set([key]) });
     }
   }
-  return Array.from(byLower.values())
-    .map((e) => ({ name: e.name, count: e.keys.size }))
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const out: { name: string; count: number }[] = [];
+  for (const e of byLower.values()) {
+    const facet = {} as { name: string; count: number };
+    setOwnProperty(facet, 'name', e.name);
+    setOwnProperty(facet, 'count', e.keys.size);
+    appendItem(out, facet);
+  }
+  out.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return out;
 }
 
 /**
@@ -192,19 +442,27 @@ export function countCatalogEntriesByCategory(
   publishedItemIds: ReadonlySet<string>
 ): Map<string, number> {
   const keysByCategory = new Map<string, Set<string>>();
-  for (const row of rows) {
-    if (!row.categoryId || !row.id) continue;
+  const safeRows = readOwnArrayItems<unknown>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const categoryId = ownString(row, 'categoryId');
+    const id = ownString(row, 'id');
+    if (!categoryId || !id) continue;
+    const itemId = ownString(row, 'itemId');
     const key =
-      row.itemId && publishedItemIds.has(row.itemId)
-        ? `item:${row.itemId}`
-        : `master:${row.id}`;
-    const keys = keysByCategory.get(row.categoryId);
+      itemId && safeSetHas(publishedItemIds, itemId)
+        ? `item:${itemId}`
+        : `master:${id}`;
+    const keys = keysByCategory.get(categoryId);
     if (keys) keys.add(key);
-    else keysByCategory.set(row.categoryId, new Set([key]));
+    else keysByCategory.set(categoryId, new Set([key]));
   }
-  return new Map(
-    Array.from(keysByCategory, ([categoryId, keys]) => [categoryId, keys.size])
-  );
+  const result = new Map<string, number>();
+  for (const [categoryId, keys] of keysByCategory) {
+    result.set(categoryId, keys.size);
+  }
+  return result;
 }
 
 /**
@@ -217,22 +475,42 @@ export function sitemapRowsByItem<
 >(rows: readonly R[], itemSlugByVariantSlug: ReadonlyMap<string, string>): R[] {
   const out: R[] = [];
   const bySlug = new Map<string, number>();
-  for (const row of rows) {
-    const itemSlug = itemSlugByVariantSlug.get(row.slug);
+  const safeRows = readOwnArrayItems<R>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const slug = ownString(row, 'slug');
+    const rawItemSlug = slug
+      ? safeMapGet<string, string>(itemSlugByVariantSlug, slug)
+      : undefined;
+    const itemSlug =
+      typeof rawItemSlug === 'string'
+        ? sanitizeLoneSurrogates(rawItemSlug)
+        : '';
     if (!itemSlug) {
-      out.push(row);
+      appendItem(out, row);
       continue;
     }
     const at = bySlug.get(itemSlug);
     if (at === undefined) {
       bySlug.set(itemSlug, out.length);
-      out.push({ ...row, slug: itemSlug });
+      const cloned = copyOwnPlainProps(row as Record<string, unknown>) as R;
+      setOwnProperty(cloned, 'slug', itemSlug);
+      appendItem(out, cloned);
       continue;
     }
     const kept = out[at]!;
-    const keptTime = Date.parse(kept.updated_at ?? '') || 0;
-    const rowTime = Date.parse(row.updated_at ?? '') || 0;
-    if (rowTime > keptTime) out[at] = { ...kept, updated_at: row.updated_at };
+    const keptTime = Date.parse(ownString(kept, 'updated_at')) || 0;
+    const rowTime = Date.parse(ownString(row, 'updated_at')) || 0;
+    if (rowTime > keptTime) {
+      const updated = copyOwnPlainProps(kept as Record<string, unknown>) as R;
+      setOwnProperty(
+        updated,
+        'updated_at',
+        ownOptionalString(row, 'updated_at')
+      );
+      setOwnProperty(out, at, updated);
+    }
   }
   return out;
 }
@@ -243,7 +521,7 @@ export interface ItemSizeChip {
   href: string;
 }
 
-const STORAGE_VARIANT_CATEGORY_SLUGS = new Set([
+const STORAGE_VARIANT_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
   'smartphones',
   'tablets',
   'laptops',
@@ -264,9 +542,10 @@ export function resolveVariantLabelKind(
 ): VariantLabelKind {
   const clean =
     typeof categorySlugOrPath === 'string'
-      ? (trimOuterChars(categorySlugOrPath.trim().toLowerCase(), '/').split(
+      ? (trimOuterChars(
+          sanitizeLoneSurrogates(categorySlugOrPath).trim().toLowerCase(),
           '/'
-        )[0] ?? '')
+        ).split('/')[0] ?? '')
       : '';
   if (!clean || STORAGE_VARIANT_CATEGORY_SLUGS.has(clean)) {
     return 'storage';
@@ -275,6 +554,26 @@ export function resolveVariantLabelKind(
     return 'plans';
   }
   return 'options';
+}
+
+function readStorageFilter(
+  onlyStorage?: readonly number[] | number | null
+): Set<number> | null {
+  if (typeof onlyStorage === 'number') {
+    return Number.isFinite(onlyStorage) && onlyStorage > 0
+      ? new Set([normalizeZero(onlyStorage)])
+      : null;
+  }
+  if (!safeIsArray(onlyStorage)) return null;
+  const items = readOwnArrayItems<unknown>(onlyStorage);
+  const set = new Set<number>();
+  for (let i = 0; i < items.length; i += 1) {
+    const n = items[i];
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0) {
+      set.add(normalizeZero(n));
+    }
+  }
+  return set.size > 0 ? set : null;
 }
 
 /**
@@ -287,33 +586,29 @@ export function hasDistinctVariantPrices(
   row: ItemCatalogRow,
   onlyStorage?: readonly number[] | number | null
 ): boolean {
-  const filterValues =
-    typeof onlyStorage === 'number' &&
-    Number.isFinite(onlyStorage) &&
-    onlyStorage > 0
-      ? [onlyStorage]
-      : Array.isArray(onlyStorage)
-        ? onlyStorage.filter(
-            (n) => typeof n === 'number' && Number.isFinite(n) && n > 0
-          )
-        : [];
-  const filter = filterValues.length > 0 ? new Set(filterValues) : null;
+  if (!isPlainRecord(row)) return false;
+  const filter = readStorageFilter(onlyStorage);
   if (filter && filter.size === 1) {
     return false;
   }
   const prices = new Set<number>();
-  for (const v of row.item_variants ?? []) {
+  const variants = readOwnArrayItems<unknown>(ownProp(row, 'item_variants'));
+  for (let i = 0; i < variants.length; i += 1) {
+    const v = variants[i];
+    if (!isPlainRecord(v)) continue;
+    const storageGb = ownProp(v, 'storage_gb');
     if (
       filter &&
       !(
-        typeof v.storage_gb === 'number' &&
-        v.storage_gb > 0 &&
-        filter.has(v.storage_gb)
+        typeof storageGb === 'number' &&
+        Number.isFinite(storageGb) &&
+        storageGb > 0 &&
+        filter.has(normalizeZero(storageGb))
       )
     ) {
       continue;
     }
-    const p = positivePrice(v.min_price);
+    const p = positivePrice(ownProp(v, 'min_price'));
     if (p > 0) {
       prices.add(p);
       if (prices.size >= 2) return true;
@@ -323,8 +618,12 @@ export function hasDistinctVariantPrices(
 }
 
 const WEB_SAFE_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
-const PLACEHOLDER_VARIANT_KEYS = new Set(['unknown', 'standard', 'default']);
-const PLACEHOLDER_VARIANT_NAMES = new Set([
+const PLACEHOLDER_VARIANT_KEYS: ReadonlySet<string> = new Set([
+  'unknown',
+  'standard',
+  'default',
+]);
+const PLACEHOLDER_VARIANT_NAMES: ReadonlySet<string> = new Set([
   'standard',
   'unknown',
   'default',
@@ -335,9 +634,16 @@ const MAX_NON_STORAGE_CARD_CHIPS = 3;
 const MAX_NON_STORAGE_CHIP_LABEL_LEN = 22;
 
 function compactNonStorageChipLabel(raw: string): string {
-  const clean = raw.replace(/\s+/g, ' ').trim();
+  const clean = sanitizeLoneSurrogates(raw).replace(WHITESPACE_RE, ' ').trim();
   if (clean.length <= MAX_NON_STORAGE_CHIP_LABEL_LEN) return clean;
   return `${clean.slice(0, MAX_NON_STORAGE_CHIP_LABEL_LEN - 1).trimEnd()}…`;
+}
+
+function makeSizeChip(label: string, href: string): ItemSizeChip {
+  const chip = {} as ItemSizeChip;
+  setOwnProperty(chip, 'label', label);
+  setOwnProperty(chip, 'href', href);
+  return chip;
 }
 
 /**
@@ -358,31 +664,64 @@ export function itemSizeChips(
   /** A `?storage=` filter: only the matching sizes, as the price (#1290). */
   onlyStorage?: readonly number[]
 ): ItemSizeChip[] {
-  const variants = row.item_variants ?? [];
-  const filter =
-    onlyStorage && onlyStorage.length > 0 ? new Set(onlyStorage) : null;
-  const hasAnySized = variants.some(
-    (v) => typeof v.storage_gb === 'number' && v.storage_gb > 0
-  );
+  if (!isPlainRecord(row)) return [];
+  const safeHref =
+    typeof itemHref === 'string' ? sanitizeLoneSurrogates(itemHref) : '';
+  const safeFormatStorage =
+    typeof formatStorage === 'function'
+      ? formatStorage
+      : (gb: number) => String(gb);
+  const rawVariants = readOwnArrayItems<unknown>(ownProp(row, 'item_variants'));
+  const variants: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawVariants.length; i += 1) {
+    const v = rawVariants[i];
+    if (isPlainRecord(v)) appendItem(variants, v);
+  }
+  const filter = readStorageFilter(onlyStorage);
+  let hasAnySized = false;
+  for (let i = 0; i < variants.length; i += 1) {
+    const storageGb = ownProp(variants[i], 'storage_gb');
+    if (
+      typeof storageGb === 'number' &&
+      Number.isFinite(storageGb) &&
+      storageGb > 0
+    ) {
+      hasAnySized = true;
+      break;
+    }
+  }
   if (hasAnySized || filter !== null) {
-    const sized = variants.filter(
-      (v) =>
-        typeof v.storage_gb === 'number' &&
-        v.storage_gb > 0 &&
-        (!filter || filter.has(v.storage_gb))
-    );
     // One chip per size label: `256gb` and a later `256gb-cellular` (design
     // Q3) would read the same, so the first in variant order stands.
     const chips: ItemSizeChip[] = [];
     const labels = new Set<string>();
-    for (const v of sized) {
-      const label = formatStorage(v.storage_gb as number);
-      if (labels.has(label)) continue;
+    for (let i = 0; i < variants.length; i += 1) {
+      const v = variants[i]!;
+      const storageGb = ownProp(v, 'storage_gb');
+      if (
+        typeof storageGb !== 'number' ||
+        !Number.isFinite(storageGb) ||
+        storageGb <= 0
+      ) {
+        continue;
+      }
+      const normalizedGb = normalizeZero(storageGb);
+      if (filter && !filter.has(normalizedGb)) continue;
+      let rawLabel: unknown;
+      try {
+        rawLabel = safeFormatStorage(normalizedGb);
+      } catch {
+        continue;
+      }
+      const label =
+        typeof rawLabel === 'string' ? sanitizeLoneSurrogates(rawLabel) : '';
+      if (!label || labels.has(label)) continue;
       labels.add(label);
-      chips.push({
-        label,
-        href: `${itemHref}?v=${encodeURIComponent(v.variant_key)}`,
-      });
+      const variantKey = ownString(v, 'variant_key');
+      appendItem(
+        chips,
+        makeSizeChip(label, `${safeHref}?v=${encodeURIComponent(variantKey)}`)
+      );
     }
     return chips.length < 2 ? [] : chips;
   }
@@ -390,11 +729,9 @@ export function itemSizeChips(
   // Non-storage multi-variant Item (service plans, bank tenors, ISP tiers, etc.).
   const nonStorageChips: ItemSizeChip[] = [];
   const seenKeys = new Set<string>();
-  for (const v of variants) {
-    const cleanKey =
-      typeof v.variant_key === 'string'
-        ? v.variant_key.trim().toLowerCase()
-        : '';
+  for (let i = 0; i < variants.length; i += 1) {
+    const v = variants[i]!;
+    const cleanKey = ownString(v, 'variant_key').trim().toLowerCase();
     if (
       !cleanKey ||
       PLACEHOLDER_VARIANT_KEYS.has(cleanKey) ||
@@ -403,8 +740,7 @@ export function itemSizeChips(
     ) {
       continue;
     }
-    const rawName =
-      typeof v.variant_name === 'string' ? v.variant_name.trim() : '';
+    const rawName = ownString(v, 'variant_name').trim();
     const meaningfulName =
       rawName && !PLACEHOLDER_VARIANT_NAMES.has(rawName.toLowerCase())
         ? rawName
@@ -412,20 +748,22 @@ export function itemSizeChips(
     const label = compactNonStorageChipLabel(meaningfulName);
     if (!label) continue;
     seenKeys.add(cleanKey);
-    nonStorageChips.push({
-      label,
-      href: `${itemHref}?v=${encodeURIComponent(cleanKey)}`,
-    });
+    appendItem(
+      nonStorageChips,
+      makeSizeChip(label, `${safeHref}?v=${encodeURIComponent(cleanKey)}`)
+    );
   }
   if (nonStorageChips.length < 2) return [];
   if (nonStorageChips.length <= MAX_NON_STORAGE_CARD_CHIPS) {
     return nonStorageChips;
   }
   const hiddenCount = nonStorageChips.length - MAX_NON_STORAGE_CARD_CHIPS;
-  return [
-    ...nonStorageChips.slice(0, MAX_NON_STORAGE_CARD_CHIPS),
-    { label: `+${hiddenCount}`, href: itemHref },
-  ];
+  const visible: ItemSizeChip[] = [];
+  for (let i = 0; i < MAX_NON_STORAGE_CARD_CHIPS; i += 1) {
+    appendItem(visible, nonStorageChips[i]!);
+  }
+  appendItem(visible, makeSizeChip(`+${hiddenCount}`, safeHref));
+  return visible;
 }
 
 /**
@@ -438,34 +776,49 @@ export function sortItemRows<T extends { min_price?: unknown }>(
   rows: readonly T[],
   sort: string | undefined
 ): T[] {
+  const safeRows = readOwnArrayItems<T>(rows);
   if (sort === 'merchants_desc') {
     // By the merchant count the card shows (the Item's, all listings).
-    return rows
-      .map((row, index) => ({ row, index }))
-      .sort(
-        (a, b) =>
-          positivePrice(
-            (b.row as { merchant_count?: unknown }).merchant_count
-          ) -
-            positivePrice(
-              (a.row as { merchant_count?: unknown }).merchant_count
-            ) || a.index - b.index
-      )
-      .map((e) => e.row);
+    const indexed: Array<{ row: T; index: number; merchants: number }> = [];
+    for (let i = 0; i < safeRows.length; i += 1) {
+      const row = safeRows[i]!;
+      appendItem(indexed, {
+        row,
+        index: i,
+        merchants: positivePrice(ownProp(row, 'merchant_count')),
+      });
+    }
+    indexed.sort((a, b) => b.merchants - a.merchants || a.index - b.index);
+    const out: T[] = [];
+    for (let i = 0; i < indexed.length; i += 1) {
+      appendItem(out, indexed[i]!.row);
+    }
+    return out;
   }
-  if (sort !== 'price_asc' && sort !== 'price_desc') return [...rows];
+  if (sort !== 'price_asc' && sort !== 'price_desc') return safeRows;
   const dir = sort === 'price_asc' ? 1 : -1;
-  return rows
-    .map((row, index) => ({ row, index, price: positivePrice(row.min_price) }))
-    .sort((a, b) => {
-      if (a.price === 0 || b.price === 0) {
-        return (
-          (a.price === 0 ? 1 : 0) - (b.price === 0 ? 1 : 0) || a.index - b.index
-        );
-      }
-      return (a.price - b.price) * dir || a.index - b.index;
-    })
-    .map((e) => e.row);
+  const indexed: Array<{ row: T; index: number; price: number }> = [];
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i]!;
+    appendItem(indexed, {
+      row,
+      index: i,
+      price: positivePrice(ownProp(row, 'min_price')),
+    });
+  }
+  indexed.sort((a, b) => {
+    if (a.price === 0 || b.price === 0) {
+      return (
+        (a.price === 0 ? 1 : 0) - (b.price === 0 ? 1 : 0) || a.index - b.index
+      );
+    }
+    return (a.price - b.price) * dir || a.index - b.index;
+  });
+  const out: T[] = [];
+  for (let i = 0; i < indexed.length; i += 1) {
+    appendItem(out, indexed[i]!.row);
+  }
+  return out;
 }
 
 /**
@@ -477,13 +830,46 @@ export function sumCountsByItemRow(
   rows: readonly ItemCatalogRow[],
   countsByMaster: Readonly<Record<string, number>>
 ): Record<string, number> {
-  const out: Record<string, number> = { ...countsByMaster };
-  for (const row of rows) {
-    if (!row.item_variants || row.item_variants.length === 0) continue;
-    const ids = new Set([row.id, ...row.item_variants.map((v) => v.id)]);
+  const out: Record<string, number> = {};
+  if (isPlainRecord(countsByMaster)) {
+    let keys: string[];
+    try {
+      keys = Object.keys(countsByMaster);
+    } catch {
+      keys = [];
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (UNSAFE_KEYS.has(key)) continue;
+      const val = ownProp(countsByMaster, key);
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        setOwnProperty(out, key, normalizeZero(val));
+      }
+    }
+  }
+  const safeRows = readOwnArrayItems<unknown>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const rowId = ownString(row, 'id');
+    if (!rowId || UNSAFE_KEYS.has(rowId)) continue;
+    const variants = readOwnArrayItems<unknown>(ownProp(row, 'item_variants'));
+    if (variants.length === 0) continue;
+    const ids = new Set<string>([rowId]);
+    for (let j = 0; j < variants.length; j += 1) {
+      const v = variants[j];
+      if (!isPlainRecord(v)) continue;
+      const vid = ownString(v, 'id');
+      if (vid && !UNSAFE_KEYS.has(vid)) ids.add(vid);
+    }
     let total = 0;
-    for (const id of ids) total += Number(countsByMaster[id]) || 0;
-    out[row.id] = total;
+    for (const id of ids) {
+      const raw = ownProp(countsByMaster, id);
+      if (typeof raw === 'number' && Number.isFinite(raw)) {
+        total += normalizeZero(raw);
+      }
+    }
+    setOwnProperty(out, rowId, normalizeZero(total));
   }
   return out;
 }

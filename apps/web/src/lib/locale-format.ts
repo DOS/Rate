@@ -20,10 +20,115 @@ export type FormatLocale = 'vi' | 'en' | 'cs';
 /** U+00A0, the space Intl cs-CZ puts between groups and before units. */
 export const NBSP = String.fromCharCode(0xa0);
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LOCALE_SEP_RE = /[-_]/;
+const VI_DECIMAL_RE = /^(-?\d+)\.(\d+)$/;
+const LEADING_SLASHES_RE = /^\/+/;
+const PLAIN_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
+const DECIMAL_POINT_RE = /(?<=\d)\.(?=\d)/g;
+const WHITESPACE_RUN_RE = /\s+/g;
+const NBSP_ONLY_RE = /^[\xa0]+$/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function clampDigits(digits: number): number {
+  if (typeof digits !== 'number' || !Number.isFinite(digits)) return 0;
+  const truncated = Math.trunc(normalizeZero(digits));
+  if (truncated < 0) return 0;
+  if (truncated > 20) return 20;
+  return truncated;
+}
+
+function isDateInstance(value: unknown): value is Date {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return value instanceof Date;
+  } catch {
+    return false;
+  }
+}
+
+function safeDateTime(date: Date): number {
+  try {
+    return date.getTime();
+  } catch {
+    return Number.NaN;
+  }
+}
+
+const CS_MAX_FRACTION_3_OPTS: Intl.NumberFormatOptions = (() => {
+  const opts = Object.create(null) as Intl.NumberFormatOptions;
+  setOwnProperty(opts, 'maximumFractionDigits', 3);
+  return opts;
+})();
+
 /** Maps any page locale to a formatter locale; anything unknown is `vi`. */
 export function toFormatLocale(locale?: string | null): FormatLocale {
   if (typeof locale !== 'string') return 'vi';
-  const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
+  const primary = sanitizeLoneSurrogates(locale)
+    .trim()
+    .slice(0, 32)
+    .toLowerCase()
+    .split(LOCALE_SEP_RE)[0];
   return primary === 'en' || primary === 'cs' ? primary : 'vi';
 }
 
@@ -37,7 +142,7 @@ const isEn = (locale?: string | null) => toFormatLocale(locale) === 'en';
  * `digits.digits` string changes; anything else passes through.
  */
 function viDecimalComma(text: string): string {
-  return text.replace(/^(-?\d+)\.(\d+)$/, '$1,$2');
+  return text.replace(VI_DECIMAL_RE, '$1,$2');
 }
 
 const csNumberFormats = new Map<string, Intl.NumberFormat>();
@@ -46,15 +151,19 @@ function csNumberFormat(
   digits: number | null,
   useGrouping: boolean
 ): Intl.NumberFormat {
-  const key = `${digits ?? 'auto'}:${useGrouping ? 1 : 0}`;
+  const safeDigits = digits == null ? null : clampDigits(digits);
+  const key = `${safeDigits ?? 'auto'}:${useGrouping ? 1 : 0}`;
   let nf = csNumberFormats.get(key);
   if (!nf) {
-    nf = new Intl.NumberFormat('cs-CZ', {
-      useGrouping,
-      ...(digits == null
-        ? { maximumFractionDigits: 20 }
-        : { minimumFractionDigits: digits, maximumFractionDigits: digits }),
-    });
+    const opts = Object.create(null) as Intl.NumberFormatOptions;
+    setOwnProperty(opts, 'useGrouping', useGrouping);
+    if (safeDigits == null) {
+      setOwnProperty(opts, 'maximumFractionDigits', 20);
+    } else {
+      setOwnProperty(opts, 'minimumFractionDigits', safeDigits);
+      setOwnProperty(opts, 'maximumFractionDigits', safeDigits);
+    }
+    nf = new Intl.NumberFormat('cs-CZ', opts);
     csNumberFormats.set(key, nf);
   }
   return nf;
@@ -70,10 +179,17 @@ function formatCs(
   digits: number | null,
   useGrouping: boolean
 ): string {
-  if (!Number.isFinite(value)) return String(value);
-  const exact = digits == null ? String(value) : value.toFixed(digits);
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return typeof value === 'number' ? String(value) : 'NaN';
+  }
+  const safeValue = normalizeZero(value);
+  const safeDigits = digits == null ? null : clampDigits(digits);
+  const exact =
+    safeDigits == null ? String(safeValue) : safeValue.toFixed(safeDigits);
   // Intl accepts a decimal string and keeps all of its digits.
-  return csNumberFormat(digits, useGrouping).format(exact as unknown as number);
+  return csNumberFormat(safeDigits, useGrouping).format(
+    exact as unknown as number
+  );
 }
 
 /**
@@ -83,12 +199,14 @@ function formatCs(
  * cs: `1 550 000`.
  */
 export function formatNumber(value: number, locale?: string | null): string {
-  if (isEn(locale)) return value.toLocaleString('en-US');
+  if (typeof value !== 'number') return 'NaN';
+  if (!Number.isFinite(value)) return String(value);
+  const safeValue = normalizeZero(value);
+  if (isEn(locale)) return safeValue.toLocaleString('en-US');
   if (isCs(locale)) {
-    if (!Number.isFinite(value)) return value.toLocaleString('cs-CZ');
-    return value.toLocaleString('cs-CZ', { maximumFractionDigits: 3 });
+    return safeValue.toLocaleString('cs-CZ', CS_MAX_FRACTION_3_OPTS);
   }
-  return value.toLocaleString('vi-VN');
+  return safeValue.toLocaleString('vi-VN');
 }
 
 export interface PriceFormatOptions {
@@ -106,7 +224,9 @@ export function formatPriceVnd(
   locale?: string | null,
   options: PriceFormatOptions = {}
 ): string {
-  const symbol = options.symbol ?? '₫';
+  const rawSymbol = ownProp(options, 'symbol');
+  const symbol =
+    typeof rawSymbol === 'string' ? sanitizeLoneSurrogates(rawSymbol) : '₫';
   const space = isCs(locale) ? NBSP : ' ';
   return `${formatNumber(value, locale)}${space}${symbol}`;
 }
@@ -114,7 +234,8 @@ export function formatPriceVnd(
 export function normalizePriceCurrency(
   currency?: string | null
 ): 'VND' | 'PCT' {
-  return typeof currency === 'string' && currency.trim().toUpperCase() === 'PCT'
+  return typeof currency === 'string' &&
+    sanitizeLoneSurrogates(currency).trim().toUpperCase() === 'PCT'
     ? 'PCT'
     : 'VND';
 }
@@ -123,10 +244,10 @@ export function sanitizeCurrencyPriceValue(
   raw: number,
   currency?: string | null
 ): number {
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
   return normalizePriceCurrency(currency) === 'PCT'
-    ? Math.round(raw * 100) / 100
-    : Math.round(raw);
+    ? normalizeZero(Math.round(raw * 100) / 100)
+    : normalizeZero(Math.round(raw));
 }
 
 export type PlacePriceUnit = 'vnd_per_person' | 'vnd_per_night_ref';
@@ -140,29 +261,29 @@ export interface ListingPriceFormatOptions {
   priceUnit?: PlacePriceUnit | string | null;
 }
 
-const YEARLY_PCT_UNIT_SUFFIX: Record<FormatLocale, string> = {
-  vi: '/năm',
-  en: '/yr',
-  cs: '/rok',
-};
+const YEARLY_PCT_UNIT_SUFFIX: ReadonlyMap<FormatLocale, string> = new Map([
+  ['vi', '/năm'],
+  ['en', '/yr'],
+  ['cs', '/rok'],
+]);
 
-const MONTHLY_VND_UNIT_SUFFIX: Record<FormatLocale, string> = {
-  vi: '/tháng',
-  en: '/mo',
-  cs: '/měs.',
-};
+const MONTHLY_VND_UNIT_SUFFIX: ReadonlyMap<FormatLocale, string> = new Map([
+  ['vi', '/tháng'],
+  ['en', '/mo'],
+  ['cs', '/měs.'],
+]);
 
-const PER_PERSON_VND_UNIT_SUFFIX: Record<FormatLocale, string> = {
-  vi: '/người',
-  en: '/person',
-  cs: '/os.',
-};
+const PER_PERSON_VND_UNIT_SUFFIX: ReadonlyMap<FormatLocale, string> = new Map([
+  ['vi', '/người'],
+  ['en', '/person'],
+  ['cs', '/os.'],
+]);
 
-const PER_NIGHT_VND_UNIT_SUFFIX: Record<FormatLocale, string> = {
-  vi: '/đêm',
-  en: '/night',
-  cs: '/noc',
-};
+const PER_NIGHT_VND_UNIT_SUFFIX: ReadonlyMap<FormatLocale, string> = new Map([
+  ['vi', '/đêm'],
+  ['en', '/night'],
+  ['cs', '/noc'],
+]);
 
 /**
  * Returns the localized periodic or unit suffix for a currency + category + price_unit pair,
@@ -178,39 +299,44 @@ export function resolveListingUnitSuffix(
 ): string {
   const loc = toFormatLocale(locale);
   if (normalizePriceCurrency(currency) === 'PCT') {
-    return YEARLY_PCT_UNIT_SUFFIX[loc];
+    return YEARLY_PCT_UNIT_SUFFIX.get(loc) ?? '';
   }
   const normalizedUnit =
-    typeof priceUnit === 'string' ? priceUnit.trim().toLowerCase() : '';
+    typeof priceUnit === 'string'
+      ? sanitizeLoneSurrogates(priceUnit).trim().toLowerCase()
+      : '';
   if (normalizedUnit === 'vnd_per_month') {
-    return MONTHLY_VND_UNIT_SUFFIX[loc];
+    return MONTHLY_VND_UNIT_SUFFIX.get(loc) ?? '';
   }
   if (normalizedUnit === 'vnd_per_person') {
-    return PER_PERSON_VND_UNIT_SUFFIX[loc];
+    return PER_PERSON_VND_UNIT_SUFFIX.get(loc) ?? '';
   }
   if (normalizedUnit === 'vnd_per_night_ref') {
-    return PER_NIGHT_VND_UNIT_SUFFIX[loc];
+    return PER_NIGHT_VND_UNIT_SUFFIX.get(loc) ?? '';
   }
   const normalizedCategory =
     typeof categorySlug === 'string'
       ? (
-          categorySlug.trim().replace(/^\/+/, '').split('/')[0] ?? ''
+          sanitizeLoneSurrogates(categorySlug)
+            .trim()
+            .replace(LEADING_SLASHES_RE, '')
+            .split('/')[0] ?? ''
         ).toLowerCase()
       : '';
   if (
     normalizedCategory === 'internet-telecom' ||
     normalizedCategory === 'vps-hosting'
   ) {
-    return MONTHLY_VND_UNIT_SUFFIX[loc];
+    return MONTHLY_VND_UNIT_SUFFIX.get(loc) ?? '';
   }
   if (normalizedCategory === 'credit-cards') {
-    return YEARLY_PCT_UNIT_SUFFIX[loc];
+    return YEARLY_PCT_UNIT_SUFFIX.get(loc) ?? '';
   }
   if (normalizedCategory === 'restaurants' || normalizedCategory === 'cafes') {
-    return PER_PERSON_VND_UNIT_SUFFIX[loc];
+    return PER_PERSON_VND_UNIT_SUFFIX.get(loc) ?? '';
   }
   if (normalizedCategory === 'hotels' || normalizedCategory === 'homestays') {
-    return PER_NIGHT_VND_UNIT_SUFFIX[loc];
+    return PER_NIGHT_VND_UNIT_SUFFIX.get(loc) ?? '';
   }
   return '';
 }
@@ -237,20 +363,37 @@ export function formatListingPrice(
   options: ListingPriceFormatOptions = {}
 ): string {
   const normalizedCurrency = normalizePriceCurrency(currency);
-  const includeUnit = options.includeUnitSuffix !== false;
+  const rawIncludeUnit = ownProp(options, 'includeUnitSuffix');
+  const includeUnit = rawIncludeUnit !== false;
+  const rawCategorySlug = ownProp(options, 'categorySlug');
+  const categorySlug =
+    typeof rawCategorySlug === 'string' ? rawCategorySlug : null;
+  const rawPriceUnit = ownProp(options, 'priceUnit');
+  const priceUnit = typeof rawPriceUnit === 'string' ? rawPriceUnit : null;
   const suffix = includeUnit
     ? resolveListingUnitSuffix(
         normalizedCurrency,
-        options.categorySlug,
+        categorySlug,
         locale,
-        options.priceUnit
+        priceUnit
       )
     : '';
+  const safeValue =
+    typeof value === 'number'
+      ? Number.isFinite(value)
+        ? normalizeZero(value)
+        : value
+      : Number.NaN;
   if (normalizedCurrency === 'PCT') {
-    const safePct = Math.round(value * 100) / 100;
+    const safePct = Number.isFinite(safeValue)
+      ? normalizeZero(Math.round(safeValue * 100) / 100)
+      : safeValue;
     return `${formatPercent(safePct, locale)}${suffix}`;
   }
-  return `${formatPriceVnd(Math.round(value), locale)}${suffix}`;
+  const safeVnd = Number.isFinite(safeValue)
+    ? normalizeZero(Math.round(safeValue))
+    : safeValue;
+  return `${formatPriceVnd(safeVnd, locale)}${suffix}`;
 }
 
 export interface DecimalFormatOptions {
@@ -269,8 +412,14 @@ export function formatDecimal(
   digits: number,
   options: DecimalFormatOptions = {}
 ): string {
-  if (isCs(locale)) return formatCs(value, digits, options.grouping ?? false);
-  const text = value.toFixed(digits);
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return typeof value === 'number' ? String(value) : 'NaN';
+  }
+  const safeValue = normalizeZero(value);
+  const safeDigits = clampDigits(digits);
+  const grouping = ownProp(options, 'grouping') === true;
+  if (isCs(locale)) return formatCs(safeValue, safeDigits, grouping);
+  const text = safeValue.toFixed(safeDigits);
   return isVi(locale) ? viDecimalComma(text) : text;
 }
 
@@ -284,8 +433,13 @@ export function formatDecimalMachine(
   locale: string | null | undefined,
   digits: number
 ): string {
-  if (isCs(locale)) return formatCs(value, digits, false);
-  return value.toFixed(digits);
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return typeof value === 'number' ? String(value) : 'NaN';
+  }
+  const safeValue = normalizeZero(value);
+  const safeDigits = clampDigits(digits);
+  if (isCs(locale)) return formatCs(safeValue, safeDigits, false);
+  return safeValue.toFixed(safeDigits);
 }
 
 /**
@@ -300,13 +454,19 @@ export function formatPlainNumber(
   locale?: string | null
 ): string {
   if (value == null) return '';
-  if (!isCs(locale)) return String(value);
-  if (typeof value === 'number') return formatCs(value, null, false);
-  const trimmed = value.trim();
-  if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return value;
+  if (typeof value === 'number') {
+    const safeValue = normalizeZero(value);
+    if (!isCs(locale)) return String(safeValue);
+    return formatCs(safeValue, null, false);
+  }
+  if (typeof value !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(value);
+  if (!isCs(locale)) return clean;
+  const trimmed = clean.trim();
+  if (!PLAIN_DECIMAL_RE.test(trimmed)) return clean;
   const dot = trimmed.indexOf('.');
-  const digits = dot === -1 ? 0 : trimmed.length - dot - 1;
-  return formatCs(Number(trimmed), digits, false);
+  const digits = dot === -1 ? 0 : Math.min(20, trimmed.length - dot - 1);
+  return formatCs(normalizeZero(Number(trimmed)), digits, false);
 }
 
 /**
@@ -353,11 +513,21 @@ export function formatPercent(
   locale?: string | null,
   options: PercentFormatOptions = {}
 ): string {
-  const { digits, spaced = false } = options;
-  if (isCs(locale)) {
-    return `${formatCs(value, digits ?? null, false)}${NBSP}%`;
+  const rawDigits = ownProp(options, 'digits');
+  const safeDigits =
+    typeof rawDigits === 'number' ? clampDigits(rawDigits) : null;
+  const spaced = ownProp(options, 'spaced') === true;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const text = typeof value === 'number' ? String(value) : 'NaN';
+    if (isCs(locale)) return `${text}${NBSP}%`;
+    return `${text}${spaced ? ' ' : ''}%`;
   }
-  const num = digits == null ? String(value) : value.toFixed(digits);
+  const safeValue = normalizeZero(value);
+  if (isCs(locale)) {
+    return `${formatCs(safeValue, safeDigits, false)}${NBSP}%`;
+  }
+  const num =
+    safeDigits == null ? String(safeValue) : safeValue.toFixed(safeDigits);
   return `${isVi(locale) ? viDecimalComma(num) : num}${spaced ? ' ' : ''}%`;
 }
 
@@ -377,6 +547,35 @@ const DATE_FIELDS = [
   'timeStyle',
 ] as const;
 
+const TIME_FIELDS = ['hour', 'minute', 'second', 'timeStyle'] as const;
+
+function sanitizeDateOptions(
+  options?: Intl.DateTimeFormatOptions
+): Intl.DateTimeFormatOptions | undefined {
+  if (!isPlainRecord(options)) return undefined;
+  let keys: string[];
+  try {
+    keys = Object.keys(options);
+  } catch {
+    return undefined;
+  }
+  const clean = Object.create(null) as Intl.DateTimeFormatOptions;
+  let hasAny = false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    const val = ownProp(options, key);
+    if (val === undefined) continue;
+    setOwnProperty(
+      clean,
+      key,
+      typeof val === 'string' ? sanitizeLoneSurrogates(val) : val
+    );
+    hasAny = true;
+  }
+  return hasAny ? clean : undefined;
+}
+
 /**
  * The English form of a date's options: standard English writes a month name
  * (`Dec 3, 2026`), never the ambiguous numeric `12/03/2026`. No date field
@@ -387,16 +586,30 @@ const DATE_FIELDS = [
 function englishDateOptions(
   options?: Intl.DateTimeFormatOptions
 ): Intl.DateTimeFormatOptions {
-  const given = options ?? {};
-  if (!DATE_FIELDS.some((field) => given[field] !== undefined)) {
-    return { ...given, year: 'numeric', month: 'short', day: 'numeric' };
+  const given =
+    sanitizeDateOptions(options) ??
+    (Object.create(null) as Intl.DateTimeFormatOptions);
+  let hasDateField = false;
+  for (let i = 0; i < DATE_FIELDS.length; i += 1) {
+    if (ownProp(given, DATE_FIELDS[i]!) !== undefined) {
+      hasDateField = true;
+      break;
+    }
   }
-  const next = { ...given };
-  if (next.month === 'numeric' || next.month === '2-digit') {
-    next.month = 'short';
+  if (!hasDateField) {
+    setOwnProperty(given, 'year', 'numeric');
+    setOwnProperty(given, 'month', 'short');
+    setOwnProperty(given, 'day', 'numeric');
+    return given;
   }
-  if (next.day === '2-digit') next.day = 'numeric';
-  return next;
+  const month = ownProp(given, 'month');
+  if (month === 'numeric' || month === '2-digit') {
+    setOwnProperty(given, 'month', 'short');
+  }
+  if (ownProp(given, 'day') === '2-digit') {
+    setOwnProperty(given, 'day', 'numeric');
+  }
+  return given;
 }
 
 /**
@@ -411,17 +624,43 @@ export function formatDate(
   locale?: string | null,
   options?: Intl.DateTimeFormatOptions
 ): string {
-  const date = value instanceof Date ? value : new Date(value);
+  let date: Date;
+  if (isDateInstance(value)) {
+    date = value;
+  } else if (typeof value === 'number') {
+    date = new Date(normalizeZero(value));
+  } else if (typeof value === 'string') {
+    date = new Date(sanitizeLoneSurrogates(value));
+  } else {
+    return 'Invalid Date';
+  }
+  if (Number.isNaN(safeDateTime(date))) {
+    return 'Invalid Date';
+  }
   if (isEn(locale)) {
     const opts = englishDateOptions(options);
-    const hasTime = ['hour', 'minute', 'second', 'timeStyle'].some(
-      (field) => opts[field as keyof Intl.DateTimeFormatOptions] !== undefined
-    );
-    return hasTime
-      ? date.toLocaleString('en-US', opts)
-      : date.toLocaleDateString('en-US', opts);
+    let hasTime = false;
+    for (let i = 0; i < TIME_FIELDS.length; i += 1) {
+      if (ownProp(opts, TIME_FIELDS[i]!) !== undefined) {
+        hasTime = true;
+        break;
+      }
+    }
+    try {
+      return hasTime
+        ? date.toLocaleString('en-US', opts)
+        : date.toLocaleDateString('en-US', opts);
+    } catch {
+      return date.toLocaleDateString('en-US');
+    }
   }
-  return date.toLocaleDateString(isCs(locale) ? 'cs-CZ' : 'vi-VN', options);
+  const targetLocale = isCs(locale) ? 'cs-CZ' : 'vi-VN';
+  const safeOpts = sanitizeDateOptions(options);
+  try {
+    return date.toLocaleDateString(targetLocale, safeOpts);
+  } catch {
+    return date.toLocaleDateString(targetLocale);
+  }
 }
 
 /**
@@ -435,8 +674,9 @@ export function localizeDecimalPoints(
   locale?: string | null
 ): string {
   if (typeof text !== 'string') return '';
-  if (!isCs(locale)) return text;
-  return text.replace(/(?<=\d)\.(?=\d)/g, ',');
+  const clean = sanitizeLoneSurrogates(text);
+  if (!isCs(locale)) return clean;
+  return clean.replace(DECIMAL_POINT_RE, ',');
 }
 
 // Measurement units that follow a number, with or without a space or hyphen
@@ -451,7 +691,7 @@ const NUM = '\\d+(?:\\.\\d+)?';
 // inch mark or a ratio follows. A single-letter unit (`4.5W`, `3.5x`) counts
 // only when it touches the number. Both ends of a range convert, or neither.
 const CS_DECIMAL_RE = new RegExp(
-  `(?<![\\d.,])(${NUM})(?:(\\s?[-–—]\\s?)(${NUM}))?` +
+  `(?<![\\d.,])(${NUM})(?:(\\s?[-\\u2013\\u2014]\\s?)(${NUM}))?` +
     `(?=\\s?-?(${MEASURE_UNIT})${NOT_WORD}|(?:W|V|x)${NOT_WORD}|["”″]|:\\d)`,
   'gu'
 );
@@ -475,8 +715,9 @@ export function localizeMeasuredDecimals(
   locale?: string | null
 ): string {
   if (typeof text !== 'string') return '';
-  if (!isCs(locale) || !text.includes('.')) return text;
-  return text
+  const clean = sanitizeLoneSurrogates(text);
+  if (!isCs(locale) || !clean.includes('.')) return clean;
+  return clean
     .replace(
       CS_DECIMAL_RE,
       (
@@ -509,10 +750,13 @@ export function collapseWhitespace(
   text: string,
   locale?: string | null
 ): string {
-  return text.replace(/\s+/g, (run) => collapseRun(run, locale));
+  if (typeof text !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(text);
+  return clean.replace(WHITESPACE_RUN_RE, (run) => collapseRun(run, locale));
 }
 
 /** The replacement for one whitespace run, see `collapseWhitespace`. */
 export function collapseRun(run: string, locale?: string | null): string {
-  return isCs(locale) && /^[\xa0]+$/.test(run) ? NBSP : ' ';
+  if (typeof run !== 'string') return ' ';
+  return isCs(locale) && NBSP_ONLY_RE.test(run) ? NBSP : ' ';
 }
