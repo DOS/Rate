@@ -41,6 +41,87 @@ const DECOMPOSED = 'NFKD';
 // of flag emoji), emoji variation selectors and the keycap mark. The DOS-Me
 // review RPC strips the same set (DOS/Rate#1544).
 const INVISIBLE = /[\p{Cf}︀-️⃣\u{E0100}-\u{E01EF}]+/gu;
+// Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB/UTF-8).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnValue(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, EMPTY);
+}
+
+function asText(value: unknown): string {
+  return typeof value === 'string' ? stripLoneSurrogates(value) : EMPTY;
+}
+
+/** Code points, as the database's char_length counts them. */
+function codePoints(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
 
 /**
  * The form two lines are compared in: lower case, no invisible characters,
@@ -49,9 +130,9 @@ const INVISIBLE = /[\p{Cf}︀-️⃣\u{E0100}-\u{E01EF}]+/gu;
  * lines; what is stored and shown is storedPoint.
  */
 export function comparablePoint(text: string): string {
-  const composed = String(text ?? EMPTY).normalize(COMPOSED);
+  const composed = asText(text).normalize(COMPOSED);
   return composed
-    .replace(INVISIBLE, '')
+    .replace(INVISIBLE, EMPTY)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -64,21 +145,18 @@ export function comparablePoint(text: string): string {
  * always fits the table's length check.
  */
 export function storedPoint(text: string): string {
-  return String(text ?? EMPTY)
-    .normalize(CANONICAL)
-    .replace(INVISIBLE, EMPTY)
-    .trim();
+  return asText(text).normalize(CANONICAL).replace(INVISIBLE, EMPTY).trim();
 }
 
 /** A compared line without diacritics, "đ" as "d": for spotting dodges. */
 function plainPoint(text: string): string {
   const decomposed = comparablePoint(text).normalize(DECOMPOSED);
-  return decomposed.replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
+  return decomposed.replace(/\p{M}+/gu, EMPTY).replace(/đ/g, 'd');
 }
 
 /** Length in characters as the writer sees them (code points of storedPoint). */
 function visibleLength(text: string): number {
-  return [...storedPoint(text)].length;
+  return codePoints(storedPoint(text));
 }
 
 /**
@@ -141,7 +219,7 @@ export const EVASIVE_CON_PATTERN: string = EVASIVE_CON.source;
  */
 export function isEvasiveCon(text: string): boolean {
   const compared = comparablePoint(text);
-  if ([...compared].length > REVIEW_POINT_MAX) return false;
+  if (codePoints(compared) > REVIEW_POINT_MAX) return false;
   return !hasContent(text) || EVASIVE_CON.test(compared);
 }
 
@@ -150,24 +228,55 @@ function checkList(
   points: readonly string[],
   issues: ReviewTextIssue[]
 ): void {
-  if (points.length < 1 || points.length > REVIEW_POINTS_MAX)
-    issues.push({ kind: 'points_count', list, count: points.length });
+  if (points.length < 1 || points.length > REVIEW_POINTS_MAX) {
+    appendItem(issues, { kind: 'points_count', list, count: points.length });
+  }
   const seen = new Set<string>();
-  points.forEach((point, index) => {
+  for (let index = 0; index < points.length; index += 1) {
+    const point = points[index]!;
     const length = visibleLength(point);
-    if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX)
-      issues.push({ kind: 'point_length', list, index });
-    else if (list === 'pros' && !hasContent(point))
-      issues.push({ kind: 'no_content', list, index });
+    if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX) {
+      appendItem(issues, { kind: 'point_length', list, index });
+    } else if (list === 'pros' && !hasContent(point)) {
+      appendItem(issues, { kind: 'no_content', list, index });
+    }
     const compared = comparablePoint(point);
-    if (compared && seen.has(compared))
-      issues.push({ kind: 'duplicate_point', list, index });
+    if (compared && seen.has(compared)) {
+      appendItem(issues, { kind: 'duplicate_point', list, index });
+    }
     seen.add(compared);
-  });
+  }
 }
 
 function asLines(value: unknown): string[] {
-  return Array.isArray(value) ? value.map((line) => String(line ?? '')) : [];
+  if (!safeIsArray(value)) return [];
+  let length: number;
+  try {
+    length = value.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const result: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let slot: unknown = EMPTY;
+    try {
+      if (!Object.hasOwn(value, key)) continue;
+      slot = value[Number(key)];
+    } catch {
+      slot = EMPTY;
+    }
+    appendItem(result, asText(slot));
+  }
+  return result;
 }
 
 /**
@@ -180,21 +289,31 @@ function asLines(value: unknown): string[] {
  */
 export function validateReviewText(review: ReviewText): ReviewTextIssue[] {
   const issues: ReviewTextIssue[] = [];
-  const verdict = String(review?.verdict ?? '');
-  const pros = asLines(review?.pros);
-  const cons = asLines(review?.cons);
+  const verdict = asText(safeOwnValue(review, 'verdict'));
+  const pros = asLines(safeOwnValue(review, 'pros'));
+  const cons = asLines(safeOwnValue(review, 'cons'));
   const verdictLength = visibleLength(verdict);
-  if (verdictLength < REVIEW_VERDICT_MIN || verdictLength > REVIEW_VERDICT_MAX)
-    issues.push({ kind: 'verdict_length', length: verdictLength });
-  else if (!hasContent(verdict))
-    issues.push({ kind: 'no_content', list: 'verdict', index: 0 });
+  if (
+    verdictLength < REVIEW_VERDICT_MIN ||
+    verdictLength > REVIEW_VERDICT_MAX
+  ) {
+    appendItem(issues, { kind: 'verdict_length', length: verdictLength });
+  } else if (!hasContent(verdict)) {
+    appendItem(issues, { kind: 'no_content', list: 'verdict', index: 0 });
+  }
   checkList('pros', pros, issues);
   checkList('cons', cons, issues);
-  const proLines = new Set(pros.map(comparablePoint));
-  cons.forEach((con, index) => {
-    if (isEvasiveCon(con)) issues.push({ kind: 'evasive_con', index });
-    else if (proLines.has(comparablePoint(con)))
-      issues.push({ kind: 'pro_and_con', index });
-  });
+  const proLines = new Set<string>();
+  for (let i = 0; i < pros.length; i += 1) {
+    proLines.add(comparablePoint(pros[i]!));
+  }
+  for (let index = 0; index < cons.length; index += 1) {
+    const con = cons[index]!;
+    if (isEvasiveCon(con)) {
+      appendItem(issues, { kind: 'evasive_con', index });
+    } else if (proLines.has(comparablePoint(con))) {
+      appendItem(issues, { kind: 'pro_and_con', index });
+    }
+  }
   return issues;
 }
