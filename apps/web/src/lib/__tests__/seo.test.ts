@@ -62,7 +62,7 @@ import {
   pageMerchantDirectory,
   parseMerchantDirectoryFilters,
 } from '../merchant-directory';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 function main() {
   console.warn('🧪 SEO helpers suite');
@@ -663,22 +663,25 @@ function main() {
   assert.equal('Phone A   và'.replace(danglingJoinerRe, ''), 'Phone A');
   assert.equal('   -'.replace(danglingJoinerRe, ''), '');
   assert.equal('Phone A vs B'.replace(danglingJoinerRe, ''), 'Phone A vs B');
-  const adversarialSeoInputs = [
-    ' '.repeat(50_000),
-    `a${' '.repeat(50_000)}x`,
-    '-'.repeat(50_000),
-    '9'.repeat(50_000),
+  const adversarialSeoInputs: Array<(count: number) => string> = [
+    (count) => ' '.repeat(count),
+    (count) => `a${' '.repeat(count)}x`,
+    (count) => '-'.repeat(count),
+    (count) => '9'.repeat(count),
   ];
-  for (const input of adversarialSeoInputs) {
-    const elapsedMs = timeBest(() => {
-      danglingJoinerRe.test(input);
-      input.replace(danglingJoinerRe, '');
-      fitTitle([input], MAX_TITLE_LENGTH);
-      fitDescription(input);
-    }, 50).ms;
-    assert.ok(
-      elapsedMs < 50,
-      `Expected < 50 ms on 50k adversarial SEO input, got ${elapsedMs.toFixed(2)} ms`
+  for (const [i, makeInput] of adversarialSeoInputs.entries()) {
+    assertLinearTime(
+      `SEO helpers on adversarial input ${i}`,
+      (count) => {
+        const input = makeInput(count);
+        return () => {
+          danglingJoinerRe.test(input);
+          input.replace(danglingJoinerRe, '');
+          fitTitle([input], MAX_TITLE_LENGTH);
+          fitDescription(input);
+        };
+      },
+      50_000
     );
   }
   // Degenerate input stays sane.

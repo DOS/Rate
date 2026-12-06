@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { isVietnamese } from '../content-lang';
+import { assertLinearTime } from './timing';
 import { formatProductDisplayTitle } from '../product-display-title';
 import {
   TITLE_2871_FIXTURE,
@@ -160,22 +161,32 @@ function main() {
     'Nature Made Bio 100 pcs'
   );
 
-  // Linear on long adversarial names (< 300 ms).
-  for (const run of [
-    'viên '.repeat(20_000),
-    '1 '.repeat(20_000),
-    '1+'.repeat(20_000),
-    'hoa '.repeat(20_000),
-    'ă '.repeat(20_000),
-    `${'1'.repeat(40_000)} viên`,
-  ]) {
-    const t0 = performance.now();
-    formatProductDisplayTitle(
-      { name: `Acme ${run}`, brand: 'Acme', category_slug: 'supplements' },
-      'cs'
+  // Linear on long adversarial names (growth ratio, DOS/Rate#3117).
+  const longNames: Array<[(count: number) => string, number]> = [
+    [(count) => 'viên '.repeat(count), 20_000],
+    [(count) => '1 '.repeat(count), 20_000],
+    [(count) => '1+'.repeat(count), 20_000],
+    [(count) => 'hoa '.repeat(count), 20_000],
+    [(count) => 'ă '.repeat(count), 20_000],
+    [(count) => `${'1'.repeat(count)} viên`, 40_000],
+  ];
+  for (const [i, [makeRun, n]] of longNames.entries()) {
+    assertLinearTime(
+      `cs product title on long adversarial name ${i}`,
+      (count) => {
+        const run = makeRun(count);
+        return () =>
+          formatProductDisplayTitle(
+            {
+              name: `Acme ${run}`,
+              brand: 'Acme',
+              category_slug: 'supplements',
+            },
+            'cs'
+          );
+      },
+      n
     );
-    const ms = performance.now() - t0;
-    assert.ok(ms < 300, `${run.slice(0, 12)} took ${ms.toFixed(0)} ms`);
   }
 
   console.log(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { performance } from 'node:perf_hooks';
 import * as sharedDataRoot from '../index.js';
+import { assertLinearTime } from './timing.js';
 import {
   SHARED_DATA_VERSION,
   ProductSpecificationsSchema,
@@ -5360,28 +5360,22 @@ function testRetailPlatformsAndCustomFields1923(): void {
     rules.sanitizeCustomFieldKey('a'.repeat(63) + '_b'),
     'a'.repeat(63)
   );
-  const adversarialStart = performance.now();
-  assert.equal(rules.sanitizeCustomFieldKey('_'.repeat(50000) + '!'), null);
-  assert.equal(
-    rules.sanitizeCustomFieldKey('a' + '_'.repeat(50000) + '!'),
-    'a'
-  );
-  assert.equal(
-    rules.sanitizeCustomFieldKey('a' + '_'.repeat(50000) + 'b'),
-    'a'
-  );
-  assert.deepEqual(
-    rules.sanitizeCustomFields({
-      ['_'.repeat(50000) + '!']: 'dropped',
-      ['a' + '_'.repeat(50000) + '!']: 'kept',
-    }),
-    { a: 'kept' }
-  );
-  const adversarialElapsedMs = performance.now() - adversarialStart;
-  assert.equal(
-    adversarialElapsedMs < 50,
-    true,
-    `sanitizeCustomFieldKey adversarial input took ${adversarialElapsedMs.toFixed(2)}ms`
+  assertLinearTime(
+    'sanitizeCustomFieldKey adversarial input',
+    (count) => {
+      const underscores = '_'.repeat(count);
+      const bangKey = underscores + '!';
+      const midKey = 'a' + underscores + '!';
+      const bKey = 'a' + underscores + 'b';
+      const fields = { [bangKey]: 'dropped', [midKey]: 'kept' };
+      return () => {
+        assert.equal(rules.sanitizeCustomFieldKey(bangKey), null);
+        assert.equal(rules.sanitizeCustomFieldKey(midKey), 'a');
+        assert.equal(rules.sanitizeCustomFieldKey(bKey), 'a');
+        assert.deepEqual(rules.sanitizeCustomFields(fields), { a: 'kept' });
+      };
+    },
+    50_000
   );
   const negZeroSanitized = rules.sanitizeCustomFields({ neg_zero: -0 });
   assert.equal(Object.is(negZeroSanitized?.neg_zero, 0), true);
@@ -6838,16 +6832,6 @@ function testRelatedItemsAndRealEstateReadiness(): void {
   );
 }
 
-function assertUnderMs(label: string, maxMs: number, fn: () => void): void {
-  const start = performance.now();
-  fn();
-  const elapsed = performance.now() - start;
-  assert.ok(
-    elapsed < maxMs,
-    `${label} exceeded ${maxMs} ms budget (took ${elapsed.toFixed(2)} ms)`
-  );
-}
-
 function testRulesRegexRedosHardening(): void {
   // 1. Parity checks for reviewDepth trailing punctuation & battery measurements.
   assert.equal(rules.reviewDepth({ comment: '   ...,,,!!!   ' }), 'stars_only');
@@ -6919,103 +6903,199 @@ function testRulesRegexRedosHardening(): void {
   assert.equal(stripTech('LTE (Cat 4) / 5G'), 'LTE (Cat 4)');
   assert.equal(stripTech('HSPA, LTE-A, 5G SA/NSA/Sub6'), 'HSPA, LTE-A');
 
-  // 4. Adversarial 50,000-character linear-time timing tests (< 50 ms each).
+  // 4. Adversarial 50,000-character linear-time tests (growth ratio, DOS/Rate#3117).
   const N = 50_000;
-  const BUDGET_MS = 50;
+  const sp = (count: number) => ' '.repeat(count);
 
   // reviewDepth
-  assertUnderMs('reviewDepth a_spaces_x', BUDGET_MS, () => {
-    assert.equal(
-      rules.reviewDepth({ comment: `a${' '.repeat(N)}x` }),
-      'low_effort'
-    );
-  });
-  assertUnderMs('reviewDepth trailing_punct_interleaved', BUDGET_MS, () => {
-    assert.equal(
-      rules.reviewDepth({ comment: `a${'.! '.repeat(17_000)}x` }),
-      'low_effort'
-    );
-  });
-  assertUnderMs('reviewDepth sot_spaces_x', BUDGET_MS, () => {
-    assert.equal(
-      rules.reviewDepth({ comment: `SOT${' '.repeat(N)}x` }),
-      'low_effort'
-    );
-  });
-  assertUnderMs('reviewDepth dung_lien_tuc_spaces_x', BUDGET_MS, () => {
-    assert.equal(
-      rules.reviewDepth({ comment: `dùng liên tục${' '.repeat(N)}x` }),
-      'low_effort'
-    );
-  });
-  assertUnderMs('reviewDepth sac_50_spaces_x', BUDGET_MS, () => {
-    assert.equal(
-      rules.reviewDepth({ comment: `sạc 50${' '.repeat(N)}x` }),
-      'expert_depth'
-    );
-  });
-  assertUnderMs('reviewDepth pin_spaces_x', BUDGET_MS, () => {
-    assert.equal(
-      rules.reviewDepth({ comment: `pin${' '.repeat(N)}x` }),
-      'expert_depth'
-    );
-  });
-  assertUnderMs('reviewDepth digits', BUDGET_MS, () => {
-    assert.equal(rules.reviewDepth({ comment: '9'.repeat(N) }), 'low_effort');
-  });
+  assertLinearTime(
+    'reviewDepth a_spaces_x',
+    (count) => {
+      const comment = `a${sp(count)}x`;
+      return () => assert.equal(rules.reviewDepth({ comment }), 'low_effort');
+    },
+    N
+  );
+  assertLinearTime(
+    'reviewDepth trailing_punct_interleaved',
+    (count) => {
+      const comment = `a${'.! '.repeat(Math.floor(count / 3))}x`;
+      return () => assert.equal(rules.reviewDepth({ comment }), 'low_effort');
+    },
+    N
+  );
+  assertLinearTime(
+    'reviewDepth sot_spaces_x',
+    (count) => {
+      const comment = `SOT${sp(count)}x`;
+      return () => assert.equal(rules.reviewDepth({ comment }), 'low_effort');
+    },
+    N
+  );
+  assertLinearTime(
+    'reviewDepth dung_lien_tuc_spaces_x',
+    (count) => {
+      const comment = `dùng liên tục${sp(count)}x`;
+      return () => assert.equal(rules.reviewDepth({ comment }), 'low_effort');
+    },
+    N
+  );
+  assertLinearTime(
+    'reviewDepth sac_50_spaces_x',
+    (count) => {
+      const comment = `sạc 50${sp(count)}x`;
+      return () => assert.equal(rules.reviewDepth({ comment }), 'expert_depth');
+    },
+    N
+  );
+  assertLinearTime(
+    'reviewDepth pin_spaces_x',
+    (count) => {
+      const comment = `pin${sp(count)}x`;
+      return () => assert.equal(rules.reviewDepth({ comment }), 'expert_depth');
+    },
+    N
+  );
+  assertLinearTime(
+    'reviewDepth digits',
+    (count) => {
+      const comment = '9'.repeat(count);
+      return () => assert.equal(rules.reviewDepth({ comment }), 'low_effort');
+    },
+    N
+  );
 
   // hasReviewScoreClaim & scopeLlmReviewSummary
-  assertUnderMs('hasReviewScoreClaim digits', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim('9'.repeat(N)), false);
-  });
-  assertUnderMs('hasReviewScoreClaim digits_spaces_x', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim(`90${' '.repeat(N)}x`), false);
-  });
-  assertUnderMs('hasReviewScoreClaim diem_spaces_x', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim(`điểm${' '.repeat(N)}x`), false);
-  });
-  assertUnderMs('hasReviewScoreClaim dat_spaces_x', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim(`đạt${' '.repeat(N)}x`), false);
-  });
-  assertUnderMs('hasReviewScoreClaim pct_spaces_x', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim(`90%${' '.repeat(N)}x`), false);
-  });
-  assertUnderMs('hasReviewScoreClaim out_of_spaces_x', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim(`4.8 trên${' '.repeat(N)}x`), false);
-  });
-  assertUnderMs('hasReviewScoreClaim grouped_thousand_dots', BUDGET_MS, () => {
-    assert.equal(hasReviewScoreClaim('1.000.'.repeat(8_000)), false);
-  });
-  assertUnderMs('scopeLlmReviewSummary diem_spaces_x', BUDGET_MS, () => {
-    assert.ok(scopeLlmReviewSummary(`điểm${' '.repeat(N)}x`) !== null);
-  });
+  assertLinearTime(
+    'hasReviewScoreClaim digits',
+    (count) => {
+      const input = '9'.repeat(count);
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'hasReviewScoreClaim digits_spaces_x',
+    (count) => {
+      const input = `90${sp(count)}x`;
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'hasReviewScoreClaim diem_spaces_x',
+    (count) => {
+      const input = `điểm${sp(count)}x`;
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'hasReviewScoreClaim dat_spaces_x',
+    (count) => {
+      const input = `đạt${sp(count)}x`;
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'hasReviewScoreClaim pct_spaces_x',
+    (count) => {
+      const input = `90%${sp(count)}x`;
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'hasReviewScoreClaim out_of_spaces_x',
+    (count) => {
+      const input = `4.8 trên${sp(count)}x`;
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'hasReviewScoreClaim grouped_thousand_dots',
+    (count) => {
+      const input = '1.000.'.repeat(Math.floor(count / 6));
+      return () => assert.equal(hasReviewScoreClaim(input), false);
+    },
+    N
+  );
+  assertLinearTime(
+    'scopeLlmReviewSummary diem_spaces_x',
+    (count) => {
+      const input = `điểm${sp(count)}x`;
+      return () => assert.ok(scopeLlmReviewSummary(input) !== null);
+    },
+    N
+  );
 
   // applyCategorySpecTemplate (spec-template)
-  assertUnderMs('spec-template spaces', BUDGET_MS, () => {
-    assert.equal(stripTech(' '.repeat(N)), ' '.repeat(N));
-  });
-  assertUnderMs('spec-template fiveg_spaces', BUDGET_MS, () => {
-    assert.equal(stripTech(`5G${' '.repeat(N)}`), undefined);
-  });
-  assertUnderMs('spec-template fiveg_sa_spaces_x', BUDGET_MS, () => {
-    assert.equal(stripTech(`5G SA${' '.repeat(N)}x`), 'x');
-  });
-  assertUnderMs('spec-template unclosed_paren_spaces', BUDGET_MS, () => {
-    assert.equal(stripTech(`(${' '.repeat(N)}`), `(${' '.repeat(N)}`);
-  });
-  assertUnderMs('spec-template unclosed_paren_5g_spaces', BUDGET_MS, () => {
-    assert.equal(stripTech(`(5G${' '.repeat(N)}`), undefined);
-  });
-  assertUnderMs('spec-template unclosed_paren_repeated_5g', BUDGET_MS, () => {
-    const repeated = `(${'5G '.repeat(16_000)}x`;
-    assert.equal(stripTech(repeated), '( x');
-  });
-  assertUnderMs('spec-template trailing_parens_hyphens', BUDGET_MS, () => {
-    assert.equal(stripTech(`5G x${'(- '.repeat(17_000)}`), 'x');
-  });
-  assertUnderMs('spec-template hyphens', BUDGET_MS, () => {
-    assert.equal(stripTech('-'.repeat(N)), '-'.repeat(N));
-  });
+  assertLinearTime(
+    'spec-template spaces',
+    (count) => {
+      const input = sp(count);
+      return () => assert.equal(stripTech(input), input);
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template fiveg_spaces',
+    (count) => {
+      const input = `5G${sp(count)}`;
+      return () => assert.equal(stripTech(input), undefined);
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template fiveg_sa_spaces_x',
+    (count) => {
+      const input = `5G SA${sp(count)}x`;
+      return () => assert.equal(stripTech(input), 'x');
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template unclosed_paren_spaces',
+    (count) => {
+      const input = `(${sp(count)}`;
+      return () => assert.equal(stripTech(input), input);
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template unclosed_paren_5g_spaces',
+    (count) => {
+      const input = `(5G${sp(count)}`;
+      return () => assert.equal(stripTech(input), undefined);
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template unclosed_paren_repeated_5g',
+    (count) => {
+      const input = `(${'5G '.repeat(Math.floor(count / 3))}x`;
+      return () => assert.equal(stripTech(input), '( x');
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template trailing_parens_hyphens',
+    (count) => {
+      const input = `5G x${'(- '.repeat(Math.floor(count / 3))}`;
+      return () => assert.equal(stripTech(input), 'x');
+    },
+    N
+  );
+  assertLinearTime(
+    'spec-template hyphens',
+    (count) => {
+      const input = '-'.repeat(count);
+      return () => assert.equal(stripTech(input), input);
+    },
+    N
+  );
 }
 
 main();

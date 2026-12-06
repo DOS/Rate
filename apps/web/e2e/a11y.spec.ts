@@ -145,3 +145,142 @@ for (const lang of ['vi', 'en'] as const) {
     });
   }
 }
+
+// DOS/Rate#3094: the watchlist repeats three controls for every item, so each carries the
+// item name in its accessible name, and two items never share a name.
+test('watchlist item controls name their item', async ({ page }) => {
+  test.setTimeout(90_000);
+  const messages = JSON.parse(
+    readFileSync(join(__dirname, '../locales/vi.json'), 'utf8')
+  ) as { watchlist: Record<string, string> };
+  const word = (key: string) => messages.watchlist[key] ?? '';
+  const visible: string[] = [
+    word('priceChartLink'),
+    word('viewBestSellersLink').replace(/\s*[\u2192]+\s*$/u, ''),
+    word('removeFromWatchlistBtn'),
+  ];
+  const items = [
+    ['iphone-16-pro-max-256gb', 'iPhone 16 Pro Max 256GB'],
+    ['samsung-galaxy-s25-ultra-256gb', 'Samsung Galaxy S25 Ultra 256GB'],
+  ].map(([slug, name]) => ({
+    slug,
+    name,
+    brand: 'E2E',
+    categoryPath: '/smartphones',
+    thumbnail: null,
+    priceWhenAdded: 1000000,
+    targetPrice: 900000,
+    currency: 'VND',
+    addedAt: new Date().toISOString(),
+  }));
+  await page.addInitScript((value) => {
+    window.localStorage.setItem('rate_price_watchlist_v1', value);
+  }, JSON.stringify(items));
+  await page.goto('/watchlist');
+  await page.waitForLoadState('networkidle');
+  // The cards render after hydration reads localStorage.
+  await expect(
+    page.getByRole('button', { name: word('removeFromWatchlistBtn') })
+  ).toHaveCount(items.length);
+  const names = await page.evaluate((texts) => {
+    const out: Record<string, string[]> = {};
+    for (const el of document.querySelectorAll('a[href], button')) {
+      const own = (el.textContent ?? '')
+        .replace(/\s*[\u2192]+\s*$/u, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!texts.includes(own)) continue;
+      (out[own] ??= []).push(el.getAttribute('aria-label') ?? '');
+    }
+    return out;
+  }, visible);
+  for (const text of visible) {
+    const labels = names[text] ?? [];
+    expect(
+      labels.length,
+      `controls with text "${text}"`
+    ).toBeGreaterThanOrEqual(items.length);
+    for (const label of labels) {
+      expect(label.length).toBeGreaterThan(text.length);
+      expect(label).toContain(text);
+    }
+    expect(new Set(labels).size).toBe(labels.length);
+  }
+});
+
+// DOS/Rate#3113: the controls that only show with live deal data (size picker button, best
+// deal link) name their item too. The live deals response is mocked so both render.
+test('watchlist conditional controls name their item', async ({ page }) => {
+  test.setTimeout(90_000);
+  const slugs = ['iphone-16-pro-max-256gb', 'samsung-galaxy-s25-ultra-256gb'];
+  const items = slugs.map((slug) => ({
+    slug,
+    name: slug,
+    brand: 'E2E',
+    categoryPath: '/smartphones',
+    thumbnail: null,
+    priceWhenAdded: 1000000,
+    targetPrice: 900000,
+    currency: 'VND',
+    addedAt: new Date().toISOString(),
+  }));
+  await page.addInitScript((value) => {
+    window.localStorage.setItem('rate_price_watchlist_v1', value);
+  }, JSON.stringify(items));
+  await page.route('**/api/v1/rate/watchlist?*', async (route) => {
+    const deals = Object.fromEntries(
+      slugs.map((slug, i) => [
+        slug,
+        {
+          slug,
+          current_min_price: 1000000,
+          current_max_price: 1200000,
+          merchant_count: 2,
+          platform_count: 2,
+          offer_platforms: ['shopee'],
+          size_required: true,
+          best_offer: {
+            id: `offer-${i}`,
+            title: slug,
+            price: 1000000 + i,
+            original_price: 1200000,
+            url: `https://example.com/deal-${i}`,
+            platform: 'shopee',
+            merchant_name: `Shop ${i}`,
+            is_official_mall: false,
+          },
+        },
+      ])
+    );
+    await route.fulfill({ json: { ok: true, items: deals } });
+  });
+  await page.goto('/watchlist');
+  await page.waitForLoadState('networkidle');
+  const buttons = page
+    .getByTestId('watchlist-size-required')
+    .getByRole('button');
+  await expect(buttons).toHaveCount(slugs.length);
+  const sizeLabels = await buttons.evaluateAll((els) =>
+    els.map((el) => el.getAttribute('aria-label') ?? '')
+  );
+  const dealLinks = page.locator(
+    'a[target="_blank"][href^="https://example.com/deal-"]'
+  );
+  await expect(dealLinks).toHaveCount(slugs.length);
+  const dealLabels = await dealLinks.evaluateAll((els) =>
+    els.map((el) => [
+      (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      el.getAttribute('aria-label') ?? '',
+    ])
+  );
+  for (const label of sizeLabels) {
+    expect(label).toContain('Chọn dung lượng');
+    expect(label.length).toBeGreaterThan('Chọn dung lượng'.length);
+  }
+  expect(new Set(sizeLabels).size).toBe(slugs.length);
+  for (const [text = '', label = ''] of dealLabels) {
+    expect(label.startsWith(text)).toBe(true);
+    expect(label.length).toBeGreaterThan(text.length);
+  }
+  expect(new Set(dealLabels.map(([, label]) => label)).size).toBe(slugs.length);
+});

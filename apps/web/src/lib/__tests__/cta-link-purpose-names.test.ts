@@ -39,6 +39,13 @@ const CTAS: [string, string, string[]][] = [
   ['deals.audit10PlatformsLink', 'deals.audit10PlatformsAria', ['name']],
   ['merchants.viewTrustProfileCta', 'merchants.viewTrustProfileAria', ['name']],
   ['merchants.openStorefrontCta', 'merchants.openStorefrontAria', ['name']],
+  ['watchlist.priceChartLink', 'watchlist.priceChartAria', ['name']],
+  ['watchlist.viewBestSellersLink', 'watchlist.viewBestSellersAria', ['name']],
+  [
+    'watchlist.removeFromWatchlistBtn',
+    'watchlist.removeFromWatchlistAria',
+    ['name'],
+  ],
 ];
 
 // The visible text without its trailing arrow glyph, which is decoration.
@@ -79,8 +86,39 @@ for (const [file, token] of [
     'src/components/merchants/MerchantDirectoryExplorer.tsx',
     "'openStorefrontAria'",
   ],
+  ['src/components/watchlist/WatchlistWorkspace.tsx', "'priceChartAria'"],
+  ['src/components/watchlist/WatchlistWorkspace.tsx', "'viewBestSellersAria'"],
+  [
+    'src/components/watchlist/WatchlistWorkspace.tsx',
+    "'removeFromWatchlistAria'",
+  ],
 ] as const) {
   assert.ok(src(file).includes(token), `${file} must use ${token}`);
+}
+
+// DOS/Rate#3113: the conditional watchlist controls (size picker button, product link after
+// a failed size load, best deal link) share one wrapper: "{label} {name}" per locale, so the
+// label holds the visible text first and then the item name.
+for (const loc of ['vi', 'en', 'cs']) {
+  const wrapper = pick(load(loc), 'watchlist.labelWithItem');
+  assert.ok(
+    wrapper.includes('{label}') && wrapper.includes('{name}'),
+    `${loc} watchlist.labelWithItem must carry {label} and {name}`
+  );
+  assert.ok(
+    wrapper.indexOf('{label}') < wrapper.indexOf('{name}'),
+    `${loc} watchlist.labelWithItem must start with the visible text (WCAG 2.5.3)`
+  );
+}
+for (const token of [
+  "label: t('sizeRequiredProductLink')",
+  "label: t('sizeRequiredCta')",
+  'label: openDealText',
+]) {
+  assert.ok(
+    src('src/components/watchlist/WatchlistWorkspace.tsx').includes(token),
+    `WatchlistWorkspace.tsx must label with ${token}`
+  );
 }
 
 console.log('✅ CTA link purpose names suite passed');

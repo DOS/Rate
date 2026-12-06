@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -540,14 +541,12 @@ describe('versus-score and versus-verdict prototype and input guards (DOS/Rate#3
   it('handles sparse huge arrays in versusAvailablePersonas without scanning holes', () => {
     const hugeSparse = new Array<string>(10_000_000);
     hugeSparse[9_999_999] = 'battery';
-    const start = Date.now();
-    const presets = versusAvailablePersonas(hugeSparse);
-    const elapsedMs = Date.now() - start;
+    // Counts index reads, not milliseconds (DOS/Rate#3111).
+    const watch = createHoleWatch();
+    const presets = versusAvailablePersonas(watch.track(hugeSparse));
     assert.deepEqual(presets, ['default', 'endurance']);
-    assert.ok(
-      elapsedMs < 2_000,
-      `Expected fast own-key scan, took ${elapsedMs}ms`
-    );
+    assert.ok(watch.indexReads > 0, 'the tracked array was never read');
+    watch.assertNoHoleScan();
   });
 
   it('guards non-finite numbers, -0, Symbols, booleans, and throwing valueOf objects', () => {

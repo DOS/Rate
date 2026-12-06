@@ -33,7 +33,11 @@ export const REVIEW_FORM_VERSION = 2;
 
 /** Whether the v2 form and API path are on. On by default unless the env says "0". */
 export function isReviewFormV2Enabled(): boolean {
-  return process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 !== '0';
+  try {
+    return process.env.NEXT_PUBLIC_RATE_REVIEW_FORM_V2 !== '0';
+  } catch {
+    return true;
+  }
 }
 
 export interface CriterionPoints {
@@ -78,25 +82,200 @@ export interface ReviewV2Error {
 const LINE = { min: REVIEW_POINT_MIN, max: REVIEW_POINT_MAX };
 // Named once: the secret scan flags this literal beside a key field.
 const DUPLICATE_LINE = 'v2ErrDuplicate' as const;
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const MAX_DRAFT_RAW_LENGTH = 64_000;
+const MAX_DRAFT_VERDICT_LENGTH = 1_500;
+const MAX_DRAFT_LINE_LENGTH = 1_000;
+const MAX_DRAFT_COMMENT_LENGTH = 10_000;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function hasOwnKey(obj: unknown, key: string): boolean {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return false;
+  try {
+    return Object.hasOwn(obj, key);
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnIndexedElements(
+  raw: unknown
+): Array<{ index: number; value: unknown }> {
+  const out: Array<{ index: number; value: unknown }> = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const index = Number(key);
+      appendItem(out, { index, value: raw[index] });
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function readOwnEntries(record: unknown): Array<[string, unknown]> {
+  const out: Array<[string, unknown]> = [];
+  if (!isPlainRecord(record)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(record, key)) continue;
+      appendItem(out, [key, record[key]]);
+    } catch {
+      // Ignore throwing getters on individual properties.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function sanitizeSlice(value: string, maxLen: number): string {
+  const cleaned = sanitizeLoneSurrogates(value);
+  if (cleaned.length <= maxLen) return cleaned;
+  return sanitizeLoneSurrogates(cleaned.slice(0, maxLen));
+}
+
+function sanitizeCategorySlug(
+  categorySlug: string | null | undefined
+): string | null | undefined {
+  if (typeof categorySlug === 'string') {
+    return sanitizeLoneSurrogates(categorySlug);
+  }
+  return categorySlug == null ? categorySlug : '';
+}
+
+function asPointString(raw: unknown): string {
+  if (typeof raw === 'string') return sanitizeLoneSurrogates(raw);
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? String(normalizeZero(raw)) : '';
+  }
+  if (typeof raw === 'boolean') return String(raw);
+  return '';
+}
+
+function codePoints(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
 }
 
 /** Length as the writer sees it, like review-form.ts and char_length. */
 function lineLength(text: string): number {
   // Counted on the stored form (NFC, no invisible characters), as the v2
   // RPC and the main lists count it.
-  return [...storedPoint(text)].length;
-}
-
-function hasOwn(record: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(record, key);
-}
-
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return hasOwn(obj, key) ? obj[key] : undefined;
+  return codePoints(storedPoint(text));
 }
 
 function criterionPointErrors(
@@ -106,30 +285,37 @@ function criterionPointErrors(
   errors: ReviewV2Error[]
 ): void {
   if (lines == null) return;
-  if (!Array.isArray(lines) || lines.length > REVIEW_CRITERION_POINTS_MAX) {
-    errors.push({
+  if (
+    !safeIsArray(lines) ||
+    safeArrayLength(lines) > REVIEW_CRITERION_POINTS_MAX
+  ) {
+    appendItem(errors, {
       field: `${field}.${list}`,
       key: 'v2ErrCount',
       values: { max: REVIEW_CRITERION_POINTS_MAX },
     });
     return;
   }
+  const entries = readOwnIndexedElements(lines);
   const seen = new Set<string>();
-  lines.forEach((raw, index) => {
-    const line = String(raw ?? '');
+  for (let i = 0; i < entries.length; i += 1) {
+    const { index, value } = entries[i]!;
+    const line = asPointString(value);
     const at = `${field}.${list}.${index}`;
     const length = lineLength(line);
-    if (length < LINE.min || length > LINE.max)
-      errors.push({ field: at, key: 'v2ErrLength', values: LINE });
-    else if (list === 'cons' && isEvasiveCon(line))
-      errors.push({ field: at, key: 'v2ErrEvasive' });
-    else if (!hasContent(line))
-      errors.push({ field: at, key: 'v2ErrNoContent' });
+    if (length < LINE.min || length > LINE.max) {
+      appendItem(errors, { field: at, key: 'v2ErrLength', values: LINE });
+    } else if (list === 'cons' && isEvasiveCon(line)) {
+      appendItem(errors, { field: at, key: 'v2ErrEvasive' });
+    } else if (!hasContent(line)) {
+      appendItem(errors, { field: at, key: 'v2ErrNoContent' });
+    }
     const compared = comparablePoint(line);
-    if (compared && seen.has(compared))
-      errors.push({ field: at, key: DUPLICATE_LINE });
+    if (compared && seen.has(compared)) {
+      appendItem(errors, { field: at, key: DUPLICATE_LINE });
+    }
     seen.add(compared);
-  });
+  }
 }
 
 /**
@@ -142,56 +328,66 @@ export function reviewV2Errors(
   input: ReviewV2Input
 ): ReviewV2Error[] {
   const errors: ReviewV2Error[] = [];
-  const ratings: CriteriaRatings = isPlainRecord(input?.criteriaRatings)
-    ? (input.criteriaRatings as CriteriaRatings)
+  const safeSlug = sanitizeCategorySlug(categorySlug);
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawRatings = safeInput
+    ? ownProp(safeInput, 'criteriaRatings')
+    : undefined;
+  const ratings: CriteriaRatings = isPlainRecord(rawRatings)
+    ? (rawRatings as CriteriaRatings)
     : {};
 
-  for (const issue of validateCriteriaRatings(categorySlug, ratings)) {
-    if (issue.kind === 'too_many_skipped')
-      errors.push({
+  const ratingIssues = validateCriteriaRatings(safeSlug, ratings);
+  for (let i = 0; i < ratingIssues.length; i += 1) {
+    const issue = ratingIssues[i]!;
+    if (issue.kind === 'too_many_skipped') {
+      appendItem(errors, {
         field: 'criteria',
         key: 'v2ErrSkipped',
         values: { max: MAX_SKIPPED_CRITERIA },
       });
-    else
-      errors.push({
+    } else {
+      appendItem(errors, {
         field: `criterion.${issue.key}`,
         key:
           issue.kind === 'missing_required'
             ? 'v2ErrRequired'
             : 'v2ErrCriterion',
       });
+    }
   }
 
-  for (const issue of validateReviewText({
-    verdict: input?.verdict,
-    pros: input?.pros,
-    cons: input?.cons,
-  } as Parameters<typeof validateReviewText>[0])) {
+  const textIssues = validateReviewText({
+    verdict: safeInput ? ownProp(safeInput, 'verdict') : undefined,
+    pros: safeInput ? ownProp(safeInput, 'pros') : undefined,
+    cons: safeInput ? ownProp(safeInput, 'cons') : undefined,
+  } as Parameters<typeof validateReviewText>[0]);
+  for (let i = 0; i < textIssues.length; i += 1) {
+    const issue = textIssues[i]!;
     switch (issue.kind) {
       case 'verdict_length':
-        errors.push({
+        appendItem(errors, {
           field: 'verdict',
           key: 'v2ErrVerdict',
           values: { min: REVIEW_VERDICT_MIN, max: REVIEW_VERDICT_MAX },
         });
         break;
       case 'points_count':
-        errors.push({
+        appendItem(errors, {
           field: issue.list,
           key: 'v2ErrCount',
           values: { max: REVIEW_POINTS_MAX },
         });
         break;
       case 'point_length':
-        errors.push({
+        appendItem(errors, {
           field: `${issue.list}.${issue.index}`,
           key: 'v2ErrLength',
           values: LINE,
         });
         break;
       case 'no_content':
-        errors.push({
+        appendItem(errors, {
           field:
             issue.list === 'verdict'
               ? 'verdict'
@@ -200,61 +396,85 @@ export function reviewV2Errors(
         });
         break;
       case 'evasive_con':
-        errors.push({ field: `cons.${issue.index}`, key: 'v2ErrEvasive' });
+        appendItem(errors, {
+          field: `cons.${issue.index}`,
+          key: 'v2ErrEvasive',
+        });
         break;
       case 'duplicate_point':
-        errors.push({
+        appendItem(errors, {
           field: `${issue.list}.${issue.index}`,
           key: DUPLICATE_LINE,
         });
         break;
       case 'pro_and_con':
-        errors.push({ field: `cons.${issue.index}`, key: 'v2ErrBoth' });
+        appendItem(errors, { field: `cons.${issue.index}`, key: 'v2ErrBoth' });
         break;
     }
   }
 
-  const points = input?.criterionPoints;
+  const points = safeInput ? ownProp(safeInput, 'criterionPoints') : undefined;
   if (isPlainRecord(points)) {
-    const known = new Set<string>(
-      getRatingCriteria(categorySlug).map((c) => c.key)
-    );
-    for (const key of Object.keys(points)) {
+    const criteriaList = getRatingCriteria(safeSlug);
+    const known = new Set<string>();
+    for (let i = 0; i < criteriaList.length; i += 1) {
+      known.add(criteriaList[i]!.key);
+    }
+    let pointKeys: string[];
+    try {
+      pointKeys = Object.keys(points);
+    } catch {
+      pointKeys = [];
+    }
+    for (let i = 0; i < pointKeys.length; i += 1) {
+      const key = pointKeys[i]!;
       const field = `points.${key}`;
       // Pros and cons go only on a criterion the writer rated.
       if (
-        UNSAFE_OBJECT_KEYS.has(key) ||
+        UNSAFE_KEYS.has(key) ||
         !known.has(key) ||
-        !hasOwn(ratings, key) ||
-        ratings[key] == null
+        !hasOwnKey(ratings, key) ||
+        ownProp(ratings, key) == null
       ) {
-        errors.push({ field, key: 'v2ErrCriterion' });
+        appendItem(errors, { field, key: 'v2ErrCriterion' });
         continue;
       }
-      const entry = points[key];
+      const entry = ownProp(points, key);
       if (!isPlainRecord(entry)) {
-        errors.push({ field, key: 'v2ErrCriterion' });
+        appendItem(errors, { field, key: 'v2ErrCriterion' });
         continue;
       }
-      const pros = Array.isArray(entry.pros) ? entry.pros : [];
-      const cons = Array.isArray(entry.cons) ? entry.cons : [];
+      const rawPros = ownProp(entry, 'pros');
+      const rawCons = ownProp(entry, 'cons');
+      const prosLen = safeIsArray(rawPros) ? safeArrayLength(rawPros) : 0;
+      const consLen = safeIsArray(rawCons) ? safeArrayLength(rawCons) : 0;
       // A criterion entry carries 1 to 3 lines; an empty one is not sent.
-      if (pros.length + cons.length === 0) {
-        errors.push({
+      if (prosLen + consLen === 0) {
+        appendItem(errors, {
           field,
           key: 'v2ErrCount',
           values: { max: REVIEW_CRITERION_POINTS_MAX },
         });
         continue;
       }
-      criterionPointErrors(field, 'pros', entry.pros, errors);
-      criterionPointErrors(field, 'cons', entry.cons, errors);
-      const proLines = new Set(pros.map((p) => comparablePoint(String(p))));
-      cons.forEach((con, index) => {
-        const compared = comparablePoint(String(con));
-        if (compared && proLines.has(compared))
-          errors.push({ field: `${field}.cons.${index}`, key: 'v2ErrBoth' });
-      });
+      criterionPointErrors(field, 'pros', rawPros, errors);
+      criterionPointErrors(field, 'cons', rawCons, errors);
+      const ownPros = readOwnIndexedElements(rawPros);
+      const ownCons = readOwnIndexedElements(rawCons);
+      const proLines = new Set<string>();
+      for (let j = 0; j < ownPros.length; j += 1) {
+        proLines.add(comparablePoint(asPointString(ownPros[j]!.value)));
+      }
+      for (let j = 0; j < ownCons.length; j += 1) {
+        const { index, value } = ownCons[j]!;
+        const compared = comparablePoint(asPointString(value));
+        if (compared && proLines.has(compared)) {
+          appendItem(errors, {
+            field: `${field}.cons.${index}`,
+            key: 'v2ErrBoth',
+          });
+        }
+      }
     }
   }
   return errors;
@@ -265,7 +485,20 @@ export function reviewV2Star(
   categorySlug: string | null | undefined,
   criteriaRatings: CriteriaRatings
 ): number | null {
-  return weightedReviewStar(categorySlug, criteriaRatings);
+  if (!isPlainRecord(criteriaRatings)) return null;
+  const safeSlug = sanitizeCategorySlug(categorySlug);
+  const safeRatings: CriteriaRatings = {};
+  const entries = readOwnEntries(criteriaRatings);
+  for (let i = 0; i < entries.length; i += 1) {
+    const [key, value] = entries[i]!;
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      setOwnProperty(safeRatings, key, normalizeZero(value));
+    }
+  }
+  const star = weightedReviewStar(safeSlug, safeRatings);
+  return typeof star === 'number' && Number.isFinite(star)
+    ? normalizeZero(star)
+    : null;
 }
 
 /** A star (and its lines) of an older criteria version the newest list has no key for. */
@@ -291,6 +524,65 @@ export interface EditCriteriaSplit {
   dropped: DroppedCriterion[];
 }
 
+// Keys whose scope was split in a newer version (cameras v6 `camera` -> v7
+// `camera` + `video`; bank-savings v2 `price` -> v8 `interest_rate` + `price`;
+// credit-cards v5 `features` -> v8 `rewards` + `features`; vps-hosting v6
+// `performance` -> v8 `performance` + `reliability`) are treated as dropped so
+// old stars and lines are not silently relabeled under the narrower key.
+function isSplitCriteriaKey(
+  normalizedSlug: string,
+  criteriaVersion: number | null,
+  key: string
+): boolean {
+  return (
+    (normalizedSlug === 'cameras' &&
+      criteriaVersion === 6 &&
+      key === 'camera') ||
+    (normalizedSlug === 'bank-savings' &&
+      criteriaVersion === 2 &&
+      key === 'price') ||
+    (normalizedSlug === 'credit-cards' &&
+      criteriaVersion === 5 &&
+      key === 'features') ||
+    (normalizedSlug === 'vps-hosting' &&
+      criteriaVersion === 6 &&
+      key === 'performance')
+  );
+}
+
+function readOwnStringLines(raw: unknown): string[] {
+  const out: string[] = [];
+  const entries = readOwnIndexedElements(raw);
+  for (let i = 0; i < entries.length; i += 1) {
+    const val = entries[i]!.value;
+    if (typeof val === 'string') {
+      appendItem(out, sanitizeLoneSurrogates(val));
+    }
+  }
+  return out;
+}
+
+function getOrCreateDroppedEntry(
+  droppedByKey: Map<string, DroppedCriterion>,
+  droppedList: DroppedCriterion[],
+  ownLabelByKey: Map<string, RatingCriterion['label']>,
+  key: string
+): DroppedCriterion {
+  let entry = droppedByKey.get(key);
+  if (!entry) {
+    entry = {
+      key,
+      label: ownLabelByKey.get(key) ?? null,
+      star: null,
+      pros: [],
+      cons: [],
+    };
+    droppedByKey.set(key, entry);
+    appendItem(droppedList, entry);
+  }
+  return entry;
+}
+
 /**
  * Splits a stored review's criteria for editing: what carries over into the
  * newest list, and what only its own criteria version had.
@@ -307,71 +599,65 @@ export function splitEditCriteria(
   criteriaVersion: number | null | undefined
 ): EditCriteriaSplit {
   const normalizedSlug =
-    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
-  const current = new Set<string>(
-    getRatingCriteria(normalizedSlug).map((c) => c.key)
-  );
-  const own = getRatingCriteria(normalizedSlug, criteriaVersion);
-  // Keys whose scope was split in a newer version (cameras v6 `camera` -> v7
-  // `camera` + `video`; bank-savings v2 `price` -> v8 `interest_rate` + `price`;
-  // credit-cards v5 `features` -> v8 `rewards` + `features`; vps-hosting v6
-  // `performance` -> v8 `performance` + `reliability`) are treated as dropped so
-  // old stars and lines are not silently relabeled under the narrower key.
-  const isSplitKey = (key: string) =>
-    (normalizedSlug === 'cameras' &&
-      criteriaVersion === 6 &&
-      key === 'camera') ||
-    (normalizedSlug === 'bank-savings' &&
-      criteriaVersion === 2 &&
-      key === 'price') ||
-    (normalizedSlug === 'credit-cards' &&
-      criteriaVersion === 5 &&
-      key === 'features') ||
-    (normalizedSlug === 'vps-hosting' &&
-      criteriaVersion === 6 &&
-      key === 'performance');
-  const canCarry = (key: string) => current.has(key) && !isSplitKey(key);
+    typeof categorySlug === 'string'
+      ? sanitizeLoneSurrogates(categorySlug).trim().toLowerCase()
+      : '';
+  const safeVersion =
+    typeof criteriaVersion === 'number' && Number.isFinite(criteriaVersion)
+      ? normalizeZero(criteriaVersion)
+      : null;
+  const currentList = getRatingCriteria(normalizedSlug);
+  const current = new Set<string>();
+  for (let i = 0; i < currentList.length; i += 1) {
+    current.add(currentList[i]!.key);
+  }
+  const own = getRatingCriteria(normalizedSlug, safeVersion);
+  const ownLabelByKey = new Map<string, RatingCriterion['label']>();
+  for (let i = 0; i < own.length; i += 1) {
+    ownLabelByKey.set(own[i]!.key, own[i]!.label);
+  }
   const out: EditCriteriaSplit = { ratings: {}, points: {}, dropped: [] };
   const droppedByKey = new Map<string, DroppedCriterion>();
-  const droppedEntry = (key: string): DroppedCriterion => {
-    let entry = droppedByKey.get(key);
-    if (!entry) {
-      entry = {
-        key,
-        label: own.find((c) => c.key === key)?.label ?? null,
-        star: null,
-        pros: [],
-        cons: [],
-      };
-      droppedByKey.set(key, entry);
-      out.dropped.push(entry);
-    }
-    return entry;
-  };
-  if (isPlainRecord(criteriaRatings)) {
-    for (const [key, value] of Object.entries(criteriaRatings)) {
-      if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-      if (value < 1 || value > 5) continue;
-      if (canCarry(key)) out.ratings[key] = value;
-      else droppedEntry(key).star = value;
+  const ratingEntries = readOwnEntries(criteriaRatings);
+  for (let i = 0; i < ratingEntries.length; i += 1) {
+    const [key, value] = ratingEntries[i]!;
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    const star = normalizeZero(value);
+    if (star < 1 || star > 5) continue;
+    if (
+      current.has(key) &&
+      !isSplitCriteriaKey(normalizedSlug, safeVersion, key)
+    ) {
+      setOwnProperty(out.ratings, key, star);
+    } else {
+      getOrCreateDroppedEntry(
+        droppedByKey,
+        out.dropped,
+        ownLabelByKey,
+        key
+      ).star = star;
     }
   }
-  if (isPlainRecord(criterionPoints)) {
-    for (const [key, entry] of Object.entries(criterionPoints)) {
-      if (UNSAFE_OBJECT_KEYS.has(key) || !isPlainRecord(entry)) continue;
-      const pros = Array.isArray(entry.pros)
-        ? entry.pros.filter((p): p is string => typeof p === 'string')
-        : [];
-      const cons = Array.isArray(entry.cons)
-        ? entry.cons.filter((c): c is string => typeof c === 'string')
-        : [];
-      if (canCarry(key)) out.points[key] = { pros, cons };
-      else if (pros.length > 0 || cons.length > 0) {
-        const dropped = droppedEntry(key);
-        dropped.pros = pros;
-        dropped.cons = cons;
-      }
+  const pointEntries = readOwnEntries(criterionPoints);
+  for (let i = 0; i < pointEntries.length; i += 1) {
+    const [key, entry] = pointEntries[i]!;
+    if (!isPlainRecord(entry)) continue;
+    const pros = readOwnStringLines(ownProp(entry, 'pros'));
+    const cons = readOwnStringLines(ownProp(entry, 'cons'));
+    if (
+      current.has(key) &&
+      !isSplitCriteriaKey(normalizedSlug, safeVersion, key)
+    ) {
+      setOwnProperty(out.points, key, { pros, cons });
+    } else if (pros.length > 0 || cons.length > 0) {
+      const dropped = getOrCreateDroppedEntry(
+        droppedByKey,
+        out.dropped,
+        ownLabelByKey,
+        key
+      );
+      dropped.pros = pros;
+      dropped.cons = cons;
     }
   }
   return out;
@@ -399,54 +685,77 @@ export function emptyReviewV2Draft(): ReviewV2Draft {
   };
 }
 
-const trimmedLines = (lines: unknown): string[] =>
-  Array.isArray(lines)
-    ? lines
-        .filter((line): line is string => typeof line === 'string')
-        .map((line) => line.trim())
-        .filter(Boolean)
-    : [];
+function trimmedLines(lines: unknown): string[] {
+  const out: string[] = [];
+  const entries = readOwnIndexedElements(lines);
+  for (let i = 0; i < entries.length; i += 1) {
+    const line = entries[i]!.value;
+    if (typeof line !== 'string') continue;
+    const trimmed = sanitizeLoneSurrogates(line).trim();
+    if (trimmed) appendItem(out, trimmed);
+  }
+  return out;
+}
 
 /**
  * The checked part of a draft: blank lines dropped, and pros and cons of a
  * criterion only while it is rated and has a line.
  */
 export function reviewV2InputFromDraft(draft: ReviewV2Draft): ReviewV2Input {
+  const safeDraft = isPlainRecord(draft) ? draft : null;
   const criteriaRatings: CriteriaRatings = {};
-  if (isPlainRecord(draft?.ratings)) {
-    for (const [key, star] of Object.entries(draft.ratings)) {
-      if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-      if (typeof star === 'number' && Number.isFinite(star)) {
-        criteriaRatings[key] = star;
-      }
+  const ratingEntries = readOwnEntries(ownProp(safeDraft, 'ratings'));
+  for (let i = 0; i < ratingEntries.length; i += 1) {
+    const [key, star] = ratingEntries[i]!;
+    if (typeof star === 'number' && Number.isFinite(star)) {
+      setOwnProperty(criteriaRatings, key, normalizeZero(star));
     }
   }
   const criterionPoints: Record<string, { pros: string[]; cons: string[] }> =
     {};
-  if (isPlainRecord(draft?.points)) {
-    for (const [key, entry] of Object.entries(draft.points)) {
-      if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-      if (!Object.hasOwn(criteriaRatings, key) || criteriaRatings[key] == null)
-        continue;
-      if (!isPlainRecord(entry)) continue;
-      const pros = trimmedLines(entry.pros);
-      const cons = trimmedLines(entry.cons);
-      if (pros.length || cons.length) criterionPoints[key] = { pros, cons };
+  let hasCriterionPoints = false;
+  const pointEntries = readOwnEntries(ownProp(safeDraft, 'points'));
+  for (let i = 0; i < pointEntries.length; i += 1) {
+    const [key, entry] = pointEntries[i]!;
+    if (
+      !hasOwnKey(criteriaRatings, key) ||
+      ownProp(criteriaRatings, key) == null
+    ) {
+      continue;
+    }
+    if (!isPlainRecord(entry)) continue;
+    const pros = trimmedLines(ownProp(entry, 'pros'));
+    const cons = trimmedLines(ownProp(entry, 'cons'));
+    if (pros.length || cons.length) {
+      setOwnProperty(criterionPoints, key, { pros, cons });
+      hasCriterionPoints = true;
     }
   }
+  const rawVerdict = ownProp(safeDraft, 'verdict');
   return {
     criteriaRatings,
-    verdict: typeof draft?.verdict === 'string' ? draft.verdict.trim() : '',
-    pros: trimmedLines(draft?.pros),
-    cons: trimmedLines(draft?.cons),
-    ...(Object.keys(criterionPoints).length ? { criterionPoints } : {}),
+    verdict:
+      typeof rawVerdict === 'string'
+        ? sanitizeLoneSurrogates(rawVerdict).trim()
+        : '',
+    pros: trimmedLines(ownProp(safeDraft, 'pros')),
+    cons: trimmedLines(ownProp(safeDraft, 'cons')),
+    ...(hasCriterionPoints ? { criterionPoints } : {}),
   };
 }
 
-const MAX_DRAFT_RAW_LENGTH = 64_000;
-const MAX_DRAFT_VERDICT_LENGTH = 1_500;
-const MAX_DRAFT_LINE_LENGTH = 1_000;
-const MAX_DRAFT_COMMENT_LENGTH = 10_000;
+function readDraftLines(raw: unknown, fallback: string[]): string[] {
+  if (!safeIsArray(raw)) return fallback;
+  const out: string[] = [];
+  const entries = readOwnIndexedElements(raw);
+  for (let i = 0; i < entries.length && out.length < 10; i += 1) {
+    const item = entries[i]!.value;
+    if (typeof item === 'string') {
+      appendItem(out, sanitizeSlice(item, MAX_DRAFT_LINE_LENGTH));
+    }
+  }
+  return out;
+}
 
 /**
  * A draft read back from browser storage, or null when it is not one: the
@@ -465,42 +774,41 @@ export function parseReviewV2Draft(
   try {
     const value: unknown = JSON.parse(raw);
     if (!isPlainRecord(value)) return null;
-    const allowedKeys =
-      categorySlug !== undefined
-        ? new Set<string>(getRatingCriteria(categorySlug).map((c) => c.key))
-        : null;
-    const lines = (v: unknown, fallback: string[]): string[] =>
-      Array.isArray(v)
-        ? v
-            .filter((x): x is string => typeof x === 'string')
-            .slice(0, 10)
-            .map((x) => x.slice(0, MAX_DRAFT_LINE_LENGTH))
-        : fallback;
+    let allowedKeys: Set<string> | null = null;
+    if (categorySlug !== undefined) {
+      const criteria = getRatingCriteria(sanitizeCategorySlug(categorySlug));
+      allowedKeys = new Set<string>();
+      for (let i = 0; i < criteria.length; i += 1) {
+        allowedKeys.add(criteria[i]!.key);
+      }
+    }
     const ratings: Record<string, number | null> = {};
-    const rawRatings = ownProp(value, 'ratings');
-    if (isPlainRecord(rawRatings)) {
-      for (const [k, v] of Object.entries(rawRatings)) {
-        if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-        if (allowedKeys && !allowedKeys.has(k)) continue;
-        if (
-          v === null ||
-          (typeof v === 'number' && v >= 1 && v <= 5 && Number.isInteger(v * 2))
-        )
-          ratings[k] = v;
+    const ratingEntries = readOwnEntries(ownProp(value, 'ratings'));
+    for (let i = 0; i < ratingEntries.length; i += 1) {
+      const [k, v] = ratingEntries[i]!;
+      if (allowedKeys && !allowedKeys.has(k)) continue;
+      if (v === null) {
+        setOwnProperty(ratings, k, null);
+      } else if (
+        typeof v === 'number' &&
+        Number.isFinite(v) &&
+        v >= 1 &&
+        v <= 5 &&
+        Number.isInteger(v * 2)
+      ) {
+        setOwnProperty(ratings, k, normalizeZero(v));
       }
     }
     const points: ReviewV2Draft['points'] = {};
-    const rawPoints = ownProp(value, 'points');
-    if (isPlainRecord(rawPoints)) {
-      for (const [k, v] of Object.entries(rawPoints)) {
-        if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-        if (allowedKeys && !allowedKeys.has(k)) continue;
-        if (isPlainRecord(v)) {
-          points[k] = {
-            pros: lines(ownProp(v, 'pros'), []),
-            cons: lines(ownProp(v, 'cons'), []),
-          };
-        }
+    const pointEntries = readOwnEntries(ownProp(value, 'points'));
+    for (let i = 0; i < pointEntries.length; i += 1) {
+      const [k, v] = pointEntries[i]!;
+      if (allowedKeys && !allowedKeys.has(k)) continue;
+      if (isPlainRecord(v)) {
+        setOwnProperty(points, k, {
+          pros: readDraftLines(ownProp(v, 'pros'), []),
+          cons: readDraftLines(ownProp(v, 'cons'), []),
+        });
       }
     }
     const rawVerdict = ownProp(value, 'verdict');
@@ -509,14 +817,14 @@ export function parseReviewV2Draft(
       ratings,
       verdict:
         typeof rawVerdict === 'string'
-          ? rawVerdict.slice(0, MAX_DRAFT_VERDICT_LENGTH)
+          ? sanitizeSlice(rawVerdict, MAX_DRAFT_VERDICT_LENGTH)
           : '',
-      pros: lines(ownProp(value, 'pros'), ['']),
-      cons: lines(ownProp(value, 'cons'), ['']),
+      pros: readDraftLines(ownProp(value, 'pros'), ['']),
+      cons: readDraftLines(ownProp(value, 'cons'), ['']),
       points,
       comment:
         typeof rawComment === 'string'
-          ? rawComment.slice(0, MAX_DRAFT_COMMENT_LENGTH)
+          ? sanitizeSlice(rawComment, MAX_DRAFT_COMMENT_LENGTH)
           : '',
     };
   } catch {

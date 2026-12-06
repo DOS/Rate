@@ -5,6 +5,7 @@ import {
   serializeError,
   type LogFields,
 } from '../logger';
+import { assertLinearTime } from './timing';
 
 function capture(fn: () => void): string[] {
   const lines: string[] = [];
@@ -141,23 +142,25 @@ function main() {
     false
   );
 
-  // Adversarial 50k inputs must complete well under 50 ms (ReDoS hardening #2558).
-  const adversarialInputs = [
-    'a'.repeat(50000),
-    'a@'.repeat(25000),
-    `https://${'a'.repeat(50000)}`,
-    ' '.repeat(50000),
-    'Bearer '.repeat(10000),
-    `eyJ${'a'.repeat(50000)}`,
+  // Adversarial 50k inputs must scale linearly (ReDoS hardening #2558, growth ratio #3117).
+  const adversarialBuilders: ReadonlyArray<
+    [string, (count: number) => string]
+  > = [
+    ['a repeated', (count) => 'a'.repeat(count)],
+    ['a@ repeated', (count) => 'a@'.repeat(Math.floor(count / 2))],
+    ['https host', (count) => `https://${'a'.repeat(count)}`],
+    ['spaces', (count) => ' '.repeat(count)],
+    ['Bearer repeated', (count) => 'Bearer '.repeat(Math.floor(count / 5))],
+    ['jwt-like', (count) => `eyJ${'a'.repeat(count)}`],
   ];
-  for (const input of adversarialInputs) {
-    const start = performance.now();
-    const scrubbed = redact(input);
-    const elapsedMs = performance.now() - start;
-    assert.equal(typeof scrubbed, 'string');
-    assert.ok(
-      elapsedMs < 50,
-      `Expected redact on adversarial input (${input.slice(0, 16)}...) < 50ms, got ${elapsedMs.toFixed(2)}ms`
+  for (const [name, build] of adversarialBuilders) {
+    assertLinearTime(
+      `redact on adversarial input (${name})`,
+      (count) => {
+        const input = build(count);
+        return () => assert.equal(typeof redact(input), 'string');
+      },
+      50_000
     );
   }
 

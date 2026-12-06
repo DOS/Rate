@@ -619,7 +619,34 @@ function namesProduct(text: string): boolean {
  * Book") falls to the phone default, as it does with no gift.
  */
 const PHONE_BRAND_RE =
-  /\b(?:samsung|galaxy|xiaomi|redmi|poco|oppo|vivo(?!\s*book)|realme|pixel|oneplus|honor|xperia|nokia|motorola|tecno|infinix|nothing\s*(?:-\s*)?phone|cmf\s*phone)\b/i;
+  /\b(?:samsung|galaxy|xiaomi|redmi|poco|oppo|vivo(?!\s*book)|realme|pixel|oneplus|honor|iqoo|xperia|nokia|motorola|tecno|infinix|nothing\s*(?:-\s*)?phone|cmf\s*phone)\b/i;
+
+/**
+ * A Huawei phone line (P, Nova, Mate, Pura, Y, Enjoy). Huawei is not in PHONE_BRAND_RE, which stays
+ * narrow because Huawei also makes watches, bands, tablets and earbuds, but a title whose own part
+ * is one of these phones keeps the phone default when its gift is a Huawei Band or Watch (#3102).
+ */
+const HUAWEI_PHONE_RE =
+  /\bhuawei[\s-]{0,2}(?:p[\s-]{0,2}(?:\d|smart|pro)|nova|mate\s{0,2}(?:\d|x|s(?![a-z]))|pura|enjoy|y\d|g\d|gr\d|pocket|ascend)/i;
+
+/**
+ * A Huawei phone title that leaves the brand out and opens with the model ("Mate X5 tặng Huawei
+ * Band 9", "P60 Pro tặng Huawei Band 9", "Điện thoại Nova 12"). Only the start of the own part
+ * counts, and only in a title that also says "huawei" (its gift is a Huawei Band or Watch), so a bare
+ * P30 or Nova word is not read as a phone (#3112).
+ */
+const HUAWEI_BRANDLESS_PHONE_RE =
+  /^\s*(?:(?:điện thoại|smartphone)\s+)?(?:mate\s{0,2}(?:\d{2}|x[a-z]?\d?)|p\d{2}|nova\s{0,2}\d{1,2}|pura\s{0,2}\d{2})(?![\p{L}\d])/iu;
+
+/**
+ * A bundle joined without a gift word: "OPPO Find X8 Pro | OPPO Watch 3", "Honor Pad 9 và Honor
+ * Band 9", "Galaxy S24 combo Galaxy Watch7", "iPhone 15 free Apple Watch". For the category only,
+ * the part before it names the product when that part names one itself (#3112). It is not part of
+ * GIFT_CUT, which also decides sizes, 5G and phone names, where a " | " or "và" is often a spec.
+ */
+const BUNDLE_CUT = /\||(?<![\p{L}\d])(?:và|combo|free|quà)(?![\p{L}\d])/iu;
+
+const BUNDLE_CUT_ALL = new RegExp(BUNDLE_CUT.source, 'giu');
 
 /**
  * Where a gift or bundle starts: "tặng" / "kèm" as words, a "+" with spaces round it, or a
@@ -1003,17 +1030,60 @@ export function detectCategorySlug(
   // Watch" is earbuds, "iPhone 15 Plus tặng đồng hồ thông minh" a phone (DOS/Rate#1407). An own
   // part that names no category falls back to the whole title, unless it names another
   // Apple product or a phone brand, which keeps the phone default (DOS/Rate#1422).
-  const own = ownProductPart(t);
+  const own = bundleHead(ownProductPart(t), t);
   if (own !== t) {
     const ownSlug = categorySlugOf(own);
     if (ownSlug) return ownSlug;
     // A cut inside an opening promo bracket ("[Samsung tặng bao da] Galaxy Tab S9") leaves
     // no product to go by, so the whole title decides.
     const insidePromo = /^\s*(?:\[[^\]]*|\([^)]*|【[^】]*)$/u.test(own);
-    if (!insidePromo && (namesAppleFamilyOtherThan(own, 'Watch') || PHONE_BRAND_RE.test(own)))
+    if (
+      !insidePromo &&
+      (namesAppleFamilyOtherThan(own, 'Watch') ||
+        PHONE_BRAND_RE.test(own) ||
+        HUAWEI_PHONE_RE.test(own) ||
+        brandlessHuaweiPhone(own, t))
+    )
       return 'smartphones';
   }
   return categorySlugOf(t) ?? 'smartphones';
+}
+
+/**
+ * The part of an own product part before a bundle separator ("|", "và", "combo", "free", "quà")
+ * when that part names a product itself; otherwise the part whole (#3112).
+ */
+function bundleHead(own: string, title: string): string {
+  // A "combo" that opens the title only labels the pack: the cut is the next separator.
+  const at = Array.from(own.matchAll(BUNDLE_CUT_ALL)).find(m => m.index > 0)?.index ?? -1;
+  if (at <= 0) return own;
+  const head = own.slice(0, at).trim();
+  return namesBundleProduct(head, title) ? head : own;
+}
+
+/** A phone model token: letters glued to digits ("s24", "x8", "reno12") or two digits ("14t"). */
+const PHONE_MODEL_TOKEN_RE =
+  /(?<![\p{L}\d])(?:[a-z]+\d+[a-z]*|\d{2,3}[a-z]*|pixel\s+\d)(?![\p{L}\d])/iu;
+
+/**
+ * True when the part before a bundle separator names a product on its own: a category, an Apple
+ * family, a Huawei phone, or a phone brand with its model. A bare brand ("Samsung", "Xiaomi
+ * Chính hãng", "Samsung 2 trong 1") is a shop or brand label, not the product, so the whole title
+ * decides there (#3112).
+ */
+function namesBundleProduct(head: string, title: string): boolean {
+  return (
+    categorySlugOf(head.toLowerCase()) !== null ||
+    APPLE_FAMILIES.some(([family]) => family.test(head)) ||
+    HUAWEI_PHONE_RE.test(head) ||
+    brandlessHuaweiPhone(head, title) ||
+    (PHONE_BRAND_RE.test(head) && PHONE_MODEL_TOKEN_RE.test(head))
+  );
+}
+
+/** A Huawei phone title without the brand, in a title that names Huawei elsewhere (#3112). */
+function brandlessHuaweiPhone(own: string, title: string): boolean {
+  return HUAWEI_BRANDLESS_PHONE_RE.test(own) && /huawei/i.test(title);
 }
 
 /** The category a lower-cased title names, or null (DOS/Rate#1407). */
@@ -1067,7 +1137,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|(?:huawei|honor|oppo|vivo|realme|poco|redmi|xiaomi)[\s-]{0,2}band(?![a-z])|(?:honor|oppo|vivo|realme)[\s-]{0,2}(?:(?:choice|magic)[\s-]{0,2})?watch(?![a-z])|\bfitbit(?![a-z])(?![\s-]{0,2}(?:aria|zip|one)(?![a-z]))|\bgear[\s-]{0,2}fit\d?(?![a-z\d])|(?:samsung|galaxy)[\s-]{0,2}gear[\s-]{0,2}(?:s\d|sport)(?![a-z\d])|galaxy[\s-]{0,2}gear(?![a-z]|[\s-]{0,2}(?:vr|360|icon|circle))|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {

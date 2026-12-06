@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -484,23 +485,24 @@ test('huge sparse arrays for points, referenceOffers, and deals iterate only own
   hugeOffers[50_000_000] = { id: 'offer-1', price_current: 10_000_000 };
   hugeOffers[999_999_999] = { id: 'offer-2', price_current: 10_500_000 };
 
-  const start = Date.now();
+  // Counts index reads, not milliseconds (DOS/Rate#3111).
+  const watch = createHoleWatch();
   const audit = evaluateOmnibusPriceAudit({
-    points: hugePoints,
-    referenceOffers: hugeOffers,
+    points: watch.track(hugePoints),
+    referenceOffers: watch.track(hugeOffers),
     currentPriceVnd: 8_800_000,
     claimedOriginalPriceVnd: 10_000_000,
     referenceTimestampMs: ANCHOR_MS,
   });
   const anchor = resolveOmnibusReferenceAnchorMs({
-    points: hugePoints,
-    referenceOffers: hugeOffers,
+    points: watch.track(hugePoints),
+    referenceOffers: watch.track(hugeOffers),
   });
 
   const hugeDeals: { slug: string }[] = [];
   hugeDeals[999_999_999] = { slug: 'sparse-deal' };
   const counts = countSeasonalSaleCampaignDeals(
-    hugeDeals,
+    watch.track(hugeDeals),
     () =>
       ({
         fakeMarkupPct: 25,
@@ -510,7 +512,6 @@ test('huge sparse arrays for points, referenceOffers, and deals iterate only own
         },
       }) as unknown as RadarSignal
   );
-  const elapsedMs = Date.now() - start;
 
   assert.equal(audit.isOmnibusCertified, true);
   assert.equal(audit.verdict, 'verified_omnibus_reduction');
@@ -519,7 +520,8 @@ test('huge sparse arrays for points, referenceOffers, and deals iterate only own
     genuineSaleCount: 0,
     inflatedWarningCount: 1,
   });
-  assert.ok(elapsedMs < 2_000, `sparse arrays took too long: ${elapsedMs}ms`);
+  assert.ok(watch.indexReads > 0, 'the tracked arrays were never read');
+  watch.assertNoHoleScan();
 });
 
 test('non-finite numbers, -0 normalization, Date edge cases, and lone UTF-16 surrogates are guarded', () => {

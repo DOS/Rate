@@ -32,12 +32,12 @@ const TITANIUM_RE = /(?<![\p{L}\d])(?:titan|titanium)(?![\p{L}\d])/iu;
 // A ceramic case ("ceramic", "gốm"; "viền gom" typed without marks). "Ceramic Shield" and
 // "Ceramic-Shield" are the aluminium front glass, not a case.
 const CERAMIC_RE =
-  /(?<![\p{L}\d])(?:ceramic(?![\p{L}\d]|[\s-]+shield)|gốm(?![\p{L}\d])|(?<=(?<![\p{L}\d])(?:viền|vien|vỏ|vo)\s+)gom(?![\p{L}\d]))/iu;
+  /(?<![\p{L}\d])(?:ceramic(?![\p{L}\d]|[\s\-\u2010-\u2012\u2212–—]+shield)|gốm(?![\p{L}\d])|(?<=(?<![\p{L}\d])(?:viền|vien|vỏ|vo)\s+)gom(?![\p{L}\d]))/iu;
 // A ceramic word beside an accessory, back, glass or coating noun ("dây gốm", "mặt lưng ceramic",
 // "kính cường lực ceramic", "ceramic glass", "phủ gốm") is not the watch case. The words stay
 // narrow: "gốm dây Milan" and "gốm kính sapphire" still describe a ceramic watch.
 const CERAMIC_NOT_CASE_RE = new RegExp(
-  '(?<![\\p{L}\\d])(?:(?:dây(?:\\s+đeo)?|day(?:\\s+deo)?|ốp|kính|kinh|cường\\s+lực|cuong\\s+luc|phim|dán|band|strap|film|glass|bảo\\s+vệ|mặt\\s+lưng|mat\\s+lung|mặt\\s+sau|back|phủ|phu)\\s+(?:ceramic|gốm)|(?:ceramic|gốm)\\s+(?:ốp|phim|dán|miếng|coating|spray|protector|9h|bảo\\s+vệ|cover|film|glass|back))(?![\\p{L}\\d])',
+  '(?<![\\p{L}\\d])(?<!(?:vỏ|vo|viền|vien|case)\\s{0,2}(?:và|&|\\+|,|/)\\s{0,2})(?:(?:dây(?:\\s+đeo)?|day(?:\\s+deo)?|ốp|kính|kinh|cường\\s+lực|cuong\\s+luc|phim|dán|band|strap|film|glass|bảo\\s+vệ|(?:mặt\\s+)?lưng(?:\\s+bằng)?|(?:mat\\s+)?lung(?:\\s+bang)?|mặt\\s+sau|back|phủ|phu)\\s+(?:ceramic|gốm)|(?:ceramic|gốm)\\s+(?:and|&|và|với)\\s+sapphire(?:\\s+crystal)?\\s+back|(?:ceramic|gốm)\\s+(?:ốp|phim|dán|miếng|coating|spray|protector|9h|bảo\\s+vệ|cover|film|glass|back))(?![\\p{L}\\d])',
   'giu'
 );
 const ALUMINIUM_RE = /(?<![\p{L}\d])(?:nhôm|nhom|aluminium|aluminum)(?![\p{L}\d])/iu;

@@ -4,7 +4,7 @@ import { formatProductDisplayTitle } from '../product-display-title';
 import { localizeMeasuredDecimals } from '../locale-format';
 import { localizeSpecValue } from '../spec-localizer';
 import { localizeVariantLabel } from '../variant-label-locale';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 const cs = (raw: string) => localizeSpecValue(raw, 'cs');
 
@@ -153,18 +153,25 @@ function main() {
     /\b(trong|voi|hop)\b/i
   );
 
-  // The decimal rule stays linear on long digit runs (< 50 ms on 40k).
-  for (const run of [
-    '1'.repeat(40_000),
-    `${'1'.repeat(40_000)}x`,
-    '1.'.repeat(20_000),
-    '1.1'.repeat(13_000),
-    '1 '.repeat(20_000),
-    '1-'.repeat(20_000),
-    '1.1-'.repeat(10_000),
-  ]) {
-    const ms = timeBest(() => localizeMeasuredDecimals(run, 'cs'), 50).ms;
-    assert.ok(ms < 50, `decimal rule took ${ms.toFixed(0)} ms`);
+  // The decimal rule stays linear on long digit runs (growth ratio, DOS/Rate#3117).
+  const decimalRuns: Array<[string, (count: number) => string, number]> = [
+    ['1', (count) => '1'.repeat(count), 40_000],
+    ['1 then x', (count) => `${'1'.repeat(count)}x`, 40_000],
+    ['1.', (count) => '1.'.repeat(count), 20_000],
+    ['1.1', (count) => '1.1'.repeat(count), 13_000],
+    ['1 space', (count) => '1 '.repeat(count), 20_000],
+    ['1-', (count) => '1-'.repeat(count), 20_000],
+    ['1.1-', (count) => '1.1-'.repeat(count), 10_000],
+  ];
+  for (const [name, makeRun, n] of decimalRuns) {
+    assertLinearTime(
+      `decimal rule on ${name}`,
+      (count) => {
+        const run = makeRun(count);
+        return () => localizeMeasuredDecimals(run, 'cs');
+      },
+      n
+    );
   }
 
   console.log(

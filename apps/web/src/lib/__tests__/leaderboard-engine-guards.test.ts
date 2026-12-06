@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHoleWatch } from './sparse-guard';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -593,16 +594,18 @@ describe('leaderboard-engine prototype and ranking guards (DOS/Rate#3056)', () =
       rating_score: 4.4,
     });
 
-    const start = Date.now();
-    const ranked = rankMasterProductsForLeaderboard(hugeProducts, {
+    // Counts index reads, not milliseconds (DOS/Rate#3111).
+    const watch = createHoleWatch();
+    const watchedProducts = watch.track(hugeProducts);
+    const ranked = rankMasterProductsForLeaderboard(watchedProducts, {
       category: 'smartphones',
     });
     const standing = computeProductStandingInCategory(
       hugeProducts[9_999_998]!,
-      hugeProducts
+      watchedProducts
     );
     const list = buildLeaderboardItemListElements(
-      hugeProducts,
+      watchedProducts,
       'https://rate.vn'
     );
     const hugeOnly = new Array<string>(10_000_000);
@@ -610,9 +613,8 @@ describe('leaderboard-engine prototype and ranking guards (DOS/Rate#3056)', () =
     const wScore = weightedCriteriaScore5(
       { battery: 4.6 },
       { battery: 2 },
-      hugeOnly
+      watch.track(hugeOnly)
     );
-    const elapsedMs = Date.now() - start;
 
     assert.deepEqual(
       ranked.map((r) => r.slug),
@@ -621,10 +623,8 @@ describe('leaderboard-engine prototype and ranking guards (DOS/Rate#3056)', () =
     assert.ok(standing.length >= 1);
     assert.equal(list.itemListElements.length, 2);
     assert.equal(wScore, 4.6);
-    assert.ok(
-      elapsedMs < 2_000,
-      `Expected fast own-key scan on sparse huge arrays, took ${elapsedMs}ms`
-    );
+    assert.ok(watch.indexReads > 0, 'the tracked arrays were never read');
+    watch.assertNoHoleScan();
   });
 
   it('guards non-finite numbers, -0 normalization, and arithmetic overflow', () => {

@@ -13,7 +13,7 @@ import { normalizeShareAuditFields } from '../leaderboard/ProductShareAuditButto
 import { parseTrayCategorySlugFromPath } from '../compare/compare-tray';
 import { sanitizeCatalogDownloadSlug } from '../leaderboard/CategoryCatalogToolbar';
 import { sanitizeInspectDownloadSlug } from '../inspect/DeepInspectWorkspace';
-import { timeBest } from '../../lib/__tests__/timing';
+import { assertLinearTime } from '../../lib/__tests__/timing';
 
 const extMap = (
   Module as unknown as {
@@ -207,106 +207,159 @@ async function main(): Promise<void> {
     );
   }
 
-  // 3. Adversarial 50,000-char ReDoS timing assertions (< 50ms)
+  // 3. Adversarial ReDoS inputs must scale linearly (DOS/Rate#3117): each case is timed at
+  // n/4 and n repeats and the growth ratio is judged, never an absolute budget.
   {
     const fiftyK = 50_000;
-    const dashesOnly = '-'.repeat(fiftyK);
-    const leadingDashPayload = '-'.repeat(fiftyK - 1) + 'a';
-    const trailingDashPayload = 'a' + '-'.repeat(fiftyK - 1);
-    const mixedPayload = '-'.repeat(25_000) + 'iphone' + '-'.repeat(25_000);
-    const slashPayload = '/smartphones' + '/'.repeat(fiftyK - 12);
-    const invalidRunPayload = 'a' + '!'.repeat(fiftyK - 2) + 'b';
+    const dashesOnly = (count: number) => '-'.repeat(count);
+    const leadingDashPayload = (count: number) => '-'.repeat(count - 1) + 'a';
+    const trailingDashPayload = (count: number) => 'a' + '-'.repeat(count - 1);
+    const mixedPayload = (count: number) =>
+      '-'.repeat(Math.floor(count / 2)) +
+      'iphone' +
+      '-'.repeat(Math.floor(count / 2));
+    const slashPayload = (count: number) =>
+      '/smartphones' + '/'.repeat(count - 12);
+    const invalidRunPayload = (count: number) =>
+      'a' + '!'.repeat(count - 2) + 'b';
 
-    const timedCases: Array<{ name: string; run: () => unknown }> = [
+    const timedCases: Array<{
+      name: string;
+      make: (count: number) => () => unknown;
+    }> = [
       {
-        name: 'trimOuterChars(50k dashes)',
-        run: () => trimOuterChars(dashesOnly, '-'),
+        name: 'trimOuterChars(dashes)',
+        make: (count) => {
+          const s = dashesOnly(count);
+          return () => trimOuterChars(s, '-');
+        },
       },
       {
-        name: 'trimOuterChars(50k mixed)',
-        run: () => trimOuterChars(mixedPayload, '-'),
+        name: 'trimOuterChars(mixed)',
+        make: (count) => {
+          const s = mixedPayload(count);
+          return () => trimOuterChars(s, '-');
+        },
       },
       {
-        name: 'trimTrailingChars(50k trailing)',
-        run: () => trimTrailingChars(trailingDashPayload, '-'),
+        name: 'trimTrailingChars(trailing)',
+        make: (count) => {
+          const s = trailingDashPayload(count);
+          return () => trimTrailingChars(s, '-');
+        },
       },
       {
-        name: 'sanitizeMerchantDownloadSlug(50k)',
-        run: () => sanitizeMerchantDownloadSlug(mixedPayload),
+        name: 'sanitizeMerchantDownloadSlug(mixed)',
+        make: (count) => {
+          const s = mixedPayload(count);
+          return () => sanitizeMerchantDownloadSlug(s);
+        },
       },
       {
-        name: 'sanitizeMerchantDownloadSlug(50k invalid)',
-        run: () => sanitizeMerchantDownloadSlug(invalidRunPayload),
+        name: 'sanitizeMerchantDownloadSlug(invalid)',
+        make: (count) => {
+          const s = invalidRunPayload(count);
+          return () => sanitizeMerchantDownloadSlug(s);
+        },
       },
       {
-        name: 'sanitizeJReviewsExportSlug(50k)',
-        run: () => sanitizeJReviewsExportSlug(leadingDashPayload),
+        name: 'sanitizeJReviewsExportSlug(leading)',
+        make: (count) => {
+          const s = leadingDashPayload(count);
+          return () => sanitizeJReviewsExportSlug(s);
+        },
       },
       {
-        name: 'sanitizeSpecDownloadSlug(50k)',
-        run: () => sanitizeSpecDownloadSlug(trailingDashPayload),
+        name: 'sanitizeSpecDownloadSlug(trailing)',
+        make: (count) => {
+          const s = trailingDashPayload(count);
+          return () => sanitizeSpecDownloadSlug(s);
+        },
       },
       {
-        name: 'sanitizeValueCalcFileToken(50k)',
-        run: () => sanitizeValueCalcFileToken(mixedPayload),
+        name: 'sanitizeValueCalcFileToken(mixed)',
+        make: (count) => {
+          const s = mixedPayload(count);
+          return () => sanitizeValueCalcFileToken(s);
+        },
       },
       {
-        name: 'normalizeShareAuditFields(50k)',
-        run: () =>
-          normalizeShareAuditFields({
-            modelKey: mixedPayload,
-            userScore5: 4,
-            expertScore10: 8,
-            authenticReviews: 5,
-            minPriceVnd: 1_000_000,
-            offerCount: 1,
-          }),
+        name: 'normalizeShareAuditFields(mixed)',
+        make: (count) => {
+          const modelKey = mixedPayload(count);
+          return () =>
+            normalizeShareAuditFields({
+              modelKey,
+              userScore5: 4,
+              expertScore10: 8,
+              authenticReviews: 5,
+              minPriceVnd: 1_000_000,
+              offerCount: 1,
+            });
+        },
       },
       {
-        name: 'parseTrayCategorySlugFromPath(50k)',
-        run: () => parseTrayCategorySlugFromPath(slashPayload),
+        name: 'parseTrayCategorySlugFromPath(slashes)',
+        make: (count) => {
+          const s = slashPayload(count);
+          return () => parseTrayCategorySlugFromPath(s);
+        },
       },
       {
-        name: 'sanitizeCatalogDownloadSlug(50k)',
-        run: () => sanitizeCatalogDownloadSlug(mixedPayload),
+        name: 'sanitizeCatalogDownloadSlug(mixed)',
+        make: (count) => {
+          const s = mixedPayload(count);
+          return () => sanitizeCatalogDownloadSlug(s);
+        },
       },
       {
-        name: 'sanitizeInspectDownloadSlug(50k mixed)',
-        run: () =>
-          assert.equal(sanitizeInspectDownloadSlug(mixedPayload), 'iphone'),
+        name: 'sanitizeInspectDownloadSlug(mixed)',
+        make: (count) => {
+          const s = mixedPayload(count);
+          return () => assert.equal(sanitizeInspectDownloadSlug(s), 'iphone');
+        },
       },
       {
-        name: 'sanitizeInspectDownloadSlug(50k dashes)',
-        run: () =>
-          assert.equal(sanitizeInspectDownloadSlug(dashesOnly), 'audit'),
+        name: 'sanitizeInspectDownloadSlug(dashes)',
+        make: (count) => {
+          const s = dashesOnly(count);
+          return () => assert.equal(sanitizeInspectDownloadSlug(s), 'audit');
+        },
       },
       {
-        name: 'sanitizeOffersFileToken(50k leading)',
-        run: () =>
-          assert.equal(sanitizeOffersFileToken(leadingDashPayload), 'a'),
+        name: 'sanitizeOffersFileToken(leading)',
+        make: (count) => {
+          const s = leadingDashPayload(count);
+          return () => assert.equal(sanitizeOffersFileToken(s), 'a');
+        },
       },
       {
-        name: 'sanitizeOffersFileToken(50k trailing)',
-        run: () =>
-          assert.equal(sanitizeOffersFileToken(trailingDashPayload), 'a'),
+        name: 'sanitizeOffersFileToken(trailing)',
+        make: (count) => {
+          const s = trailingDashPayload(count);
+          return () => assert.equal(sanitizeOffersFileToken(s), 'a');
+        },
       },
       {
-        name: 'sanitizeOffersFileToken(50k mixed)',
-        run: () =>
-          assert.equal(sanitizeOffersFileToken(mixedPayload), 'iphone'),
+        name: 'sanitizeOffersFileToken(mixed)',
+        make: (count) => {
+          const s = mixedPayload(count);
+          return () => assert.equal(sanitizeOffersFileToken(s), 'iphone');
+        },
       },
       {
-        name: 'sanitizeOffersFileToken(50k dashes)',
-        run: () => assert.equal(sanitizeOffersFileToken(dashesOnly), 'audit'),
+        name: 'sanitizeOffersFileToken(dashes)',
+        make: (count) => {
+          const s = dashesOnly(count);
+          return () => assert.equal(sanitizeOffersFileToken(s), 'audit');
+        },
       },
     ];
 
     for (const tc of timedCases) {
-      const elapsedMs = timeBest(() => tc.run(), 50).ms;
-      assert.ok(
-        elapsedMs < 50,
-        `${tc.name} took ${elapsedMs.toFixed(2)}ms (expected < 50ms)`
-      );
+      // Correctness at full size (the asserts inside the run), then the growth check.
+      tc.make(fiftyK)();
+      assertLinearTime(tc.name, tc.make, fiftyK);
     }
   }
 

@@ -26,7 +26,7 @@ import {
   formatSpecsMarkdownTable,
 } from '../../components/leaderboard/ProductSpecsExportToolbar';
 import type { MasterProduct } from '@repo/shared-data';
-import { timeBest } from './timing';
+import { assertLinearTime } from './timing';
 
 const ALL_29_CATEGORIES = [
   'air-conditioners',
@@ -920,29 +920,20 @@ async function main() {
     'Custom plan, peak burst'
   );
 
-  // - Linear ReDoS timing guard on exported formatCustomFieldEntry (< 20ms)
+  // - Linear ReDoS guard on exported formatCustomFieldEntry (growth ratio, DOS/Rate#3117)
   {
-    const elapsed = timeBest(() => {
-      formatCustomFieldEntry(
-        'energy_rating',
-        '5' + ' '.repeat(15_000) + 'x',
-        'en'
-      );
-      formatCustomFieldEntry(
-        'age_range_months',
-        '0-6' + ' '.repeat(15_000) + 'x',
-        'en'
-      );
-      formatCustomFieldEntry('bandwidth', ' '.repeat(15_000) + 'x', 'en');
-      formatCustomFieldEntry(
-        'tenor_label',
-        '12' + ' '.repeat(15_000) + 'x',
-        'vi'
-      );
-    }, 20).ms;
-    assert.ok(
-      elapsed < 20,
-      `Expected linear formatCustomFieldEntry runtime (<20ms), got ${elapsed.toFixed(2)}ms`
+    assertLinearTime(
+      'formatCustomFieldEntry on padded values',
+      (count) => {
+        const pad = ' '.repeat(count);
+        return () => {
+          formatCustomFieldEntry('energy_rating', '5' + pad + 'x', 'en');
+          formatCustomFieldEntry('age_range_months', '0-6' + pad + 'x', 'en');
+          formatCustomFieldEntry('bandwidth', pad + 'x', 'en');
+          formatCustomFieldEntry('tenor_label', '12' + pad + 'x', 'vi');
+        };
+      },
+      15_000
     );
   }
 

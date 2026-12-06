@@ -23,7 +23,7 @@ import {
   sanitizePlaceText,
 } from './place-details';
 import { getRateClient, RateDataUnavailableError } from './rate-api';
-import { firstImageUrl } from './rate-domain-core';
+import { isImageUrl } from './rate-domain-core';
 import {
   CHAIN_BRANCH_SORT_OPTIONS,
   DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
@@ -60,6 +60,179 @@ const BRANCH_SOURCE_CHUNK_SIZE = 100;
 const BRANCH_REL_PAGE_SIZE = 1000;
 const BRANCH_REL_MAX_PAGES = 20;
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
+// Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+    return typeof err === 'string' ? err : String(err);
+  } catch {
+    return '';
+  }
+}
+
+function readErrorDetails(error: unknown): {
+  code: unknown;
+  message: string | undefined;
+} {
+  if (!isPlainRecord(error)) {
+    return { code: undefined, message: undefined };
+  }
+  const rawMessage = ownProp(error, 'message');
+  return {
+    code: ownProp(error, 'code'),
+    message:
+      typeof rawMessage === 'string'
+        ? rawMessage.replace(LONE_SURROGATE_RE, '')
+        : undefined,
+  };
+}
+
+function cleanPlaceText(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const stripped = raw.replace(LONE_SURROGATE_RE, '');
+  const cleaned = sanitizePlaceText(stripped, maxLen);
+  if (!cleaned) return null;
+  const safe = cleaned.replace(LONE_SURROGATE_RE, '').trim();
+  return safe || null;
+}
+
+function cleanAdminCode(raw: unknown): string | null {
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const code = sanitizePlaceAdminCode(raw);
+  return code && !UNSAFE_KEYS.has(code) ? code : null;
+}
+
+function cleanPriceTier(raw: unknown) {
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  return sanitizePlacePriceTier(raw);
+}
+
+function cleanPriceUnit(raw: unknown) {
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  return sanitizePlacePriceUnit(raw);
+}
+
+function cleanThumbnailUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed && isImageUrl(trimmed) ? trimmed : null;
+}
+
 function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
@@ -94,46 +267,72 @@ export interface ChainBranchesClient {
 function resolveClient(deps?: {
   readonly client?: ChainBranchesClient;
 }): ChainBranchesClient {
-  return deps?.client ?? (getRateClient() as unknown as ChainBranchesClient);
+  const customClient = isPlainRecord(deps)
+    ? ownProp(deps, 'client')
+    : undefined;
+  if (
+    customClient !== null &&
+    customClient !== undefined &&
+    typeof customClient === 'object'
+  ) {
+    return customClient as ChainBranchesClient;
+  }
+  return getRateClient() as unknown as ChainBranchesClient;
 }
 
 function parseNullableNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : null;
+    return Number.isFinite(raw) ? normalizeZero(raw) : null;
   }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return null;
     const trimmed = raw.trim();
-    if (!trimmed) return null;
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      CONTROL_CHAR_RE.test(trimmed) ||
+      /^[+-]?0[xbo]/i.test(trimmed)
+    ) {
+      return null;
+    }
     const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
+    return Number.isFinite(n) ? normalizeZero(n) : null;
   }
   return null;
 }
 
 function parseNonNegativeInt(raw: unknown, fallback = 0): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0
+      ? normalizeZero(Math.floor(fallback))
+      : 0;
   const n = parseNullableNumber(raw);
-  if (n === null || n < 0) return fallback;
-  return Math.floor(n);
+  if (n === null || n < 0) return safeFallback;
+  return normalizeZero(Math.floor(n));
 }
 
 function parseNormalizedFiveStarRating(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
   if (n === null || n <= 0 || n > 100) return null;
   const scaled = n > 10 ? n / 20 : n > 5 ? n / 2 : n;
-  return scaled > 0 && scaled <= 5 ? Number(scaled.toFixed(3)) : null;
+  return scaled > 0 && scaled <= 5
+    ? normalizeZero(Number(scaled.toFixed(3)))
+    : null;
 }
 
 function parseNormalizedExpertRating(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
   if (n === null || n <= 0 || n > 100) return null;
   const scaled = n > 10 ? n / 10 : n;
-  return scaled > 0 && scaled <= 10 ? Number(scaled.toFixed(2)) : null;
+  return scaled > 0 && scaled <= 10
+    ? normalizeZero(Number(scaled.toFixed(2)))
+    : null;
 }
 
 function parsePositiveNumber(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
   if (n === null || n <= 0) return null;
-  return n;
+  return normalizeZero(n);
 }
 
 function clampBranchLimit(raw: unknown): number {
@@ -143,106 +342,112 @@ function clampBranchLimit(raw: unknown): number {
 }
 
 function normalizeProvinceFacets(raw: unknown): LocationProvinceFacet[] {
-  if (!Array.isArray(raw)) return [];
+  const entries = readOwnArrayItems(raw);
   const out: LocationProvinceFacet[] = [];
   const seen = new Set<string>();
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const r = entry as Record<string, unknown>;
-    const code = sanitizePlaceAdminCode(r.code);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!isPlainRecord(entry)) continue;
+    const code = cleanAdminCode(ownProp(entry, 'code'));
     if (!code || seen.has(code)) continue;
     seen.add(code);
-    out.push({
+    appendItem(out, {
       code,
-      count: parseNonNegativeInt(r.count, 0),
+      count: parseNonNegativeInt(ownProp(entry, 'count'), 0),
     });
   }
   return out;
 }
 
 function normalizeDistrictFacets(raw: unknown): LocationDistrictFacet[] {
-  if (!Array.isArray(raw)) return [];
+  const entries = readOwnArrayItems(raw);
   const out: LocationDistrictFacet[] = [];
   const seen = new Set<string>();
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const r = entry as Record<string, unknown>;
-    const code = sanitizePlaceAdminCode(r.code);
-    const provinceCode = sanitizePlaceAdminCode(r.province_code);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!isPlainRecord(entry)) continue;
+    const code = cleanAdminCode(ownProp(entry, 'code'));
+    const provinceCode = cleanAdminCode(ownProp(entry, 'province_code'));
     if (!code || !provinceCode) continue;
     const key = `${provinceCode}:${code}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({
+    appendItem(out, {
       code,
       province_code: provinceCode,
-      count: parseNonNegativeInt(r.count, 0),
+      count: parseNonNegativeInt(ownProp(entry, 'count'), 0),
     });
   }
   return out;
 }
 
 function normalizeBranchSummary(raw: unknown): ChainBranchSummary | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const itemId = sanitizeRelationUuid(r.item_id);
-  const slug = sanitizeRelationSlug(r.slug);
-  const name = sanitizePlaceText(r.name, 200);
+  if (!isPlainRecord(raw)) return null;
+  const itemId = sanitizeRelationUuid(ownProp(raw, 'item_id'));
+  const slug = sanitizeRelationSlug(ownProp(raw, 'slug'));
+  const name = cleanPlaceText(ownProp(raw, 'name'), 200);
   if (!itemId || !slug || !name) return null;
-  const rawThumb =
-    typeof r.thumbnail_url === 'string' && r.thumbnail_url.trim()
-      ? firstImageUrl([r.thumbnail_url.trim()])
-      : null;
   return {
     item_id: itemId,
     slug,
     name,
-    category_slug: sanitizeRelationCategorySlug(r.category_slug) || null,
-    thumbnail_url: rawThumb,
-    rating_score: parseNormalizedFiveStarRating(r.rating_score),
-    user_rating_weighted: parseNormalizedFiveStarRating(r.user_rating_weighted),
-    authentic_review_count: parseNonNegativeInt(r.authentic_review_count, 0),
-    expert_rating: parseNormalizedExpertRating(r.expert_rating),
-    expert_source_count: parseNonNegativeInt(r.expert_source_count, 0),
-    address: sanitizePlaceText(r.address, 300),
-    province_code: sanitizePlaceAdminCode(r.province_code),
-    district_code: sanitizePlaceAdminCode(r.district_code),
-    price_min: parsePositiveNumber(r.price_min),
-    price_max: parsePositiveNumber(r.price_max),
-    price_tier: sanitizePlacePriceTier(r.price_tier),
-    price_unit: sanitizePlacePriceUnit(r.price_unit),
-    opening_hours: sanitizePlaceText(r.opening_hours, 200),
-    phone: sanitizePlaceText(r.phone, 40),
-    star_rating: parseNormalizedFiveStarRating(r.star_rating),
+    category_slug:
+      sanitizeRelationCategorySlug(ownProp(raw, 'category_slug')) || null,
+    thumbnail_url: cleanThumbnailUrl(ownProp(raw, 'thumbnail_url')),
+    rating_score: parseNormalizedFiveStarRating(ownProp(raw, 'rating_score')),
+    user_rating_weighted: parseNormalizedFiveStarRating(
+      ownProp(raw, 'user_rating_weighted')
+    ),
+    authentic_review_count: parseNonNegativeInt(
+      ownProp(raw, 'authentic_review_count'),
+      0
+    ),
+    expert_rating: parseNormalizedExpertRating(ownProp(raw, 'expert_rating')),
+    expert_source_count: parseNonNegativeInt(
+      ownProp(raw, 'expert_source_count'),
+      0
+    ),
+    address: cleanPlaceText(ownProp(raw, 'address'), 300),
+    province_code: cleanAdminCode(ownProp(raw, 'province_code')),
+    district_code: cleanAdminCode(ownProp(raw, 'district_code')),
+    price_min: parsePositiveNumber(ownProp(raw, 'price_min')),
+    price_max: parsePositiveNumber(ownProp(raw, 'price_max')),
+    price_tier: cleanPriceTier(ownProp(raw, 'price_tier')),
+    price_unit: cleanPriceUnit(ownProp(raw, 'price_unit')),
+    opening_hours: cleanPlaceText(ownProp(raw, 'opening_hours'), 200),
+    phone: cleanPlaceText(ownProp(raw, 'phone'), 40),
+    star_rating: parseNormalizedFiveStarRating(ownProp(raw, 'star_rating')),
   };
 }
 
 export function normalizeChainBranchesPayload(
   raw: unknown
 ): ChainBranchesPayload {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return EMPTY_CHAIN_BRANCHES_PAYLOAD;
   }
-  const obj = raw as Record<string, unknown>;
-  const rawBranches = Array.isArray(obj.branches) ? obj.branches : [];
+  const rawBranches = readOwnArrayItems(ownProp(raw, 'branches'));
   const branches: ChainBranchSummary[] = [];
   const seenIds = new Set<string>();
-  for (const entry of rawBranches) {
-    const branch = normalizeBranchSummary(entry);
+  for (let i = 0; i < rawBranches.length; i += 1) {
+    const branch = normalizeBranchSummary(rawBranches[i]);
     if (!branch || seenIds.has(branch.item_id)) continue;
     seenIds.add(branch.item_id);
-    branches.push(branch);
+    appendItem(branches, branch);
   }
   return {
-    total: Math.max(branches.length, parseNonNegativeInt(obj.total, 0)),
+    total: Math.max(
+      branches.length,
+      parseNonNegativeInt(ownProp(raw, 'total'), 0)
+    ),
     filtered_total: Math.max(
       branches.length,
-      parseNonNegativeInt(obj.filtered_total, 0)
+      parseNonNegativeInt(ownProp(raw, 'filtered_total'), 0)
     ),
-    limit: clampBranchLimit(obj.limit),
-    offset: parseNonNegativeInt(obj.offset, 0),
-    provinces: normalizeProvinceFacets(obj.provinces),
-    districts: normalizeDistrictFacets(obj.districts),
+    limit: clampBranchLimit(ownProp(raw, 'limit')),
+    offset: parseNonNegativeInt(ownProp(raw, 'offset'), 0),
+    provinces: normalizeProvinceFacets(ownProp(raw, 'provinces')),
+    districts: normalizeDistrictFacets(ownProp(raw, 'districts')),
     branches,
   };
 }
@@ -250,47 +455,49 @@ export function normalizeChainBranchesPayload(
 export function normalizePlaceLocationFacetsPayload(
   raw: unknown
 ): PlaceLocationFacetsPayload {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return EMPTY_PLACE_LOCATION_FACETS;
   }
-  const obj = raw as Record<string, unknown>;
   return {
-    provinces: normalizeProvinceFacets(obj.provinces),
-    districts: normalizeDistrictFacets(obj.districts),
+    provinces: normalizeProvinceFacets(ownProp(raw, 'provinces')),
+    districts: normalizeDistrictFacets(ownProp(raw, 'districts')),
   };
 }
 
 export function normalizeChainSectorFacets(raw: unknown): ChainSectorFacet[] {
-  if (!Array.isArray(raw)) return [];
+  const entries = readOwnArrayItems(raw);
   const out: ChainSectorFacet[] = [];
   const seen = new Set<string>();
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const r = entry as Record<string, unknown>;
-    const sectorSlug = sanitizeRelationCategorySlug(r.sector_slug);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!isPlainRecord(entry)) continue;
+    const sectorSlug = sanitizeRelationCategorySlug(
+      ownProp(entry, 'sector_slug')
+    );
     if (!sectorSlug || seen.has(sectorSlug)) continue;
-    const chainCount = parseNonNegativeInt(r.chain_count, 0);
+    const chainCount = parseNonNegativeInt(ownProp(entry, 'chain_count'), 0);
     if (chainCount <= 0) continue;
     seen.add(sectorSlug);
-    out.push({
+    appendItem(out, {
       sector_slug: sectorSlug,
-      sector_name: sanitizePlaceText(r.sector_name, 120) || sectorSlug,
+      sector_name:
+        cleanPlaceText(ownProp(entry, 'sector_name'), 120) || sectorSlug,
       chain_count: chainCount,
-      branch_count: parseNonNegativeInt(r.branch_count, 0),
+      branch_count: parseNonNegativeInt(ownProp(entry, 'branch_count'), 0),
     });
   }
   return out;
 }
 
 function normalizeUuidList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
+  const items = readOwnArrayItems(raw);
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const value of raw) {
-    const id = sanitizeRelationUuid(value);
+  for (let i = 0; i < items.length; i += 1) {
+    const id = sanitizeRelationUuid(items[i]);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push(id);
+    appendItem(out, id);
   }
   return out.sort();
 }
@@ -304,11 +511,16 @@ export function intersectItemIdFilters(
   ...filters: Array<readonly string[] | undefined>
 ): string[] | undefined {
   let intersection: Set<string> | undefined;
-  for (const list of filters) {
+  for (let i = 0; i < filters.length; i += 1) {
+    const list = filters[i];
     if (list === undefined) continue;
-    const normalized = new Set(
-      list.map((id) => sanitizeRelationUuid(id)).filter(Boolean)
-    );
+    if (!safeIsArray(list)) return [];
+    const ownItems = readOwnArrayItems(list);
+    const normalized = new Set<string>();
+    for (let j = 0; j < ownItems.length; j += 1) {
+      const id = sanitizeRelationUuid(ownItems[j]);
+      if (id) normalized.add(id);
+    }
     if (normalized.size === 0) return [];
     if (intersection === undefined) {
       intersection = normalized;
@@ -345,13 +557,14 @@ export async function getChainBranches(
   const cleanItemId = sanitizeRelationUuid(chainItemId);
   if (!cleanItemId) return EMPTY_CHAIN_BRANCHES_PAYLOAD;
 
-  const provinceCode = sanitizePlaceAdminCode(options?.provinceCode);
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const provinceCode = cleanAdminCode(ownProp(safeOptions, 'provinceCode'));
   const districtCode = provinceCode
-    ? sanitizePlaceAdminCode(options?.districtCode)
+    ? cleanAdminCode(ownProp(safeOptions, 'districtCode'))
     : null;
-  const sort = sanitizeChainBranchSort(options?.sort);
-  const limit = clampBranchLimit(options?.limit);
-  const offset = parseNonNegativeInt(options?.offset, 0);
+  const sort = sanitizeChainBranchSort(ownProp(safeOptions, 'sort'));
+  const limit = clampBranchLimit(ownProp(safeOptions, 'limit'));
+  const offset = parseNonNegativeInt(ownProp(safeOptions, 'offset'), 0);
 
   const { data, error } = await resolveClient(deps).rpc('get_chain_branches', {
     p_chain_item_id: cleanItemId,
@@ -366,12 +579,16 @@ export async function getChainBranches(
     if (isItemRelationsMissingSchemaError(error)) {
       return EMPTY_CHAIN_BRANCHES_PAYLOAD;
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_chain_branches RPC failed', {
       chainItemId: cleanItemId,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('chain branches', error);
+    throw new RateDataUnavailableError(
+      'chain branches',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizeChainBranchesPayload(data);
@@ -384,7 +601,7 @@ export async function getPlaceLocationFacets(
 ): Promise<PlaceLocationFacetsPayload> {
   const cleanCategory = sanitizeRelationCategorySlug(categorySlug);
   if (!cleanCategory) return EMPTY_PLACE_LOCATION_FACETS;
-  const cleanProvince = sanitizePlaceAdminCode(provinceCode);
+  const cleanProvince = cleanAdminCode(provinceCode);
 
   const { data, error } = await resolveClient(deps).rpc(
     'get_place_location_facets',
@@ -398,12 +615,16 @@ export async function getPlaceLocationFacets(
     if (isItemRelationsMissingSchemaError(error)) {
       return EMPTY_PLACE_LOCATION_FACETS;
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_place_location_facets RPC failed', {
       categorySlug: cleanCategory,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('place location facets', error);
+    throw new RateDataUnavailableError(
+      'place location facets',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizePlaceLocationFacetsPayload(data);
@@ -416,9 +637,9 @@ export async function getPlaceItemIdsByLocation(
   deps?: { readonly client?: ChainBranchesClient }
 ): Promise<string[]> {
   const cleanCategory = sanitizeRelationCategorySlug(categorySlug);
-  const cleanProvince = sanitizePlaceAdminCode(provinceCode);
+  const cleanProvince = cleanAdminCode(provinceCode);
   if (!cleanCategory || !cleanProvince) return [];
-  const cleanDistrict = sanitizePlaceAdminCode(districtCode);
+  const cleanDistrict = cleanAdminCode(districtCode);
 
   const { data, error } = await resolveClient(deps).rpc(
     'get_place_item_ids_by_location',
@@ -433,13 +654,17 @@ export async function getPlaceItemIdsByLocation(
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_place_item_ids_by_location RPC failed', {
       categorySlug: cleanCategory,
       provinceCode: cleanProvince,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('place location filter', error);
+    throw new RateDataUnavailableError(
+      'place location filter',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizeUuidList(data);
@@ -457,11 +682,15 @@ export async function getChainSectorFacets(deps?: {
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_chain_sector_facets RPC failed', {
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('chain sector facets', error);
+    throw new RateDataUnavailableError(
+      'chain sector facets',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizeChainSectorFacets(data);
@@ -483,12 +712,16 @@ export async function getChainItemIdsBySector(
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
+    const { code, message } = readErrorDetails(error);
     log.error('get_chain_item_ids_by_sector RPC failed', {
       sectorSlug: cleanSector,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('chain sector filter', error);
+    throw new RateDataUnavailableError(
+      'chain sector filter',
+      message !== undefined ? { message } : null
+    );
   }
 
   return normalizeUuidList(data);
@@ -520,16 +753,21 @@ async function resolveChainsCategoryId(
     if (isItemRelationsMissingSchemaError(error)) {
       return null;
     }
+    const { code, message } = readErrorDetails(error);
     log.error('chains category lookup failed', {
       context,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError(context, error);
+    throw new RateDataUnavailableError(
+      context,
+      message !== undefined ? { message } : null
+    );
   }
 
-  const row = data as Record<string, unknown> | null;
-  return row ? sanitizeRelationUuid(row.id) : null;
+  return isPlainRecord(data)
+    ? sanitizeRelationUuid(ownProp(data, 'id')) || null
+    : null;
 }
 
 async function resolveChainParentCategories(
@@ -545,21 +783,29 @@ async function resolveChainParentCategories(
     if (isItemRelationsMissingSchemaError(error)) {
       return new Map();
     }
+    const { code, message } = readErrorDetails(error);
     log.error('chains/banks category lookup failed', {
       context,
-      code: error.code,
-      message: error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError(context, error);
+    throw new RateDataUnavailableError(
+      context,
+      message !== undefined ? { message } : null
+    );
   }
 
   const byId = new Map<string, ChainBranchParentCategorySlug>();
-  for (const row of Array.isArray(data) ? data : []) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = row as Record<string, unknown>;
-    const id = sanitizeRelationUuid(rec.id);
+  const rows = readOwnArrayItems(data);
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!isPlainRecord(row)) continue;
+    const id = sanitizeRelationUuid(ownProp(row, 'id'));
+    const rawSlug = ownProp(row, 'slug');
     const slug =
-      typeof rec.slug === 'string' ? rec.slug.trim().toLowerCase() : '';
+      typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
+        ? rawSlug.replace(CONTROL_CHAR_REPLACE_RE, '').trim().toLowerCase()
+        : '';
     if (id && (slug === 'chains' || slug === 'banks')) {
       byId.set(id, slug);
     }
@@ -593,21 +839,25 @@ export async function resolvePublishedChainItemBySlug(
     if (isItemRelationsMissingSchemaError(itemRes.error)) {
       return null;
     }
+    const { code, message } = readErrorDetails(itemRes.error);
     log.error('chain item lookup failed', {
       slug: cleanSlug,
-      code: itemRes.error.code,
-      message: itemRes.error.message,
+      code,
+      message,
     });
-    throw new RateDataUnavailableError('chain item lookup', itemRes.error);
+    throw new RateDataUnavailableError(
+      'chain item lookup',
+      message !== undefined ? { message } : null
+    );
   }
 
-  const itemRow = itemRes.data as Record<string, unknown> | null;
-  if (!itemRow || categorySlugById.size === 0) return null;
+  if (!isPlainRecord(itemRes.data) || categorySlugById.size === 0) return null;
+  const itemRow = itemRes.data;
 
-  const itemId = sanitizeRelationUuid(itemRow.id);
-  const resolvedSlug = sanitizeRelationSlug(itemRow.slug);
-  const itemCategoryId = sanitizeRelationUuid(itemRow.category_id);
-  const name = sanitizePlaceText(itemRow.name, 200);
+  const itemId = sanitizeRelationUuid(ownProp(itemRow, 'id'));
+  const resolvedSlug = sanitizeRelationSlug(ownProp(itemRow, 'slug'));
+  const itemCategoryId = sanitizeRelationUuid(ownProp(itemRow, 'category_id'));
+  const name = cleanPlaceText(ownProp(itemRow, 'name'), 200);
   const categorySlug = itemCategoryId
     ? categorySlugById.get(itemCategoryId)
     : undefined;
@@ -632,11 +882,15 @@ export async function getChainBranchCountsBatch(
   chainSlugs: readonly string[],
   deps?: { readonly client?: ChainBranchesClient }
 ): Promise<Record<string, number>> {
-  const cleanSlugs = Array.from(
-    new Set(
-      chainSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
-    )
-  ).slice(0, 250);
+  const rawSlugs = readOwnArrayItems(chainSlugs);
+  const seenSlugs = new Set<string>();
+  const cleanSlugs: string[] = [];
+  for (let i = 0; i < rawSlugs.length && cleanSlugs.length < 250; i += 1) {
+    const slug = sanitizeRelationSlug(rawSlugs[i]);
+    if (!slug || UNSAFE_KEYS.has(slug) || seenSlugs.has(slug)) continue;
+    seenSlugs.add(slug);
+    appendItem(cleanSlugs, slug);
+  }
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
@@ -661,19 +915,24 @@ export async function getChainBranchCountsBatch(
       if (isItemRelationsMissingSchemaError(error)) {
         return emptyNullProtoRecord();
       }
+      const { code, message } = readErrorDetails(error);
       log.error('chain branch count items lookup failed', {
-        code: error.code,
-        message: error.message,
+        code,
+        message,
       });
-      throw new RateDataUnavailableError('chain branch counts', error);
+      throw new RateDataUnavailableError(
+        'chain branch counts',
+        message !== undefined ? { message } : null
+      );
     }
 
-    for (const row of Array.isArray(data) ? data : []) {
-      if (!row || typeof row !== 'object') continue;
-      const r = row as Record<string, unknown>;
-      const id = sanitizeRelationUuid(r.id);
-      const slug = sanitizeRelationSlug(r.slug);
-      if (id && slug) {
+    const itemRows = readOwnArrayItems(data);
+    for (let j = 0; j < itemRows.length; j += 1) {
+      const row = itemRows[j];
+      if (!isPlainRecord(row)) continue;
+      const id = sanitizeRelationUuid(ownProp(row, 'id'));
+      const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
+      if (id && slug && !UNSAFE_KEYS.has(slug)) {
         itemIdToSlug.set(id, slug);
       }
     }
@@ -703,19 +962,23 @@ export async function getChainBranchCountsBatch(
         if (isItemRelationsMissingSchemaError(error)) {
           return emptyNullProtoRecord();
         }
+        const { code, message } = readErrorDetails(error);
         log.error('chain branch count relations lookup failed', {
-          code: error.code,
-          message: error.message,
+          code,
+          message,
         });
-        throw new RateDataUnavailableError('chain branch counts', error);
+        throw new RateDataUnavailableError(
+          'chain branch counts',
+          message !== undefined ? { message } : null
+        );
       }
 
-      const rows = Array.isArray(data) ? data : [];
-      for (const row of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const r = row as Record<string, unknown>;
-        const targetId = sanitizeRelationUuid(r.target_item_id);
-        const sourceId = sanitizeRelationUuid(r.source_item_id);
+      const rows = readOwnArrayItems(data);
+      for (let j = 0; j < rows.length; j += 1) {
+        const row = rows[j];
+        if (!isPlainRecord(row)) continue;
+        const targetId = sanitizeRelationUuid(ownProp(row, 'target_item_id'));
+        const sourceId = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
         if (!targetId || !sourceId || !itemIdToSlug.has(targetId)) continue;
         let set = branchesByTarget.get(targetId);
         if (!set) {
@@ -746,18 +1009,22 @@ export async function getChainBranchCountsBatch(
       if (isItemRelationsMissingSchemaError(error)) {
         return emptyNullProtoRecord();
       }
+      const { code, message } = readErrorDetails(error);
       log.error('chain branch source status verification failed', {
-        code: error.code,
-        message: error.message,
+        code,
+        message,
       });
-      throw new RateDataUnavailableError('chain branch counts', error);
+      throw new RateDataUnavailableError(
+        'chain branch counts',
+        message !== undefined ? { message } : null
+      );
     }
 
-    for (const row of Array.isArray(data) ? data : []) {
-      if (!row || typeof row !== 'object') continue;
-      const sourceId = sanitizeRelationUuid(
-        (row as Record<string, unknown>).id
-      );
+    const sourceRows = readOwnArrayItems(data);
+    for (let j = 0; j < sourceRows.length; j += 1) {
+      const row = sourceRows[j];
+      if (!isPlainRecord(row)) continue;
+      const sourceId = sanitizeRelationUuid(ownProp(row, 'id'));
       if (sourceId) {
         publishedSourceIds.add(sourceId);
       }
@@ -766,6 +1033,7 @@ export async function getChainBranchCountsBatch(
 
   const counts = emptyNullProtoRecord();
   for (const [targetId, slug] of itemIdToSlug.entries()) {
+    if (UNSAFE_KEYS.has(slug)) continue;
     const candidates = branchesByTarget.get(targetId);
     if (!candidates) continue;
     let count = 0;
@@ -775,7 +1043,7 @@ export async function getChainBranchCountsBatch(
       }
     }
     if (count > 0) {
-      counts[slug] = count;
+      setOwnProperty(counts, slug, count);
     }
   }
   return counts;
@@ -794,7 +1062,7 @@ function withSafeChainCache<TArgs extends unknown[], TResult>(
     try {
       return await cachedFn(...args);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorMessage(err);
       if (
         msg.includes('incrementalCache') ||
         msg.includes('Invariant: incrementalCache missing') ||
@@ -858,13 +1126,14 @@ export function getCachedChainBranches(
 ): Promise<ChainBranchesPayload> {
   const cleanItemId = sanitizeRelationUuid(chainItemId);
   if (!cleanItemId) return Promise.resolve(EMPTY_CHAIN_BRANCHES_PAYLOAD);
-  const province = sanitizePlaceAdminCode(options?.provinceCode) ?? '';
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const province = cleanAdminCode(ownProp(safeOptions, 'provinceCode')) ?? '';
   const district = province
-    ? (sanitizePlaceAdminCode(options?.districtCode) ?? '')
+    ? (cleanAdminCode(ownProp(safeOptions, 'districtCode')) ?? '')
     : '';
-  const sort = sanitizeChainBranchSort(options?.sort);
-  const limit = clampBranchLimit(options?.limit);
-  const offset = parseNonNegativeInt(options?.offset, 0);
+  const sort = sanitizeChainBranchSort(ownProp(safeOptions, 'sort'));
+  const limit = clampBranchLimit(ownProp(safeOptions, 'limit'));
+  const offset = parseNonNegativeInt(ownProp(safeOptions, 'offset'), 0);
   return _getCachedChainBranchesByKey(
     cleanItemId,
     province,
@@ -891,7 +1160,7 @@ export function getCachedPlaceLocationFacets(
 ): Promise<PlaceLocationFacetsPayload> {
   const cleanCategory = sanitizeRelationCategorySlug(categorySlug);
   if (!cleanCategory) return Promise.resolve(EMPTY_PLACE_LOCATION_FACETS);
-  const provinceKey = sanitizePlaceAdminCode(provinceCode) ?? '';
+  const provinceKey = cleanAdminCode(provinceCode) ?? '';
   return _getCachedPlaceLocationFacetsByKey(cleanCategory, provinceKey);
 }
 
@@ -924,13 +1193,16 @@ const _getCachedChainBranchCountsBatch = cache((sortedCsv: string) =>
 export function getCachedChainBranchCountsBatch(
   chainSlugs: readonly string[]
 ): Promise<Record<string, number>> {
-  const cleanSorted = Array.from(
-    new Set(
-      chainSlugs.map((slug) => sanitizeRelationSlug(slug)).filter(Boolean)
-    )
-  )
-    .sort()
-    .slice(0, 250);
-  if (cleanSorted.length === 0) return Promise.resolve({});
+  const rawSlugs = readOwnArrayItems(chainSlugs);
+  const seen = new Set<string>();
+  const cleanSlugs: string[] = [];
+  for (let i = 0; i < rawSlugs.length; i += 1) {
+    const slug = sanitizeRelationSlug(rawSlugs[i]);
+    if (!slug || UNSAFE_KEYS.has(slug) || seen.has(slug)) continue;
+    seen.add(slug);
+    appendItem(cleanSlugs, slug);
+  }
+  const cleanSorted = cleanSlugs.sort().slice(0, 250);
+  if (cleanSorted.length === 0) return Promise.resolve(emptyNullProtoRecord());
   return _getCachedChainBranchCountsBatch(cleanSorted.join(','));
 }
