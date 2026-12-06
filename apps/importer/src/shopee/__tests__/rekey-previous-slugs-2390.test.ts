@@ -1301,3 +1301,142 @@ test('DOS/Rate#2612: trimOuterDashes and slugStemFromKey match parity and stay l
     }
   }
 });
+
+/* DOS/Rate#3031: several pairs that share a new key in one run. */
+
+const AQUA_NEW = 'aqua:aqr-t160fa:unknown';
+const AQUA_PAIRS = ['ps', 'bs', 'gg'].map(suffix => ({
+  oldKey: `aqua:aqr-t160fa${suffix}:unknown`,
+  newKey: AQUA_NEW,
+}));
+
+function aquaFixture(): FakeDb {
+  const db = new FakeDb();
+  for (const pair of AQUA_PAIRS) db.addMaster(pair.oldKey, { listings: 2 });
+  return db;
+}
+
+test('three pairs to one absent new key are all blocked, not three renames', async () => {
+  const db = aquaFixture();
+  const plan = await planRekey(db.store(), AQUA_PAIRS);
+  assert.deepEqual(
+    plan.pairs.map(p => p.status),
+    ['blocked', 'blocked', 'blocked']
+  );
+  assert.equal(plan.rows, 0);
+  for (const p of plan.pairs) {
+    assert.deepEqual(p.steps, []);
+    assert.match(p.reason ?? '', /3 pairs rename to the same master key aqua:aqr-t160fa:unknown/);
+    assert.match(p.reason ?? '', /does not exist yet/);
+    assert.match(p.reason ?? '', /aqr-t160faps.*aqr-t160fabs.*aqr-t160fagg/);
+    assert.match(p.reason ?? '', /first run.*later run/);
+  }
+  assert.match(formatRekeyPlan(plan), /blocked 3\)/);
+  await assert.rejects(
+    runRekey(db.store(), { pairs: AQUA_PAIRS, apply: true, expect: plan.rows }),
+    /3 pair\(s\) blocked, nothing written/
+  );
+  assert.equal(db.writes.length, 0);
+});
+
+test('the order of the pairs does not change which are blocked', async () => {
+  const forward = await planRekey(aquaFixture().store(), AQUA_PAIRS);
+  const reversed = await planRekey(aquaFixture().store(), [...AQUA_PAIRS].reverse());
+  assert.deepEqual(
+    forward.pairs.map(p => p.status),
+    ['blocked', 'blocked', 'blocked']
+  );
+  assert.deepEqual(
+    reversed.pairs.map(p => p.status),
+    ['blocked', 'blocked', 'blocked']
+  );
+  assert.deepEqual(
+    reversed.pairs.map(p => p.pair.oldKey).sort(),
+    AQUA_PAIRS.map(p => p.oldKey).sort()
+  );
+});
+
+test('two pairs to one existing new key are two merges', async () => {
+  const db = new FakeDb();
+  db.addMaster(AQUA_NEW, { listings: 1 });
+  db.addMaster(AQUA_PAIRS[0]!.oldKey, { listings: 2 });
+  db.addMaster(AQUA_PAIRS[1]!.oldKey, { listings: 3 });
+  const pairs = AQUA_PAIRS.slice(0, 2);
+  const store = db.store();
+  const plan = await planRekey(store, pairs);
+  assert.deepEqual(
+    plan.pairs.map(p => p.status),
+    ['merge', 'merge']
+  );
+  assert.equal(plan.blocked.length, 0);
+  await runRekey(store, { pairs, apply: true, expect: plan.rows });
+  assert.equal(db.writes.length > 0, true);
+  assert.deepEqual(db.item('aqua:aqr-t160fa').metadata?.previous_slugs, [
+    'aqua-aqr-t160faps',
+    'aqua-aqr-t160fabs',
+  ]);
+});
+
+test('unrelated pairs in the same run are planned as before; only the shared ones block', async () => {
+  const db = aquaFixture();
+  db.addMaster('philips:ac0650-10:unknown', { listings: 1 });
+  db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const unrelated = [
+    { oldKey: 'philips:ac0650-10:unknown', newKey: 'philips:ac0650:unknown' },
+    { oldKey: 'lg:as60ghwg0abae:unknown', newKey: 'lg:as60ghwg0:unknown' },
+  ];
+  const pairs = [AQUA_PAIRS[0]!, unrelated[0]!, AQUA_PAIRS[1]!, unrelated[1]!, AQUA_PAIRS[2]!];
+  const plan = await planRekey(db.store(), pairs);
+  assert.deepEqual(
+    plan.pairs.map(p => p.status),
+    ['blocked', 'rename', 'blocked', 'merge', 'blocked']
+  );
+  assert.equal(plan.blocked.length, 3);
+  await assert.rejects(runRekey(db.store(), { pairs, apply: true, expect: plan.rows }), /blocked/);
+  assert.equal(db.writes.length, 0);
+});
+
+test('two runs: rename one, then the rest merge into it', async () => {
+  const db = aquaFixture();
+  const store = db.store();
+  const first = [AQUA_PAIRS[0]!];
+  const firstPlan = await planRekey(store, first);
+  assert.equal(firstPlan.pairs[0]!.status, 'rename');
+  await runRekey(store, { pairs: first, apply: true, expect: firstPlan.rows });
+  const rest = AQUA_PAIRS.slice(1);
+  const restPlan = await planRekey(store, rest);
+  assert.deepEqual(
+    restPlan.pairs.map(p => p.status),
+    ['merge', 'merge']
+  );
+  await runRekey(store, { pairs: rest, apply: true, expect: restPlan.rows });
+  assert.equal(db.master(AQUA_NEW).slug, 'aqua-aqr-t160fa');
+  assert.equal(db.master('aqua:aqr-t160fabs:unknown').status, 'archived');
+  assert.equal(db.master('aqua:aqr-t160fagg:unknown').status, 'archived');
+});
+
+test('different new keys on one Item still collide on the Item key and the master slug', async () => {
+  const db = new FakeDb();
+  db.addMaster('aqua:aqr-t160faps:unknown', { listings: 1 });
+  db.addMaster('aqua:aqr-t160fabs:unknown', { listings: 1 });
+  const pairs = [
+    { oldKey: 'aqua:aqr-t160faps:unknown', newKey: 'aqua:aqr-t160fa:unknown' },
+    { oldKey: 'aqua:aqr-t160fabs:unknown', newKey: 'aqua:aqr-t160fa:other' },
+  ];
+  const plan = await planRekey(db.store(), pairs);
+  assert.deepEqual(
+    plan.pairs.map(p => p.status),
+    ['blocked', 'blocked']
+  );
+  assert.match(plan.pairs[0]!.reason ?? '', /Item key aqua:aqr-t160fa/);
+  assert.match(plan.pairs[0]!.reason ?? '', /master slug aqua-aqr-t160fa/);
+});
+
+test('validateRekeyPairs accepts a shared new key: the plan decides by what exists', () => {
+  assert.doesNotThrow(() => validateRekeyPairs(AQUA_PAIRS));
+  assert.throws(
+    () => validateRekeyPairs([AQUA_PAIRS[0]!, { ...AQUA_PAIRS[0]!, newKey: 'aqua:x:unknown' }]),
+    /old key repeated/
+  );
+});
