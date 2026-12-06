@@ -71,10 +71,14 @@ test('aluminium, titanium and GPS titles keep their keys', () => {
     ['Apple Watch Series 12 GPS 42mm viền nhôm', 'apple:watch-series-12-42mm:unknown'],
     // GPS + Cellular offers both radios: the base watch, even beside a ceramic word (#1422).
     ['Apple Watch Series 12 GPS + Cellular 42mm Ceramic', 'apple:watch-series-12-42mm:unknown'],
-    // Ceramic and titanium named together state no single case.
+    // A titanium word keeps the previous key: "ceramic back" is a spec phrase of a titanium watch.
     [
       'Apple Watch Series 12 42mm Cellular Titanium Ceramic',
-      'apple:watch-series-12-42mm-cellular:unknown',
+      'apple:watch-series-12-42mm-cellular-titanium:unknown',
+    ],
+    [
+      'Apple Watch Series 10 46mm LTE Titanium mặt lưng ceramic',
+      'apple:watch-series-10-46mm-cellular-titanium:64gb',
     ],
     ['Apple Watch Series 12 42mm Titan Ceramic', 'apple:watch-series-12-42mm:unknown'],
   ];
@@ -93,13 +97,67 @@ test('ceramic is untouched outside the Apple Watch line', () => {
   );
 });
 
+test('an accessory beside a ceramic word is not a ceramic case', () => {
+  const base = 'apple:watch-series-9:unknown';
+  for (const title of [
+    'Apple Watch Series 9 Kính cường lực ceramic',
+    'Apple Watch Series 9 phim dán ceramic',
+    'Apple Watch Series 9 Dây đeo gốm',
+    'Apple Watch Series 9 Ốp gốm',
+    'Apple Watch Series 9 ceramic coating',
+    'Apple Watch Series 9 kính ceramic 9H',
+  ]) {
+    assert.equal(keyOf(title), base, title);
+  }
+  // Series 9 to 11 have no ceramic case: a ceramic back, glass or coating there is not one, and
+  // an aluminium word rules it out on any series.
+  for (const title of [
+    'Apple Watch Series 10 46mm Mặt lưng Ceramic',
+    'Apple Watch Series 10 46mm Ceramic-Shield',
+    'Apple Watch Series 11 42mm Ion-X Ceramic glass',
+    'Apple Watch Series 11 42mm kính Ion-X phủ gốm',
+    'Apple Watch Series 9 45mm nhôm viền đen, mặt lưng gốm',
+    'Apple Watch Series 10 46mm Viền Gốm',
+    'Apple Watch Ceramic Series 5',
+  ]) {
+    assert.doesNotMatch(keyOf(title), /ceramic/, title);
+  }
+  assert.equal(
+    keyOf('Apple Watch Series 12 42mm nhôm mặt lưng gốm'),
+    'apple:watch-series-12-42mm:unknown'
+  );
+  // A band or glass after the case word still describes the watch.
+  assert.equal(
+    keyOf('Apple Watch Series 12 42mm Viền Gốm dây Milan'),
+    'apple:watch-series-12-42mm-ceramic:unknown'
+  );
+  assert.equal(
+    keyOf('Apple Watch Series 12 42mm Vỏ gốm kính sapphire'),
+    'apple:watch-series-12-42mm-ceramic:unknown'
+  );
+});
+
 test('namesCeramicCase reads the case, not the glass', () => {
+  const w = 'Apple Watch Series 12 42mm';
   for (const yes of ['viền gốm', 'Ceramic case', 'CERAMIC', 'vỏ gom', 'Gốm Trắng']) {
-    assert.equal(namesCeramicCase(yes), true, yes);
+    assert.equal(namesCeramicCase(`${w} ${yes}`), true, yes);
   }
-  for (const no of ['Ceramic Shield 2', 'ceramic shield', 'gomi', 'dây gốmx', 'nhôm', '']) {
-    assert.equal(namesCeramicCase(no), false, no);
+  for (const no of [
+    'Ceramic Shield 2',
+    'ceramic shield',
+    'Ceramic-Shield',
+    'gomi',
+    'dây gốmx',
+    'nhôm gốm',
+    'gồm',
+    '',
+  ]) {
+    assert.equal(namesCeramicCase(`${w} ${no}`), false, no);
   }
+  // Only a Series 12 or later: Series 11 and an unnumbered watch have no ceramic case.
+  assert.equal(namesCeramicCase('Apple Watch Series 11 42mm viền gốm'), false);
+  assert.equal(namesCeramicCase('Apple Watch viền gốm'), false);
+  assert.equal(namesCeramicCase('Apple Watch Series 13 46mm viền gốm'), true);
 });
 
 test('the matcher keeps ceramic apart from aluminium and titanium', () => {
@@ -110,7 +168,7 @@ test('the matcher keeps ceramic apart from aluminium and titanium', () => {
   );
   assert.equal(
     readVariantAttributes('Apple Watch Series 12 42mm Cellular Titanium Ceramic').material,
-    null
+    'titanium'
   );
   assert.equal(
     readVariantAttributes('Apple Watch Series 12 GPS + Cellular Ceramic').material,

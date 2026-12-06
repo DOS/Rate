@@ -3849,17 +3849,16 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
   // not a cellular-only one, so a title that names GPS keeps the base key.
   if (/(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text)) return '';
   const cellular = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text);
-  // A ceramic case is its own master (DOS/Rate#3100): "Ceramic Shield" is aluminium glass, and a
-  // title naming ceramic and titanium states no single case.
+  // A ceramic case (Series 12 and later) is its own master (DOS/Rate#3100). "Ceramic Shield",
+  // a ceramic back, a coating, an accessory, or a titanium or aluminium word is not one.
   const ceramic = namesCeramicCase(text);
-  const titanium = namesTitaniumCase(text);
   if (!cellular && !ceramic) return '';
   const parts: string[] = [];
   if (cellular) parts.push('Cellular');
   // A lone "Titanium Case" is often a size phrase or an accessory; Apple sells titanium
   // with cellular, so the case counts only beside it.
-  if (cellular && titanium && !ceramic) parts.push('Titanium');
-  if (ceramic && !titanium) parts.push('Ceramic');
+  if (cellular && namesTitaniumCase(text)) parts.push('Titanium');
+  if (ceramic) parts.push('Ceramic');
   return parts.join(' ');
 }
 
