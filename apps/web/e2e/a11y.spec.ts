@@ -145,3 +145,65 @@ for (const lang of ['vi', 'en'] as const) {
     });
   }
 }
+
+// DOS/Rate#3094: the watchlist repeats three controls for every item, so each carries the
+// item name in its accessible name, and two items never share a name.
+test('watchlist item controls name their item', async ({ page }) => {
+  test.setTimeout(90_000);
+  const messages = JSON.parse(
+    readFileSync(join(__dirname, '../locales/vi.json'), 'utf8')
+  ) as { watchlist: Record<string, string> };
+  const word = (key: string) => messages.watchlist[key] ?? '';
+  const visible: string[] = [
+    word('priceChartLink'),
+    word('viewBestSellersLink').replace(/\s*[\u2192]+\s*$/u, ''),
+    word('removeFromWatchlistBtn'),
+  ];
+  const items = [
+    ['iphone-16-pro-max-256gb', 'iPhone 16 Pro Max 256GB'],
+    ['samsung-galaxy-s25-ultra-256gb', 'Samsung Galaxy S25 Ultra 256GB'],
+  ].map(([slug, name]) => ({
+    slug,
+    name,
+    brand: 'E2E',
+    categoryPath: '/smartphones',
+    thumbnail: null,
+    priceWhenAdded: 1000000,
+    targetPrice: 900000,
+    currency: 'VND',
+    addedAt: new Date().toISOString(),
+  }));
+  await page.addInitScript((value) => {
+    window.localStorage.setItem('rate_price_watchlist_v1', value);
+  }, JSON.stringify(items));
+  await page.goto('/watchlist');
+  await page.waitForLoadState('networkidle');
+  // The cards render after hydration reads localStorage.
+  await expect(
+    page.getByRole('button', { name: word('removeFromWatchlistBtn') })
+  ).toHaveCount(items.length);
+  const names = await page.evaluate((texts) => {
+    const out: Record<string, string[]> = {};
+    for (const el of document.querySelectorAll('a[href], button')) {
+      const own = (el.textContent ?? '')
+        .replace(/\s*[\u2192]+\s*$/u, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!texts.includes(own)) continue;
+      (out[own] ??= []).push(el.getAttribute('aria-label') ?? '');
+    }
+    return out;
+  }, visible);
+  for (const text of visible) {
+    const labels = names[text] ?? [];
+    expect(
+      labels.length,
+      `controls with text "${text}"`
+    ).toBeGreaterThanOrEqual(items.length);
+    for (const label of labels) {
+      expect(label.length).toBeGreaterThan(text.length);
+      expect(label).toContain(text);
+    }
+    expect(new Set(labels).size).toBe(labels.length);
+  }
+});
