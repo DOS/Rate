@@ -660,7 +660,8 @@ const HUAWEI_BRANDLESS_PHONE_RE =
  * the part before it names the product when that part names one itself (#3112). It is not part of
  * GIFT_CUT, which also decides sizes, 5G and phone names, where a " | " or "và" is often a spec.
  */
-const BUNDLE_CUT = /\||(?<![\p{L}\d])(?:và|combo|free|quà)(?![\p{L}\d])/iu;
+const BUNDLE_CUT =
+  /\||,(?!\d)|(?<!\d),| [-–—] (?!\d)|(?<!\d) [-–—] | & |(?<![\p{L}\d])(?:và|combo|free|quà|bonus|gift|with|cùng|với)(?![\p{L}\d])/iu;
 
 const BUNDLE_CUT_ALL = new RegExp(BUNDLE_CUT.source, 'giu');
 
@@ -1058,7 +1059,10 @@ export function detectCategorySlug(
       (namesAppleFamilyOtherThan(own, 'Watch') ||
         PHONE_BRAND_RE.test(own) ||
         HUAWEI_PHONE_RE.test(own) ||
-        brandlessHuaweiPhone(own, t))
+        brandlessHuaweiPhone(own, t) ||
+        // A speaker, router or robot that has no category of its own: the head alone would be
+        // the uncategorised default, and a watch bundled after it does not change that (#3149).
+        namesNonPhoneProduct(own))
     )
       return 'smartphones';
   }
@@ -1071,10 +1075,45 @@ export function detectCategorySlug(
  */
 function bundleHead(own: string, title: string): string {
   // A "combo" that opens the title only labels the pack: the cut is the next separator.
-  const at = Array.from(own.matchAll(BUNDLE_CUT_ALL)).find(m => m.index > 0)?.index ?? -1;
-  if (at <= 0) return own;
-  const head = own.slice(0, at).trim();
-  return namesBundleProduct(head, title) ? head : own;
+  let cut: { index: number; text: string } | undefined;
+  for (const match of own.matchAll(BUNDLE_CUT_ALL)) {
+    if (match.index > 0) {
+      cut = { index: match.index, text: match[0] };
+      break;
+    }
+  }
+  if (!cut) return own;
+  const head = own.slice(0, cut.index).trim();
+  // A tail that names no product ("Vitamin C, Hyaluronic Acid", "Galaxy S24 | Chính hãng") is
+  // a list or a label, not a second product: nothing to cut, the whole title decides (#3149).
+  // Only the start of the tail is read: the second product comes right after the joiner.
+  const tail = own.slice(cut.index + cut.text.length, cut.index + cut.text.length + 120);
+  // The weak joiners (",", " - ", " & ", "with", "cùng", "với") also separate ingredients and
+  // spec lists ("Vitamin C, Hyaluronic Acid"), so they cut only before a device.
+  const weak = /^(?:,| [-–—] | & |with|cùng|với)$/iu.test(cut.text);
+  const tailNamed = weak ? namesDevice(tail) : namesProduct(tail);
+  return tailNamed && namesBundleProduct(head, title) ? head : own;
+}
+
+const DEVICE_CATEGORIES: ReadonlySet<CanonicalCategorySlug> = new Set([
+  'smartphones',
+  'tablets',
+  'laptops',
+  'smartwatches',
+  'earbuds',
+  'tvs',
+  'monitors',
+  'cameras',
+]);
+
+/** True when the text names an Apple family, a phone brand or a device category (#3149). */
+function namesDevice(text: string): boolean {
+  const category = categorySlugOf(text.toLowerCase());
+  return (
+    APPLE_FAMILIES.some(([family]) => family.test(text)) ||
+    PHONE_BRAND_RE.test(text) ||
+    (category !== null && DEVICE_CATEGORIES.has(category))
+  );
 }
 
 /** A phone model token: letters glued to digits ("s24", "x8", "reno12") or two digits ("14t"). */
@@ -1093,8 +1132,21 @@ function namesBundleProduct(head: string, title: string): boolean {
     APPLE_FAMILIES.some(([family]) => family.test(head)) ||
     HUAWEI_PHONE_RE.test(head) ||
     brandlessHuaweiPhone(head, title) ||
+    namesNonPhoneProduct(head) ||
     (PHONE_BRAND_RE.test(head) && PHONE_MODEL_TOKEN_RE.test(head))
   );
+}
+
+/**
+ * True when the part opens with a non-phone product, also behind a maker's name ("Xiaomi Loa
+ * Bluetooth", "Samsung Soundbar"), or names a named appliance or band (#3149).
+ */
+function namesNonPhoneProduct(part: string): boolean {
+  const rest = part.replace(
+    /^\s*(?:xiaomi|redmi|poco|mi|samsung|oppo|vivo|realme|honor|huawei|nokia|motorola)\s+/iu,
+    ''
+  );
+  return NON_PHONE_OPENING_RE.test(rest) || NON_PHONE_PRODUCT_RE.test(part);
 }
 
 /** A Huawei phone title without the brand, in a title that names Huawei elsewhere (#3112). */
@@ -1188,7 +1240,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'laptops';
   }
   if (
-    /\bipad\b|galaxy\s*tab|samsung\s{1,2}tab(?![a-z])|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad(?![a-z])|\bmi\s*pad\b|(?<![a-z])(?:huawei)?mate(?:pad|\s{1,2}pad(?![a-z]))|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
+    /\bipad\b|galaxy\s*tab|samsung\s{1,2}tab(?:[sa]\d{1,2}(?![a-z\d])|(?![a-z]))|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad(?![a-z])|\bmi\s*pad\b|(?<![a-z])(?:huawei)?mate(?:pad|\s{1,2}pad(?![a-z]))|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
       t
     )
   ) {
