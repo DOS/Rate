@@ -10,9 +10,11 @@ import {
 } from '@/lib/seo';
 import {
   buildOgTruthCardElement,
+  isGenericOgBrandPlaceholder,
   renderOgTruthCardPng,
   resolveOgEntityType,
   resolveOgOrganizationCategoryLabel,
+  resolveOgPlaceOrServiceCategoryLabel,
   type ComboTruthCardData,
   type ProductTruthCardData,
   type VersusTruthCardData,
@@ -936,6 +938,233 @@ async function main() {
         resolveOgOrganizationCategoryLabel('/banks', locale)
       ),
       `bankOrgProductCard(${locale}) must show localized banks organization label`
+    );
+  }
+
+  // Brandless place and service OG cards must never show the raw English INDEPENDENT eyebrow (#3003).
+  assert.equal(isGenericOgBrandPlaceholder('Independent'), true);
+  assert.equal(isGenericOgBrandPlaceholder('  INDEPENDENT  '), true);
+  assert.equal(isGenericOgBrandPlaceholder('Độc lập'), true);
+  assert.equal(isGenericOgBrandPlaceholder('Nezávislé'), true);
+  assert.equal(isGenericOgBrandPlaceholder(''), true);
+  assert.equal(isGenericOgBrandPlaceholder(null), true);
+  assert.equal(isGenericOgBrandPlaceholder('Highlands Coffee'), false);
+  assert.equal(isGenericOgBrandPlaceholder('Vinhomes'), false);
+
+  assert.equal(
+    resolveOgPlaceOrServiceCategoryLabel('/cafes', 'vi'),
+    'quán cà phê'
+  );
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/cafes', 'en'), 'cafe');
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/cafes', 'cs'), 'kavárna');
+  assert.equal(
+    resolveOgPlaceOrServiceCategoryLabel('/vps-hosting', 'cs'),
+    'VPS a hosting'
+  );
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('constructor', 'en'), '');
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('__proto__', 'vi'), '');
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/unknown-slug', 'en'), '');
+
+  const expectedCafeEyebrow = {
+    vi: 'QUÁN CÀ PHÊ',
+    en: 'CAFE',
+    cs: 'KAVÁRNA',
+  } as const;
+  const expectedVpsEyebrow = {
+    vi: 'VPS &amp; HOSTING',
+    en: 'VPS &amp; HOSTING',
+    cs: 'VPS A HOSTING',
+  } as const;
+
+  for (const placeholderBrand of [
+    'Independent',
+    'Độc lập',
+    'Nezávislé',
+    '',
+    null as unknown as string,
+  ]) {
+    const brandlessCafeCard: ProductTruthCardData = {
+      type: 'product',
+      slug: 'lac-coffee-hcm-q7-cf5942be47ba',
+      categoryPath: '/cafes',
+      entityType: 'place',
+      name: 'Lac Coffee',
+      brand: placeholderBrand,
+      minPriceVnd: 0,
+      maxPriceVnd: 0,
+      sellerCount: 0,
+      userScore5: 4.6,
+      expertScore10: null,
+      authenticReviews: 24,
+      filteredReviews: 2,
+      radarKind: 'verified',
+      savingsPct: 0,
+      fakeMarkupPct: 0,
+      hasFakeSaleTrap: false,
+    };
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const format of ['og', 'social'] as const) {
+        const cafeHtml = renderToStaticMarkup(
+          buildOgTruthCardElement(brandlessCafeCard, format, locale)
+        );
+        assert.equal(
+          cafeHtml.includes('>INDEPENDENT<'),
+          false,
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not render INDEPENDENT eyebrow`
+        );
+        assert.equal(
+          cafeHtml.includes('>ĐỘC LẬP<'),
+          false,
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not render ĐỘC LẬP eyebrow`
+        );
+        assert.equal(
+          cafeHtml.includes('>NEZÁVISLÉ<'),
+          false,
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not render NEZÁVISLÉ eyebrow`
+        );
+        if (locale !== 'en') {
+          assert.equal(
+            cafeHtml.toLowerCase().includes('independent'),
+            false,
+            `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not contain raw English "independent"`
+          );
+        }
+        assert.ok(
+          cafeHtml.includes(`>${expectedCafeEyebrow[locale]}<`),
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must show localized category eyebrow "${expectedCafeEyebrow[locale]}"`
+        );
+      }
+    }
+  }
+
+  // Unknown-category brandless place omits the eyebrow completely rather than printing INDEPENDENT.
+  const unknownCategoryPlaceCard: ProductTruthCardData = {
+    type: 'product',
+    slug: 'place-vn-340d434662cd',
+    categoryPath: '/custom-place',
+    entityType: 'place',
+    name: 'Local Spot',
+    brand: 'Independent',
+    minPriceVnd: 0,
+    maxPriceVnd: 0,
+    sellerCount: 0,
+    userScore5: 4.4,
+    expertScore10: null,
+    authenticReviews: 12,
+    filteredReviews: 0,
+    radarKind: 'verified',
+    savingsPct: 0,
+    fakeMarkupPct: 0,
+    hasFakeSaleTrap: false,
+  };
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const unknownHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(unknownCategoryPlaceCard, 'og', locale)
+    );
+    assert.equal(
+      unknownHtml.includes('>INDEPENDENT<'),
+      false,
+      `unknownCategoryPlaceCard(${locale}) must not render INDEPENDENT eyebrow`
+    );
+    assert.equal(
+      unknownHtml.includes('color:#FF2E29'),
+      false,
+      `unknownCategoryPlaceCard(${locale}) must omit eyebrow when category label is unavailable`
+    );
+    if (locale !== 'en') {
+      assert.equal(
+        unknownHtml.toLowerCase().includes('independent'),
+        false,
+        `unknownCategoryPlaceCard(${locale}) must not contain raw English "independent"`
+      );
+    }
+  }
+
+  // Brandless service card uses localized service category eyebrow and never INDEPENDENT.
+  const brandlessServiceCard: ProductTruthCardData = {
+    type: 'product',
+    slug: 'sample-vps-plan',
+    categoryPath: '/vps-hosting',
+    entityType: 'service',
+    name: 'Cloud NVMe 4GB',
+    brand: 'Independent',
+    minPriceVnd: 0,
+    maxPriceVnd: 0,
+    sellerCount: 0,
+    userScore5: 4.5,
+    expertScore10: null,
+    authenticReviews: 18,
+    filteredReviews: 1,
+    radarKind: 'verified',
+    savingsPct: 0,
+    fakeMarkupPct: 0,
+    hasFakeSaleTrap: false,
+  };
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const svcHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(brandlessServiceCard, 'og', locale)
+    );
+    assert.equal(
+      svcHtml.includes('>INDEPENDENT<'),
+      false,
+      `brandlessServiceCard(${locale}) must not render INDEPENDENT eyebrow`
+    );
+    assert.ok(
+      svcHtml.includes(`>${expectedVpsEyebrow[locale]}<`),
+      `brandlessServiceCard(${locale}) must show localized service category eyebrow`
+    );
+  }
+
+  // Brandless place versus card uses localized category eyebrow instead of INDEPENDENT.
+  const brandlessCafeVersus: VersusTruthCardData = {
+    type: 'versus',
+    versusSlug: 'cafe-a-vs-cafe-b',
+    itemA: {
+      slug: 'cafe-a',
+      categoryPath: '/cafes',
+      entityType: 'place',
+      name: 'Cafe A',
+      brand: 'Independent',
+      score5: 4.7,
+      minPriceVnd: 0,
+      sellerCount: 0,
+      criterionWins: 3,
+      authenticReviews: 20,
+    },
+    itemB: {
+      slug: 'cafe-b',
+      categoryPath: '/custom-place',
+      entityType: 'place',
+      name: 'Place B',
+      brand: 'Independent',
+      score5: 4.5,
+      minPriceVnd: 0,
+      sellerCount: 0,
+      criterionWins: 1,
+      authenticReviews: 15,
+    },
+    winnerSide: 'A',
+    scoreDelta: '0.2',
+  };
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const versusPlaceHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(brandlessCafeVersus, 'og', locale)
+    );
+    assert.equal(
+      versusPlaceHtml.includes('>INDEPENDENT<'),
+      false,
+      `brandlessCafeVersus(${locale}) must not render INDEPENDENT side eyebrow`
+    );
+    assert.ok(
+      versusPlaceHtml.includes(`>${expectedCafeEyebrow[locale]}<`),
+      `brandlessCafeVersus(${locale}) must show localized cafe side eyebrow`
+    );
+    const fallbackPlace =
+      locale === 'en' ? 'PLACE' : locale === 'cs' ? 'MÍSTO' : 'ĐỊA ĐIỂM';
+    assert.ok(
+      versusPlaceHtml.includes(`>${fallbackPlace}<`),
+      `brandlessCafeVersus(${locale}) must fall back to localized place label when category is unknown`
     );
   }
 

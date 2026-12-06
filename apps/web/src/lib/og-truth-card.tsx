@@ -46,6 +46,7 @@ import {
   isServiceCategorySlug,
   resolveListingPriceCurrency,
 } from './rate-domain-core';
+import { formatPlaceKindLabel } from './place-details';
 
 const TOTAL_TRACKED_PLATFORMS = 22;
 
@@ -149,6 +150,76 @@ export function resolveOgOrganizationCategoryLabel(
     : locale === 'cs'
       ? 'Ověřená organizace'
       : 'Tổ chức đã kiểm chứng';
+}
+
+const GENERIC_STANDALONE_BRAND_TOKENS: ReadonlySet<string> = new Set([
+  'independent',
+  'độc lập',
+  'doc lap',
+  'nezávislé',
+  'nezavisle',
+]);
+
+/**
+ * True when a stored brand is empty or a generic standalone-place placeholder
+ * such as `Independent` / `Độc lập` / `Nezávislé` (DOS/Rate#3003).
+ */
+export function isGenericOgBrandPlaceholder(brand: unknown): boolean {
+  if (typeof brand !== 'string') return true;
+  const normalized = brand
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return !normalized || GENERIC_STANDALONE_BRAND_TOKENS.has(normalized);
+}
+
+const OG_SERVICE_CATEGORY_LABELS: Readonly<
+  Record<string, Readonly<Record<OgTruthCardLocale, string>>>
+> = {
+  'bank-savings': {
+    vi: 'Tiết kiệm ngân hàng',
+    en: 'Bank savings',
+    cs: 'Spoření v bankách',
+  },
+  'internet-telecom': {
+    vi: 'Internet & viễn thông',
+    en: 'Internet & telecom',
+    cs: 'Internet a telekom',
+  },
+  'credit-cards': {
+    vi: 'Thẻ tín dụng',
+    en: 'Credit card',
+    cs: 'Kreditní karta',
+  },
+  'vps-hosting': {
+    vi: 'VPS & hosting',
+    en: 'VPS & hosting',
+    cs: 'VPS a hosting',
+  },
+};
+
+/**
+ * Localized category eyebrow fallback for a brandless place or service card
+ * (DOS/Rate#3003). Returns an empty string when the category slug is unknown so
+ * the caller can omit the eyebrow cleanly.
+ */
+export function resolveOgPlaceOrServiceCategoryLabel(
+  categoryPathOrSlug: string | null | undefined,
+  locale: OgTruthCardLocale
+): string {
+  const catSlug =
+    typeof categoryPathOrSlug === 'string'
+      ? (categoryPathOrSlug.replace(/^\/+/, '').split('/')[0]?.toLowerCase() ??
+        '')
+      : '';
+  if (!catSlug) return '';
+  const placeKind = formatPlaceKindLabel(catSlug, locale);
+  if (placeKind) return placeKind;
+  if (Object.hasOwn(OG_SERVICE_CATEGORY_LABELS, catSlug)) {
+    return OG_SERVICE_CATEGORY_LABELS[catSlug]![locale];
+  }
+  return '';
 }
 
 export interface ProductTruthCardData {
@@ -1259,20 +1330,33 @@ function renderProductCardElement(
   const isService = entityType === 'service';
   const isNonRetail = isOrganization || isPlace || isService;
 
-  const safeBrand = sanitizeOgCardText(
-    typeof data.brand === 'string' ? data.brand.toUpperCase() : '',
-    40
-  );
+  const rawBrand =
+    isNonRetail && isGenericOgBrandPlaceholder(data.brand)
+      ? ''
+      : typeof data.brand === 'string'
+        ? data.brand
+        : '';
+  const safeBrand = sanitizeOgCardText(rawBrand.toUpperCase(), 40);
   const safeName = sanitizeOgCardText(data.name, isPortrait ? 90 : 72);
   const orgCategoryLabel = resolveOgOrganizationCategoryLabel(
     data.categoryPath,
     locale
   );
+  const placeOrServiceCategoryLabel =
+    isPlace || isService
+      ? resolveOgPlaceOrServiceCategoryLabel(data.categoryPath, locale)
+      : '';
   const eyebrowLabel = isOrganization
     ? safeBrand && safeBrand !== safeName.toUpperCase()
       ? safeBrand
       : sanitizeOgCardText(orgCategoryLabel.toUpperCase(), 40)
-    : safeBrand;
+    : isPlace || isService
+      ? safeBrand && safeBrand !== safeName.toUpperCase()
+        ? safeBrand
+        : placeOrServiceCategoryLabel
+          ? sanitizeOgCardText(placeOrServiceCategoryLabel.toUpperCase(), 40)
+          : ''
+      : safeBrand;
 
   const safeStores = Math.min(
     TOTAL_TRACKED_PLATFORMS,
@@ -1682,16 +1766,30 @@ function renderVersusSideBox(params: {
     params.locale
   );
 
+  const rawSideBrand =
+    isNonRetail && isGenericOgBrandPlaceholder(params.side.brand)
+      ? ''
+      : typeof params.side.brand === 'string'
+        ? params.side.brand.trim()
+        : '';
+  const placeOrServiceCategoryLabel =
+    isPlace || isService
+      ? resolveOgPlaceOrServiceCategoryLabel(
+          params.side.categoryPath,
+          params.locale
+        )
+      : '';
   const sideEyebrow = sanitizeOgCardText(
     (
-      params.side.brand ||
+      rawSideBrand ||
       (isOrganization
         ? orgCategoryLabel
-        : isPlace
-          ? copy.versusFallbackPlace
-          : isService
-            ? copy.versusFallbackService
-            : 'DEVICE')
+        : placeOrServiceCategoryLabel ||
+          (isPlace
+            ? copy.versusFallbackPlace
+            : isService
+              ? copy.versusFallbackService
+              : 'DEVICE'))
     ).toUpperCase(),
     32
   );
