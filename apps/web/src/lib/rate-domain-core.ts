@@ -1214,7 +1214,9 @@ export function sizedStoreImageUrl(
     return parsed.toString();
   }
   if (parsed.hostname === 'cdn2.cellphones.com.vn') {
-    const m = /^\/(?:\d+x\d*\/)?(media\/.+)$/.exec(parsed.pathname);
+    // `/x/media/catalog/product/<f>` is the full-size path the CDN serves since it moved the files
+    // (DOS/Rate#3163); `/x/media//<f>` (the og:image spelling) is dead and is never sized.
+    const m = /^\/(?:\d+x\d*\/|x\/)?(media\/(?!\/).+)$/.exec(parsed.pathname);
     if (!m) return url;
     parsed.pathname = `/${w}x/${m[1]}`;
     return parsed.toString();

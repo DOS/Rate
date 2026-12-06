@@ -1,12 +1,13 @@
 /**
- * Rewrites dead cellphones.com.vn image paths in master and listing pictures
+ * Rewrites dead cellphones.com.vn image paths in master, Item and listing pictures
  * (DOS/Rate#3163, root cause of DOS/Rate#3159).
  *
  * cellphones.com.vn moved its image files from `/media/catalog/product/<file>` to
  * `/x/media/catalog/product/<file>`. A stored URL on the old path answers 404, and so does the
  * `/x/media//<file>` spelling the product page's og:image uses (double slash). The job rewrites both
  * dead shapes to `https://cdn2.cellphones.com.vn/x/media/catalog/product/<file>` in
- * `master_products.thumbnail`, `master_products.images` and `products.images`.
+ * `master_products.thumbnail`, `master_products.images`, `items.thumbnail`, `items.images` and
+ * `products.images`.
  *
  * - A URL is rewritten only when the old one does not probe as a working image and the new one probes
  *   as one (HTTP 200 and an image content type). When both fail (or the new one answers anything but
@@ -17,7 +18,7 @@
  *   exactly one row, so a row edited since the read stops the run (and says how many were written).
  * - Dry run is the default and prints counts per table: rows with a cellphones URL, rows to write,
  *   URLs rewritten, URLs left alone and why. `--apply --expect <n>`: n is the number of rows written
- *   (masters plus listings); the job stops before any write unless it matches.
+ *   (masters, Items and listings); the job stops before any write unless it matches.
  * - Before the first write the job writes a JSON snapshot (`<dir>/rewrite-cellphones-image-path-<timestamp>.json`,
  *   default dir `purge-backup`, `--snapshot-dir` overrides), reads it back and compares it; when it
  *   cannot be written and verified nothing is changed.
@@ -61,8 +62,17 @@ const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const FILE_PATH_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._%-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._%-]*)*$/;
 
-export type Table = 'master_products' | 'products';
-const TABLES: readonly Table[] = ['master_products', 'products'];
+export type Table = 'master_products' | 'items' | 'products';
+const TABLES: readonly Table[] = ['master_products', 'items', 'products'];
+/** Masters and Items hold a thumbnail next to the image list; listings hold the list only. */
+const hasThumbnail = (table: Table): boolean => table !== 'products';
+const columnsOf = (table: Table): string =>
+  hasThumbnail(table) ? 'id, images, thumbnail' : 'id, images';
+const emptyCounts = (): Record<Table, TableCounts> => ({
+  master_products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+  items: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+  products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
+});
 
 /* -------------------------------------------------------------------------- */
 /* The rewrite rule                                                            */
@@ -86,6 +96,8 @@ export function rewriteCellphonesUrl(raw: string): string | null {
   if (u.username !== '' || u.password !== '' || u.port !== '' || u.search !== '' || u.hash !== '') {
     return null;
   }
+  // A bare trailing `?` or `#` leaves search and hash empty but is still not the file's URL.
+  if (raw.includes('?') || raw.includes('#')) return null;
   // The raw string must be the URL the parser reads: no percent-escaped dots, no mixed-case host.
   if (raw !== u.href) return null;
   let file: string | null = null;
@@ -97,6 +109,10 @@ export function rewriteCellphonesUrl(raw: string): string | null {
   if (file.split('/').some(seg => seg === '.' || seg === '..' || seg.includes('..'))) return null;
   return `${NEW_PREFIX}${file}`;
 }
+
+/** A URL on one of the two dead shapes, whether or not the file name is one the rule can rewrite. */
+const DEAD_SHAPE_RE =
+  /^https:\/\/cdn2\.cellphones\.com\.vn\/(?:media\/catalog\/product\/|x\/media\/\/)/;
 
 /* -------------------------------------------------------------------------- */
 /* Guards                                                                      */
@@ -212,10 +228,24 @@ function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: stri
   return { data: data === undefined ? null : data, errorMessage };
 }
 
-/** A Postgres text[] literal for `eq` on an array column; the URLs it quotes hold no quote or backslash. */
+/**
+ * Whether a URL can be carried by the array guard and by the snapshot: 1 to 500 characters, no
+ * whitespace, control character, quote, backslash, brace or comma. The plan, the guard and the snapshot
+ * parser all use this one rule, so a planned row is always one apply can write and revert can read.
+ */
+export function isCarriableUrl(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_URL_LENGTH &&
+    !/[\p{Cc}\s"\\{},]/u.test(value)
+  );
+}
+
+/** A Postgres text[] literal for `eq` on an array column; only carriable URLs go into it. */
 export function pgTextArrayLiteral(values: readonly string[]): string {
   for (const v of values) {
-    if (/["\\{},\p{Cc}]/u.test(v))
+    if (!isCarriableUrl(v))
       throw new Error('an image URL has a character an array guard cannot carry');
   }
   return `{${values.map(v => `"${v}"`).join(',')}}`;
@@ -358,6 +388,8 @@ interface SourceRow {
   readonly id: string;
   readonly images: string[];
   readonly thumbnail: string | null;
+  /** False when the images column held something the guard cannot carry (not a list of strings, over 200). */
+  readonly whole: boolean;
 }
 
 function toSourceRow(table: Table, raw: unknown): SourceRow | null {
@@ -368,20 +400,26 @@ function toSourceRow(table: Table, raw: unknown): SourceRow | null {
   const elements = denseArrayElements(rawImages);
   const images = elements.filter((x): x is string => typeof x === 'string');
   const whole =
-    !Array.isArray(rawImages) ||
-    (elements.length === rawImages.length && images.length === elements.length);
-  const thumb = table === 'master_products' ? ownProp(raw, 'thumbnail') : null;
+    rawImages === null ||
+    rawImages === undefined ||
+    (Array.isArray(rawImages) &&
+      rawImages.length <= MAX_ARRAY_ITEMS &&
+      elements.length === rawImages.length &&
+      images.length === elements.length);
+  const thumb = hasThumbnail(table) ? ownProp(raw, 'thumbnail') : null;
   return {
     table,
     id,
     images: whole ? images : [],
+    whole,
     thumbnail: typeof thumb === 'string' && thumb.length > 0 ? thumb : null,
   };
 }
 
 async function readAllRows(supabase: unknown, table: Table): Promise<SourceRow[]> {
-  const columns = table === 'master_products' ? 'id, images, thumbnail' : 'id, images';
+  const columns = columnsOf(table);
   const out: SourceRow[] = [];
+  const seen = new Set<string>();
   for (let from = 0; ; from += PAGE_SIZE) {
     let q: unknown = callClientMethod(callClientMethod(supabase, 'from', table), 'select', columns);
     q = callClientMethod(q, 'order', 'id');
@@ -391,7 +429,11 @@ async function readAllRows(supabase: unknown, table: Table): Promise<SourceRow[]
     const rows = denseArrayElements(data, PAGE_SIZE);
     for (const raw of rows) {
       const row = toSourceRow(table, raw);
-      if (row) out.push(row);
+      // Offset paging can return a row twice when a row is inserted meanwhile: keep the first.
+      if (row && !seen.has(row.id)) {
+        seen.add(row.id);
+        out.push(row);
+      }
     }
     if (out.length > MAX_ROWS) throw new Error(`${table} has more than ${MAX_ROWS} rows`);
     if (rows.length < PAGE_SIZE) return out;
@@ -458,25 +500,41 @@ export async function planRewrite(
     }
   }
   const decisions = await decideUrls(candidates, probe);
-  const counts: Record<Table, TableCounts> = {
-    master_products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
-    products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
-  };
+  const counts = emptyCounts();
   const changes: RowChange[] = [];
   const left: LeftAlone[] = [];
   const mapUrl = (r: SourceRow, url: string): string => {
     const d = decisions.get(url);
-    if (d === undefined) return url;
+    if (d === undefined) {
+      if (DEAD_SHAPE_RE.test(url)) {
+        left.push({
+          table: r.table,
+          id: r.id,
+          url,
+          reason: 'dead shape, but the file name is not in the set the rule rewrites',
+        });
+      }
+      return url;
+    }
     if ('to' in d) return d.to;
     left.push({ table: r.table, id: r.id, url, reason: d.reason });
     return url;
   };
   for (const r of rows) {
     counts[r.table].scanned += 1;
-    const hasDead = [...r.images, ...(r.thumbnail ? [r.thumbnail] : [])].some(u =>
-      candidates.has(u)
-    );
-    if (hasDead) counts[r.table].withDeadShape += 1;
+    const urls = [...r.images, ...(r.thumbnail ? [r.thumbnail] : [])];
+    if (urls.some(u => DEAD_SHAPE_RE.test(u))) counts[r.table].withDeadShape += 1;
+    if (!r.whole) {
+      if (r.thumbnail !== null && DEAD_SHAPE_RE.test(r.thumbnail)) {
+        left.push({
+          table: r.table,
+          id: r.id,
+          url: r.thumbnail,
+          reason: 'the images column is not a plain list of at most 200 strings: row left alone',
+        });
+      }
+      continue;
+    }
     const mapped = r.images.map(u => mapUrl(r, u));
     const rewrittenImages = mapped.filter((u, i) => u !== r.images[i]).length;
     // The list is deduplicated only when a rewrite happened in it (two shapes of one file collapse).
@@ -485,15 +543,30 @@ export async function planRewrite(
     const newThumb = r.thumbnail === null ? null : mapUrl(r, r.thumbnail);
     const thumbChanged = r.thumbnail !== null && newThumb !== r.thumbnail;
     if (!imagesChanged && !thumbChanged) continue;
-    const urlsChanged = rewrittenImages + (thumbChanged ? 1 : 0);
-    changes.push({
+    const change: RowChange = {
       table: r.table,
       id: r.id,
       ...(imagesChanged ? { images: { from: r.images, to: newImages } } : {}),
       ...(thumbChanged ? { thumbnail: { from: r.thumbnail!, to: newThumb! } } : {}),
-    });
+    };
+    // A row apply could not write, or revert could not read back, is never planned.
+    const carried = [
+      ...(change.images ? [...change.images.from, ...change.images.to] : []),
+      ...(change.thumbnail ? [change.thumbnail.from, change.thumbnail.to] : []),
+    ];
+    if (!carried.every(isCarriableUrl)) {
+      left.push({
+        table: r.table,
+        id: r.id,
+        url: '',
+        reason:
+          'the row holds a URL the array guard or the snapshot cannot carry (space, comma, quote, brace, over 500 characters): row left alone',
+      });
+      continue;
+    }
+    changes.push(change);
     counts[r.table].rows += 1;
-    counts[r.table].urls += urlsChanged;
+    counts[r.table].urls += rewrittenImages + (thumbChanged ? 1 : 0);
   }
   return { changes, left, counts };
 }
@@ -535,14 +608,7 @@ export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): Sn
 }
 
 function readUrl(raw: unknown, where: string): string {
-  if (
-    typeof raw !== 'string' ||
-    raw === '' ||
-    raw.length > MAX_URL_LENGTH ||
-    /[\p{Cc}\s"\\{},]/u.test(raw)
-  ) {
-    throw new Error(`${where} has an unusable URL`);
-  }
+  if (!isCarriableUrl(raw)) throw new Error(`${where} has an unusable URL`);
   return raw;
 }
 
@@ -578,7 +644,7 @@ export function parseSnapshot(text: string): RowChange[] {
     const where = `snapshot row ${i + 1}`;
     if (!isPlainRecord(raw)) throw new Error(`${where} is not an object`);
     const table = readOwnString(raw, 'table');
-    if (table !== 'master_products' && table !== 'products') {
+    if (table !== 'master_products' && table !== 'items' && table !== 'products') {
       throw new Error(`${where} has an unknown table`);
     }
     const id = readOwnString(raw, 'id');
@@ -603,7 +669,7 @@ export function parseSnapshot(text: string): RowChange[] {
     }
     let thumbnail: RowChange['thumbnail'];
     if (rawThumb !== undefined) {
-      if (table !== 'master_products') throw new Error(`${where} has a thumbnail on a listing`);
+      if (!hasThumbnail(table)) throw new Error(`${where} has a thumbnail on a listing`);
       if (!isPlainRecord(rawThumb)) throw new Error(`${where} thumbnail is not an object`);
       const from = readUrl(ownProp(rawThumb, 'from'), `${where} thumbnail.from`);
       const to = readUrl(ownProp(rawThumb, 'to'), `${where} thumbnail.to`);
@@ -626,14 +692,11 @@ export async function planRevert(
   supabase: RateSupabaseClient,
   rows: readonly RowChange[]
 ): Promise<RewritePlan> {
-  const counts: Record<Table, TableCounts> = {
-    master_products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
-    products: { scanned: 0, withDeadShape: 0, rows: 0, urls: 0 },
-  };
+  const counts = emptyCounts();
   const current = new Map<string, SourceRow>();
   for (const table of TABLES) {
     const ids = rows.filter(r => r.table === table).map(r => r.id);
-    const columns = table === 'master_products' ? 'id, images, thumbnail' : 'id, images';
+    const columns = columnsOf(table);
     for (let i = 0; i < ids.length; i += IN_CHUNK) {
       let q: unknown = callClientMethod(
         callClientMethod(supabase, 'from', table),
@@ -769,7 +832,10 @@ export async function rewriteCellphonesImagePathWith(
   }
   if (!args.apply || plan.changes.length === 0) return { plan, written: 0, snapshotPath: null };
 
-  const snapshotPath = await writeSnapshot(buildSnapshot(plan));
+  // The snapshot must read back through the revert's own parser, or nothing is written.
+  const snapshot = buildSnapshot(plan);
+  parseSnapshot(JSON.stringify(snapshot));
+  const snapshotPath = await writeSnapshot(snapshot);
   logger.info('rewrite.snapshot', `Snapshot written: ${snapshotPath}`);
   let written = 0;
   for (const c of plan.changes) {
