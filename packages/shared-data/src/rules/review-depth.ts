@@ -80,11 +80,11 @@ export const REVIEW_PLATFORM_LABEL_RE =
   /^(?:cực\s*k[ìỳ]\s*hài\s*lòng|rất\s*hài\s*lòng|hài\s*lòng|bình\s*thường|không\s*hài\s*lòng|rất\s*không\s*hài\s*lòng|tuyệt\s*vời|tốt|khá|tệ|rất\s*tệ)$/iu;
 
 /** Length thresholds, in characters, for a text that names the product. */
-export const REVIEW_DEPTH_LENGTH = {
+export const REVIEW_DEPTH_LENGTH = Object.freeze({
   specificShort: 30,
   detailed: 90,
   expert: 240,
-} as const;
+} as const);
 
 /** A run of the same word or phrase this long or longer is padding. */
 const PADDING_RUN = 3;
@@ -108,10 +108,99 @@ export interface ReviewDepthInput {
   flagCategory?: unknown;
 }
 
+// Unpaired UTF-16 surrogate halves (rejected by PostgreSQL JSONB/UTF-8).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnValue(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function denseOwnElements(value: unknown): unknown[] {
+  if (!safeIsArray(value)) return [];
+  let length: number;
+  try {
+    length = value.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const result: unknown[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      appendItem(result, value[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return result;
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
 // The rules import check reads a quote after `export` as a module path, so
 // the exported functions start with these helpers.
-function asInput(input: unknown): ReviewDepthInput {
-  return input && typeof input === 'object' ? (input as ReviewDepthInput) : {};
+function asInput(input: unknown): Record<string, unknown> {
+  return isPlainRecord(input) ? input : {};
 }
 
 function isText(value: unknown): value is string {
@@ -119,14 +208,16 @@ function isText(value: unknown): value is string {
 }
 
 function text(value: unknown): string {
-  return typeof value === 'string' ? value.normalize('NFC').trim() : '';
+  return typeof value === 'string'
+    ? stripLoneSurrogates(value).normalize('NFC').trim()
+    : '';
 }
 
 function pointText(point: unknown): string {
   if (typeof point === 'string') return text(point);
-  if (!point || typeof point !== 'object') return '';
-  const p = point as { body?: unknown; method?: unknown };
-  return p.method === 'ai' ? '' : text(p.body);
+  if (!isPlainRecord(point)) return '';
+  if (safeOwnValue(point, 'method') === 'ai') return '';
+  return text(safeOwnValue(point, 'body'));
 }
 
 /** The review's whole text, one part per line, in a fixed order. */
@@ -134,13 +225,17 @@ export function reviewDepthText(input: ReviewDepthInput): string {
   return reviewParts(asInput(input)).join(PART_SEPARATOR);
 }
 
-function reviewParts(safe: ReviewDepthInput): string[] {
-  const points = Array.isArray(safe.points) ? safe.points : [];
-  return [
-    text(safe.comment),
-    text(safe.verdict),
-    ...points.map(pointText),
-  ].filter((part) => part.length > 0);
+function reviewParts(safe: Record<string, unknown>): string[] {
+  const parts: string[] = [];
+  const comment = text(safeOwnValue(safe, 'comment'));
+  if (comment.length > 0) appendItem(parts, comment);
+  const verdict = text(safeOwnValue(safe, 'verdict'));
+  if (verdict.length > 0) appendItem(parts, verdict);
+  for (const point of denseOwnElements(safeOwnValue(safe, 'points'))) {
+    const line = pointText(point);
+    if (line.length > 0) appendItem(parts, line);
+  }
+  return parts;
 }
 
 const words = (clause: string): string[] =>
@@ -154,10 +249,12 @@ const words = (clause: string): string[] =>
  */
 export function reviewPaddingLength(textValue: string): number {
   if (!isText(textValue) || textValue.length === 0) return 0;
+  const cleaned = stripLoneSurrogates(textValue);
+  if (cleaned.length === 0) return 0;
   let padding = 0;
   const seen = new Set<string>();
   // Each clause with the punctuation and spaces after it.
-  for (const [whole, clause = ''] of textValue.matchAll(
+  for (const [whole, clause = ''] of cleaned.matchAll(
     /([^.!?;,\n]*)([.!?;,\n]+\s*|$)/gu
   )) {
     const tokens = words(clause);
@@ -211,13 +308,15 @@ export function reviewDepth(input: ReviewDepthInput): ReviewDepth {
     .trim();
   if (cleanText.length === 0) return 'stars_only';
   if (REVIEW_PLATFORM_LABEL_RE.test(cleanText)) return 'platform_label';
-  if (safe.flagCategory === 'low_value_coin_spam') return 'filler';
+  if (safeOwnValue(safe, 'flagCategory') === 'low_value_coin_spam') {
+    return 'filler';
+  }
   // Each part is matched alone: a number ending one part and a unit starting
   // the next ("Đặt 2" and "gọn nhẹ") are not a measurement.
   const hasProduct = parts.some((part) => REVIEW_PRODUCT_ASPECT_RE.test(part));
-  const length = cleanText.length - reviewPaddingLength(cleanText);
+  const length = Math.max(0, cleanText.length - reviewPaddingLength(cleanText));
   if (
-    safe.reviewerType === 'expert' ||
+    safeOwnValue(safe, 'reviewerType') === 'expert' ||
     parts.some((part) => REVIEW_TECH_MEASURE_RE.test(part)) ||
     (length >= REVIEW_DEPTH_LENGTH.specificShort &&
       parts.some((part) => REVIEW_BATTERY_MEASURE_RE.test(part))) ||

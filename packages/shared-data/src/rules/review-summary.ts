@@ -63,11 +63,22 @@ const OUT_OF = new RegExp(
   'iu'
 );
 
+// A surrogate half without its pair, as left by a UTF-16 cut upstream.
+const LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const NORMALIZED_SCOPE_PREFIX =
+  LLM_REVIEW_SUMMARY_PREFIX.normalize('NFC').trim();
+
 /** True when the text quotes a score, rating, share or count. */
 function hasReviewScoreClaim(text: string): boolean {
   if (typeof text !== 'string') return false;
-  // NFKC folds full-width digits and symbols; format characters are invisible.
-  const normalized = text.normalize('NFKC').replace(/\p{Cf}+/gu, '');
+  // Strip lone surrogates first; NFKC folds full-width digits and symbols;
+  // format characters are invisible.
+  const normalized = text
+    .replace(LONE_SURROGATE, '')
+    .normalize('NFKC')
+    .replace(/\p{Cf}+/gu, '');
   return (
     NUMBER_THEN_UNIT.test(normalized) ||
     UNIT_THEN_NUMBER.test(normalized) ||
@@ -82,6 +93,14 @@ function hasReviewScoreClaim(text: string): boolean {
 
 /** The longest prefix of `text` within `maxUnits` UTF-16 units, on a code point boundary. */
 function clipCodePoints(text: string, maxUnits: number): string {
+  if (
+    typeof text !== 'string' ||
+    typeof maxUnits !== 'number' ||
+    !Number.isFinite(maxUnits) ||
+    maxUnits <= 0
+  ) {
+    return '';
+  }
   let out = '';
   for (const ch of text) {
     if (out.length + ch.length > maxUnits) break;
@@ -89,10 +108,6 @@ function clipCodePoints(text: string, maxUnits: number): string {
   }
   return out;
 }
-
-// A surrogate half without its pair, as left by a UTF-16 cut upstream.
-const LONE_SURROGATE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 function cleanSummaryText(text: unknown): string {
   if (typeof text !== 'string') return '';
@@ -109,9 +124,10 @@ function isScopedLlmReviewSummary(text: unknown): boolean {
   return (
     typeof text === 'string' &&
     text
+      .replace(LONE_SURROGATE, '')
       .normalize('NFC')
       .trimStart()
-      .startsWith(LLM_REVIEW_SUMMARY_PREFIX.trim())
+      .startsWith(NORMALIZED_SCOPE_PREFIX)
   );
 }
 
@@ -124,7 +140,7 @@ function scopeLlmReviewSummary(text: unknown): string | null {
   let body = cleanSummaryText(text);
   // Every leading copy of the prefix goes; one is added back.
   while (isScopedLlmReviewSummary(body)) {
-    body = body.slice(LLM_REVIEW_SUMMARY_PREFIX.trim().length).trim();
+    body = body.slice(NORMALIZED_SCOPE_PREFIX.length).trim();
   }
   if (!body || hasReviewScoreClaim(body)) return null;
   const room = MAX_LLM_REVIEW_SUMMARY_LENGTH - LLM_REVIEW_SUMMARY_PREFIX.length;
