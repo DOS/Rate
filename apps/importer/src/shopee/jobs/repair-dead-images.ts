@@ -18,7 +18,7 @@ import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import {
-  probeImageUrl,
+  probeImageUrlDetailed,
   planMasterImages,
   type ImageProbe,
   type MasterImagePlan,
@@ -436,10 +436,13 @@ export async function planDeadImageRepairs(
   return { scanned, replace, none };
 }
 
+/** The probe the CLI uses: answers with the verdict and the reason the dry run prints. */
+export const DEFAULT_IMAGE_PROBE: ImageProbe = url => probeImageUrlDetailed(url);
+
 export async function repairDeadImagesWith(
   supabase: RateSupabaseClient,
   args: DeadImageRepairArgs,
-  probe: ImageProbe = url => probeImageUrl(url)
+  probe: ImageProbe = DEFAULT_IMAGE_PROBE
 ): Promise<DeadImageRepairResult> {
   if (!isPlainRecord(args)) {
     throw new Error('repairDeadImagesWith requires a plain args object');
@@ -464,12 +467,27 @@ export async function repairDeadImagesWith(
   }
 
   const { scanned, replace, none } = await planDeadImageRepairs(supabase, probe);
+  const logDead = (r: MasterImageRepair): void => {
+    for (const d of r.plan.deadDetails) {
+      // A URL comes from the database: drop control and invisible format characters, bound the length.
+      const url = d.url.replace(/[\p{Cc}\p{Cf}]+/gu, '').slice(0, 300);
+      const reason = String(d.reason)
+        .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+        .slice(0, 200);
+      logger.info('images.dead', `${r.slug}: dead ${url} (${reason})`, {
+        masterId: r.id,
+        url,
+        reason,
+      });
+    }
+  };
   for (const r of replace) {
     logger.info(
       'images.replace',
-      `${r.slug}: ${r.plan.dead.length} dead, thumbnail -> ${String(r.plan.thumbnail)}${r.plan.fromListing ? ' (from another listing)' : ''}`,
-      { masterId: r.id }
+      `${r.slug}: ${r.plan.dead.length} dead, ${r.plan.kept} kept${r.plan.unprobed > 0 ? ` (${r.plan.unprobed} not probed, kept as they are)` : ''}, thumbnail -> ${String(r.plan.thumbnail)}${r.plan.fromListing ? ' (from another listing)' : ''}`,
+      { masterId: r.id, dead: r.plan.dead.length, kept: r.plan.kept, unprobed: r.plan.unprobed }
     );
+    logDead(r);
   }
   for (const r of none) {
     logger.warn(
@@ -477,6 +495,7 @@ export async function repairDeadImagesWith(
       `${r.slug}: no working picture in the gallery or the listings (${r.plan.dead.length} dead): source one by hand`,
       { masterId: r.id }
     );
+    logDead(r);
   }
   const matches = expectVal === undefined ? undefined : replace.length === expectVal;
   logger.info(
