@@ -12,42 +12,133 @@ import {
 
 const MAX_COMPETITOR_VND_PRICE = 1_000_000_000;
 const MAX_COMPETITOR_PEERS_SCAN = 1_000;
+const MAX_SPEC_SEGMENT_LENGTH = 80;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+// Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
+  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
 }
 
 function toValidCompetitorPrice(value: unknown): number {
   if (typeof value !== 'number' && typeof value !== 'string') return 0;
   let n = Number.NaN;
   if (typeof value === 'number') {
-    n = value;
+    n = normalizeZero(value);
   } else {
-    const cleaned = value.replace(/\p{Cc}+/gu, '').trim();
+    if (HAS_LONE_SURROGATE_RE.test(value)) return 0;
+    const cleaned = value.replace(CONTROL_CHAR_RE, '').trim();
     if (
       cleaned.length > 0 &&
       cleaned.length <= 32 &&
       !/^[+-]?0[xbo]/i.test(cleaned)
     ) {
-      n = Number(cleaned);
+      n = normalizeZero(Number(cleaned));
     }
   }
   return Number.isFinite(n) && n > 0 && n <= MAX_COMPETITOR_VND_PRICE ? n : 0;
 }
 
 function normalizeCompetitorSlug(value: unknown): string {
-  if (typeof value !== 'string') return '';
+  if (typeof value !== 'string' || HAS_LONE_SURROGATE_RE.test(value)) return '';
   const cleaned = value
-    .replace(/\p{Cc}+/gu, '')
+    .replace(CONTROL_CHAR_RE, '')
     .trim()
     .toLowerCase()
     .slice(0, 256);
   if (
     !cleaned ||
+    UNSAFE_KEYS.has(cleaned) ||
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleaned) ||
     /^(?:0+|null|undefined|nan|infinity|-infinity|true|false)$/i.test(cleaned)
   ) {
@@ -58,11 +149,24 @@ function normalizeCompetitorSlug(value: unknown): string {
 
 function sanitizeSpecSegment(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/\p{Cc}+/gu, ' ')
+  const cleaned = value
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHAR_RE, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 80);
+    .trim();
+  if (!cleaned) return '';
+  return clipCodePoints(cleaned, MAX_SPEC_SEGMENT_LENGTH);
+}
+
+function toPositiveFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const normalized = normalizeZero(value);
+  return normalized > 0 ? normalized : null;
+}
+
+interface RankedPeerCandidate<T> {
+  readonly peer: T;
+  readonly price: number;
 }
 
 /**
@@ -77,31 +181,63 @@ export function rankRelatedCompetitors<
   currentMinPrice: number,
   limit = 3
 ): T[] {
-  if (!Array.isArray(peers)) return [];
+  if (!safeIsArray(peers)) return [];
   const safeCurrentSlug = normalizeCompetitorSlug(currentSlug);
   const safeBasePrice = toValidCompetitorPrice(currentMinPrice);
   const safeLimit =
-    typeof limit === 'number' && Number.isFinite(limit) && limit >= 0
-      ? Math.min(50, Math.floor(limit))
+    typeof limit === 'number' &&
+    Number.isFinite(limit) &&
+    normalizeZero(limit) >= 0
+      ? Math.min(50, Math.floor(normalizeZero(limit)))
       : 3;
-  return peers
-    .slice(0, MAX_COMPETITOR_PEERS_SCAN)
-    .filter((p) => {
-      if (!isPlainRecord(p)) return false;
-      const peerSlug = normalizeCompetitorSlug(ownProp(p, 'slug'));
-      return Boolean(peerSlug) && peerSlug !== safeCurrentSlug;
-    })
-    .sort((a, b) => {
-      const pa = isPlainRecord(a)
-        ? toValidCompetitorPrice(ownProp(a, 'min_price'))
-        : 0;
-      const pb = isPlainRecord(b)
-        ? toValidCompetitorPrice(ownProp(b, 'min_price'))
-        : 0;
-      if (pa > 0 !== pb > 0) return pa > 0 ? -1 : 1;
-      return Math.abs(pa - safeBasePrice) - Math.abs(pb - safeBasePrice);
-    })
-    .slice(0, safeLimit);
+  if (safeLimit === 0) return [];
+
+  const length = safeArrayLength(peers);
+  if (length === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(peers);
+  } catch {
+    return [];
+  }
+
+  const candidates: RankedPeerCandidate<T>[] = [];
+  let inspected = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (inspected >= MAX_COMPETITOR_PEERS_SCAN) break;
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    inspected += 1;
+    let rawPeer: unknown;
+    try {
+      if (!Object.hasOwn(peers, key)) continue;
+      rawPeer = peers[Number(key)];
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(rawPeer)) continue;
+    const peerSlug = normalizeCompetitorSlug(ownProp(rawPeer, 'slug'));
+    if (!peerSlug || peerSlug === safeCurrentSlug) continue;
+    const price = toValidCompetitorPrice(ownProp(rawPeer, 'min_price'));
+    appendItem(candidates, {
+      peer: rawPeer as unknown as T,
+      price,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    if (a.price > 0 !== b.price > 0) return a.price > 0 ? -1 : 1;
+    return (
+      Math.abs(a.price - safeBasePrice) - Math.abs(b.price - safeBasePrice)
+    );
+  });
+
+  const out: T[] = [];
+  const count = Math.min(candidates.length, safeLimit);
+  for (let i = 0; i < count; i += 1) {
+    appendItem(out, candidates[i]!.peer);
+  }
+  return out;
 }
 
 /** Price difference to show on a peer card, or 0 when either side has no price. */
@@ -111,7 +247,9 @@ export function peerPriceDelta(
 ): number {
   const safePeer = toValidCompetitorPrice(peerPrice);
   const safeCurrent = toValidCompetitorPrice(currentMinPrice);
-  return safePeer > 0 && safeCurrent > 0 ? safePeer - safeCurrent : 0;
+  return safePeer > 0 && safeCurrent > 0
+    ? normalizeZero(safePeer - safeCurrent)
+    : 0;
 }
 
 type KeySpecProductInput = Pick<
@@ -176,7 +314,12 @@ export function buildKeySpecLine(
 ): string {
   if (!isPlainRecord(storedProduct)) return '';
   const cleanInput = sanitizeKeySpecInput(storedProduct);
-  const product = applyCategorySpecTemplate(categorySlug, cleanInput);
+  const safeCategorySlug =
+    typeof categorySlug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(categorySlug)
+      ? categorySlug
+      : null;
+  const product = applyCategorySpecTemplate(safeCategorySlug, cleanInput);
   const productRecord = isPlainRecord(product)
     ? product
     : (Object.create(null) as Record<string, unknown>);
@@ -188,22 +331,26 @@ export function buildKeySpecLine(
   const hardware = isPlainRecord(rawHardware) ? rawHardware : null;
 
   const chip =
-    (keySpecs ? ownProp(keySpecs, 'chip') : undefined) ||
-    (hardware ? ownProp(hardware, 'chipset') : undefined);
-  const ram = keySpecs ? ownProp(keySpecs, 'ram') : undefined;
-  const storage = keySpecs ? ownProp(keySpecs, 'storage') : undefined;
-  const battery = keySpecs ? ownProp(keySpecs, 'battery') : undefined;
+    sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'chip') : undefined) ||
+    sanitizeSpecSegment(hardware ? ownProp(hardware, 'chipset') : undefined);
+  const ramGb = toPositiveFiniteNumber(resolveCompareRamGb(product));
+  const storageGb = toPositiveFiniteNumber(resolveCompareStorageGb(product));
+  const batteryMah = toPositiveFiniteNumber(resolveCompareBatteryMah(product));
 
-  const ramGb = resolveCompareRamGb(product);
-  const storageGb = resolveCompareStorageGb(product);
-  const batteryMah = resolveCompareBatteryMah(product);
-  return [
-    chip,
-    ram || (ramGb ? `${ramGb}GB RAM` : null),
-    storage || (storageGb ? `${storageGb}GB` : null),
-    battery || (batteryMah ? `${batteryMah} mAh` : null),
-  ]
-    .map(sanitizeSpecSegment)
-    .filter(Boolean)
-    .join(' • ');
+  const ram =
+    sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'ram') : undefined) ||
+    (ramGb !== null ? `${ramGb}GB RAM` : '');
+  const storage =
+    sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'storage') : undefined) ||
+    (storageGb !== null ? `${storageGb}GB` : '');
+  const battery =
+    sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'battery') : undefined) ||
+    (batteryMah !== null ? `${batteryMah} mAh` : '');
+
+  let out = '';
+  if (chip) out = chip;
+  if (ram) out = out ? `${out} • ${ram}` : ram;
+  if (storage) out = out ? `${out} • ${storage}` : storage;
+  if (battery) out = out ? `${out} • ${battery}` : battery;
+  return out;
 }
