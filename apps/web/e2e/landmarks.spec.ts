@@ -159,14 +159,17 @@ test('names sit on elements that expose them (filter drawer, colour list)', asyn
   await page.goto('/smartphones');
   await page.waitForLoadState('networkidle');
   // The closed drawer has no role, so it carries no aria-labelledby either.
+  await expect(page.locator('#filterSlider')).toHaveCount(1);
   await expect(
     page.locator('#filterSlider:not([role])[aria-labelledby]')
   ).toHaveCount(0);
-  await page.goto('/smartphones/iphone-16-pro-max-256gb');
+  // The seeded watch is the product with colours.
+  await page.goto('/smartwatches/e2e-hero-watch-49mm-64gb');
   await page.waitForLoadState('networkidle');
+  await expect(page.locator('.rate-pdv-colors')).toHaveCount(1);
   await expect(
-    page.locator('.rate-pdv-colors[aria-label]:not([role])')
-  ).toHaveCount(0);
+    page.locator('.rate-pdv-colors[role="group"][aria-label]')
+  ).toHaveCount(1);
 });
 
 // DOS/Rate#3089: a product's image link next to its title link was a second tab stop and
@@ -177,6 +180,10 @@ test('the leaderboard has no image-only link that repeats a title link', async (
   await page.goto('/leaderboard');
   await page.waitForLoadState('networkidle');
   const repeated = await page.evaluate(() => {
+    // Rows rendered: their image links are the hidden ones.
+    if (document.querySelectorAll('a[aria-hidden="true"] img').length === 0) {
+      return ['no leaderboard image links rendered'];
+    }
     const links = [
       ...document.querySelectorAll<HTMLAnchorElement>('a[href]'),
     ].filter(
