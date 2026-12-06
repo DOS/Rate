@@ -101,7 +101,20 @@ export interface PlaceIdentityRow {
   readonly address: string | null;
   readonly geohash7: string | null;
   readonly createdAt: string;
+  /** WGS84 latitude of the place, when the crawl stored one. */
+  readonly lat?: number | null;
+  /** WGS84 longitude of the place, when the crawl stored one. */
+  readonly lng?: number | null;
+  /** The id of the source record (the Overture place id) the master was built from. */
+  readonly sourceId?: string | null;
 }
+
+/**
+ * Two masters of one chain that sit more than this far apart are branches, not duplicates
+ * (DOS/Rate#3151). Duplicates of one place carry the same stored coordinates; a few metres of
+ * geocoder noise is allowed, a street away is not.
+ */
+export const MAX_DUPLICATE_DISTANCE_METERS = 50;
 
 /** The province code of a place whose province was not resolved. */
 export const UNRESOLVED_PROVINCE_CODE = UNRESOLVED_PLACE_PROVINCE;
@@ -131,6 +144,9 @@ function readPlaceIdentityRow(raw: unknown): PlaceIdentityRow | null {
   const rawAddress = ownProp(raw, 'address');
   const rawGeohash7 = ownProp(raw, 'geohash7');
   const rawCreatedAt = ownProp(raw, 'createdAt');
+  const rawLat = ownProp(raw, 'lat');
+  const rawLng = ownProp(raw, 'lng');
+  const rawSourceId = ownProp(raw, 'sourceId');
 
   if (
     typeof rawModelKey !== 'string' ||
@@ -166,6 +182,15 @@ function readPlaceIdentityRow(raw: unknown): PlaceIdentityRow | null {
     return null;
   }
 
+  const coordinate = (value: unknown, limit: number): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+  const lat = coordinate(rawLat, 90);
+  const lng = coordinate(rawLng, 180);
+  const sourceId =
+    typeof rawSourceId === 'string' && rawSourceId !== '' && !/\p{Cc}/u.test(rawSourceId)
+      ? rawSourceId
+      : null;
+
   return {
     id: rawId,
     modelKey: rawModelKey,
@@ -176,7 +201,44 @@ function readPlaceIdentityRow(raw: unknown): PlaceIdentityRow | null {
     address,
     geohash7,
     createdAt: rawCreatedAt,
+    // Both coordinates or neither: half a point is no point.
+    lat: lat !== null && lng !== null ? lat : null,
+    lng: lat !== null && lng !== null ? lng : null,
+    sourceId,
   };
+}
+
+/** Great-circle distance in metres between two stored points (haversine). */
+export function distanceMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+): number {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLng = (b.lng - a.lng) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** The reason two masters are provably different places (branches), or null when none is found. */
+export function distinctPlaceReason(a: PlaceIdentityRow, b: PlaceIdentityRow): string | null {
+  if (a.sourceId && b.sourceId && a.sourceId !== b.sourceId) {
+    return `different source records: ${[a.sourceId, b.sourceId].sort().join(', ')}`;
+  }
+  if (
+    typeof a.lat === 'number' &&
+    typeof a.lng === 'number' &&
+    typeof b.lat === 'number' &&
+    typeof b.lng === 'number'
+  ) {
+    const meters = distanceMeters({ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: b.lng });
+    if (meters > MAX_DUPLICATE_DISTANCE_METERS) {
+      return `coordinates ${Math.round(meters)} m apart`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -240,7 +302,8 @@ export function pickPlaceSurvivor(rows: readonly PlaceIdentityRow[]): PlaceIdent
 /**
  * Groups places that share a category and an identity and plans one merge pair per duplicate.
  * A group is skipped (never merged) when its members hold two different resolved provinces or
- * two different geohashes: same text, but not provably the same place.
+ * two different geohashes, or when two members are provably different places (different Overture
+ * source ids, or coordinates more than 50 m apart): same text, but not provably the same place.
  */
 export function planPlaceDuplicateMerges(rows: readonly PlaceIdentityRow[]): PlaceMergePlan {
   const validRows = denseArrayElements(rows)
@@ -295,6 +358,18 @@ export function planPlaceDuplicateMerges(rows: readonly PlaceIdentityRow[]): Pla
       });
       continue;
     }
+    // Branches of one chain are separate places even when their text matches: two source
+    // records, or coordinates a street apart, keep the group out of the plan (DOS/Rate#3151).
+    let distinct: string | null = null;
+    for (let i = 0; i < members.length && distinct === null; i += 1) {
+      for (let j = i + 1; j < members.length && distinct === null; j += 1) {
+        distinct = distinctPlaceReason(members[i]!, members[j]!);
+      }
+    }
+    if (distinct !== null) {
+      skipped.push({ identity, slugs, reason: `different branches: ${distinct}` });
+      continue;
+    }
     const survivor = pickPlaceSurvivor(members);
     const duplicates = members
       .filter(m => m.id !== survivor.id)
@@ -333,6 +408,7 @@ export function findPlaceIdentityMatches(
       o.id !== validSubject.id &&
       o.categoryId === validSubject.categoryId &&
       placeIdentityKey(o.name, o.address) === identity &&
-      !(o.geohash7 && validSubject.geohash7 && o.geohash7 !== validSubject.geohash7)
+      !(o.geohash7 && validSubject.geohash7 && o.geohash7 !== validSubject.geohash7) &&
+      distinctPlaceReason(validSubject, o) === null
   );
 }
