@@ -15,8 +15,11 @@ export interface VariantAttributes {
   readonly stage: string | null;
   /** `cellular` when the name says cellular, LTE, 4G, 5G or eSIM and does not name GPS. */
   readonly connectivity: 'cellular' | null;
-  /** `titanium` for a titanium case beside cellular, else null. */
-  readonly material: 'titanium' | null;
+  /**
+   * `titanium` for a titanium case beside cellular, `ceramic` for a ceramic case (DOS/Rate#3100),
+   * else null. A name that states both, or names GPS, states no single case.
+   */
+  readonly material: 'titanium' | 'ceramic' | null;
 }
 
 const PACK_RE = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(kg|gram|gam|gr|g|ml|l)(?![\p{L}\d])/giu;
@@ -26,6 +29,10 @@ const STAGE_RE =
 const CELLULAR_RE = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|esim|e-sim)(?![\p{L}\d])/iu;
 const GPS_RE = /(?<![\p{L}\d])gps(?![\p{L}\d])/iu;
 const TITANIUM_RE = /(?<![\p{L}\d])(?:titan|titanium)(?![\p{L}\d])/iu;
+// A ceramic case ("ceramic", "gốm"; "viền gom" typed without marks). "Ceramic Shield" is the
+// aluminium front glass, not a case.
+const CERAMIC_RE =
+  /(?<![\p{L}\d])(?:ceramic(?![\p{L}\d]|\s+shield)|gốm(?![\p{L}\d])|(?<=(?:viền|vien|vỏ|vo)\s+)gom(?![\p{L}\d]))/iu;
 const FORMULA_RE = /(?<![\p{L}\d])(?:sữa|sua|milk|formula)(?![\p{L}\d])/iu;
 const APPLE_WATCH_RE = /^\s*apple\s+watch(?![\p{L}])/iu;
 // Samsung's numbered Galaxy Watch line (Watch6 to Watch9). Ultra, Classic, FE and Pro are other
@@ -89,6 +96,16 @@ export function withSamsungKeyVariant(name: string, key: string | null | undefin
   const match = /^samsung:galaxy-watch\d{1,2}-(40|44)mm(-lte)?(?::|$)/iu.exec(String(key ?? ''));
   return match ? `${name} ${match[1]}mm${match[2] ? ' LTE' : ''}` : name;
 }
+/** True when the text names a ceramic watch case (not "Ceramic Shield" glass). */
+export function namesCeramicCase(text: string): boolean {
+  return CERAMIC_RE.test(foldLookalikes(String(text ?? '').slice(0, 1000)).normalize('NFC'));
+}
+
+/** True when the text names a titanium case. */
+export function namesTitaniumCase(text: string): boolean {
+  return TITANIUM_RE.test(String(text ?? '').slice(0, 1000));
+}
+
 /** Two packs within this ratio are one pack with a rounded label (800 g and 850 g). */
 const PACK_LABEL_TOLERANCE = 0.08;
 
@@ -106,12 +123,19 @@ export function readVariantAttributes(name: string): VariantAttributes {
   }
   const stageMatch = STAGE_RE.exec(text);
   // "GPS + Cellular" offers both options: it states no connectivity (DOS/Rate#1422).
-  const cellular = CELLULAR_RE.test(text) && !GPS_RE.test(text);
+  const gps = GPS_RE.test(text);
+  const cellular = CELLULAR_RE.test(text) && !gps;
+  const titanium = TITANIUM_RE.test(text);
+  const ceramic = CERAMIC_RE.test(text);
+  // Titanium counts beside cellular only; ceramic counts on its own; both named is no case.
+  let material: VariantAttributes['material'] = null;
+  if (ceramic && !titanium && !gps) material = 'ceramic';
+  else if (cellular && titanium && !ceramic) material = 'titanium';
   return {
     packs,
     stage: stageMatch ? (stageMatch[1] ?? stageMatch[2] ?? null) : null,
     connectivity: cellular ? 'cellular' : null,
-    material: cellular && TITANIUM_RE.test(text) ? 'titanium' : null,
+    material,
   };
 }
 

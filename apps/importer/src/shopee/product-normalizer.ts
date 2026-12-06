@@ -16,7 +16,12 @@ import {
 } from '@repo/shared-data/rules';
 import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
-import { namesSamsungOtherWatchLine, readSamsungWatchVariant } from './variant-attributes.js';
+import {
+  namesCeramicCase,
+  namesSamsungOtherWatchLine,
+  namesTitaniumCase,
+  readSamsungWatchVariant,
+} from './variant-attributes.js';
 
 export { detectProductOrigin, type ProductOrigin };
 
@@ -3843,13 +3848,18 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
   // "GPS + Cellular" offers both options in one listing (DOS/Rate#1422): it is the base watch,
   // not a cellular-only one, so a title that names GPS keeps the base key.
   if (/(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text)) return '';
-  if (!/(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text)) return '';
-  const parts = ['Cellular'];
+  const cellular = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text);
+  // A ceramic case is its own master (DOS/Rate#3100): "Ceramic Shield" is aluminium glass, and a
+  // title naming ceramic and titanium states no single case.
+  const ceramic = namesCeramicCase(text);
+  const titanium = namesTitaniumCase(text);
+  if (!cellular && !ceramic) return '';
+  const parts: string[] = [];
+  if (cellular) parts.push('Cellular');
   // A lone "Titanium Case" is often a size phrase or an accessory; Apple sells titanium
   // with cellular, so the case counts only beside it.
-  if (/(?<![\p{L}\d])titan(?:ium)?(?![\p{L}\d])/iu.test(text)) {
-    parts.push('Titanium');
-  }
+  if (cellular && titanium && !ceramic) parts.push('Titanium');
+  if (ceramic && !titanium) parts.push('Ceramic');
   return parts.join(' ');
 }
 

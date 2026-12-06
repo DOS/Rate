@@ -1,0 +1,144 @@
+/**
+ * DOS/Rate#3100: an Apple Watch with a ceramic case keys apart from the aluminium and titanium
+ * ones, so a ceramic listing never lands on a master that states aluminium specs.
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ProductNormalizer, watchVariantQualifier } from '../product-normalizer.js';
+import {
+  conflictingVariantAttributes,
+  namesCeramicCase,
+  readVariantAttributes,
+} from '../variant-attributes.js';
+
+const normalizer = new ProductNormalizer();
+const keyOf = (title: string): string =>
+  normalizer.normalize({
+    categorySlug: 'smartwatches',
+    itemId: '1',
+    shopId: '2',
+    title,
+    priceMin: 1_000_000,
+    priceMax: 1_000_000,
+    priceBeforeDiscount: 0,
+    currency: 'VND',
+    stock: 1,
+    historicalSold: 1,
+    ratingStar: 5,
+    ratingCount: 1,
+    images: [],
+    models: [],
+    attributes: [],
+    shop: { shopId: '2' },
+  } as unknown as Parameters<ProductNormalizer['normalize']>[0]).model_key;
+
+test('a ceramic case keys to its own Item, with or without a radio word', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    [
+      'Apple Watch Series 12 42mm Gốm Cellular',
+      'apple:watch-series-12-42mm-cellular-ceramic:unknown',
+    ],
+    [
+      'Apple Watch Series 12 42mm Ceramic 5G Pearl White',
+      'apple:watch-series-12-42mm-cellular-ceramic:unknown',
+    ],
+    [
+      'Apple Watch Series 12 42mm Viền Gốm Trắng Ngọc Trai',
+      'apple:watch-series-12-42mm-ceramic:unknown',
+    ],
+    [
+      'Apple Watch Series 12 42mm viền gom LTE',
+      'apple:watch-series-12-42mm-cellular-ceramic:unknown',
+    ],
+  ];
+  for (const [title, key] of cases) assert.equal(keyOf(title), key, title);
+});
+
+test('aluminium, titanium and GPS titles keep their keys', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    // "Ceramic Shield" is the aluminium front glass, not a case.
+    [
+      'Apple Watch Series 12 42mm Cellular kính Ceramic Shield 2',
+      'apple:watch-series-12-42mm-cellular:unknown',
+    ],
+    ['Apple Watch Series 12 42mm viền nhôm Ceramic Shield', 'apple:watch-series-12-42mm:unknown'],
+    [
+      'Apple Watch Series 12 42mm Cellular Titanium',
+      'apple:watch-series-12-42mm-cellular-titanium:unknown',
+    ],
+    ['Apple Watch Series 12 42mm Cellular', 'apple:watch-series-12-42mm-cellular:unknown'],
+    ['Apple Watch Series 12 GPS 42mm viền nhôm', 'apple:watch-series-12-42mm:unknown'],
+    // GPS + Cellular offers both radios: the base watch, even beside a ceramic word (#1422).
+    ['Apple Watch Series 12 GPS + Cellular 42mm Ceramic', 'apple:watch-series-12-42mm:unknown'],
+    // Ceramic and titanium named together state no single case.
+    [
+      'Apple Watch Series 12 42mm Cellular Titanium Ceramic',
+      'apple:watch-series-12-42mm-cellular:unknown',
+    ],
+    ['Apple Watch Series 12 42mm Titan Ceramic', 'apple:watch-series-12-42mm:unknown'],
+  ];
+  for (const [title, key] of cases) assert.equal(keyOf(title), key, title);
+});
+
+test('ceramic is untouched outside the Apple Watch line', () => {
+  assert.equal(
+    watchVariantQualifier('Apple', 'Watch Ultra 3 49mm', 'Apple Watch Ultra 3 Ceramic Cellular'),
+    ''
+  );
+  assert.equal(watchVariantQualifier('Garmin', 'Fenix 8', 'Garmin Fenix 8 Ceramic LTE'), '');
+  assert.equal(
+    watchVariantQualifier('Samsung', 'Galaxy Watch8 44mm', 'Samsung Galaxy Watch8 Ceramic'),
+    ''
+  );
+});
+
+test('namesCeramicCase reads the case, not the glass', () => {
+  for (const yes of ['viền gốm', 'Ceramic case', 'CERAMIC', 'vỏ gom', 'Gốm Trắng']) {
+    assert.equal(namesCeramicCase(yes), true, yes);
+  }
+  for (const no of ['Ceramic Shield 2', 'ceramic shield', 'gomi', 'dây gốmx', 'nhôm', '']) {
+    assert.equal(namesCeramicCase(no), false, no);
+  }
+});
+
+test('the matcher keeps ceramic apart from aluminium and titanium', () => {
+  assert.equal(readVariantAttributes('Apple Watch Series 12 42mm Gốm').material, 'ceramic');
+  assert.equal(
+    readVariantAttributes('Apple Watch Series 12 42mm Cellular Ceramic').material,
+    'ceramic'
+  );
+  assert.equal(
+    readVariantAttributes('Apple Watch Series 12 42mm Cellular Titanium Ceramic').material,
+    null
+  );
+  assert.equal(
+    readVariantAttributes('Apple Watch Series 12 GPS + Cellular Ceramic').material,
+    null
+  );
+  assert.equal(
+    readVariantAttributes('Apple Watch Series 12 Cellular Ceramic Shield').material,
+    null
+  );
+  const watch = (a: string, b: string) => conflictingVariantAttributes(a, b, 'smartwatches');
+  assert.deepEqual(
+    watch('Apple Watch Series 12 42mm Cellular Ceramic', 'Apple Watch Series 12 42mm Cellular'),
+    ['material']
+  );
+  assert.deepEqual(
+    watch(
+      'Apple Watch Series 12 42mm Cellular Ceramic',
+      'Apple Watch Series 12 42mm Cellular Titanium'
+    ),
+    ['material']
+  );
+  assert.deepEqual(
+    watch('Apple Watch Series 12 42mm Cellular Ceramic', 'Apple Watch Series 12 42mm Gốm 5G'),
+    []
+  );
+  // Aluminium with Ceramic Shield glass is still aluminium.
+  assert.deepEqual(
+    watch('Apple Watch Series 12 42mm Cellular Ceramic Shield', 'Apple Watch Series 12 42mm 5G'),
+    []
+  );
+});
