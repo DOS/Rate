@@ -4,6 +4,7 @@ import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 
 export const MAX_UNSUBSCRIBE_BODY_BYTES = 4_096;
 const WEBHOOK_DNS_TIMEOUT_MS = 3_000;
+const MAX_WEBHOOK_DNS_RECORDS = 128;
 const UNSUBSCRIBE_RATE_LIMIT_WINDOW_MS = 60_000;
 const UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS = 20;
 
@@ -15,23 +16,65 @@ export const unsubscribePostRateLimiter = new BoundedSlidingWindowRateLimiter({
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ALPHA_TLD_RE = /^[a-z]{2,63}$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+// Unpaired UTF-16 surrogate halves (stateless non-global regex for .test()).
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
   return proto === Object.prototype || proto === null;
 }
 
-function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+function readOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (UNSAFE_KEYS.has(key)) return { ok: true, value: undefined };
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(record, key) ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
 }
 
 const DISALLOWED_WEBHOOK_HOST_SUFFIXES = [
@@ -91,11 +134,27 @@ function isPrivateOrReservedIpv4Octets(
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {
   const parts = ip.split('.');
   if (parts.length !== 4) return null;
-  const nums = parts.map((p) =>
-    /^(?:0|[1-9]\d{0,2})$/.test(p) ? Number(p) : Number.NaN
-  );
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
-  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+  const octets: number[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const part = parts[i]!;
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    appendItem(octets, n);
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+function parseIpv6Side(side: string): number[] | null {
+  if (!side) return [];
+  const tokens = side.split(':');
+  const out: number[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+    appendItem(out, Number.parseInt(tok, 16));
+  }
+  return out;
 }
 
 function expandIpv6Groups(rawIp: string): number[] | null {
@@ -111,27 +170,27 @@ function expandIpv6Groups(rawIp: string): number[] | null {
 
   const dblParts = ip.split('::');
   if (dblParts.length > 2) return null;
-  const parseSide = (side: string): number[] | null => {
-    if (!side) return [];
-    const tokens = side.split(':');
-    const out: number[] = [];
-    for (const tok of tokens) {
-      if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
-      out.push(Number.parseInt(tok, 16));
-    }
-    return out;
-  };
 
   if (dblParts.length === 1) {
-    const full = parseSide(dblParts[0]!);
+    const full = parseIpv6Side(dblParts[0]!);
     return full && full.length === 8 ? full : null;
   }
 
-  const left = parseSide(dblParts[0]!);
-  const right = parseSide(dblParts[1]!);
+  const left = parseIpv6Side(dblParts[0]!);
+  const right = parseIpv6Side(dblParts[1]!);
   if (!left || !right || left.length + right.length >= 8) return null;
-  const zeros = Array.from({ length: 8 - left.length - right.length }, () => 0);
-  return [...left, ...zeros, ...right];
+  const out: number[] = [];
+  for (let i = 0; i < left.length; i += 1) {
+    appendItem(out, left[i]!);
+  }
+  const zeroCount = 8 - left.length - right.length;
+  for (let i = 0; i < zeroCount; i += 1) {
+    appendItem(out, 0);
+  }
+  for (let i = 0; i < right.length; i += 1) {
+    appendItem(out, right[i]!);
+  }
+  return out;
 }
 
 /**
@@ -142,7 +201,13 @@ function expandIpv6Groups(rawIp: string): number[] | null {
 export function isPrivateOrLocalIpLiteral(rawAddress: unknown): boolean {
   if (typeof rawAddress !== 'string') return true;
   const trimmed = rawAddress.trim();
-  if (!trimmed || trimmed.includes('%')) return true;
+  if (
+    !trimmed ||
+    trimmed.includes('%') ||
+    HAS_LONE_SURROGATE_RE.test(trimmed)
+  ) {
+    return true;
+  }
   const unbracketed =
     trimmed.startsWith('[') && trimmed.endsWith(']')
       ? trimmed.slice(1, -1)
@@ -171,7 +236,14 @@ export function isPrivateOrLocalIpLiteral(rawAddress: unknown): boolean {
       number,
       number,
     ];
-    if (g.every((x) => x === 0)) return true; // ::/128
+    let allZero = true;
+    for (let i = 0; i < 8; i += 1) {
+      if (g[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) return true; // ::/128
     if (
       g0 === 0 &&
       g1 === 0 &&
@@ -222,7 +294,12 @@ export function isPrivateOrLocalIpLiteral(rawAddress: unknown): boolean {
 export function isSafeUnsubscribeWebhookUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 1024 || /[\s\p{Cc}]/u.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.length > 1024 ||
+    HAS_LONE_SURROGATE_RE.test(trimmed) ||
+    /[\s\p{Cc}]/u.test(trimmed)
+  ) {
     return false;
   }
   let parsed: URL;
@@ -252,15 +329,20 @@ export function isSafeUnsubscribeWebhookUrl(rawUrl: unknown): boolean {
   ) {
     return false;
   }
-  if (
-    DISALLOWED_WEBHOOK_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
-  ) {
-    return false;
+  for (let i = 0; i < DISALLOWED_WEBHOOK_HOST_SUFFIXES.length; i += 1) {
+    if (host.endsWith(DISALLOWED_WEBHOOK_HOST_SUFFIXES[i]!)) {
+      return false;
+    }
   }
   const labels = host.split('.');
   const tld = labels[labels.length - 1] ?? '';
   if (!ALPHA_TLD_RE.test(tld)) return false;
-  return labels.every((label) => DNS_LABEL_RE.test(label));
+  for (let i = 0; i < labels.length; i += 1) {
+    if (!DNS_LABEL_RE.test(labels[i]!)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export type WebhookDnsLookupAllFn = (
@@ -311,7 +393,15 @@ export async function validatePublicWebhookUrl(
         error: 'Invalid unsubscribe webhook validation options',
       };
     }
-    const rawLookup = ownProp(options, 'lookup');
+    const lookupProp = readOwnProp(options, 'lookup');
+    if (!lookupProp.ok) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Invalid unsubscribe webhook validation options',
+      };
+    }
+    const rawLookup = lookupProp.value;
     if (rawLookup !== undefined) {
       if (typeof rawLookup !== 'function') {
         return {
@@ -322,7 +412,15 @@ export async function validatePublicWebhookUrl(
       }
       lookupFn = rawLookup as WebhookDnsLookupAllFn;
     }
-    const rawTimeoutMs = ownProp(options, 'timeoutMs');
+    const timeoutProp = readOwnProp(options, 'timeoutMs');
+    if (!timeoutProp.ok) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Invalid unsubscribe webhook validation options',
+      };
+    }
+    const rawTimeoutMs = timeoutProp.value;
     if (
       typeof rawTimeoutMs === 'number' &&
       Number.isFinite(rawTimeoutMs) &&
@@ -354,7 +452,7 @@ export async function validatePublicWebhookUrl(
     if (timerId !== undefined) clearTimeout(timerId);
   }
 
-  if (timedOut || !Array.isArray(records) || records.length === 0) {
+  if (timedOut || !safeIsArray(records)) {
     return {
       ok: false,
       reason: 'dns_error',
@@ -362,15 +460,61 @@ export async function validatePublicWebhookUrl(
     };
   }
 
-  for (let i = 0; i < records.length; i += 1) {
-    if (!hasOwnIndex(records, i)) {
+  let length: number;
+  try {
+    length = records.length;
+  } catch {
+    return {
+      ok: false,
+      reason: 'dns_error',
+      error: 'Could not resolve unsubscribe webhook hostname',
+    };
+  }
+  if (
+    !Number.isSafeInteger(length) ||
+    length <= 0 ||
+    length > MAX_WEBHOOK_DNS_RECORDS
+  ) {
+    return {
+      ok: false,
+      reason: 'dns_error',
+      error: 'Could not resolve unsubscribe webhook hostname',
+    };
+  }
+
+  let keys: string[];
+  try {
+    keys = Object.keys(records);
+  } catch {
+    return {
+      ok: false,
+      reason: 'dns_error',
+      error: 'Could not resolve unsubscribe webhook hostname',
+    };
+  }
+
+  let seenIndices = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    seenIndices += 1;
+    let record: unknown;
+    try {
+      if (!Object.hasOwn(records, key)) {
+        return {
+          ok: false,
+          reason: 'dns_error',
+          error: 'Could not resolve unsubscribe webhook hostname',
+        };
+      }
+      record = records[Number(key)];
+    } catch {
       return {
         ok: false,
         reason: 'dns_error',
         error: 'Could not resolve unsubscribe webhook hostname',
       };
     }
-    const record: unknown = records[i];
     if (!isPlainRecord(record)) {
       return {
         ok: false,
@@ -378,8 +522,17 @@ export async function validatePublicWebhookUrl(
         error: 'Could not resolve unsubscribe webhook hostname',
       };
     }
-    const rawAddress = ownProp(record, 'address');
-    const rawFamily = ownProp(record, 'family');
+    const addressProp = readOwnProp(record, 'address');
+    const familyProp = readOwnProp(record, 'family');
+    if (!addressProp.ok || !familyProp.ok) {
+      return {
+        ok: false,
+        reason: 'dns_error',
+        error: 'Could not resolve unsubscribe webhook hostname',
+      };
+    }
+    const rawAddress = addressProp.value;
+    const rawFamily = familyProp.value;
     if (
       typeof rawAddress !== 'string' ||
       (rawFamily !== undefined && rawFamily !== 4 && rawFamily !== 6)
@@ -398,6 +551,14 @@ export async function validatePublicWebhookUrl(
           'Unsubscribe webhook hostname resolved to a non-public IP address',
       };
     }
+  }
+
+  if (seenIndices !== length) {
+    return {
+      ok: false,
+      reason: 'dns_error',
+      error: 'Could not resolve unsubscribe webhook hostname',
+    };
   }
 
   return {
