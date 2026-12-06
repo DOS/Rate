@@ -9,7 +9,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
-import { withLeaderboardRow } from '../../../lib/hero-products';
+import { withDealRow } from '../../../lib/hero-products';
 import DealFinderWorkspace, {
   availableDealPersonas,
   rankProductsForDealFinder,
@@ -141,6 +141,18 @@ const products: MasterProduct[] = [
     images: [],
   }),
   row({
+    id: 'id-6',
+    slug: 'bank-savings-pcb-12m',
+    item_slug: undefined,
+    name: 'PCB savings 12 months',
+    brand: 'PCB',
+    model: 'Savings 12m',
+    category_id: 'bank-savings-id',
+    metadata: { category_slug: 'smartphones', currency: 'PCT', wave: 'e2' },
+    min_price: 5.5,
+    max_price: 6.2,
+  }),
+  row({
     id: 'id-5',
     slug: 'budget-phone-64gb',
     item_slug: undefined,
@@ -173,7 +185,7 @@ function ranked(
 }
 
 function main() {
-  const slim = products.map(withLeaderboardRow);
+  const slim = products.map(withDealRow);
   assert.ok(
     JSON.stringify(slim).length < JSON.stringify(products).length / 1.5,
     'slim rows are a fraction of the full ones'
@@ -182,6 +194,22 @@ function main() {
     JSON.stringify(slim),
     /a long description|not read by any score|summary summary/,
     'description, notes and the review summary stay out'
+  );
+
+  const pct = slim.find((p) => p.slug === 'bank-savings-pcb-12m');
+  assert.equal(
+    (pct?.metadata as { currency?: string } | undefined)?.currency,
+    'PCT',
+    'the metadata currency survives'
+  );
+  assert.ok(
+    rankProductsForDealFinder(slim, {
+      categoryFilter: 'all',
+      persona: 'default',
+      maxBudgetVnd: 1e12,
+      searchQuery: '',
+    }).some((d) => d.slug === 'bank-savings-pcb-12m' && d.currency === 'PCT'),
+    'a PCT row ranks as PCT'
   );
 
   // 1. Ranking and personas: every persona, category and filter.

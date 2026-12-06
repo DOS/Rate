@@ -4,7 +4,7 @@ import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { withLeaderboardRow } from '@/lib/hero-products';
+import { withDealRow } from '@/lib/hero-products';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   getCachedMasterProducts,
@@ -366,7 +366,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
 
             <DealFinderWorkspace
               products={products.map((p) =>
-                withLeaderboardRow(
+                withDealRow(
                   withFormattedDisplayName(p, lang, {
                     categorySlug: getMasterProductCategorySlug(p),
                   })
