@@ -34,9 +34,208 @@ export interface ProductSpecFallbacks {
   has_5g?: boolean | null;
 }
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const KNOWN_5G_TRUE: ReadonlySet<string> = new Set(['true', 'yes', 'có']);
+const KNOWN_5G_FALSE: ReadonlySet<string> = new Set(['false', 'no', 'không']);
+const VALID_SPEC_GROUPS: ReadonlySet<SpecGroupKey> = new Set<SpecGroupKey>([
+  'display',
+  'hardware',
+  'camera',
+  'battery',
+  'design',
+  'cellular',
+  'connectivity',
+  'multimedia',
+  'availability',
+  'regulatory',
+]);
+const SPEC_JOIN_SEPARATOR = ' | ';
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownRecord(obj: unknown, key: string): Record<string, unknown> | null {
+  const value = ownProp(obj, key);
+  return isPlainRecord(value) ? value : null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function safeLocale(locale: unknown): string {
+  return typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : '';
+}
+
+function ownString(obj: unknown, key: string): string {
+  const value = ownProp(obj, key);
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+}
+
+function ownSpecPrimitive(
+  obj: unknown,
+  key: string
+): string | number | boolean | undefined {
+  const value = ownProp(obj, key);
+  if (typeof value === 'string') return sanitizeLoneSurrogates(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : undefined;
+  }
+  if (typeof value === 'boolean') return value;
+  return undefined;
+}
+
+function formatWithUnit(value: unknown, unit: string): string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value === 0) return '';
+    return `${normalizeZero(value)} ${unit}`;
+  }
+  if (typeof value === 'string') {
+    const cleaned = sanitizeLoneSurrogates(value).trim();
+    return cleaned ? `${cleaned} ${unit}` : '';
+  }
+  return '';
+}
+
+function formatYesNo(value: unknown, yes: string, no: string): string {
+  if (value === true) return yes;
+  if (value === false) return no;
+  return '';
+}
+
+function formatSarPart(prefix: string, value: unknown): string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value === 0) return '';
+    return `${prefix}: ${normalizeZero(value)}`;
+  }
+  if (typeof value === 'string') {
+    const cleaned = sanitizeLoneSurrogates(value);
+    return cleaned ? `${prefix}: ${cleaned}` : '';
+  }
+  return '';
+}
+
+function readKnown5g(v: unknown): boolean | null {
+  if (typeof v === 'boolean') return v;
+  if (typeof v !== 'string' || HAS_LONE_SURROGATE_RE.test(v)) return null;
+  const text = v.trim().toLowerCase();
+  if (KNOWN_5G_TRUE.has(text)) return true;
+  if (KNOWN_5G_FALSE.has(text)) return false;
+  return null;
+}
+
+function joinNonEmpty(parts: readonly string[], separator: string): string {
+  const kept: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part) appendItem(kept, part);
+  }
+  return kept.join(separator);
+}
+
 /** A value the page has nothing to show for: empty or a lone dash. */
 export function isEmptySpecValue(value: string | null | undefined): boolean {
-  const text = (value ?? '').trim();
+  if (typeof value !== 'string') return true;
+  const text = sanitizeLoneSurrogates(value).trim();
   return text === '' || text === '-';
 }
 
@@ -49,10 +248,25 @@ export function compareRowIsShown(
   values: readonly string[],
   diffOnly: boolean
 ): boolean {
-  if (values.length === 0) return true;
-  if (values.every(isEmptySpecValue)) return false;
-  if (!diffOnly || values.length < 2) return true;
-  return new Set(values.map((v) => v.trim())).size > 1;
+  if (!safeIsArray(values)) return false;
+  if (safeArrayLength(values) === 0) return true;
+  const ownValues = readOwnArrayItems(values);
+  if (ownValues.length === 0) return false;
+  const normalized: string[] = [];
+  let hasNonEmpty = false;
+  for (let i = 0; i < ownValues.length; i += 1) {
+    const raw = ownValues[i];
+    const text = typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : '';
+    if (!isEmptySpecValue(text)) hasNonEmpty = true;
+    appendItem(normalized, text);
+  }
+  if (!hasNonEmpty) return false;
+  if (!diffOnly || normalized.length < 2) return true;
+  const distinct = new Set<string>();
+  for (let i = 0; i < normalized.length; i += 1) {
+    distinct.add(normalized[i]!.trim());
+  }
+  return distinct.size > 1;
 }
 
 /**
@@ -61,21 +275,8 @@ export function compareRowIsShown(
  * (DOS/Rate#1193). The nested spec wins over the flat column.
  */
 export function known5g(nested: unknown, flat: unknown): boolean | null {
-  const read = (v: unknown): boolean | null => {
-    if (typeof v === 'boolean') return v;
-    if (typeof v !== 'string') return null;
-    const text = v.trim().toLowerCase();
-    if (['true', 'yes', 'có'].includes(text)) return true;
-    if (['false', 'no', 'không'].includes(text)) return false;
-    return null;
-  };
-  return read(nested) ?? read(flat);
+  return readKnown5g(nested) ?? readKnown5g(flat);
 }
-
-const joined = (parts: unknown[], separator: string): string =>
-  parts.filter(Boolean).join(separator);
-
-const SPEC_JOIN_SEPARATOR = ' | ';
 
 const specPartKey = (text: string): string =>
   text
@@ -93,12 +294,14 @@ function splitSpecClauses(text: string): string[] {
     if (ch === '(' || ch === '[') depth += 1;
     else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
     else if (ch === ',' && depth === 0) {
-      clauses.push(text.slice(start, i).trim());
+      const piece = text.slice(start, i).trim();
+      if (piece) appendItem(clauses, piece);
       start = i + 1;
     }
   }
-  clauses.push(text.slice(start).trim());
-  return clauses.filter(Boolean);
+  const tail = text.slice(start).trim();
+  if (tail) appendItem(clauses, tail);
+  return clauses;
 }
 
 /**
@@ -115,32 +318,65 @@ export function localizeSpecParts(
   parts: ReadonlyArray<string | number | boolean | null | undefined>,
   locale: string
 ): { value: string; lang?: 'en' | 'vi' } {
-  const raws = parts
-    .filter((p) => p !== null && p !== undefined && p !== '' && p !== false)
-    .map((p) => String(p).trim())
-    .filter(Boolean);
+  const ownParts = readOwnArrayItems(parts);
+  const raws: string[] = [];
+  for (let i = 0; i < ownParts.length; i += 1) {
+    const p = ownParts[i];
+    if (typeof p === 'string') {
+      const trimmed = sanitizeLoneSurrogates(p).trim();
+      if (trimmed) appendItem(raws, trimmed);
+    } else if (typeof p === 'number') {
+      if (Number.isFinite(p)) {
+        appendItem(raws, String(normalizeZero(p)));
+      }
+    } else if (p === true) {
+      appendItem(raws, 'true');
+    }
+  }
   if (raws.length === 0) return { value: '' };
-  const page = normalizeRateLocale(locale);
+  const cleanLocale = safeLocale(locale);
+  const page = normalizeRateLocale(cleanLocale);
   if (page !== 'cs' || raws.length === 1) {
     const { text, lang } = localizedSpecValue(
       raws.join(SPEC_JOIN_SEPARATOR),
-      locale
+      cleanLocale
     );
-    return lang ? { value: text, lang } : { value: text };
+    const cleanText = sanitizeLoneSurrogates(text);
+    return lang ? { value: cleanText, lang } : { value: cleanText };
   }
-  const localized = raws.map((raw) => localizedSpecValue(raw, locale));
-  const vietnamese = localized.filter(({ text }) => isVietnamese(text));
-  const candidates =
-    vietnamese.length > 0 && vietnamese.length < localized.length
-      ? localized.filter(({ text }) => !isVietnamese(text))
-      : localized;
+  const localized: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
+  let vietnameseCount = 0;
+  for (let i = 0; i < raws.length; i += 1) {
+    const loc = localizedSpecValue(raws[i], cleanLocale);
+    const cleanText = sanitizeLoneSurrogates(loc.text);
+    const item = loc.lang
+      ? { text: cleanText, lang: loc.lang }
+      : { text: cleanText };
+    if (isVietnamese(cleanText)) vietnameseCount += 1;
+    appendItem(localized, item);
+  }
+  const candidates: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
+  const dropVietnamese =
+    vietnameseCount > 0 && vietnameseCount < localized.length;
+  for (let i = 0; i < localized.length; i += 1) {
+    const item = localized[i]!;
+    if (dropVietnamese && isVietnamese(item.text)) continue;
+    appendItem(candidates, item);
+  }
   const kept: Array<{ text: string; lang?: 'en' | 'vi' }> = [];
   const seen = new Set<string>();
   let text = '';
   let lastClause = '';
-  for (const part of candidates) {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const part = candidates[i]!;
     const clauses = splitSpecClauses(part.text);
-    const fresh = clauses.filter((clause) => !seen.has(specPartKey(clause)));
+    const fresh: string[] = [];
+    for (let j = 0; j < clauses.length; j += 1) {
+      const clause = clauses[j]!;
+      if (!seen.has(specPartKey(clause))) {
+        appendItem(fresh, clause);
+      }
+    }
     if (fresh.length === 0) continue;
     // The later value repeats the earlier one's last clause as its first:
     // "..., Grade 5 Titanium frame" then "Titanium frame grade 5, super
@@ -149,17 +385,68 @@ export function localizeSpecParts(
       fresh.length < clauses.length &&
       seen.size > 0 &&
       specPartKey(clauses[0] ?? '') === specPartKey(lastClause);
-    for (const clause of fresh) seen.add(specPartKey(clause));
+    for (let j = 0; j < fresh.length; j += 1) {
+      seen.add(specPartKey(fresh[j]!));
+    }
     const piece = fresh.join(', ');
     text = text
       ? `${text}${continues ? ', ' : SPEC_JOIN_SEPARATOR}${piece}`
       : piece;
     lastClause = fresh[fresh.length - 1] ?? '';
-    kept.push(part);
+    appendItem(kept, part);
   }
-  const langs = new Set(kept.map((part) => part.lang ?? ''));
-  const lang = langs.size === 1 ? [...langs][0] : '';
-  return lang ? { value: text, lang: lang as 'en' | 'vi' } : { value: text };
+  const langs = new Set<string>();
+  for (let i = 0; i < kept.length; i += 1) {
+    langs.add(kept[i]!.lang ?? '');
+  }
+  const onlyLang = langs.size === 1 ? (langs.values().next().value ?? '') : '';
+  return onlyLang
+    ? { value: text, lang: onlyLang as 'en' | 'vi' }
+    : { value: text };
+}
+
+function collectNonEmptyRows(
+  candidates: readonly (ProductSpecRow | false)[]
+): ProductSpecRow[] {
+  const rows: ProductSpecRow[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const row = candidates[i];
+    if (row && !isEmptySpecValue(row.value)) {
+      appendItem(rows, row);
+    }
+  }
+  return rows;
+}
+
+function locSpecRow(
+  v: string | number | boolean | null | undefined,
+  cleanLocale: string
+): Pick<ProductSpecRow, 'value' | 'lang'> {
+  const safeVal =
+    typeof v === 'string'
+      ? sanitizeLoneSurrogates(v)
+      : typeof v === 'number'
+        ? Number.isFinite(v)
+          ? normalizeZero(v)
+          : undefined
+        : typeof v === 'boolean'
+          ? v
+          : undefined;
+  const { text, lang } = localizedSpecValue(safeVal, cleanLocale);
+  const cleanText = sanitizeLoneSurrogates(text);
+  return lang ? { value: cleanText, lang } : { value: cleanText };
+}
+
+function showsSpecField(
+  template: CategorySpecTemplate,
+  group: SpecGroupKey,
+  field: string
+): boolean {
+  try {
+    return specFieldApplies(template, group, field);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -167,14 +454,7 @@ export function localizeSpecParts(
  * rows that have no value left out and a group with no row left out
  * (DOS/Rate#1186). The page used to print those rows as "-".
  */
-export function buildProductSpecGroups({
-  specs,
-  keySpecs,
-  product,
-  template,
-  ui,
-  locale,
-}: {
+export function buildProductSpecGroups(input: {
   specs: ProductSpecifications | null | undefined;
   keySpecs: KeySpecs | null | undefined;
   product: ProductSpecFallbacks;
@@ -182,218 +462,435 @@ export function buildProductSpecGroups({
   ui: SpecUiDictionary;
   locale: string;
 }): ProductSpecGroup[] {
-  const s = specs ?? ({} as ProductSpecifications);
-  const k = keySpecs ?? ({} as KeySpecs);
-  const f = ui.fields;
-  // A row's value with its language when that is not the page's, kept with
-  // the row it belongs to (DOS/Rate#1371).
-  const locRow = (
-    v: string | number | boolean | null | undefined
-  ): Pick<ProductSpecRow, 'value' | 'lang'> => {
-    const { text, lang } = localizedSpecValue(v, locale);
-    return lang ? { value: text, lang } : { value: text };
-  };
-  const shows = (group: SpecGroupKey, field: string) =>
-    specFieldApplies(template, group, field);
-  const withUnit = (value: unknown, unit: string) =>
-    value ? `${value} ${unit}` : '';
-  const yesNo = (value: unknown, yes = ui.yes) =>
-    value === true ? yes : value === false ? ui.no : '';
-  const showBands5g = shows('cellular', 'bands_5g');
-  const batteryCapacity =
-    withUnit(s.battery?.capacity_mah, 'mAh') ||
-    withUnit(product.battery_mah, 'mAh');
+  if (!isPlainRecord(input)) return [];
+  const rawSpecs = ownProp(input, 'specs');
+  const rawKeySpecs = ownProp(input, 'keySpecs');
+  const rawProduct = ownProp(input, 'product');
+  const rawTemplate = ownProp(input, 'template');
+  const rawUi = ownProp(input, 'ui');
+  const cleanLocale = safeLocale(ownProp(input, 'locale'));
 
-  const groups: Record<SpecGroupKey, (ProductSpecRow | false)[]> = {
-    display: [
+  if (!isPlainRecord(rawTemplate) || !isPlainRecord(rawUi)) return [];
+  const fieldsRecord = ownRecord(rawUi, 'fields');
+  if (!fieldsRecord) return [];
+
+  const template = rawTemplate as unknown as CategorySpecTemplate;
+  const s = isPlainRecord(rawSpecs) ? rawSpecs : null;
+  const k = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
+  const product = isPlainRecord(rawProduct) ? rawProduct : null;
+
+  const uiYes = ownString(rawUi, 'yes');
+  const uiNo = ownString(rawUi, 'no');
+  const uiSupported = ownString(rawUi, 'supported');
+  const uiHas5gYes = ownString(rawUi, 'has5gYes');
+
+  const sDisplay = ownRecord(s, 'display');
+  const sHardware = ownRecord(s, 'hardware');
+  const sCamera = ownRecord(s, 'camera');
+  const sBattery = ownRecord(s, 'battery');
+  const sDesign = ownRecord(s, 'design');
+  const sCellular = ownRecord(s, 'cellular');
+  const sConnectivity = ownRecord(s, 'connectivity');
+  const sMultimedia = ownRecord(s, 'multimedia');
+  const sAvailability = ownRecord(s, 'availability');
+  const sRegulatory = ownRecord(s, 'regulatory');
+
+  const showBands5g = showsSpecField(template, 'cellular', 'bands_5g');
+  const batteryCapacity =
+    formatWithUnit(ownProp(sBattery, 'capacity_mah'), 'mAh') ||
+    formatWithUnit(ownProp(product, 'battery_mah'), 'mAh');
+  const storageExpansionRaw = ownString(sHardware, 'storage_expansion');
+  const reverseChargingRaw = ownProp(sBattery, 'reverse_charging');
+
+  const groups = new Map<SpecGroupKey, ProductSpecRow[]>();
+  groups.set(
+    'display',
+    collectNonEmptyRows([
       {
-        label: f.screenSize,
+        label: ownString(fieldsRecord, 'screenSize'),
         value: localizeDecimalPoints(
-          withUnit(s.display?.size_inch, 'inch') ||
-            withUnit(product.screen_size_inch, 'inch'),
-          locale
+          formatWithUnit(ownProp(sDisplay, 'size_inch'), 'inch') ||
+            formatWithUnit(ownProp(product, 'screen_size_inch'), 'inch'),
+          cleanLocale
         ),
       },
-      { label: f.panelType, ...locRow(s.display?.type || k.screen) },
-      { label: f.resolution, ...locRow(s.display?.resolution) },
       {
-        label: f.refreshRate,
-        value: withUnit(s.display?.refresh_rate_hz, 'Hz'),
+        label: ownString(fieldsRecord, 'panelType'),
+        ...locSpecRow(
+          ownSpecPrimitive(sDisplay, 'type') || ownSpecPrimitive(k, 'screen'),
+          cleanLocale
+        ),
       },
-      { label: f.ppi, value: withUnit(s.display?.ppi, 'ppi') },
-      { label: f.protection, ...locRow(s.display?.protection) },
-      { label: f.displayFeatures, ...locRow(s.display?.features) },
-    ],
-    hardware: [
-      { label: f.chipset, ...locRow(s.hardware?.chipset || k.chip) },
-      shows('hardware', 'cpu') && { label: f.cpu, ...locRow(s.hardware?.cpu) },
-      shows('hardware', 'gpu') && { label: f.gpu, ...locRow(s.hardware?.gpu) },
-      shows('hardware', 'ram_gb') && {
-        label: f.ram,
+      {
+        label: ownString(fieldsRecord, 'resolution'),
+        ...locSpecRow(ownSpecPrimitive(sDisplay, 'resolution'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'refreshRate'),
+        value: formatWithUnit(ownProp(sDisplay, 'refresh_rate_hz'), 'Hz'),
+      },
+      {
+        label: ownString(fieldsRecord, 'ppi'),
+        value: formatWithUnit(ownProp(sDisplay, 'ppi'), 'ppi'),
+      },
+      {
+        label: ownString(fieldsRecord, 'protection'),
+        ...locSpecRow(ownSpecPrimitive(sDisplay, 'protection'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'displayFeatures'),
+        ...locSpecRow(ownSpecPrimitive(sDisplay, 'features'), cleanLocale),
+      },
+    ])
+  );
+
+  groups.set(
+    'hardware',
+    collectNonEmptyRows([
+      {
+        label: ownString(fieldsRecord, 'chipset'),
+        ...locSpecRow(
+          ownSpecPrimitive(sHardware, 'chipset') || ownSpecPrimitive(k, 'chip'),
+          cleanLocale
+        ),
+      },
+      showsSpecField(template, 'hardware', 'cpu') && {
+        label: ownString(fieldsRecord, 'cpu'),
+        ...locSpecRow(ownSpecPrimitive(sHardware, 'cpu'), cleanLocale),
+      },
+      showsSpecField(template, 'hardware', 'gpu') && {
+        label: ownString(fieldsRecord, 'gpu'),
+        ...locSpecRow(ownSpecPrimitive(sHardware, 'gpu'), cleanLocale),
+      },
+      showsSpecField(template, 'hardware', 'ram_gb') && {
+        label: ownString(fieldsRecord, 'ram'),
         value:
-          withUnit(s.hardware?.ram_gb, 'GB') || withUnit(product.ram_gb, 'GB'),
+          formatWithUnit(ownProp(sHardware, 'ram_gb'), 'GB') ||
+          formatWithUnit(ownProp(product, 'ram_gb'), 'GB'),
       },
-      shows('hardware', 'storage_gb') && {
-        label: f.storage,
+      showsSpecField(template, 'hardware', 'storage_gb') && {
+        label: ownString(fieldsRecord, 'storage'),
         value:
-          withUnit(s.hardware?.storage_gb, 'GB') ||
-          withUnit(product.storage_gb, 'GB'),
+          formatWithUnit(ownProp(sHardware, 'storage_gb'), 'GB') ||
+          formatWithUnit(ownProp(product, 'storage_gb'), 'GB'),
       },
-      shows('hardware', 'storage_expansion') && {
-        label: f.storageExpansion,
-        ...locRow(
-          s.hardware?.storage_expansion &&
-            normalizeStorageExpansion(s.hardware.storage_expansion)
+      showsSpecField(template, 'hardware', 'storage_expansion') && {
+        label: ownString(fieldsRecord, 'storageExpansion'),
+        ...locSpecRow(
+          storageExpansionRaw
+            ? normalizeStorageExpansion(storageExpansionRaw)
+            : undefined,
+          cleanLocale
         ),
       },
-      shows('hardware', 'os') && { label: f.os, ...locRow(s.hardware?.os) },
-    ],
-    camera: [
-      { label: f.rearSetup, ...locRow(s.camera?.rear_setup) },
-      {
-        label: f.mainCamera,
-        ...locRow(s.camera?.main_camera || k.camera),
+      showsSpecField(template, 'hardware', 'os') && {
+        label: ownString(fieldsRecord, 'os'),
+        ...locSpecRow(ownSpecPrimitive(sHardware, 'os'), cleanLocale),
       },
-      { label: f.secondCamera, ...locRow(s.camera?.second_camera) },
-      { label: f.thirdCamera, ...locRow(s.camera?.third_camera) },
-      { label: f.fourthCamera, ...locRow(s.camera?.fourth_camera) },
-      { label: f.frontCamera, ...locRow(s.camera?.front_camera) },
+    ])
+  );
+
+  groups.set(
+    'camera',
+    collectNonEmptyRows([
       {
-        label: f.videoAndFlash,
+        label: ownString(fieldsRecord, 'rearSetup'),
+        ...locSpecRow(ownSpecPrimitive(sCamera, 'rear_setup'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'mainCamera'),
+        ...locSpecRow(
+          ownSpecPrimitive(sCamera, 'main_camera') ||
+            ownSpecPrimitive(k, 'camera'),
+          cleanLocale
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'secondCamera'),
+        ...locSpecRow(ownSpecPrimitive(sCamera, 'second_camera'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'thirdCamera'),
+        ...locSpecRow(ownSpecPrimitive(sCamera, 'third_camera'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'fourthCamera'),
+        ...locSpecRow(ownSpecPrimitive(sCamera, 'fourth_camera'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'frontCamera'),
+        ...locSpecRow(ownSpecPrimitive(sCamera, 'front_camera'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'videoAndFlash'),
         ...localizeSpecParts(
-          [s.camera?.video_recording, s.camera?.flash],
-          locale
-        ),
-      },
-    ],
-    battery: [
-      {
-        label: f.batteryCapacity,
-        ...(batteryCapacity ? { value: batteryCapacity } : locRow(k.battery)),
-      },
-      { label: f.batteryType, ...locRow(s.battery?.type) },
-      { label: f.chargingTech, ...locRow(s.battery?.charging) },
-      {
-        label: f.fastCharging,
-        value: withUnit(s.battery?.fast_charging_w, 'W'),
-      },
-      {
-        label: f.reverseCharging,
-        ...(typeof s.battery?.reverse_charging === 'string'
-          ? locRow(s.battery.reverse_charging)
-          : { value: yesNo(s.battery?.reverse_charging, ui.supported) }),
-      },
-    ],
-    design: [
-      { label: f.dimensions, ...locRow(s.design?.dimensions) },
-      { label: f.weight, value: withUnit(s.design?.weight_g, 'g') },
-      {
-        label: f.materialsAndBuild,
-        ...localizeSpecParts([s.design?.materials, s.design?.build], locale),
-      },
-      { label: f.resistance, ...locRow(s.design?.resistance) },
-      shows('design', 'biometrics') && {
-        label: f.biometrics,
-        ...locRow(s.design?.biometrics),
-      },
-      { label: f.physicalKeys, ...locRow(s.design?.keys) },
-    ],
-    cellular: [
-      // Unknown is empty, not "No" (DOS/Rate#1193).
-      shows('cellular', 'has_5g') && {
-        label: f.support5g,
-        value: yesNo(known5g(s.cellular?.has_5g, product.has_5g), ui.has5gYes),
-      },
-      { label: f.networkTech, ...locRow(s.cellular?.technology) },
-      { label: f.simType, ...locRow(s.cellular?.sim_type) },
-      { label: f.dataSpeed, ...locRow(s.cellular?.data_speed) },
-      {
-        label: showBands5g ? f.bands5g4g : f.bands4g,
-        ...localizeSpecParts(
-          [showBands5g ? s.cellular?.bands_5g : null, s.cellular?.bands_4g],
-          locale
-        ),
-      },
-      {
-        label: f.volteVowifi,
-        value: joined(
           [
-            s.cellular?.volte ? 'VoLTE' : null,
-            s.cellular?.vowifi ? 'VoWiFi' : null,
+            ownSpecPrimitive(sCamera, 'video_recording'),
+            ownSpecPrimitive(sCamera, 'flash'),
+          ],
+          cleanLocale
+        ),
+      },
+    ])
+  );
+
+  groups.set(
+    'battery',
+    collectNonEmptyRows([
+      {
+        label: ownString(fieldsRecord, 'batteryCapacity'),
+        ...(batteryCapacity
+          ? { value: batteryCapacity }
+          : locSpecRow(ownSpecPrimitive(k, 'battery'), cleanLocale)),
+      },
+      {
+        label: ownString(fieldsRecord, 'batteryType'),
+        ...locSpecRow(ownSpecPrimitive(sBattery, 'type'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'chargingTech'),
+        ...locSpecRow(ownSpecPrimitive(sBattery, 'charging'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'fastCharging'),
+        value: formatWithUnit(ownProp(sBattery, 'fast_charging_w'), 'W'),
+      },
+      {
+        label: ownString(fieldsRecord, 'reverseCharging'),
+        ...(typeof reverseChargingRaw === 'string'
+          ? locSpecRow(reverseChargingRaw, cleanLocale)
+          : { value: formatYesNo(reverseChargingRaw, uiSupported, uiNo) }),
+      },
+    ])
+  );
+
+  groups.set(
+    'design',
+    collectNonEmptyRows([
+      {
+        label: ownString(fieldsRecord, 'dimensions'),
+        ...locSpecRow(ownSpecPrimitive(sDesign, 'dimensions'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'weight'),
+        value: formatWithUnit(ownProp(sDesign, 'weight_g'), 'g'),
+      },
+      {
+        label: ownString(fieldsRecord, 'materialsAndBuild'),
+        ...localizeSpecParts(
+          [
+            ownSpecPrimitive(sDesign, 'materials'),
+            ownSpecPrimitive(sDesign, 'build'),
+          ],
+          cleanLocale
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'resistance'),
+        ...locSpecRow(ownSpecPrimitive(sDesign, 'resistance'), cleanLocale),
+      },
+      showsSpecField(template, 'design', 'biometrics') && {
+        label: ownString(fieldsRecord, 'biometrics'),
+        ...locSpecRow(ownSpecPrimitive(sDesign, 'biometrics'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'physicalKeys'),
+        ...locSpecRow(ownSpecPrimitive(sDesign, 'keys'), cleanLocale),
+      },
+    ])
+  );
+
+  groups.set(
+    'cellular',
+    collectNonEmptyRows([
+      // Unknown is empty, not "No" (DOS/Rate#1193).
+      showsSpecField(template, 'cellular', 'has_5g') && {
+        label: ownString(fieldsRecord, 'support5g'),
+        value: formatYesNo(
+          known5g(ownProp(sCellular, 'has_5g'), ownProp(product, 'has_5g')),
+          uiHas5gYes,
+          uiNo
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'networkTech'),
+        ...locSpecRow(ownSpecPrimitive(sCellular, 'technology'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'simType'),
+        ...locSpecRow(ownSpecPrimitive(sCellular, 'sim_type'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'dataSpeed'),
+        ...locSpecRow(ownSpecPrimitive(sCellular, 'data_speed'), cleanLocale),
+      },
+      {
+        label: showBands5g
+          ? ownString(fieldsRecord, 'bands5g4g')
+          : ownString(fieldsRecord, 'bands4g'),
+        ...localizeSpecParts(
+          [
+            showBands5g ? ownSpecPrimitive(sCellular, 'bands_5g') : null,
+            ownSpecPrimitive(sCellular, 'bands_4g'),
+          ],
+          cleanLocale
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'volteVowifi'),
+        value: joinNonEmpty(
+          [
+            ownProp(sCellular, 'volte') ? 'VoLTE' : '',
+            ownProp(sCellular, 'vowifi') ? 'VoWiFi' : '',
           ],
           ' + '
         ),
       },
-    ],
-    connectivity: [
-      shows('connectivity', 'wlan') && {
-        label: f.wlan,
-        ...locRow(s.connectivity?.wlan),
-      },
-      { label: f.bluetooth, ...locRow(s.connectivity?.bluetooth) },
-      { label: f.usbPort, ...locRow(s.connectivity?.usb) },
-      shows('connectivity', 'nfc') && {
-        label: f.nfc,
-        value: yesNo(s.connectivity?.nfc),
-      },
-      shows('connectivity', 'location') && {
-        label: f.locationGps,
-        ...locRow(s.connectivity?.location),
+    ])
+  );
+
+  groups.set(
+    'connectivity',
+    collectNonEmptyRows([
+      showsSpecField(template, 'connectivity', 'wlan') && {
+        label: ownString(fieldsRecord, 'wlan'),
+        ...locSpecRow(ownSpecPrimitive(sConnectivity, 'wlan'), cleanLocale),
       },
       {
-        label: f.sensorsAndOther,
-        ...localizeSpecParts(
-          [s.connectivity?.sensors, s.connectivity?.other],
-          locale
+        label: ownString(fieldsRecord, 'bluetooth'),
+        ...locSpecRow(
+          ownSpecPrimitive(sConnectivity, 'bluetooth'),
+          cleanLocale
         ),
       },
-    ],
-    multimedia: [
-      { label: f.loudspeaker, ...locRow(s.multimedia?.loudspeaker) },
-      shows('multimedia', 'headphone_jack_35mm') && {
-        label: f.jack35mm,
-        value: yesNo(s.multimedia?.headphone_jack_35mm),
-      },
-      { label: f.audioFeatures, ...locRow(s.multimedia?.audio_features) },
-    ],
-    availability: [
-      { label: f.announcedDate, ...locRow(s.availability?.announced) },
       {
-        label: f.commercialStatus,
-        ...locRow(s.availability?.status),
+        label: ownString(fieldsRecord, 'usbPort'),
+        ...locSpecRow(ownSpecPrimitive(sConnectivity, 'usb'), cleanLocale),
       },
-      { label: f.msrpPrice, ...locRow(s.availability?.prices_msrp) },
-    ],
-    regulatory: [
-      {
-        label: f.certifications,
-        ...locRow(s.regulatory?.certifications),
+      showsSpecField(template, 'connectivity', 'nfc') && {
+        label: ownString(fieldsRecord, 'nfc'),
+        value: formatYesNo(ownProp(sConnectivity, 'nfc'), uiYes, uiNo),
       },
-      { label: f.fccApproval, ...locRow(s.regulatory?.fcc_approval) },
+      showsSpecField(template, 'connectivity', 'location') && {
+        label: ownString(fieldsRecord, 'locationGps'),
+        ...locSpecRow(ownSpecPrimitive(sConnectivity, 'location'), cleanLocale),
+      },
       {
-        label: f.sarLevel,
-        value: joined(
+        label: ownString(fieldsRecord, 'sensorsAndOther'),
+        ...localizeSpecParts(
           [
-            s.regulatory?.sar_head
-              ? `${f.sarHeadPrefix}: ${s.regulatory.sar_head}`
-              : null,
-            s.regulatory?.sar_body
-              ? `${f.sarBodyPrefix}: ${s.regulatory.sar_body}`
-              : null,
+            ownSpecPrimitive(sConnectivity, 'sensors'),
+            ownSpecPrimitive(sConnectivity, 'other'),
+          ],
+          cleanLocale
+        ),
+      },
+    ])
+  );
+
+  groups.set(
+    'multimedia',
+    collectNonEmptyRows([
+      {
+        label: ownString(fieldsRecord, 'loudspeaker'),
+        ...locSpecRow(
+          ownSpecPrimitive(sMultimedia, 'loudspeaker'),
+          cleanLocale
+        ),
+      },
+      showsSpecField(template, 'multimedia', 'headphone_jack_35mm') && {
+        label: ownString(fieldsRecord, 'jack35mm'),
+        value: formatYesNo(
+          ownProp(sMultimedia, 'headphone_jack_35mm'),
+          uiYes,
+          uiNo
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'audioFeatures'),
+        ...locSpecRow(
+          ownSpecPrimitive(sMultimedia, 'audio_features'),
+          cleanLocale
+        ),
+      },
+    ])
+  );
+
+  groups.set(
+    'availability',
+    collectNonEmptyRows([
+      {
+        label: ownString(fieldsRecord, 'announcedDate'),
+        ...locSpecRow(
+          ownSpecPrimitive(sAvailability, 'announced'),
+          cleanLocale
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'commercialStatus'),
+        ...locSpecRow(ownSpecPrimitive(sAvailability, 'status'), cleanLocale),
+      },
+      {
+        label: ownString(fieldsRecord, 'msrpPrice'),
+        ...locSpecRow(
+          ownSpecPrimitive(sAvailability, 'prices_msrp'),
+          cleanLocale
+        ),
+      },
+    ])
+  );
+
+  groups.set(
+    'regulatory',
+    collectNonEmptyRows([
+      {
+        label: ownString(fieldsRecord, 'certifications'),
+        ...locSpecRow(
+          ownSpecPrimitive(sRegulatory, 'certifications'),
+          cleanLocale
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'fccApproval'),
+        ...locSpecRow(
+          ownSpecPrimitive(sRegulatory, 'fcc_approval'),
+          cleanLocale
+        ),
+      },
+      {
+        label: ownString(fieldsRecord, 'sarLevel'),
+        value: joinNonEmpty(
+          [
+            formatSarPart(
+              ownString(fieldsRecord, 'sarHeadPrefix'),
+              ownProp(sRegulatory, 'sar_head')
+            ),
+            formatSarPart(
+              ownString(fieldsRecord, 'sarBodyPrefix'),
+              ownProp(sRegulatory, 'sar_body')
+            ),
           ],
           ' | '
         ),
       },
-    ],
-  };
+    ])
+  );
 
-  return template.groups
-    .map((group) => ({
-      group,
-      rows: groups[group].filter(
-        (row): row is ProductSpecRow =>
-          row !== false && !isEmptySpecValue(row.value)
-      ),
-    }))
-    .filter(({ rows }) => rows.length > 0);
+  const templateGroups = readOwnArrayItems(ownProp(rawTemplate, 'groups'));
+  const result: ProductSpecGroup[] = [];
+  for (let i = 0; i < templateGroups.length; i += 1) {
+    const group = templateGroups[i];
+    if (
+      typeof group !== 'string' ||
+      UNSAFE_KEYS.has(group) ||
+      !VALID_SPEC_GROUPS.has(group as SpecGroupKey)
+    ) {
+      continue;
+    }
+    const rows = groups.get(group as SpecGroupKey);
+    if (rows && rows.length > 0) {
+      appendItem(result, { group: group as SpecGroupKey, rows });
+    }
+  }
+  return result;
 }
