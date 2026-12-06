@@ -910,6 +910,7 @@ export function HomeMerchantCard({
   locale,
   tHome,
   viewAuditLabel,
+  viewAuditAriaLabel,
 }: {
   merchant: MerchantSummary;
   locale: string;
@@ -918,6 +919,7 @@ export function HomeMerchantCard({
     values?: Record<string, string | number>
   ) => string;
   viewAuditLabel: string;
+  viewAuditAriaLabel: string;
 }) {
   // No data at all: no tone and no number (DOS/Rate#1484).
   const trustDisplay = homeMerchantTrustDisplay(merchant);
@@ -1080,7 +1082,11 @@ export function HomeMerchantCard({
         ) : (
           <span />
         )}
-        <Link href={`/merchants/${merchant.id}`} data-slot="link">
+        <Link
+          href={`/merchants/${merchant.id}`}
+          data-slot="link"
+          aria-label={viewAuditAriaLabel}
+        >
           {viewAuditLabel}
           <BsArrowRight aria-hidden="true" />
         </Link>
@@ -1790,6 +1796,9 @@ export default async function Home({
                       locale={locale}
                       tHome={(key, values) => tHome(key, values)}
                       viewAuditLabel={tRate('home.viewMerchantAuditBtn')}
+                      viewAuditAriaLabel={tRate('home.viewMerchantAuditAria', {
+                        name: merchant.name,
+                      })}
                     />
                   </div>
                 ))}

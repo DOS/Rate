@@ -1812,7 +1812,12 @@ export default function MerchantDirectoryExplorer({
                       className="min-h-[44px] sm:min-h-9"
                       asChild
                     >
-                      <Link href={`/merchants/${merchant.id}`}>
+                      <Link
+                        href={`/merchants/${merchant.id}`}
+                        aria-label={t('viewTrustProfileAria', {
+                          name: merchant.name,
+                        })}
+                      >
                         {labels.viewTrustProfileCta}
                       </Link>
                     </Button>
@@ -1828,6 +1833,9 @@ export default function MerchantDirectoryExplorer({
                           href={merchant.url}
                           target="_blank"
                           rel="noopener noreferrer"
+                          aria-label={t('openStorefrontAria', {
+                            name: merchant.name,
+                          })}
                         >
                           {labels.openStorefrontCta}
                         </a>
