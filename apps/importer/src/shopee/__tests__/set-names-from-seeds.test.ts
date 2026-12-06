@@ -12,7 +12,9 @@ import {
   createFileSnapshotWriter,
   itemKeyOf,
   itemNameOf,
+  parseNameSnapshot,
   parseSetNamesArgs,
+  planRevert,
   planNames,
   seedNamesByKey,
   setNamesFromSeedsWith,
@@ -136,7 +138,7 @@ test('parseSetNamesArgs is strict', () => {
     parseSetNamesArgs(['--keys', W8, '--apply', '--expect', '2', '--snapshot-dir', 'snap']),
     { keys: [W8], apply: true, expect: 2, snapshotDir: 'snap' }
   );
-  assert.throws(() => parseSetNamesArgs([]), /--keys is required/);
+  assert.throws(() => parseSetNamesArgs([]), /--keys \(or --revert <snapshot>\) is required/);
   assert.throws(() => parseSetNamesArgs(['--keys', W8, '--apply']), /--apply needs --expect/);
   assert.throws(
     () => parseSetNamesArgs(['--keys', W8, '--snapshot-dir', 'x']),
@@ -563,4 +565,188 @@ test('seed names with a quote or backslash are not used', () => {
     { model_key: 'a:b:e', name: 'Fine (60)' },
   ]);
   assert.deepEqual([...names.keys()], ['a:b:e']);
+});
+
+test('--revert arguments: exclusive with --keys, dry run by default, --apply needs --expect', () => {
+  assert.deepEqual(parseSetNamesArgs(['--revert', 'snap.json']), {
+    keys: [],
+    revert: 'snap.json',
+    apply: false,
+  });
+  assert.deepEqual(
+    parseSetNamesArgs(['--revert', 'snap.json', '--apply', '--expect', '4', '--snapshot-dir', 'd']),
+    { keys: [], revert: 'snap.json', apply: true, expect: 4, snapshotDir: 'd' }
+  );
+  assert.throws(
+    () => parseSetNamesArgs(['--revert', 'snap.json', '--keys', W8]),
+    /cannot be used together/
+  );
+  assert.throws(
+    () => parseSetNamesArgs(['--revert', 'a', '--revert', 'b']),
+    /--revert is repeated/
+  );
+  assert.throws(() => parseSetNamesArgs(['--revert', 'a', '--apply']), /--apply needs --expect/);
+  assert.throws(() => parseSetNamesArgs(['--revert']), /--revert needs a value/);
+  assert.throws(() => parseSetNamesArgs(['--revert', ' ']), /--revert is empty/);
+});
+
+/** Names the two survivors, returning the tables, the snapshot as the job would write it and a reader. */
+async function namedWithSnapshot() {
+  const tables = fresh();
+  const { writer, snapshots } = memoryWriter();
+  await setNamesFromSeedsWith(
+    fakeClient(tables).client,
+    baseArgs({ apply: true, expect: 4 }),
+    writer,
+    SEED_NAMES
+  );
+  const text = JSON.stringify(snapshots[0]);
+  return { tables, text, read: async () => text };
+}
+const revertArgs = (over: Partial<SetNamesArgs> = {}): SetNamesArgs => ({
+  keys: [],
+  revert: 'snap.json',
+  apply: false,
+  ...over,
+});
+
+test('revert: dry run writes nothing, apply puts the old names back with the new name as a condition', async () => {
+  const { tables, read } = await namedWithSnapshot();
+  const { client, writes, conditions } = fakeClient(tables);
+  const { writer, snapshots } = memoryWriter();
+  const dry = await setNamesFromSeedsWith(client, revertArgs(), writer, SEED_NAMES, read);
+  assert.equal(dry.written, 0);
+  assert.equal(dry.plan.writes.length, 4);
+  assert.deepEqual(writes, []);
+  assert.equal(tables.master_products[0]!.name, 'Samsung Galaxy Watch8 44mm');
+
+  await assert.rejects(
+    setNamesFromSeedsWith(client, revertArgs({ apply: true, expect: 3 }), writer, SEED_NAMES, read),
+    /--expect 3 does not match the plan \(4 row\(s\)\): nothing written/
+  );
+  const done = await setNamesFromSeedsWith(
+    client,
+    revertArgs({ apply: true, expect: 4 }),
+    writer,
+    SEED_NAMES,
+    read
+  );
+  assert.equal(done.written, 4);
+  assert.equal(tables.master_products[0]!.name, 'Samsung Galaxy Watch8');
+  assert.equal(tables.items[1]!.name, 'Samsung Galaxy Watch9');
+  assert.ok(writes.every(w => /:\{"name":"[^"]+"\}$/.test(w)));
+  // Undone in the reverse of the order written (master before Item), each on the new name.
+  assert.deepEqual(conditions, [
+    'master_products:m9:id=m9,name=Samsung Galaxy Watch9 40mm',
+    'items:i9:id=i9,name=Samsung Galaxy Watch9 40mm',
+    'master_products:m8:id=m8,name=Samsung Galaxy Watch8 44mm',
+    'items:i8:id=i8,name=Samsung Galaxy Watch8 44mm',
+  ]);
+  // The revert has its own snapshot, so it can be undone too.
+  assert.equal(snapshots.length, 1);
+  assert.deepEqual(snapshots[0]!.rows[0]!.restore, { name: 'Samsung Galaxy Watch9 40mm' });
+  // A second revert finds every row at its old name and writes nothing.
+  const again = await setNamesFromSeedsWith(
+    client,
+    revertArgs({ apply: true, expect: 0 }),
+    writer,
+    SEED_NAMES,
+    read
+  );
+  assert.equal(again.written, 0);
+  assert.equal(again.plan.skipped.length, 4);
+  assert.match(again.plan.skipped[0]!.reason, /already at the old name/);
+});
+
+test('revert: a row edited since, a row never written and a missing row are left alone', async () => {
+  const { tables, text } = await namedWithSnapshot();
+  tables.master_products[0]!.name = 'Edited by someone';
+  tables.items[0]!.name = 'Samsung Galaxy Watch8'; // never written (a failed run)
+  tables.items.splice(1, 1); // Watch9 Item gone
+  const plan = await planRevert(fakeClient(tables).client, parseNameSnapshot(text));
+  assert.deepEqual(
+    plan.writes.map(w => `${w.table}:${w.id}`),
+    ['master_products:m9']
+  );
+  const reasons = plan.skipped.map(s => s.reason).join('\n');
+  assert.match(reasons, /the name is now "Edited by someone"/);
+  assert.match(reasons, /already at the old name/);
+  assert.match(reasons, /row i9 not found/);
+});
+
+test('revert: a name changed between the plan and the write stops the run', async () => {
+  const { tables, read } = await namedWithSnapshot();
+  const { client } = fakeClient(tables, {
+    beforeUpdate: (key, t) => {
+      if (key === 'items:i9') t.items[1]!.name = 'Edited by someone';
+    },
+  });
+  await assert.rejects(
+    setNamesFromSeedsWith(
+      client,
+      revertArgs({ apply: true, expect: 4 }),
+      memoryWriter().writer,
+      SEED_NAMES,
+      read
+    ),
+    /items samsung:galaxy-watch9-40mm:32gb changed since the read \(0 row\(s\) updated, expected 1\): stopped \(1 written before it\)/
+  );
+});
+
+test('revert: a snapshot that cannot be read or is not ours is refused before any read or write', async () => {
+  const { client, writes } = fakeClient(fresh());
+  const { writer } = memoryWriter();
+  await assert.rejects(
+    setNamesFromSeedsWith(
+      client,
+      revertArgs({ apply: true, expect: 1 }),
+      writer,
+      SEED_NAMES,
+      async () => {
+        throw new Error('ENOENT');
+      }
+    ),
+    /Cannot read the snapshot snap\.json: ENOENT/
+  );
+  await assert.rejects(
+    setNamesFromSeedsWith(client, revertArgs(), writer, SEED_NAMES, async () => '{"job":"x"}'),
+    /not a set-names-from-seeds snapshot/
+  );
+  assert.deepEqual(writes, []);
+});
+
+test('parseNameSnapshot refuses anything but the shape this job writes', () => {
+  const row = {
+    table: 'items',
+    id: 'i8',
+    key: W8,
+    from: 'A',
+    to: 'B',
+    restore: { name: 'A' },
+  };
+  const snap = (rows: unknown[], job: string = 'set-names-from-seeds') =>
+    JSON.stringify({ job, createdAt: 'now', rows });
+  assert.deepEqual(parseNameSnapshot(snap([row])), [
+    { table: 'items', id: 'i8', key: W8, from: 'A', to: 'B' },
+  ]);
+  assert.throws(() => parseNameSnapshot(''), /empty or too large/);
+  assert.throws(() => parseNameSnapshot('{nope'), /not valid JSON/);
+  assert.throws(() => parseNameSnapshot('[]'), /not a set-names-from-seeds snapshot/);
+  assert.throws(() => parseNameSnapshot(snap([row], 'other')), /not a set-names-from-seeds/);
+  assert.throws(() => parseNameSnapshot(snap([])), /1 to 100 rows/);
+  assert.throws(
+    () => parseNameSnapshot(snap(Array.from({ length: 101 }, (_, i) => ({ ...row, id: `i${i}` })))),
+    /1 to 100 rows/
+  );
+  assert.throws(() => parseNameSnapshot(snap([{ ...row, table: 'users' }])), /unknown table/);
+  assert.throws(() => parseNameSnapshot(snap([{ ...row, id: '' }])), /no usable id/);
+  assert.throws(() => parseNameSnapshot(snap([{ ...row, key: 'nope' }])), /no usable model key/);
+  assert.throws(() => parseNameSnapshot(snap([{ ...row, to: 'A' }])), /no usable names/);
+  assert.throws(() => parseNameSnapshot(snap([{ ...row, from: 7 }])), /no usable names/);
+  assert.throws(
+    () => parseNameSnapshot(snap([{ ...row, restore: { name: 'Z' } }])),
+    /restore name does not match/
+  );
+  assert.throws(() => parseNameSnapshot(snap([row, row])), /repeats items i8/);
+  assert.throws(() => parseNameSnapshot(snap(['x'])), /is not an object/);
 });

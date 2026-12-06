@@ -24,13 +24,18 @@
  * - Before the first write the job writes a JSON snapshot (`<dir>/set-names-from-seeds-<timestamp>.json`,
  *   default dir `purge-backup`, `--snapshot-dir` overrides) with each row's table, id, old and new
  *   name, reads it back and compares it; when it cannot be written and verified nothing is changed.
- *   Rollback is `UPDATE ... SET name = <old name> WHERE id = <id> AND name = <new name>` per row (the
- *   snapshot lists every planned row, so the new-name condition skips rows a failed run never wrote).
+ *   Rollback is `--revert <snapshot>` (below): the snapshot lists every planned row, and a
+ *   row is only changed back while it still has the new name, so rows a failed run never wrote stay.
  * - Idempotent: a second run finds every name already set and writes nothing.
+ * - `--revert <snapshot>` (dry run by default, then `--apply --expect <n>`) puts the old names of a
+ *   snapshot this job wrote back: a row is changed only while it still has the new name, by an update
+ *   that also checks the name and must change exactly one row; rows at the old name already or
+ *   edited since are skipped. It writes its own snapshot first, like any apply.
  *
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --keys samsung:galaxy-watch8-44mm:32gb,samsung:galaxy-watch9-40mm:32gb
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --keys ... --apply --expect <n> [--snapshot-dir <dir>]
+ *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --revert <snapshot.json> [--apply --expect <n>]
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
@@ -207,7 +212,10 @@ function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: stri
 /* -------------------------------------------------------------------------- */
 
 export interface SetNamesArgs {
+  /** The model keys to name; empty when `revert` is set. */
   readonly keys: readonly string[];
+  /** Path of a snapshot this job wrote: puts its old names back instead of naming keys. */
+  readonly revert?: string;
   readonly apply: boolean;
   readonly expect?: number;
   readonly snapshotDir?: string;
@@ -244,6 +252,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
 
   let apply = false;
   let keysRaw: string | undefined;
+  let revertRaw: string | undefined;
   let expectRaw: string | undefined;
   let snapshotDir: string | undefined;
   const takeValue = (flag: string, i: number): string => {
@@ -260,6 +269,10 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
       if (keysRaw !== undefined) throw new Error('--keys is repeated');
       keysRaw = takeValue(arg, i);
       i += 1;
+    } else if (arg === '--revert') {
+      if (revertRaw !== undefined) throw new Error('--revert is repeated');
+      revertRaw = takeValue(arg, i);
+      i += 1;
     } else if (arg === '--expect') {
       if (expectRaw !== undefined) throw new Error('--expect is repeated');
       expectRaw = takeValue(arg, i);
@@ -273,17 +286,25 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     }
   }
 
-  if (keysRaw === undefined) throw new Error('--keys is required');
-  const keys = keysRaw.split(',').map(s => s.trim());
-  if (keys.length === 0 || keys.length > MAX_KEYS) {
-    throw new Error(`--keys takes 1 to ${MAX_KEYS} model keys`);
+  if (keysRaw !== undefined && revertRaw !== undefined) {
+    throw new Error('--keys and --revert cannot be used together');
   }
-  for (const key of keys) {
-    if (!MODEL_KEY_PATTERN.test(key) || key.length > 200) {
-      throw new Error(`--keys has an invalid model key ${JSON.stringify(key)}`);
+  if (keysRaw === undefined && revertRaw === undefined) {
+    throw new Error('--keys (or --revert <snapshot>) is required');
+  }
+  if (revertRaw !== undefined && revertRaw.trim() === '') throw new Error('--revert is empty');
+  const keys = keysRaw === undefined ? [] : keysRaw.split(',').map(s => s.trim());
+  if (keysRaw !== undefined) {
+    if (keys.length === 0 || keys.length > MAX_KEYS) {
+      throw new Error(`--keys takes 1 to ${MAX_KEYS} model keys`);
     }
+    for (const key of keys) {
+      if (!MODEL_KEY_PATTERN.test(key) || key.length > 200) {
+        throw new Error(`--keys has an invalid model key ${JSON.stringify(key)}`);
+      }
+    }
+    if (new Set(keys).size !== keys.length) throw new Error('--keys has a repeated key');
   }
-  if (new Set(keys).size !== keys.length) throw new Error('--keys has a repeated key');
 
   let expect: number | undefined;
   if (expectRaw !== undefined) {
@@ -303,6 +324,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
 
   return {
     keys,
+    ...(revertRaw !== undefined ? { revert: revertRaw } : {}),
     apply,
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
@@ -561,6 +583,105 @@ export async function planNames(
 }
 
 /* -------------------------------------------------------------------------- */
+/* Revert                                                                      */
+/* -------------------------------------------------------------------------- */
+
+const MAX_SNAPSHOT_ROWS = 100;
+const MAX_SNAPSHOT_CHARS = 1_000_000;
+const MAX_ID_LENGTH = 100;
+
+/** Reads a snapshot this job wrote. Anything that is not exactly that shape is refused. */
+export function parseNameSnapshot(text: string): NameWrite[] {
+  if (typeof text !== 'string' || text.length === 0 || text.length > MAX_SNAPSHOT_CHARS) {
+    throw new Error('the snapshot is empty or too large');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('the snapshot is not valid JSON');
+  }
+  if (!isPlainRecord(parsed) || readOwnString(parsed, 'job') !== 'set-names-from-seeds') {
+    throw new Error('the file is not a set-names-from-seeds snapshot');
+  }
+  const rawRows = ownProp(parsed, 'rows');
+  if (!Array.isArray(rawRows) || rawRows.length === 0 || rawRows.length > MAX_SNAPSHOT_ROWS) {
+    throw new Error(`the snapshot needs 1 to ${MAX_SNAPSHOT_ROWS} rows`);
+  }
+  const seen = new Set<string>();
+  const rows: NameWrite[] = [];
+  for (const [i, raw] of rawRows.entries()) {
+    const where = `snapshot row ${i + 1}`;
+    if (!isPlainRecord(raw)) throw new Error(`${where} is not an object`);
+    const table = readOwnString(raw, 'table');
+    if (table !== 'master_products' && table !== 'items') {
+      throw new Error(`${where} has an unknown table`);
+    }
+    const id = readOwnString(raw, 'id');
+    if (id === null || id === '' || id.length > MAX_ID_LENGTH) {
+      throw new Error(`${where} has no usable id`);
+    }
+    const key = readOwnString(raw, 'key');
+    if (key === null || !MODEL_KEY_PATTERN.test(key) || key.length > 200) {
+      throw new Error(`${where} has no usable model key`);
+    }
+    const from = readOwnString(raw, 'from');
+    const to = readOwnString(raw, 'to');
+    if (from === null || to === null || from === '' || to === '' || from === to) {
+      throw new Error(`${where} has no usable names`);
+    }
+    if (from.length > MAX_NAME_LENGTH || to.length > MAX_NAME_LENGTH) {
+      throw new Error(`${where} has a name over ${MAX_NAME_LENGTH} characters`);
+    }
+    const restore = ownProp(raw, 'restore');
+    if (!isPlainRecord(restore) || readOwnString(restore, 'name') !== from) {
+      throw new Error(`${where} restore name does not match its old name`);
+    }
+    if (seen.has(`${table}:${id}`)) throw new Error(`${where} repeats ${table} ${id}`);
+    seen.add(`${table}:${id}`);
+    rows.push({ table, id, key, from, to });
+  }
+  return rows;
+}
+
+/**
+ * Plans the revert of a snapshot: a row goes back to its old name only while it still carries the
+ * new name this job gave it. A row at the old name already (a failed run never wrote it) or at any
+ * other name (edited since) is skipped. Rows are undone in the reverse of the order they were written.
+ */
+export async function planRevert(
+  supabase: RateSupabaseClient,
+  rows: readonly NameWrite[]
+): Promise<NamePlan> {
+  const writes: NameWrite[] = [];
+  const skipped: NameSkip[] = [];
+  const current = new Map<string, string | null>();
+  for (const table of ['master_products', 'items'] as const) {
+    const ids = rows.filter(r => r.table === table).map(r => r.id);
+    if (ids.length === 0) continue;
+    for (const row of await readChunked(supabase, table, table, 'id, name', 'id', ids)) {
+      const id = readOwnString(row, 'id');
+      if (id !== null) current.set(`${table}:${id}`, readOwnString(row, 'name'));
+    }
+  }
+  for (const r of [...rows].reverse()) {
+    const label = `${r.table} ${r.key}`;
+    const name = current.get(`${r.table}:${r.id}`);
+    if (name === undefined) skipped.push({ key: label, reason: `row ${r.id} not found` });
+    else if (name === r.to) writes.push({ ...r, from: r.to, to: r.from });
+    else if (name === r.from) {
+      skipped.push({ key: label, reason: 'already at the old name (never written or reverted)' });
+    } else {
+      skipped.push({
+        key: label,
+        reason: `the name is now ${JSON.stringify(name)}, not ${JSON.stringify(r.to)}: left alone`,
+      });
+    }
+  }
+  return { writes, skipped, notes: [] };
+}
+
+/* -------------------------------------------------------------------------- */
 /* Snapshot                                                                    */
 /* -------------------------------------------------------------------------- */
 
@@ -629,14 +750,28 @@ export async function setNamesFromSeedsWith(
   supabase: RateSupabaseClient,
   args: SetNamesArgs,
   writeSnapshot: SnapshotWriter = createFileSnapshotWriter(args.snapshotDir),
-  seedNames: ReadonlyMap<string, string> = seedNamesByKey()
+  seedNames: ReadonlyMap<string, string> = seedNamesByKey(),
+  readSnapshotFile: (file: string) => Promise<string> = file => readFile(file, 'utf8')
 ): Promise<SetNamesResult> {
   if (!isPlainRecord(args)) throw new Error('setNamesFromSeedsWith requires a plain args object');
   if (typeof args.apply !== 'boolean') throw new Error('setNamesFromSeedsWith requires args.apply');
   if (typeof writeSnapshot !== 'function')
     throw new Error('setNamesFromSeedsWith requires a snapshot writer');
 
-  const plan = await planNames(supabase, args, seedNames);
+  let plan: NamePlan;
+  if (args.revert !== undefined) {
+    let text: string;
+    try {
+      text = await readSnapshotFile(path.resolve(args.revert));
+    } catch (err) {
+      throw new Error(
+        `Cannot read the snapshot ${args.revert}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    plan = await planRevert(supabase, parseNameSnapshot(text));
+  } else {
+    plan = await planNames(supabase, args, seedNames);
+  }
   for (const w of plan.writes) {
     logger.info(
       'names.plan',
@@ -651,7 +786,7 @@ export async function setNamesFromSeedsWith(
   const matches = args.expect === undefined ? undefined : plan.writes.length === args.expect;
   logger.info(
     'names.summary',
-    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.writes.length} row(s) renamed for ${args.keys.length} key(s), ${plan.skipped.length} skipped${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
+    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}${args.revert === undefined ? '' : ', REVERT'}]: ${plan.writes.length} row(s) renamed${args.revert === undefined ? ` for ${args.keys.length} key(s)` : ''}, ${plan.skipped.length} skipped${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
     { rows: plan.writes.length, skipped: plan.skipped.length, expect: args.expect }
   );
   if (matches === false) {
