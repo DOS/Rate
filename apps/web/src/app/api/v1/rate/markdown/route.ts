@@ -90,6 +90,197 @@ const LOCALE_MESSAGES = {
   cs: csMessages,
 } as const;
 
+type LocaleMessagesEntry =
+  (typeof LOCALE_MESSAGES)[keyof typeof LOCALE_MESSAGES];
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(value)) return out;
+  const len = safeArrayLength(value);
+  if (len === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+      appendItem(indices, idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit =
+    typeof maxItems === 'number' &&
+    Number.isSafeInteger(maxItems) &&
+    maxItems >= 0
+      ? maxItems
+      : indices.length;
+  for (let i = 0; i < indices.length && out.length < limit; i += 1) {
+    try {
+      appendItem(out, value[indices[i]!] as T);
+    } catch {
+      // Skip throwing element getters.
+    }
+  }
+  return out;
+}
+
+function readOwnProperty(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    if (!Object.hasOwn(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function readLocaleMessages(locale: string): LocaleMessagesEntry {
+  if (!UNSAFE_KEYS.has(locale) && Object.hasOwn(LOCALE_MESSAGES, locale)) {
+    return LOCALE_MESSAGES[locale as keyof typeof LOCALE_MESSAGES];
+  }
+  return LOCALE_MESSAGES.en;
+}
+
+function sanitizeFilteredReviewCounts(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isPlainRecord(raw)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const val = raw[key];
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        setOwnProperty(out, key, normalizeZero(Math.floor(val)));
+      }
+    } catch {
+      // Skip throwing getters.
+    }
+  }
+  return out;
+}
+
+function withResolvedItemSlug<T extends { slug: string }>(
+  product: T,
+  itemSlugs: Record<string, string> | null
+): T & { item_slug?: string } {
+  const mapped = readOwnProperty(itemSlugs, product.slug);
+  if (
+    typeof mapped === 'string' &&
+    mapped.length > 0 &&
+    mapped !== product.slug
+  ) {
+    return { ...product, item_slug: sanitizeLoneSurrogates(mapped) };
+  }
+  return product;
+}
+
+function safeReadHeader(request: NextRequest, name: string): string | null {
+  try {
+    const val = request.headers.get(name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeErrorForApi(err: unknown): unknown {
+  if (safeIsError(err)) return err;
+  if (typeof err === 'string') return sanitizeLoneSurrogates(err);
+  return 'Unexpected error';
+}
+
 const STATIC_MARKDOWN_CACHE_CONTROL =
   'public, s-maxage=3600, stale-while-revalidate=86400';
 
@@ -116,19 +307,30 @@ function markdownResponse(
     cacheControl?: string;
   }
 ): NextResponse {
-  const headers: Record<string, string> = {
-    ...MARKDOWN_BASE_SUCCESS_HEADERS,
-    'X-Markdown-Tokens': String(Math.max(1, Math.ceil(body.length / 4))),
-  };
+  const safeBody = sanitizeLoneSurrogates(body);
+  const headers: Record<string, string> = {};
+  const baseKeys = Object.keys(MARKDOWN_BASE_SUCCESS_HEADERS);
+  for (let i = 0; i < baseKeys.length; i += 1) {
+    const key = baseKeys[i]!;
+    if (Object.hasOwn(MARKDOWN_BASE_SUCCESS_HEADERS, key)) {
+      setOwnProperty(headers, key, MARKDOWN_BASE_SUCCESS_HEADERS[key]);
+    }
+  }
+  const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
+  setOwnProperty(
+    headers,
+    'X-Markdown-Tokens',
+    String(normalizeZero(tokenEstimate))
+  );
   if (options.isNegotiated && options.isCookieCustomized) {
-    headers['Cache-Control'] = 'private, no-store';
+    setOwnProperty(headers, 'Cache-Control', 'private, no-store');
   } else if (options.cacheControl) {
-    headers['Cache-Control'] = options.cacheControl;
+    setOwnProperty(headers, 'Cache-Control', options.cacheControl);
   }
   if (!options.isNegotiated) {
-    headers['X-Robots-Tag'] = 'noindex';
+    setOwnProperty(headers, 'X-Robots-Tag', 'noindex');
   }
-  return new NextResponse(body, {
+  return new NextResponse(safeBody, {
     status: 200,
     headers,
   });
@@ -136,7 +338,7 @@ function markdownResponse(
 
 function notFoundResponse(message: string): NextResponse {
   return NextResponse.json(
-    { ok: false, error: message, code: 'NOT_FOUND' },
+    { ok: false, error: sanitizeLoneSurrogates(message), code: 'NOT_FOUND' },
     { status: 404, headers: MARKDOWN_ERROR_HEADERS }
   );
 }
@@ -145,10 +347,12 @@ async function resolveVersusPairForMarkdown(
   rawA: string,
   rawB: string
 ): Promise<[string, string] | null> {
-  const typedA = splitComparePinToken(rawA, true);
-  const typedB = splitComparePinToken(rawB, true);
-  const lowerA = splitComparePinToken(rawA, false);
-  const lowerB = splitComparePinToken(rawB, false);
+  const cleanA = sanitizeLoneSurrogates(rawA);
+  const cleanB = sanitizeLoneSurrogates(rawB);
+  const typedA = splitComparePinToken(cleanA, true);
+  const typedB = splitComparePinToken(cleanB, true);
+  const lowerA = splitComparePinToken(cleanA, false);
+  const lowerB = splitComparePinToken(cleanB, false);
   const hasPinnedVariant =
     typedA.variantKey !== null || typedB.variantKey !== null;
 
@@ -156,7 +360,10 @@ async function resolveVersusPairForMarkdown(
   if (plan?.kind === 'not_found') return null;
 
   if (plan?.kind === 'render' && !hasPinnedVariant) {
-    return [plan.slugA, plan.slugB];
+    return [
+      sanitizeLoneSurrogates(plan.slugA),
+      sanitizeLoneSurrogates(plan.slugB),
+    ];
   }
 
   if (plan || hasPinnedVariant) {
@@ -189,10 +396,21 @@ async function resolveVersusPairForMarkdown(
           }
         )
       );
-      return dedupeCompareTargets(targets).map((t) => t.variantSlug);
+      const deduped = collectDenseArrayItems<{ variantSlug: string }>(
+        dedupeCompareTargets(targets)
+      );
+      const slugs: string[] = [];
+      for (let i = 0; i < deduped.length; i += 1) {
+        const slug = deduped[i]?.variantSlug;
+        if (typeof slug === 'string' && slug.length > 0) {
+          appendItem(slugs, sanitizeLoneSurrogates(slug));
+        }
+      }
+      return slugs;
     });
-    if (resolved && resolved.length >= 2 && resolved[0] && resolved[1]) {
-      return [resolved[0], resolved[1]];
+    const denseResolved = collectDenseArrayItems<string>(resolved, 2);
+    if (denseResolved.length >= 2 && denseResolved[0] && denseResolved[1]) {
+      return [denseResolved[0], denseResolved[1]];
     }
     if (resolved) return null;
   }
@@ -216,9 +434,15 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const rawPath = searchParams.get('path') ?? '';
-    const locale = normalizeRateLocale(searchParams.get('locale'));
+    const rawLocale = searchParams.get('locale');
+    const locale = normalizeRateLocale(
+      rawLocale === null ? null : sanitizeLoneSurrogates(rawLocale)
+    );
 
-    if (!isMarkdownNegotiablePath(rawPath)) {
+    if (
+      HAS_LONE_SURROGATE_RE.test(rawPath) ||
+      !isMarkdownNegotiablePath(rawPath)
+    ) {
       return jsonApiError(
         400,
         'Invalid or non-negotiable path parameter',
@@ -238,18 +462,26 @@ export async function GET(request: NextRequest) {
     }
 
     const isCookieCustomized =
-      request.headers.get(MARKDOWN_COOKIE_LOCALE_HEADER) === '1';
-    const isNegotiated = verifyMarkdownNegotiationProof(
-      request.headers.get(MARKDOWN_NEGOTIATED_HEADER),
-      cleanPath,
-      locale,
-      isCookieCustomized
+      safeReadHeader(request, MARKDOWN_COOKIE_LOCALE_HEADER) === '1';
+    const rawNegotiatedProof = safeReadHeader(
+      request,
+      MARKDOWN_NEGOTIATED_HEADER
     );
+    const isNegotiated =
+      rawNegotiatedProof !== null &&
+      !HAS_LONE_SURROGATE_RE.test(rawNegotiatedProof) &&
+      verifyMarkdownNegotiationProof(
+        rawNegotiatedProof,
+        cleanPath,
+        locale,
+        isCookieCustomized
+      );
 
     const observedAt = new Date().toISOString();
+    const localeMessages = readLocaleMessages(locale);
 
     if (cleanPath === '/compare') {
-      const compareMessages = LOCALE_MESSAGES[locale].compare;
+      const compareMessages = localeMessages.compare;
       return markdownResponse(
         renderCompareHubMarkdown({
           locale,
@@ -268,7 +500,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/developers') {
-      const devMessages = LOCALE_MESSAGES[locale].developers;
+      const devMessages = localeMessages.developers;
       return markdownResponse(
         renderDevelopersMarkdown({
           locale,
@@ -285,7 +517,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/inspect') {
-      const inspectMessages = LOCALE_MESSAGES[locale].inspect;
+      const inspectMessages = localeMessages.inspect;
       return markdownResponse(
         renderInspectMarkdown({
           locale,
@@ -302,7 +534,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/faq') {
-      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      const tStatic = localeMessages.staticPages;
       return markdownResponse(
         renderFaqMarkdown({
           locale,
@@ -328,7 +560,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/about-us') {
-      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      const tStatic = localeMessages.staticPages;
       return markdownResponse(
         renderAboutMarkdown({
           locale,
@@ -371,7 +603,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/privacy-policy') {
-      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      const tStatic = localeMessages.staticPages;
       return markdownResponse(
         renderPrivacyPolicyMarkdown({
           locale,
@@ -405,7 +637,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/contact-us') {
-      const tStatic = LOCALE_MESSAGES[locale].staticPages;
+      const tStatic = localeMessages.staticPages;
       return markdownResponse(
         renderContactUsMarkdown({
           locale,
@@ -474,17 +706,18 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/leaderboard') {
-      const rawCat = (searchParams.get('cat') ?? '')
-        .replace(/\p{Cc}+/gu, '')
+      const rawCat = sanitizeLoneSurrogates(searchParams.get('cat') ?? '')
+        .replace(CONTROL_CHARS_GLOBAL_RE, '')
         .trim()
         .toLowerCase()
         .slice(0, 64);
       const leaderboardCategory: CanonicalCategorySlug =
         isCanonicalCategorySlug(rawCat) ? rawCat : 'smartphones';
+      const rawCriterion = searchParams.get('criterion');
       const leaderboardCriterion = normalizeLeaderboardCriterion(
-        searchParams.get('criterion')
+        rawCriterion === null ? null : sanitizeLoneSurrogates(rawCriterion)
       );
-      const [allProducts, filteredReviewCounts] = await Promise.all([
+      const [rawAllProducts, rawFilteredReviewCounts] = await Promise.all([
         getCachedMasterProducts({
           categorySlug: leaderboardCategory,
           limit: 500,
@@ -494,11 +727,22 @@ export async function GET(request: NextRequest) {
           () => ({}) as Record<string, number>
         ),
       ]);
-      const scoped = allProducts.map((p) =>
-        applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
+      const allProducts =
+        collectDenseArrayItems<(typeof rawAllProducts)[number]>(rawAllProducts);
+      const filteredReviewCounts = sanitizeFilteredReviewCounts(
+        rawFilteredReviewCounts
       );
+      const scoped: Array<(typeof allProducts)[number]> = [];
+      for (let i = 0; i < allProducts.length; i += 1) {
+        const p = allProducts[i];
+        if (!p) continue;
+        appendItem(
+          scoped,
+          applyCategorySpecTemplate(getMasterProductCategorySlug(p), p)
+        );
+      }
       const grouped = await groupCatalogRowsByItem(scoped);
-      const ranked = rankMasterProductsForLeaderboard(grouped, {
+      const rawRanked = rankMasterProductsForLeaderboard(grouped, {
         category: leaderboardCategory,
         criterion: leaderboardCriterion,
         priceSegment: 'all',
@@ -506,23 +750,29 @@ export async function GET(request: NextRequest) {
         query: '',
         filteredReviewCounts,
       });
+      const topRanked = collectDenseArrayItems<(typeof rawRanked)[number]>(
+        rawRanked,
+        20
+      );
       return markdownResponse(
         renderLeaderboardMarkdown({
           locale,
           observedAt,
           category: leaderboardCategory,
           criterion: leaderboardCriterion,
-          items: ranked.slice(0, 20),
+          items: topRanked,
         }),
         { isNegotiated, isCookieCustomized }
       );
     }
 
     if (cleanPath === '/merchants') {
-      const merchants = await getCachedMerchantsList({
+      const rawMerchants = await getCachedMerchantsList({
         sort: 'trust_desc',
         limit: 25,
       });
+      const merchants =
+        collectDenseArrayItems<(typeof rawMerchants)[number]>(rawMerchants);
       return markdownResponse(
         renderMerchantsDirectoryMarkdown({
           locale,
@@ -539,22 +789,32 @@ export async function GET(request: NextRequest) {
       if (!profile) {
         return notFoundResponse('Merchant not found');
       }
-      const listingSlugs = Array.from(
-        new Set(
-          (profile.listings ?? [])
-            .slice(0, 15)
-            .map((l) => l.master_product?.slug)
-            .filter(
-              (s): s is string => typeof s === 'string' && s.trim().length > 0
-            )
-        )
-      );
+      const denseListings = collectDenseArrayItems<
+        NonNullable<typeof profile.listings>[number]
+      >(profile.listings, 15);
+      const seenListingSlugs = new Set<string>();
+      const listingSlugs: string[] = [];
+      for (let i = 0; i < denseListings.length; i += 1) {
+        const listing = denseListings[i];
+        const mp = readOwnProperty(listing, 'master_product');
+        const slug = readOwnProperty(mp, 'slug');
+        if (typeof slug === 'string') {
+          const cleanSlug = sanitizeLoneSurrogates(slug);
+          if (cleanSlug.trim().length > 0 && !seenListingSlugs.has(cleanSlug)) {
+            seenListingSlugs.add(cleanSlug);
+            appendItem(listingSlugs, cleanSlug);
+          }
+        }
+      }
       const itemSlugs =
         listingSlugs.length > 0
           ? await getItemSlugsFor(listingSlugs).catch(() => null)
           : null;
-      const canonicalMerchantPath = `/merchants/${encodeURIComponent(
+      const safeMerchantId = sanitizeLoneSurrogates(
         profile.id || profile.slug || ''
+      );
+      const canonicalMerchantPath = `/merchants/${encodeURIComponent(
+        safeMerchantId
       )}`;
       return markdownResponse(
         renderMerchantMarkdown({
@@ -578,7 +838,9 @@ export async function GET(request: NextRequest) {
       if (!pair) {
         return notFoundResponse('Comparison products not found');
       }
-      const compared = await getCachedCompareMasterProducts(pair.join(','));
+      const rawCompared = await getCachedCompareMasterProducts(pair.join(','));
+      const compared =
+        collectDenseArrayItems<(typeof rawCompared)[number]>(rawCompared);
       const [orderedA, orderedB] = inPairOrder(compared, pair);
       if (!orderedA || !orderedB) {
         return notFoundResponse('Comparison products not found');
@@ -589,27 +851,23 @@ export async function GET(request: NextRequest) {
         getMasterProductCategorySlug(orderedB),
         orderedB
       );
-      const [filteredReviewCounts, itemSlugs] = await Promise.all([
+      const [rawFilteredReviewCounts, itemSlugs] = await Promise.all([
         getCachedFilteredReviewCountsByMaster().catch(
           () => ({}) as Record<string, number>
         ),
         getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => null),
       ]);
+      const filteredReviewCounts = sanitizeFilteredReviewCounts(
+        rawFilteredReviewCounts
+      );
       const canonicalVersusPath = versusHref(prodA.slug, prodB.slug, itemSlugs);
-      const withItemSlug = <T extends typeof prodA>(p: T) => {
-        const mapped =
-          itemSlugs && Object.hasOwn(itemSlugs, p.slug)
-            ? itemSlugs[p.slug]
-            : undefined;
-        return mapped && mapped !== p.slug ? { ...p, item_slug: mapped } : p;
-      };
       const scoreA = scoreMasterProductForLeaderboard(
-        withItemSlug(prodA),
+        withResolvedItemSlug(prodA, itemSlugs),
         'combined',
         filteredReviewCounts
       );
       const scoreB = scoreMasterProductForLeaderboard(
-        withItemSlug(prodB),
+        withResolvedItemSlug(prodB, itemSlugs),
         'combined',
         filteredReviewCounts
       );
@@ -636,7 +894,9 @@ export async function GET(request: NextRequest) {
         limit: 100,
         sort: 'rating_desc',
       });
-      const products = await groupCatalogRowsByItem(rawProducts);
+      const denseProducts =
+        collectDenseArrayItems<(typeof rawProducts)[number]>(rawProducts);
+      const products = await groupCatalogRowsByItem(denseProducts);
       return markdownResponse(
         renderCategoryMarkdown({
           locale,
@@ -653,7 +913,11 @@ export async function GET(request: NextRequest) {
         CanonicalCategorySlug,
         string,
       ];
-      const requestedVariant = searchParams.get('v');
+      const rawRequestedVariant = searchParams.get('v');
+      const requestedVariant =
+        rawRequestedVariant === null
+          ? null
+          : sanitizeLoneSurrogates(rawRequestedVariant);
       const itemContext = await resolveApiItemContext(
         slugSeg,
         requestedVariant
@@ -677,12 +941,13 @@ export async function GET(request: NextRequest) {
         storedProduct.entity_type
       );
 
-      const [offers, reviewSummary] = await Promise.all([
+      const [rawOffers, reviewSummary] = await Promise.all([
         isNonRetail
           ? Promise.resolve<MerchantOffer[]>([])
           : getCachedMasterProductOffers(product.id),
         getCachedMasterProductReviewSummary(product.id).catch(() => null),
       ]);
+      const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
       const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
         ? null
@@ -690,19 +955,36 @@ export async function GET(request: NextRequest) {
             () => null
           );
 
+      const currentOffers: MerchantOffer[] = [];
+      for (let i = 0; i < offers.length; i += 1) {
+        const offer = offers[i];
+        if (offer && isOfferCurrent(offer)) {
+          appendItem(currentOffers, offer);
+        }
+      }
       const radarSignal = isNonRetail
         ? EMPTY_RADAR_SIGNAL
-        : computeProductRadarSignal(
-            product,
-            offers.filter((o) => isOfferCurrent(o))
-          );
+        : computeProductRadarSignal(product, currentOffers);
 
-      const variants = itemContext?.variants.map((v) => ({
-        slug: v.slug,
-        variantKey: v.variant_key,
-        label: v.variant_name || v.name || v.slug,
-        minPrice: v.min_price,
-      }));
+      const denseVariants = itemContext
+        ? collectDenseArrayItems<(typeof itemContext.variants)[number]>(
+            itemContext.variants
+          )
+        : undefined;
+      const variants = denseVariants
+        ? denseVariants.map((v) => ({
+            slug: sanitizeLoneSurrogates(v.slug),
+            variantKey:
+              typeof v.variant_key === 'string'
+                ? sanitizeLoneSurrogates(v.variant_key)
+                : v.variant_key,
+            label: sanitizeLoneSurrogates(v.variant_name || v.name || v.slug),
+            minPrice:
+              typeof v.min_price === 'number' && Number.isFinite(v.min_price)
+                ? normalizeZero(v.min_price)
+                : v.min_price,
+          }))
+        : undefined;
       const selectedVariantKey = itemContext?.sizeChosen
         ? itemContext.selected.variant_key
         : null;
@@ -712,7 +994,7 @@ export async function GET(request: NextRequest) {
             categorySlug: resolvedCategory,
             itemSlug: itemContext.item.slug,
             variantKey: selectedVariantKey,
-            variantCount: itemContext.variants.length,
+            variantCount: denseVariants ? denseVariants.length : 0,
           })
         : getMasterProductHref(product);
 
@@ -745,7 +1027,7 @@ export async function GET(request: NextRequest) {
     return jsonApiError(
       500,
       'Failed to render Markdown view',
-      error,
+      safeErrorForApi(error),
       MARKDOWN_ERROR_HEADERS
     );
   }
