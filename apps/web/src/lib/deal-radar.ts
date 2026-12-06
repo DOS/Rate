@@ -408,23 +408,28 @@ export function slimRadarForSlugs(
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
     const signal = getRadarSignal(index, slug);
+    // The signal's currency comes from the first of the three that has one.
+    const currency = signal.currency ? { currency: signal.currency } : {};
     if (signal.genuineDeal) {
       genuineDeals.push({
         productSlug: slug,
         verdict: signal.genuineDeal.verdict,
         savingsVsMedianPct: signal.savingsPct,
+        ...currency,
       } as CrossPlatformDealRadarItem);
     }
     if (signal.fakeSaleTrap) {
       fakeSaleTraps.push({
         productSlug: slug,
         fakeMarkupPct: signal.fakeMarkupPct,
+        ...currency,
       } as CrossPlatformDealRadarItem);
     }
     if (signal.priceSpread) {
       priceSpreadLeaders.push({
         productSlug: slug,
         spreadPct: signal.spreadPct,
+        ...currency,
       } as CrossPlatformPriceSpreadItem);
     }
   }
