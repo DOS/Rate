@@ -302,7 +302,8 @@ export function pickPlaceSurvivor(rows: readonly PlaceIdentityRow[]): PlaceIdent
 /**
  * Groups places that share a category and an identity and plans one merge pair per duplicate.
  * A group is skipped (never merged) when its members hold two different resolved provinces or
- * two different geohashes: same text, but not provably the same place.
+ * two different geohashes, or when two members are provably different places (different Overture
+ * source ids, or coordinates more than 50 m apart): same text, but not provably the same place.
  */
 export function planPlaceDuplicateMerges(rows: readonly PlaceIdentityRow[]): PlaceMergePlan {
   const validRows = denseArrayElements(rows)

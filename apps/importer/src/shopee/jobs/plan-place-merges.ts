@@ -7,7 +7,8 @@
  * `old_key=new_key` pairs for `rekey-previous-slugs.ts`, which does the merge with its own
  * safety: it adds the duplicate's slug to the survivor's `previous_slugs` (the old URL answers
  * 308), moves listings and alerts, archives the duplicate (never deletes) and refreshes stats.
- * Groups that are not provably one place (two resolved provinces, two geohashes) are listed as
+ * Groups that are not provably one place (two resolved provinces, two geohashes, two Overture
+ * source ids, coordinates over 50 m apart) are listed as
  * skipped and never paired. Places at different addresses, such as two branches of a chain,
  * never share an identity.
  *
