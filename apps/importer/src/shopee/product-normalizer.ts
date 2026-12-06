@@ -1074,25 +1074,57 @@ export function detectCategorySlug(
  * when that part names a product itself; otherwise the part whole (#3112).
  */
 function bundleHead(own: string, title: string): string {
-  // A "combo" that opens the title only labels the pack: the cut is the next separator.
-  let cut: { index: number; text: string } | undefined;
+  // A "combo" that opens the title only labels the pack: the cut is the next separator. Each
+  // cut is tried in turn, so a weak one that does not apply (a list inside the head) does not
+  // hide a later bundle separator; the count is bounded for a hostile run of separators.
+  let tried = 0;
   for (const match of own.matchAll(BUNDLE_CUT_ALL)) {
-    if (match.index > 0) {
-      cut = { index: match.index, text: match[0] };
-      break;
+    if (match.index === 0) continue;
+    if (++tried > MAX_BUNDLE_CUTS) break;
+    const head = own.slice(0, match.index).trim();
+    const from = match.index + match[0].length;
+    // Only the start of the tail is read: the second product comes right after the joiner.
+    const tail = own.slice(from, from + 120);
+    if (
+      WEAK_BUNDLE_JOINER_RE.test(match[0])
+        ? weakBundleApplies(head, tail, title)
+        : namesBundleProduct(head, title)
+    ) {
+      return head;
     }
   }
-  if (!cut) return own;
-  const head = own.slice(0, cut.index).trim();
-  // A tail that names no product ("Vitamin C, Hyaluronic Acid", "Galaxy S24 | Chính hãng") is
-  // a list or a label, not a second product: nothing to cut, the whole title decides (#3149).
-  // Only the start of the tail is read: the second product comes right after the joiner.
-  const tail = own.slice(cut.index + cut.text.length, cut.index + cut.text.length + 120);
-  // The weak joiners (",", " - ", " & ", "with", "cùng", "với") also separate ingredients and
-  // spec lists ("Vitamin C, Hyaluronic Acid"), so they cut only before a device.
-  const weak = /^(?:,| [-–—] | & |with|cùng|với)$/iu.test(cut.text);
-  const tailNamed = weak ? namesDevice(tail) : namesProduct(tail);
-  return tailNamed && namesBundleProduct(head, title) ? head : own;
+  return own;
+}
+
+const MAX_BUNDLE_CUTS = 8;
+
+/** The weak joiners also separate ingredient and spec lists ("Vitamin C, Hyaluronic Acid"). */
+const WEAK_BUNDLE_JOINER_RE = /^(?:,| [-–—] | & |with|cùng|với)$/iu;
+
+/** A device noun that opens a tail describes the head ("Samsung 55 inch - Smart TV 4K"). */
+const LEADING_DEVICE_NOUN_RE =
+  /^\s*(?:(?:(?:smart|google|android)\s*)?(?:tivi|tv)|tai\s*nghe|màn\s*hình|máy\s*ảnh|camera|loa)(?![\p{L}\d])/iu;
+
+/**
+ * A weak joiner cuts only before a device, and only after a head that is a product without doubt:
+ * its own category, an iPhone, a Huawei phone, a non-phone product, or a phone brand with its
+ * model when the tail is not a device noun describing it. Other Apple lines (Pencil, Mac mini)
+ * keep the whole title, as their compatibility lists name iPads and Watches (#3149).
+ */
+function weakBundleApplies(head: string, tail: string, title: string): boolean {
+  if (!namesDevice(tail)) return false;
+  if (
+    categorySlugOf(head.toLowerCase()) !== null ||
+    /iphone/i.test(head) ||
+    HUAWEI_PHONE_RE.test(head) ||
+    brandlessHuaweiPhone(head, title)
+  )
+    return true;
+  return (
+    (namesNonPhoneProduct(head) ||
+      (PHONE_BRAND_RE.test(head) && PHONE_MODEL_TOKEN_RE.test(head))) &&
+    !LEADING_DEVICE_NOUN_RE.test(tail)
+  );
 }
 
 const DEVICE_CATEGORIES: ReadonlySet<CanonicalCategorySlug> = new Set([
@@ -1118,7 +1150,7 @@ function namesDevice(text: string): boolean {
 
 /** A phone model token: letters glued to digits ("s24", "x8", "reno12") or two digits ("14t"). */
 const PHONE_MODEL_TOKEN_RE =
-  /(?<![\p{L}\d])(?:[a-z]+\d+[a-z]*|\d{2,3}[a-z]*|pixel\s+\d)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:[a-z]+\d+[a-z]*|\d{2,3}(?!(?:gb|tb|mb|mah|inch|hz|mm|cm|kg|w|v)(?![a-z]))[a-z]*|pixel\s+\d)(?![\p{L}\d])/iu;
 
 /**
  * True when the part before a bundle separator names a product on its own: a category, an Apple
