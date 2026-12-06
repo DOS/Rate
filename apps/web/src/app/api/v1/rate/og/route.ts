@@ -4,6 +4,7 @@ import {
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
   getCachedMasterProductBySlug,
+  getCachedMasterPlaceDetail,
   getCachedMasterProductOffers,
   getCrossPlatformDealRadar,
   getMasterProductHref,
@@ -57,7 +58,9 @@ import {
   executeComboCartOptimization,
   type ComboCartApiPlan,
 } from '@/server/rate/combo-cart';
+import { formatPlaceLocationDisplay } from '@/lib/place-details';
 import {
+  hasDrawableOgName,
   parseOgTruthCardQuery,
   renderOgTruthCardHttpResponse,
   resolveOgEntityType,
@@ -279,18 +282,26 @@ export async function defaultResolveProductTruthCard(
     offers,
   });
 
+  const cardName = formatProductDisplayTitle(
+    { ...product, name: displayNameOverride || product.name },
+    locale,
+    { categorySlug: productCategorySlug }
+  );
+
   return {
     type: 'product',
     slug: displaySlug,
     categoryPath,
     entityType,
     currency,
-    name: formatProductDisplayTitle(
-      { ...product, name: displayNameOverride || product.name },
-      locale,
-      { categorySlug: productCategorySlug }
-    ),
+    name: cardName,
     brand: product.brand,
+    locationLabel: await lazyPlaceLocationLabel(
+      product,
+      entityType,
+      cardName,
+      locale
+    ),
     minPriceVnd: isNonRetail ? 0 : marketStats.minPrice,
     maxPriceVnd: isNonRetail ? 0 : marketStats.maxPrice,
     sellerCount: isNonRetail ? 0 : marketStats.sellerCount,
@@ -391,6 +402,13 @@ export async function defaultResolveVersusTruthCard(
   const entityTypeA = resolveOgEntityType(prodA.entity_type, catA);
   const entityTypeB = resolveOgEntityType(prodB.entity_type, catB);
 
+  const nameA = formatProductDisplayTitle(prodA, locale, {
+    categorySlug: catA,
+  });
+  const nameB = formatProductDisplayTitle(prodB, locale, {
+    categorySlug: catB,
+  });
+
   return {
     type: 'versus',
     versusSlug: canonicalVersusSlug,
@@ -402,8 +420,14 @@ export async function defaultResolveVersusTruthCard(
         categorySlug: catA,
         master: prodA,
       }),
-      name: formatProductDisplayTitle(prodA, locale, { categorySlug: catA }),
+      name: nameA,
       brand: prodA.brand,
+      locationLabel: await lazyPlaceLocationLabel(
+        prodA,
+        entityTypeA,
+        nameA,
+        locale
+      ),
       score5: overall.finalA,
       minPriceVnd: entityTypeA === 'organization' ? 0 : statsA.minPrice,
       sellerCount: entityTypeA === 'organization' ? 0 : statsA.sellerCount,
@@ -419,8 +443,14 @@ export async function defaultResolveVersusTruthCard(
         categorySlug: catB,
         master: prodB,
       }),
-      name: formatProductDisplayTitle(prodB, locale, { categorySlug: catB }),
+      name: nameB,
       brand: prodB.brand,
+      locationLabel: await lazyPlaceLocationLabel(
+        prodB,
+        entityTypeB,
+        nameB,
+        locale
+      ),
       score5: overall.finalB,
       minPriceVnd: entityTypeB === 'organization' ? 0 : statsB.minPrice,
       sellerCount: entityTypeB === 'organization' ? 0 : statsB.sellerCount,
@@ -431,6 +461,32 @@ export async function defaultResolveVersusTruthCard(
     winnerSide: overall.tie ? 'tie' : overall.winnerSide,
     scoreDelta: overall.delta,
   };
+}
+
+/**
+ * District and city of a place whose name the card cannot draw (a CJK-only name,
+ * DOS/Rate#3060), so the card can tell it from other places of its category. Read only in
+ * that rare case; a failed or empty read gives `undefined`.
+ */
+async function lazyPlaceLocationLabel(
+  product: { readonly id: string },
+  entityType: string | null | undefined,
+  name: string,
+  locale: string | null | undefined
+): Promise<string | undefined> {
+  if (entityType !== 'place' || hasDrawableOgName(name)) return undefined;
+  try {
+    const detail = await getCachedMasterPlaceDetail(product.id);
+    return (
+      formatPlaceLocationDisplay(
+        detail?.district_code,
+        detail?.province_code,
+        locale
+      ) ?? undefined
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 async function defaultResolveDealsTruthCard(
