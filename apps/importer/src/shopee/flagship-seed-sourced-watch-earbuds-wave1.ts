@@ -1,7 +1,7 @@
 import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
 
 /**
- * Wave 1 sourced seeds, part 3 (DOS/Rate#1995): five smartwatches and three earbuds that the
+ * Wave 1 sourced seeds, part 3 (DOS/Rate#1995): seven smartwatches and three earbuds that the
  * 2026-11-29 Rate Services listing census (run 46214455900) found on two or more chains with
  * no master. Spec-only, like every seed: no listing, price, merchant or review. Every spec
  * group is cited in `sources` (a whole group, or a field path where the page is narrower, ->
@@ -19,7 +19,8 @@ import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
  * a live `standard` variant). Where Apple's Vietnam page and its English page differ (5G NR
  * bands and 5G RedCap are on the English pages only), the Vietnam page wins: it describes the
  * units Vietnamese chains sell. Watch cellular values belong to the GPS + Cellular models of
- * the line and say so; the GPS-only models carry none.
+ * the line and say so; the GPS-only models carry none. The two cellular masters (DOS/Rate#3087)
+ * hold only cellular watches and state the radio plainly.
  *
  * Not seeded although the census lists them: AirPods 4 (apple.com now serves the AirPods 5
  * page at its AirPods 4 URLs, so no source states the AirPods 4), JBL Live Beam 3 and
@@ -265,6 +266,69 @@ function series12(sizeMm: 42 | 46): FlagshipDeviceSeed {
       `Apple Watch Series 12 GPS ${sizeMm}mm viền nhôm dây thể thao`,
     ],
   });
+}
+
+/**
+ * DOS/Rate#3087: the cellular Apple Watch listings of DOS/Rate#2535 are their own masters, keyed
+ * `...-42mm-cellular` (aluminium) and `...-42mm-cellular-titanium` (the normalizer reads
+ * "Cellular", "5G" and "LTE" as cellular, and "Titan" beside it as the titanium case). The values
+ * are Apple's, narrowed to the cellular model: unlike the GPS seeds, nothing is hedged as
+ * "GPS + Cellular models only" because every watch in these masters is a cellular one.
+ */
+function series12Cellular42(titanium: boolean): FlagshipDeviceSeed {
+  const base = series12(42);
+  const spec = base.specifications as Record<string, Record<string, unknown>>;
+  const colors = titanium
+    ? ['Radiant Gold', 'Natural']
+    : ['Dark Bronze', 'Light Gold', 'Black', 'Space Gray'];
+  const caseName = titanium ? 'titanium' : 'aluminium';
+  return {
+    ...base,
+    model: titanium ? 'Watch Series 12 42mm Cellular Titanium' : 'Watch Series 12 42mm Cellular',
+    model_key: titanium
+      ? 'apple:watch-series-12-42mm-cellular-titanium:64gb'
+      : 'apple:watch-series-12-42mm-cellular:64gb',
+    name: titanium
+      ? 'Apple Watch Series 12 42mm Cellular Titanium 64GB'
+      : 'Apple Watch Series 12 42mm Cellular 64GB',
+    slug: titanium
+      ? 'apple-watch-series-12-42mm-cellular-titanium-64gb'
+      : 'apple-watch-series-12-42mm-cellular-64gb',
+    description: `Apple Watch Series 12 42mm Cellular vỏ ${titanium ? 'titan, kính sapphire' : 'nhôm, kính Ceramic Shield 2'}: kết nối di động RedCap for LTE, màn hình Always-On Retina OLED LTPO3 374 x 446 pixel, chip S11 và bộ nhớ 64GB, pin dùng cả ngày (đến 24 giờ), sạc nhanh 80% trong khoảng 30 phút, kháng nước 50 m.`,
+    colors,
+    specifications: {
+      ...base.specifications,
+      design: {
+        ...spec.design,
+        weight_g: titanium ? 36.5 : 31.5,
+        materials: titanium
+          ? 'Titanium case, sapphire front crystal'
+          : 'Aluminium case, Ceramic Shield 2 front crystal',
+        build: `Weight (42 mm ${caseName}${titanium ? '' : ', GPS + Cellular'}): ${titanium ? '36.5' : '31.5'} g. Fits 130-200 mm wrists`,
+        dimensions: '42 x 37 x 9.7 mm',
+        colors,
+      },
+      display: {
+        ...spec.display,
+        protection: titanium ? 'Sapphire crystal (titanium)' : 'Ceramic Shield 2 (aluminium)',
+      },
+      cellular: {
+        technology: 'RedCap for LTE',
+        bands_4g: `${FDD_LTE_BANDS}; TDD-LTE 38, 39, 40, 41`,
+      },
+    } as FlagshipDeviceSeed['specifications'],
+    // The VN page names the colours per case, which the support page's list does not.
+    sources: { ...base.sources, 'design.colors': S12_VN },
+    aliases: titanium
+      ? [
+          'Apple Watch Series 12 Viền Titan Cellular 42mm Dây quấn Milan Titan',
+          'Apple Watch Series 12 42mm (5G) Viền Titan vàng Dây Thép MJGL4SA/A',
+        ]
+      : [
+          'Apple Watch Series 12 5G 42mm Viền nhôm Vàng Nhạt dây cao su Be Cát - S/M',
+          'Apple Watch Series 12 LTE 42mm viền nhôm dây thể thao',
+        ],
+  };
 }
 
 function watchSe3(sizeMm: 40 | 44): FlagshipDeviceSeed {
@@ -649,6 +713,8 @@ function galaxyBuds4(pro: boolean): FlagshipDeviceSeed {
 export const SOURCED_SEEDS_WATCH_EARBUDS_WAVE1: FlagshipDeviceSeed[] = [
   series12(42),
   series12(46),
+  series12Cellular42(false),
+  series12Cellular42(true),
   watchUltra4(),
   watchSe3(40),
   watchSe3(44),
