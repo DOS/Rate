@@ -17,6 +17,7 @@ import {
   hasNonIndexableQueryParams,
 } from '../catalog-listing';
 import { MAX_DESCRIPTION_LENGTH, MAX_TITLE_LENGTH } from '../seo';
+import { timeBest } from './timing';
 
 console.warn('🧪 Catalogue faceted robots & metadata guard suite');
 
@@ -336,6 +337,141 @@ assert.equal(
   formatPaginatedCatalogDescription('Short desc.', 2, 'vi'),
   'Trang 2: Short desc.'
 );
+
+// 8. Hardening guards: NaN, floats, huge integers, prototype pollution, throwing getters, and ReDoS.
+for (const invalidPageNum of [
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+  -1,
+  0,
+  1,
+  2.5,
+  1e20,
+] as const) {
+  assert.equal(
+    formatPaginatedCatalogTitle('Smartphones | Rate.vn', invalidPageNum, 'en'),
+    'Smartphones | Rate.vn',
+    `invalid page ${String(invalidPageNum)} must not alter title`
+  );
+  assert.equal(
+    formatPaginatedCatalogDescription('Compare phones.', invalidPageNum, 'en'),
+    'Compare phones.',
+    `invalid page ${String(invalidPageNum)} must not alter description`
+  );
+  if (invalidPageNum < 1 || !Number.isSafeInteger(invalidPageNum)) {
+    assert.equal(formatCatalogPageLabel(invalidPageNum, 'en'), '');
+  }
+}
+
+const hugeSafeTitle = formatPaginatedCatalogTitle(
+  'Smartphones (420 models) | Rate.vn',
+  Number.MAX_SAFE_INTEGER,
+  'cs'
+);
+assert.ok(hugeSafeTitle.length <= MAX_TITLE_LENGTH);
+assert.ok(hugeSafeTitle.includes(`Strana ${Number.MAX_SAFE_INTEGER}`));
+
+// Prototype pollution (Object.prototype.page) and inherited properties must be ignored.
+Object.defineProperty(Object.prototype, 'page', {
+  value: '2',
+  configurable: true,
+  writable: true,
+});
+try {
+  assert.equal(getCleanCatalogPageNumber({}), 1);
+  assert.equal(
+    catalogRobotsMetadata({}, ['page'], { totalItems: 0 }),
+    undefined
+  );
+  const protoPollutedMeta = catalogPaginatedMetadata({
+    locale: 'vi',
+    baseTitle: 'Smartphones | Rate.vn',
+    baseDescription: 'Desc',
+    rawSearch: {},
+    totalItems: 0,
+  });
+  assert.equal(protoPollutedMeta.page, 1);
+  assert.equal(protoPollutedMeta.isPaginated, false);
+  assert.equal(protoPollutedMeta.robots, undefined);
+} finally {
+  delete (Object.prototype as Record<string, unknown>).page;
+}
+
+const inheritedSearch = Object.create({ page: '2', brand: 'Apple' }) as Record<
+  string,
+  string
+>;
+assert.equal(hasNonIndexableQueryParams(inheritedSearch), false);
+assert.equal(getCleanCatalogPageNumber(inheritedSearch), 1);
+
+const inheritedOptions = Object.create({ totalItems: 100 });
+assert.equal(
+  catalogRobotsMetadata({ page: '2' }, ['page'], inheritedOptions),
+  undefined
+);
+
+// Throwing getters on rawSearch, array elements, allowedKeys, and options never throw.
+const throwingSearch: Record<string, string | string[] | undefined> = {};
+Object.defineProperty(throwingSearch, 'page', {
+  enumerable: true,
+  get() {
+    throw new Error('boom-page');
+  },
+});
+assert.equal(hasNonIndexableQueryParams(throwingSearch), false);
+assert.equal(getCleanCatalogPageNumber(throwingSearch), 1);
+
+const throwingArray: string[] = ['2'];
+Object.defineProperty(throwingArray, 1, {
+  enumerable: true,
+  get() {
+    throw new Error('boom-array-index');
+  },
+});
+assert.equal(hasNonIndexableQueryParams({ page: throwingArray }), true);
+assert.equal(getCleanCatalogPageNumber({ page: throwingArray }), 1);
+
+const throwingOptions = {} as { totalItems?: number; pageSize?: number };
+Object.defineProperty(throwingOptions, 'totalItems', {
+  enumerable: true,
+  get() {
+    throw new Error('boom-totalItems');
+  },
+});
+assert.equal(
+  catalogRobotsMetadata({ page: '2' }, ['page'], throwingOptions),
+  undefined
+);
+assert.equal(hasNonIndexableQueryParams({ page: '2' }, 123 as never), true);
+assert.deepEqual(catalogPaginatedMetadata(null as never), {
+  page: 1,
+  isPaginated: false,
+  title: '',
+  description: '',
+});
+
+// 50k-space ReDoS timing check (< 50ms) for title/description/search helpers.
+const spaces50k = ' '.repeat(50_000);
+for (const adversarialInput of [
+  spaces50k,
+  `Category${spaces50k}| Rate.vn`,
+  `Category${spaces50k}(420 items)${spaces50k}| Rate.vn`,
+  `(${spaces50k}`,
+]) {
+  const elapsedMs = timeBest(() => {
+    const t = formatPaginatedCatalogTitle(adversarialInput, 2, 'en');
+    assert.ok(t.length <= MAX_TITLE_LENGTH);
+    const d = formatPaginatedCatalogDescription(adversarialInput, 2, 'cs');
+    assert.ok(d.length <= MAX_DESCRIPTION_LENGTH);
+    hasNonIndexableQueryParams({ page: adversarialInput });
+    getCleanCatalogPageNumber({ page: adversarialInput });
+  }, 25).ms;
+  assert.ok(
+    elapsedMs < 50,
+    `Expected < 50 ms on 50k adversarial input, got ${elapsedMs.toFixed(2)} ms`
+  );
+}
 
 async function runCategoryGenerateMetadataSuite() {
   const extMap = (
