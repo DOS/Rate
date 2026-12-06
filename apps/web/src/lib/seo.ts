@@ -429,6 +429,83 @@ export function fitDescription(text: string, locale?: string | null): string {
   return fitTitle([text], MAX_DESCRIPTION_LENGTH, locale);
 }
 
+export interface EntityMetadataTitleInput {
+  readonly categorySlug: string;
+  readonly name: string;
+  readonly locale?: string | null;
+  readonly placeTitle?: string | null;
+  readonly hasPrice?: boolean;
+  readonly priceCandidates?: readonly string[];
+  readonly chainTitleFull?: string;
+  readonly chainTitleShort?: string;
+  readonly productOgTitle: string;
+}
+
+export interface EntityMetadataTitles {
+  readonly title: string;
+  readonly openGraphTitle: string;
+  readonly twitterTitle?: string;
+}
+
+/**
+ * Resolve `<title>`, `og:title`, and `twitter:title` for detail pages served by
+ * `generateCategoryProductMetadata` (DOS/Rate#3001).
+ *
+ * Brand-chain pages (`/chains/<slug>`) share one fitted chain title (<= 65
+ * chars) across `<title>`, `og:title`, and `twitter:title` so crawlers never
+ * receive retail product wording ("Specs", "price history", "khuyến mãi").
+ */
+export function resolveEntityMetadataTitles(
+  input: EntityMetadataTitleInput
+): EntityMetadataTitles {
+  const locale = input.locale ?? undefined;
+  const cleanPlaceTitle =
+    typeof input.placeTitle === 'string' ? input.placeTitle.trim() : '';
+  if (cleanPlaceTitle) {
+    return {
+      title: cleanPlaceTitle,
+      openGraphTitle: cleanPlaceTitle,
+      twitterTitle: cleanPlaceTitle,
+    };
+  }
+
+  const normalizedCategorySlug =
+    typeof input.categorySlug === 'string'
+      ? input.categorySlug.replace(/^\/+/, '').trim().toLowerCase()
+      : '';
+  if (normalizedCategorySlug === 'chains') {
+    const chainCandidates = [
+      typeof input.chainTitleFull === 'string' ? input.chainTitleFull : '',
+      typeof input.chainTitleShort === 'string' ? input.chainTitleShort : '',
+      `${input.name} | Rate.vn`,
+      shortenName(input.name, MAX_TITLE_LENGTH, locale),
+    ].filter(Boolean);
+    const chainTitle = fitTitle(chainCandidates, MAX_TITLE_LENGTH, locale);
+    return {
+      title: chainTitle,
+      openGraphTitle: chainTitle,
+      twitterTitle: chainTitle,
+    };
+  }
+
+  const title = fitTitle(
+    [
+      ...(input.hasPrice && Array.isArray(input.priceCandidates)
+        ? input.priceCandidates
+        : []),
+      `${input.name} | Rate.vn`,
+      // A long name keeps its size and storage when it is cut (DOS/Rate#2252).
+      shortenName(input.name, MAX_TITLE_LENGTH, locale),
+    ],
+    undefined,
+    locale
+  );
+  return {
+    title,
+    openGraphTitle: input.productOgTitle,
+  };
+}
+
 /**
  * Structured data needs absolute URLs; Next only resolves metadata URLs
  * against metadataBase (DOS/Rate#738).

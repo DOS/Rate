@@ -1611,6 +1611,8 @@
     "metaTitleCurrency": "{name} - From {minPrice} | Rate.vn",
     "metaTitleShort": "{name} - From {minPrice} ₫",
     "metaTitleShortCurrency": "{name} - From {minPrice}",
+    "metaTitleChain": "{name} - Reputation, reviews and branches | Rate.vn",
+    "metaTitleChainShort": "{name} - Reviews and branches | Rate.vn",
     "metaDesc": "Compare {name} prices across {merchantCount} merchants, spot fake discounts in the price history and read filtered buyer reviews on Rate.vn.",
     "metaDescNoStock": "No store has the {name} ({brand}) in stock right now. See its price history to spot fake discounts and read real reviews (fake reviews filtered) on Rate.vn.",
     "metaDescOrganization": "{name} reputation profile: user and expert ratings, verified reviews, and linked projects or branches on Rate.vn.",
