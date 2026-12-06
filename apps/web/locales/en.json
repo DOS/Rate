@@ -1466,6 +1466,7 @@
     "viewTrustProfileCta": "View seller profile →",
     "viewTrustProfileAria": "View seller profile of {name}",
     "openStorefrontCta": "Verify source ↗",
+    "openStorefrontAria": "Verify source of {name}",
     "emptyTitle": "No matching merchants found",
     "emptySubtitle": "Try clearing filters or paste a store or product link into the link checker.",
     "inspectUrlCta": "Check any store or product link →",

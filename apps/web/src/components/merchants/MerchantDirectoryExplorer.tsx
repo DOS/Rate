@@ -1833,6 +1833,9 @@ export default function MerchantDirectoryExplorer({
                           href={merchant.url}
                           target="_blank"
                           rel="noopener noreferrer"
+                          aria-label={t('openStorefrontAria', {
+                            name: merchant.name,
+                          })}
                         >
                           {labels.openStorefrontCta}
                         </a>

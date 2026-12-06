@@ -94,6 +94,7 @@ const CTA_LABELS: [string, string][] = [
   ['leaderboard', 'view1v1DeepBtn'],
   ['deals', 'audit10PlatformsLink'],
   ['merchants', 'viewTrustProfileCta'],
+  ['merchants', 'openStorefrontCta'],
 ];
 const CTA_PAGES = ['/', '/smartphones', '/leaderboard', '/deals', '/merchants'];
 

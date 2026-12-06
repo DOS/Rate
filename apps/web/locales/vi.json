@@ -1466,6 +1466,7 @@
     "viewTrustProfileCta": "Xem hồ sơ gian hàng →",
     "viewTrustProfileAria": "Xem hồ sơ gian hàng {name}",
     "openStorefrontCta": "Đối chiếu nguồn ↗",
+    "openStorefrontAria": "Đối chiếu nguồn {name}",
     "emptyTitle": "Không tìm thấy gian hàng phù hợp",
     "emptySubtitle": "Hãy xóa bộ lọc hoặc dán link gian hàng/sản phẩm vào công cụ kiểm tra link.",
     "inspectUrlCta": "Kiểm tra link gian hàng hoặc sản phẩm bất kỳ →",

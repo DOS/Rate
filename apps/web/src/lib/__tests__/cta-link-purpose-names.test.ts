@@ -38,6 +38,7 @@ const CTAS: [string, string, string[]][] = [
   ['leaderboard.view1v1DeepBtn', 'leaderboard.view1v1DeepAria', ['a', 'b']],
   ['deals.audit10PlatformsLink', 'deals.audit10PlatformsAria', ['name']],
   ['merchants.viewTrustProfileCta', 'merchants.viewTrustProfileAria', ['name']],
+  ['merchants.openStorefrontCta', 'merchants.openStorefrontAria', ['name']],
 ];
 
 // The visible text without its trailing arrow glyph, which is decoration.
@@ -73,6 +74,10 @@ for (const [file, token] of [
   [
     'src/components/merchants/MerchantDirectoryExplorer.tsx',
     "'viewTrustProfileAria'",
+  ],
+  [
+    'src/components/merchants/MerchantDirectoryExplorer.tsx',
+    "'openStorefrontAria'",
   ],
 ] as const) {
   assert.ok(src(file).includes(token), `${file} must use ${token}`);

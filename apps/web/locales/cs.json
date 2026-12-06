@@ -1466,6 +1466,7 @@
     "viewTrustProfileCta": "Zobrazit profil prodejce →",
     "viewTrustProfileAria": "Zobrazit profil prodejce: {name}",
     "openStorefrontCta": "Ověřit zdroj ↗",
+    "openStorefrontAria": "Ověřit zdroj: {name}",
     "emptyTitle": "Žádný odpovídající obchod nebyl nalezen",
     "emptySubtitle": "Zkuste zrušit filtry nebo vložte odkaz na obchod či produkt do kontroly odkazů.",
     "inspectUrlCta": "Ověřit jakýkoli odkaz na obchod nebo produkt →",
