@@ -32,6 +32,155 @@ import {
 
 const intlMiddleware = createMiddleware(routing);
 
+const MAX_PROXY_PATHNAME_LENGTH = 2048;
+const MAX_HOST_HEADER_LENGTH = 255;
+const MAX_FORWARDED_PROTO_LENGTH = 256;
+
+const LOCAL_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i;
+const IPV6_HOST_RE = /^\[[0-9a-fA-F:]+\](?::(\d{1,5}))?$/;
+const HOSTNAME_HOST_RE =
+  /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*(?::(\d{1,5}))?$/;
+
+function isValidPort(portStr: string | undefined): boolean {
+  if (portStr === undefined) return true;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+/** Strict local-host matcher (localhost, 127.0.0.1, [::1] with optional numeric port). */
+export function isLocalHostHeader(host: unknown): boolean {
+  if (
+    typeof host !== 'string' ||
+    host.length === 0 ||
+    host.length > MAX_HOST_HEADER_LENGTH
+  ) {
+    return false;
+  }
+  const match = LOCAL_HOST_RE.exec(host);
+  if (!match) return false;
+  return isValidPort(match[1]);
+}
+
+/** Strict parser for the first comma-separated token of x-forwarded-proto. */
+export function isHttpsForwardedProto(header: string | null): boolean {
+  if (
+    typeof header !== 'string' ||
+    header.length === 0 ||
+    header.length > MAX_FORWARDED_PROTO_LENGTH
+  ) {
+    return false;
+  }
+  const commaIdx = header.indexOf(',');
+  const firstToken = (commaIdx === -1 ? header : header.slice(0, commaIdx))
+    .trim()
+    .toLowerCase();
+  return firstToken === 'https';
+}
+
+/** Validates an HTTP Host header value before using it in redirect URLs. */
+export function sanitizeHostHeader(host: unknown): string | null {
+  if (
+    typeof host !== 'string' ||
+    host.length === 0 ||
+    host.length > MAX_HOST_HEADER_LENGTH
+  ) {
+    return null;
+  }
+  if (/[\p{Cc}\s@/\\?#,'"`]/u.test(host)) {
+    return null;
+  }
+  const ipv6Match = IPV6_HOST_RE.exec(host);
+  const hostnameMatch = ipv6Match ? null : HOSTNAME_HOST_RE.exec(host);
+  const match = ipv6Match ?? hostnameMatch;
+  if (!match || !isValidPort(match[1])) {
+    return null;
+  }
+  try {
+    const parsed = new URL(`https://${host}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== '' ||
+      parsed.hostname.length === 0
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return host;
+}
+
+/**
+ * Safely applies refreshed Supabase cookies and cache-control headers to the
+ * request/response without prototype-pollution inheritance or uncaught throws.
+ */
+export function applySupabaseSessionUpdates(
+  req: Pick<NextRequest, 'cookies'>,
+  response: Pick<NextResponse, 'cookies' | 'headers'>,
+  cookies: unknown,
+  headers: unknown
+): void {
+  if (Array.isArray(cookies)) {
+    for (let i = 0; i < cookies.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(cookies, i)) continue;
+      try {
+        const entry: unknown = cookies[i];
+        if (
+          typeof entry !== 'object' ||
+          entry === null ||
+          Array.isArray(entry)
+        ) {
+          continue;
+        }
+        const record = entry as Record<string, unknown>;
+        if (
+          !Object.prototype.hasOwnProperty.call(record, 'name') ||
+          !Object.prototype.hasOwnProperty.call(record, 'value')
+        ) {
+          continue;
+        }
+        const name = record.name;
+        const value = record.value;
+        if (
+          typeof name !== 'string' ||
+          name.length === 0 ||
+          typeof value !== 'string'
+        ) {
+          continue;
+        }
+        const options = Object.prototype.hasOwnProperty.call(record, 'options')
+          ? (record.options as Parameters<NextResponse['cookies']['set']>[2])
+          : undefined;
+        req.cookies.set(name, value);
+        response.cookies.set(name, value, options);
+      } catch {
+        // Ignore malformed cookie entries rather than failing the request.
+      }
+    }
+  }
+  // A response carrying a refreshed session must never be cached and
+  // replayed to another visitor.
+  if (
+    typeof headers === 'object' &&
+    headers !== null &&
+    !Array.isArray(headers)
+  ) {
+    for (const header of Object.keys(headers)) {
+      if (header.length === 0) continue;
+      try {
+        const value = (headers as Record<string, unknown>)[header];
+        if (typeof value !== 'string') continue;
+        response.headers.set(header, value);
+      } catch {
+        // Ignore malformed header entries rather than failing the request.
+      }
+    }
+  }
+}
+
 /**
  * Refreshes an expiring Supabase cookie session so Server Components and route
  * handlers see a valid one. Visitors without an auth cookie skip the network call.
@@ -44,15 +193,7 @@ async function refreshSupabaseSession(
   const supabase = createCookieSupabase({
     getAll: () => req.cookies.getAll(),
     setAll: (cookies, headers) => {
-      for (const { name, value, options } of cookies) {
-        req.cookies.set(name, value);
-        response.cookies.set(name, value, options);
-      }
-      // A response carrying a refreshed session must never be cached and
-      // replayed to another visitor.
-      for (const [header, value] of Object.entries(headers)) {
-        response.headers.set(header, value);
-      }
+      applySupabaseSessionUpdates(req, response, cookies, headers);
     },
   });
   if (!supabase) return;
@@ -94,6 +235,12 @@ function appendLinkHeader(response: NextResponse, value: string): void {
 
 /** Direct API and AI discovery endpoints that never undergo locale rewriting. */
 export function isDirectNonLocalePath(pathname: string): boolean {
+  if (
+    typeof pathname !== 'string' ||
+    pathname.length > MAX_PROXY_PATHNAME_LENGTH
+  ) {
+    return false;
+  }
   return /^\/(?:api(?:\/|$)|llms(?:-full)?\.txt\/?$|(?:\.well-known)(?:\/|$))/i.test(
     pathname
   );
@@ -108,19 +255,31 @@ export function localeProxy(req: NextRequest): NextResponse {
   req.headers.delete(MARKDOWN_COOKIE_LOCALE_HEADER);
 
   const xForwardedProtoHeader = req.headers.get('x-forwarded-proto');
-  const host = req.headers.get('host') || '';
-  const isLocalHost = host.includes('localhost') || host.includes('127.0.0.1');
+  const rawHostHeader = req.headers.get('host');
+  const sanitizedHeaderHost = sanitizeHostHeader(rawHostHeader);
+  const effectiveHost =
+    sanitizedHeaderHost ?? sanitizeHostHeader(req.nextUrl.host);
+  const isLocalHost =
+    effectiveHost !== null && isLocalHostHeader(effectiveHost);
 
   if (
     !isDevelopment() &&
     !isLocalHost &&
-    (xForwardedProtoHeader === null ||
-      xForwardedProtoHeader.includes('https') === false)
+    !isHttpsForwardedProto(xForwardedProtoHeader)
   ) {
-    return NextResponse.redirect(
-      `https://${host}${req.nextUrl.pathname}${req.nextUrl.search}`,
-      301
-    );
+    if (!effectiveHost) {
+      return new NextResponse('Bad Request', { status: 400 });
+    }
+    try {
+      const redirectUrl = req.nextUrl.clone();
+      redirectUrl.protocol = 'https:';
+      const parsedHost = new URL(`https://${effectiveHost}`);
+      redirectUrl.hostname = parsedHost.hostname;
+      redirectUrl.port = parsedHost.port;
+      return NextResponse.redirect(redirectUrl, 301);
+    } catch {
+      return new NextResponse('Bad Request', { status: 400 });
+    }
   }
 
   // Strip any explicit /vi, /en, /cs URL prefix so URLs never contain a locale slug
@@ -132,8 +291,8 @@ export function localeProxy(req: NextRequest): NextResponse {
   const localePrefixMatch = pathname.match(/^\/(vi|en|cs)(\/.*)?$/i);
   if (localePrefixMatch) {
     const matchedLocale = localePrefixMatch[1]!.toLowerCase();
-    // One leading slash: "/en//host" must not become a protocol-relative Location.
-    const cleanPath = `/${(localePrefixMatch[2] ?? '').replace(/^\/+/, '')}`;
+    // One leading slash: "/en//host" or "/en/\host" must not become a protocol-relative Location.
+    const cleanPath = `/${(localePrefixMatch[2] ?? '').replace(/^[\\/]+/, '')}`;
     const redirectUrl = req.nextUrl.clone();
     redirectUrl.pathname = cleanPath;
     const response = NextResponse.redirect(redirectUrl, 308);
