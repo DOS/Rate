@@ -13,6 +13,7 @@ const PUBLIC_ALLOW_PATHS = [
   '/.well-known/mcp.json',
   '/.well-known/api-catalog',
   '/api/mcp',
+  '/api/v1/rate/openapi.json',
 ];
 
 const PRIVATE_DISALLOW_PATHS = [

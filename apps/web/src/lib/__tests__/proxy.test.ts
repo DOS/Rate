@@ -886,6 +886,7 @@ async function main() {
       '/.well-known/mcp.json',
       '/.well-known/api-catalog',
       '/api/mcp',
+      '/api/v1/rate/openapi.json',
     ];
     const expectedDisallow = [
       '/login',

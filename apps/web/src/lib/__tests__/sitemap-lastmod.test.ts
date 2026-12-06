@@ -1945,6 +1945,383 @@ async function main() {
         slimSitemapPaths.has('/earbuds/opaque-item-specs'),
       'sitemap() must resolve canonical category URLs for both slimmed and fallback rows'
     );
+
+    const { buildSitemapProductEntries, sanitizeSitemapImageUrl } =
+      await import('../../app/sitemap');
+
+    for (const productPath of [
+      '/smartphones/resolved-phone-1',
+      '/tablets/opaque-item-meta',
+      '/earbuds/opaque-item-specs',
+    ]) {
+      const entry = slimSitemapEntries.find(
+        (e) => new URL(e.url).pathname === productPath
+      );
+      assert.ok(
+        entry?.images && entry.images.length === 1,
+        `sitemap() product entry ${productPath} must emit a primary image`
+      );
+      const imageLoc = entry.images[0]!;
+      assert.equal(
+        /(?:[<>"'\\]|&(?!amp;))/.test(imageLoc),
+        false,
+        `sitemap() image URL ${imageLoc} must be XML-safe without unescaped entities`
+      );
+      const parsedImage = new URL(imageLoc.replace(/&amp;/g, '&'));
+      assert.equal(parsedImage.origin, 'https://rate.vn');
+      assert.equal(parsedImage.pathname, '/api/v1/rate/og');
+      assert.equal(parsedImage.searchParams.get('type'), 'product');
+      assert.ok(parsedImage.searchParams.get('slug'));
+    }
+
+    assert.equal(
+      sanitizeSitemapImageUrl('/img/devices/apple-iphone-16-128gb.jpg'),
+      'https://rate.vn/img/devices/apple-iphone-16-128gb.jpg'
+    );
+    assert.equal(
+      sanitizeSitemapImageUrl(
+        '/api/v1/rate/og?type=product&slug=highlands-coffee&locale=vi'
+      ),
+      'https://rate.vn/api/v1/rate/og?type=product&amp;slug=highlands-coffee&amp;locale=vi'
+    );
+    for (const unsafeUrl of [
+      '',
+      '   ',
+      'http://rate.vn/img/devices/apple-iphone-16-128gb.jpg',
+      'https://evil.example/photo.jpg',
+      'https://cdn2.fptshop.com.vn/unsafe/photo.jpg',
+      '//rate.vn/img/devices/apple-iphone-16-128gb.jpg',
+      '/img/../secret.png',
+      'javascript:alert(1)',
+      'https://user:pass@rate.vn/img/a.jpg',
+      'https://rate.vn:8443/img/a.jpg',
+      'https://rate.vn/img/a.jpg?x=<script>',
+      'https://rate.vn/img/a.jpg"onload="1',
+      "https://rate.vn/img/a.jpg'",
+    ]) {
+      assert.equal(
+        sanitizeSitemapImageUrl(unsafeUrl),
+        null,
+        `sanitizeSitemapImageUrl must reject unsafe input: ${unsafeUrl}`
+      );
+    }
+
+    const imageEntries = buildSitemapProductEntries({
+      products: [
+        {
+          slug: 'apple-iphone-16-128gb',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: 'Apple-iPhone-16-Pro-Max',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: 'Custom-Candidate-Phone',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: 'highlands-coffee',
+          category_id: null,
+          metadata: { category_slug: 'chains' },
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+        {
+          slug: `too-long-slug-${'a'.repeat(120)}`,
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: '2026-10-23T00:00:00Z',
+        },
+      ],
+      categorySlugById: new Map([[CAT_SMARTPHONES, 'smartphones']]),
+      variantsByItemSlug: new Map([
+        [
+          'Apple-iPhone-16-Pro-Max',
+          ['apple-iphone-16-pro-max-512gb', 'apple-iphone-16-pro-max-256gb'],
+        ],
+      ]),
+      candidateProducts: [
+        {
+          ...makeCatalogProduct({
+            id: 'mp-custom-local',
+            slug: 'custom-candidate-phone-256gb',
+            name: 'Custom Candidate Phone 256GB',
+            brand: 'Custom',
+            categoryId: CAT_SMARTPHONES,
+            categorySlug: 'smartphones',
+            minPrice: 15_000_000,
+            ratingScore: 4.5,
+            expertRating: 8.5,
+          }),
+          thumbnail: '/img/custom-candidate.png',
+        } as unknown as MasterProduct,
+        {
+          ...makeCatalogProduct({
+            id: 'mp-external-thumb',
+            slug: 'highlands-coffee',
+            name: 'Highlands Coffee',
+            brand: 'Highlands',
+            categoryId: 'cat-chains',
+            categorySlug: 'chains',
+            minPrice: 0,
+            ratingScore: 4.5,
+            expertRating: 8.5,
+          }),
+          thumbnail: 'https://cdn2.external.example/highlands.jpg',
+        } as unknown as MasterProduct,
+      ],
+      itemSlugs: new Map([
+        ['custom-candidate-phone-256gb', 'Custom-Candidate-Phone'],
+      ]),
+    });
+
+    assert.deepEqual(imageEntries[0]?.images, [
+      'https://rate.vn/img/devices/apple-iphone-16-128gb.jpg',
+    ]);
+    assert.deepEqual(imageEntries[1]?.images, [
+      'https://rate.vn/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+    ]);
+    assert.deepEqual(imageEntries[2]?.images, [
+      'https://rate.vn/img/custom-candidate.png',
+    ]);
+    assert.deepEqual(imageEntries[3]?.images, [
+      'https://rate.vn/api/v1/rate/og?type=product&amp;slug=highlands-coffee&amp;locale=vi',
+    ]);
+    assert.equal(
+      'images' in (imageEntries[4] ?? {}),
+      false,
+      'invalid/overlong slug without local photo must omit generic share image'
+    );
+    assert.equal(
+      imageEntries[4]?.url,
+      `https://rate.vn/smartphones/too-long-slug-${'a'.repeat(120)}`,
+      'valid >120-char catalog slug up to 256 chars must still emit canonical URL'
+    );
+
+    // 5. Prototype-pollution & malformed-input hardening for sitemap image builders.
+    assert.equal(
+      sanitizeSitemapImageUrl(
+        '/api/v1/rate/og?type=product&amp;slug=highlands-coffee&amp;locale=vi'
+      ),
+      'https://rate.vn/api/v1/rate/og?type=product&amp;slug=highlands-coffee&amp;locale=vi',
+      'sanitizeSitemapImageUrl must not double-escape &amp;'
+    );
+    assert.equal(
+      sanitizeSitemapImageUrl(
+        '/img/devices/apple-iphone-16-128gb.jpg',
+        123 as unknown as string
+      ),
+      null,
+      'sanitizeSitemapImageUrl must reject non-string baseUrl'
+    );
+    assert.deepEqual(
+      buildSitemapProductEntries(null as never),
+      [],
+      'buildSitemapProductEntries must reject null options'
+    );
+    assert.deepEqual(
+      buildSitemapProductEntries([] as never),
+      [],
+      'buildSitemapProductEntries must reject array options'
+    );
+
+    const sparseProducts = new Array(5) as unknown[];
+    sparseProducts[1] = {
+      slug: 'clean-phone',
+      category_id: CAT_SMARTPHONES,
+      metadata: null,
+      updated_at: '2026-10-23T00:00:00Z',
+    };
+    sparseProducts[2] = null;
+    sparseProducts[3] = ['not-a-plain-record'];
+    sparseProducts[4] = {
+      slug: 12345,
+      category_id: CAT_SMARTPHONES,
+      metadata: null,
+      updated_at: '2026-10-23T00:00:00Z',
+    };
+
+    const sparseCandidates = new Array(3) as unknown[];
+    sparseCandidates[1] = null;
+    sparseCandidates[2] = {
+      slug: 'clean-phone',
+      get thumbnail() {
+        throw new Error('throwing candidate thumbnail getter');
+      },
+      images: [123, '/img/clean-candidate.png'],
+    };
+    const throwingRow = {
+      slug: 'safe-getter-phone',
+      category_id: null,
+      metadata: {},
+      updated_at: '2026-10-24T00:00:00Z',
+    };
+    Object.defineProperty(throwingRow, 'name', {
+      enumerable: true,
+      get() {
+        throw new Error('throwing row name getter');
+      },
+    });
+    const reservedSlugRows = [
+      {
+        slug: '',
+        category_id: CAT_SMARTPHONES,
+        metadata: null,
+        updated_at: null,
+      },
+      {
+        slug: 'constructor',
+        category_id: CAT_SMARTPHONES,
+        metadata: null,
+        updated_at: null,
+      },
+      {
+        slug: 'prototype',
+        category_id: CAT_SMARTPHONES,
+        metadata: null,
+        updated_at: null,
+      },
+      {
+        slug: '../escape',
+        category_id: CAT_SMARTPHONES,
+        metadata: null,
+        updated_at: null,
+      },
+    ];
+    const protoSlugRow = Object.create(Object.prototype) as Record<
+      string,
+      unknown
+    >;
+    Object.defineProperty(protoSlugRow, '__proto__', {
+      enumerable: true,
+      value: 'ignored',
+    });
+
+    const protoTargets = [
+      [Object.prototype, 'slug', 'polluted-proto-slug'],
+      [Object.prototype, 'name', 'polluted MacBook Pro'],
+      [Object.prototype, 'model', 'polluted MacBook'],
+      [Object.prototype, 'thumbnail', '/img/polluted-thumb.png'],
+      [Object.prototype, 'images', ['/img/polluted-array.png']],
+      [Object.prototype, 'category_id', 'polluted-cat-id'],
+      [Object.prototype, 'category_slug', 'laptops'],
+      [Object.prototype, 'updated_at', '2026-12-01T00:00:00Z'],
+      [Object.prototype, 'get', () => 'laptops'],
+      [
+        Object.prototype,
+        '0',
+        {
+          slug: 'polluted-index-zero',
+          category_id: null,
+          metadata: null,
+          updated_at: null,
+        },
+      ],
+      [
+        Array.prototype,
+        '0',
+        {
+          slug: 'polluted-array-index-zero',
+          category_id: null,
+          metadata: null,
+          updated_at: null,
+        },
+      ],
+    ] as const;
+
+    const hardenedInput = {
+      products: [
+        ...sparseProducts,
+        throwingRow,
+        ...reservedSlugRows,
+        protoSlugRow,
+        {
+          slug: '__proto__',
+          category_id: CAT_SMARTPHONES,
+          metadata: null,
+          updated_at: null,
+        },
+      ] as unknown as Parameters<
+        typeof buildSitemapProductEntries
+      >[0]['products'],
+      categorySlugById: {
+        get: () => 'laptops',
+      } as unknown as ReadonlyMap<string, string>,
+      variantsByItemSlug: {
+        get: () => ['apple-iphone-16-128gb'],
+      } as unknown as ReadonlyMap<string, readonly string[]>,
+      candidateProducts: sparseCandidates as unknown as MasterProduct[],
+      itemSlugs: {
+        get: () => 'polluted-item',
+      } as unknown as ReadonlyMap<string, string>,
+      baseUrl: 42 as unknown as string,
+    };
+
+    const savedProtoDescriptors = protoTargets.map(([target, key]) => ({
+      target,
+      key,
+      descriptor: Object.getOwnPropertyDescriptor(target, key),
+    }));
+
+    let hardenedEntries: ReturnType<typeof buildSitemapProductEntries>;
+    try {
+      for (const [target, key, value] of protoTargets) {
+        const desc = Object.create(null) as PropertyDescriptor;
+        desc.configurable = true;
+        desc.writable = true;
+        desc.enumerable = true;
+        desc.value = value;
+        Object.defineProperty(target, key, desc);
+      }
+
+      hardenedEntries = buildSitemapProductEntries(hardenedInput);
+    } finally {
+      for (const { target, key, descriptor } of savedProtoDescriptors) {
+        if (descriptor) {
+          Object.defineProperty(target, key, descriptor);
+        } else {
+          delete (target as Record<string, unknown>)[key];
+        }
+      }
+    }
+
+    assert.equal(
+      hardenedEntries.length,
+      2,
+      'hardened buildSitemapProductEntries must skip sparse holes, prototype entries, non-plain rows, and reserved slugs'
+    );
+    assert.equal(
+      hardenedEntries[0]?.url,
+      'https://rate.vn/smartphones/clean-phone',
+      'non-Map categorySlugById and polluted Object.prototype must not reroute clean-phone'
+    );
+    assert.deepEqual(
+      hardenedEntries[0]?.images,
+      ['https://rate.vn/img/clean-candidate.png'],
+      'clean candidate images array must be used when thumbnail getter throws'
+    );
+    assert.equal(
+      hardenedEntries[1]?.url,
+      'https://rate.vn/smartphones/safe-getter-phone',
+      'polluted Object.prototype.{name,category_slug,category_id} must not leak into clean rows'
+    );
+    assert.deepEqual(hardenedEntries[1]?.images, [
+      'https://rate.vn/api/v1/rate/og?type=product&amp;slug=safe-getter-phone&amp;locale=vi',
+    ]);
+    assert.equal(
+      hardenedEntries.some((entry) => {
+        const path = new URL(entry.url).pathname;
+        return path === '/smartphones' || path.includes('polluted');
+      }),
+      false,
+      'reserved/malformed slugs and polluted prototype values must never emit category-root or polluted URLs'
+    );
   } finally {
     globalThis.fetch = prevFetch;
     if (prevSupabaseUrl === undefined) {
