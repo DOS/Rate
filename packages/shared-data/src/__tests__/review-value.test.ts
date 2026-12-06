@@ -135,6 +135,38 @@ function testObjectPrototypePollution(): void {
       delete objProto[key];
     }
   }
+
+  // Polluting Object.prototype with `get`/`set` must not break appendItem's
+  // Object.defineProperty descriptor allocation.
+  const defineNullDesc = (value: unknown): PropertyDescriptor => {
+    const desc = Object.create(null) as PropertyDescriptor;
+    desc.value = value;
+    desc.configurable = true;
+    desc.writable = true;
+    desc.enumerable = false;
+    return desc;
+  };
+  try {
+    Object.defineProperty(
+      objProto,
+      'get',
+      defineNullDesc(() => 'polluted')
+    );
+    Object.defineProperty(
+      objProto,
+      'set',
+      defineNullDesc(() => undefined)
+    );
+    const withAccessorProto = reviewValue({
+      ...BASE_INPUT,
+      points: [...GENERAL_POINTS, ...CRITERION_POINTS],
+    });
+    assert.equal(withAccessorProto.completeness, 30);
+    assert.deepEqual(withAccessorProto.gaps, ['photo', 'verified']);
+  } finally {
+    delete objProto.get;
+    delete objProto.set;
+  }
 }
 
 function testSparseArraysAndArrayPrototypePollution(): void {
@@ -409,6 +441,39 @@ function testNonPlainInputsAndUnsafeKeys(): void {
       25
     );
   }
+  // Revoked Proxy objects and arrays must never throw via Array.isArray or traps.
+  const revokedObj = Proxy.revocable({}, {});
+  revokedObj.revoke();
+  const revokedArr = Proxy.revocable([], {});
+  revokedArr.revoke();
+
+  const fromRevokedObj = reviewValue(revokedObj.proxy as ReviewValueInput);
+  assert.equal(fromRevokedObj.score, 5);
+  assert.equal(fromRevokedObj.tier, 'basic');
+  const fromRevokedArr = reviewValue(
+    revokedArr.proxy as unknown as ReviewValueInput
+  );
+  assert.equal(fromRevokedArr.score, 5);
+  assert.equal(fromRevokedArr.tier, 'basic');
+  assert.equal(
+    reviewValue({
+      ...BASE_INPUT,
+      criteriaRatings: revokedObj.proxy,
+      points: revokedArr.proxy as unknown as ReviewValuePoint[],
+    }).completeness,
+    5
+  );
+  assert.equal(
+    reviewValue({
+      ...BASE_INPUT,
+      points: [
+        revokedObj.proxy as unknown as ReviewValuePoint,
+        revokedArr.proxy as unknown as ReviewValuePoint,
+        ...GENERAL_POINTS,
+      ],
+    }).completeness,
+    25
+  );
 }
 
 function testCriteriaVersionAndNumericEdgeCases(): void {

@@ -192,8 +192,16 @@ function finiteOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
     return false;
   }
   let proto: unknown;
@@ -221,16 +229,16 @@ function isArrayIndexKey(key: string, length: number): boolean {
 }
 
 function appendItem<T>(list: T[], item: T): void {
-  Object.defineProperty(list, list.length, {
-    value: item,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
 }
 
 function denseOwnElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+  if (!safeIsArray(value)) return [];
   let length: number;
   try {
     length = value.length;
