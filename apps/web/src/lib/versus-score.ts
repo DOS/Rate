@@ -84,9 +84,215 @@ const VERSUS_RATING_SHARE = 0.35;
 /** Share of the weighted criteria in a preset or custom score. */
 const VERSUS_CRITERIA_SHARE = 0.65;
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const CRITERIA_WEIGHT_KEYS: readonly (keyof CriteriaWeights)[] = [
+  'screen',
+  'performance',
+  'camera',
+  'battery',
+  'value',
+];
+
+const PERSONA_PRESET_KEYS: readonly Exclude<PersonaPresetKey, 'custom'>[] = [
+  'default',
+  'photography',
+  'gaming',
+  'endurance',
+  'business',
+  'value_hunter',
+];
+
+const VALID_PERSONA_SET: ReadonlySet<string> = new Set<PersonaPresetKey>([
+  'default',
+  'photography',
+  'gaming',
+  'endurance',
+  'business',
+  'value_hunter',
+  'custom',
+]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : null;
+}
+
+function sanitizeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function parseStrictScoreNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : null;
+  }
+  if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
+      return null;
+    }
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? normalizeZero(num) : null;
+  }
+  return null;
+}
+
+function readOwnStringSet(raw: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!safeIsArray(raw)) return out;
+  let length: number;
+  try {
+    length = raw.length;
+  } catch {
+    return out;
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const item = raw[Number(key)];
+      if (typeof item === 'string' && !HAS_LONE_SURROGATE_RE.test(item)) {
+        out.add(item);
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function sanitizeWeight(value: unknown): number {
+  const num = sanitizeFiniteNumber(value);
+  if (num === null) return 0;
+  return normalizeZero(Math.max(0, Math.min(100, num)));
+}
+
+function sanitizeCriteriaWeights(weights: unknown): CriteriaWeights {
+  if (!isPlainRecord(weights)) {
+    return {
+      screen: PERSONA_WEIGHTS.default.screen,
+      performance: PERSONA_WEIGHTS.default.performance,
+      camera: PERSONA_WEIGHTS.default.camera,
+      battery: PERSONA_WEIGHTS.default.battery,
+      value: PERSONA_WEIGHTS.default.value,
+    };
+  }
+  return {
+    screen: sanitizeWeight(safeOwnProp(weights, 'screen')),
+    performance: sanitizeWeight(safeOwnProp(weights, 'performance')),
+    camera: sanitizeWeight(safeOwnProp(weights, 'camera')),
+    battery: sanitizeWeight(safeOwnProp(weights, 'battery')),
+    value: sanitizeWeight(safeOwnProp(weights, 'value')),
+  };
+}
+
+function readPositiveCriterion(
+  raw: unknown,
+  key: keyof CriteriaWeights
+): number | null {
+  const val = sanitizeFiniteNumber(safeOwnProp(raw, key));
+  return val !== null && val > 0 ? val : null;
+}
+
+function sanitizeCriteriaBreakdown(raw: unknown): LeaderboardCriteriaBreakdown {
+  return {
+    screen: readPositiveCriterion(raw, 'screen'),
+    performance: readPositiveCriterion(raw, 'performance'),
+    camera: readPositiveCriterion(raw, 'camera'),
+    battery: readPositiveCriterion(raw, 'battery'),
+    value: readPositiveCriterion(raw, 'value'),
+  };
+}
+
+function sanitizeCategorySlug(
+  scoreA: unknown
+): ScoredVersusItem['categorySlug'] {
+  const raw = safeOwnProp(scoreA, 'categorySlug');
+  return (
+    typeof raw === 'string' && !HAS_LONE_SURROGATE_RE.test(raw)
+      ? raw
+      : 'smartphones'
+  ) as ScoredVersusItem['categorySlug'];
+}
+
+function sanitizePersonaKey(persona: unknown): PersonaPresetKey {
+  return typeof persona === 'string' && VALID_PERSONA_SET.has(persona)
+    ? (persona as PersonaPresetKey)
+    : 'default';
+}
+
 export function sanitizeVersusScore5(value: unknown): number {
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
+  const num = parseStrictScoreNumber(value);
+  if (num === null || num <= 0) return 0;
   // Unrounded: the page rounds once, to 1 decimal (D3).
   return Math.min(5, num);
 }
@@ -124,11 +330,28 @@ export function versusCriteriaHeadToHead(
   scoreA: Pick<ScoredVersusItem, 'categorySlug' | 'criteria'>,
   scoreB: Pick<ScoredVersusItem, 'criteria'>
 ) {
-  return leaderboardCriteriaForCategory(scoreA.categorySlug).map((key) => {
-    const aVal = versusCriterionScore5(scoreA.criteria?.[key]);
-    const bVal = versusCriterionScore5(scoreB.criteria?.[key]);
-    return { key, aVal, bVal, winner: versusCriterionWinner(aVal, bVal) };
-  });
+  const categorySlug = sanitizeCategorySlug(scoreA);
+  const criteriaA = safeOwnProp(scoreA, 'criteria');
+  const criteriaB = safeOwnProp(scoreB, 'criteria');
+  const keys = leaderboardCriteriaForCategory(categorySlug);
+  const rows: {
+    key: (typeof keys)[number];
+    aVal: number | null;
+    bVal: number | null;
+    winner: 'A' | 'B' | 'tie' | null;
+  }[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const aVal = versusCriterionScore5(safeOwnProp(criteriaA, key));
+    const bVal = versusCriterionScore5(safeOwnProp(criteriaB, key));
+    appendItem(rows, {
+      key,
+      aVal,
+      bVal,
+      winner: versusCriterionWinner(aVal, bVal),
+    });
+  }
+  return rows;
 }
 
 export interface VersusCategoryCriterionRow {
@@ -142,16 +365,22 @@ export interface VersusCategoryCriterionRow {
 function legacyCriterionScoreFallback(
   categorySlug: string,
   key: RatingCriterionKey,
-  criteria?: LeaderboardCriteriaBreakdown | null
+  criteria?: unknown
 ): unknown {
-  if (!criteria) return null;
-  if (key === 'display' && categorySlug !== 'earbuds') return criteria.screen;
-  if (key === 'sound' && categorySlug === 'earbuds') return criteria.screen;
-  if (key === 'anc' && categorySlug === 'earbuds') return criteria.camera;
-  if (key === 'performance') return criteria.performance;
-  if (key === 'camera') return criteria.camera;
-  if (key === 'battery') return criteria.battery;
-  if (key === 'value' || key === 'price') return criteria.value;
+  if (!isPlainRecord(criteria)) return null;
+  if (key === 'display' && categorySlug !== 'earbuds') {
+    return safeOwnProp(criteria, 'screen');
+  }
+  if (key === 'sound' && categorySlug === 'earbuds') {
+    return safeOwnProp(criteria, 'screen');
+  }
+  if (key === 'anc' && categorySlug === 'earbuds') {
+    return safeOwnProp(criteria, 'camera');
+  }
+  if (key === 'performance') return safeOwnProp(criteria, 'performance');
+  if (key === 'camera') return safeOwnProp(criteria, 'camera');
+  if (key === 'battery') return safeOwnProp(criteria, 'battery');
+  if (key === 'value' || key === 'price') return safeOwnProp(criteria, 'value');
   return null;
 }
 
@@ -167,33 +396,41 @@ export function versusCategoryCriteriaHeadToHead(
   >,
   scoreB: Pick<ScoredVersusItem, 'criteria' | 'categoryCriteria'>
 ): VersusCategoryCriterionRow[] {
-  return getRatingCriteria(scoreA.categorySlug).map((criterion) => {
+  const categorySlug = sanitizeCategorySlug(scoreA);
+  const rawCatA = safeOwnProp(scoreA, 'categoryCriteria');
+  const rawCatB = safeOwnProp(scoreB, 'categoryCriteria');
+  const catA = isPlainRecord(rawCatA) ? rawCatA : null;
+  const catB = isPlainRecord(rawCatB) ? rawCatB : null;
+  const criteriaA = safeOwnProp(scoreA, 'criteria');
+  const criteriaB = safeOwnProp(scoreB, 'criteria');
+  const criteriaList = getRatingCriteria(categorySlug);
+  const rows: VersusCategoryCriterionRow[] = [];
+
+  for (let i = 0; i < criteriaList.length; i += 1) {
+    const criterion = criteriaList[i]!;
     const rawA =
-      scoreA.categoryCriteria != null
-        ? scoreA.categoryCriteria[criterion.key]
-        : legacyCriterionScoreFallback(
-            scoreA.categorySlug,
-            criterion.key,
-            scoreA.criteria
-          );
+      catA !== null
+        ? safeOwnProp(catA, criterion.key)
+        : rawCatA == null
+          ? legacyCriterionScoreFallback(categorySlug, criterion.key, criteriaA)
+          : null;
     const rawB =
-      scoreB.categoryCriteria != null
-        ? scoreB.categoryCriteria[criterion.key]
-        : legacyCriterionScoreFallback(
-            scoreA.categorySlug,
-            criterion.key,
-            scoreB.criteria
-          );
+      catB !== null
+        ? safeOwnProp(catB, criterion.key)
+        : rawCatB == null
+          ? legacyCriterionScoreFallback(categorySlug, criterion.key, criteriaB)
+          : null;
     const aVal = versusCriterionScore5(rawA);
     const bVal = versusCriterionScore5(rawB);
-    return {
+    appendItem(rows, {
       key: criterion.key,
       criterion,
       aVal,
       bVal,
       winner: versusCriterionWinner(aVal, bVal),
-    };
-  });
+    });
+  }
+  return rows;
 }
 
 /**
@@ -204,17 +441,28 @@ export function versusCategoryCriteriaHeadToHead(
 export function versusAvailablePersonas(
   shared: readonly string[]
 ): Exclude<PersonaPresetKey, 'custom'>[] {
-  if (shared.length === 0) return [];
-  return (
-    Object.keys(PERSONA_WEIGHTS) as Exclude<PersonaPresetKey, 'custom'>[]
-  ).filter((key) => {
-    if (key === 'default') return true;
+  const sharedSet = readOwnStringSet(shared);
+  if (sharedSet.size === 0) return [];
+  const out: Exclude<PersonaPresetKey, 'custom'>[] = [];
+  for (let i = 0; i < PERSONA_PRESET_KEYS.length; i += 1) {
+    const key = PERSONA_PRESET_KEYS[i]!;
+    if (key === 'default') {
+      appendItem(out, key);
+      continue;
+    }
     const weights = PERSONA_WEIGHTS[key];
-    const lead = (Object.keys(weights) as (keyof CriteriaWeights)[]).reduce(
-      (best, c) => (weights[c] > weights[best] ? c : best)
-    );
-    return shared.includes(lead);
-  });
+    let lead: keyof CriteriaWeights = CRITERIA_WEIGHT_KEYS[0]!;
+    for (let j = 1; j < CRITERIA_WEIGHT_KEYS.length; j += 1) {
+      const candidate = CRITERIA_WEIGHT_KEYS[j]!;
+      if (weights[candidate] > weights[lead]) {
+        lead = candidate;
+      }
+    }
+    if (sharedSet.has(lead)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
 }
 
 /**
@@ -229,20 +477,25 @@ export function resolveVersusPersona(
   persona: PersonaPresetKey,
   weights: CriteriaWeights
 ): { persona: PersonaPresetKey; weights: CriteriaWeights } {
-  const available = versusAvailablePersonas(
-    sharedScoredCriteria(scoreA.rankCriteria, scoreB.rankCriteria)
-  );
+  const safePersona = sanitizePersonaKey(persona);
+  const rankA = sanitizeCriteriaBreakdown(safeOwnProp(scoreA, 'rankCriteria'));
+  const rankB = sanitizeCriteriaBreakdown(safeOwnProp(scoreB, 'rankCriteria'));
+  const available = versusAvailablePersonas(sharedScoredCriteria(rankA, rankB));
+  const availableSet = new Set<string>(available);
   const active: PersonaPresetKey =
-    persona === 'custom'
+    safePersona === 'custom'
       ? available.length > 0
         ? 'custom'
         : 'default'
-      : available.includes(persona)
-        ? persona
+      : availableSet.has(safePersona)
+        ? safePersona
         : 'default';
   return {
     persona: active,
-    weights: active === persona ? weights : PERSONA_WEIGHTS.default,
+    weights:
+      active === safePersona
+        ? sanitizeCriteriaWeights(weights)
+        : sanitizeCriteriaWeights(PERSONA_WEIGHTS.default),
   };
 }
 
@@ -263,10 +516,11 @@ export type VersusOverallScoreSource = 'buyers' | 'expert_criteria';
 function versusOverallScore(
   item: Pick<ScoredVersusItem, 'userScore5' | 'combinedScore5'>
 ): { score5: number; source: VersusOverallScoreSource | null } {
-  const fromBuyers = item.userScore5 > 0;
-  const score5 = sanitizeVersusScore5(
-    fromBuyers ? item.userScore5 : item.combinedScore5
-  );
+  const buyerScore5 = sanitizeVersusScore5(safeOwnProp(item, 'userScore5'));
+  const fromBuyers = buyerScore5 > 0;
+  const score5 = fromBuyers
+    ? buyerScore5
+    : sanitizeVersusScore5(safeOwnProp(item, 'combinedScore5'));
   return {
     score5,
     // A score that shows as no stars has no source either.
@@ -279,69 +533,91 @@ function versusOverallScore(
   };
 }
 
+function calcWeightedVersusScore(
+  baseScore5: number,
+  rankCriteria: LeaderboardCriteriaBreakdown,
+  safePersona: PersonaPresetKey,
+  effectiveWeights: Record<keyof CriteriaWeights, number>,
+  shared: readonly string[]
+): { score: number; byCriteria: boolean } {
+  // The product's rating as every page shows it (DOS/Rate#1470); a model
+  // with no buyer rating yet keeps its composite (expert or criteria).
+  if (safePersona === 'default') {
+    return { score: baseScore5, byCriteria: false };
+  }
+  // Only the criteria both models have a real score for are weighed; with
+  // none in common the weights change nothing (DOS/Rate#1143).
+  const wAvg = weightedCriteriaScore5(rankCriteria, effectiveWeights, shared);
+  if (wAvg == null) return { score: baseScore5, byCriteria: false };
+  return {
+    // Float noise trimmed at 6 decimals, so a blend worth 3.85 is not
+    // 3.8499999999999996 and shows 3.9, rounded once on the decimal (D3).
+    score: sanitizeVersusScore5(
+      roundScore(
+        baseScore5 * VERSUS_RATING_SHARE + wAvg * VERSUS_CRITERIA_SHARE,
+        6
+      )
+    ),
+    byCriteria: true,
+  };
+}
+
 export function computeVersusWeightedResult(
   scoreA: ScoredVersusItem,
   scoreB: ScoredVersusItem,
   weights: CriteriaWeights,
   persona: PersonaPresetKey
 ) {
-  const sanitizeWeight = (v: number): number =>
-    Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
-  const wScreen = sanitizeWeight(weights.screen);
-  const wPerf = sanitizeWeight(weights.performance);
-  const wCam = sanitizeWeight(weights.camera);
-  const wBat = sanitizeWeight(weights.battery);
-  const wVal = sanitizeWeight(weights.value);
-  const rawSumW = wScreen + wPerf + wCam + wBat + wVal;
+  const safePersona = sanitizePersonaKey(persona);
+  const safeWeights = isPlainRecord(weights)
+    ? sanitizeCriteriaWeights(weights)
+    : { screen: 0, performance: 0, camera: 0, battery: 0, value: 0 };
+  const rawSumW =
+    safeWeights.screen +
+    safeWeights.performance +
+    safeWeights.camera +
+    safeWeights.battery +
+    safeWeights.value;
 
+  const rankA = sanitizeCriteriaBreakdown(safeOwnProp(scoreA, 'rankCriteria'));
+  const rankB = sanitizeCriteriaBreakdown(safeOwnProp(scoreB, 'rankCriteria'));
   // Weights read the scores past the ranking threshold (D9).
-  const shared = sharedScoredCriteria(scoreA.rankCriteria, scoreB.rankCriteria);
-  const calcWeighted = (
-    item: ScoredVersusItem
-  ): { score: number; byCriteria: boolean } => {
-    // The product's rating as every page shows it (DOS/Rate#1470); a model
-    // with no buyer rating yet keeps its composite (expert or criteria).
-    const baseScore5 = versusOverallScore(item).score5;
-    if (persona === 'default') {
-      return { score: baseScore5, byCriteria: false };
-    }
-    // Only the criteria both models have a real score for are weighed; with
-    // none in common the weights change nothing (DOS/Rate#1143).
-    const wAvg = weightedCriteriaScore5(
-      item.rankCriteria,
-      rawSumW > 0
-        ? {
-            screen: wScreen,
-            performance: wPerf,
-            camera: wCam,
-            battery: wBat,
-            value: wVal,
-          }
-        : { screen: 1, performance: 1, camera: 1, battery: 1, value: 1 },
-      shared
-    );
-    if (wAvg == null) return { score: baseScore5, byCriteria: false };
-    return {
-      // Float noise trimmed at 6 decimals, so a blend worth 3.85 is not
-      // 3.8499999999999996 and shows 3.9, rounded once on the decimal (D3).
-      score: sanitizeVersusScore5(
-        roundScore(
-          baseScore5 * VERSUS_RATING_SHARE + wAvg * VERSUS_CRITERIA_SHARE,
-          6
-        )
-      ),
-      byCriteria: true,
-    };
-  };
+  const shared = sharedScoredCriteria(rankA, rankB);
 
-  const weightedA = calcWeighted(scoreA);
-  const weightedB = calcWeighted(scoreB);
+  const overallA = versusOverallScore(scoreA);
+  const overallB = versusOverallScore(scoreB);
+  const effectiveWeights: Record<keyof CriteriaWeights, number> =
+    rawSumW > 0
+      ? {
+          screen: safeWeights.screen,
+          performance: safeWeights.performance,
+          camera: safeWeights.camera,
+          battery: safeWeights.battery,
+          value: safeWeights.value,
+        }
+      : { screen: 1, performance: 1, camera: 1, battery: 1, value: 1 };
+
+  const weightedA = calcWeightedVersusScore(
+    overallA.score5,
+    rankA,
+    safePersona,
+    effectiveWeights,
+    shared
+  );
+  const weightedB = calcWeightedVersusScore(
+    overallB.score5,
+    rankB,
+    safePersona,
+    effectiveWeights,
+    shared
+  );
   const finalA = weightedA.score;
   const finalB = weightedB.score;
-  const tiePriceSide = comparePositiveMinPrices(
-    scoreA.minPrice,
-    scoreB.minPrice
-  );
+  const minPriceA = sanitizeFiniteNumber(safeOwnProp(scoreA, 'minPrice')) ?? 0;
+  const minPriceB = sanitizeFiniteNumber(safeOwnProp(scoreB, 'minPrice')) ?? 0;
+  const tiePriceSide = comparePositiveMinPrices(minPriceA, minPriceB);
+  const slugA = sanitizeText(safeOwnProp(scoreA, 'slug'));
+  const slugB = sanitizeText(safeOwnProp(scoreB, 'slug'));
   // On level scores the lower price, then the pair's canonical first slug,
   // so the pick never depends on the order the pair was asked in.
   const winnerSide: 'A' | 'B' =
@@ -351,7 +627,7 @@ export function computeVersusWeightedResult(
         ? 'B'
         : tiePriceSide === 'A' || tiePriceSide === 'B'
           ? tiePriceSide
-          : canonicalVersusOrder(scoreA.slug, scoreB.slug)[0] === scoreA.slug
+          : canonicalVersusOrder(slugA, slugB)[0] === slugA
             ? 'A'
             : 'B';
   const winner = winnerSide === 'A' ? scoreA : scoreB;
@@ -366,8 +642,8 @@ export function computeVersusWeightedResult(
     finalB,
     // Where each side's overall score comes from (DOS/Rate#1663); under a
     // preset it is the source of the rating share of the blend.
-    sourceA: versusOverallScore(scoreA).source,
-    sourceB: versusOverallScore(scoreB).source,
+    sourceA: overallA.source,
+    sourceB: overallB.source,
     bothScored,
     // What the scores weigh: the shown rating alone, or blended with the
     // criteria both models have a real score for.
