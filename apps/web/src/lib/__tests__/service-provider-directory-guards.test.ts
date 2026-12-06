@@ -964,4 +964,167 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
     assert.equal(Object.getPrototypeOf(counts), null);
     assert.equal(counts.vinahost, 2);
   });
+
+  it('accepts class-instance clients, ignores polluted Object.prototype.rpc/from, and preserves non-plain DB errors', async () => {
+    class ClassSupabaseClient implements ServiceProviderDirectoryClient {
+      async rpc(fn: string) {
+        if (fn === 'get_hosting_provider_type_facets') {
+          return {
+            data: [{ provider_type: 'vn_hosting_vps', item_count: 5 }],
+            error: null,
+          };
+        }
+        return { data: [{ item_id: HOSTING_ITEM_ID }], error: null };
+      }
+      from(table: string): ServiceProviderDirectoryQuery {
+        return makeStubQuery(async (state) => {
+          if (table === 'categories') {
+            return {
+              data: [
+                { id: CAT_HOSTING_ID, slug: 'hosting-providers' },
+                { id: CAT_VPS_ID, slug: 'vps-hosting' },
+              ],
+              error: null,
+            };
+          }
+          if (table === 'items' && state.eqs.category_id === CAT_HOSTING_ID) {
+            return { data: [{ id: ORG_ID, slug: 'vinahost' }], error: null };
+          }
+          if (table === 'item_relations') {
+            return {
+              data: [{ target_item_id: ORG_ID, source_item_id: PLAN_ID_1 }],
+              error: null,
+            };
+          }
+          if (table === 'items' && state.eqs.category_id === CAT_VPS_ID) {
+            return {
+              data: [{ id: PLAN_ID_1, category_id: CAT_VPS_ID }],
+              error: null,
+            };
+          }
+          return { data: [], error: null };
+        });
+      }
+    }
+
+    const classClient = new ClassSupabaseClient();
+    assert.deepEqual(
+      await getHostingProviderTypeFacets({ client: classClient }),
+      [{ hosting_provider_type: 'vn_hosting_vps', provider_count: 5 }]
+    );
+    assert.deepEqual(
+      await getHostingProviderItemIdsByType('vn_hosting_vps', {
+        client: classClient,
+      }),
+      [HOSTING_ITEM_ID]
+    );
+    const classCounts = await getProviderServiceCountsBatch(
+      'hosting-providers',
+      ['vinahost'],
+      { client: classClient }
+    );
+    assert.equal(classCounts.vinahost, 1);
+
+    // Polluted Object.prototype.rpc / from must NOT be invoked via { client: {} }
+    const objProto = Object.prototype as Record<string, unknown>;
+    const prevRpc = Object.getOwnPropertyDescriptor(objProto, 'rpc');
+    const prevFrom = Object.getOwnPropertyDescriptor(objProto, 'from');
+    let pollutedRpcCalled = false;
+    let pollutedFromCalled = false;
+    try {
+      Object.defineProperty(objProto, 'rpc', {
+        configurable: true,
+        writable: true,
+        value: async () => {
+          pollutedRpcCalled = true;
+          return { data: [], error: null };
+        },
+      });
+      Object.defineProperty(objProto, 'from', {
+        configurable: true,
+        writable: true,
+        value: () => {
+          pollutedFromCalled = true;
+          return makeStubQuery(async () => ({ data: [], error: null }));
+        },
+      });
+
+      await assert.rejects(() =>
+        getHostingProviderTypeFacets({
+          client: {} as ServiceProviderDirectoryClient,
+        })
+      );
+      await assert.rejects(() =>
+        getProviderServiceCountsBatch('hosting-providers', ['vinahost'], {
+          client: {} as ServiceProviderDirectoryClient,
+        })
+      );
+      assert.equal(pollutedRpcCalled, false);
+      assert.equal(pollutedFromCalled, false);
+    } finally {
+      if (prevRpc) Object.defineProperty(objProto, 'rpc', prevRpc);
+      else delete objProto.rpc;
+      if (prevFrom) Object.defineProperty(objProto, 'from', prevFrom);
+      else delete objProto.from;
+    }
+
+    // Non-plain truthy DB errors (Error instance, string, lone-surrogate Error) must throw RateDataUnavailableError
+    const errInstanceClient = createStubClient({
+      rpc: async () => ({
+        data: null,
+        error: new Error('db down') as unknown as { message: string },
+      }),
+    });
+    await assert.rejects(
+      () => getHostingProviderTypeFacets({ client: errInstanceClient }),
+      (err: unknown) =>
+        err instanceof RateDataUnavailableError &&
+        err.message.includes('db down')
+    );
+
+    const errStringClient = createStubClient({
+      rpc: async () => ({
+        data: null,
+        error: 'db timeout' as unknown as { message: string },
+      }),
+    });
+    await assert.rejects(
+      () => getTelecomProviderTypeFacets({ client: errStringClient }),
+      (err: unknown) =>
+        err instanceof RateDataUnavailableError &&
+        err.message.includes('db timeout')
+    );
+
+    const errSurrogateInstanceClient = createStubClient({
+      rpc: async () => ({
+        data: null,
+        error: new Error('db\uD83D down\uDE00') as unknown as {
+          message: string;
+        },
+      }),
+    });
+    await assert.rejects(
+      () =>
+        getHostingProviderTypeFacets({ client: errSurrogateInstanceClient }),
+      (err: unknown) =>
+        err instanceof RateDataUnavailableError &&
+        !LONE_SURROGATE_RE.test(err.message) &&
+        err.message.includes('db down')
+    );
+
+    // PostgrestError-like Error instance with missing-schema code still degrades cleanly to []
+    const missingSchemaErrInstance = Object.assign(new Error('missing rpc'), {
+      code: 'PGRST202',
+    });
+    const missingSchemaClient = createStubClient({
+      rpc: async () => ({
+        data: null,
+        error: missingSchemaErrInstance as unknown as { message: string },
+      }),
+    });
+    assert.deepEqual(
+      await getHostingProviderTypeFacets({ client: missingSchemaClient }),
+      []
+    );
+  });
 });

@@ -160,7 +160,9 @@ function safeErrorMessage(err: unknown): string {
     if (err instanceof Error && typeof err.message === 'string') {
       return sanitizeLoneSurrogates(err.message);
     }
-    return typeof err === 'string' ? sanitizeLoneSurrogates(err) : String(err);
+    return typeof err === 'string'
+      ? sanitizeLoneSurrogates(err)
+      : sanitizeLoneSurrogates(String(err));
   } catch {
     return '';
   }
@@ -220,13 +222,73 @@ export interface ServiceProviderDirectoryClient {
   from: (table: string) => ServiceProviderDirectoryQuery;
 }
 
+function resolveClientMethod<T extends (...args: never[]) => unknown>(
+  target: object,
+  methodName: 'rpc' | 'from'
+): T | null {
+  try {
+    let cur: object | null = target;
+    let depth = 0;
+    while (cur && cur !== Object.prototype && depth < 16) {
+      if (Object.hasOwn(cur, methodName)) {
+        const fn = (cur as Record<string, unknown>)[methodName];
+        return typeof fn === 'function' ? (fn as T) : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function wrapServiceProviderClient(
+  candidate: unknown
+): ServiceProviderDirectoryClient | null {
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    safeIsArray(candidate)
+  ) {
+    return null;
+  }
+  const rpc = resolveClientMethod<ServiceProviderDirectoryClient['rpc']>(
+    candidate,
+    'rpc'
+  );
+  const from = resolveClientMethod<ServiceProviderDirectoryClient['from']>(
+    candidate,
+    'from'
+  );
+  if (!rpc && !from) {
+    return null;
+  }
+  return {
+    rpc: rpc
+      ? (...args) => rpc.apply(candidate, args)
+      : () => {
+          throw new Error(
+            'ServiceProviderDirectoryClient.rpc is not a function'
+          );
+        },
+    from: from
+      ? (...args) => from.apply(candidate, args)
+      : () => {
+          throw new Error(
+            'ServiceProviderDirectoryClient.from is not a function'
+          );
+        },
+  };
+}
+
 function resolveClient(deps?: {
   readonly client?: ServiceProviderDirectoryClient;
 }): ServiceProviderDirectoryClient {
   if (isPlainRecord(deps)) {
-    const candidate = ownProp(deps, 'client');
-    if (isPlainRecord(candidate)) {
-      return candidate as unknown as ServiceProviderDirectoryClient;
+    const wrapped = wrapServiceProviderClient(ownProp(deps, 'client'));
+    if (wrapped) {
+      return wrapped;
     }
   }
   return getRateClient() as unknown as ServiceProviderDirectoryClient;
@@ -238,15 +300,18 @@ function emptyNullProtoRecord(): Record<string, number> {
 
 function readDbResponse(raw: unknown): {
   data: unknown;
-  error: Record<string, unknown> | null;
+  error: unknown;
+  hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null };
+    return { data: null, error: null, hasError: false };
   }
   const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
   return {
     data: ownProp(raw, 'data'),
-    error: isPlainRecord(rawError) ? rawError : null,
+    error: hasError ? rawError : null,
+    hasError,
   };
 }
 
@@ -255,24 +320,60 @@ function readErrorDetails(error: unknown): {
   message: string | undefined;
   status: unknown;
 } {
-  if (!isPlainRecord(error)) {
-    return { code: undefined, message: undefined, status: undefined };
+  if (isPlainRecord(error)) {
+    const rawMessage = ownProp(error, 'message');
+    return {
+      code: ownProp(error, 'code'),
+      message:
+        typeof rawMessage === 'string'
+          ? sanitizeLoneSurrogates(rawMessage)
+          : undefined,
+      status: ownProp(error, 'status'),
+    };
   }
-  const rawMessage = ownProp(error, 'message');
-  return {
-    code: ownProp(error, 'code'),
-    message:
-      typeof rawMessage === 'string'
-        ? sanitizeLoneSurrogates(rawMessage)
-        : undefined,
-    status: ownProp(error, 'status'),
-  };
+  if (typeof error === 'string') {
+    const clean = sanitizeLoneSurrogates(error);
+    return {
+      code: undefined,
+      message: clean.length > 0 ? clean : undefined,
+      status: undefined,
+    };
+  }
+  if (error instanceof Error) {
+    let code: unknown;
+    let status: unknown;
+    try {
+      code = Object.hasOwn(error, 'code')
+        ? (error as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      code = undefined;
+    }
+    try {
+      status = Object.hasOwn(error, 'status')
+        ? (error as unknown as Record<string, unknown>).status
+        : undefined;
+    } catch {
+      status = undefined;
+    }
+    const msg = safeErrorMessage(error);
+    return {
+      code,
+      message: msg.length > 0 ? msg : undefined,
+      status,
+    };
+  }
+  return { code: undefined, message: undefined, status: undefined };
 }
 
 function isMissingServiceProviderRpcOrSchemaError(error: unknown): boolean {
-  if (!isPlainRecord(error)) return false;
-  if (isItemRelationsMissingSchemaError(error)) return true;
-  const { message, status } = readErrorDetails(error);
+  if (isPlainRecord(error) && isItemRelationsMissingSchemaError(error)) {
+    return true;
+  }
+  const { code, message, status } = readErrorDetails(error);
+  if (typeof code === 'string' && isItemRelationsMissingSchemaError({ code })) {
+    return true;
+  }
   if (status === 404) return true;
   if (
     typeof message === 'string' &&
@@ -284,7 +385,7 @@ function isMissingServiceProviderRpcOrSchemaError(error: unknown): boolean {
 }
 
 function throwOrIgnoreMissingSchema(
-  error: Record<string, unknown>,
+  error: unknown,
   logMessage: string,
   errorSubject: string,
   extraContext?: Record<string, unknown>
@@ -391,11 +492,11 @@ async function fetchProviderTypeFacets<TFacet>(
   normalize: (raw: unknown) => TFacet[],
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<TFacet[]> {
-  const { data, error } = readDbResponse(
+  const { data, error, hasError } = readDbResponse(
     await resolveClient(deps).rpc(rpcName, {})
   );
 
-  if (error) {
+  if (hasError) {
     throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject);
     return [];
   }
@@ -415,11 +516,11 @@ async function fetchProviderItemIdsByType<TCode extends string>(
   const cleanType = sanitizeType(providerType);
   if (!cleanType) return [];
 
-  const { data, error } = readDbResponse(
+  const { data, error, hasError } = readDbResponse(
     await resolveClient(deps).rpc(rpcName, { p_provider_type: cleanType })
   );
 
-  if (error) {
+  if (hasError) {
     throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject, {
       providerType: cleanType,
     });
@@ -564,14 +665,18 @@ export async function getProviderServiceCountsBatch(
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
-  const { data: catRows, error: catError } = readDbResponse(
+  const {
+    data: catRows,
+    error: catError,
+    hasError: hasCatError,
+  } = readDbResponse(
     await db
       .from('categories')
       .select('id, slug')
       .in('slug', [orgCategorySlug, sourceCategorySlug])
   );
 
-  if (catError) {
+  if (hasCatError) {
     throwOrIgnoreMissingSchema(
       catError,
       'provider service count category lookup failed',
@@ -608,7 +713,7 @@ export async function getProviderServiceCountsBatch(
   const itemIdToSlug = new Map<string, string>();
   for (let i = 0; i < cleanSlugs.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
-    const { data, error } = readDbResponse(
+    const { data, error, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, slug')
@@ -617,7 +722,7 @@ export async function getProviderServiceCountsBatch(
         .in('slug', chunk)
     );
 
-    if (error) {
+    if (hasError) {
       throwOrIgnoreMissingSchema(
         error,
         'provider service count target items lookup failed',
@@ -652,7 +757,7 @@ export async function getProviderServiceCountsBatch(
     for (let page = 0; page < PROVIDER_REL_MAX_PAGES; page++) {
       const from = page * PROVIDER_REL_PAGE_SIZE;
       const to = from + PROVIDER_REL_PAGE_SIZE - 1;
-      const { data, error } = readDbResponse(
+      const { data, error, hasError } = readDbResponse(
         await db
           .from('item_relations')
           .select('target_item_id, source_item_id')
@@ -664,7 +769,7 @@ export async function getProviderServiceCountsBatch(
           .range(from, to)
       );
 
-      if (error) {
+      if (hasError) {
         throwOrIgnoreMissingSchema(
           error,
           'provider service count relations lookup failed',
@@ -714,7 +819,7 @@ export async function getProviderServiceCountsBatch(
       i,
       i + PROVIDER_SOURCE_CHUNK_SIZE
     );
-    const { data, error } = readDbResponse(
+    const { data, error, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, category_id')
@@ -723,7 +828,7 @@ export async function getProviderServiceCountsBatch(
         .in('id', sourceChunk)
     );
 
-    if (error) {
+    if (hasError) {
       throwOrIgnoreMissingSchema(
         error,
         'provider service source verification failed',
