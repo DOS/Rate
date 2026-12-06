@@ -9,6 +9,47 @@ import { localizeMeasuredDecimals } from './locale-format';
  * product page's phone budget (e2e/perf-budget.spec.ts) does not allow.
  */
 
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const WHITESPACE_RUN_RE = /\s+/g;
+const HAS_LINK_REMOVED_RE = /\[link-removed\]/i;
+const LINK_REMOVED_QUOTED_RE =
+  /\(?\s?\[link-removed\]\s*:\s*(?:"[^"]{0,200}"|'[^']{0,200}')\s*\)?/gi;
+const LINK_REMOVED_BARE_RE = /\s?\[link-removed\]/gi;
+const CS_PAUCAL_DIGIT_RE = /^[234]$/;
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function createKeySpecResult(
+  text: string,
+  lang?: 'vi'
+): { text: string; lang?: 'vi' } {
+  const result = {} as { text: string; lang?: 'vi' };
+  setOwnProperty(result, 'text', text);
+  if (lang !== undefined) {
+    setOwnProperty(result, 'lang', lang);
+  }
+  return result;
+}
+
 /**
  * A Vietnamese phrase as a whole-word pattern. `\\b` does not see Vietnamese
  * letters as word characters, so the edges are Unicode letter lookarounds.
@@ -55,9 +96,12 @@ export const RECURRING_VI_TO_EN: Array<[RegExp, string]> = [
 
 /** The recurring phrases of `text` in English; any other text is unchanged. */
 export function applyRecurringViToEn(text: string): string {
-  let out = text;
-  for (const [pattern, replacement] of RECURRING_VI_TO_EN) {
-    out = out.replace(pattern, replacement);
+  if (typeof text !== 'string') return '';
+  let out = sanitizeLoneSurrogates(text);
+  for (let i = 0; i < RECURRING_VI_TO_EN.length; i += 1) {
+    const entry = RECURRING_VI_TO_EN[i];
+    if (!entry) continue;
+    out = out.replace(entry[0], entry[1]);
   }
   return out;
 }
@@ -68,14 +112,13 @@ export function applyRecurringViToEn(text: string): string {
  * changed, only what the page shows.
  */
 export function stripSourceMarkup(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(raw);
   // Fast exit keeps long adversarial input linear (DOS/Rate#2564 ReDoS suite).
-  if (!/\[link-removed\]/i.test(raw)) return raw;
-  return raw
-    .replace(
-      /\(?\s?\[link-removed\]\s*:\s*(?:"[^"]{0,200}"|'[^']{0,200}')\s*\)?/gi,
-      ''
-    )
-    .replace(/\s?\[link-removed\]/gi, '')
+  if (!HAS_LINK_REMOVED_RE.test(clean)) return clean;
+  return clean
+    .replace(LINK_REMOVED_QUOTED_RE, '')
+    .replace(LINK_REMOVED_BARE_RE, '')
     .trim();
 }
 
@@ -92,7 +135,7 @@ export const CS_KEY_SPEC_RULES: Array<
     /(?<!\d)(\d+)\s*nhân(?![\p{L}\p{M}])/giu,
     // Czech counts: 1 jádro, 2 to 4 jádra, 5 and more jader.
     (_m, count = '') =>
-      `${count} ${count === '1' ? 'jádro' : /^[234]$/.test(count) ? 'jádra' : 'jader'}`,
+      `${count} ${count === '1' ? 'jádro' : CS_PAUCAL_DIGIT_RE.test(count) ? 'jádra' : 'jader'}`,
   ],
   [/(?<![\p{L}\p{M}])tối\s+đa(?![\p{L}\p{M}])/giu, 'až'],
   [/\(ngoài trời\)/giu, '(venku)'],
@@ -149,19 +192,28 @@ export function localizeKeySpecText(
   raw: string,
   locale: string
 ): { text: string; lang?: 'vi' } {
-  if (locale !== 'en' && locale !== 'cs') return { text: raw };
-  const stored = stripSourceMarkup(raw).replace(/\s+/g, ' ').trim();
+  const safeRaw = typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : '';
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : '';
+  if (safeLocale !== 'en' && safeLocale !== 'cs') {
+    return createKeySpecResult(safeRaw);
+  }
+  const stored = stripSourceMarkup(safeRaw)
+    .replace(WHITESPACE_RUN_RE, ' ')
+    .trim();
   let text = stored;
-  if (locale === 'en') {
+  if (safeLocale === 'en') {
     text = applyRecurringViToEn(stored);
   } else {
-    for (const [pattern, replacement] of CS_KEY_SPEC_RULES) {
-      text = text.replace(pattern, replacement as string);
+    for (let i = 0; i < CS_KEY_SPEC_RULES.length; i += 1) {
+      const entry = CS_KEY_SPEC_RULES[i];
+      if (!entry) continue;
+      text = text.replace(entry[0], entry[1] as string);
     }
   }
   // Vietnamese left over: show the stored value whole, not half translated.
   // A measured number takes the Czech decimal comma either way (DOS/Rate#2937).
   return isVietnamese(text) || VI_LEFTOVER_RE.test(text)
-    ? { text: localizeMeasuredDecimals(stored, locale), lang: 'vi' }
-    : { text: localizeMeasuredDecimals(text, locale) };
+    ? createKeySpecResult(localizeMeasuredDecimals(stored, safeLocale), 'vi')
+    : createKeySpecResult(localizeMeasuredDecimals(text, safeLocale));
 }
