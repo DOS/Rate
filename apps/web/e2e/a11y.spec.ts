@@ -178,6 +178,10 @@ test('watchlist item controls name their item', async ({ page }) => {
   }, JSON.stringify(items));
   await page.goto('/watchlist');
   await page.waitForLoadState('networkidle');
+  // The cards render after hydration reads localStorage.
+  await expect(
+    page.getByRole('button', { name: word('removeFromWatchlistBtn') })
+  ).toHaveCount(items.length);
   const names = await page.evaluate((texts) => {
     const out: Record<string, string[]> = {};
     for (const el of document.querySelectorAll('a[href], button')) {
