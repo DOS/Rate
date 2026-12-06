@@ -21,102 +21,368 @@ const URL_CREDENTIALS_IN_TEXT =
 const JWT_IN_TEXT =
   /\beyJ[A-Za-z0-9_-]{10,512}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,1024}\b/g;
 
+const BEARER_HINT_RE = /bearer/i;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
 const MAX_DEPTH = 4;
 const MAX_STRING = 2000;
 const MAX_KEYS = 60;
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_ARRAY_ITEMS = 50;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsUrl(value: unknown): value is URL {
+  try {
+    return value instanceof URL;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeToString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    return Number.isFinite(value)
+      ? String(normalizeZero(value))
+      : String(value);
+  }
+  if (typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
+  if (typeof value === 'symbol') {
+    return value.toString();
+  }
+  try {
+    return String(value);
+  } catch {
+    return '[Unserializable]';
+  }
+}
 
 function scrubText(text: string): string {
-  let out = text.slice(0, MAX_STRING + 256);
+  let out = sanitizeLoneSurrogates(text.slice(0, MAX_STRING + 256));
   if (out.includes('://')) {
     out = out.replace(URL_CREDENTIALS_IN_TEXT, '$1[redacted]$3');
   }
   if (out.includes('@')) {
     out = out.replace(EMAIL_IN_TEXT, '[email]');
   }
-  if (/bearer/i.test(out)) {
+  if (BEARER_HINT_RE.test(out)) {
     out = out.replace(BEARER_IN_TEXT, 'Bearer [redacted]');
   }
   if (out.includes('eyJ')) {
     out = out.replace(JWT_IN_TEXT, '[redacted]');
   }
-  return out.slice(0, MAX_STRING);
+  return sanitizeLoneSurrogates(out.slice(0, MAX_STRING));
 }
 
 function isProduction(): boolean {
-  return process.env.NODE_ENV === 'production';
-}
-
-function ownProp(obj: object, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key)
-    ? (obj as Record<string, unknown>)[key]
-    : undefined;
-}
-
-export function serializeError(err: unknown): LogFields {
-  if (err instanceof Error) {
-    const safeName =
-      typeof err.name === 'string' && err.name.trim()
-        ? scrubText(err.name.replace(/\p{Cc}+/gu, '').trim()).slice(0, 128)
-        : 'Error';
-    const rawCode = ownProp(err, 'code');
-    const rawDigest = ownProp(err, 'digest');
-    return {
-      name: safeName || 'Error',
-      message: scrubText(err.message),
-      ...(rawCode !== undefined ? { code: redact(rawCode, 1) } : {}),
-      ...(rawDigest !== undefined ? { digest: redact(rawDigest, 1) } : {}),
-      ...(isProduction()
-        ? {}
-        : {
-            stack:
-              typeof err.stack === 'string' ? scrubText(err.stack) : err.stack,
-          }),
-    };
+  try {
+    return (
+      typeof process !== 'undefined' &&
+      process !== null &&
+      typeof process.env === 'object' &&
+      process.env !== null &&
+      process.env.NODE_ENV === 'production'
+    );
+  } catch {
+    return false;
   }
-  if (Array.isArray(err)) {
-    return { items: redact(err, 1) };
+}
+
+function safeReadOwn(obj: object, key: string): unknown {
+  try {
+    if (!Object.hasOwn(obj, key)) return undefined;
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadProp(obj: object, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeSeen(
+  seen?: Set<object> | WeakSet<object>
+): Set<object> | WeakSet<object> {
+  if (seen === undefined) return new Set<object>();
+  try {
+    if (seen instanceof Set || seen instanceof WeakSet) return seen;
+  } catch {
+    // Fall through to a fresh Set if a revoked Proxy was passed.
+  }
+  return new Set<object>();
+}
+
+function normalizeDepth(depth: number): number {
+  if (typeof depth !== 'number' || !Number.isFinite(depth) || depth <= 0) {
+    return 0;
+  }
+  return Math.floor(normalizeZero(depth));
+}
+
+function throwUnreadableToJson(): never {
+  throw new Error('toJSON getter failed');
+}
+
+function serializeErrorInternal(
+  err: unknown,
+  depth: number,
+  seen: Set<object> | WeakSet<object>
+): LogFields {
+  if (safeIsError(err)) {
+    if (seen.has(err)) {
+      const circularOut: LogFields = {};
+      setOwnProperty(circularOut, 'message', '[Circular]');
+      return circularOut;
+    }
+    seen.add(err);
+    try {
+      const rawName = safeReadProp(err, 'name');
+      const cleanedName =
+        typeof rawName === 'string' && rawName.trim()
+          ? sanitizeLoneSurrogates(
+              scrubText(
+                rawName.replace(CONTROL_CHARS_GLOBAL_RE, '').trim()
+              ).slice(0, 128)
+            )
+          : 'Error';
+      const rawMessage = safeReadProp(err, 'message');
+      const rawCode = safeReadOwn(err, 'code');
+      const rawDigest = safeReadOwn(err, 'digest');
+      const out: LogFields = {};
+      setOwnProperty(out, 'name', cleanedName || 'Error');
+      setOwnProperty(
+        out,
+        'message',
+        scrubText(typeof rawMessage === 'string' ? rawMessage : '')
+      );
+      if (rawCode !== undefined) {
+        setOwnProperty(out, 'code', redact(rawCode, depth + 1, seen));
+      }
+      if (rawDigest !== undefined) {
+        setOwnProperty(out, 'digest', redact(rawDigest, depth + 1, seen));
+      }
+      if (!isProduction()) {
+        const rawStack = safeReadProp(err, 'stack');
+        setOwnProperty(
+          out,
+          'stack',
+          typeof rawStack === 'string' ? scrubText(rawStack) : rawStack
+        );
+      }
+      return out;
+    } finally {
+      seen.delete(err);
+    }
+  }
+  if (safeIsArray(err)) {
+    const out: LogFields = {};
+    setOwnProperty(out, 'items', redact(err, depth + 1, seen));
+    return out;
   }
   if (err && typeof err === 'object') {
     // PostgREST / Supabase errors are plain objects: { code, message, details, hint }.
-    return redact(err, 1) as LogFields;
+    const redacted = redact(err, depth + 1, seen);
+    if (isPlainRecord(redacted)) {
+      return redacted;
+    }
+    const fallback: LogFields = {};
+    setOwnProperty(
+      fallback,
+      'message',
+      typeof redacted === 'string' ? redacted : '[Unserializable]'
+    );
+    return fallback;
   }
-  return { message: scrubText(String(err)) };
+  const out: LogFields = {};
+  setOwnProperty(out, 'message', scrubText(safeToString(err)));
+  return out;
+}
+
+export function serializeError(err: unknown): LogFields {
+  return serializeErrorInternal(err, 0, new Set<object>());
 }
 
 export function redact(
   value: unknown,
   depth = 0,
-  seen: WeakSet<object> = new WeakSet()
+  seen: Set<object> | WeakSet<object> = new Set<object>()
 ): unknown {
-  if (value instanceof Error) return serializeError(value);
-  if (value instanceof URL) return scrubText(value.toString());
+  const safeDepth = normalizeDepth(depth);
+  const activeSeen = normalizeSeen(seen);
+  if (safeIsError(value)) {
+    if (activeSeen.has(value)) return '[Circular]';
+    if (safeDepth >= MAX_DEPTH) return '[truncated]';
+    return serializeErrorInternal(value, safeDepth, activeSeen);
+  }
+  if (safeIsUrl(value)) {
+    try {
+      return scrubText(value.toString());
+    } catch {
+      return '[Unserializable]';
+    }
+  }
   if (typeof value === 'string') return scrubText(value);
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : null;
+  }
   if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return value;
-  if (seen.has(value)) return '[Circular]';
-  if (depth >= MAX_DEPTH) return '[truncated]';
-  seen.add(value);
+  if (activeSeen.has(value)) return '[Circular]';
+  if (safeDepth >= MAX_DEPTH) return '[truncated]';
+  activeSeen.add(value);
   try {
-    if (Array.isArray(value)) {
-      return value.slice(0, 50).map((v) => redact(v, depth + 1, seen));
+    if (safeIsArray(value)) {
+      const length = safeArrayLength(value);
+      const out: unknown[] = [];
+      if (length === 0) return out;
+      let keys: string[];
+      try {
+        keys = Object.keys(value);
+      } catch {
+        return out;
+      }
+      let count = 0;
+      for (let i = 0; i < keys.length && count < MAX_ARRAY_ITEMS; i += 1) {
+        const key = keys[i]!;
+        if (!isArrayIndexKey(key, length)) continue;
+        let item: unknown;
+        try {
+          if (!Object.hasOwn(value, key)) continue;
+          item = value[Number(key)];
+        } catch {
+          continue;
+        }
+        appendItem(out, redact(item, safeDepth + 1, activeSeen));
+        count += 1;
+      }
+      return out;
+    }
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return '[Unserializable]';
     }
     const out: LogFields = {};
-    for (const [key, v] of Object.entries(value).slice(0, MAX_KEYS)) {
-      if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-      const safeKey = key
-        .replace(/\p{Cc}+/gu, '')
-        .trim()
-        .slice(0, 120);
-      if (!safeKey || UNSAFE_OBJECT_KEYS.has(safeKey)) continue;
-      out[safeKey] = SECRET_KEY.test(safeKey)
-        ? '[redacted]'
-        : redact(v, depth + 1, seen);
+    const limit = Math.min(keys.length, MAX_KEYS);
+    for (let i = 0; i < limit; i += 1) {
+      const key = keys[i]!;
+      if (UNSAFE_KEYS.has(key)) continue;
+      const safeKey = sanitizeLoneSurrogates(
+        key.replace(CONTROL_CHARS_GLOBAL_RE, '').trim().slice(0, 120)
+      );
+      if (!safeKey || UNSAFE_KEYS.has(safeKey)) continue;
+      if (SECRET_KEY.test(safeKey)) {
+        setOwnProperty(out, safeKey, '[redacted]');
+        continue;
+      }
+      let propValue: unknown;
+      try {
+        if (!Object.hasOwn(value, key)) continue;
+        propValue = (value as Record<string, unknown>)[key];
+      } catch {
+        if (safeKey === 'toJSON') {
+          setOwnProperty(out, 'toJSON', throwUnreadableToJson);
+        }
+        continue;
+      }
+      setOwnProperty(
+        out,
+        safeKey,
+        redact(propValue, safeDepth + 1, activeSeen)
+      );
     }
     return out;
   } finally {
-    seen.delete(value);
+    activeSeen.delete(value);
   }
 }
 
@@ -127,49 +393,64 @@ export interface Logger {
   error(msg: string, fields?: LogFields): void;
 }
 
+function writeLog(
+  safeScope: string,
+  level: LogLevel,
+  msg: string,
+  fields?: LogFields
+): void {
+  if (level === 'debug' && isProduction()) return;
+  const ts = new Date().toISOString();
+  const safeMsg = scrubText(safeToString(msg));
+  let line: string;
+  try {
+    const payload: LogFields = {};
+    if (fields && typeof fields === 'object' && !safeIsArray(fields)) {
+      const redactedFields = redact(fields);
+      if (isPlainRecord(redactedFields)) {
+        const fieldKeys = Object.keys(redactedFields);
+        for (let i = 0; i < fieldKeys.length; i += 1) {
+          const key = fieldKeys[i]!;
+          if (UNSAFE_KEYS.has(key) || !Object.hasOwn(redactedFields, key)) {
+            continue;
+          }
+          setOwnProperty(payload, key, redactedFields[key]);
+        }
+      }
+    }
+    setOwnProperty(payload, 'ts', ts);
+    setOwnProperty(payload, 'level', level);
+    setOwnProperty(payload, 'scope', safeScope);
+    setOwnProperty(payload, 'msg', safeMsg);
+    line = JSON.stringify(payload);
+  } catch {
+    const fallback: LogFields = {};
+    setOwnProperty(fallback, 'ts', ts);
+    setOwnProperty(fallback, 'level', level);
+    setOwnProperty(fallback, 'scope', safeScope);
+    setOwnProperty(fallback, 'msg', safeMsg);
+    setOwnProperty(fallback, 'serializationError', true);
+    line = JSON.stringify(fallback);
+  }
+  if (level === 'error' || level === 'warn') {
+    console.error(line);
+  } else {
+    // eslint-disable-next-line no-console -- the logger is the one sanctioned console writer
+    console.log(line);
+  }
+}
+
 export function createLogger(scope: string): Logger {
   const safeScope =
     (typeof scope === 'string'
-      ? scope
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .slice(0, 128)
+      ? sanitizeLoneSurrogates(
+          scope.replace(CONTROL_CHARS_GLOBAL_RE, '').trim().slice(0, 128)
+        )
       : '') || 'app';
-  const write = (level: LogLevel, msg: string, fields?: LogFields) => {
-    if (level === 'debug' && isProduction()) return;
-    const base = {
-      ts: new Date().toISOString(),
-      level,
-      scope: safeScope,
-      msg: scrubText(String(msg ?? '')),
-    };
-    let line: string;
-    try {
-      const redactedFields =
-        fields && typeof fields === 'object' && !Array.isArray(fields)
-          ? (redact(fields) as LogFields)
-          : {};
-      line = JSON.stringify({
-        ...redactedFields,
-        ...base,
-      });
-    } catch {
-      line = JSON.stringify({
-        ...base,
-        serializationError: true,
-      });
-    }
-    if (level === 'error' || level === 'warn') {
-      console.error(line);
-    } else {
-      // eslint-disable-next-line no-console -- the logger is the one sanctioned console writer
-      console.log(line);
-    }
-  };
-  return {
-    debug: (msg, fields) => write('debug', msg, fields),
-    info: (msg, fields) => write('info', msg, fields),
-    warn: (msg, fields) => write('warn', msg, fields),
-    error: (msg, fields) => write('error', msg, fields),
-  };
+  const logger = {} as Logger;
+  setOwnProperty(logger, 'debug', writeLog.bind(null, safeScope, 'debug'));
+  setOwnProperty(logger, 'info', writeLog.bind(null, safeScope, 'info'));
+  setOwnProperty(logger, 'warn', writeLog.bind(null, safeScope, 'warn'));
+  setOwnProperty(logger, 'error', writeLog.bind(null, safeScope, 'error'));
+  return logger;
 }
