@@ -15,7 +15,7 @@ import {
   type ProductOrigin,
 } from '@repo/shared-data/rules';
 import type { ShopeeProduct } from './types.js';
-import { readSamsungWatchVariant } from './variant-attributes.js';
+import { namesSamsungOtherWatchLine, readSamsungWatchVariant } from './variant-attributes.js';
 
 export { detectProductOrigin, type ProductOrigin };
 
@@ -3826,7 +3826,8 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
   if (brand === 'Samsung') {
     // Only the numbered Galaxy Watch line (Watch6 to Watch9) comes in two sizes and two radios;
     // Ultra, Classic, FE and Pro are other models and keep their own keys (DOS/Rate#3026).
-    if (!/^galaxy\s+watch\s?\d{1,2}$/i.test(model)) return '';
+    if (!/^galaxy\s+watch\s?\d{1,2}$/i.test(model) || namesSamsungOtherWatchLine(ownTitle))
+      return '';
     const variant = readSamsungWatchVariant(ownTitle);
     const parts: string[] = [];
     // The size counts only when the title names exactly one ("40/44mm" offers both).

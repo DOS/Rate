@@ -649,7 +649,8 @@ const SAMSUNG_WATCH_GENERATIONS: readonly SamsungWatchGeneration[] = [
         page: W9_44,
       },
     },
-    models: { '40': 'SM-L340', '44': 'SM-L350', '40-lte': 'SM-L345', '44-lte': 'SM-L355' },
+    // samsung.com/vn states the 40 mm LTE model (SM-L345) only; no page states the 44 mm LTE one.
+    models: { '40': 'SM-L340', '44': 'SM-L350', '40-lte': 'SM-L345' },
     ltePage: W9_LTE,
     ltePageSize: 40,
     availabilityExtra: 'Security updates until 2031-07-31',
@@ -709,13 +710,13 @@ function samsungGalaxyWatch(
   const status = [
     modelNumber
       ? `On sale at samsung.com/vn (${connectivityName} ${modelNumber} ${size} mm)`
-      : `Listed by Vietnamese retailers as the ${size} mm LTE model; the samsung.com/vn LTE page covered is the ${g.ltePageSize} mm model`,
+      : `LTE variant of the ${size} mm watch; samsung.com/vn lists the LTE model for the ${g.ltePageSize} mm case only`,
     g.availabilityExtra,
   ]
     .filter(Boolean)
     .join('. ');
   const sources: Record<string, string> = {
-    availability: spec.page,
+    availability: lteSource,
     design: spec.page,
     'design.dimensions': spec.page,
     display: spec.page,
@@ -730,77 +731,82 @@ function samsungGalaxyWatch(
     'regulatory.certifications': lteSource,
   };
   if (g.ramSource) sources['hardware.ram_gb'] = g.ramSource;
-  return seed('smartwatches', SAMSUNG_RETRACTIONS, {
-    brand: 'Samsung',
-    model: `${family} ${size}mm${lte ? ' LTE' : ''}`,
-    itemSlug: `galaxy-watch${g.gen}-${variant}`,
-    variantKey: '32gb',
-    variantName: '32GB',
-    storageGb: 32,
-    ramGb: 2,
-    description: `Samsung ${family} ${size} mm bản ${connectivityName}: màn hình Super AMOLED ${spec.inch.split(',')[0]} ${spec.resolution.replace(' pixels', '')}, ${g.description}, pin ${spec.battery} mAh.`,
-    colors: g.colors,
-    specifications: {
-      category_slug: 'smartwatches',
-      availability: { status },
-      design: {
-        dimensions: spec.dimensions,
-        build: `Weight: ${spec.weight}. Battery is not removable`,
-        resistance: '5 ATM',
-        colors: g.colors,
+  // A Bluetooth seed clears the LTE values an earlier combined seed left on the master.
+  return seed(
+    'smartwatches',
+    lte ? SAMSUNG_RETRACTIONS : [...SAMSUNG_RETRACTIONS, ...CELLULAR_FIELDS],
+    {
+      brand: 'Samsung',
+      model: `${family} ${size}mm${lte ? ' LTE' : ''}`,
+      itemSlug: `galaxy-watch${g.gen}-${variant}`,
+      variantKey: '32gb',
+      variantName: '32GB',
+      storageGb: 32,
+      ramGb: 2,
+      description: `Samsung ${family} ${size} mm bản ${connectivityName}: màn hình Super AMOLED ${spec.inch.split(',')[0]} ${spec.resolution.replace(' pixels', '')}, ${g.description}, pin ${spec.battery} mAh.`,
+      colors: g.colors,
+      specifications: {
+        category_slug: 'smartwatches',
+        availability: { status },
+        design: {
+          dimensions: spec.dimensions,
+          build: `Weight: ${spec.weight}. Battery is not removable`,
+          resistance: '5 ATM',
+          colors: g.colors,
+        },
+        display: {
+          type: 'Super AMOLED, 16M colours',
+          resolution: `${spec.resolution} (${spec.inch})`,
+        },
+        hardware: {
+          ...(g.chipset ? { chipset: g.chipset } : {}),
+          cpu: g.cpu,
+          ram_gb: 2,
+          storage_gb: 32,
+          os: 'Wear OS Powered by Samsung',
+        },
+        battery: {
+          type: `Lithium-ion, ${spec.battery} mAh typical; ${g.batteryNote}`,
+        },
+        connectivity: {
+          bluetooth: g.bluetooth,
+          wlan: 'Wi-Fi 802.11a/b/g/n, 2.4 GHz + 5 GHz',
+          location: g.location,
+          nfc: true,
+          sensors: g.sensors,
+        },
+        // Only the LTE model states cellular values; the Bluetooth model has none.
+        cellular: lte
+          ? {
+              technology: '3G WCDMA, 4G LTE FDD, 4G LTE TDD',
+              bands_3g: 'B1, B2, B4, B5, B8',
+              bands_4g: `${SAMSUNG_LTE_FDD}; ${SAMSUNG_LTE_TDD}`,
+              sim_type: 'Pre-installed SIM',
+            }
+          : {},
+        multimedia: {
+          audio_features: 'Audio playback formats: MP3, M4A, 3GA, AAC, OGG, OGA, WAV, AMR, AWB',
+        },
+        regulatory: {
+          certifications: modelNumber
+            ? `Model number ${modelNumber} (Vietnam SKU codes end XXV)`
+            : 'Vietnam SKU codes end XXV',
+        },
       },
-      display: {
-        type: 'Super AMOLED, 16M colours',
-        resolution: `${spec.resolution} (${spec.inch})`,
+      keySpecs: {
+        screen: `Super AMOLED ${spec.inch.split(',')[0]} ${spec.resolution.replace(' pixels', '')}`,
+        chip: g.chipset ? `${g.chipset}, 5-core` : '5-core CPU, 1.6 GHz and 1.5 GHz',
+        battery: `${spec.battery} mAh`,
+        storage: '32GB',
+        ram: '2GB',
       },
-      hardware: {
-        ...(g.chipset ? { chipset: g.chipset } : {}),
-        cpu: g.cpu,
-        ram_gb: 2,
-        storage_gb: 32,
-        os: 'Wear OS Powered by Samsung',
-      },
-      battery: {
-        type: `Lithium-ion, ${spec.battery} mAh typical; ${g.batteryNote}`,
-      },
-      connectivity: {
-        bluetooth: g.bluetooth,
-        wlan: 'Wi-Fi 802.11a/b/g/n, 2.4 GHz + 5 GHz',
-        location: g.location,
-        nfc: true,
-        sensors: g.sensors,
-      },
-      // Only the LTE model states cellular values; the Bluetooth model has none.
-      cellular: lte
-        ? {
-            technology: '3G WCDMA, 4G LTE FDD, 4G LTE TDD',
-            bands_3g: 'B1, B2, B4, B5, B8',
-            bands_4g: `${SAMSUNG_LTE_FDD}; ${SAMSUNG_LTE_TDD}`,
-            sim_type: 'Pre-installed SIM',
-          }
-        : {},
-      multimedia: {
-        audio_features: 'Audio playback formats: MP3, M4A, 3GA, AAC, OGG, OGA, WAV, AMR, AWB',
-      },
-      regulatory: {
-        certifications: modelNumber
-          ? `Model number ${modelNumber} (Vietnam SKU codes end XXV)`
-          : 'Vietnam SKU codes end XXV',
-      },
-    },
-    keySpecs: {
-      screen: `Super AMOLED ${spec.inch.split(',')[0]} ${spec.resolution.replace(' pixels', '')}`,
-      chip: g.chipset ? `${g.chipset}, 5-core` : '5-core CPU, 1.6 GHz and 1.5 GHz',
-      battery: `${spec.battery} mAh`,
-      storage: '32GB',
-      ram: '2GB',
-    },
-    sources,
-    aliases: [
-      `Samsung ${family} ${size}mm ${lte ? 'LTE' : 'Bluetooth'}`,
-      `Đồng hồ thông minh Samsung ${family} ${size}mm${lte ? ' LTE' : ''}`,
-    ],
-  });
+      sources,
+      aliases: [
+        `Samsung ${family} ${size}mm ${lte ? 'LTE' : 'Bluetooth'}`,
+        `Đồng hồ thông minh Samsung ${family} ${size}mm${lte ? ' LTE' : ''}`,
+      ],
+    }
+  );
 }
 
 const samsungGalaxyWatchSeeds = (): FlagshipDeviceSeed[] =>

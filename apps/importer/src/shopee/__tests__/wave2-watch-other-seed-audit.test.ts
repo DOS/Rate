@@ -440,4 +440,14 @@ test('Samsung Galaxy Watch seeds are per variant: the old one-Item keys are gone
   for (const seed of SEEDS.filter(s => s.model_key.startsWith('samsung:'))) {
     assert.doesNotMatch(seed.description, /hai cỡ/, seed.model_key);
   }
+  // A Bluetooth seed clears the LTE values the old combined seed left on the master; an LTE seed
+  // sets them (and so cannot retract them).
+  for (const seed of SEEDS.filter(s => s.model_key.startsWith('samsung:'))) {
+    const lte = seed.model_key.includes('-lte:');
+    assert.equal(
+      (seed.retract_spec_fields ?? []).includes('cellular.technology'),
+      !lte,
+      seed.model_key
+    );
+  }
 });

@@ -15,6 +15,7 @@ import {
 } from '../product-normalizer.js';
 import {
   conflictingVariantAttributes,
+  withSamsungKeyVariant,
   isSamsungNumberedWatch,
   readSamsungWatchVariant,
 } from '../variant-attributes.js';
@@ -82,7 +83,9 @@ test('a title offering both sizes or both radios carries no qualifier for that f
   // A strap width or other number is not a case size.
   assert.equal(q('Samsung Galaxy Watch9 dây 20mm'), '');
   assert.equal(q('Samsung Galaxy Watch9 eSIM 44mm'), '44mm LTE');
-  assert.equal(q('Samsung Galaxy Watch9 Wi-Fi 4G 44mm'), '44mm');
+  // Every Samsung watch has Wi-Fi: it never marks the Bluetooth model.
+  assert.equal(q('Samsung Galaxy Watch9 Wi-Fi 4G 44mm'), '44mm LTE');
+  assert.equal(q('Samsung Galaxy Watch9 44mm LTE GPS'), '44mm');
 });
 
 test('Ultra, Classic, FE, Pro and other brands gain no size or LTE', () => {
@@ -177,17 +180,34 @@ interface Hit {
   similarity: number;
 }
 
-/** Trigram hits for `hits`; `listings` is the `products` count per master id. */
-function fakeDb(hits: Hit[], listings: Record<string, number>, failCount = false) {
+interface ItemHit {
+  item_id: string;
+  item_key: string;
+  name: string;
+  similarity: number;
+}
+
+/** Trigram hits for `hits` (masters) and `items`; `listings` is the `products` count per master id. */
+function fakeDb(
+  hits: Hit[],
+  listings: Record<string, number>,
+  failCount = false,
+  items: ItemHit[] = [],
+  variants: Record<string, Array<{ id: string; variant_key: string }>> = {}
+) {
   const countQueries: string[] = [];
   const builder = (table: string, op: string) => {
     const b: Record<string, unknown> = {};
     let master = '';
+    let itemId = '';
+    let byMasterId = false;
     for (const name of ['neq', 'gt', 'gte', 'lte', 'lt', 'in', 'order', 'limit', 'is', 'select']) {
       b[name] = () => b;
     }
     b.eq = (column: string, value: string) => {
-      if (table === 'products' && column === 'cluster_id') master = value;
+      if (table === 'products' && (column === 'cluster_id' || column === 'item_id')) master = value;
+      if (table === 'master_products' && column === 'item_id') itemId = value;
+      if (table === 'master_products' && column === 'id') byMasterId = true;
       return b;
     };
     const answer = () => {
@@ -196,6 +216,20 @@ function fakeDb(hits: Hit[], listings: Record<string, number>, failCount = false
         return failCount
           ? { data: null, count: null, error: { message: 'boom' } }
           : { data: null, count: listings[master] ?? 0, error: null };
+      }
+      if (table === 'master_products' && op === 'select' && byMasterId) {
+        return { data: { item_id: 'seeded-item' }, error: null };
+      }
+      if (table === 'master_products' && op === 'select' && itemId) {
+        return {
+          data: (variants[itemId] ?? []).map(v => ({
+            ...v,
+            variant_name: null,
+            sort_order: null,
+            status: 'published',
+          })),
+          error: null,
+        };
       }
       return op === 'upsert'
         ? { data: [{ id: 'seeded-master' }], error: null }
@@ -217,7 +251,8 @@ function fakeDb(hits: Hit[], listings: Record<string, number>, failCount = false
       };
     },
     rpc(fn: string) {
-      return Promise.resolve({ data: fn === 'match_master_product' ? hits : [], error: null });
+      const data = fn === 'match_master_product' ? hits : fn === 'match_item' ? items : [];
+      return Promise.resolve({ data, error: null });
     },
   } as unknown as RateSupabaseClient;
   return { client, countQueries };
@@ -334,4 +369,139 @@ test('Tier 2: a sized title, or a listing count that fails, never reaches the co
   );
   await resolve(garmin, 'Garmin Forerunner 265');
   assert.deepEqual(garmin.countQueries, []);
+});
+
+const item44: ItemHit = {
+  item_id: 'i-44',
+  item_key: 'samsung:galaxy-watch8-44mm',
+  name: 'Samsung Galaxy Watch8 44mm',
+  similarity: 0.95,
+};
+const item40: ItemHit = {
+  item_id: 'i-40',
+  item_key: 'samsung:galaxy-watch8-40mm',
+  name: 'Samsung Galaxy Watch8 40mm',
+  similarity: 0.95,
+};
+const itemLte44: ItemHit = {
+  item_id: 'i-44-lte',
+  item_key: 'samsung:galaxy-watch8-44mm-lte',
+  name: 'Samsung Galaxy Watch8 44mm LTE',
+  similarity: 0.95,
+};
+const variantsOf = (itemId: string, masterId: string) => ({
+  [itemId]: [{ id: masterId, variant_key: '32gb' }],
+});
+
+const resolveItem = (db: ReturnType<typeof fakeDb>, title: string) =>
+  new EntityMatcher(db.client, passthroughEnricher).resolveItemAndVariant(candidateFor(title));
+
+test('Item Tier 2 (the live path): an unsized title takes the Item with the most listings', async () => {
+  // The re-key left no `samsung:galaxy-watch8` Item: the unsized key falls to the fuzzy match,
+  // where the empty 40 mm draft ranks first and the 44 mm Item holds the listings.
+  const variants = { ...variantsOf('i-40', 'm-40'), ...variantsOf('i-44', 'm-44') };
+  const db = fakeDb([], { 'i-40': 0, 'i-44': 6 }, false, [item40, item44], variants);
+  const result = await resolveItem(db, 'Samsung Galaxy Watch8 GPS Chính Hãng');
+  assert.equal(result.masterId, 'm-44');
+  assert.equal(result.itemId, 'i-44');
+  assert.equal(result.isNew, false);
+  assert.deepEqual(db.countQueries.sort(), ['i-40', 'i-44']);
+  // A tie in listings goes to the smaller case, not to the trigram order.
+  const tie = fakeDb([], { 'i-40': 2, 'i-44': 2 }, false, [item44, item40], {
+    ...variantsOf('i-40', 'm-40'),
+    ...variantsOf('i-44', 'm-44'),
+  });
+  assert.equal((await resolveItem(tie, 'Samsung Galaxy Watch8 GPS Chính Hãng')).masterId, 'm-40');
+  // A count that fails keeps the trigram rank.
+  const failing = fakeDb([], {}, true, [item40, item44], {
+    ...variantsOf('i-40', 'm-40'),
+    ...variantsOf('i-44', 'm-44'),
+  });
+  assert.equal(
+    (await resolveItem(failing, 'Samsung Galaxy Watch8 GPS Chính Hãng')).masterId,
+    'm-40'
+  );
+});
+
+test('Item Tier 2: sized and LTE titles keep their variant and make no count', async () => {
+  const variants = {
+    ...variantsOf('i-40', 'm-40'),
+    ...variantsOf('i-44', 'm-44'),
+    ...variantsOf('i-44-lte', 'm-44-lte'),
+  };
+  // A sized title is decided by the conflict rules: 40 mm never lands on the 44 mm Item.
+  const sized = fakeDb([], { 'i-44': 6 }, false, [item44], variants);
+  const seeded = await resolveItem(sized, 'Samsung Galaxy Watch8 40mm Bluetooth');
+  assert.equal(seeded.isNew, true);
+  assert.deepEqual(sized.countQueries, []);
+  // An LTE title never links into the Bluetooth Item, and the reverse.
+  const lte = fakeDb([], {}, false, [{ ...item44, similarity: 0.97 }], variants);
+  assert.equal((await resolveItem(lte, 'Samsung Galaxy Watch8 LTE 44mm')).isNew, true);
+  const bt = fakeDb([], {}, false, [{ ...itemLte44, similarity: 0.97 }], variants);
+  assert.equal((await resolveItem(bt, 'Samsung Galaxy Watch8 Bluetooth 44mm')).isNew, true);
+});
+
+test('size lists with no space or a comma key as no single size', () => {
+  const q = (title: string) => watchVariantQualifier('Samsung', 'Galaxy Watch8', title);
+  assert.equal(q('Samsung Galaxy Watch8 40mm,44mm'), '');
+  assert.equal(q('Samsung Galaxy Watch8 40mm, 44mm'), '');
+  assert.equal(q('Samsung Galaxy Watch8 40mm/44mm'), '');
+  // A decimal is not a case size.
+  assert.equal(q('Samsung Galaxy Watch8 1.44mm'), '');
+});
+
+test('Classic, FE, Pro and Ultra named anywhere in the title keep the title off the numbered line', () => {
+  const q = (title: string) => watchVariantQualifier('Samsung', 'Galaxy Watch8', title);
+  assert.equal(q('Samsung Galaxy Watch8 LTE Classic 46mm'), '');
+  assert.equal(q('Samsung Galaxy Watch8 Classic LTE 46mm'), '');
+  assert.equal(isSamsungNumberedWatch('Samsung Galaxy Watch8 LTE Classic 46mm'), false);
+  assert.equal(
+    conflictingVariantAttributes(
+      'Samsung Galaxy Watch8 LTE Classic 46mm',
+      'Samsung Galaxy Watch8 Classic',
+      'smartwatches'
+    ).length,
+    0
+  );
+});
+
+test('readSamsungWatchVariant caps its input', () => {
+  const started = Date.now();
+  const hostile = `Samsung Galaxy Watch8 ${'40 và '.repeat(100_000)}mm`;
+  readSamsungWatchVariant(hostile);
+  assert.ok(Date.now() - started < 1000);
+});
+
+test('the size rule reads the key when a surviving master keeps its unsized name', () => {
+  assert.equal(
+    withSamsungKeyVariant('Samsung Galaxy Watch9', 'samsung:galaxy-watch9-40mm'),
+    'Samsung Galaxy Watch9 40mm'
+  );
+  assert.equal(
+    withSamsungKeyVariant('Samsung Galaxy Watch9', 'samsung:galaxy-watch9-44mm-lte:32gb'),
+    'Samsung Galaxy Watch9 44mm LTE'
+  );
+  assert.equal(
+    withSamsungKeyVariant('Samsung Galaxy Watch9', 'samsung:galaxy-watch9:32gb'),
+    'Samsung Galaxy Watch9'
+  );
+  assert.equal(withSamsungKeyVariant('Garmin Fenix 7', 'garmin:fenix-7-44mm'), 'Garmin Fenix 7');
+});
+
+test('Item Tier 2: a 44 mm title never links into the survivor named without a size', async () => {
+  // After the re-key and before the seed run: "Samsung Galaxy Watch9" holds the 40 mm key.
+  const survivor: ItemHit = {
+    item_id: 'i-w9',
+    item_key: 'samsung:galaxy-watch9-40mm',
+    name: 'Samsung Galaxy Watch9',
+    similarity: 0.81,
+  };
+  const variants = variantsOf('i-w9', 'm-w9');
+  const wrong = fakeDb([], {}, false, [survivor], variants);
+  assert.equal((await resolveItem(wrong, 'Samsung Galaxy Watch9 44mm Bluetooth')).isNew, true);
+  // A 40 mm title still links to it.
+  const right = fakeDb([], {}, false, [survivor], variants);
+  const linked = await resolveItem(right, 'Samsung Galaxy Watch9 40mm Bluetooth');
+  assert.equal(linked.masterId, 'm-w9');
+  assert.equal(linked.isNew, false);
 });

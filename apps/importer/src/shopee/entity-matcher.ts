@@ -31,6 +31,7 @@ import {
   conflictingVariantAttributes,
   isSamsungNumberedWatch,
   readSamsungWatchVariant,
+  withSamsungKeyVariant,
 } from './variant-attributes.js';
 import { selectWorkingImages, type ImageProbe } from './image-probe.js';
 import type { RateSupabaseClient } from './types.js';
@@ -951,7 +952,12 @@ export class EntityMatcher {
     const compatible = rows.filter(m => {
       const rawName = ownProp(m, 'name');
       const mName = typeof rawName === 'string' ? rawName : '';
-      const conflicts = conflictingVariantAttributes(searchTitle, mName, candCategorySlug);
+      const mKey = ownProp(m, 'item_key');
+      const conflicts = conflictingVariantAttributes(
+        searchTitle,
+        withSamsungKeyVariant(mName, typeof mKey === 'string' ? mKey : ''),
+        candCategorySlug
+      );
       if (conflicts.length > 0) {
         logger.info(
           'entity_match.item_tier2_variant_conflict',
@@ -961,24 +967,30 @@ export class EntityMatcher {
       }
       return conflicts.length === 0;
     });
-    const compatibleRows = filterConflictingFuzzyRows(
-      compatible,
-      {
-        title: searchTitle,
-        model: candModel,
-        rawTitle: rawTitle ?? (candName !== searchTitle ? candName : undefined),
-        categorySlug: candCategorySlug,
-        modelKey: candModelKey,
-      },
-      m => {
-        const rawName = ownProp(m, 'name');
-        const rawItemKey = ownProp(m, 'item_key');
-        return {
-          name: typeof rawName === 'string' ? rawName : '',
-          key: typeof rawItemKey === 'string' ? rawItemKey : '',
-        };
-      },
-      'entity_match.item_tier2_conflict_rejected'
+    const compatibleRows = await this.preferMostListed(
+      filterConflictingFuzzyRows(
+        compatible,
+        {
+          title: searchTitle,
+          model: candModel,
+          rawTitle: rawTitle ?? (candName !== searchTitle ? candName : undefined),
+          categorySlug: candCategorySlug,
+          modelKey: candModelKey,
+        },
+        m => {
+          const rawName = ownProp(m, 'name');
+          const rawItemKey = ownProp(m, 'item_key');
+          return {
+            name: typeof rawName === 'string' ? rawName : '',
+            key: typeof rawItemKey === 'string' ? rawItemKey : '',
+          };
+        },
+        'entity_match.item_tier2_conflict_rejected'
+      ),
+      searchTitle,
+      candCategorySlug,
+      'item_id',
+      'item_id'
     );
     const top = compatibleRows.length > 0 ? compatibleRows[0] : undefined;
     if (!top) return { item: null, ambiguous: false };
@@ -1201,15 +1213,19 @@ export class EntityMatcher {
 
   /**
    * A Samsung Galaxy Watch title that states no single case size ("Galaxy Watch8 GPS Chinh Hang")
-   * fits the 40 mm and the 44 mm master alike and scores the same against both. It takes the
-   * master with the most listings instead of whichever the trigram rank put first, so it never
-   * lands on a draft nobody lists (DOS/Rate#3026). Every other title keeps the rank it has; so
-   * does a tie the listing counts cannot read.
+   * fits the 40 mm and the 44 mm master (or Item) alike and scores the same against both. It
+   * takes the one with the most listings instead of whichever the trigram rank put first, so it
+   * never lands on a draft nobody lists; a tie in listings goes to the smaller case
+   * (DOS/Rate#3026). Every other title keeps the rank it has; so does a tie the listing counts
+   * cannot read. `idKey` is the row's id column (`master_id` or `item_id`) and `listingColumn`
+   * the `products` column it is counted by (`cluster_id` or `item_id`).
    */
-  private async preferMostListedMaster(
+  private async preferMostListed(
     rows: Record<string, unknown>[],
     candName: string,
-    categorySlug: string | null | undefined
+    categorySlug: string | null | undefined,
+    idKey: 'master_id' | 'item_id',
+    listingColumn: 'cluster_id' | 'item_id'
   ): Promise<Record<string, unknown>[]> {
     if (
       categorySlug !== 'smartwatches' ||
@@ -1225,7 +1241,7 @@ export class EntityMatcher {
     if (tied.length < 2) return rows;
     const counts = new Map<string, number>();
     for (const row of tied) {
-      const masterId = sanitizeMatcherEntityId(ownProp(row, 'master_id'), 128);
+      const id = sanitizeMatcherEntityId(ownProp(row, idKey), 128);
       const selectBuilder = this.callChainMethod(
         this.callSupabaseFrom('products'),
         'select',
@@ -1235,29 +1251,41 @@ export class EntityMatcher {
           head: true,
         }
       );
-      const raw = await this.callChainMethod(selectBuilder, 'eq', 'cluster_id', masterId);
+      const raw = await this.callChainMethod(selectBuilder, 'eq', listingColumn, id);
       const { error } = this.readSupabaseResponse(raw);
       const count = isPlainRecord(raw) ? ownProp(raw, 'count') : undefined;
       if (error || typeof count !== 'number' || !Number.isFinite(count)) {
         logger.warn(
           'entity_match.tier2_listing_count_unavailable',
-          `Could not count the listings of master ${masterId}${errorDetail(error)}: the trigram rank decides.`,
-          { masterId }
+          `Could not count the listings of ${idKey} ${id}${errorDetail(error)}: the trigram rank decides.`,
+          { id }
         );
         return rows;
       }
-      counts.set(masterId, count);
+      counts.set(id, count);
     }
-    const best = [...tied].sort(
-      (a, b) =>
-        (counts.get(sanitizeMatcherEntityId(ownProp(b, 'master_id'), 128)) ?? 0) -
-        (counts.get(sanitizeMatcherEntityId(ownProp(a, 'master_id'), 128)) ?? 0)
-    )[0]!;
+    const countOf = (row: Record<string, unknown>) =>
+      counts.get(sanitizeMatcherEntityId(ownProp(row, idKey), 128)) ?? 0;
+    const sizeOf = (row: Record<string, unknown>) => {
+      const rawName = ownProp(row, 'name');
+      const rawKey = ownProp(row, idKey === 'item_id' ? 'item_key' : 'model_key');
+      const sizes = [
+        ...readSamsungWatchVariant(
+          withSamsungKeyVariant(
+            typeof rawName === 'string' ? rawName : '',
+            typeof rawKey === 'string' ? rawKey : ''
+          )
+        ).sizes,
+      ];
+      return sizes.length === 1 ? sizes[0]! : Number.POSITIVE_INFINITY;
+    };
+    // Array.prototype.sort is stable: equal counts and sizes keep the trigram rank.
+    const best = [...tied].sort((a, b) => countOf(b) - countOf(a) || sizeOf(a) - sizeOf(b))[0]!;
     if (best === rows[0]) return rows;
     logger.info(
       'entity_match.tier2_most_listed',
-      `Unsized Samsung watch "${candName}" takes the master with the most listings.`,
-      { masterId: sanitizeMatcherEntityId(ownProp(best, 'master_id'), 128) }
+      `Unsized Samsung watch "${candName}" takes the ${idKey === 'item_id' ? 'Item' : 'master'} with the most listings.`,
+      { id: sanitizeMatcherEntityId(ownProp(best, idKey), 128) }
     );
     return [best, ...rows.filter(r => r !== best)];
   }
@@ -1395,7 +1423,12 @@ export class EntityMatcher {
     const validFuzzyMatches = storageFiltered.filter(m => {
       const rawName = ownProp(m, 'name');
       const mName = typeof rawName === 'string' ? rawName : '';
-      const conflicts = conflictingVariantAttributes(candName, mName, candCategorySlug);
+      const mKey = ownProp(m, 'model_key');
+      const conflicts = conflictingVariantAttributes(
+        candName,
+        withSamsungKeyVariant(mName, typeof mKey === 'string' ? mKey : ''),
+        candCategorySlug
+      );
       if (conflicts.length > 0) {
         logger.info(
           'entity_match.tier2_variant_conflict',
@@ -1414,7 +1447,7 @@ export class EntityMatcher {
         { modelKey: candModelKey }
       );
     }
-    const compatibleFuzzyMatches = await this.preferMostListedMaster(
+    const compatibleFuzzyMatches = await this.preferMostListed(
       filterConflictingFuzzyRows(
         validFuzzyMatches,
         {
@@ -1435,7 +1468,9 @@ export class EntityMatcher {
         'entity_match.tier2_conflict_rejected'
       ),
       candName,
-      candCategorySlug
+      candCategorySlug,
+      'master_id',
+      'cluster_id'
     );
     if (compatibleFuzzyMatches.length > 0) {
       const topMatch = compatibleFuzzyMatches[0]!;
