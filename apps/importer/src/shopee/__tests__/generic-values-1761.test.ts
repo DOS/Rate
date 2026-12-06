@@ -191,7 +191,8 @@ test('a title that names no phone gets no phone hardware', () => {
     ['Máy lọc không khí Xiaomi Smart Air Purifier 4', 'air-purifiers'],
     ['Xiaomi Smart Air Purifier 4 Pro', 'air-purifiers'],
     ['Robot hút bụi Xiaomi Vacuum S20', 'smartphones'],
-    ['Xiaomi Mi Band 8', 'smartphones'],
+    // A Mi Band is a smartwatch since DOS/Rate#3098 (it used to fall to the phone default).
+    ['Xiaomi Mi Band 8', 'smartwatches'],
     ['Apple HomePod mini', 'smartphones'],
   ];
   for (const [title, expectedCategory] of nonPhoneExpectations) {
