@@ -168,3 +168,24 @@ test("a size the gift names is still not the product's", () => {
     'apple:watch-series-10:64gb'
   );
 });
+
+test('a gifted iPad, MacBook or iPhone never lends its size to the product', () => {
+  for (const [category, title, expected] of [
+    ['laptops', 'MacBook Air M3 tặng iPad Air 13 inch', 'apple:macbook-air-m3:unknown'],
+    ['laptops', 'MacBook Air 15 M3 tặng iPad Air 13 inch', 'apple:macbook-air-m3-15:unknown'],
+    ['laptops', 'MacBook Pro M4 tặng iPad Pro 13 inch', 'apple:macbook-pro-m4:unknown'],
+    ['tablets', 'iPad Pro M4 tặng MacBook Air 13 inch', 'apple:ipad-pro-m4:unknown'],
+    ['laptops', 'MacBook Air M3 tặng iPhone 15 inch', 'apple:macbook-air-m3:unknown'],
+  ] as const) {
+    assert.equal(keyOf(category, title), expected, title);
+  }
+});
+
+test('the new name patterns need a word end: bandage, padlock and watchdog are not these lines', () => {
+  assert.equal(detectCategorySlug('Smart Bandage 5cm'), 'smartphones');
+  assert.equal(detectCategorySlug('Oppo Padlock khóa'), 'smartphones');
+  assert.equal(detectCategorySlug('Xiaomi Watchdog camera'), 'smartphones');
+  assert.equal(detectCategorySlug('Xiaomi Smart Band 9'), 'smartwatches');
+  assert.equal(detectCategorySlug('OPPO Pad 3'), 'tablets');
+  assert.equal(detectCategorySlug('Galaxy Book4 Pro'), 'laptops');
+});

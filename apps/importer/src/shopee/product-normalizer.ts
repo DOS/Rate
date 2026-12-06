@@ -1062,7 +1062,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch|(?:smart|\bmi)[\s-]{0,2}band|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {
@@ -1090,14 +1090,14 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'monitors';
   }
   if (
-    /macbook|galaxy[\s-]{0,2}book|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
+    /macbook|galaxy[\s-]{0,2}book(?![a-z])|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
       t
     )
   ) {
     return 'laptops';
   }
   if (
-    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
+    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad(?![a-z])|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
       t
     )
   ) {
@@ -3937,12 +3937,12 @@ const APPLE_SIZE_PATTERNS: Record<string, [RegExp, RegExp]> = {
  * Where an own size starts when it follows a gifted Apple product's bare name with no end
  * marker in between: "tặng AirPods 4 15 inch" is the 15 inch MacBook with an AirPods gift
  * (DOS/Rate#3098, #1441). Only a size written with its unit counts, and only when nothing
- * but the gifted product's name (family word, line words, generation, storage) sits
- * between: "tặng ốp iPhone 15 inch" or "tặng AirPods 4 kèm ốp 13 inch" still lose it.
+ * but the gifted product's name (AirPods or Watch, line words, generation, storage) sits
+ * between, and a gifted iPhone, iPad or Mac never qualifies (its size is its own): "tặng ốp iPhone 15 inch" or "tặng AirPods 4 kèm ốp 13 inch" still lose it.
  * Returns -1 when there is none.
  */
 const GIFTED_PRODUCT_NAME_ONLY =
-  /^(?:[\s,-]|(?<![\p{L}\d])(?:apple|iphone|ipad|airpods|macbook|mac|mini|studio|vision|watch|air|pro|max|plus|ultra|se|series|gen|usb-c|lightning|[a-z]?\d{1,2}(?:[.,]\d)?(?:gb|tb)?)(?![\p{L}\d]))+$/iu;
+  /^(?:[\s,-]|(?<![\p{L}\d])(?:apple|airpods|watch|air|pro|max|plus|ultra|se|series|gen|usb-c|lightning|[a-z]?\d{1,2}(?:[.,]\d)?(?:gb|tb)?)(?![\p{L}\d]))+$/iu;
 const GIFT_MARKER_ONLY = /^(?:tặng|kèm|\+)(?:\s+(?:tặng|kèm|thêm))*$/iu;
 function sizeAfterGiftedProduct(
   productPart: string,
