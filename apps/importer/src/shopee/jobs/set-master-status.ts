@@ -3,8 +3,12 @@
  * the reviewed step of DOS/Rate#2973 part B).
  *
  * Given `--slugs` and `--status draft|archived`, the job takes each master out of publication:
- * `master_products.status`, the master's `items.status`, and with `--province <code>` the
+ * `master_products.status` and, with `--province <code>`, the
  * `place_details.province_code` of the same place. It writes nothing else and deletes nothing.
+ * The master's Item is not written by the job: the database trigger `trg_master_products_sync_item`
+ * derives `items.status` from every master that shares the Item, so an Item that another published
+ * master still backs stays published. The dry run shows how many other published masters share
+ * each Item, and the apply logs the Item status it finds after each master write.
  *
  * - Dry run is the default: one line per slug with the current master and Item status, the current
  *   province and the new values. A slug that does not exist, is not in the expected status
@@ -352,7 +356,9 @@ export interface StatusPlanRow {
   readonly masterStatus: string;
   /** The Item's status; null when the master has no Item row. */
   readonly itemStatus: string | null;
-  /** Current `place_details.province_code`; null when no province is being set. */
+  /** Other masters (not in this plan) that share the Item and are published; they keep it published. */
+  readonly itemOtherPublished: number;
+  /** Current `place_details.province_code`; null when the master has no place_details row. */
   readonly provinceCode: string | null;
   readonly newStatus: TargetStatus;
   /** The province to write; null when none is requested or it is already that value. */
@@ -431,24 +437,42 @@ export async function planStatusChanges(
     }
   }
 
-  const province = new Map<string, string>();
-  if (args.province !== undefined) {
-    const masterIds = masters
-      .map(m => readOwnString(m, 'id'))
-      .filter((id): id is string => id !== null && id !== '');
-    if (masterIds.length > 0) {
-      for (const d of await readChunked(
-        supabase,
-        'place_details',
-        'place_details',
-        'master_id, province_code',
-        'master_id',
-        masterIds
-      )) {
-        const id = readOwnString(d, 'master_id');
-        const code = readOwnString(d, 'province_code');
-        if (id !== null && code !== null) province.set(id, code);
+  // Published masters per Item: the Item follows all of them (DB trigger).
+  const publishedByItem = new Map<string, string[]>();
+  if (itemIds.length > 0) {
+    for (const sib of await readChunked(
+      supabase,
+      'master_products (items shared)',
+      'master_products',
+      'id, item_id, status',
+      'item_id',
+      itemIds
+    )) {
+      const id = readOwnString(sib, 'id');
+      const itemId = readOwnString(sib, 'item_id');
+      if (id === null || itemId === null) continue;
+      if (readOwnString(sib, 'status') === 'published') {
+        publishedByItem.set(itemId, [...(publishedByItem.get(itemId) ?? []), id]);
       }
+    }
+  }
+
+  const province = new Map<string, string>();
+  const masterIds = masters
+    .map(m => readOwnString(m, 'id'))
+    .filter((id): id is string => id !== null && id !== '');
+  if (masterIds.length > 0) {
+    for (const d of await readChunked(
+      supabase,
+      'place_details',
+      'place_details',
+      'master_id, province_code',
+      'master_id',
+      masterIds
+    )) {
+      const id = readOwnString(d, 'master_id');
+      const code = readOwnString(d, 'province_code');
+      if (id !== null && code !== null) province.set(id, code);
     }
   }
 
@@ -478,16 +502,14 @@ export async function planStatusChanges(
       });
       continue;
     }
-    let provinceCode: string | null = null;
+    const provinceCode = province.get(masterId) ?? null;
     let newProvince: string | null = null;
     if (args.province !== undefined) {
-      const current = province.get(masterId);
-      if (current === undefined) {
+      if (provinceCode === null) {
         skipped.push({ slug, reason: 'no place_details row, so no province to set' });
         continue;
       }
-      provinceCode = current;
-      newProvince = current === args.province ? null : args.province;
+      newProvince = provinceCode === args.province ? null : args.province;
     }
     const itemId = readOwnString(m, 'item_id');
     rows.push({
@@ -496,12 +518,24 @@ export async function planStatusChanges(
       itemId: itemId !== null && itemId !== '' ? itemId : null,
       masterStatus,
       itemStatus: itemId !== null && itemId !== '' ? (itemStatus.get(itemId) ?? null) : null,
+      itemOtherPublished: 0,
       provinceCode,
       newStatus: args.status,
       newProvince,
     });
   }
-  return { rows, skipped };
+  // Published masters on the same Item that this run does not change keep the Item published.
+  const changing = new Set(rows.map(r => r.masterId));
+  return {
+    rows: rows.map(r => ({
+      ...r,
+      itemOtherPublished:
+        r.itemId === null
+          ? 0
+          : (publishedByItem.get(r.itemId) ?? []).filter(id => !changing.has(id)).length,
+    })),
+    skipped,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -515,10 +549,10 @@ export interface StatusSnapshotRow {
   readonly masterStatus: string;
   readonly itemStatus: string | null;
   readonly provinceCode: string | null;
-  /** What a rollback writes back: the status and province before this run. */
+  /** What a rollback writes back: the master status and province before this run. The Item is
+   *  not written by the job (the DB trigger moves it), so it has no restore value. */
   readonly restore: {
     readonly masterStatus: string;
-    readonly itemStatus: string | null;
     readonly provinceCode: string | null;
   };
 }
@@ -554,7 +588,6 @@ export function buildStatusSnapshot(
       provinceCode: r.provinceCode,
       restore: {
         masterStatus: r.masterStatus,
-        itemStatus: r.itemStatus,
         provinceCode: r.provinceCode,
       },
     })),
@@ -618,13 +651,16 @@ export async function setMasterStatusWith(
 
   const plan = await planStatusChanges(supabase, args);
   for (const r of plan.rows) {
-    const province =
-      args.province === undefined
-        ? ''
-        : `, province ${String(r.provinceCode)} -> ${r.newProvince ?? 'unchanged'}`;
+    const province = `, province ${r.provinceCode ?? 'none'}${
+      args.province === undefined ? '' : ` -> ${r.newProvince ?? 'unchanged'}`
+    }`;
+    const shared =
+      r.itemOtherPublished > 0
+        ? `, ${r.itemOtherPublished} other published master(s) share the Item, so it stays published`
+        : '';
     logger.info(
       'status.plan',
-      `${r.slug}: master ${r.masterStatus} -> ${r.newStatus}, item ${r.itemStatus ?? 'none'} -> ${r.itemStatus === args.expectStatus ? r.newStatus : 'unchanged'}${province}`,
+      `${r.slug}: master ${r.masterStatus} -> ${r.newStatus}, item ${r.itemStatus ?? 'none'} follows via trigger${shared}${province}`,
       { masterId: r.masterId }
     );
   }
@@ -672,30 +708,24 @@ export async function setMasterStatusWith(
         `Master ${r.slug} changed since the read (${masterRows} row(s) updated, expected 1): stopped (${before})`
       );
     }
-    // The Item follows the master only when it still has the expected status; an Item the
-    // database already moved with the master (a sync trigger) is left alone.
-    if (r.itemId !== null && r.itemStatus === args.expectStatus) {
-      let itemRows: number;
+    // The Item is not written here: the database trigger derives it from every master that
+    // shares it. Read it back so the log says what it became (never fails the run).
+    if (r.itemId !== null) {
       try {
-        itemRows = await updateRows(
-          supabase,
-          'items',
-          { status: r.newStatus },
-          [
-            ['id', r.itemId],
-            ['status', args.expectStatus],
-          ],
-          'id'
+        const [item] = await readChunked(supabase, 'items', 'items', 'id, status', 'id', [
+          r.itemId,
+        ]);
+        logger.info(
+          'status.item',
+          `${r.slug}: item is now ${readOwnString(item, 'status') ?? 'unreadable'}`,
+          { itemId: r.itemId }
         );
       } catch (err) {
-        throw new Error(
-          `Updating item of ${r.slug} failed: ${err instanceof Error ? err.message : String(err)} (master written, ${before})`
+        logger.warn(
+          'status.item',
+          `${r.slug}: item status could not be read back: ${err instanceof Error ? err.message : String(err)}`,
+          { itemId: r.itemId }
         );
-      }
-      if (itemRows === 0) {
-        logger.warn('status.item_moved', `${r.slug}: the Item had already changed status`, {
-          itemId: r.itemId,
-        });
       }
     }
     if (r.newProvince !== null && r.provinceCode !== null) {

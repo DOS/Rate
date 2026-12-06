@@ -27,8 +27,29 @@ interface Tables {
   place_details: Row[];
 }
 
-function fakeClient(tables: Tables, opts: { failUpdateOn?: string; staleMasterOn?: string } = {}) {
+interface FakeOpts {
+  failUpdateOn?: string;
+  /** Called with `<table>:<key>` right before an update matches its rows: lets a test change a row
+   *  between the plan and the write. */
+  beforeUpdate?: (key: string, tables: Tables) => void;
+}
+
+/** What the database trigger trg_master_products_sync_item does to an Item. */
+function syncItem(tables: Tables, itemId: unknown) {
+  const siblings = tables.master_products.filter(m => m.item_id === itemId);
+  const item = tables.items.find(i => i.id === itemId);
+  if (!item) return;
+  item.status = siblings.some(m => m.status === 'published')
+    ? 'published'
+    : siblings.some(m => m.status !== 'archived')
+      ? 'draft'
+      : 'archived';
+}
+
+function fakeClient(tables: Tables, opts: FakeOpts = {}) {
   const writes: string[] = [];
+  /** The `eq` conditions of every update, as `<table>:<key>:<col>=<value>,...`. */
+  const conditions: string[] = [];
   const client = {
     from(table: keyof Tables) {
       const rows = tables[table];
@@ -42,17 +63,17 @@ function fakeClient(tables: Tables, opts: { failUpdateOn?: string; staleMasterOn
       const builder = {
         select(_cols: string) {
           if (updateValues === null) return builder;
-          const hit = matching();
           const values = updateValues;
-          const target = hit[0];
-          const key = String(target?.slug ?? target?.id ?? target?.master_id ?? '');
+          const idCond = eq.find(([c]) => c === 'id' || c === 'master_id');
+          const key = String(idCond?.[1] ?? '');
+          conditions.push(`${table}:${key}:${eq.map(([c, v]) => `${c}=${String(v)}`).join(',')}`);
+          opts.beforeUpdate?.(`${table}:${key}`, tables);
+          const hit = matching();
           if (opts.failUpdateOn === `${table}:${key}`) {
             return Promise.resolve({ data: null, error: { message: 'boom' } });
           }
-          if (opts.staleMasterOn === `${table}:${key}`) {
-            return Promise.resolve({ data: [], error: null });
-          }
           for (const r of hit) Object.assign(r, values);
+          if (table === 'master_products') for (const r of hit) syncItem(tables, r.item_id);
           writes.push(
             `${table}:${hit.map(r => String(r.id ?? r.master_id)).join(',')}:${JSON.stringify(values)}`
           );
@@ -77,7 +98,7 @@ function fakeClient(tables: Tables, opts: { failUpdateOn?: string; staleMasterOn
       return builder;
     },
   };
-  return { client: client as unknown as RateSupabaseClient, writes };
+  return { client: client as unknown as RateSupabaseClient, writes, conditions };
 }
 
 const fresh = (): Tables => ({
@@ -219,10 +240,10 @@ test('planStatusChanges lists changes and skips with the reason', async () => {
     })
   );
   assert.deepEqual(
-    plan.rows.map(r => [r.slug, r.provinceCode, r.newProvince, r.itemStatus]),
+    plan.rows.map(r => [r.slug, r.provinceCode, r.newProvince, r.itemStatus, r.itemOtherPublished]),
     [
-      ['hotel-a', 'vn', 'hcm', 'published'],
-      ['hotel-b', 'hcm', null, 'draft'],
+      ['hotel-a', 'vn', 'hcm', 'published', 0],
+      ['hotel-b', 'hcm', null, 'draft', 0],
     ]
   );
   const reasons = Object.fromEntries(plan.skipped.map(s => [s.slug, s.reason]));
@@ -231,18 +252,32 @@ test('planStatusChanges lists changes and skips with the reason', async () => {
   assert.match(reasons['no-details']!, /no place_details row/);
 });
 
-test('planStatusChanges without --province leaves province alone and does not read place_details', async () => {
-  const tables = fresh();
-  tables.place_details = [];
-  const { client } = fakeClient(tables);
-  const plan = await planStatusChanges(client, baseArgs());
-  assert.equal(plan.rows.length, 2);
+test('planStatusChanges without --province lists the current province and never changes it', async () => {
+  const { client } = fakeClient(fresh());
+  const plan = await planStatusChanges(client, baseArgs({ slugs: ['hotel-a', 'no-details'] }));
   assert.deepEqual(
-    plan.rows.map(r => [r.provinceCode, r.newProvince]),
+    plan.rows.map(r => [r.slug, r.provinceCode, r.newProvince]),
     [
-      [null, null],
-      [null, null],
+      ['hotel-a', 'vn', null],
+      ['no-details', null, null],
     ]
+  );
+  assert.equal(plan.skipped.length, 0);
+});
+
+test('planStatusChanges counts other published masters on a shared Item, not those in the plan', async () => {
+  const tables = fresh();
+  tables.master_products.push(
+    { id: 'm6', slug: 'hotel-a-twin', status: 'published', item_id: 'i1' },
+    { id: 'm7', slug: 'hotel-a-old', status: 'draft', item_id: 'i1' }
+  );
+  const { client } = fakeClient(tables);
+  const one = await planStatusChanges(client, baseArgs({ slugs: ['hotel-a'] }));
+  assert.equal(one.rows[0]!.itemOtherPublished, 1);
+  const both = await planStatusChanges(client, baseArgs({ slugs: ['hotel-a', 'hotel-a-twin'] }));
+  assert.deepEqual(
+    both.rows.map(r => r.itemOtherPublished),
+    [0, 0]
   );
 });
 
@@ -293,9 +328,9 @@ test('a skipped slug changes the count, so --expect must name the writable rows'
   assert.equal(tables.master_products[3]!.status, 'draft');
 });
 
-test('apply takes the snapshot first, then writes master, item and province', async () => {
+test('apply takes the snapshot first, then writes master and province, and the Item follows by trigger', async () => {
   const tables = fresh();
-  const { client, writes } = fakeClient(tables);
+  const { client, writes, conditions } = fakeClient(tables);
   const order: string[] = [];
   const snapshots: StatusSnapshot[] = [];
   const writer: SnapshotWriter = async s => {
@@ -319,8 +354,16 @@ test('apply takes the snapshot first, then writes master, item and province', as
   assert.equal(result.snapshotPath, '/memory/snap.json');
   assert.equal(tables.master_products[0]!.status, 'archived');
   assert.equal(tables.master_products[2]!.status, 'archived');
+  // The job writes no Item: the trigger moved them, and only them.
+  assert.equal(writes.filter(w => w.startsWith('items:')).length, 0);
   assert.equal(tables.items[0]!.status, 'archived');
   assert.equal(tables.items[2]!.status, 'archived');
+  // Every update repeats the old value as a condition.
+  assert.deepEqual(conditions, [
+    'master_products:m1:id=m1,status=published',
+    'place_details:m1:master_id=m1,province_code=vn',
+    'master_products:m3:id=m3,status=published',
+  ]);
   assert.equal(tables.place_details[0]!.province_code, 'hcm');
   assert.equal(tables.place_details[2]!.province_code, 'hcm');
   // The unnamed masters and Items are untouched.
@@ -332,32 +375,32 @@ test('apply takes the snapshot first, then writes master, item and province', as
   assert.equal(snap.job, 'set-master-status');
   assert.equal(snap.newStatus, 'archived');
   assert.deepEqual(
-    snap.rows.map(r => [
-      r.slug,
-      r.restore.masterStatus,
-      r.restore.itemStatus,
-      r.restore.provinceCode,
-    ]),
+    snap.rows.map(r => [r.slug, r.restore.masterStatus, r.restore.provinceCode]),
     [
-      ['hotel-a', 'published', 'published', 'vn'],
-      ['clinic-c', 'published', 'published', 'hcm'],
+      ['hotel-a', 'published', 'vn'],
+      ['clinic-c', 'published', 'hcm'],
     ]
   );
 });
 
-test('an Item that no longer has the expected status is left alone', async () => {
+test('an Item that another published master still backs stays published', async () => {
   const tables = fresh();
+  tables.master_products.push({
+    id: 'm6',
+    slug: 'hotel-a-twin',
+    status: 'published',
+    item_id: 'i1',
+  });
   const { client } = fakeClient(tables);
   const { writer } = memoryWriter();
-  // hotel-b: master published, item already draft.
   const result = await setMasterStatusWith(
     client,
-    baseArgs({ slugs: ['hotel-b'], apply: true, expect: 1 }),
+    baseArgs({ slugs: ['hotel-a'], apply: true, expect: 1 }),
     writer
   );
-  assert.equal(result.written, 1);
-  assert.equal(tables.master_products[1]!.status, 'draft');
-  assert.equal(tables.items[1]!.status, 'draft');
+  assert.equal(result.plan.rows[0]!.itemOtherPublished, 1);
+  assert.equal(tables.master_products[0]!.status, 'draft');
+  assert.equal(tables.items[0]!.status, 'published');
 });
 
 test('a master with no Item row is written without an Item update', async () => {
@@ -376,21 +419,47 @@ test('a master with no Item row is written without an Item update', async () => 
   );
 });
 
-test('a master that changed since the read stops the run with the count written', async () => {
+test('a master that changed after the plan is not overwritten and stops the run', async () => {
   const tables = fresh();
-  const { client } = fakeClient(tables, { staleMasterOn: 'master_products:hotel-b' });
+  // Between the read and the write, hotel-b was drafted by someone else: its status condition no
+  // longer matches, so the update touches nothing. Without that condition this would overwrite it.
+  const { client, conditions } = fakeClient(tables, {
+    beforeUpdate: (key, t) => {
+      if (key === 'master_products:m2') t.master_products[1]!.status = 'archived';
+    },
+  });
   const { writer } = memoryWriter();
   await assert.rejects(
     setMasterStatusWith(client, baseArgs({ apply: true, expect: 2 }), writer),
     /Master hotel-b changed since the read .*stopped \(1 written before it\)/
   );
   assert.equal(tables.master_products[0]!.status, 'draft');
-  assert.equal(tables.master_products[1]!.status, 'published');
+  assert.equal(tables.master_products[1]!.status, 'archived');
+  assert.ok(conditions.includes('master_products:m2:id=m2,status=published'));
+});
+
+test('a province that changed after the plan is not overwritten and stops the run', async () => {
+  const tables = fresh();
+  const { client } = fakeClient(tables, {
+    beforeUpdate: (key, t) => {
+      if (key === 'place_details:m1') t.place_details[0]!.province_code = 'hn';
+    },
+  });
+  const { writer } = memoryWriter();
+  await assert.rejects(
+    setMasterStatusWith(
+      client,
+      baseArgs({ slugs: ['hotel-a'], province: 'hcm', apply: true, expect: 1 }),
+      writer
+    ),
+    /Province of hotel-a changed since the read .*master written, 0 written before it/
+  );
+  assert.equal(tables.place_details[0]!.province_code, 'hn');
 });
 
 test('a failed update names the slug and what was written before it', async () => {
   const tables = fresh();
-  const { client } = fakeClient(tables, { failUpdateOn: 'master_products:hotel-b' });
+  const { client } = fakeClient(tables, { failUpdateOn: 'master_products:m2' });
   const { writer } = memoryWriter();
   await assert.rejects(
     setMasterStatusWith(client, baseArgs({ apply: true, expect: 2 }), writer),
@@ -463,6 +532,7 @@ test('buildStatusSnapshot carries the restore values and the args', () => {
           itemId: 'i',
           masterStatus: 'published',
           itemStatus: 'published',
+          itemOtherPublished: 0,
           provinceCode: 'vn',
           newStatus: 'draft',
           newProvince: 'hcm',
@@ -475,11 +545,7 @@ test('buildStatusSnapshot carries the restore values and the args', () => {
   );
   assert.equal(snap.createdAt, '2026-12-06T00:00:00.000Z');
   assert.equal(snap.newProvince, 'hcm');
-  assert.deepEqual(snap.rows[0]!.restore, {
-    masterStatus: 'published',
-    itemStatus: 'published',
-    provinceCode: 'vn',
-  });
+  assert.deepEqual(snap.rows[0]!.restore, { masterStatus: 'published', provinceCode: 'vn' });
 });
 
 test('the file snapshot writer writes, reads back and never overwrites', async () => {
