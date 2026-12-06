@@ -114,7 +114,7 @@ const merchantRows: Row[] = [
   },
 ];
 
-const productRows: Row[] = [
+let productRows: Row[] = [
   {
     id: '66666666-6666-4666-8666-666666666666',
     merchant_id: MERCHANT_1_ID,
@@ -595,6 +595,44 @@ async function runTests() {
       assertNoLoneSurrogates(body);
       assert.equal(JSON.stringify(body).includes('/10'), false);
     });
+
+    // Paginated merchant profile with >1,050 listings must not be truncated.
+    const prevProductRows = productRows;
+    try {
+      const largeListingCount = 1_055;
+      const manyListings: Row[] = [];
+      for (let i = 0; i < largeListingCount; i += 1) {
+        manyListings.push({
+          id: `66666666-6666-4666-8666-${String(i).padStart(12, '0')}`,
+          merchant_id: MERCHANT_1_ID,
+          master_product_id: null,
+          title: `Listing #${i}`,
+          url: `https://shopee.vn/product/1/${i}`,
+          price_current: 1_000_000 + i,
+          price_original: 1_200_000 + i,
+          currency: 'VND',
+          rating_star: 4.5,
+          review_count: 10,
+          in_stock: true,
+        });
+      }
+      productRows = manyListings;
+      const largeRes = await merchantByIdRoute.GET(
+        new Request(
+          `https://rate.test/api/v1/rate/merchants/${MERCHANT_1_ID}?locale=vi`
+        ),
+        { params: Promise.resolve({ id: MERCHANT_1_ID }) }
+      );
+      assert.equal(largeRes.status, 200);
+      const largeBody = (await largeRes.json()) as {
+        ok: boolean;
+        data: { listings: unknown[] };
+      };
+      assert.equal(largeBody.ok, true);
+      assert.equal(largeBody.data.listings.length, largeListingCount);
+    } finally {
+      productRows = prevProductRows;
+    }
 
     // Missing merchant returns 404 NOT_FOUND with no-store.
     const missingRes = await merchantByIdRoute.GET(
