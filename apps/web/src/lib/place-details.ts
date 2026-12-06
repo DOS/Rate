@@ -104,20 +104,104 @@ const VALID_PRICE_UNITS = new Set<PlacePriceUnit>([
   'vnd_per_night_ref',
 ]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
+const DANGEROUS_PROP_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-}
-
-function safeOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
-    return obj[key];
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (DANGEROUS_PROP_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
   }
 }
 
@@ -125,7 +209,7 @@ function ownOptionalString(
   obj: Record<string, unknown>,
   key: string
 ): string | null {
-  const value = ownProp(obj, key);
+  const value = safeGetOwn(obj, key);
   return typeof value === 'string' ? value : null;
 }
 
@@ -133,7 +217,7 @@ function ownOptionalFiniteNumber(
   obj: Record<string, unknown>,
   key: string
 ): number | null {
-  const value = ownProp(obj, key);
+  const value = safeGetOwn(obj, key);
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
@@ -141,9 +225,16 @@ function cloneOwnProperties(
   obj: Record<string, unknown>
 ): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
-  for (const key of Object.keys(obj)) {
-    if (key === '__proto__') continue;
-    copy[key] = ownProp(obj, key);
+  let keys: string[];
+  try {
+    keys = Object.keys(obj);
+  } catch {
+    return copy;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (DANGEROUS_PROP_KEYS.has(key)) continue;
+    setOwnProperty(copy, key, safeGetOwn(obj, key));
   }
   return copy;
 }
@@ -153,12 +244,17 @@ export function sanitizePlaceText(
   maxLength = 300
 ): string | null {
   if (typeof value !== 'string') return null;
+  const safeMax =
+    typeof maxLength === 'number' && Number.isFinite(maxLength)
+      ? Math.floor(maxLength)
+      : 300;
+  if (safeMax <= 0) return null;
   const cleaned = value
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return null;
-  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+  return cleaned.length > safeMax ? cleaned.slice(0, safeMax) : cleaned;
 }
 
 export function sanitizePlaceBranchGroupKey(value: unknown): string | null {
@@ -205,8 +301,11 @@ export function sanitizePlaceWebsiteUrl(value: unknown): string | null {
     if (
       bareHost === 'localhost' ||
       bareHost === '127.0.0.1' ||
+      bareHost === '0.0.0.0' ||
       bareHost === '::1' ||
-      bareHost.endsWith('.local')
+      bareHost.endsWith('.local') ||
+      bareHost.endsWith('.localhost') ||
+      bareHost.endsWith('.internal')
     ) {
       return null;
     }
@@ -271,11 +370,13 @@ export function sanitizePlaceCoordinates(
   ) {
     return null;
   }
-  const latText = lat.toFixed(6);
-  const lngText = lng.toFixed(6);
+  const safeLat = Object.is(lat, -0) ? 0 : lat;
+  const safeLng = Object.is(lng, -0) ? 0 : lng;
+  const latText = safeLat.toFixed(6);
+  const lngText = safeLng.toFixed(6);
   return {
-    lat,
-    lng,
+    lat: safeLat,
+    lng: safeLng,
     latText,
     lngText,
     mapUrl: `https://www.openstreetmap.org/?mlat=${latText}&mlon=${lngText}#map=17/${latText}/${lngText}`,
@@ -987,7 +1088,13 @@ const RELATION_DEFAULT_TARGET_CATEGORIES: Readonly<
  * escaping HTML tag delimiters, ampersands, and Unicode line separators to prevent XSS.
  */
 export function serializeSafeJsonLd(value: unknown): string {
-  return (JSON.stringify(value) ?? 'null')
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    return 'null';
+  }
+  return (serialized ?? 'null')
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/&/g, '\\u0026')
@@ -1039,7 +1146,7 @@ function buildRelationTargetUrl(
   cleanBaseUrl: string,
   sourceCategorySlug?: string | null
 ): string | null {
-  const safeSlug = sanitizeRelationTargetSlug(ownProp(item, 'slug'));
+  const safeSlug = sanitizeRelationTargetSlug(safeGetOwn(item, 'slug'));
   if (!safeSlug) return null;
   const rawCategoryField = ownOptionalString(item, 'category_slug');
   const rawCategory = rawCategoryField
@@ -1064,10 +1171,10 @@ function extractForwardRelations(
   input: ItemRelationsJsonLdInput
 ): readonly unknown[] {
   if (!input) return [];
-  if (Array.isArray(input)) return input;
+  if (safeIsArray(input)) return input;
   if (!isPlainRecord(input)) return [];
-  const forward = ownProp(input, 'forward');
-  return Array.isArray(forward) ? forward : [];
+  const forward = safeGetOwn(input, 'forward');
+  return safeIsArray(forward) ? forward : [];
 }
 
 function toSingleOrArray<T>(items: readonly T[]): T | T[] | undefined {
@@ -1081,11 +1188,11 @@ function cloneOrgRefs(
   const cloned: SchemaOrganizationRef[] = [];
   for (const ref of refs) {
     if (!isPlainRecord(ref)) continue;
-    const type = ownProp(ref, '@type');
+    const type = safeGetOwn(ref, '@type');
     const name = ownOptionalString(ref, 'name');
     const url = ownOptionalString(ref, 'url');
     if (type !== 'Organization' || name === null) continue;
-    cloned.push({
+    appendItem(cloned, {
       '@type': 'Organization',
       name,
       ...(url !== null ? { url } : {}),
@@ -1161,14 +1268,14 @@ export function buildItemRelationStructuredDataLinks(options: {
   readonly sourceCategorySlug?: string | null;
 }): Record<string, unknown> {
   if (!isPlainRecord(options)) return {};
-  const rawItemRelations = ownProp(
+  const rawItemRelations = safeGetOwn(
     options,
     'itemRelations'
   ) as ItemRelationsJsonLdInput;
   const forward = extractForwardRelations(rawItemRelations);
-  if (forward.length === 0) return {};
+  if (safeArrayLength(forward) === 0) return {};
 
-  const schemaType = sanitizePlaceText(ownProp(options, 'schemaType'), 64);
+  const schemaType = sanitizePlaceText(safeGetOwn(options, 'schemaType'), 64);
   if (!schemaType) return {};
 
   const sourceCategorySlug = ownOptionalString(options, 'sourceCategorySlug');
@@ -1179,8 +1286,9 @@ export function buildItemRelationStructuredDataLinks(options: {
     ownOptionalString(options, 'selfUrl')
   );
   const normalizedSelfSlug =
-    sanitizeRelationTargetSlug(ownProp(options, 'selfSlug'))?.toLowerCase() ??
-    extractTrailingSlugFromUrl(normalizedSelfUrl);
+    sanitizeRelationTargetSlug(
+      safeGetOwn(options, 'selfSlug')
+    )?.toLowerCase() ?? extractTrailingSlugFromUrl(normalizedSelfUrl);
 
   const isLocalBusiness = LOCAL_BUSINESS_JSONLD_TYPES.has(schemaType);
   const isOrganizationType = ORGANIZATION_JSONLD_TYPES.has(schemaType);
@@ -1200,19 +1308,19 @@ export function buildItemRelationStructuredDataLinks(options: {
   const seenPlaceProperties = new Set<string>();
   let totalAccepted = 0;
 
-  for (const rel of forward) {
-    if (totalAccepted >= MAX_JSONLD_RELATIONS) break;
-    if (!isPlainRecord(rel)) continue;
-    const rawItem = ownProp(rel, 'item');
-    if (!isPlainRecord(rawItem)) continue;
-    const targetName = sanitizePlaceText(ownProp(rawItem, 'name'), 200);
-    if (!targetName) continue;
+  forEachOwnArrayItem(forward, (rel) => {
+    if (totalAccepted >= MAX_JSONLD_RELATIONS) return false;
+    if (!isPlainRecord(rel)) return;
+    const rawItem = safeGetOwn(rel, 'item');
+    if (!isPlainRecord(rawItem)) return;
+    const targetName = sanitizePlaceText(safeGetOwn(rawItem, 'name'), 200);
+    if (!targetName) return;
     const rawRelationType = ownOptionalString(rel, 'relation_type');
-    if (!rawRelationType) continue;
+    if (!rawRelationType) return;
     const relationType = rawRelationType as RelationTypeCode;
 
     const targetSlug =
-      sanitizeRelationTargetSlug(ownProp(rawItem, 'slug')) ?? '';
+      sanitizeRelationTargetSlug(safeGetOwn(rawItem, 'slug')) ?? '';
     const targetUrl = buildRelationTargetUrl(
       rel,
       rawItem,
@@ -1232,7 +1340,7 @@ export function buildItemRelationStructuredDataLinks(options: {
         targetSlug &&
         targetSlug.toLowerCase() === normalizedSelfSlug)
     ) {
-      continue;
+      return;
     }
 
     const targetIdentityKey = normalizedTargetUrl
@@ -1248,12 +1356,12 @@ export function buildItemRelationStructuredDataLinks(options: {
     };
 
     if (relationType === 'part_of_chain') {
-      if (!isLocalBusiness && !isOrganizationType) continue;
-      if (seenChainTargets.has(targetIdentityKey)) continue;
+      if (!isLocalBusiness && !isOrganizationType) return;
+      if (seenChainTargets.has(targetIdentityKey)) return;
       seenChainTargets.add(targetIdentityKey);
       totalAccepted += 1;
-      chainOrgRefs.push(orgRef);
-      continue;
+      appendItem(chainOrgRefs, orgRef);
+      return;
     }
 
     if (
@@ -1263,23 +1371,23 @@ export function buildItemRelationStructuredDataLinks(options: {
     ) {
       if (isPlaceType) {
         const propertyDedupKey = `${relationType}:${targetIdentityKey}`;
-        if (seenPlaceProperties.has(propertyDedupKey)) continue;
+        if (seenPlaceProperties.has(propertyDedupKey)) return;
         const def = getRelationTypeDefinition(relationType);
         const rawForwardLabel = isPlainRecord(def)
-          ? ownProp(def, 'forwardLabel')
+          ? safeGetOwn(def, 'forwardLabel')
           : undefined;
         const propName =
           sanitizePlaceText(
             isPlainRecord(rawForwardLabel)
-              ? ownProp(rawForwardLabel, 'en')
+              ? safeGetOwn(rawForwardLabel, 'en')
               : undefined,
             80
           ) ??
-          sanitizePlaceText(ownProp(rel, 'forward_label_en'), 80) ??
+          sanitizePlaceText(safeGetOwn(rel, 'forward_label_en'), 80) ??
           relationType;
         seenPlaceProperties.add(propertyDedupKey);
         totalAccepted += 1;
-        placeProperties.push({
+        appendItem(placeProperties, {
           '@type': 'PropertyValue',
           propertyID: relationType,
           name: propName,
@@ -1287,39 +1395,39 @@ export function buildItemRelationStructuredDataLinks(options: {
           ...(targetUrl ? { url: targetUrl } : {}),
         });
       } else if (isServiceType) {
-        if (seenProviderTargets.has(targetIdentityKey)) continue;
+        if (seenProviderTargets.has(targetIdentityKey)) return;
         seenProviderTargets.add(targetIdentityKey);
         totalAccepted += 1;
-        providerOrgRefs.push(orgRef);
+        appendItem(providerOrgRefs, orgRef);
       } else if (
         isProductType &&
         (relationType === 'developed_by' || relationType === 'built_by')
       ) {
-        if (seenManufacturerTargets.has(targetIdentityKey)) continue;
+        if (seenManufacturerTargets.has(targetIdentityKey)) return;
         seenManufacturerTargets.add(targetIdentityKey);
         totalAccepted += 1;
-        manufacturerOrgRefs.push(orgRef);
+        appendItem(manufacturerOrgRefs, orgRef);
       }
-      continue;
+      return;
     }
 
     if (relationType === 'issued_by' || relationType === 'provided_by') {
-      if (!isServiceType) continue;
-      if (seenProviderTargets.has(targetIdentityKey)) continue;
+      if (!isServiceType) return;
+      if (seenProviderTargets.has(targetIdentityKey)) return;
       seenProviderTargets.add(targetIdentityKey);
       totalAccepted += 1;
-      providerOrgRefs.push(orgRef);
-      continue;
+      appendItem(providerOrgRefs, orgRef);
+      return;
     }
 
     if (relationType === 'made_by') {
-      if (!isProductType) continue;
-      if (seenManufacturerTargets.has(targetIdentityKey)) continue;
+      if (!isProductType) return;
+      if (seenManufacturerTargets.has(targetIdentityKey)) return;
       seenManufacturerTargets.add(targetIdentityKey);
       totalAccepted += 1;
-      manufacturerOrgRefs.push(orgRef);
+      appendItem(manufacturerOrgRefs, orgRef);
     }
-  }
+  });
 
   const out: Record<string, unknown> = {};
   if (chainOrgRefs.length > 0) {
@@ -1410,15 +1518,15 @@ export function buildOrganizationStructuredData(params: {
   const cleanName = sanitizePlaceText(rawName, 300) ?? rawName;
   const imageUrl = ownOptionalString(params, 'imageUrl');
   const cleanDescription = sanitizePlaceText(
-    ownProp(params, 'description'),
+    safeGetOwn(params, 'description'),
     1000
   );
   const safeWebsite = sanitizePlaceWebsiteUrl(
-    ownProp(params, 'officialWebsite')
+    safeGetOwn(params, 'officialWebsite')
   );
-  const rawTelephone = ownProp(params, 'telephone');
+  const rawTelephone = safeGetOwn(params, 'telephone');
   const safePhone = rawTelephone ? sanitizePlacePhone(rawTelephone) : null;
-  const cleanHq = sanitizePlaceText(ownProp(params, 'headquarters'), 200);
+  const cleanHq = sanitizePlaceText(safeGetOwn(params, 'headquarters'), 200);
   const rawFoundingYear = ownOptionalFiniteNumber(params, 'foundingYear');
   const foundingYear =
     rawFoundingYear !== null &&
@@ -1432,18 +1540,21 @@ export function buildOrganizationStructuredData(params: {
     ownOptionalFiniteNumber(params, 'ratingCount')
   );
   const positiveNotes = sanitizeProductNotesItemList(
-    safeOwnProp(params, 'positiveNotes')
+    safeGetOwn(params, 'positiveNotes')
   );
   const negativeNotes = sanitizeProductNotesItemList(
-    safeOwnProp(params, 'negativeNotes')
+    safeGetOwn(params, 'negativeNotes')
   );
   const verifiedReviews = sanitizeVerifiedReviewJsonLdNodes(
-    safeOwnProp(params, 'review'),
+    safeGetOwn(params, 'review'),
     3
   );
   const relationLinks = buildItemRelationStructuredDataLinks({
     schemaType,
-    itemRelations: ownProp(params, 'itemRelations') as ItemRelationsJsonLdInput,
+    itemRelations: safeGetOwn(
+      params,
+      'itemRelations'
+    ) as ItemRelationsJsonLdInput,
     baseUrl: ownOptionalString(params, 'baseUrl'),
     selfUrl: canonicalUrl,
   });
@@ -1497,12 +1608,12 @@ export function buildPlaceStructuredData(params: {
   if (rawName === null || canonicalUrl === null) return {};
   const categorySlug = ownOptionalString(params, 'categorySlug') ?? '';
   const imageUrl = ownOptionalString(params, 'imageUrl');
-  const rawDetail = ownProp(params, 'placeDetail');
+  const rawDetail = safeGetOwn(params, 'placeDetail');
   const detail = isPlainRecord(rawDetail) ? rawDetail : null;
   const schemaType = resolvePlaceJsonLdType(categorySlug);
   const cleanName = sanitizePlaceText(rawName, 300) ?? rawName;
   const cleanDescription = sanitizePlaceText(
-    ownProp(params, 'description'),
+    safeGetOwn(params, 'description'),
     1000
   );
   // The names the page shows, not the importer codes (DOS/Rate#2250).
@@ -1516,7 +1627,7 @@ export function buildPlaceStructuredData(params: {
     'vi'
   );
   const rawAddress = sanitizePlaceText(
-    detail ? ownProp(detail, 'address') : null,
+    detail ? safeGetOwn(detail, 'address') : null,
     400
   );
   const cleanAddress = rawAddress
@@ -1524,43 +1635,46 @@ export function buildPlaceStructuredData(params: {
     : null;
   const coords = detail
     ? sanitizePlaceCoordinates(
-        ownProp(detail, 'geo_lat'),
-        ownProp(detail, 'geo_lng')
+        safeGetOwn(detail, 'geo_lat'),
+        safeGetOwn(detail, 'geo_lng')
       )
     : null;
   const safePhone = detail
-    ? sanitizePlacePhone(ownProp(detail, 'phone'))
+    ? sanitizePlacePhone(safeGetOwn(detail, 'phone'))
     : null;
   const safeWebsite = detail
-    ? sanitizePlaceWebsiteUrl(ownProp(detail, 'website'))
+    ? sanitizePlaceWebsiteUrl(safeGetOwn(detail, 'website'))
     : null;
   const safeTier = detail
-    ? sanitizePlacePriceTier(ownProp(detail, 'price_tier'))
+    ? sanitizePlacePriceTier(safeGetOwn(detail, 'price_tier'))
     : null;
   const cleanCuisine = sanitizePlaceText(
-    detail ? ownProp(detail, 'cuisine') : null,
+    detail ? safeGetOwn(detail, 'cuisine') : null,
     160
   );
   const cleanOpeningHours = detail
-    ? sanitizePlaceText(ownProp(detail, 'opening_hours'), 200)
+    ? sanitizePlaceText(safeGetOwn(detail, 'opening_hours'), 200)
     : null;
   const aggregateRating = buildPlaceAggregateRating(
     ownOptionalFiniteNumber(params, 'ratingValue'),
     ownOptionalFiniteNumber(params, 'ratingCount')
   );
   const positiveNotes = sanitizeProductNotesItemList(
-    safeOwnProp(params, 'positiveNotes')
+    safeGetOwn(params, 'positiveNotes')
   );
   const negativeNotes = sanitizeProductNotesItemList(
-    safeOwnProp(params, 'negativeNotes')
+    safeGetOwn(params, 'negativeNotes')
   );
   const verifiedReviews = sanitizeVerifiedReviewJsonLdNodes(
-    safeOwnProp(params, 'review'),
+    safeGetOwn(params, 'review'),
     3
   );
   const relationLinks = buildItemRelationStructuredDataLinks({
     schemaType,
-    itemRelations: ownProp(params, 'itemRelations') as ItemRelationsJsonLdInput,
+    itemRelations: safeGetOwn(
+      params,
+      'itemRelations'
+    ) as ItemRelationsJsonLdInput,
     baseUrl: ownOptionalString(params, 'baseUrl'),
     selfUrl: canonicalUrl,
     sourceCategorySlug: categorySlug,
@@ -1648,12 +1762,16 @@ export function extractPlaceDisplayFacts(options: {
       hasPlaceFacts: false,
     };
   }
-  const rawPlaceDetail = ownProp(options, 'placeDetail');
+  const rawPlaceDetail = safeGetOwn(options, 'placeDetail');
   const placeDetail = isPlainRecord(rawPlaceDetail) ? rawPlaceDetail : null;
-  const rawBranches = ownProp(options, 'branches');
-  const branches = Array.isArray(rawBranches)
-    ? rawBranches.filter((b) => isPlainRecord(b))
-    : [];
+  const rawBranches = safeGetOwn(options, 'branches');
+  let hasBranch = false;
+  forEachOwnArrayItem(rawBranches, (b) => {
+    if (isPlainRecord(b)) {
+      hasBranch = true;
+      return false;
+    }
+  });
   const categorySlug = ownOptionalString(options, 'categorySlug') ?? '';
   const locale = ownOptionalString(options, 'locale');
 
@@ -1665,31 +1783,31 @@ export function extractPlaceDisplayFacts(options: {
       )
     : null;
   const cleanAddress = sanitizePlaceText(
-    placeDetail ? ownProp(placeDetail, 'address') : null,
+    placeDetail ? safeGetOwn(placeDetail, 'address') : null,
     400
   );
   const cleanCuisine = sanitizePlaceText(
-    placeDetail ? ownProp(placeDetail, 'cuisine') : null,
+    placeDetail ? safeGetOwn(placeDetail, 'cuisine') : null,
     160
   );
   const cleanOpeningHours = sanitizePlaceText(
-    placeDetail ? ownProp(placeDetail, 'opening_hours') : null,
+    placeDetail ? safeGetOwn(placeDetail, 'opening_hours') : null,
     400
   );
   const safePhone = placeDetail
-    ? sanitizePlacePhone(ownProp(placeDetail, 'phone'))
+    ? sanitizePlacePhone(safeGetOwn(placeDetail, 'phone'))
     : null;
   const safeWebsite = placeDetail
-    ? sanitizePlaceWebsiteUrl(ownProp(placeDetail, 'website'))
+    ? sanitizePlaceWebsiteUrl(safeGetOwn(placeDetail, 'website'))
     : null;
   const coords = placeDetail
     ? sanitizePlaceCoordinates(
-        ownProp(placeDetail, 'geo_lat'),
-        ownProp(placeDetail, 'geo_lng')
+        safeGetOwn(placeDetail, 'geo_lat'),
+        safeGetOwn(placeDetail, 'geo_lng')
       )
     : null;
   const safeTier = placeDetail
-    ? sanitizePlacePriceTier(ownProp(placeDetail, 'price_tier'))
+    ? sanitizePlacePriceTier(safeGetOwn(placeDetail, 'price_tier'))
     : null;
   const rawStarRating = placeDetail
     ? ownOptionalFiniteNumber(placeDetail, 'star_rating')
@@ -1736,7 +1854,7 @@ export function extractPlaceDisplayFacts(options: {
     safeTier ||
     safeStarRating !== null ||
     formattedPriceRange ||
-    branches.length > 0
+    hasBranch
   );
 
   return {
@@ -1786,7 +1904,7 @@ export function resolveCardPricePair(options: {
   const mMin = rawMMin > 0 ? rawMMin : 0;
   const mMax = rawMMax > 0 ? rawMMax : 0;
 
-  const rawPlaceSummary = ownProp(options, 'placeSummary');
+  const rawPlaceSummary = safeGetOwn(options, 'placeSummary');
   const placeSummary = isPlainRecord(rawPlaceSummary) ? rawPlaceSummary : null;
   const rawPMin = placeSummary
     ? (ownOptionalFiniteNumber(placeSummary, 'price_min') ?? 0)
@@ -1839,43 +1957,51 @@ export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
   siblings: readonly T[],
   links: ReadonlyMap<string, BranchItemLink>
 ): T[] {
-  if (!Array.isArray(siblings)) return [];
-  if (!(links instanceof Map)) {
-    return siblings.filter((branch) => isPlainRecord(branch as unknown));
-  }
+  if (!safeIsArray(siblings)) return [];
+  const hasMapLinks = links instanceof Map;
   const out: T[] = [];
-  for (const branch of siblings) {
-    const branchRecord: unknown = branch;
-    if (!isPlainRecord(branchRecord)) continue;
+  forEachOwnArrayItem(siblings, (branchRecord) => {
+    if (!isPlainRecord(branchRecord)) return;
+    const branch = branchRecord as unknown as T;
+    if (!hasMapLinks) {
+      appendItem(out, branch);
+      return;
+    }
     const masterId = ownOptionalString(branchRecord, 'master_id');
     const branchHref = ownOptionalString(branchRecord, 'href');
     const branchSlug = ownOptionalString(branchRecord, 'slug');
     if (!masterId || branchHref === null || !branchSlug) {
-      out.push(branch);
-      continue;
+      appendItem(out, branch);
+      return;
     }
-    const link = links.get(masterId);
+    let link: unknown;
+    try {
+      link = links.get(masterId);
+    } catch {
+      appendItem(out, branch);
+      return;
+    }
     // The category comes from the branch href's first segment
     // (`/{category}/{slug}`). An href of any other shape (no leading slash,
     // a single segment) gives no category, so the branch keeps its href.
     const category = /^\/([^/?#]+)\//.exec(branchHref)?.[1] ?? null;
     if (!isPlainRecord(link) || !category) {
-      out.push(branch);
-      continue;
+      appendItem(out, branch);
+      return;
     }
-    const rawLinkItem = ownProp(link, 'item');
+    const rawLinkItem = safeGetOwn(link, 'item');
     const itemSlug = isPlainRecord(rawLinkItem)
       ? ownOptionalString(rawLinkItem, 'slug')
       : null;
-    const rawVariants = ownProp(link, 'variants');
-    const variants = Array.isArray(rawVariants) ? rawVariants : null;
-    if (!itemSlug || !variants) {
-      out.push(branch);
-      continue;
+    const rawVariants = safeGetOwn(link, 'variants');
+    if (!itemSlug || !safeIsArray(rawVariants)) {
+      appendItem(out, branch);
+      return;
     }
-    const validVariants = variants.filter((v): v is Record<string, unknown> =>
-      isPlainRecord(v)
-    );
+    const validVariants: Record<string, unknown>[] = [];
+    forEachOwnArrayItem(rawVariants, (v) => {
+      if (isPlainRecord(v)) appendItem(validVariants, v);
+    });
     const matchedVariant =
       validVariants.find((v) => ownOptionalString(v, 'id') === masterId) ??
       validVariants.find((v) => ownOptionalString(v, 'slug') === branchSlug) ??
@@ -1889,11 +2015,13 @@ export function canonicalizeBranchSiblingHrefs<T extends PlaceBranchSibling>(
         : null,
       variantCount: validVariants.length,
     });
-    out.push(
-      target.href === branchHref
-        ? branch
-        : ({ ...cloneOwnProperties(branchRecord), href: target.href } as T)
-    );
-  }
+    if (target.href === branchHref) {
+      appendItem(out, branch);
+    } else {
+      const next = cloneOwnProperties(branchRecord);
+      setOwnProperty(next, 'href', target.href);
+      appendItem(out, next as unknown as T);
+    }
+  });
   return out;
 }
