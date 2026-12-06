@@ -9,6 +9,94 @@ import { applyRecurringViToEn, stripSourceMarkup } from './key-spec-text';
 import { localizeCsSpecText } from './spec-localizer-cs';
 import { type RateLocale, normalizeRateLocale } from './rate-i18n';
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LEADING_DIGITS_RE = /^\d+/;
+const LOWERCASE_ASCII_WORD_RE = /^[a-z]{2,}$/;
+const UNICODE_LETTERS_GLOBAL_RE = /\p{L}+/gu;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const WHITESPACE_GLOBAL_RE = /\s+/g;
+const ENGLISH_MONTH_YEAR_RE =
+  /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/gi;
+const STORAGE_EXPANSION_NO_RE = /^\s*No(?=\s*(?:[(,;]|$))/i;
+const DOT_GLOBAL_RE = /\./g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function createLocalizedSpecResult(
+  text: string,
+  lang?: 'en' | 'vi'
+): { text: string; lang?: 'en' | 'vi' } {
+  const result = {} as { text: string; lang?: 'en' | 'vi' };
+  setOwnProperty(result, 'text', text);
+  if (lang !== undefined) {
+    setOwnProperty(result, 'lang', lang);
+  }
+  return result;
+}
+
 export interface SpecUiDictionary {
   sectionEyebrow: string;
   sectionTitle: string;
@@ -350,8 +438,11 @@ export function getSpecUiDictionary(
   locale?: string,
   options?: { readonly nonRetail?: boolean }
 ): SpecUiDictionary {
-  const lang = normalizeRateLocale(locale);
-  if (!options?.nonRetail) return SPEC_UI_DICTS[lang];
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const lang = normalizeRateLocale(safeLocale);
+  const nonRetail = ownProp(options, 'nonRetail') === true;
+  if (!nonRetail) return SPEC_UI_DICTS[lang];
   let dict = nonRetailDictCache.get(lang);
   if (!dict) {
     const base = SPEC_UI_DICTS[lang];
@@ -376,62 +467,75 @@ export function specGroupHeading(
   group: SpecGroupKey,
   has5g = true
 ): string {
-  return group === 'cellular' && !has5g
-    ? ui.cellularNo5gGroup
-    : ui.groups[group];
+  if (typeof group !== 'string' || UNSAFE_KEYS.has(group)) return '';
+  if (group === 'cellular' && !has5g) {
+    const cellularNo5g = ownProp(ui, 'cellularNo5gGroup');
+    return typeof cellularNo5g === 'string'
+      ? sanitizeLoneSurrogates(cellularNo5g)
+      : '';
+  }
+  const groups = ownProp(ui, 'groups');
+  const heading = ownProp(groups, group);
+  return typeof heading === 'string' ? sanitizeLoneSurrogates(heading) : '';
 }
 
 /** Formats the category's own spec group count badge with locale pluralization. */
 export function specSectionBadge(ui: SpecUiDictionary, count: number): string {
-  if (
-    ui.sectionBadge === 'Standardized specs' ||
-    ui.sectionBadge.includes('spec groups')
-  ) {
-    return `${count} ${count === 1 ? 'spec group' : 'spec groups'}`;
+  const rawBadge = ownProp(ui, 'sectionBadge');
+  const badge =
+    typeof rawBadge === 'string' ? sanitizeLoneSurrogates(rawBadge) : '';
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count)
+      ? Math.max(0, Math.trunc(normalizeZero(count)))
+      : 0;
+  if (badge === 'Standardized specs' || badge.includes('spec groups')) {
+    return `${safeCount} ${safeCount === 1 ? 'spec group' : 'spec groups'}`;
   }
   if (
-    ui.sectionBadge === 'Standardizované parametry' ||
-    ui.sectionBadge.includes('skupin parametrů')
+    badge === 'Standardizované parametry' ||
+    badge.includes('skupin parametrů')
   ) {
-    if (count === 1) return '1 skupina parametrů';
-    if (count >= 2 && count <= 4) return `${count} skupiny parametrů`;
-    return `${count} skupin parametrů`;
+    if (safeCount === 1) return '1 skupina parametrů';
+    if (safeCount >= 2 && safeCount <= 4) {
+      return `${safeCount} skupiny parametrů`;
+    }
+    return `${safeCount} skupin parametrů`;
   }
-  if (/^\d+/.test(ui.sectionBadge)) {
-    return ui.sectionBadge.replace(/^\d+/, String(count));
+  if (LEADING_DIGITS_RE.test(badge)) {
+    return badge.replace(LEADING_DIGITS_RE, String(safeCount));
   }
-  return `${count} nhóm thông số`;
+  return `${safeCount} nhóm thông số`;
 }
 
-const MONTH_VI_MAP: Record<string, string> = {
-  january: 'Tháng 01',
-  february: 'Tháng 02',
-  march: 'Tháng 03',
-  april: 'Tháng 04',
-  may: 'Tháng 05',
-  june: 'Tháng 06',
-  july: 'Tháng 07',
-  august: 'Tháng 08',
-  september: 'Tháng 09',
-  october: 'Tháng 10',
-  november: 'Tháng 11',
-  december: 'Tháng 12',
-};
+const MONTH_VI_MAP: ReadonlyMap<string, string> = new Map([
+  ['january', 'Tháng 01'],
+  ['february', 'Tháng 02'],
+  ['march', 'Tháng 03'],
+  ['april', 'Tháng 04'],
+  ['may', 'Tháng 05'],
+  ['june', 'Tháng 06'],
+  ['july', 'Tháng 07'],
+  ['august', 'Tháng 08'],
+  ['september', 'Tháng 09'],
+  ['october', 'Tháng 10'],
+  ['november', 'Tháng 11'],
+  ['december', 'Tháng 12'],
+]);
 
-const MONTH_CS_MAP: Record<string, string> = {
-  january: 'Leden',
-  february: 'Únor',
-  march: 'Březen',
-  april: 'Duben',
-  may: 'Květen',
-  june: 'Červen',
-  july: 'Červenec',
-  august: 'Srpen',
-  september: 'Září',
-  october: 'Říjen',
-  november: 'Listopad',
-  december: 'Prosinec',
-};
+const MONTH_CS_MAP: ReadonlyMap<string, string> = new Map([
+  ['january', 'Leden'],
+  ['february', 'Únor'],
+  ['march', 'Březen'],
+  ['april', 'Duben'],
+  ['may', 'Květen'],
+  ['june', 'Červen'],
+  ['july', 'Červenec'],
+  ['august', 'Srpen'],
+  ['september', 'Září'],
+  ['october', 'Říjen'],
+  ['november', 'Listopad'],
+  ['december', 'Prosinec'],
+]);
 
 const VI_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bQuad Camera\b/gi, 'Cụm 4 camera'],
@@ -565,15 +669,25 @@ const UNTRANSLATED_TOKENS = new Set([
  * Digital Crown) and units do not count.
  */
 export function untranslatedViWords(text: string): string[] {
-  let rest = text;
-  for (const [pattern] of VI_SPEC_REPLACEMENTS) {
-    rest = rest.replace(pattern, ' ');
+  if (typeof text !== 'string') return [];
+  let rest = sanitizeLoneSurrogates(text);
+  for (let i = 0; i < VI_SPEC_REPLACEMENTS.length; i += 1) {
+    const entry = VI_SPEC_REPLACEMENTS[i];
+    if (!entry) continue;
+    rest = rest.replace(entry[0], ' ');
   }
   // Whole words, Vietnamese letters included, so "thông" is not read as
   // "th" and "ng".
-  return (rest.match(/\p{L}+/gu) ?? []).filter(
-    (word) => /^[a-z]{2,}$/.test(word) && !UNTRANSLATED_TOKENS.has(word)
-  );
+  const matches = rest.match(UNICODE_LETTERS_GLOBAL_RE);
+  if (!matches) return [];
+  const out: string[] = [];
+  for (let i = 0; i < matches.length; i += 1) {
+    const word = matches[i]!;
+    if (LOWERCASE_ASCII_WORD_RE.test(word) && !UNTRANSLATED_TOKENS.has(word)) {
+      appendItem(out, word);
+    }
+  }
+  return out;
 }
 
 // A grouped VND amount as it is stored, "22.990.000₫" or "37.499.000 đ": the
@@ -593,11 +707,18 @@ export function localizeStoredVndAmounts(
   text: string,
   locale?: string
 ): string {
-  const lang = normalizeRateLocale(locale);
-  if (lang === 'vi') return text;
-  return text.replace(STORED_VND_AMOUNT_RE, (_, grouped: string) =>
-    formatPriceVnd(Number(grouped.replace(/\./g, '')), lang)
-  );
+  if (typeof text !== 'string') return '';
+  const clean = sanitizeLoneSurrogates(text);
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const lang = normalizeRateLocale(safeLocale);
+  if (lang === 'vi') return clean;
+  return clean.replace(STORED_VND_AMOUNT_RE, (full, grouped: string) => {
+    const amount = Number(grouped.replace(DOT_GLOBAL_RE, ''));
+    return Number.isFinite(amount)
+      ? formatPriceVnd(normalizeZero(amount), lang)
+      : full;
+  });
 }
 
 const EN_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
@@ -626,7 +747,11 @@ const EN_SPEC_REPLACEMENTS: Array<[RegExp, string]> = [
  * no card slot, so `localizeSpecValue` can translate it (DOS/Rate#1214).
  */
 export function normalizeStorageExpansion(raw: string): string {
-  return raw.replace(/^\s*No(?=\s*(?:[(,;]|$))/i, 'No card slot');
+  if (typeof raw !== 'string') return '';
+  return sanitizeLoneSurrogates(raw).replace(
+    STORAGE_EXPANSION_NO_RE,
+    'No card slot'
+  );
 }
 
 const DISALLOWED_SPEC_TEXT_REGEX =
@@ -641,21 +766,26 @@ export function localizeSpecValue(
   locale?: string
 ): string {
   if (raw === null || raw === undefined) return '-';
-  const lang = normalizeRateLocale(locale);
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const lang = normalizeRateLocale(safeLocale);
   const dict = SPEC_UI_DICTS[lang];
 
   if (typeof raw === 'boolean') {
     return raw ? dict.yes : dict.no;
   }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? String(raw) : '-';
+    return Number.isFinite(raw) ? String(normalizeZero(raw)) : '-';
   }
   if (typeof raw !== 'string') {
     return '-';
   }
 
   let text = collapseWhitespace(
-    stripSourceMarkup(raw).replace(/\p{Cc}+/gu, ' '),
+    stripSourceMarkup(sanitizeLoneSurrogates(raw)).replace(
+      CONTROL_CHARS_GLOBAL_RE,
+      ' '
+    ),
     lang
   )
     .trim()
@@ -673,23 +803,24 @@ export function localizeSpecValue(
     if (!VI_LETTER_RE.test(text) && untranslatedViWords(text).length > 0) {
       return text;
     }
-    text = text.replace(
-      /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/gi,
-      (_, m: string, y: string) => {
-        const mapped = MONTH_VI_MAP[m.toLowerCase()];
-        return mapped ? `${mapped}/${y}` : `${m} ${y}`;
-      }
-    );
-    for (const [pattern, replacement] of VI_SPEC_REPLACEMENTS) {
-      text = text.replace(pattern, replacement);
+    text = text.replace(ENGLISH_MONTH_YEAR_RE, (_, m: string, y: string) => {
+      const mapped = MONTH_VI_MAP.get(m.toLowerCase());
+      return mapped ? `${mapped}/${y}` : `${m} ${y}`;
+    });
+    for (let i = 0; i < VI_SPEC_REPLACEMENTS.length; i += 1) {
+      const entry = VI_SPEC_REPLACEMENTS[i];
+      if (!entry) continue;
+      text = text.replace(entry[0], entry[1]);
     }
     return text;
   }
 
   if (lang === 'en') {
     text = localizeStoredVndAmounts(text, lang);
-    for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
-      text = text.replace(pattern, replacement);
+    for (let i = 0; i < EN_SPEC_REPLACEMENTS.length; i += 1) {
+      const entry = EN_SPEC_REPLACEMENTS[i];
+      if (!entry) continue;
+      text = text.replace(entry[0], entry[1]);
     }
     // The recurring phrases (DOS/Rate#2633) are all or nothing: a value they
     // leave part Vietnamese ("Sạc nhanh 45W, pin trâu") keeps the text the
@@ -700,15 +831,14 @@ export function localizeSpecValue(
 
   // Czech ('cs')
   const stored = localizeStoredVndAmounts(text, lang);
-  text = stored.replace(
-    /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/gi,
-    (_, m: string, y: string) => {
-      const mapped = MONTH_CS_MAP[m.toLowerCase()];
-      return mapped ? `${mapped} ${y}` : `${m} ${y}`;
-    }
-  );
-  for (const [pattern, replacement] of EN_SPEC_REPLACEMENTS) {
-    text = text.replace(pattern, replacement);
+  text = stored.replace(ENGLISH_MONTH_YEAR_RE, (_, m: string, y: string) => {
+    const mapped = MONTH_CS_MAP.get(m.toLowerCase());
+    return mapped ? `${mapped} ${y}` : `${m} ${y}`;
+  });
+  for (let i = 0; i < EN_SPEC_REPLACEMENTS.length; i += 1) {
+    const entry = EN_SPEC_REPLACEMENTS[i];
+    if (!entry) continue;
+    text = text.replace(entry[0], entry[1]);
   }
   // The Czech glossary (DOS/Rate#2799) takes a value it covers whole. Any
   // other value stays as stored, in its own language, never with a Czech
@@ -728,22 +858,38 @@ export function localizedSpecValue(
   raw: string | number | boolean | null | undefined,
   locale?: string
 ): { text: string; lang?: 'en' | 'vi' } {
-  const text = localizeSpecValue(raw, locale);
-  if (typeof raw !== 'string') return { text };
-  const page = normalizeRateLocale(locale);
-  if (isVietnamese(text))
-    return page === 'vi' ? { text } : { text, lang: 'vi' };
-  if (page === 'en') return { text };
-  const source = raw
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+  const text = localizeSpecValue(raw, safeLocale);
+  if (typeof raw !== 'string') return createLocalizedSpecResult(text);
+  const page = normalizeRateLocale(safeLocale);
+  if (isVietnamese(text)) {
+    return page === 'vi'
+      ? createLocalizedSpecResult(text)
+      : createLocalizedSpecResult(text, 'vi');
+  }
+  if (page === 'en') return createLocalizedSpecResult(text);
+  const source = sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(WHITESPACE_GLOBAL_RE, ' ')
     .trim();
   // Lowercase words, not names or units: "glass", "battery life".
-  const hasEnglishWords = (text.match(/\p{L}+/gu) ?? []).some(
-    (word) => /^[a-z]{2,}$/.test(word) && !UNTRANSLATED_TOKENS.has(word)
-  );
+  const words = text.match(UNICODE_LETTERS_GLOBAL_RE);
+  let hasEnglishWords = false;
+  if (words) {
+    for (let i = 0; i < words.length; i += 1) {
+      const word = words[i]!;
+      if (
+        LOWERCASE_ASCII_WORD_RE.test(word) &&
+        !UNTRANSLATED_TOKENS.has(word)
+      ) {
+        hasEnglishWords = true;
+        break;
+      }
+    }
+  }
   // A kept English value only gains the Czech decimal comma (DOS/Rate#2800).
   return text === localizeMeasuredDecimals(source, page) && hasEnglishWords
-    ? { text, lang: 'en' }
-    : { text };
+    ? createLocalizedSpecResult(text, 'en')
+    : createLocalizedSpecResult(text);
 }
