@@ -2609,7 +2609,15 @@ function renderComboPlanBox(params: {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        flex: 1,
+        ...(params.isPortrait
+          ? {
+              width: '100%',
+              minHeight: 300,
+              flexShrink: 0,
+            }
+          : {
+              flex: 1,
+            }),
         background: '#161a1e',
         border: params.isWinner
           ? '2px solid #34d399'
