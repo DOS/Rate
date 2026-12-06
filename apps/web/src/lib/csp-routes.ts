@@ -73,6 +73,15 @@ export const CACHED_DETAIL_PAGE_SEGMENTS: readonly string[] = [
 
 const MAX_PATH_LENGTH = 512;
 const LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?=\/|$)/i;
+const TRAILING_SLASH_RE = /\/$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 const STATIC_SEGMENTS: ReadonlySet<string> = new Set(
   CACHED_STATIC_PAGE_SEGMENTS
 );
@@ -90,13 +99,30 @@ export function isCachedPagePath(pathname: unknown): boolean {
     return false;
   }
   if (!pathname.startsWith('/') || pathname.includes('//')) return false;
+  if (HAS_LONE_SURROGATE_RE.test(pathname) || CONTROL_CHAR_RE.test(pathname)) {
+    return false;
+  }
   const path = pathname.replace(LOCALE_PREFIX_RE, '').toLowerCase();
-  const trimmed = path.length > 1 ? path.replace(/\/$/, '') : path;
+  const trimmed = path.length > 1 ? path.replace(TRAILING_SLASH_RE, '') : path;
   if (trimmed === '' || trimmed === '/') return true;
   const segments = trimmed.slice(1).split('/');
-  if (segments.length === 1) return STATIC_SEGMENTS.has(segments[0]!);
+  if (segments.length === 1) {
+    const first = Object.hasOwn(segments, '0') ? segments[0] : undefined;
+    if (typeof first !== 'string' || UNSAFE_KEYS.has(first)) return false;
+    return STATIC_SEGMENTS.has(first);
+  }
   if (segments.length === 2) {
-    return DETAIL_SEGMENTS.has(segments[0]!) && segments[1]!.length > 0;
+    const first = Object.hasOwn(segments, '0') ? segments[0] : undefined;
+    const second = Object.hasOwn(segments, '1') ? segments[1] : undefined;
+    if (
+      typeof first !== 'string' ||
+      typeof second !== 'string' ||
+      UNSAFE_KEYS.has(first) ||
+      UNSAFE_KEYS.has(second)
+    ) {
+      return false;
+    }
+    return DETAIL_SEGMENTS.has(first) && second.length > 0;
   }
   return false;
 }
