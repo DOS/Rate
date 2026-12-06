@@ -165,15 +165,167 @@ export const VALID_LEADERBOARD_CATEGORIES: readonly CanonicalCategorySlug[] = [
   'telecom-providers',
 ] as const;
 
+const VALID_LEADERBOARD_CATEGORY_SET: ReadonlySet<string> = new Set(
+  VALID_LEADERBOARD_CATEGORIES
+);
+const VALID_LEADERBOARD_CRITERION_SET: ReadonlySet<string> = new Set(
+  VALID_LEADERBOARD_CRITERIA
+);
+
+const MAX_LEADERBOARD_COUNT_CEILING = 10_000_000;
+const MAX_LEADERBOARD_PRODUCTS_SCAN = 5_000;
+const MAX_LEADERBOARD_LIMIT = 500;
+const MAX_WEIGHTED_CRITERIA_KEYS = 1_000;
+const LEADERBOARD_CONTROL_CHAR_RE = /\p{Cc}/gu;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownEntry(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readBoundedOwnPlainRecords(
+  raw: unknown,
+  limit: number
+): MasterProduct[] {
+  const out: MasterProduct[] = [];
+  if (!safeIsArray(raw) || limit <= 0) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length && out.length < limit; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const entry = raw[Number(key)];
+      if (isPlainRecord(entry)) {
+        appendItem(out, entry as unknown as MasterProduct);
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function readBoundedOwnStrings(raw: unknown, limit: number): string[] {
+  const out: string[] = [];
+  if (!safeIsArray(raw) || limit <= 0) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length && out.length < limit; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const entry = raw[Number(key)];
+      if (typeof entry === 'string' && !HAS_LONE_SURROGATE_RE.test(entry)) {
+        appendItem(out, entry);
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
 export function normalizeLeaderboardCategory(
   raw?: string | null
 ): CanonicalCategorySlug {
-  if (typeof raw !== 'string') return 'smartphones';
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return 'smartphones';
+  }
   const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
+    .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
     .toLowerCase()
     .trim() as CanonicalCategorySlug;
-  if (VALID_LEADERBOARD_CATEGORIES.includes(cleaned)) {
+  if (VALID_LEADERBOARD_CATEGORY_SET.has(cleaned)) {
     return cleaned;
   }
   return 'smartphones';
@@ -182,12 +334,17 @@ export function normalizeLeaderboardCategory(
 export function normalizeLeaderboardCriterion(
   raw?: string | null
 ): CategoryLeaderboardCriterionKey {
-  if (typeof raw !== 'string') return 'combined';
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return 'combined';
+  }
   const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
+    .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
     .toLowerCase()
     .trim();
-  if (VALID_LEADERBOARD_CRITERIA.includes(cleaned as LeaderboardCriterionKey)) {
+  if (UNSAFE_OBJECT_KEYS.has(cleaned)) {
+    return 'combined';
+  }
+  if (VALID_LEADERBOARD_CRITERION_SET.has(cleaned)) {
     return cleaned as LeaderboardCriterionKey;
   }
   if (isRatingCriterionKey(cleaned)) {
@@ -199,9 +356,11 @@ export function normalizeLeaderboardCriterion(
 export function normalizeLeaderboardPriceSegment(
   raw?: string | null
 ): LeaderboardPriceSegment {
-  if (typeof raw !== 'string') return 'all';
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return 'all';
+  }
   const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
+    .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
     .toLowerCase()
     .trim() as LeaderboardPriceSegment;
   if (
@@ -214,17 +373,18 @@ export function normalizeLeaderboardPriceSegment(
   return 'all';
 }
 
-const MAX_LEADERBOARD_COUNT_CEILING = 10_000_000;
-const MAX_LEADERBOARD_PRODUCTS_SCAN = 5_000;
-const MAX_LEADERBOARD_LIMIT = 500;
-const LEADERBOARD_CONTROL_CHAR_RE = /\p{Cc}/gu;
-
 function sanitizeLeaderboardText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim().slice(0, maxLen);
+  return raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
+    .trim()
+    .slice(0, maxLen)
+    .replace(LONE_SURROGATE_RE, '');
 }
 
 function sanitizeLeaderboardSlug(raw: unknown): string {
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
   const cleaned = sanitizeLeaderboardText(raw, 256);
   if (
     !cleaned ||
@@ -240,33 +400,35 @@ function sanitizeLeaderboardSlug(raw: unknown): string {
 
 function clampScore5(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  return roundScore(Math.min(5.0, value), 2);
+  return normalizeZero(roundScore(Math.min(5.0, value), 2));
 }
 
 function toSafePositiveNumber(raw: unknown): number {
   if (typeof raw !== 'number' && typeof raw !== 'string') return 0;
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return 0;
     const cleaned = raw.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return 0;
     }
     const n = Number(cleaned);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    return Number.isFinite(n) && n > 0 ? normalizeZero(n) : 0;
   }
-  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  return Number.isFinite(raw) && raw > 0 ? normalizeZero(raw) : 0;
 }
 
 function toSafeNonNegativeNumber(raw: unknown): number {
   if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return NaN;
     const cleaned = raw.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return NaN;
     }
     const n = Number(cleaned);
-    return Number.isFinite(n) && n >= 0 ? n : NaN;
+    return Number.isFinite(n) && n >= 0 ? normalizeZero(n) : NaN;
   }
-  return Number.isFinite(raw) && raw >= 0 ? raw : NaN;
+  return Number.isFinite(raw) && raw >= 0 ? normalizeZero(raw) : NaN;
 }
 
 /**
@@ -292,18 +454,26 @@ export function leaderboardSpecsOnly(specs: unknown): ProductSpecifications {
   }
   const out: Record<string, unknown> = {};
   const categorySlug = ownEntry(specs, 'category_slug');
-  if (typeof categorySlug === 'string') {
-    out.category_slug = categorySlug;
+  if (
+    typeof categorySlug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(categorySlug)
+  ) {
+    setOwnProperty(out, 'category_slug', categorySlug);
   }
   for (const [group, fields] of Object.entries(LEADERBOARD_SPEC_FIELDS)) {
     const block = ownEntry(specs, group);
     if (!isPlainRecord(block)) continue;
     const kept: Record<string, unknown> = {};
-    for (const field of fields) {
+    let keptCount = 0;
+    for (let i = 0; i < fields.length; i += 1) {
+      const field = fields[i]!;
       const value = ownEntry(block, field);
-      if (value !== undefined) kept[field] = value;
+      if (value !== undefined) {
+        setOwnProperty(kept, field, value);
+        keptCount += 1;
+      }
     }
-    if (Object.keys(kept).length > 0) out[group] = kept;
+    if (keptCount > 0) setOwnProperty(out, group, kept);
   }
   return out as ProductSpecifications;
 }
@@ -317,7 +487,7 @@ export function leaderboardCriteriaForCategory(
   categorySlug: CanonicalCategorySlug
 ): readonly LeaderboardScoreCriterion[] {
   if (categorySlug === 'earbuds') {
-    return LEADERBOARD_SCORE_CRITERIA.filter((c) => c !== 'screen');
+    return ['performance', 'camera', 'battery', 'value'];
   }
   if (categorySlug === 'tvs') {
     return ['screen', 'value'];
@@ -389,7 +559,17 @@ const CRITERION_SCORE_KEYS: Record<LeaderboardScoreCriterion, string[]> = {
 export function categoryCriteriaForSlug(
   categorySlug: CanonicalCategorySlug | string | null | undefined
 ): readonly RatingCriterionKey[] {
-  return getRatingCriteria(categorySlug).map((criterion) => criterion.key);
+  const safeSlug =
+    typeof categorySlug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(categorySlug)
+      ? categorySlug
+      : undefined;
+  const criteria = getRatingCriteria(safeSlug);
+  const out: RatingCriterionKey[] = [];
+  for (let i = 0; i < criteria.length; i += 1) {
+    appendItem(out, criteria[i]!.key);
+  }
+  return out;
 }
 
 function categoryCriterionAliases(
@@ -426,27 +606,26 @@ function categoryCriterionAliases(
 export const CRITERION_SHOW_WRITERS = 3;
 export const CRITERION_RANK_WRITERS = 5;
 
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function ownEntry(record: unknown, key: string): unknown {
-  return isPlainRecord(record) &&
-    Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
-}
-
 function copyOwnPlainRecord(
   value: unknown
 ): Record<string, unknown> | undefined {
   if (!isPlainRecord(value)) return undefined;
   const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value)) {
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
     if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-    out[key] = value[key];
+    try {
+      if (!Object.hasOwn(value, key)) continue;
+      setOwnProperty(out, key, value[key]);
+    } catch {
+      // Ignore throwing getters on individual properties.
+    }
   }
   return out;
 }
@@ -460,11 +639,11 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
   if (safeMeta) {
     const metaCategorySlug = ownEntry(rawMeta, 'category_slug');
     if (metaCategorySlug !== undefined) {
-      safeMeta.category_slug = metaCategorySlug;
+      setOwnProperty(safeMeta, 'category_slug', metaCategorySlug);
     }
     const metaCurrency = ownEntry(rawMeta, 'currency');
     if (metaCurrency !== undefined) {
-      safeMeta.currency = metaCurrency;
+      setOwnProperty(safeMeta, 'currency', metaCurrency);
     }
   }
   const rawSpecs = ownEntry(rawItem, 'specifications');
@@ -473,22 +652,13 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
     safeSpecs = {};
     const specsCategorySlug = ownEntry(rawSpecs, 'category_slug');
     if (specsCategorySlug !== undefined) {
-      safeSpecs.category_slug = specsCategorySlug;
+      setOwnProperty(safeSpecs, 'category_slug', specsCategorySlug);
     }
   }
   const rawImages = ownEntry(rawItem, 'images');
-  let safeImages: string[] | undefined;
-  if (Array.isArray(rawImages)) {
-    safeImages = [];
-    const maxImages = Math.min(rawImages.length, 100);
-    for (let i = 0; i < maxImages; i++) {
-      if (!Object.prototype.hasOwnProperty.call(rawImages, i)) continue;
-      const entry = rawImages[i];
-      if (typeof entry === 'string') {
-        safeImages.push(entry);
-      }
-    }
-  }
+  const safeImages = safeIsArray(rawImages)
+    ? readBoundedOwnStrings(rawImages, 100)
+    : undefined;
   const rawSlug = ownEntry(rawItem, 'slug');
   const rawItemSlug = ownEntry(rawItem, 'item_slug');
   const rawName = ownEntry(rawItem, 'name');
@@ -566,7 +736,9 @@ export function computeCategoryCriteriaScores(
 ): CategoryCriteriaBreakdown {
   const safeItem = isPlainRecord(item) ? item : null;
   const effectiveMinWriters =
-    Number.isFinite(minWriters) && minWriters > 0
+    typeof minWriters === 'number' &&
+    Number.isFinite(minWriters) &&
+    minWriters > 0
       ? minWriters
       : CRITERION_SHOW_WRITERS;
   const community = safeItem
@@ -576,7 +748,8 @@ export function computeCategoryCriteriaScores(
     ? ownEntry(safeItem, 'expert_criteria_scores')
     : undefined;
   const rawOverride =
-    typeof categorySlugOverride === 'string'
+    typeof categorySlugOverride === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(categorySlugOverride)
       ? categorySlugOverride.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim()
       : '';
   const categorySlug = rawOverride
@@ -584,19 +757,36 @@ export function computeCategoryCriteriaScores(
     : getMasterProductCategorySlug(toSafeProductSnapshot(safeItem));
 
   const out: CategoryCriteriaBreakdown = {};
-  for (const criterion of getRatingCriteria(categorySlug)) {
+  const criteriaList = getRatingCriteria(categorySlug);
+  for (let i = 0; i < criteriaList.length; i += 1) {
+    const criterion = criteriaList[i]!;
     const keys = [
       criterion.key,
       ...categoryCriterionAliases(categorySlug, criterion.key),
     ];
-    out[criterion.key] = readCriterionScoreFromStores(
-      community,
-      expert,
-      keys,
-      effectiveMinWriters
+    setOwnProperty(
+      out,
+      criterion.key,
+      readCriterionScoreFromStores(community, expert, keys, effectiveMinWriters)
     );
   }
   return out;
+}
+
+function readJReviewsCriterion(
+  applies: ReadonlySet<LeaderboardScoreCriterion>,
+  community: unknown,
+  expert: unknown,
+  criterion: LeaderboardScoreCriterion,
+  effectiveMinWriters: number
+): number | null {
+  if (!applies.has(criterion)) return null;
+  return readCriterionScoreFromStores(
+    community,
+    expert,
+    CRITERION_SCORE_KEYS[criterion],
+    effectiveMinWriters
+  );
 }
 
 /**
@@ -615,7 +805,9 @@ export function computeJReviewsCriteriaScores(
 ): LeaderboardCriteriaBreakdown {
   const safeItem = isPlainRecord(item) ? item : null;
   const effectiveMinWriters =
-    Number.isFinite(minWriters) && minWriters > 0
+    typeof minWriters === 'number' &&
+    Number.isFinite(minWriters) &&
+    minWriters > 0
       ? minWriters
       : CRITERION_SHOW_WRITERS;
   const community = safeItem
@@ -624,26 +816,48 @@ export function computeJReviewsCriteriaScores(
   const expert = safeItem
     ? ownEntry(safeItem, 'expert_criteria_scores')
     : undefined;
-  const applies = leaderboardCriteriaForCategory(
-    getMasterProductCategorySlug(toSafeProductSnapshot(safeItem))
+  const applies = new Set<LeaderboardScoreCriterion>(
+    leaderboardCriteriaForCategory(
+      getMasterProductCategorySlug(toSafeProductSnapshot(safeItem))
+    )
   );
 
-  const read = (criterion: LeaderboardScoreCriterion): number | null => {
-    if (!applies.includes(criterion)) return null;
-    return readCriterionScoreFromStores(
+  return {
+    screen: readJReviewsCriterion(
+      applies,
       community,
       expert,
-      CRITERION_SCORE_KEYS[criterion],
+      'screen',
       effectiveMinWriters
-    );
-  };
-
-  return {
-    screen: read('screen'),
-    performance: read('performance'),
-    camera: read('camera'),
-    battery: read('battery'),
-    value: read('value'),
+    ),
+    performance: readJReviewsCriterion(
+      applies,
+      community,
+      expert,
+      'performance',
+      effectiveMinWriters
+    ),
+    camera: readJReviewsCriterion(
+      applies,
+      community,
+      expert,
+      'camera',
+      effectiveMinWriters
+    ),
+    battery: readJReviewsCriterion(
+      applies,
+      community,
+      expert,
+      'battery',
+      effectiveMinWriters
+    ),
+    value: readJReviewsCriterion(
+      applies,
+      community,
+      expert,
+      'value',
+      effectiveMinWriters
+    ),
   };
 }
 
@@ -660,11 +874,14 @@ export function weightedCriteriaScore5(
   if (!isPlainRecord(criteria) || !isPlainRecord(weights)) {
     return null;
   }
-  const safeOnly = Array.isArray(only) ? only : LEADERBOARD_SCORE_CRITERIA;
+  const safeOnly = safeIsArray(only)
+    ? readBoundedOwnStrings(only, MAX_WEIGHTED_CRITERIA_KEYS)
+    : LEADERBOARD_SCORE_CRITERIA;
   let sum = 0;
   let weightSum = 0;
-  for (const c of safeOnly) {
-    if (typeof c !== 'string') continue;
+  for (let i = 0; i < safeOnly.length; i += 1) {
+    const c = safeOnly[i]!;
+    if (UNSAFE_OBJECT_KEYS.has(c)) continue;
     const score = ownEntry(criteria, c);
     const weight = ownEntry(weights, c);
     if (
@@ -680,7 +897,11 @@ export function weightedCriteriaScore5(
     sum += score * weight;
     weightSum += weight;
   }
-  return weightSum > 0 ? roundScore(sum / weightSum, 2) : null;
+  if (weightSum <= 0 || !Number.isFinite(sum) || !Number.isFinite(weightSum)) {
+    return null;
+  }
+  const ratio = sum / weightSum;
+  return Number.isFinite(ratio) ? normalizeZero(roundScore(ratio, 2)) : null;
 }
 
 /** The criteria both products have a score for. */
@@ -691,18 +912,23 @@ export function sharedScoredCriteria(
   if (!isPlainRecord(a) || !isPlainRecord(b)) {
     return [];
   }
-  return LEADERBOARD_SCORE_CRITERIA.filter((c) => {
+  const out: LeaderboardScoreCriterion[] = [];
+  for (let i = 0; i < LEADERBOARD_SCORE_CRITERIA.length; i += 1) {
+    const c = LEADERBOARD_SCORE_CRITERIA[i]!;
     const scoreA = ownEntry(a, c);
     const scoreB = ownEntry(b, c);
-    return (
+    if (
       typeof scoreA === 'number' &&
       Number.isFinite(scoreA) &&
       scoreA > 0 &&
       typeof scoreB === 'number' &&
       Number.isFinite(scoreB) &&
       scoreB > 0
-    );
-  });
+    ) {
+      appendItem(out, c);
+    }
+  }
+  return out;
 }
 
 /** Filtered-review counts per master id, as read from stored reviews. */
@@ -723,29 +949,44 @@ export function scoreMasterProductForLeaderboard(
     ...snapshot,
     slug: catalogRowSlug(snapshot as ItemCatalogRow),
   });
+  const rawThumbnail = resolveProductImageUrl({
+    slug: snapshot.slug,
+    name: snapshot.name,
+    model: snapshot.model,
+    category_id: snapshot.category_id,
+    metadata: snapshot.metadata,
+    thumbnail: snapshot.thumbnail,
+    images: snapshot.images,
+  });
   const thumbnail =
-    resolveProductImageUrl({
-      slug: snapshot.slug,
-      name: snapshot.name,
-      model: snapshot.model,
-      category_id: snapshot.category_id,
-      metadata: snapshot.metadata,
-      thumbnail: snapshot.thumbnail,
-      images: snapshot.images,
-    }) || '/img/devices/apple-iphone-16-pro-max-256gb.jpg';
+    typeof rawThumbnail === 'string' &&
+    rawThumbnail &&
+    !HAS_LONE_SURROGATE_RE.test(rawThumbnail)
+      ? rawThumbnail
+      : '/img/devices/apple-iphone-16-pro-max-256gb.jpg';
 
   // The rating every page shows (D3): the stored Bayesian score, kept
   // unrounded so a page rounds once, else the weighted user rating, then the
   // marketplace average, each read as the pages read them (DOS/Rate#1545).
-  const userScore5 = resolveCompareEffectiveUserRating(snapshot);
+  const rawUserScore5 = resolveCompareEffectiveUserRating(snapshot);
+  const userScore5 =
+    typeof rawUserScore5 === 'number' &&
+    Number.isFinite(rawUserScore5) &&
+    rawUserScore5 > 0
+      ? normalizeZero(rawUserScore5)
+      : 0;
 
   const rawExpert = toSafePositiveNumber(ownEntry(safeItem, 'expert_rating'));
   const expertScore10: number | null =
     Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10
-      ? roundScore(Math.min(10, rawExpert > 5 ? rawExpert : rawExpert * 2), 1)
+      ? normalizeZero(
+          roundScore(Math.min(10, rawExpert > 5 ? rawExpert : rawExpert * 2), 1)
+        )
       : null;
   const expertScore5: number | null =
-    expertScore10 != null ? roundScore(expertScore10 / 2, 2) : null;
+    expertScore10 != null
+      ? normalizeZero(roundScore(expertScore10 / 2, 2))
+      : null;
 
   // Only real criterion scores join the composite; a product without them
   // ranks on its user and expert scores alone (DOS/Rate#1143). Ranking reads
@@ -766,15 +1007,16 @@ export function scoreMasterProductForLeaderboard(
     categorySlug
   );
   const categoryKeys = categoryCriteriaForSlug(categorySlug);
-  const criteriaValues = categoryKeys
-    .map((c) => ownEntry(rankCategoryCriteria, c))
-    .filter(
-      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
-    );
-  const criteriaAvg =
-    criteriaValues.length > 0
-      ? criteriaValues.reduce((a, b) => a + b, 0) / criteriaValues.length
-      : 0;
+  let criteriaSum = 0;
+  let criteriaCount = 0;
+  for (let i = 0; i < categoryKeys.length; i += 1) {
+    const v = ownEntry(rankCategoryCriteria, categoryKeys[i]!);
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      criteriaSum += v;
+      criteriaCount += 1;
+    }
+  }
+  const criteriaAvg = criteriaCount > 0 ? criteriaSum / criteriaCount : 0;
 
   let combinedScore5 = 0;
   if (userScore5 > 0 && expertScore5 != null) {
@@ -876,17 +1118,18 @@ export function scoreMasterProductForLeaderboard(
     thumbnail,
     userScore5,
     expertScore10,
-    combinedScore5,
-    activeScore5,
-    activeScore10:
+    combinedScore5: normalizeZero(combinedScore5),
+    activeScore5: normalizeZero(activeScore5),
+    activeScore10: normalizeZero(
       safeCriterion === 'expert'
         ? (expertScore10 ?? 0)
-        : roundScore(displayedScore5(activeScore5) * 2, 1),
-    authenticReviewCount,
-    filteredNoiseReviewCount,
-    minPrice,
-    maxPrice,
-    merchantCount,
+        : roundScore(displayedScore5(activeScore5) * 2, 1)
+    ),
+    authenticReviewCount: normalizeZero(authenticReviewCount),
+    filteredNoiseReviewCount: normalizeZero(filteredNoiseReviewCount),
+    minPrice: normalizeZero(minPrice),
+    maxPrice: normalizeZero(maxPrice),
+    merchantCount: normalizeZero(merchantCount),
     criteria,
     rankCriteria,
     categoryCriteria,
@@ -903,11 +1146,19 @@ function readFilteredReviewCount(
   counts: FilteredReviewCountsByMaster | null | undefined,
   masterId: unknown
 ): number {
-  if (!isPlainRecord(counts) || typeof masterId !== 'string') {
+  if (
+    !isPlainRecord(counts) ||
+    typeof masterId !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(masterId)
+  ) {
     return 0;
   }
   const raw = toSafePositiveNumber(ownEntry(counts, masterId));
   return raw > 0 ? Math.min(Math.floor(raw), MAX_LEADERBOARD_COUNT_CEILING) : 0;
+}
+
+function getBattleSideSlug(item: ScoredLeaderboardItem): string {
+  return item.productHref.split('/').pop() || item.slug;
 }
 
 export function rankMasterProductsForLeaderboard(
@@ -928,8 +1179,9 @@ export function rankMasterProductsForLeaderboard(
     : undefined;
   const category: CanonicalCategorySlug | 'all' =
     typeof rawCategory === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(rawCategory) &&
     rawCategory
-      .replace(/\p{Cc}+/gu, '')
+      .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
       .trim()
       .toLowerCase() === 'all'
       ? 'all'
@@ -959,125 +1211,125 @@ export function rankMasterProductsForLeaderboard(
     ? (rawFilteredCounts as FilteredReviewCountsByMaster)
     : undefined;
 
-  const safeProducts = Array.isArray(products)
-    ? products
-        .filter((p): p is MasterProduct => isPlainRecord(p))
-        .slice(0, MAX_LEADERBOARD_PRODUCTS_SCAN)
-    : [];
+  const safeProducts = readBoundedOwnPlainRecords(
+    products,
+    MAX_LEADERBOARD_PRODUCTS_SCAN
+  );
+  const filtered: Omit<ScoredLeaderboardItem, 'rank'>[] = [];
+  const brandLower = brand.toLowerCase();
 
-  const filtered = safeProducts
-    .map((item) =>
-      scoreMasterProductForLeaderboard(item, criterion, filteredReviewCounts)
-    )
-    .filter((entry) => {
-      if (category !== 'all' && entry.categorySlug !== category) {
-        return false;
+  for (let i = 0; i < safeProducts.length; i += 1) {
+    const entry = scoreMasterProductForLeaderboard(
+      safeProducts[i]!,
+      criterion,
+      filteredReviewCounts
+    );
+    if (category !== 'all' && entry.categorySlug !== category) {
+      continue;
+    }
+    if (criterion === 'expert' && entry.expertScore10 == null) {
+      continue;
+    }
+    if (criterion === 'user' && entry.userScore5 <= 0) {
+      continue;
+    }
+    // The overall view keeps a product with no rating yet but an expert
+    // score: it ranks after every rated one, by the composite.
+    if (
+      criterion === 'combined'
+        ? entry.combinedScore5 <= 0
+        : entry.activeScore5 <= 0
+    ) {
+      continue;
+    }
+    if (brand !== 'all' && entry.brand.toLowerCase() !== brandLower) {
+      continue;
+    }
+    if (priceSegment !== 'all') {
+      if (entry.minPrice <= 0) {
+        continue;
       }
-      if (criterion === 'expert' && entry.expertScore10 == null) {
-        return false;
+      if (priceSegment === 'under15m' && entry.minPrice >= 15_000_000) {
+        continue;
       }
-      if (criterion === 'user' && entry.userScore5 <= 0) {
-        return false;
-      }
-      // The overall view keeps a product with no rating yet but an expert
-      // score: it ranks after every rated one, by the composite.
       if (
-        criterion === 'combined'
-          ? entry.combinedScore5 <= 0
-          : entry.activeScore5 <= 0
+        priceSegment === '15to25m' &&
+        (entry.minPrice < 15_000_000 || entry.minPrice > 25_000_000)
       ) {
-        return false;
+        continue;
       }
-      if (
-        brand !== 'all' &&
-        entry.brand.toLowerCase() !== brand.toLowerCase()
-      ) {
-        return false;
+      if (priceSegment === 'over25m' && entry.minPrice <= 25_000_000) {
+        continue;
       }
-      if (priceSegment !== 'all') {
-        if (entry.minPrice <= 0) {
-          return false;
-        }
-        if (priceSegment === 'under15m' && entry.minPrice >= 15_000_000) {
-          return false;
-        }
-        if (
-          priceSegment === '15to25m' &&
-          (entry.minPrice < 15_000_000 || entry.minPrice > 25_000_000)
-        ) {
-          return false;
-        }
-        if (priceSegment === 'over25m' && entry.minPrice <= 25_000_000) {
-          return false;
-        }
-      }
-      if (q) {
-        const rawKeySpecs = ownEntry(entry.product, 'key_specs');
-        const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
-        const modelKey = ownEntry(entry.product, 'model_key');
-        const chip = keySpecs ? ownEntry(keySpecs, 'chip') : undefined;
-        const screen = keySpecs ? ownEntry(keySpecs, 'screen') : undefined;
-        const hay = [
-          entry.name,
-          entry.brand,
-          entry.model,
-          entry.slug,
-          typeof modelKey === 'string' ? modelKey : '',
-          typeof chip === 'string' ? chip : '',
-          typeof screen === 'string' ? screen : '',
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      // The rating views rank by the score as shown, so two products showing
-      // 4.6 never rank by a hidden decimal; the composite breaks the tie (D3).
-      const ratingView = criterion === 'combined' || criterion === 'user';
-      const shownA = ratingView
-        ? displayedScore5(a.activeScore5)
-        : a.activeScore5;
-      const shownB = ratingView
-        ? displayedScore5(b.activeScore5)
-        : b.activeScore5;
-      if (shownB !== shownA) {
-        return shownB - shownA;
-      }
-      if (b.combinedScore5 !== a.combinedScore5) {
-        return b.combinedScore5 - a.combinedScore5;
-      }
-      if (b.authenticReviewCount !== a.authenticReviewCount) {
-        return b.authenticReviewCount - a.authenticReviewCount;
-      }
-      if (a.minPrice > 0 && b.minPrice > 0 && a.minPrice !== b.minPrice) {
-        return a.minPrice - b.minPrice;
-      }
-      if (a.minPrice > 0 && b.minPrice <= 0) {
-        return -1;
-      }
-      if (a.minPrice <= 0 && b.minPrice > 0) {
-        return 1;
-      }
-      return a.slug.localeCompare(b.slug);
-    })
-    .map((entry, idx) => ({
-      ...entry,
-      rank: idx + 1,
-    }));
+    }
+    if (q) {
+      const rawKeySpecs = ownEntry(entry.product, 'key_specs');
+      const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
+      const modelKey = sanitizeLeaderboardText(
+        ownEntry(entry.product, 'model_key'),
+        256
+      );
+      const chip = keySpecs
+        ? sanitizeLeaderboardText(ownEntry(keySpecs, 'chip'), 256)
+        : '';
+      const screen = keySpecs
+        ? sanitizeLeaderboardText(ownEntry(keySpecs, 'screen'), 256)
+        : '';
+      const hay =
+        `${entry.name} ${entry.brand} ${entry.model} ${entry.slug} ${modelKey} ${chip} ${screen}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    appendItem(filtered, entry);
+  }
+
+  filtered.sort((a, b) => {
+    // The rating views rank by the score as shown, so two products showing
+    // 4.6 never rank by a hidden decimal; the composite breaks the tie (D3).
+    const ratingView = criterion === 'combined' || criterion === 'user';
+    const shownA = ratingView
+      ? displayedScore5(a.activeScore5)
+      : a.activeScore5;
+    const shownB = ratingView
+      ? displayedScore5(b.activeScore5)
+      : b.activeScore5;
+    if (shownB !== shownA) {
+      return shownB - shownA;
+    }
+    if (b.combinedScore5 !== a.combinedScore5) {
+      return b.combinedScore5 - a.combinedScore5;
+    }
+    if (b.authenticReviewCount !== a.authenticReviewCount) {
+      return b.authenticReviewCount - a.authenticReviewCount;
+    }
+    if (a.minPrice > 0 && b.minPrice > 0 && a.minPrice !== b.minPrice) {
+      return a.minPrice - b.minPrice;
+    }
+    if (a.minPrice > 0 && b.minPrice <= 0) {
+      return -1;
+    }
+    if (a.minPrice <= 0 && b.minPrice > 0) {
+      return 1;
+    }
+    return a.slug.localeCompare(b.slug);
+  });
 
   const rawLimitOption = safeOptions
     ? ownEntry(safeOptions, 'limit')
     : undefined;
   const rawLimit = typeof rawLimitOption === 'number' ? rawLimitOption : NaN;
-  if (Number.isFinite(rawLimit) && rawLimit >= 1) {
-    return filtered.slice(
-      0,
-      Math.min(Math.floor(rawLimit), MAX_LEADERBOARD_LIMIT)
-    );
+  const effectiveLimit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), MAX_LEADERBOARD_LIMIT, filtered.length)
+      : filtered.length;
+
+  const ranked: ScoredLeaderboardItem[] = [];
+  for (let idx = 0; idx < effectiveLimit; idx += 1) {
+    appendItem(ranked, {
+      ...filtered[idx]!,
+      rank: idx + 1,
+    });
   }
-  return filtered;
+  return ranked;
 }
 
 /**
@@ -1096,19 +1348,26 @@ export function computeProductStandingInCategory(
   const categorySlug = getMasterProductCategorySlug(
     toSafeProductSnapshot(targetProduct)
   );
-  const safeCategoryProducts = Array.isArray(categoryProducts)
-    ? categoryProducts.filter((p): p is MasterProduct => isPlainRecord(p))
-    : [];
-  const peers = safeCategoryProducts.filter(
-    (p) =>
-      getMasterProductCategorySlug(toSafeProductSnapshot(p)) === categorySlug
+  const safeCategoryProducts = readBoundedOwnPlainRecords(
+    categoryProducts,
+    MAX_LEADERBOARD_PRODUCTS_SCAN
   );
-  if (
-    !peers.some(
-      (p) => sanitizeLeaderboardSlug(ownEntry(p, 'slug')) === targetSlug
-    )
-  ) {
-    peers.push(targetProduct);
+  const peers: MasterProduct[] = [];
+  let hasTarget = false;
+  for (let i = 0; i < safeCategoryProducts.length; i += 1) {
+    const p = safeCategoryProducts[i]!;
+    if (
+      getMasterProductCategorySlug(toSafeProductSnapshot(p)) !== categorySlug
+    ) {
+      continue;
+    }
+    appendItem(peers, p);
+    if (sanitizeLeaderboardSlug(ownEntry(p, 'slug')) === targetSlug) {
+      hasTarget = true;
+    }
+  }
+  if (!hasTarget) {
+    appendItem(peers, targetProduct);
   }
 
   const totalInCategory = peers.length;
@@ -1117,24 +1376,32 @@ export function computeProductStandingInCategory(
     categoryCriteriaKeys.length > 0
       ? []
       : leaderboardCriteriaForCategory(categorySlug);
-  const criteriaToCheck: CategoryLeaderboardCriterionKey[] = [
-    ...new Set<CategoryLeaderboardCriterionKey>([
-      'combined',
-      ...categoryCriteriaKeys,
-      ...fallbackLegacyKeys,
-      'user',
-      'expert',
-    ]),
-  ];
+  const criteriaSet = new Set<CategoryLeaderboardCriterionKey>();
+  criteriaSet.add('combined');
+  for (let i = 0; i < categoryCriteriaKeys.length; i += 1) {
+    criteriaSet.add(categoryCriteriaKeys[i]!);
+  }
+  for (let i = 0; i < fallbackLegacyKeys.length; i += 1) {
+    criteriaSet.add(fallbackLegacyKeys[i]!);
+  }
+  criteriaSet.add('user');
+  criteriaSet.add('expert');
 
   const badges: ProductLeaderboardBadgeInfo[] = [];
 
-  for (const crit of criteriaToCheck) {
+  for (const crit of criteriaSet) {
+    if (badges.length >= 4) break;
     const ranked = rankMasterProductsForLeaderboard(peers, {
       category: categorySlug,
       criterion: crit,
     });
-    const found = ranked.find((r) => r.slug === targetSlug);
+    let found: ScoredLeaderboardItem | undefined;
+    for (let i = 0; i < ranked.length; i += 1) {
+      if (ranked[i]!.slug === targetSlug) {
+        found = ranked[i];
+        break;
+      }
+    }
     if (!found) continue;
     // A criterion ranks only the products with a real score on it, and needs
     // at least two of them: "#1 of 1" is not a ranking (DOS/Rate#1143).
@@ -1142,7 +1409,7 @@ export function computeProductStandingInCategory(
 
     // Always include overall combined rank; also include top-3 sub-criteria ranks
     if (crit === 'combined' || found.rank <= 3) {
-      badges.push({
+      appendItem(badges, {
         criterion: crit,
         rank: found.rank,
         totalInCategory: crit === 'combined' ? totalInCategory : ranked.length,
@@ -1153,7 +1420,7 @@ export function computeProductStandingInCategory(
     }
   }
 
-  return badges.slice(0, 4);
+  return badges;
 }
 
 export interface Flagship1v1BattlePair {
@@ -1198,8 +1465,9 @@ export function buildPopular1v1BattlesForCategory(
   ];
 
   const pairs: Flagship1v1BattlePair[] = [];
-  for (const [idxA, idxB] of candidateIndices) {
+  for (let i = 0; i < candidateIndices.length; i += 1) {
     if (pairs.length >= safeMaxPairs) break;
+    const [idxA, idxB] = candidateIndices[i]!;
     const itemA = ranked[idxA];
     const itemB = ranked[idxB];
     if (
@@ -1213,22 +1481,21 @@ export function buildPopular1v1BattlesForCategory(
 
     // The page each row links to names the versus side: its Item under the
     // Item model, so the link needs no 308 hop (DOS/Rate#1275).
-    const sideSlug = (item: typeof itemA) =>
-      item.productHref.split('/').pop() || item.slug;
     // One URL per pair, sides sorted (DOS/Rate#1367).
     const [firstSide, secondSide] = canonicalVersusOrder(
-      sideSlug(itemA),
-      sideSlug(itemB)
+      getBattleSideSlug(itemA),
+      getBattleSideSlug(itemB)
     );
     const versusSlug = `${firstSide}-vs-${secondSide}`;
     // The rating as shown decides the pair; the composite breaks a tie (D3).
     const shownA = displayedScore5(itemA.userScore5);
     const shownB = displayedScore5(itemB.userScore5);
-    const scoreDelta5 = roundScore(Math.abs(shownA - shownB), 1);
-    const priceDeltaVnd =
+    const scoreDelta5 = normalizeZero(roundScore(Math.abs(shownA - shownB), 1));
+    const priceDeltaVnd = normalizeZero(
       itemA.minPrice > 0 && itemB.minPrice > 0
         ? Math.abs(itemA.minPrice - itemB.minPrice)
-        : 0;
+        : 0
+    );
     const winnerSlug =
       shownA > shownB
         ? itemA.slug
@@ -1240,7 +1507,7 @@ export function buildPopular1v1BattlesForCategory(
               ? itemB.slug
               : null;
 
-    pairs.push({
+    appendItem(pairs, {
       versusSlug,
       versusHref: `/compare/${versusSlug}`,
       categorySlug: safeCategory,
@@ -1305,27 +1572,56 @@ export function buildLeaderboardItemListElements(
     url: string;
   }>;
 } {
-  const safeAll = Array.isArray(products) ? products : [];
+  const safeAll = readBoundedOwnPlainRecords(
+    products,
+    MAX_LEADERBOARD_PRODUCTS_SCAN
+  );
   const ranked = rankMasterProductsForLeaderboard(safeAll, {
     category: 'all',
     criterion: 'combined',
     filteredReviewCounts,
   });
-  const rankedSet = new Set(ranked.map((entry) => entry.product));
-  const orderedProducts = [
-    ...ranked.map((entry) => entry.product),
-    ...safeAll.filter((p) => !rankedSet.has(p)),
-  ];
-  const safeSiteUrl = typeof siteUrl === 'string' ? siteUrl : '';
+  const rankedSet = new Set<MasterProduct>();
+  const orderedProducts: MasterProduct[] = [];
+  for (let i = 0; i < ranked.length; i += 1) {
+    const prod = ranked[i]!.product;
+    rankedSet.add(prod);
+    appendItem(orderedProducts, prod);
+  }
+  for (let i = 0; i < safeAll.length; i += 1) {
+    const prod = safeAll[i]!;
+    if (!rankedSet.has(prod)) {
+      appendItem(orderedProducts, prod);
+    }
+  }
+  const safeSiteUrl =
+    typeof siteUrl === 'string' && !HAS_LONE_SURROGATE_RE.test(siteUrl)
+      ? siteUrl.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim()
+      : '';
   const base = safeSiteUrl.replace(/\/$/, '');
-  const limit = Number.isFinite(maxItems)
-    ? Math.max(0, Math.floor(maxItems))
-    : 15;
-  const itemListElements = ranked.slice(0, limit).map((entry, index) => {
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems)
+      ? Math.min(Math.max(0, Math.floor(maxItems)), MAX_LEADERBOARD_LIMIT)
+      : 15;
+  const itemLimit = Math.min(limit, ranked.length);
+  const itemListElements: Array<{
+    '@type': 'ListItem';
+    position: number;
+    name: string;
+    url: string;
+  }> = [];
+  for (let index = 0; index < itemLimit; index += 1) {
+    const entry = ranked[index]!;
     const rawName = ownEntry(entry.product, 'name');
-    const name = typeof rawName === 'string' ? rawName : entry.name;
+    const name =
+      typeof rawName === 'string'
+        ? rawName
+            .replace(LONE_SURROGATE_RE, '')
+            .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
+            .trim() || entry.name
+        : entry.name;
     const snapshot = toSafeProductSnapshot(entry.product);
-    return {
+    appendItem(itemListElements, {
       '@type': 'ListItem' as const,
       position: index + 1,
       name,
@@ -1333,7 +1629,7 @@ export function buildLeaderboardItemListElements(
         ...snapshot,
         slug: catalogRowSlug(snapshot as ItemCatalogRow),
       })}`,
-    };
-  });
+    });
+  }
   return { orderedProducts, itemListElements };
 }

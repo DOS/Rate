@@ -5,11 +5,82 @@ import {
   formatStarsText,
 } from './rating-display';
 
-const EXPERT_SUFFIX_LABEL: Record<FormatLocale, string> = {
-  vi: 'Chuyên gia',
-  en: 'Expert',
-  cs: 'Experti',
-};
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : null;
+}
+
+function sanitizeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function sanitizeNullableText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function sanitizeLocale(locale: unknown): string | null | undefined {
+  if (typeof locale !== 'string') return undefined;
+  if (HAS_LONE_SURROGATE_RE.test(locale)) return undefined;
+  return locale;
+}
+
+function expertSuffixLabelFor(locale: FormatLocale): string {
+  switch (locale) {
+    case 'en':
+      return 'Expert';
+    case 'cs':
+      return 'Experti';
+    default:
+      return 'Chuyên gia';
+  }
+}
 
 /**
  * Whether two 1v1 scores are level as the page shows them (DOS/Rate#1209):
@@ -17,8 +88,10 @@ const EXPERT_SUFFIX_LABEL: Record<FormatLocale, string> = {
  * (DOS/Rate#1470). 5.0 vs 5.0 is a tie, not a lead for either model.
  */
 export function isVersusScoreTie(scoreA: number, scoreB: number): boolean {
-  if (!Number.isFinite(scoreA) || !Number.isFinite(scoreB)) return false;
-  return displayedScore5(scoreA) === displayedScore5(scoreB);
+  const a = sanitizeFiniteNumber(scoreA);
+  const b = sanitizeFiniteNumber(scoreB);
+  if (a === null || b === null) return false;
+  return displayedScore5(a) === displayedScore5(b);
 }
 
 export interface VersusVerdictInput {
@@ -57,35 +130,62 @@ export function versusVerdictCopy(
   input: VersusVerdictInput,
   locale?: string | null
 ): VersusVerdictCopy {
-  // Level because neither model has a score yet: say so, as the stars do,
-  // instead of a "0.0" tie (DOS/Rate#1545).
-  if (input.tie && !(input.score > 0)) {
+  const safeLocale = sanitizeLocale(locale);
+  if (!isPlainRecord(input)) {
     return {
       key: 'versusAutoVerdictNoScore',
       values: {},
-      weightsLabel: input.weightsLabel,
+      weightsLabel: null,
     };
   }
-  const score = formatStarsText(input.score, locale);
-  if (input.tie) {
+  const tie = safeOwnProp(input, 'tie') === true;
+  const scoreNum = sanitizeFiniteNumber(safeOwnProp(input, 'score')) ?? 0;
+  const weightsLabel = sanitizeNullableText(safeOwnProp(input, 'weightsLabel'));
+
+  // Level because neither model has a score yet: say so, as the stars do,
+  // instead of a "0.0" tie (DOS/Rate#1545).
+  if (tie && !(scoreNum > 0)) {
+    return {
+      key: 'versusAutoVerdictNoScore',
+      values: {},
+      weightsLabel,
+    };
+  }
+  const score = formatStarsText(scoreNum, safeLocale);
+  if (tie) {
     return {
       key: 'versusAutoVerdictTie',
       values: { score },
-      weightsLabel: input.weightsLabel,
+      weightsLabel,
     };
   }
+  const winner = sanitizeText(safeOwnProp(input, 'winnerName'));
+  const winnerExpertScore10 = sanitizeFiniteNumber(
+    safeOwnProp(input, 'winnerExpertScore10')
+  );
+  const expertStars =
+    winnerExpertScore10 !== null
+      ? formatExpertStarsText(winnerExpertScore10, safeLocale)
+      : null;
   return {
     key: 'versusAutoVerdict',
     values: {
-      winner: input.winnerName,
+      winner,
       score,
       expertSuffix:
-        formatExpertStarsText(input.winnerExpertScore10, locale) != null
-          ? ` (${EXPERT_SUFFIX_LABEL[toFormatLocale(locale)]} ${formatExpertStarsText(input.winnerExpertScore10, locale)})`
+        expertStars != null
+          ? ` (${expertSuffixLabelFor(toFormatLocale(safeLocale))} ${expertStars})`
           : '',
     },
-    weightsLabel: input.weightsLabel,
+    weightsLabel,
   };
+}
+
+function resolveWeightsLabel(labels: unknown, persona: string): string | null {
+  if (persona === 'default') return null;
+  const direct = persona ? safeOwnProp(labels, persona) : undefined;
+  const fallback = safeOwnProp(labels, 'custom');
+  return sanitizeNullableText(direct) ?? sanitizeNullableText(fallback);
 }
 
 /**
@@ -105,19 +205,38 @@ export function versusVerdictFor(
   labels: Partial<Record<string, string>> & { custom: string },
   locale?: string | null
 ): VersusVerdictCopy {
+  const safeLocale = sanitizeLocale(locale);
+  const safePersona = sanitizeText(persona);
+  const weightsLabel = resolveWeightsLabel(labels, safePersona);
+
+  if (!isPlainRecord(result)) {
+    return {
+      key: 'versusAutoVerdictNoScore',
+      values: {},
+      weightsLabel,
+    };
+  }
+
+  const tie = safeOwnProp(result, 'tie') === true;
+  const finalA = sanitizeFiniteNumber(safeOwnProp(result, 'finalA')) ?? 0;
+  const finalB = sanitizeFiniteNumber(safeOwnProp(result, 'finalB')) ?? 0;
+  const winner = safeOwnProp(result, 'winner');
+  const winnerSlug = sanitizeText(safeOwnProp(winner, 'slug'));
+  const winnerName = sanitizeText(safeOwnProp(winner, 'name'));
+  const winnerExpertScore10 = sanitizeFiniteNumber(
+    safeOwnProp(winner, 'expertScore10')
+  );
+  const safeSlugA = sanitizeText(slugA);
+
   return versusVerdictCopy(
     {
-      tie: result.tie,
-      score:
-        result.tie || result.winner.slug === slugA
-          ? result.finalA
-          : result.finalB,
-      winnerName: result.winner.name,
-      winnerExpertScore10: result.winner.expertScore10,
-      weightsLabel:
-        persona === 'default' ? null : (labels[persona] ?? labels.custom),
+      tie,
+      score: tie || winnerSlug === safeSlugA ? finalA : finalB,
+      winnerName,
+      winnerExpertScore10,
+      weightsLabel,
     },
-    locale
+    safeLocale
   );
 }
 
@@ -145,16 +264,26 @@ export function versusPersonaLeadCopy(
   labels: Partial<Record<string, string>> & { custom: string },
   locale?: string | null
 ): VersusPersonaLeadCopy | null {
-  if (!result || persona === 'default') return null;
-  const lead =
-    result.tie || result.winner.slug === slugA ? result.finalA : result.finalB;
+  const safePersona = sanitizeText(persona);
+  if (!isPlainRecord(result) || safePersona === 'default') return null;
+
+  const tie = safeOwnProp(result, 'tie') === true;
+  const finalA = sanitizeFiniteNumber(safeOwnProp(result, 'finalA')) ?? 0;
+  const finalB = sanitizeFiniteNumber(safeOwnProp(result, 'finalB')) ?? 0;
+  const winner = safeOwnProp(result, 'winner');
+  const winnerSlug = sanitizeText(safeOwnProp(winner, 'slug'));
+  const winnerName = sanitizeText(safeOwnProp(winner, 'name'));
+  const safeSlugA = sanitizeText(slugA);
+
+  const lead = tie || winnerSlug === safeSlugA ? finalA : finalB;
   if (!(lead > 0)) return null;
-  const weights = labels[persona] ?? labels.custom;
-  const score = formatStarsText(lead, locale);
-  return result.tie
+
+  const weights = resolveWeightsLabel(labels, safePersona) ?? '';
+  const score = formatStarsText(lead, sanitizeLocale(locale));
+  return tie
     ? { key: 'versusPersonaTie', values: { weights, score } }
     : {
         key: 'versusPersonaLead',
-        values: { weights, winner: result.winner.name, score },
+        values: { weights, winner: winnerName, score },
       };
 }

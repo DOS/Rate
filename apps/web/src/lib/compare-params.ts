@@ -1,3 +1,64 @@
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readFirstParamString(value: unknown): string | undefined {
+  let candidate: unknown = value;
+  if (safeIsArray(value)) {
+    try {
+      const length = value.length;
+      if (!Number.isSafeInteger(length) || length <= 0) {
+        return undefined;
+      }
+      candidate = Object.hasOwn(value, '0') ? value[0] : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (
+    typeof candidate !== 'string' ||
+    candidate.length === 0 ||
+    HAS_LONE_SURROGATE_RE.test(candidate)
+  ) {
+    return undefined;
+  }
+  return candidate;
+}
+
 /**
  * The compare page's category query parameter. Links across the site write
  * `?cat=` (leaderboard, versus, home, category pages, the extension) while
@@ -8,8 +69,11 @@ export function compareCategoryParam(params: {
   category?: string | string[];
   cat?: string | string[];
 }): string | undefined {
-  const first = (v: string | string[] | undefined) =>
-    Array.isArray(v) ? v[0] : v;
+  if (!isPlainRecord(params)) return undefined;
   // An empty value is no value, as in the API routes.
-  return first(params.category) || first(params.cat) || undefined;
+  return (
+    readFirstParamString(safeOwnProp(params, 'category')) ||
+    readFirstParamString(safeOwnProp(params, 'cat')) ||
+    undefined
+  );
 }

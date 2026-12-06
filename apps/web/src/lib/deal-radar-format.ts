@@ -22,26 +22,80 @@ export interface RadarSignal {
 }
 
 const CONTROL_CHAR_RE = /\p{Cc}/gu;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
 }
 
 export function toSafeRadarPct(value: unknown, max = 10_000): number {
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max) && max > 0 ? max : 0;
+  if (safeMax <= 0) return 0;
   if (typeof value !== 'number' && typeof value !== 'string') return 0;
   if (typeof value === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(value)) return 0;
     const cleaned = value.replace(CONTROL_CHAR_RE, '').trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return 0;
     }
     const n = Number(cleaned);
-    return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0;
+    return Number.isFinite(n) && n > 0
+      ? normalizeZero(Math.min(n, safeMax))
+      : 0;
   }
-  return Number.isFinite(value) && value > 0 ? Math.min(value, max) : 0;
+  return Number.isFinite(value) && value > 0
+    ? normalizeZero(Math.min(value, safeMax))
+    : 0;
 }
 
 export function normalizeRadarVerdict(value: unknown): RadarVerdict {

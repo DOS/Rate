@@ -104,44 +104,334 @@ export interface DealsHistoryLike {
 const VALID_PERSONA_SET: ReadonlySet<string> = new Set(DEALS_PERSONA_KEYS);
 const VALID_SALE_MODE_SET: ReadonlySet<string> = new Set(DEALS_SALE_MODES);
 const VALID_SORT_SET: ReadonlySet<string> = new Set(DEALS_SORT_OPTIONS);
-const UNSAFE_PARAM_VALUES = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const MAX_SEARCH_RECORD_KEYS = 512;
+const MAX_VALID_CATEGORIES_SCAN = 1_000;
+const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+// Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
+  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readObjectOrHostProp(obj: object, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    let cur: object | null = obj;
+    while (cur !== null && cur !== Object.prototype) {
+      if (Object.hasOwn(cur, key)) {
+        return (obj as Record<string, unknown>)[key];
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isNativeSet(value: unknown): value is ReadonlySet<unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    Set.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNativeURLSearchParams(value: unknown): value is URLSearchParams {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    URLSearchParams.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function readFirstOwnArrayString(arr: readonly unknown[]): string | undefined {
+  const length = safeArrayLength(arr);
+  if (length === 0) return undefined;
+  try {
+    if (!Object.hasOwn(arr, '0')) return undefined;
+    const first = arr[0];
+    return typeof first === 'string' ? first : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeQueryComponent(raw: string): string {
+  const spaced = raw.replace(/\+/g, ' ');
+  try {
+    return decodeURIComponent(spaced);
+  } catch {
+    return spaced;
+  }
+}
+
+function toFirstParamMap(search: DealsSearchInput): Map<string, string> {
+  const map = new Map<string, string>();
+  if (search === null || search === undefined) return map;
+  if (typeof search === 'string') {
+    if (search.length === 0) return map;
+    let start = search.startsWith('?') ? 1 : 0;
+    let count = 0;
+    while (start <= search.length && count < MAX_SEARCH_RECORD_KEYS) {
+      const ampIdx = search.indexOf('&', start);
+      const end = ampIdx === -1 ? search.length : ampIdx;
+      if (end > start) {
+        const segment = search.slice(start, end);
+        const eqIdx = segment.indexOf('=');
+        const rawKey = eqIdx === -1 ? segment : segment.slice(0, eqIdx);
+        const rawVal = eqIdx === -1 ? '' : segment.slice(eqIdx + 1);
+        const key = decodeQueryComponent(rawKey);
+        if (
+          !UNSAFE_KEYS.has(key) &&
+          !HAS_LONE_SURROGATE_RE.test(key) &&
+          !map.has(key)
+        ) {
+          const val = decodeQueryComponent(rawVal);
+          map.set(key, key === 'q' ? val.replace(LONE_SURROGATE_RE, '') : val);
+          count += 1;
+        }
+      }
+      if (ampIdx === -1) break;
+      start = ampIdx + 1;
+    }
+    return map;
+  }
+  if (isNativeURLSearchParams(search)) {
+    try {
+      URLSearchParams.prototype.forEach.call(search, (value, key) => {
+        if (
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key) ||
+          map.has(key)
+        ) {
+          return;
+        }
+        map.set(
+          key,
+          key === 'q' ? value.replace(LONE_SURROGATE_RE, '') : value
+        );
+      });
+    } catch {
+      return new Map<string, string>();
+    }
+    return map;
+  }
+  if (!isPlainRecord(search)) return map;
+  let keys: string[];
+  try {
+    keys = Object.keys(search);
+  } catch {
+    return map;
+  }
+  const limit = Math.min(keys.length, MAX_SEARCH_RECORD_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    if (
+      UNSAFE_KEYS.has(key) ||
+      HAS_LONE_SURROGATE_RE.test(key) ||
+      map.has(key)
+    ) {
+      continue;
+    }
+    const rawValue = ownProp(search, key);
+    const single = safeIsArray(rawValue)
+      ? readFirstOwnArrayString(rawValue)
+      : typeof rawValue === 'string'
+        ? rawValue
+        : undefined;
+    if (typeof single === 'string') {
+      map.set(
+        key,
+        key === 'q' ? single.replace(LONE_SURROGATE_RE, '') : single
+      );
+    }
+  }
+  return map;
+}
 
 function toSearchParams(search: DealsSearchInput): URLSearchParams {
-  if (!search) return new URLSearchParams();
-  if (typeof search === 'string') {
-    return new URLSearchParams(search);
-  }
-  if (search instanceof URLSearchParams) {
-    return new URLSearchParams(search.toString());
-  }
   const params = new URLSearchParams();
-  for (const [key, rawValue] of Object.entries(search)) {
-    if (UNSAFE_PARAM_VALUES.has(key)) continue;
-    const single = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+  if (search === null || search === undefined) return params;
+  if (typeof search === 'string') {
+    if (search.length === 0) return params;
+    let parsed: URLSearchParams;
+    try {
+      parsed = new URLSearchParams(search);
+    } catch {
+      return params;
+    }
+    try {
+      URLSearchParams.prototype.forEach.call(parsed, (value, key) => {
+        if (UNSAFE_KEYS.has(key)) return;
+        URLSearchParams.prototype.append.call(params, key, value);
+      });
+    } catch {
+      return new URLSearchParams();
+    }
+    return params;
+  }
+  if (isNativeURLSearchParams(search)) {
+    try {
+      URLSearchParams.prototype.forEach.call(search, (value, key) => {
+        if (UNSAFE_KEYS.has(key)) return;
+        URLSearchParams.prototype.append.call(params, key, value);
+      });
+    } catch {
+      return new URLSearchParams();
+    }
+    return params;
+  }
+  if (!isPlainRecord(search)) return params;
+  let keys: string[];
+  try {
+    keys = Object.keys(search);
+  } catch {
+    return params;
+  }
+  const limit = Math.min(keys.length, MAX_SEARCH_RECORD_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key) || HAS_LONE_SURROGATE_RE.test(key)) continue;
+    const rawValue = ownProp(search, key);
+    const single = safeIsArray(rawValue)
+      ? readFirstOwnArrayString(rawValue)
+      : typeof rawValue === 'string'
+        ? rawValue
+        : undefined;
     if (typeof single === 'string') {
-      params.set(key, single);
+      const safeVal =
+        key === 'q' ? single.replace(LONE_SURROGATE_RE, '') : single;
+      URLSearchParams.prototype.set.call(params, key, safeVal);
     }
   }
   return params;
 }
 
 function cleanScalarToken(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
+  return raw.replace(CONTROL_CHAR_RE, '').trim().toLowerCase();
 }
 
-function isAllowedCategory(
-  slug: string,
-  validCategories: readonly string[] | ReadonlySet<string> | undefined
-): boolean {
-  if (!validCategories) return true;
-  if (validCategories instanceof Set) {
-    return validCategories.has(slug);
+function isAllowedCategory(slug: string, validCategories: unknown): boolean {
+  if (validCategories === undefined) return true;
+  if (isNativeSet(validCategories)) {
+    try {
+      return Set.prototype.has.call(validCategories, slug);
+    } catch {
+      return false;
+    }
   }
-  return Array.isArray(validCategories) && validCategories.includes(slug);
+  if (!safeIsArray(validCategories)) return false;
+  const length = safeArrayLength(validCategories);
+  if (length === 0) return false;
+  let keys: string[];
+  try {
+    keys = Object.keys(validCategories);
+  } catch {
+    return false;
+  }
+  let inspected = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (inspected >= MAX_VALID_CATEGORIES_SCAN) break;
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    inspected += 1;
+    try {
+      if (!Object.hasOwn(validCategories, key)) continue;
+      if (validCategories[Number(key)] === slug) {
+        return true;
+      }
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return false;
 }
 
 /**
@@ -150,13 +440,13 @@ function isAllowedCategory(
  */
 function sanitizeDealsCategory(
   raw: unknown,
-  options?: Pick<ParseDealsUrlOptions, 'validCategories'>
+  validCategories?: unknown
 ): CanonicalCategorySlug | 'all' {
   const cleaned = cleanScalarToken(raw);
   if (
     !cleaned ||
     cleaned === DEFAULT_DEALS_CATEGORY ||
-    UNSAFE_PARAM_VALUES.has(cleaned)
+    UNSAFE_KEYS.has(cleaned)
   ) {
     return DEFAULT_DEALS_CATEGORY;
   }
@@ -167,7 +457,7 @@ function sanitizeDealsCategory(
   ) {
     return DEFAULT_DEALS_CATEGORY;
   }
-  return isAllowedCategory(cleaned, options?.validCategories)
+  return isAllowedCategory(cleaned, validCategories)
     ? cleaned
     : DEFAULT_DEALS_CATEGORY;
 }
@@ -178,7 +468,7 @@ function sanitizeDealsCategory(
  */
 function sanitizeDealsPersona(raw: unknown): DealsPersonaKey {
   const cleaned = cleanScalarToken(raw);
-  if (!cleaned || UNSAFE_PARAM_VALUES.has(cleaned)) {
+  if (!cleaned || UNSAFE_KEYS.has(cleaned)) {
     return DEFAULT_DEALS_PERSONA;
   }
   return VALID_PERSONA_SET.has(cleaned)
@@ -192,7 +482,7 @@ function sanitizeDealsPersona(raw: unknown): DealsPersonaKey {
  */
 function sanitizeDealsSaleMode(raw: unknown): SeasonalSaleFilterMode {
   const cleaned = cleanScalarToken(raw);
-  if (!cleaned || UNSAFE_PARAM_VALUES.has(cleaned)) {
+  if (!cleaned || UNSAFE_KEYS.has(cleaned)) {
     return DEFAULT_DEALS_SALE_MODE;
   }
   return VALID_SALE_MODE_SET.has(cleaned)
@@ -206,7 +496,7 @@ function sanitizeDealsSaleMode(raw: unknown): SeasonalSaleFilterMode {
  */
 function sanitizeDealsSort(raw: unknown): DealsSortOption {
   const cleaned = cleanScalarToken(raw);
-  if (!cleaned || UNSAFE_PARAM_VALUES.has(cleaned)) {
+  if (!cleaned || UNSAFE_KEYS.has(cleaned)) {
     return DEFAULT_DEALS_SORT;
   }
   return VALID_SORT_SET.has(cleaned)
@@ -215,36 +505,53 @@ function sanitizeDealsSort(raw: unknown): DealsSortOption {
 }
 
 /**
- * Strips control characters, collapses repeated whitespace, and clamps `/deals`
- * search queries to `MAX_DEALS_SEARCH_QUERY_LENGTH`.
+ * Strips control characters, lone UTF-16 surrogates, collapses repeated
+ * whitespace, and clamps `/deals` search queries to `MAX_DEALS_SEARCH_QUERY_LENGTH`.
  */
 function sanitizeDealsSearchQuery(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
-    .replace(/\p{Cc}+/gu, ' ')
+  const cleaned = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHAR_RE, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_DEALS_SEARCH_QUERY_LENGTH);
+    .trim();
+  if (!cleaned) return '';
+  return clipCodePoints(cleaned, MAX_DEALS_SEARCH_QUERY_LENGTH);
 }
 
 /**
  * Parses and bounds the 1-based `/deals` `page` number.
  */
-function sanitizeDealsPage(raw: unknown, maxPage = MAX_DEALS_URL_PAGE): number {
+function sanitizeDealsPage(raw: unknown, maxPage?: unknown): number {
   const safeMax =
     typeof maxPage === 'number' && Number.isFinite(maxPage) && maxPage >= 1
-      ? Math.floor(maxPage)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(normalizeZero(maxPage)))
       : MAX_DEALS_URL_PAGE;
   if (typeof raw === 'number') {
-    if (!Number.isFinite(raw) || raw <= 1) return 1;
-    return Math.min(safeMax, Math.floor(raw));
+    if (!Number.isFinite(raw)) return 1;
+    const normalized = normalizeZero(raw);
+    if (normalized <= 1) return 1;
+    return Math.min(safeMax, Math.floor(normalized));
   }
-  if (typeof raw !== 'string') return 1;
-  const trimmed = raw.replace(/\p{Cc}+/gu, '').trim();
-  if (!trimmed || !/^-?\d+$/.test(trimmed)) return 1;
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return 1;
+  const trimmed = raw.replace(CONTROL_CHAR_RE, '').trim();
+  if (!trimmed || trimmed.length > 20 || !/^-?\d+$/.test(trimmed)) return 1;
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isSafeInteger(parsed) || parsed <= 1) return 1;
   return Math.min(safeMax, parsed);
+}
+
+function readParseOptions(options?: ParseDealsUrlOptions): {
+  readonly validCategories: unknown;
+  readonly maxPage: unknown;
+} {
+  if (!isPlainRecord(options)) {
+    return { validCategories: undefined, maxPage: undefined };
+  }
+  return {
+    validCategories: ownProp(options, 'validCategories'),
+    maxPage: ownProp(options, 'maxPage'),
+  };
 }
 
 /**
@@ -255,14 +562,15 @@ export function parseDealsUrlParams(
   search: DealsSearchInput,
   options?: ParseDealsUrlOptions
 ): DealsUrlState {
-  const params = toSearchParams(search);
+  const params = toFirstParamMap(search);
+  const { validCategories, maxPage } = readParseOptions(options);
   return {
-    cat: sanitizeDealsCategory(params.get('cat'), options),
+    cat: sanitizeDealsCategory(params.get('cat'), validCategories),
     persona: sanitizeDealsPersona(params.get('persona')),
     saleMode: sanitizeDealsSaleMode(params.get('saleMode')),
     sort: sanitizeDealsSort(params.get('sort')),
     q: sanitizeDealsSearchQuery(params.get('q')),
-    page: sanitizeDealsPage(params.get('page'), options?.maxPage),
+    page: sanitizeDealsPage(params.get('page'), maxPage),
   };
 }
 
@@ -273,13 +581,27 @@ export function normalizeDealsUrlState(
   state: Partial<DealsUrlState> | null | undefined,
   options?: ParseDealsUrlOptions
 ): DealsUrlState {
+  const safeState = isPlainRecord(state) ? state : null;
+  const { validCategories, maxPage } = readParseOptions(options);
   return {
-    cat: sanitizeDealsCategory(state?.cat, options),
-    persona: sanitizeDealsPersona(state?.persona),
-    saleMode: sanitizeDealsSaleMode(state?.saleMode),
-    sort: sanitizeDealsSort(state?.sort),
-    q: sanitizeDealsSearchQuery(state?.q),
-    page: sanitizeDealsPage(state?.page, options?.maxPage),
+    cat: sanitizeDealsCategory(
+      safeState ? ownProp(safeState, 'cat') : undefined,
+      validCategories
+    ),
+    persona: sanitizeDealsPersona(
+      safeState ? ownProp(safeState, 'persona') : undefined
+    ),
+    saleMode: sanitizeDealsSaleMode(
+      safeState ? ownProp(safeState, 'saleMode') : undefined
+    ),
+    sort: sanitizeDealsSort(safeState ? ownProp(safeState, 'sort') : undefined),
+    q: sanitizeDealsSearchQuery(
+      safeState ? ownProp(safeState, 'q') : undefined
+    ),
+    page: sanitizeDealsPage(
+      safeState ? ownProp(safeState, 'page') : undefined,
+      maxPage
+    ),
   };
 }
 
@@ -306,8 +628,13 @@ export function isDefaultDealsUrlState(
  * `/deals` filter parameter.
  */
 export function hasDealsUrlParams(search: DealsSearchInput): boolean {
-  const params = toSearchParams(search);
-  return DEALS_URL_PARAM_KEYS.some((key) => params.has(key));
+  const params = toFirstParamMap(search);
+  for (let i = 0; i < DEALS_URL_PARAM_KEYS.length; i += 1) {
+    if (params.has(DEALS_URL_PARAM_KEYS[i]!)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -320,27 +647,27 @@ export function mergeDealsSearchParams(
   options?: ParseDealsUrlOptions
 ): URLSearchParams {
   const params = toSearchParams(currentSearch);
-  for (const key of DEALS_URL_PARAM_KEYS) {
-    params.delete(key);
+  for (let i = 0; i < DEALS_URL_PARAM_KEYS.length; i += 1) {
+    URLSearchParams.prototype.delete.call(params, DEALS_URL_PARAM_KEYS[i]!);
   }
   const clean = normalizeDealsUrlState(state, options);
   if (clean.cat !== DEFAULT_DEALS_CATEGORY) {
-    params.set('cat', clean.cat);
+    URLSearchParams.prototype.set.call(params, 'cat', clean.cat);
   }
   if (clean.persona !== DEFAULT_DEALS_PERSONA) {
-    params.set('persona', clean.persona);
+    URLSearchParams.prototype.set.call(params, 'persona', clean.persona);
   }
   if (clean.saleMode !== DEFAULT_DEALS_SALE_MODE) {
-    params.set('saleMode', clean.saleMode);
+    URLSearchParams.prototype.set.call(params, 'saleMode', clean.saleMode);
   }
   if (clean.sort !== DEFAULT_DEALS_SORT) {
-    params.set('sort', clean.sort);
+    URLSearchParams.prototype.set.call(params, 'sort', clean.sort);
   }
   if (clean.q) {
-    params.set('q', clean.q);
+    URLSearchParams.prototype.set.call(params, 'q', clean.q);
   }
   if (clean.page > 1) {
-    params.set('page', String(clean.page));
+    URLSearchParams.prototype.set.call(params, 'page', String(clean.page));
   }
   return params;
 }
@@ -353,17 +680,25 @@ export function buildDealsUrlHref(
   state: Partial<DealsUrlState>,
   options?: BuildDealsUrlOptions
 ): string {
-  const basePath =
-    typeof options?.basePath === 'string' && options.basePath
-      ? options.basePath
-      : '/deals';
-  const hash = typeof options?.hash === 'string' ? options.hash : '';
-  const nextParams = mergeDealsSearchParams(
-    options?.currentSearch,
-    state,
-    options
-  );
-  const qs = nextParams.toString();
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawBasePath = safeOptions
+    ? ownProp(safeOptions, 'basePath')
+    : undefined;
+  const cleanBasePath =
+    typeof rawBasePath === 'string' && !HAS_LONE_SURROGATE_RE.test(rawBasePath)
+      ? rawBasePath.replace(CONTROL_CHAR_RE, '').trim()
+      : '';
+  const basePath = cleanBasePath || '/deals';
+  const rawHash = safeOptions ? ownProp(safeOptions, 'hash') : undefined;
+  const hash =
+    typeof rawHash === 'string' && !HAS_LONE_SURROGATE_RE.test(rawHash)
+      ? rawHash.replace(CONTROL_CHAR_RE, '').trim()
+      : '';
+  const currentSearch = safeOptions
+    ? (ownProp(safeOptions, 'currentSearch') as DealsSearchInput)
+    : undefined;
+  const nextParams = mergeDealsSearchParams(currentSearch, state, options);
+  const qs = URLSearchParams.prototype.toString.call(nextParams);
   return `${basePath}${qs ? `?${qs}` : ''}${hash}`;
 }
 
@@ -378,21 +713,54 @@ export function syncDealsHistory(
   options?: ParseDealsUrlOptions
 ): boolean {
   if (
-    !hasDealsUrlParams(locationLike.search) &&
-    isDefaultDealsUrlState(state)
+    locationLike === null ||
+    typeof locationLike !== 'object' ||
+    safeIsArray(locationLike) ||
+    historyLike === null ||
+    typeof historyLike !== 'object' ||
+    safeIsArray(historyLike)
   ) {
     return false;
   }
-  const currentHref = `${locationLike.pathname}${locationLike.search}${locationLike.hash}`;
+  const pathname = readObjectOrHostProp(locationLike, 'pathname');
+  const search = readObjectOrHostProp(locationLike, 'search');
+  const hash = readObjectOrHostProp(locationLike, 'hash');
+  if (
+    typeof pathname !== 'string' ||
+    typeof search !== 'string' ||
+    typeof hash !== 'string'
+  ) {
+    return false;
+  }
+  const replaceState = readObjectOrHostProp(historyLike, 'replaceState');
+  if (typeof replaceState !== 'function') {
+    return false;
+  }
+  if (!hasDealsUrlParams(search) && isDefaultDealsUrlState(state)) {
+    return false;
+  }
+  const currentHref = `${pathname}${search}${hash}`;
+  const { validCategories, maxPage } = readParseOptions(options);
   const nextHref = buildDealsUrlHref(state, {
-    basePath: locationLike.pathname,
-    currentSearch: locationLike.search,
-    hash: locationLike.hash,
-    ...options,
+    basePath: pathname,
+    currentSearch: search,
+    hash,
+    validCategories: validCategories as ParseDealsUrlOptions['validCategories'],
+    maxPage: maxPage as ParseDealsUrlOptions['maxPage'],
   });
   if (nextHref === currentHref) {
     return false;
   }
-  historyLike.replaceState(historyLike.state, '', nextHref);
-  return true;
+  const historyState = readObjectOrHostProp(historyLike, 'state');
+  try {
+    (replaceState as DealsHistoryLike['replaceState']).call(
+      historyLike,
+      historyState,
+      '',
+      nextHref
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -788,6 +788,19 @@ async function runEntityMatcherSuite() {
   assert.deepEqual(deadImageRow?.images, ['https://cdn.example/live-2.png']);
   assert.equal(deadImageRow?.thumbnail, 'https://cdn.example/live-2.png');
 
+  // DOS/Rate#3061: a candidate with 30 pictures and one dead keeps the other 29 (none dropped unprobed).
+  const manyDb = createMockSupabase();
+  const manyMatcher = new EntityMatcher(manyDb.client, offlineEnricher, {
+    imageProbe: async url => (url.endsWith('/p3.png') ? 'dead' : 'ok'),
+  });
+  const thirty = Array.from({ length: 30 }, (_, i) => `https://cdn.example/p${i}.png`);
+  await manyMatcher.resolveOrCreateMasterProduct({ ...s24New, images: thirty });
+  const manyRow = manyDb.capturedUpserts[0]?.payload;
+  assert.deepEqual(
+    manyRow?.images,
+    thirty.filter(u => !u.endsWith('/p3.png'))
+  );
+
   let updatedRow821: Record<string, unknown> | undefined;
   let forwardedParams821: Record<string, unknown> | undefined;
   const enrichDb821 = {

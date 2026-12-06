@@ -10,7 +10,12 @@
  * and discontinued listings at their last price, so computing from it showed
  * a lower price and more sellers than every other page.
  */
-import { isObservationStale, plausibleMinPrice } from '@repo/shared-data/rules';
+import {
+  IMPLAUSIBLY_LOW_RATIO,
+  MIN_OFFERS_FOR_OUTLIER,
+  isObservationStale,
+  plausibleMinPrice,
+} from '@repo/shared-data/rules';
 import { MAX_VALID_VND_PRICE } from './rate-domain-core';
 
 export interface ProductMarketStats {
@@ -25,14 +30,166 @@ export interface ProductMarketStats {
 /** Listing states rate.products.availability can hold. */
 export type OfferAvailability = 'in_stock' | 'out_of_stock' | 'discontinued';
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const NON_DECIMAL_RADIX_RE = /^[+-]?0[xbo]/i;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function readDenseOwnArray(raw: unknown): unknown[] {
+  if (!safeIsArray(raw)) return [];
+  let length: number;
+  try {
+    length = raw.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(length) || length <= 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return [];
+  }
+  const items: unknown[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(items, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return items;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function readSafeString(raw: unknown): string | null {
+  return typeof raw === 'string' && !HAS_LONE_SURROGATE_RE.test(raw)
+    ? raw
+    : null;
+}
+
+function parseStrictFiniteNumber(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : NaN;
+  }
+  if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return NaN;
+    const trimmed = raw.trim();
+    if (
+      trimmed === '' ||
+      trimmed.length > 32 ||
+      NON_DECIMAL_RADIX_RE.test(trimmed)
+    ) {
+      return NaN;
+    }
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? normalizeZero(n) : NaN;
+  }
+  return NaN;
+}
+
 function toStoredPrice(raw: unknown): number {
-  const n =
-    typeof raw === 'number'
-      ? raw
-      : typeof raw === 'string' && raw.trim() !== ''
-        ? Number(raw.trim())
-        : NaN;
+  const n = parseStrictFiniteNumber(raw);
   return Number.isFinite(n) && n > 0 && n <= MAX_VALID_VND_PRICE ? n : 0;
+}
+
+function fallbackPlausibleMinPrice(prices: readonly number[]): number {
+  const sorted: number[] = [];
+  for (let i = 0; i < prices.length; i += 1) {
+    const p = prices[i]!;
+    if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
+      appendItem(sorted, p);
+    }
+  }
+  const m = sorted.length;
+  if (m === 0) return 0;
+  sorted.sort((a, b) => a - b);
+  if (m < MIN_OFFERS_FOR_OUTLIER) {
+    return normalizeZero(sorted[0]!);
+  }
+  const lowerMedianIndex = Math.floor((m - 2) / 2);
+  for (let k = 0; k < m; k += 1) {
+    const reference =
+      sorted[lowerMedianIndex < k ? lowerMedianIndex : lowerMedianIndex + 1]!;
+    if (sorted[k]! >= reference * IMPLAUSIBLY_LOW_RATIO) {
+      return normalizeZero(sorted[k]!);
+    }
+  }
+  return 0;
+}
+
+function resolvePlausibleMinPrice(
+  currentForMin: readonly { price_current: number }[],
+  currentPrices: readonly number[]
+): number {
+  let rawMin: number;
+  try {
+    rawMin = plausibleMinPrice(0, currentForMin);
+  } catch {
+    rawMin = fallbackPlausibleMinPrice(currentPrices);
+  }
+  return typeof rawMin === 'number' &&
+    Number.isFinite(rawMin) &&
+    rawMin > 0 &&
+    rawMin <= MAX_VALID_VND_PRICE
+    ? normalizeZero(rawMin)
+    : 0;
 }
 
 export function productMarketStats(
@@ -42,9 +199,12 @@ export function productMarketStats(
     merchant_count?: unknown;
   } | null
 ): ProductMarketStats {
-  const minPrice = toStoredPrice(product?.min_price);
-  const storedMax = toStoredPrice(product?.max_price);
-  const rawCount = Number(product?.merchant_count);
+  if (!isPlainRecord(product)) {
+    return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  }
+  const minPrice = toStoredPrice(ownProp(product, 'min_price'));
+  const storedMax = toStoredPrice(ownProp(product, 'max_price'));
+  const rawCount = parseStrictFiniteNumber(ownProp(product, 'merchant_count'));
   // A stored price has at least one seller, even with a stale or null count.
   const sellerCount =
     minPrice > 0
@@ -53,9 +213,9 @@ export function productMarketStats(
         : 1
       : 0;
   return {
-    minPrice,
-    maxPrice: minPrice > 0 ? Math.max(minPrice, storedMax) : 0,
-    sellerCount,
+    minPrice: normalizeZero(minPrice),
+    maxPrice: minPrice > 0 ? normalizeZero(Math.max(minPrice, storedMax)) : 0,
+    sellerCount: normalizeZero(sellerCount),
   };
 }
 
@@ -68,10 +228,8 @@ export function productMarketStats(
 export function isOfferUnavailable(offer: {
   availability?: OfferAvailability | null;
 }): boolean {
-  return (
-    offer?.availability === 'out_of_stock' ||
-    offer?.availability === 'discontinued'
-  );
+  const availability = ownProp(offer, 'availability');
+  return availability === 'out_of_stock' || availability === 'discontinued';
 }
 
 export function toOfferAvailability(raw: unknown): OfferAvailability | null {
@@ -100,10 +258,17 @@ export function isOfferStale(
   offer: OfferFreshnessInput,
   now: number = Date.now()
 ): boolean {
-  return (
-    !isOfferUnavailable(offer) &&
-    isObservationStale(offer?.observed_at, offer?.platform, now)
-  );
+  if (
+    !isPlainRecord(offer) ||
+    typeof now !== 'number' ||
+    !Number.isFinite(now)
+  ) {
+    return false;
+  }
+  if (isOfferUnavailable(offer)) return false;
+  const observedAt = readSafeString(ownProp(offer, 'observed_at'));
+  const platform = readSafeString(ownProp(offer, 'platform'));
+  return isObservationStale(observedAt, platform, now);
 }
 
 /** In stock and recently observed: the offers the min price, seller count and best price count. */
@@ -111,6 +276,7 @@ export function isOfferCurrent(
   offer: OfferFreshnessInput,
   now: number = Date.now()
 ): boolean {
+  if (!isPlainRecord(offer)) return false;
   return !isOfferUnavailable(offer) && !isOfferStale(offer, now);
 }
 
@@ -130,20 +296,52 @@ export function freshMarketStats(
   })[],
   now: number = Date.now()
 ): ProductMarketStats {
-  if (!offers.some((o) => isOfferStale(o, now))) return stored;
-  const current = offers.filter(
-    (o) => isOfferCurrent(o, now) && toStoredPrice(o.price_current) > 0
-  );
-  const prices = current.map((o) => toStoredPrice(o.price_current));
-  if (prices.length === 0) return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
-  const minPrice = plausibleMinPrice(0, current);
+  const fallbackStored: ProductMarketStats = isPlainRecord(stored)
+    ? stored
+    : { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  const denseOffers = readDenseOwnArray(offers);
+  let hasStale = false;
+  for (let i = 0; i < denseOffers.length; i += 1) {
+    const candidate = denseOffers[i];
+    if (isPlainRecord(candidate) && isOfferStale(candidate, now)) {
+      hasStale = true;
+      break;
+    }
+  }
+  if (!hasStale) return fallbackStored;
+
+  const currentForMin: { price_current: number }[] = [];
+  const currentPrices: number[] = [];
+  const merchants = new Set<string>();
+  for (let i = 0; i < denseOffers.length; i += 1) {
+    const candidate = denseOffers[i];
+    if (!isPlainRecord(candidate) || !isOfferCurrent(candidate, now)) {
+      continue;
+    }
+    const price = toStoredPrice(ownProp(candidate, 'price_current'));
+    if (price <= 0) continue;
+    const idx = currentForMin.length;
+    appendItem(currentForMin, { price_current: price });
+    appendItem(currentPrices, price);
+    const merchant = ownProp(candidate, 'merchant');
+    const merchantId = readSafeString(
+      isPlainRecord(merchant) ? ownProp(merchant, 'id') : undefined
+    );
+    merchants.add(merchantId ?? `offer:${idx}`);
+  }
+  if (currentPrices.length === 0) {
+    return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
+  }
+  const minPrice = resolvePlausibleMinPrice(currentForMin, currentPrices);
   if (minPrice <= 0) return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
-  const merchants = new Set(
-    current.map((o, i) => o.merchant?.id ?? `offer:${i}`)
-  );
+  let maxPrice = minPrice;
+  for (let i = 0; i < currentPrices.length; i += 1) {
+    const price = currentPrices[i]!;
+    if (price > maxPrice) maxPrice = price;
+  }
   return {
     minPrice,
-    maxPrice: Math.max(minPrice, ...prices),
+    maxPrice: normalizeZero(maxPrice),
     sellerCount: merchants.size,
   };
 }

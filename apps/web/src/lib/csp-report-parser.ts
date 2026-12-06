@@ -10,13 +10,94 @@ export const MAX_CSP_BATCH_ENTRIES = 20;
 
 const MAX_DIRECTIVE_LENGTH = 60;
 const MAX_LINE_NUMBER = 10_000_000;
+const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSIGNED_INT_RE = /^\d+$/;
+// Unpaired UTF-16 surrogate halves (rejected by strict JSON/PostgreSQL serializers).
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
+  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = item;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(list, list.length, desc);
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function sanitizeDirective(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  const cleaned = value.replace(LONE_SURROGATE_RE, '');
+  if (cleaned.length === 0) return '';
+  return clipCodePoints(cleaned, MAX_DIRECTIVE_LENGTH);
 }
 
 function readOwnDirective(
@@ -24,13 +105,13 @@ function readOwnDirective(
   primaryKey: string,
   fallbackKey: string
 ): string {
-  const primary = ownProp(record, primaryKey);
-  if (typeof primary === 'string' && primary.length > 0) {
-    return primary.slice(0, MAX_DIRECTIVE_LENGTH);
+  const primary = sanitizeDirective(ownProp(record, primaryKey));
+  if (primary.length > 0) {
+    return primary;
   }
-  const fallback = ownProp(record, fallbackKey);
-  if (typeof fallback === 'string' && fallback.length > 0) {
-    return fallback.slice(0, MAX_DIRECTIVE_LENGTH);
+  const fallback = sanitizeDirective(ownProp(record, fallbackKey));
+  if (fallback.length > 0) {
+    return fallback;
   }
   return '';
 }
@@ -42,18 +123,19 @@ function readOwnDirective(
 export function sanitizeCspShortUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const clean = value
-    .replace(/\p{Cc}+/gu, ' ')
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHAR_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return undefined;
   try {
     const url = new URL(clean);
     if (url.protocol === 'http:' || url.protocol === 'https:') {
-      return `${url.origin}${url.pathname}`.slice(0, 200);
+      return clipCodePoints(`${url.origin}${url.pathname}`, 200);
     }
-    return clean.slice(0, 40);
+    return clipCodePoints(clean, 40);
   } catch {
-    return clean.slice(0, 40);
+    return clipCodePoints(clean, 40);
   }
 }
 
@@ -65,7 +147,11 @@ export function parsePositiveSafeLine(value: unknown): number | undefined {
   let n: number;
   if (typeof value === 'number') {
     n = value;
-  } else if (typeof value === 'string' && /^\d+$/.test(value)) {
+  } else if (
+    typeof value === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    UNSIGNED_INT_RE.test(value)
+  ) {
     n = Number(value);
   } else {
     return undefined;
@@ -108,21 +194,48 @@ function fromReportingApi(body: Record<string, unknown>): CspViolation {
  * API batch array or a legacy `csp-report` envelope.
  */
 export function parseCspViolations(parsed: unknown): CspViolation[] {
-  if (Array.isArray(parsed)) {
+  if (safeIsArray(parsed)) {
+    let length: number;
+    try {
+      length = parsed.length;
+    } catch {
+      return [];
+    }
+    if (!Number.isSafeInteger(length) || length <= 0) return [];
+    let keys: string[];
+    try {
+      keys = Object.keys(parsed);
+    } catch {
+      return [];
+    }
     const out: CspViolation[] = [];
-    for (const entry of parsed.slice(0, MAX_CSP_BATCH_ENTRIES)) {
+    let inspected = 0;
+    for (let i = 0; i < keys.length; i += 1) {
+      if (inspected >= MAX_CSP_BATCH_ENTRIES) break;
+      const key = keys[i]!;
+      if (!isArrayIndexKey(key, length)) continue;
+      inspected += 1;
+      let entry: unknown;
+      try {
+        if (!Object.hasOwn(parsed, key)) continue;
+        entry = parsed[Number(key)];
+      } catch {
+        continue;
+      }
       if (!isPlainRecord(entry)) continue;
       if (ownProp(entry, 'type') !== 'csp-violation') continue;
       const body = ownProp(entry, 'body');
       if (!isPlainRecord(body)) continue;
-      out.push(fromReportingApi(body));
+      appendItem(out, fromReportingApi(body));
     }
     return out;
   }
   if (isPlainRecord(parsed)) {
     const report = ownProp(parsed, 'csp-report');
     if (isPlainRecord(report)) {
-      return [fromLegacy(report)];
+      const out: CspViolation[] = [];
+      appendItem(out, fromLegacy(report));
+      return out;
     }
   }
   return [];
