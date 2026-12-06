@@ -11,6 +11,7 @@ import {
   BsTrophy,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { getCrossPlatformDealRadar } from '@/server/rate';
 import {
   DEFAULT_LEADERBOARD_CATEGORY,
@@ -202,13 +203,13 @@ export default async function LeaderboardPage({ params }: PageProps) {
               >
                 <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                   <li>
-                    <Link
+                    <IntentLink
                       href="/"
                       data-slot="link"
                       className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
                     >
                       {copy.home}
-                    </Link>
+                    </IntentLink>
                   </li>
                   <li aria-hidden="true" className="text-fg-muted">
                     /
