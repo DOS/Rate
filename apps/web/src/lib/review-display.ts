@@ -18,9 +18,33 @@ import {
 
 // The formula as the analyzer writes it, kind or not (cached rows).
 const FORMULA_RE = /^A=[\d.]+ · B=[\d.]+ /;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const CRITERION_KEY_RE = /^[a-z][a-z_]{1,31}$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CTRL_CHARS_RE = /\p{Cc}+/gu;
+const CTRL_CHARS_EXCEPT_LF_RE = /[^\P{Cc}\n]+/gu;
+const WHITESPACE_RUN_RE = /\s+/g;
+const CRLF_OR_CR_RE = /\r\n?/g;
+const CS_DECIMAL_DOT_RE = /(\d)\.(\d)/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const MAX_MERGED_REVIEWS = 10_000;
+const MAX_REVIEW_IMAGES = 100;
+const MAX_WRITER_POINT_ROWS = 2_000;
+const MAX_CRITERION_BUCKETS = 100;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 export type ReviewBadgeKind = ReviewFlagCategory | 'pending';
 
-const VALID_REVIEW_FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
+const VALID_REVIEW_FLAG_CATEGORIES: ReadonlySet<ReviewFlagCategory> = new Set([
   'authentic',
   'low_value_coin_spam',
   'seeding_fake',
@@ -28,31 +52,174 @@ const VALID_REVIEW_FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
   'review_bombing',
 ]);
 
+const VALID_VOTE_TYPES: ReadonlySet<'up' | 'down' | 'report' | 'clear'> =
+  new Set(['up', 'down', 'report', 'clear']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItemsBounded(raw: unknown, maxItems: number): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw) || maxItems <= 0) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function copySafePlainRecord(
+  source: Record<string, unknown>
+): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return copy;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(source, key)) continue;
+      setOwnProperty(copy, key, source[key]);
+    } catch {
+      // Ignore throwing getters on individual properties.
+    }
+  }
+  return copy;
+}
+
+function countSafeOwnKeys(source: Record<string, unknown>): number {
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return 0;
+  }
+  let count = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!UNSAFE_KEYS.has(key)) count += 1;
+  }
+  return count;
+}
+
 function parseDecimalReviewNumber(raw: unknown): number {
-  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : Number.NaN;
+  }
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+    const cleaned = sanitizeLoneSurrogates(raw)
+      .replace(CTRL_CHARS_RE, '')
+      .trim();
+    if (!cleaned || cleaned.length > 32 || RADIX_PREFIX_RE.test(cleaned)) {
       return Number.NaN;
     }
-    return Number(cleaned);
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
   }
   return Number.NaN;
 }
 
 export function isPendingReview(review: Pick<ReviewItem, 'verdict'>): boolean {
-  return (
-    Boolean(review && typeof review === 'object') &&
-    review.verdict === 'unanalyzed'
-  );
+  return ownProp(review, 'verdict') === 'unanalyzed';
 }
 
 export function reviewBadgeKind(
   review: Pick<ReviewItem, 'verdict' | 'flag_category'>
 ): ReviewBadgeKind {
-  if (!review || typeof review !== 'object') return 'authentic';
+  if (!isPlainRecord(review)) return 'authentic';
   if (isPendingReview(review)) return 'pending';
-  const rawCat = review.flag_category;
+  const rawCat = ownProp(review, 'flag_category');
   return typeof rawCat === 'string' &&
     VALID_REVIEW_FLAG_CATEGORIES.has(rawCat as ReviewFlagCategory)
     ? (rawCat as ReviewFlagCategory)
@@ -66,10 +233,13 @@ export function isFilteredOutReview(
     'verdict' | 'include_in_rating' | 'helpfulness_weight'
   >
 ): boolean {
-  if (!review || typeof review !== 'object') return false;
+  if (!isPlainRecord(review)) return false;
   if (isPendingReview(review)) return false;
-  const weight = parseDecimalReviewNumber(review.helpfulness_weight);
-  return !review.include_in_rating || !Number.isFinite(weight) || weight <= 0;
+  const includeInRating = ownProp(review, 'include_in_rating');
+  const weight = parseDecimalReviewNumber(
+    ownProp(review, 'helpfulness_weight')
+  );
+  return !includeInRating || !Number.isFinite(weight) || weight <= 0;
 }
 
 export type SponsorshipBadgeKey =
@@ -78,14 +248,12 @@ export type SponsorshipBadgeKey =
   | 'sponsorshipBadgeIncentivized'
   | 'sponsorshipBadgeAffiliate';
 
-const SPONSORSHIP_BADGE_KEYS: Partial<
-  Record<ReviewIndependenceAxis, SponsorshipBadgeKey>
-> = {
-  sponsored_balanced: 'sponsorshipBadgeSponsoredBalanced',
-  sponsored_promo: 'sponsorshipBadgeSponsoredPromo',
-  incentivized: 'sponsorshipBadgeIncentivized',
-  affiliate: 'sponsorshipBadgeAffiliate',
-};
+const SPONSORSHIP_BADGE_KEY_MAP = new Map<string, SponsorshipBadgeKey>([
+  ['sponsored_balanced', 'sponsorshipBadgeSponsoredBalanced'],
+  ['sponsored_promo', 'sponsorshipBadgeSponsoredPromo'],
+  ['incentivized', 'sponsorshipBadgeIncentivized'],
+  ['affiliate', 'sponsorshipBadgeAffiliate'],
+]);
 
 /**
  * Localized message key for the disclosure badge of a review. Mirrors the
@@ -95,13 +263,10 @@ const SPONSORSHIP_BADGE_KEYS: Partial<
 export function sponsorshipBadgeKey(
   independence: ReviewIndependenceAxis
 ): SponsorshipBadgeKey | null {
-  if (
-    typeof independence !== 'string' ||
-    !Object.hasOwn(SPONSORSHIP_BADGE_KEYS, independence)
-  ) {
+  if (typeof independence !== 'string') {
     return null;
   }
-  return SPONSORSHIP_BADGE_KEYS[independence] ?? null;
+  return SPONSORSHIP_BADGE_KEY_MAP.get(independence) ?? null;
 }
 
 type WeightExplanationKey =
@@ -114,19 +279,16 @@ type WeightExplanationKey =
   | 'weightExplanationPlatformLabel'
   | 'weightExplanationLowEffort';
 
-const WEIGHT_EXPLANATION_KEYS: Record<
-  Exclude<ReviewWeightExplanationKind, 'formula'>,
-  WeightExplanationKey
-> = {
-  shipping_only: 'weightExplanationShippingOnly',
-  filler: 'weightExplanationFiller',
-  sabotage: 'weightExplanationSabotage',
-  bombing: 'weightExplanationBombing',
-  seeding: 'weightExplanationSeeding',
-  stars_only: 'weightExplanationStarsOnly',
-  platform_label: 'weightExplanationPlatformLabel',
-  low_effort: 'weightExplanationLowEffort',
-};
+const WEIGHT_EXPLANATION_KEY_MAP = new Map<string, WeightExplanationKey>([
+  ['shipping_only', 'weightExplanationShippingOnly'],
+  ['filler', 'weightExplanationFiller'],
+  ['sabotage', 'weightExplanationSabotage'],
+  ['bombing', 'weightExplanationBombing'],
+  ['seeding', 'weightExplanationSeeding'],
+  ['stars_only', 'weightExplanationStarsOnly'],
+  ['platform_label', 'weightExplanationPlatformLabel'],
+  ['low_effort', 'weightExplanationLowEffort'],
+]);
 
 export type WeightExplanationCopy =
   { key: WeightExplanationKey; values: { weight: string } } | { text: string };
@@ -142,39 +304,52 @@ export function weightExplanationCopy(
   },
   locale?: string | null
 ): WeightExplanationCopy {
-  if (!breakdown || typeof breakdown !== 'object') return { text: '' };
-  const kind = breakdown.explanationKind;
-  if (
-    !kind ||
-    kind === 'formula' ||
-    !Object.hasOwn(WEIGHT_EXPLANATION_KEYS, kind)
-  ) {
+  const safeLocale = typeof locale === 'string' ? locale : null;
+  if (!isPlainRecord(breakdown)) {
+    const empty = {} as { text: string };
+    setOwnProperty(empty, 'text', '');
+    return empty;
+  }
+  const kind = ownProp(breakdown, 'explanationKind');
+  const mappedKey =
+    typeof kind === 'string' && kind !== 'formula'
+      ? WEIGHT_EXPLANATION_KEY_MAP.get(kind)
+      : undefined;
+  if (!mappedKey) {
+    const rawExplanation = ownProp(breakdown, 'explanationVi');
     const cleanText =
-      typeof breakdown.explanationVi === 'string'
-        ? breakdown.explanationVi
-            .replace(/\p{Cc}+/gu, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 300)
+      typeof rawExplanation === 'string'
+        ? sanitizeLoneSurrogates(
+            sanitizeLoneSurrogates(rawExplanation)
+              .replace(CTRL_CHARS_RE, ' ')
+              .replace(WHITESPACE_RUN_RE, ' ')
+              .trim()
+              .slice(0, 300)
+          ).trim()
         : '';
     // The 6-factor formula ("A=1 · C=1.2 -> 1.20x") is notation, not
     // words: on cs its decimals take the comma (DOS/Rate#1411).
-    return {
-      text:
-        toFormatLocale(locale) === 'cs' &&
+    const out = {} as { text: string };
+    setOwnProperty(
+      out,
+      'text',
+      toFormatLocale(safeLocale) === 'cs' &&
         (kind === 'formula' || FORMULA_RE.test(cleanText))
-          ? cleanText.replace(/(\d)\.(\d)/g, '$1,$2')
-          : cleanText,
-    };
+        ? cleanText.replace(CS_DECIMAL_DOT_RE, '$1,$2')
+        : cleanText
+    );
+    return out;
   }
-  const rawWeight = parseDecimalReviewNumber(breakdown.weight);
+  const rawWeight = parseDecimalReviewNumber(ownProp(breakdown, 'weight'));
   const safeWeight = Number.isFinite(rawWeight)
-    ? Math.max(0, Math.min(10, rawWeight))
+    ? normalizeZero(Math.max(0, Math.min(10, rawWeight)))
     : 0;
-  return {
-    key: WEIGHT_EXPLANATION_KEYS[kind],
-    values: { weight: formatDecimal(safeWeight, locale, 2) },
-  };
+  const values = {} as { weight: string };
+  setOwnProperty(values, 'weight', formatDecimal(safeWeight, safeLocale, 2));
+  const out = {} as { key: WeightExplanationKey; values: { weight: string } };
+  setOwnProperty(out, 'key', mappedKey);
+  setOwnProperty(out, 'values', values);
+  return out;
 }
 
 export type BlendNoteKey =
@@ -184,20 +359,20 @@ export type BlendNoteKey =
   | 'blendNoteExpertOnly'
   | 'blendNoteInsufficientData';
 
-const BLEND_NOTE_KEYS: Record<CombinedDualScoreBlendMode, BlendNoteKey> = {
-  blended: 'blendNoteBlended',
-  separate_low_confidence: 'blendNoteSeparateLowConfidence',
-  user_only: 'blendNoteUserOnly',
-  expert_only: 'blendNoteExpertOnly',
-  insufficient_data: 'blendNoteInsufficientData',
-};
+const BLEND_NOTE_KEY_MAP = new Map<string, BlendNoteKey>([
+  ['blended', 'blendNoteBlended'],
+  ['separate_low_confidence', 'blendNoteSeparateLowConfidence'],
+  ['user_only', 'blendNoteUserOnly'],
+  ['expert_only', 'blendNoteExpertOnly'],
+  ['insufficient_data', 'blendNoteInsufficientData'],
+]);
 
 /** Localized key for the `blendFormulaNoteVi` case `computeCombinedDualScore` picked. */
 export function blendNoteKey(mode: CombinedDualScoreBlendMode): BlendNoteKey {
-  if (typeof mode !== 'string' || !Object.hasOwn(BLEND_NOTE_KEYS, mode)) {
+  if (typeof mode !== 'string') {
     return 'blendNoteInsufficientData';
   }
-  return BLEND_NOTE_KEYS[mode];
+  return BLEND_NOTE_KEY_MAP.get(mode) ?? 'blendNoteInsufficientData';
 }
 
 export type SubmitErrorKey =
@@ -212,6 +387,20 @@ export type SubmitErrorKey =
   | 'errSubmitFailed'
   | 'errEditFailed'
   | 'errDeleteFailed';
+
+const VALID_SUBMIT_ERROR_KEYS: ReadonlySet<SubmitErrorKey> = new Set([
+  'errLoginRequired',
+  'errRealAccountRequired',
+  'errDuplicateReview',
+  'errRateLimited',
+  'errInvalidReview',
+  'errNoLinkedListing',
+  'errReviewNotFound',
+  'v2ErrInvalid',
+  'errSubmitFailed',
+  'errEditFailed',
+  'errDeleteFailed',
+]);
 
 const SUBMIT_ERROR_KEYS = new Map<string, SubmitErrorKey>([
   ['AUTH_REQUIRED', 'errLoginRequired'],
@@ -239,12 +428,18 @@ export function submitErrorKey(
   code: unknown,
   fallbackKey: SubmitErrorKey = 'errSubmitFailed'
 ): SubmitErrorKey {
-  if (typeof code !== 'string') return fallbackKey;
-  const normalized = code
-    .replace(/\p{Cc}+/gu, '')
+  const safeFallback: SubmitErrorKey =
+    typeof fallbackKey === 'string' &&
+    VALID_SUBMIT_ERROR_KEYS.has(fallbackKey as SubmitErrorKey)
+      ? fallbackKey
+      : 'errSubmitFailed';
+  if (typeof code !== 'string') return safeFallback;
+  const normalized = sanitizeLoneSurrogates(code)
+    .replace(CTRL_CHARS_RE, '')
     .trim()
     .toUpperCase();
-  return SUBMIT_ERROR_KEYS.get(normalized) ?? fallbackKey;
+  if (!normalized || normalized.length > 64) return safeFallback;
+  return SUBMIT_ERROR_KEYS.get(normalized) ?? safeFallback;
 }
 
 /**
@@ -257,36 +452,71 @@ export function mergeEditedReview(
   prev: ReviewItem,
   updated: ReviewItem
 ): ReviewItem {
-  const merged: ReviewItem = {
-    ...updated,
-    upvotes: prev.upvotes,
-    downvotes: prev.downvotes,
-    report_count: prev.report_count,
-    images:
-      updated.images && updated.images.length > 0
-        ? updated.images
-        : prev.images,
-    ...(updated.seller_reply !== undefined
-      ? { seller_reply: updated.seller_reply }
-      : prev.seller_reply !== undefined
-        ? { seller_reply: prev.seller_reply }
-        : {}),
-    ...(updated.seller_reply_at !== undefined
-      ? { seller_reply_at: updated.seller_reply_at }
-      : prev.seller_reply_at !== undefined
-        ? { seller_reply_at: prev.seller_reply_at }
-        : {}),
-  };
+  const prevPlain = isPlainRecord(prev) ? prev : null;
+  const updatedPlain = isPlainRecord(updated) ? updated : null;
+  const merged = updatedPlain
+    ? copySafePlainRecord(updatedPlain)
+    : prevPlain
+      ? copySafePlainRecord(prevPlain)
+      : {};
 
-  if (updated.writer_criterion_points !== undefined) {
-    if (Object.keys(updated.writer_criterion_points).length === 0) {
-      delete merged.writer_criterion_points;
-    }
-  } else if (prev.writer_criterion_points !== undefined) {
-    merged.writer_criterion_points = prev.writer_criterion_points;
+  setOwnProperty(merged, 'upvotes', ownProp(prevPlain, 'upvotes'));
+  setOwnProperty(merged, 'downvotes', ownProp(prevPlain, 'downvotes'));
+  setOwnProperty(merged, 'report_count', ownProp(prevPlain, 'report_count'));
+
+  const updatedImagesRaw = ownProp(updatedPlain, 'images');
+  const updatedImages = safeIsArray(updatedImagesRaw)
+    ? readOwnArrayItemsBounded(updatedImagesRaw, MAX_REVIEW_IMAGES)
+    : [];
+  const prevImagesRaw = ownProp(prevPlain, 'images');
+  const resolvedImages =
+    updatedImages.length > 0
+      ? updatedImages
+      : safeIsArray(prevImagesRaw)
+        ? readOwnArrayItemsBounded(prevImagesRaw, MAX_REVIEW_IMAGES)
+        : prevImagesRaw;
+  setOwnProperty(merged, 'images', resolvedImages);
+
+  const updatedSellerReply = ownProp(updatedPlain, 'seller_reply');
+  const prevSellerReply = ownProp(prevPlain, 'seller_reply');
+  if (updatedSellerReply !== undefined) {
+    setOwnProperty(merged, 'seller_reply', updatedSellerReply);
+  } else if (prevSellerReply !== undefined) {
+    setOwnProperty(merged, 'seller_reply', prevSellerReply);
   }
 
-  return merged;
+  const updatedSellerReplyAt = ownProp(updatedPlain, 'seller_reply_at');
+  const prevSellerReplyAt = ownProp(prevPlain, 'seller_reply_at');
+  if (updatedSellerReplyAt !== undefined) {
+    setOwnProperty(merged, 'seller_reply_at', updatedSellerReplyAt);
+  } else if (prevSellerReplyAt !== undefined) {
+    setOwnProperty(merged, 'seller_reply_at', prevSellerReplyAt);
+  }
+
+  const updatedPoints = ownProp(updatedPlain, 'writer_criterion_points');
+  const prevPoints = ownProp(prevPlain, 'writer_criterion_points');
+  if (updatedPoints !== undefined) {
+    if (
+      !isPlainRecord(updatedPoints) ||
+      countSafeOwnKeys(updatedPoints) === 0
+    ) {
+      delete merged.writer_criterion_points;
+    } else {
+      setOwnProperty(
+        merged,
+        'writer_criterion_points',
+        copySafePlainRecord(updatedPoints)
+      );
+    }
+  } else if (prevPoints !== undefined && isPlainRecord(prevPoints)) {
+    setOwnProperty(
+      merged,
+      'writer_criterion_points',
+      copySafePlainRecord(prevPoints)
+    );
+  }
+
+  return merged as unknown as ReviewItem;
 }
 
 export interface ReviewReportOptionCopy {
@@ -346,17 +576,24 @@ export function buildReviewVoteRequestBody(
   voteType: 'up' | 'down' | 'report' | 'clear';
   reportReason?: ReviewReportReason;
 } {
-  if (voteType !== 'report') {
-    return { voteType };
+  const safeVoteType: 'up' | 'down' | 'report' | 'clear' =
+    typeof voteType === 'string' && VALID_VOTE_TYPES.has(voteType)
+      ? voteType
+      : 'clear';
+  const body = {} as {
+    voteType: 'up' | 'down' | 'report' | 'clear';
+    reportReason?: ReviewReportReason;
+  };
+  setOwnProperty(body, 'voteType', safeVoteType);
+  if (safeVoteType !== 'report') {
+    return body;
   }
   const safeReason: ReviewReportReason =
     typeof reportReason === 'string' && REPORT_REASON_SET.has(reportReason)
       ? reportReason
       : 'spam';
-  return {
-    voteType: 'report',
-    reportReason: safeReason,
-  };
+  setOwnProperty(body, 'reportReason', safeReason);
+  return body;
 }
 
 /**
@@ -367,18 +604,29 @@ export function mergeLoadedReviews(
   existing: readonly ReviewItem[],
   incoming: readonly ReviewItem[]
 ): ReviewItem[] {
-  const out = [...existing];
+  const existingItems = readOwnArrayItemsBounded(existing, MAX_MERGED_REVIEWS);
+  const incomingItems = readOwnArrayItemsBounded(incoming, MAX_MERGED_REVIEWS);
+  const out: ReviewItem[] = [];
   const seen = new Set<string>();
-  for (const r of existing) {
-    if (r && typeof r.id === 'string' && r.id) seen.add(r.id);
+  for (let i = 0; i < existingItems.length; i += 1) {
+    const r = existingItems[i];
+    if (!isPlainRecord(r)) continue;
+    const id = ownProp(r, 'id');
+    if (typeof id === 'string' && id) seen.add(id);
+    appendItem(out, r as unknown as ReviewItem);
   }
-  for (const r of incoming) {
-    if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !r.id) {
-      continue;
-    }
-    if (seen.has(r.id)) continue;
-    seen.add(r.id);
-    out.push(r);
+  for (
+    let i = 0;
+    i < incomingItems.length && out.length < MAX_MERGED_REVIEWS;
+    i += 1
+  ) {
+    const r = incomingItems[i];
+    if (!isPlainRecord(r)) continue;
+    const id = ownProp(r, 'id');
+    if (typeof id !== 'string' || !id) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    appendItem(out, r as unknown as ReviewItem);
   }
   return out;
 }
@@ -386,7 +634,7 @@ export function mergeLoadedReviews(
 /** Sanitizes an optional ISO timestamp from a review row or RPC payload. */
 export function sanitizeReviewTimestamp(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  const cleaned = sanitizeLoneSurrogates(raw).replace(CTRL_CHARS_RE, '').trim();
   if (!cleaned || cleaned.length > 64) return null;
   const ms = Date.parse(cleaned);
   return Number.isFinite(ms) && ms > 0 ? cleaned : null;
@@ -395,12 +643,13 @@ export function sanitizeReviewTimestamp(raw: unknown): string | null {
 /** Sanitizes an optional seller reply string (max 5000 chars, preserves newlines). */
 export function sanitizeSellerReply(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw
-    .replace(/\r\n?/g, '\n')
-    .replace(/[^\P{Cc}\n]+/gu, '')
-    .trim()
-    .slice(0, 5000)
-    .trim();
+  const cleaned = sanitizeLoneSurrogates(
+    sanitizeLoneSurrogates(raw)
+      .replace(CRLF_OR_CR_RE, '\n')
+      .replace(CTRL_CHARS_EXCEPT_LF_RE, '')
+      .trim()
+      .slice(0, 5000)
+  ).trim();
   return cleaned || null;
 }
 
@@ -425,36 +674,53 @@ export function extractWriterReviewPoints(
   const cons: string[] = [];
   const criterionPoints: Record<string, { pros: string[]; cons: string[] }> =
     {};
-  if (!Array.isArray(rows)) {
-    return { pros, cons, criterionPoints };
-  }
-  for (const row of rows) {
-    if (!row || typeof row !== 'object' || row.method !== 'writer') continue;
+  const bucketMap = new Map<string, { pros: string[]; cons: string[] }>();
+  const safeRows = readOwnArrayItemsBounded(rows, MAX_WRITER_POINT_ROWS);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row) || ownProp(row, 'method') !== 'writer') continue;
+    const rawBody = ownProp(row, 'body');
     const body =
-      typeof row.body === 'string'
-        ? row.body
-            .replace(/\p{Cc}+/gu, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 120)
+      typeof rawBody === 'string'
+        ? sanitizeLoneSurrogates(
+            sanitizeLoneSurrogates(rawBody)
+              .replace(CTRL_CHARS_RE, ' ')
+              .replace(WHITESPACE_RUN_RE, ' ')
+              .trim()
+              .slice(0, 120)
+          ).trim()
         : '';
     if (!body) continue;
-    const kind = row.kind === 'pro' ? 'pro' : row.kind === 'con' ? 'con' : null;
+    const rawKind = ownProp(row, 'kind');
+    const kind = rawKind === 'pro' ? 'pro' : rawKind === 'con' ? 'con' : null;
     if (!kind) continue;
+    const rawCritKey = ownProp(row, 'criterion_key');
     const critKey =
-      typeof row.criterion_key === 'string' &&
-      /^[a-z][a-z_]{1,31}$/.test(row.criterion_key)
-        ? row.criterion_key
+      typeof rawCritKey === 'string' &&
+      !UNSAFE_KEYS.has(rawCritKey) &&
+      CRITERION_KEY_RE.test(rawCritKey)
+        ? rawCritKey
         : null;
     if (!critKey) {
-      if (kind === 'pro') pros.push(body);
-      else cons.push(body);
+      appendItem(kind === 'pro' ? pros : cons, body);
     } else {
-      const bucket = criterionPoints[critKey] ?? { pros: [], cons: [] };
-      if (kind === 'pro') bucket.pros.push(body);
-      else bucket.cons.push(body);
-      criterionPoints[critKey] = bucket;
+      let bucket = bucketMap.get(critKey);
+      if (!bucket) {
+        if (bucketMap.size >= MAX_CRITERION_BUCKETS) continue;
+        bucket = {} as { pros: string[]; cons: string[] };
+        setOwnProperty(bucket, 'pros', []);
+        setOwnProperty(bucket, 'cons', []);
+        bucketMap.set(critKey, bucket);
+      }
+      appendItem(kind === 'pro' ? bucket.pros : bucket.cons, body);
     }
   }
-  return { pros, cons, criterionPoints };
+  for (const [key, bucket] of bucketMap.entries()) {
+    setOwnProperty(criterionPoints, key, bucket);
+  }
+  const result = {} as ExtractedWriterReviewPoints;
+  setOwnProperty(result, 'pros', pros);
+  setOwnProperty(result, 'cons', cons);
+  setOwnProperty(result, 'criterionPoints', criterionPoints);
+  return result;
 }
