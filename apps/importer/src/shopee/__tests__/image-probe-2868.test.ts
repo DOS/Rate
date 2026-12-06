@@ -17,7 +17,11 @@ import {
   selectWorkingImages,
   type ImageProbe,
 } from '../image-probe.js';
-import { parseDeadImageArgs, repairDeadImagesWith } from '../jobs/repair-dead-images.js';
+import {
+  DEFAULT_IMAGE_PROBE,
+  parseDeadImageArgs,
+  repairDeadImagesWith,
+} from '../jobs/repair-dead-images.js';
 import type { RateSupabaseClient } from '../types.js';
 
 const res = (status: number, type = 'image/png') =>
@@ -430,9 +434,22 @@ test('#3061: URLs beyond the probe cap are kept unprobed, only proven-dead ones 
   assert.equal(result.images.length, 119);
   assert.ok(result.images.includes(all[119]!), 'a URL that was never probed stays');
   assert.deepEqual(result.dead, [all[5]]);
-  // A master never stores more than 50 pictures.
-  const plan = await planMasterImages({ images: all.slice(0, 50), thumbnail: null }, [], probe);
-  assert.equal(plan.images.length <= 50, true);
+});
+
+test('#3061: a master that stores more than 50 pictures keeps all but the proven-dead one', async () => {
+  const all = urls(60);
+  const plan = await planMasterImages({ images: all, thumbnail: null }, [], probeFrom([all[10]!]));
+  assert.equal(plan.action, 'replace');
+  assert.equal(plan.images.length, 59, 'its own gallery is never cut');
+  assert.equal(plan.kept, 59);
+  // Pictures taken from other listings are capped at 50.
+  const fallback = await planMasterImages(
+    { images: [all[0]!], thumbnail: null },
+    [all],
+    probeFrom([all[0]!])
+  );
+  assert.equal(fallback.fromListing, true);
+  assert.equal(fallback.images.length, 50);
 });
 
 test('#3061: a 2xx with a generic binary type is unknown (kept), HTML and text stay dead', async () => {
@@ -445,6 +462,13 @@ test('#3061: a 2xx with a generic binary type is unknown (kept), HTML and text s
   };
   assert.equal((await verdict('application/octet-stream')).verdict, 'unknown');
   assert.equal((await verdict('binary/octet-stream')).verdict, 'unknown');
+  assert.equal((await verdict('application/x-octet-stream')).verdict, 'unknown');
+  assert.equal((await verdict('application/force-download')).verdict, 'unknown');
+  assert.equal(
+    (await verdict(null)).verdict,
+    'unknown',
+    'a missing type is not proof of a dead file'
+  );
   assert.equal((await verdict('Binary/Octet-Stream; charset=binary')).verdict, 'unknown');
   assert.equal((await verdict('image/webp')).verdict, 'ok');
   assert.equal((await verdict('text/html; charset=utf-8')).verdict, 'dead');
@@ -509,4 +533,45 @@ test('#3061: the repair job keeps 29 of 30 on apply and the dry run prints each 
     'the 29 working pictures are written back'
   );
   assert.ok(!(applied.updates[0]!.values.images as string[]).includes(dead));
+});
+
+test('#3061: the job without an injected probe reports the CDN reason in the dry run', async () => {
+  // The job's default probe is probeImageUrlDetailed: with a fetch that answers 404 and an HTML page,
+  // the reasons reach the plan. (probeImageUrlDetailed is what the default calls.)
+  const answers: Record<string, Response> = {
+    'https://cdn.example/gone.png': new Response(null, { status: 404 }),
+    'https://cdn.example/page.png': new Response(null, {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    }),
+  };
+  const detail = async (url: string) =>
+    probeImageUrlDetailed(url, {
+      lookup: async () => ['93.184.216.34'],
+      fetchImpl: (async () => answers[url]!) as typeof fetch,
+    });
+  assert.deepEqual(await detail('https://cdn.example/gone.png'), {
+    verdict: 'dead',
+    reason: 'http 404',
+  });
+  assert.deepEqual(await detail('https://cdn.example/page.png'), {
+    verdict: 'dead',
+    reason: 'http 200 content-type text/html',
+  });
+  const result = await selectWorkingImages(
+    ['https://cdn.example/gone.png', 'https://cdn.example/page.png'],
+    detail
+  );
+  assert.deepEqual(result.deadDetails, [
+    { url: 'https://cdn.example/gone.png', reason: 'http 404' },
+    { url: 'https://cdn.example/page.png', reason: 'http 200 content-type text/html' },
+  ]);
+});
+
+test('#3061: the CLI default probe answers with a reason (no network: a blocked address)', async () => {
+  // 127.0.0.1 is refused before any request, so this reaches no host.
+  assert.deepEqual(await DEFAULT_IMAGE_PROBE('http://127.0.0.1/a.png'), {
+    verdict: 'dead',
+    reason: 'blocked address or scheme',
+  });
 });

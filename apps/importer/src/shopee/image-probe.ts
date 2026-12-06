@@ -253,6 +253,9 @@ const GENERIC_BINARY_TYPES: ReadonlySet<string> = new Set([
   '',
   'application/octet-stream',
   'binary/octet-stream',
+  'application/x-octet-stream',
+  'application/binary',
+  'application/force-download',
 ]);
 
 export async function probeImageUrlDetailed(
@@ -306,7 +309,7 @@ export async function probeImageUrl(
 const PROBE_CONCURRENCY = 6;
 /** Most URLs one list sends to the CDN; the rest are kept unprobed. A master holds at most 50. */
 const MAX_PROBED_IMAGES = 100;
-/** The most pictures a master stores (the same bound as EntityMatcher's MAX_ENTITY_IMAGES). */
+/** The most pictures a master takes from other listings (EntityMatcher's MAX_ENTITY_IMAGES). */
 const MAX_MASTER_IMAGES = 50;
 
 export interface DeadImage {
@@ -400,7 +403,8 @@ export async function planMasterImages(
     };
   }
   if (ownResult.images.length > 0) {
-    const images = ownResult.images.slice(0, MAX_MASTER_IMAGES);
+    // The master's own gallery is never cut: only a URL proven dead leaves it.
+    const images = ownResult.images;
     return {
       action: 'replace',
       images,
