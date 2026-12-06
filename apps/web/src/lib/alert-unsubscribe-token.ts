@@ -53,14 +53,65 @@ const ALLOWED_PAYLOAD_KEYS = new Set([
   'iat',
   'exp',
 ]);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+// Unpaired UTF-16 surrogate halves (stateless non-global regex for .test()).
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
+  // still read exclusively via readOwnProp, while Date/Map/Set/class instances are rejected.
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function readOwnProp(
+  obj: Record<string, unknown>,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (UNSAFE_KEYS.has(key)) return { ok: true, value: undefined };
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key) ? obj[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
 }
 
 /**
@@ -69,25 +120,11 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
  * surrogates, control characters, leading/trailing whitespace, or byte length
  * outside `[32, 1024]`.
  */
-function hasLoneSurrogate(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
-      if (next < 0xdc00 || next > 0xdfff) return true;
-      i += 1;
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function normalizeAlertUnsubscribeSecret(
   secret: unknown
 ): string | null {
   if (typeof secret !== 'string' || secret.length === 0) return null;
-  if (hasLoneSurrogate(secret)) {
+  if (HAS_LONE_SURROGATE_RE.test(secret)) {
     return null;
   }
   if (secret !== secret.trim() || /\p{Cc}/u.test(secret)) {
@@ -140,14 +177,19 @@ function isValidNormalizedAlertEmail(email: unknown): email is string {
     return false;
   }
   const labels = domain.split('.');
-  return labels.every(
-    (label) =>
-      label.length >= 1 &&
-      label.length <= 63 &&
-      !label.startsWith('-') &&
-      !label.endsWith('-') &&
-      DOMAIN_LABEL_RE.test(label)
-  );
+  for (let i = 0; i < labels.length; i += 1) {
+    const label = labels[i]!;
+    if (
+      label.length < 1 ||
+      label.length > 63 ||
+      label.startsWith('-') ||
+      label.endsWith('-') ||
+      !DOMAIN_LABEL_RE.test(label)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -168,11 +210,25 @@ export function signAlertUnsubscribeToken(
   if (!isPlainRecord(input)) {
     throw new Error('Invalid alert unsubscribe token input');
   }
-  const rawAid = ownProp(input, 'aid');
-  const rawMid = ownProp(input, 'mid');
-  const rawEmail = ownProp(input, 'email');
-  const iat = ownProp(input, 'iat');
-  const rawExp = ownProp(input, 'exp');
+  const aidProp = readOwnProp(input, 'aid');
+  const midProp = readOwnProp(input, 'mid');
+  const emailProp = readOwnProp(input, 'email');
+  const iatProp = readOwnProp(input, 'iat');
+  const expProp = readOwnProp(input, 'exp');
+  if (
+    !aidProp.ok ||
+    !midProp.ok ||
+    !emailProp.ok ||
+    !iatProp.ok ||
+    !expProp.ok
+  ) {
+    throw new Error('Invalid alert unsubscribe token input');
+  }
+  const rawAid = aidProp.value;
+  const rawMid = midProp.value;
+  const rawEmail = emailProp.value;
+  const iat = iatProp.value;
+  const rawExp = expProp.value;
 
   const aid = typeof rawAid === 'string' ? rawAid.trim().toLowerCase() : '';
   const mid = typeof rawMid === 'string' ? rawMid.trim().toLowerCase() : '';
@@ -223,7 +279,11 @@ function parsePrototypeSafePayload(
   } catch {
     return null;
   }
-  if (!jsonText || jsonText.length > MAX_ALERT_UNSUBSCRIBE_TOKEN_LENGTH) {
+  if (
+    !jsonText ||
+    jsonText.length > MAX_ALERT_UNSUBSCRIBE_TOKEN_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(jsonText)
+  ) {
     return null;
   }
 
@@ -235,7 +295,7 @@ function parsePrototypeSafePayload(
       if (key !== '') {
         parsedMemberCount += 1;
       }
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      if (UNSAFE_KEYS.has(key)) {
         sawForbiddenKey = true;
         return undefined;
       }
@@ -254,19 +314,37 @@ function parsePrototypeSafePayload(
   }
 
   const keys = Object.keys(raw);
+  if (keys.length !== ALLOWED_PAYLOAD_KEYS.size) {
+    return null;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!ALLOWED_PAYLOAD_KEYS.has(keys[i]!)) {
+      return null;
+    }
+  }
+
+  const vProp = readOwnProp(raw, 'v');
+  const aidProp = readOwnProp(raw, 'aid');
+  const midProp = readOwnProp(raw, 'mid');
+  const emailProp = readOwnProp(raw, 'email');
+  const iatProp = readOwnProp(raw, 'iat');
+  const expProp = readOwnProp(raw, 'exp');
   if (
-    keys.length !== ALLOWED_PAYLOAD_KEYS.size ||
-    keys.some((k) => !ALLOWED_PAYLOAD_KEYS.has(k))
+    !vProp.ok ||
+    !aidProp.ok ||
+    !midProp.ok ||
+    !emailProp.ok ||
+    !iatProp.ok ||
+    !expProp.ok
   ) {
     return null;
   }
-
-  const v = ownProp(raw, 'v');
-  const aid = ownProp(raw, 'aid');
-  const mid = ownProp(raw, 'mid');
-  const email = ownProp(raw, 'email');
-  const iat = ownProp(raw, 'iat');
-  const exp = ownProp(raw, 'exp');
+  const v = vProp.value;
+  const aid = aidProp.value;
+  const mid = midProp.value;
+  const email = emailProp.value;
+  const iat = iatProp.value;
+  const exp = expProp.value;
 
   if (v !== 1) return null;
   if (typeof aid !== 'string' || !UUID_RE.test(aid)) return null;
@@ -318,6 +396,7 @@ export function verifyAlertUnsubscribeToken(
     typeof token !== 'string' ||
     token.length === 0 ||
     token.length > MAX_ALERT_UNSUBSCRIBE_TOKEN_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(token) ||
     /[\s\p{Cc}]/u.test(token)
   ) {
     return {
@@ -397,7 +476,15 @@ export function verifyAlertUnsubscribeToken(
         error: 'Invalid verification clock',
       };
     }
-    const rawNowSec = ownProp(options, 'nowSec');
+    const nowSecProp = readOwnProp(options, 'nowSec');
+    if (!nowSecProp.ok) {
+      return {
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+        error: 'Invalid verification clock',
+      };
+    }
+    const rawNowSec = nowSecProp.value;
     if (rawNowSec !== undefined) {
       if (typeof rawNowSec !== 'number' || !Number.isFinite(rawNowSec)) {
         return {
@@ -406,7 +493,8 @@ export function verifyAlertUnsubscribeToken(
           error: 'Invalid verification clock',
         };
       }
-      nowSec = Math.floor(rawNowSec);
+      const floored = Math.floor(rawNowSec);
+      nowSec = floored === 0 ? 0 : floored;
     } else {
       nowSec = Math.floor(Date.now() / 1000);
     }

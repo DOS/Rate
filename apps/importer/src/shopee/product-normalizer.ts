@@ -14,7 +14,14 @@ import {
   type CustomFields,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
+import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
+import {
+  namesCeramicCase,
+  namesSamsungOtherWatchLine,
+  namesTitaniumCase,
+  readSamsungWatchVariant,
+} from './variant-attributes.js';
 
 export { detectProductOrigin, type ProductOrigin };
 
@@ -917,7 +924,7 @@ export function isAccessoryTitle(
   ) {
     return false;
   }
-  const t = typeof title === 'string' ? title.normalize('NFC') : '';
+  const t = typeof title === 'string' ? foldLookalikes(title).normalize('NFC') : '';
   // What the title sells, not a gift it opens with: "Ốp lưng tặng kèm khi mua iPhone 16 Pro
   // Max" sells the iPhone (DOS/Rate#1407).
   const ownPart = ownProductPart(t);
@@ -989,7 +996,8 @@ export function detectCategorySlug(
   if (cleanHint && CANONICAL_CATEGORY_SLUGS.has(cleanHint)) {
     return cleanHint;
   }
-  const raw = typeof title === 'string' ? stripControlChars(title).normalize('NFC') : '';
+  const raw =
+    typeof title === 'string' ? foldLookalikes(stripControlChars(title)).normalize('NFC') : '';
   const t = raw.toLowerCase();
   // A gift or bundle after the product is not its category: "AirPods Pro 2 tặng dây Apple
   // Watch" is earbuds, "iPhone 15 Plus tặng đồng hồ thông minh" a phone (DOS/Rate#1407). An own
@@ -1059,7 +1067,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {
@@ -1087,14 +1095,14 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'monitors';
   }
   if (
-    /macbook|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
+    /macbook|galaxy[\s-]{0,2}book(?![a-z])|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
       t
     )
   ) {
     return 'laptops';
   }
   if (
-    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
+    /\bipad\b|galaxy\s*tab|xiaomi\s*pad|redmi\s*pad|(?:oppo|vivo|oneplus|one\s*plus|poco|realme)[\s-]{0,2}pad(?![a-z])|\bmi\s*pad\b|matepad|lenovo\s*tab|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|magicpad|surface\s*pro|máy\s*tính\s*bảng|\btablet\b/i.test(
       t
     )
   ) {
@@ -3817,25 +3825,40 @@ export function storedFormulaPack(metadata: unknown): string {
  * eSIM) adds `Cellular` to the model, and an Apple titanium case beside it adds
  * `Titanium`. A title that names GPS ("GPS + Cellular") offers both options and keeps the base
  * key, and a titanium case without cellular is left to the size rules that already read it.
- * Apple Watch Ultra is always titanium; Samsung's seeds keep LTE and Bluetooth in one Item and
- * Garmin has no such pair, so they are left alone. Only the product's own part of the title counts.
+ * Apple Watch Ultra is always titanium. A Samsung Galaxy Watch (Watch6 to Watch9) adds its case size
+ * when the title names exactly one (`44mm`) and `LTE` when it names LTE without a Bluetooth word
+ * (DOS/Rate#3026); Garmin has no such pair and is left alone. Only the product's own part of the title counts.
  */
 export function watchVariantQualifier(brand: string, model: string, ownTitle: string): string {
-  // Samsung's sourced seeds list a watch's LTE and Bluetooth titles under one Item, so its
-  // watches keep one key: a split there needs per-Item variants, not another key.
+  if (brand === 'Samsung') {
+    // Only the numbered Galaxy Watch line (Watch6 to Watch9) comes in two sizes and two radios;
+    // Ultra, Classic, FE and Pro are other models and keep their own keys (DOS/Rate#3026).
+    if (!/^galaxy\s+watch\s?\d{1,2}$/i.test(model) || namesSamsungOtherWatchLine(ownTitle))
+      return '';
+    const variant = readSamsungWatchVariant(ownTitle);
+    const parts: string[] = [];
+    // The size counts only when the title names exactly one ("40/44mm" offers both).
+    if (variant.sizes.size === 1) parts.push(`${[...variant.sizes][0]}mm`);
+    if (variant.lte) parts.push('LTE');
+    return parts.join(' ');
+  }
   if (brand !== 'Apple') return '';
   if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
   const text = ownTitle.normalize('NFC');
   // "GPS + Cellular" offers both options in one listing (DOS/Rate#1422): it is the base watch,
   // not a cellular-only one, so a title that names GPS keeps the base key.
   if (/(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text)) return '';
-  if (!/(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text)) return '';
-  const parts = ['Cellular'];
+  const cellular = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text);
+  // A ceramic case (Series 12 and later) is its own master (DOS/Rate#3100). "Ceramic Shield",
+  // a ceramic back, a coating, an accessory, or a titanium or aluminium word is not one.
+  const ceramic = namesCeramicCase(text);
+  if (!cellular && !ceramic) return '';
+  const parts: string[] = [];
+  if (cellular) parts.push('Cellular');
   // A lone "Titanium Case" is often a size phrase or an accessory; Apple sells titanium
   // with cellular, so the case counts only beside it.
-  if (/(?<![\p{L}\d])titan(?:ium)?(?![\p{L}\d])/iu.test(text)) {
-    parts.push('Titanium');
-  }
+  if (cellular && namesTitaniumCase(text)) parts.push('Titanium');
+  if (ceramic) parts.push('Ceramic');
   return parts.join(' ');
 }
 
@@ -3920,6 +3943,34 @@ const APPLE_SIZE_PATTERNS: Record<string, [RegExp, RegExp]> = {
 };
 
 /**
+ * Where an own size starts when it follows a gifted Apple product's bare name with no end
+ * marker in between: "tặng AirPods 4 15 inch" is the 15 inch MacBook with an AirPods gift
+ * (DOS/Rate#3098, #1441). Only a size written with its unit counts, and only when nothing
+ * but the gifted product's name (AirPods or Watch, line words, generation, storage) sits
+ * between, and a gifted iPhone, iPad or Mac never qualifies (its size is its own): "tặng ốp iPhone 15 inch" or "tặng AirPods 4 kèm ốp 13 inch" still lose it.
+ * Returns -1 when there is none.
+ */
+const GIFTED_PRODUCT_NAME_ONLY =
+  /^(?:[\s,-]|(?<![\p{L}\d])(?:apple|airpods|watch|air|pro|max|plus|ultra|se|series|gen|usb-c|lightning|[a-z]?\d{1,2}(?:[.,]\d)?(?:gb|tb)?)(?![\p{L}\d]))+$/iu;
+const GIFT_MARKER_ONLY = /^(?:tặng|kèm|\+)(?:\s+(?:tặng|kèm|thêm))*$/iu;
+function sizeAfterGiftedProduct(
+  productPart: string,
+  giftStart: number,
+  otherAt: number,
+  family: string
+): number {
+  // The gifted thing must be the Apple product itself, not an accessory for it ("tặng ốp iPhone").
+  if (!GIFT_MARKER_ONLY.test(productPart.slice(giftStart, otherAt).trim())) return -1;
+  const marked = APPLE_SIZE_PATTERNS[family]?.[0];
+  if (!marked) return -1;
+  const tail = productPart.slice(otherAt);
+  const hit = new RegExp(marked.source, marked.flags.replace(/[gy]/g, '')).exec(tail);
+  if (!hit) return -1;
+  const sizeAt = hit.index + (hit[0].length - hit[0].trimStart().length);
+  return GIFTED_PRODUCT_NAME_ONLY.test(tail.slice(0, sizeAt)) ? otherAt + sizeAt : -1;
+}
+
+/**
  * The size of an Apple line sold in more than one: "11", "12.9" or "13" for an iPad Pro
  * or Air, "13" or "15" for a MacBook Air, "13" to "16" for a MacBook Pro, "42mm" or
  * "46mm" for a Watch Series or SE. Read from the product's own part of the title, after
@@ -3978,7 +4029,10 @@ function readAppleSize(model: string, rawTitle: string): string {
     for (;;) {
       const next = productPart.slice(end).search(GIFT_PHRASE_END);
       if (next < 0) {
-        end = -1;
+        // No end marker: the rest is gift, except an own-line size right after the gifted
+        // product's name ("MacBook Air M3 tặng AirPods 4 15 inch 16GB 512GB").
+        end =
+          family === 'watch' ? -1 : sizeAfterGiftedProduct(productPart, gift.start, end, family);
         break;
       }
       end += next;
@@ -8045,7 +8099,7 @@ export class ProductNormalizer {
         : undefined);
     const title =
       typeof safeRaw.title === 'string'
-        ? stripControlChars(safeRaw.title)
+        ? foldLookalikes(stripControlChars(safeRaw.title))
             .normalize('NFC')
             .replace(/\s+/g, ' ')
             .trim()

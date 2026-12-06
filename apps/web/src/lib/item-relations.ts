@@ -31,12 +31,140 @@ export const ITEM_RELATIONS_MISSING_SCHEMA_CODES: ReadonlySet<string> = new Set(
   ['42883', '42P01', '42703', 'PGRST200', 'PGRST202', 'PGRST204', 'PGRST205']
 );
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readOwnArrayItems(raw: unknown): unknown[] {
+  const out: unknown[] = [];
+  if (!safeIsArray(raw)) return out;
+  const length = safeArrayLength(raw);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      appendItem(out, raw[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
+    }
+  }
+  return out;
+}
+
+function readOwnEntries(record: unknown): Array<[string, unknown]> {
+  const out: Array<[string, unknown]> = [];
+  if (!isPlainRecord(record)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(record, key)) continue;
+      appendItem(out, [key, record[key]]);
+    } catch {
+      // Ignore throwing getters on individual properties.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+    return typeof err === 'string' ? err : String(err);
+  } catch {
+    return '';
+  }
 }
 
 function readErrorDetails(error: unknown): {
@@ -49,7 +177,10 @@ function readErrorDetails(error: unknown): {
   const rawMessage = ownProp(error, 'message');
   return {
     code: ownProp(error, 'code'),
-    message: typeof rawMessage === 'string' ? rawMessage : undefined,
+    message:
+      typeof rawMessage === 'string'
+        ? rawMessage.replace(LONE_SURROGATE_RE, '')
+        : undefined,
   };
 }
 
@@ -72,6 +203,7 @@ const UUID_REGEX =
 const SAFE_SLUG_REGEX = /^[a-z0-9][a-z0-9._-]{0,119}$/;
 const SAFE_CATEGORY_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CONTROL_CHAR_REGEX = /\p{Cc}/u;
+const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
 const VALID_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
   'product',
   'service',
@@ -83,20 +215,17 @@ const RELATION_PAGE_SIZE = 1000;
 const RELATION_MAX_PAGES = 20;
 
 export function sanitizeRelationUuid(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
+  const cleaned = raw.replace(CONTROL_CHAR_REPLACE_RE, '').trim().toLowerCase();
   if (!UUID_REGEX.test(cleaned)) return '';
   if (/^0+$/.test(cleaned.replace(/-/g, ''))) return '';
   return cleaned;
 }
 
 export function sanitizeRelationSlug(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
   const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
+    .replace(CONTROL_CHAR_REPLACE_RE, '')
     .trim()
     .toLowerCase()
     .slice(0, 120);
@@ -111,9 +240,9 @@ export function sanitizeRelationSlug(raw: unknown): string {
 }
 
 export function sanitizeRelationCategorySlug(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
   const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
+    .replace(CONTROL_CHAR_REPLACE_RE, '')
     .trim()
     .toLowerCase()
     .slice(0, 64);
@@ -121,7 +250,7 @@ export function sanitizeRelationCategorySlug(raw: unknown): string {
 }
 
 export function sanitizeRelationSourceUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
   const trimmed = raw.trim();
   if (!trimmed || CONTROL_CHAR_REGEX.test(trimmed)) return null;
   try {
@@ -141,52 +270,69 @@ export function sanitizeRelationSourceUrl(raw: unknown): string | null {
 function cleanText(raw: unknown, maxLen = 200): string {
   if (typeof raw !== 'string') return '';
   return raw
-    .replace(/\p{Cc}+/gu, ' ')
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHAR_REPLACE_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, maxLen);
+    .slice(0, maxLen)
+    .replace(LONE_SURROGATE_RE, '');
 }
 
 function parseNullableNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : null;
+    return Number.isFinite(raw) ? normalizeZero(raw) : null;
   }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return null;
     const trimmed = raw.trim();
-    if (!trimmed) return null;
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      CONTROL_CHAR_REGEX.test(trimmed) ||
+      /^[+-]?0[xbo]/i.test(trimmed)
+    ) {
+      return null;
+    }
     const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
+    return Number.isFinite(n) ? normalizeZero(n) : null;
   }
   return null;
 }
 
 function parseNonNegativeInt(raw: unknown, fallback = 0): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0
+      ? normalizeZero(Math.floor(fallback))
+      : 0;
   const n = parseNullableNumber(raw);
-  if (n === null || n < 0) return fallback;
-  return Math.floor(n);
+  if (n === null || n < 0) return safeFallback;
+  return normalizeZero(Math.floor(n));
 }
 
 function parseOptionalRating(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
   if (n === null || n <= 0 || n > 5) return null;
-  return n;
+  return normalizeZero(n);
 }
 
 function parseOptionalConfidence(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
   if (n === null || n < 0 || n > 1) return null;
-  return n;
+  return normalizeZero(n);
 }
 
 function parseOptionalPrice(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
   if (n === null || n <= 0) return null;
-  return n;
+  return normalizeZero(n);
 }
 
 function parseEntityType(raw: unknown): EntityType {
-  if (typeof raw === 'string') {
-    const cleaned = raw.trim().toLowerCase() as EntityType;
+  if (typeof raw === 'string' && !HAS_LONE_SURROGATE_RE.test(raw)) {
+    const cleaned = raw
+      .replace(CONTROL_CHAR_REPLACE_RE, '')
+      .trim()
+      .toLowerCase() as EntityType;
     if (VALID_ENTITY_TYPES.has(cleaned)) return cleaned;
   }
   return 'product';
@@ -247,16 +393,14 @@ export function normalizeItemRelationsPayload(
   if (!isPlainRecord(raw)) {
     return EMPTY_ITEM_RELATIONS;
   }
-  const rawForwardField = ownProp(raw, 'forward');
-  const rawReverseField = ownProp(raw, 'reverse');
-  const rawStatsField = ownProp(raw, 'reverse_stats');
-  const forwardRaw = Array.isArray(rawForwardField) ? rawForwardField : [];
-  const reverseRaw = Array.isArray(rawReverseField) ? rawReverseField : [];
-  const statsRaw = Array.isArray(rawStatsField) ? rawStatsField : [];
+  const forwardRaw = readOwnArrayItems(ownProp(raw, 'forward'));
+  const reverseRaw = readOwnArrayItems(ownProp(raw, 'reverse'));
+  const statsRaw = readOwnArrayItems(ownProp(raw, 'reverse_stats'));
 
   const forward: ForwardItemRelation[] = [];
   const seenForward = new Set<string>();
-  for (const entry of forwardRaw) {
+  for (let i = 0; i < forwardRaw.length; i += 1) {
+    const entry = forwardRaw[i];
     if (!isPlainRecord(entry)) continue;
     const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType)) continue;
@@ -273,7 +417,7 @@ export function normalizeItemRelationsPayload(
     seenForward.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];
     const rawIsClickableField = ownProp(entry, 'is_clickable_field');
-    forward.push({
+    appendItem(forward, {
       id,
       relation_type: relType,
       forward_label_vi:
@@ -309,7 +453,8 @@ export function normalizeItemRelationsPayload(
 
   const reverse: ReverseItemRelation[] = [];
   const seenReverse = new Set<string>();
-  for (const entry of reverseRaw) {
+  for (let i = 0; i < reverseRaw.length; i += 1) {
+    const entry = reverseRaw[i];
     if (!isPlainRecord(entry)) continue;
     const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType)) continue;
@@ -325,7 +470,7 @@ export function normalizeItemRelationsPayload(
     if (seenReverse.has(dedupKey)) continue;
     seenReverse.add(dedupKey);
     const meta = RELATION_TYPES_CATALOG[relType];
-    reverse.push({
+    appendItem(reverse, {
       id,
       relation_type: relType,
       reverse_label_vi:
@@ -365,7 +510,8 @@ export function normalizeItemRelationsPayload(
 
   const reverseStats: ReverseItemRelationStats[] = [];
   const seenStats = new Set<string>();
-  for (const entry of statsRaw) {
+  for (let i = 0; i < statsRaw.length; i += 1) {
+    const entry = statsRaw[i];
     if (!isPlainRecord(entry)) continue;
     const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType) || seenStats.has(relType)) continue;
@@ -377,7 +523,7 @@ export function normalizeItemRelationsPayload(
       ownProp(entry, 'relation_count'),
       itemCount
     );
-    reverseStats.push({
+    appendItem(reverseStats, {
       relation_type: relType,
       reverse_label_vi:
         cleanText(ownProp(entry, 'reverse_label_vi'), 100) ||
@@ -422,19 +568,21 @@ export function normalizeItemRelationsPayload(
 export function normalizeCategoryRelationFacets(
   raw: unknown
 ): CategoryRelationFacet[] {
-  if (!Array.isArray(raw)) return [];
+  if (!safeIsArray(raw)) return [];
+  const rawEntries = readOwnArrayItems(raw);
   const out: CategoryRelationFacet[] = [];
   const seenTypes = new Set<string>();
 
-  for (const entry of raw) {
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const entry = rawEntries[i];
     if (!isPlainRecord(entry)) continue;
     const relType = ownProp(entry, 'relation_type');
     if (!isRelationTypeCode(relType) || seenTypes.has(relType)) continue;
-    const rawTargetsField = ownProp(entry, 'targets');
-    const rawTargets = Array.isArray(rawTargetsField) ? rawTargetsField : [];
+    const rawTargets = readOwnArrayItems(ownProp(entry, 'targets'));
     const targets: CategoryRelationFacetTarget[] = [];
     const seenTargets = new Set<string>();
-    for (const tRaw of rawTargets) {
+    for (let j = 0; j < rawTargets.length; j += 1) {
+      const tRaw = rawTargets[j];
       if (!isPlainRecord(tRaw)) continue;
       const itemId = sanitizeRelationUuid(ownProp(tRaw, 'item_id'));
       const slug = sanitizeRelationSlug(ownProp(tRaw, 'slug'));
@@ -444,7 +592,7 @@ export function normalizeCategoryRelationFacets(
         continue;
       }
       seenTargets.add(itemId);
-      targets.push({
+      appendItem(targets, {
         item_id: itemId,
         slug,
         name,
@@ -459,7 +607,7 @@ export function normalizeCategoryRelationFacets(
     seenTypes.add(relType);
     targets.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
     const meta = RELATION_TYPES_CATALOG[relType];
-    out.push({
+    appendItem(out, {
       relation_type: relType,
       forward_label_vi:
         cleanText(ownProp(entry, 'forward_label_vi'), 100) ||
@@ -489,30 +637,35 @@ export function parseActiveRelationFilters(
   const result: Partial<Record<RelationTypeCode, string[]>> = {};
   if (!isPlainRecord(rawSearch)) return result;
 
-  for (const [paramName, rawValue] of Object.entries(rawSearch)) {
+  const entries = readOwnEntries(rawSearch);
+  for (let i = 0; i < entries.length; i += 1) {
+    const [paramName, rawValue] = entries[i]!;
     const relationType = parseRelationFilterParamName(paramName);
     if (!relationType) continue;
-    const rawList = Array.isArray(rawValue)
-      ? rawValue
+    const rawList: unknown[] = safeIsArray(rawValue)
+      ? readOwnArrayItems(rawValue)
       : typeof rawValue === 'string'
         ? [rawValue]
         : [];
     const values: string[] = [];
     const seen = new Set<string>();
-    for (const chunk of rawList) {
+    for (let j = 0; j < rawList.length; j += 1) {
+      const chunk = rawList[j];
       if (typeof chunk !== 'string') continue;
-      for (const token of chunk.split(',')) {
+      const tokens = chunk.split(',');
+      for (let k = 0; k < tokens.length; k += 1) {
+        const token = tokens[k]!;
         const cleaned =
           sanitizeRelationUuid(token) || sanitizeRelationSlug(token);
         if (!cleaned || seen.has(cleaned)) continue;
         seen.add(cleaned);
-        values.push(cleaned);
+        appendItem(values, cleaned);
         if (values.length >= 20) break;
       }
       if (values.length >= 20) break;
     }
     if (values.length > 0) {
-      result[relationType] = values;
+      setOwnProperty(result, relationType, values);
     }
   }
   return result;
@@ -633,24 +786,34 @@ export async function getItemIdsByRelationFilters(
   }> = [];
   const allSlugs = new Set<string>();
 
-  for (const [rawKey, rawValues] of Object.entries(filters)) {
-    if (!isRelationTypeCode(rawKey) || !Array.isArray(rawValues)) continue;
+  const filterEntries = readOwnEntries(filters);
+  for (let i = 0; i < filterEntries.length; i += 1) {
+    const [rawKey, rawValues] = filterEntries[i]!;
+    if (!isRelationTypeCode(rawKey) || !safeIsArray(rawValues)) continue;
+    const ownValues = readOwnArrayItems(rawValues);
     const uuids: string[] = [];
+    const seenUuids = new Set<string>();
     const slugs: string[] = [];
-    for (const rawVal of rawValues) {
+    const seenSlugs = new Set<string>();
+    for (let j = 0; j < ownValues.length; j += 1) {
+      const rawVal = ownValues[j];
       const uuid = sanitizeRelationUuid(rawVal);
       if (uuid) {
-        if (!uuids.includes(uuid)) uuids.push(uuid);
+        if (!seenUuids.has(uuid)) {
+          seenUuids.add(uuid);
+          appendItem(uuids, uuid);
+        }
         continue;
       }
       const slug = sanitizeRelationSlug(rawVal);
-      if (slug && !slugs.includes(slug)) {
-        slugs.push(slug);
+      if (slug && !seenSlugs.has(slug)) {
+        seenSlugs.add(slug);
+        appendItem(slugs, slug);
         allSlugs.add(slug);
       }
     }
     if (uuids.length > 0 || slugs.length > 0) {
-      normalizedEntries.push({ relationType: rawKey, uuids, slugs });
+      appendItem(normalizedEntries, { relationType: rawKey, uuids, slugs });
     }
   }
 
@@ -680,7 +843,9 @@ export async function getItemIdsByRelationFilters(
           message !== undefined ? { message } : null
         );
       }
-      for (const row of Array.isArray(data) ? data : []) {
+      const itemRows = readOwnArrayItems(data);
+      for (let j = 0; j < itemRows.length; j += 1) {
+        const row = itemRows[j];
         if (!isPlainRecord(row)) continue;
         const id = sanitizeRelationUuid(ownProp(row, 'id'));
         const slug = sanitizeRelationSlug(ownProp(row, 'slug'));
@@ -691,15 +856,17 @@ export async function getItemIdsByRelationFilters(
 
   let intersectedSourceIds: Set<string> | null = null;
 
-  for (const entry of normalizedEntries) {
-    const targetIds = Array.from(
-      new Set([
-        ...entry.uuids,
-        ...entry.slugs
-          .map((slug) => slugToId.get(slug))
-          .filter((id): id is string => Boolean(id)),
-      ])
-    );
+  for (let eIdx = 0; eIdx < normalizedEntries.length; eIdx += 1) {
+    const entry = normalizedEntries[eIdx]!;
+    const targetIdSet = new Set<string>();
+    for (let j = 0; j < entry.uuids.length; j += 1) {
+      targetIdSet.add(entry.uuids[j]!);
+    }
+    for (let j = 0; j < entry.slugs.length; j += 1) {
+      const resolvedId = slugToId.get(entry.slugs[j]!);
+      if (resolvedId) targetIdSet.add(resolvedId);
+    }
+    const targetIds = Array.from(targetIdSet);
     if (targetIds.length === 0) {
       return [];
     }
@@ -735,8 +902,9 @@ export async function getItemIdsByRelationFilters(
           );
         }
 
-        const rows = Array.isArray(data) ? data : [];
-        for (const row of rows) {
+        const rows = readOwnArrayItems(data);
+        for (let j = 0; j < rows.length; j += 1) {
+          const row = rows[j];
           if (!isPlainRecord(row)) continue;
           const sid = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
           if (sid) matchedForType.add(sid);
@@ -777,7 +945,7 @@ function withSafeItemRelationsCache<TArgs extends unknown[], TResult>(
     try {
       return await cachedFn(...args);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorMessage(err);
       if (
         msg.includes('incrementalCache') ||
         msg.includes('Invariant: incrementalCache missing') ||

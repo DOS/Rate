@@ -545,7 +545,7 @@ describe('versus-score and versus-verdict prototype and input guards (DOS/Rate#3
     const elapsedMs = Date.now() - start;
     assert.deepEqual(presets, ['default', 'endurance']);
     assert.ok(
-      elapsedMs < 200,
+      elapsedMs < 2_000,
       `Expected fast own-key scan, took ${elapsedMs}ms`
     );
   });

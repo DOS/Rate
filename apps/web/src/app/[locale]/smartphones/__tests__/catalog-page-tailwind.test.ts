@@ -501,7 +501,7 @@ async function main() {
     'data-testid="filter-drawer-close"',
     "role: 'dialog'",
     "'aria-modal': true",
-    'aria-labelledby="filterSliderTitle"',
+    "'aria-labelledby': 'filterSliderTitle'",
     'requestAnimationFrame(focusDrawer)',
     'cancelAnimationFrame(focusFrame)',
     "spokenUnit={t('sidebar.priceMillionSpoken')}",

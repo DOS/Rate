@@ -2192,6 +2192,7 @@ export async function ProductDetailView({
                   {productColors.length > 0 && (
                     <div
                       className="rate-pdv-colors"
+                      role="group"
                       aria-label={t('availableColors')}
                     >
                       <span className="rate-pdv-colors-label">

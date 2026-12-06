@@ -2048,7 +2048,12 @@ export default function DealFinderWorkspace({
                         className="min-h-[44px] sm:min-h-9"
                         asChild
                       >
-                        <IntentLink href={deal.productHref}>
+                        <IntentLink
+                          href={deal.productHref}
+                          aria-label={t('audit10PlatformsAria', {
+                            name: deal.name,
+                          })}
+                        >
                           {t('audit10PlatformsLink')}
                         </IntentLink>
                       </Button>

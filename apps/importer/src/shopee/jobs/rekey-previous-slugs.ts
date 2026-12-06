@@ -1750,7 +1750,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
   };
 }
 
-async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
+export async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
   const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const key = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || '').trim();
   if (!rawUrl.trim() || !key) {

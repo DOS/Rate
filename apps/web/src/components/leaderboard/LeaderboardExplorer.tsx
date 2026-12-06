@@ -2771,12 +2771,14 @@ export default function LeaderboardExplorer({
                           href={entry.productHref}
                           data-slot="link"
                           className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-surface p-[8px]"
+                          tabIndex={-1}
+                          aria-hidden="true"
                         >
                           <ProductImage
                             loading="lazy"
                             decoding="async"
                             src={entry.thumbnail}
-                            alt={entry.product.name}
+                            alt=""
                             className="max-h-full max-w-full object-contain"
                             fallback={
                               <ImagePlaceholder
@@ -2915,7 +2917,12 @@ export default function LeaderboardExplorer({
                         </span>
                       )}
                       <Button variant="warning" size="sm" wrap asChild>
-                        <Link href={entry.productHref}>
+                        <Link
+                          href={entry.productHref}
+                          aria-label={t('viewAuditDetailAria', {
+                            name: entry.product.name,
+                          })}
+                        >
                           {copy.viewAuditDetailBtn}
                         </Link>
                       </Button>
@@ -3014,7 +3021,13 @@ export default function LeaderboardExplorer({
                         asChild
                         className="w-full"
                       >
-                        <IntentLink href={vHref}>
+                        <IntentLink
+                          href={vHref}
+                          aria-label={t('view1v1DeepAria', {
+                            a: a.product.name,
+                            b: b.product.name,
+                          })}
+                        >
                           <BsArrowLeftRight aria-hidden="true" />
                           {t('view1v1DeepBtn')}
                         </IntentLink>
@@ -3077,12 +3090,14 @@ export default function LeaderboardExplorer({
                       href={entry.productHref}
                       data-slot="link"
                       className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-elevated p-[8px]"
+                      tabIndex={-1}
+                      aria-hidden="true"
                     >
                       <ProductImage
                         loading="lazy"
                         decoding="async"
                         src={entry.thumbnail}
-                        alt={entry.product.name}
+                        alt=""
                         className="max-h-full max-w-full object-contain"
                         fallback={
                           <ImagePlaceholder
@@ -3262,7 +3277,12 @@ export default function LeaderboardExplorer({
                         }}
                       />
                       <Button variant="primary" size="sm" wrap asChild>
-                        <Link href={entry.productHref}>
+                        <Link
+                          href={entry.productHref}
+                          aria-label={t('viewAuditDetailAria', {
+                            name: entry.product.name,
+                          })}
+                        >
                           {copy.viewAuditDetailBtn}
                         </Link>
                       </Button>

@@ -6,6 +6,8 @@
  * another value. The scope is what Production proved: other brands and categories are untouched.
  */
 
+import { foldLookalikes } from './lookalike-fold.js';
+
 export interface VariantAttributes {
   /** Pack sizes in g or ml (`1.5kg` is 1500). */
   readonly packs: ReadonlySet<number>;
@@ -13,8 +15,11 @@ export interface VariantAttributes {
   readonly stage: string | null;
   /** `cellular` when the name says cellular, LTE, 4G, 5G or eSIM and does not name GPS. */
   readonly connectivity: 'cellular' | null;
-  /** `titanium` for a titanium case beside cellular, else null. */
-  readonly material: 'titanium' | null;
+  /**
+   * `titanium` for a titanium case beside cellular, `ceramic` for a ceramic case of a Series 12 or
+   * later (DOS/Rate#3100), else null. A name that names GPS states no ceramic case.
+   */
+  readonly material: 'titanium' | 'ceramic' | null;
 }
 
 const PACK_RE = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(kg|gram|gam|gr|g|ml|l)(?![\p{L}\d])/giu;
@@ -24,14 +29,113 @@ const STAGE_RE =
 const CELLULAR_RE = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|esim|e-sim)(?![\p{L}\d])/iu;
 const GPS_RE = /(?<![\p{L}\d])gps(?![\p{L}\d])/iu;
 const TITANIUM_RE = /(?<![\p{L}\d])(?:titan|titanium)(?![\p{L}\d])/iu;
+// A ceramic case ("ceramic", "gốm"; "viền gom" typed without marks). "Ceramic Shield" and
+// "Ceramic-Shield" are the aluminium front glass, not a case.
+const CERAMIC_RE =
+  /(?<![\p{L}\d])(?:ceramic(?![\p{L}\d]|[\s-]+shield)|gốm(?![\p{L}\d])|(?<=(?<![\p{L}\d])(?:viền|vien|vỏ|vo)\s+)gom(?![\p{L}\d]))/iu;
+// A ceramic word beside an accessory, back, glass or coating noun ("dây gốm", "mặt lưng ceramic",
+// "kính cường lực ceramic", "ceramic glass", "phủ gốm") is not the watch case. The words stay
+// narrow: "gốm dây Milan" and "gốm kính sapphire" still describe a ceramic watch.
+const CERAMIC_NOT_CASE_RE = new RegExp(
+  '(?<![\\p{L}\\d])(?:(?:dây(?:\\s+đeo)?|day(?:\\s+deo)?|ốp|kính|kinh|cường\\s+lực|cuong\\s+luc|phim|dán|band|strap|film|glass|bảo\\s+vệ|mặt\\s+lưng|mat\\s+lung|mặt\\s+sau|back|phủ|phu)\\s+(?:ceramic|gốm)|(?:ceramic|gốm)\\s+(?:ốp|phim|dán|miếng|coating|spray|protector|9h|bảo\\s+vệ|cover|film|glass|back))(?![\\p{L}\\d])',
+  'giu'
+);
+const ALUMINIUM_RE = /(?<![\p{L}\d])(?:nhôm|nhom|aluminium|aluminum)(?![\p{L}\d])/iu;
+// The first generation of Apple Watch Series with a ceramic case on sale (DOS/Rate#3100); the
+// older Series 9 to 11 have none, so a ceramic word there is a back, a glass or an accessory.
+const FIRST_CERAMIC_SERIES = 12;
+const WATCH_SERIES_RE = /(?<![\p{L}\d])watch\s+series\s*(\d{1,2})(?![\p{L}\d])/iu;
 const FORMULA_RE = /(?<![\p{L}\d])(?:sữa|sua|milk|formula)(?![\p{L}\d])/iu;
 const APPLE_WATCH_RE = /^\s*apple\s+watch(?![\p{L}])/iu;
+// Samsung's numbered Galaxy Watch line (Watch6 to Watch9). Ultra, Classic, FE and Pro are other
+// models with their own keys and gain no size or LTE (DOS/Rate#3026).
+const SAMSUNG_WATCH_RE = /^\s*samsung\s+galaxy\s+watch\s?\d{1,2}(?![\p{L}\d])/iu;
+const SAMSUNG_OTHER_LINE_RE = /(?<![\p{L}\d])(?:classic|fe|pro|ultra)(?![\p{L}\d])/iu;
+// Every Samsung watch has Wi-Fi, so it says nothing about the radio: only Bluetooth, BT and GPS
+// name the base (Bluetooth) model.
+const BLUETOOTH_RE = /(?<![\p{L}\d])(?:bluetooth|bt|gps)(?![\p{L}\d])/iu;
+// One case size or a list of sizes ("44mm", "40/44mm", "40 & 44mm", "40 và 44mm").
+const SAMSUNG_SIZE_RE =
+  /(?<![\p{L}\d])(?<!\d[.,])(\d{2}(?:\s*(?:\/|&|,|\+|-|và|va|hoặc|hoac|or|and)\s*\d{2})*)\s?mm(?![\p{L}\d])/giu;
+const SAMSUNG_CASE_SIZES: ReadonlySet<number> = new Set([40, 44]);
+
+export interface SamsungWatchVariant {
+  /** Case sizes in mm the name states (only the 40 and 44 mm cases Samsung sells). */
+  readonly sizes: ReadonlySet<number>;
+  /** True when the name offers LTE, 4G, eSIM or cellular and names no Bluetooth, GPS or Wi-Fi. */
+  readonly lte: boolean;
+}
+
+/**
+ * The case size and connectivity a Samsung Galaxy Watch name states (DOS/Rate#3026). A name that
+ * lists both sizes ("40/44mm") or both radios ("Bluetooth/LTE") offers both options: it states
+ * no single size and is not an LTE-only watch. Bluetooth is the base connectivity.
+ */
+export function readSamsungWatchVariant(name: string): SamsungWatchVariant {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  const sizes = new Set<number>();
+  for (const match of text.matchAll(SAMSUNG_SIZE_RE)) {
+    for (const digits of match[1]!.match(/\d{2}/g) ?? []) {
+      const size = Number(digits);
+      if (SAMSUNG_CASE_SIZES.has(size)) sizes.add(size);
+    }
+  }
+  return { sizes, lte: CELLULAR_RE.test(text) && !BLUETOOTH_RE.test(text) };
+}
+
+/** True when the text names another Galaxy Watch line (Classic, FE, Pro, Ultra). */
+export function namesSamsungOtherWatchLine(text: string): boolean {
+  return SAMSUNG_OTHER_LINE_RE.test(String(text ?? '').slice(0, 1000));
+}
+
+/** True for a numbered Samsung Galaxy Watch name (not Ultra, Classic, FE or Pro). */
+export function isSamsungNumberedWatch(name: string): boolean {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  return SAMSUNG_WATCH_RE.test(text) && !SAMSUNG_OTHER_LINE_RE.test(text);
+}
+
+/**
+ * A Samsung watch name with the case size and LTE its row's key states. The two surviving masters
+ * of DOS/Rate#3026 keep an unsized name ("Samsung Galaxy Watch9") under a sized key
+ * (`samsung:galaxy-watch9-40mm`): the size rule reads the key, so a 44 mm title does not link into
+ * the 40 mm master. A name or key that states nothing is returned as it is.
+ */
+export function withSamsungKeyVariant(name: string, key: string | null | undefined): string {
+  const match = /^samsung:galaxy-watch\d{1,2}-(40|44)mm(-lte)?(?::|$)/iu.exec(String(key ?? ''));
+  return match ? `${name} ${match[1]}mm${match[2] ? ' LTE' : ''}` : name;
+}
+function ceramicCase(text: string): boolean {
+  const series = WATCH_SERIES_RE.exec(text);
+  if (!series || Number(series[1]) < FIRST_CERAMIC_SERIES) return false;
+  // A titanium or aluminium word beside it states the case: a "ceramic back" is a spec phrase.
+  if (TITANIUM_RE.test(text) || ALUMINIUM_RE.test(text)) return false;
+  return CERAMIC_RE.test(text.replace(CERAMIC_NOT_CASE_RE, ' '));
+}
+
+/**
+ * True when the text names a ceramic Apple Watch case (DOS/Rate#3100): on a Series 12 or later,
+ * with no titanium or aluminium word, and not as "Ceramic Shield" glass, a back, a coating or an
+ * accessory. Anything else keeps the key it had before.
+ */
+export function namesCeramicCase(text: string): boolean {
+  return ceramicCase(foldLookalikes(String(text ?? '')).normalize('NFC'));
+}
+
+/** True when the text names a titanium case. */
+export function namesTitaniumCase(text: string): boolean {
+  return TITANIUM_RE.test(String(text ?? ''));
+}
+
 /** Two packs within this ratio are one pack with a rounded label (800 g and 850 g). */
 const PACK_LABEL_TOLERANCE = 0.08;
 
 /** Reads the variant facts a name states. A fact the name leaves out is absent, not guessed. */
 export function readVariantAttributes(name: string): VariantAttributes {
-  const text = String(name ?? '').normalize('NFC');
+  const text = foldLookalikes(String(name ?? '')).normalize('NFC');
   const packs = new Set<number>();
   for (const match of text.matchAll(PACK_RE)) {
     const value = Number(match[1]!.replace(',', '.'));
@@ -43,12 +147,19 @@ export function readVariantAttributes(name: string): VariantAttributes {
   }
   const stageMatch = STAGE_RE.exec(text);
   // "GPS + Cellular" offers both options: it states no connectivity (DOS/Rate#1422).
-  const cellular = CELLULAR_RE.test(text) && !GPS_RE.test(text);
+  const gps = GPS_RE.test(text);
+  const cellular = CELLULAR_RE.test(text) && !gps;
+  const titanium = TITANIUM_RE.test(text);
+  const ceramic = ceramicCase(text);
+  // Titanium counts beside cellular only; ceramic counts on its own (a titanium word rules it out).
+  let material: VariantAttributes['material'] = null;
+  if (ceramic && !gps) material = 'ceramic';
+  else if (cellular && titanium) material = 'titanium';
   return {
     packs,
     stage: stageMatch ? (stageMatch[1] ?? stageMatch[2] ?? null) : null,
     connectivity: cellular ? 'cellular' : null,
-    material: cellular && TITANIUM_RE.test(text) ? 'titanium' : null,
+    material,
   };
 }
 
@@ -60,8 +171,9 @@ function samePack(a: number, b: number): boolean {
  * The variant facts on which two names of one category disagree. Formula names (mother-baby
  * names with "sữa", "milk" or "formula") disagree on pack size, unless a pack is a label away
  * from the other's, when exactly one states a pack, and on stage, when both state one. Apple Watch names disagree on
- * connectivity and case material when exactly one of them departs from the base. Everything else
- * (other watch brands, other categories) keys through its own rules. An empty list means the
+ * connectivity and case material when exactly one of them departs from the base. Samsung Galaxy
+ * Watch names (Watch6 to Watch9) disagree on connectivity the same way and on case size when both
+ * state one. Everything else (other watch brands, other categories) keys through its own rules. An empty list means the
  * names may be the same product.
  */
 export function conflictingVariantAttributes(
@@ -90,6 +202,21 @@ export function conflictingVariantAttributes(
     const right = readVariantAttributes(b);
     if (left.connectivity !== right.connectivity) conflicts.push('connectivity');
     if (left.material !== right.material) conflicts.push('material');
+  } else if (
+    categorySlug === 'smartwatches' &&
+    isSamsungNumberedWatch(a) &&
+    isSamsungNumberedWatch(b)
+  ) {
+    const left = readSamsungWatchVariant(a);
+    const right = readSamsungWatchVariant(b);
+    // A size conflicts only when both names state exactly one and they differ: an unsized
+    // title may be either case (DOS/Rate#3026). LTE is a departure from the Bluetooth base.
+    if (left.sizes.size === 1 && right.sizes.size === 1) {
+      const [l] = left.sizes;
+      const [r] = right.sizes;
+      if (l !== r) conflicts.push('size');
+    }
+    if (left.lte !== right.lte) conflicts.push('connectivity');
   }
   return conflicts;
 }

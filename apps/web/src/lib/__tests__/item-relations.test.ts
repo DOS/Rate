@@ -408,93 +408,110 @@ async function main() {
     EMPTY_ITEM_RELATIONS
   );
 
-  // Own entries ignore prototype-inherited optional fields and fall back cleanly.
-  const inheritedOptionalForward = Object.assign(
-    Object.create({
-      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8',
-      role_label: 'Inherited Role',
-      phase_or_scope: 'Inherited Scope',
-      forward_label_vi: 'Inherited VI',
-      forward_label_en: 'Inherited EN',
-      is_clickable_field: false,
-      display_order: 99,
-      is_primary: true,
-      sort_order: 77,
-      confidence: 0.4,
-      source_url: 'https://inherited.example/forward',
-    }),
+  // Custom-prototype objects (even with own fields) are rejected as non-plain records (#3078).
+  const customProtoForward = Object.assign(
+    Object.create({ role_label: 'Inherited Role' }),
     {
       relation_type: 'developed_by',
-      item: Object.assign(
-        Object.create({
-          item_key: 'inherited:key',
-          brand: 'Inherited Brand',
-          category_slug: 'banks',
-          category_name: 'Inherited Cat',
-          entity_type: 'place',
-          thumbnail: 'https://inherited.example/thumb.png',
-          expert_rating: 4.9,
-          user_rating_weighted: 4.8,
-          rating_score: 4.7,
-          authentic_review_count: 99,
-        }),
-        {
-          id: DEV_ITEM_ID,
-          slug: 'vinhomes',
-          name: 'Vinhomes',
-        }
-      ),
+      item: {
+        id: DEV_ITEM_ID,
+        slug: 'vinhomes',
+        name: 'Vinhomes',
+      },
     }
   );
-  const inheritedOptionalReverse = Object.assign(
-    Object.create({
-      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb8',
-      role_label: 'Inherited Reverse Role',
-      phase_or_scope: 'Inherited Reverse Scope',
-      reverse_label_vi: 'Inherited Rev VI',
-      reverse_label_en: 'Inherited Rev EN',
-      display_order: 88,
-      is_primary: true,
-      sort_order: 66,
-      confidence: 0.3,
-      source_url: 'https://inherited.example/reverse',
+  assert.deepEqual(
+    normalizeItemRelationsPayload({
+      forward: [customProtoForward],
+      reverse: [],
+      reverse_stats: [],
     }),
-    {
-      relation_type: 'developed_by',
-      item: Object.assign(
-        Object.create({
-          min_price: 1_000_000,
-          max_price: 2_000_000,
-        }),
-        {
-          id: PROJECT_ITEM_A,
-          slug: 'vinhomes-grand-park',
-          name: 'Vinhomes Grand Park',
-        }
-      ),
-    }
-  );
-  const inheritedOptionalStats = Object.assign(
-    Object.create({
-      reverse_label_vi: 'Inherited Stats VI',
-      reverse_label_en: 'Inherited Stats EN',
-      display_order: 77,
-      relation_count: 99,
-      avg_expert_rating: 4.6,
-      avg_user_rating: 4.4,
-      total_authentic_reviews: 500,
-    }),
-    {
-      relation_type: 'developed_by',
-      item_count: 2,
-    }
+    EMPTY_ITEM_RELATIONS
   );
 
-  const ownOnlyNormalized = normalizeItemRelationsPayload({
-    forward: [inheritedOptionalForward],
-    reverse: [inheritedOptionalReverse],
-    reverse_stats: [inheritedOptionalStats],
-  });
+  // Own plain-object entries ignore Object.prototype-inherited optional fields and fall back cleanly.
+  const protoOptionalProps: Record<string, unknown> = {
+    id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8',
+    role_label: 'Inherited Role',
+    phase_or_scope: 'Inherited Scope',
+    forward_label_vi: 'Inherited VI',
+    forward_label_en: 'Inherited EN',
+    reverse_label_vi: 'Inherited Rev VI',
+    reverse_label_en: 'Inherited Rev EN',
+    is_clickable_field: false,
+    display_order: 99,
+    is_primary: true,
+    sort_order: 77,
+    confidence: 0.4,
+    source_url: 'https://inherited.example/forward',
+    item_key: 'inherited:key',
+    brand: 'Inherited Brand',
+    category_slug: 'banks',
+    category_name: 'Inherited Cat',
+    entity_type: 'place',
+    thumbnail: 'https://inherited.example/thumb.png',
+    expert_rating: 4.9,
+    user_rating_weighted: 4.8,
+    rating_score: 4.7,
+    authentic_review_count: 99,
+    min_price: 1_000_000,
+    max_price: 2_000_000,
+    relation_count: 99,
+    avg_expert_rating: 4.6,
+    avg_user_rating: 4.4,
+    total_authentic_reviews: 500,
+  };
+  const objProto = Object.prototype as Record<string, unknown>;
+  const savedProtoDescs = Object.keys(protoOptionalProps).map(
+    (k) => [k, Object.getOwnPropertyDescriptor(objProto, k)] as const
+  );
+
+  let ownOnlyNormalized: ReturnType<typeof normalizeItemRelationsPayload>;
+  try {
+    for (const [k, v] of Object.entries(protoOptionalProps)) {
+      Object.defineProperty(objProto, k, {
+        value: v,
+        writable: true,
+        configurable: true,
+      });
+    }
+    ownOnlyNormalized = normalizeItemRelationsPayload({
+      forward: [
+        {
+          relation_type: 'developed_by',
+          item: {
+            id: DEV_ITEM_ID,
+            slug: 'vinhomes',
+            name: 'Vinhomes',
+          },
+        },
+      ],
+      reverse: [
+        {
+          relation_type: 'developed_by',
+          item: {
+            id: PROJECT_ITEM_A,
+            slug: 'vinhomes-grand-park',
+            name: 'Vinhomes Grand Park',
+          },
+        },
+      ],
+      reverse_stats: [
+        {
+          relation_type: 'developed_by',
+          item_count: 2,
+        },
+      ],
+    });
+  } finally {
+    for (const [k, desc] of savedProtoDescs) {
+      if (desc) {
+        Object.defineProperty(objProto, k, desc);
+      } else {
+        delete objProto[k];
+      }
+    }
+  }
   assert.equal(ownOnlyNormalized.forward.length, 1);
   assert.equal(ownOnlyNormalized.forward[0]!.role_label, null);
   assert.equal(ownOnlyNormalized.forward[0]!.phase_or_scope, null);

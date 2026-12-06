@@ -1850,6 +1850,9 @@ async function homePageMerchantRadarAndCompareSuite() {
           locale: loc,
           tHome: (k, v) => tHome(k, v),
           viewAuditLabel: tRate('home.viewMerchantAuditBtn'),
+          viewAuditAriaLabel: tRate('home.viewMerchantAuditAria', {
+            name: m.name,
+          }),
         })
       ),
       React.createElement(HomeDealRadarBlock, {

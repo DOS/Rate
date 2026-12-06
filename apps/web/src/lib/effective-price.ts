@@ -117,17 +117,84 @@ export interface EffectivePriceBaseSelection<
   readonly bestOfficialVnaPriceVnd: number | null;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  // Allow plain-prototype objects (e.g. Object.create({ ... })); own keys are
+  // still read exclusively via ownProp, while Date/Map/Set/class instances are rejected.
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function hasOwnKey(obj: Record<string, unknown>, key: string): boolean {
+  if (UNSAFE_KEYS.has(key)) return false;
+  try {
+    return Object.hasOwn(obj, key);
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_RE, '');
 }
 
 function ownString(obj: Record<string, unknown>, key: string): string {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? value : '';
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
 }
 
 function ownOptionalString(
@@ -135,7 +202,7 @@ function ownOptionalString(
   key: string
 ): string | null {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : null;
 }
 
 function ownOptionalBoolean(
@@ -151,7 +218,9 @@ function ownOptionalFiniteNumber(
   key: string
 ): number | null {
   const value = ownProp(obj, key);
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeZero(value)
+    : null;
 }
 
 function toOfferAvailabilityValue(raw: unknown): OfferAvailability | null {
@@ -160,25 +229,101 @@ function toOfferAvailabilityValue(raw: unknown): OfferAvailability | null {
     : null;
 }
 
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forOwnArrayElements(
+  raw: unknown,
+  visit: (element: unknown) => void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let element: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      element = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    visit(element);
+  }
+}
+
 function cloneOwnProperties(
   obj: Record<string, unknown>
 ): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
-  for (const key of Object.keys(obj)) {
-    if (key === '__proto__') continue;
-    copy[key] = ownProp(obj, key);
+  let keys: string[];
+  try {
+    keys = Object.keys(obj);
+  } catch {
+    return copy;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    setOwnProperty(copy, key, ownProp(obj, key));
   }
   return copy;
 }
 
 function parseFiniteNumber(raw: unknown): number {
-  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : Number.NaN;
+  }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return Number.NaN;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      NON_DECIMAL_PREFIX_RE.test(trimmed)
+    ) {
       return Number.NaN;
     }
-    return Number(trimmed);
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
   }
   return Number.NaN;
 }
@@ -190,13 +335,13 @@ function parseFiniteNumber(raw: unknown): number {
 export function sanitizeVndAmount(raw: unknown): number {
   const num = parseFiniteNumber(raw);
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.min(MAX_VALID_VND_PRICE, Math.round(num));
+  return normalizeZero(Math.min(MAX_VALID_VND_PRICE, Math.round(num)));
 }
 
 function sanitizePositiveCatalogPrice(raw: unknown): number {
   const num = parseFiniteNumber(raw);
   if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) return 0;
-  return Math.round(num);
+  return normalizeZero(Math.round(num));
 }
 
 /**
@@ -206,12 +351,14 @@ function sanitizeClampedPercent(raw: unknown, maxPercent: number): number {
   const num = parseFiniteNumber(raw);
   if (!Number.isFinite(num) || num <= 0) return 0;
   const clamped = Math.min(maxPercent, num);
-  return Math.round(clamped * 100) / 100;
+  return normalizeZero(Math.round(clamped * 100) / 100);
 }
 
 function normalizeConditionTier(raw: unknown): TradeInConditionTier {
   if (
     typeof raw === 'string' &&
+    !UNSAFE_KEYS.has(raw) &&
+    !HAS_LONE_SURROGATE_RE.test(raw) &&
     Object.hasOwn(TRADE_IN_CONDITION_FACTORS, raw)
   ) {
     return raw as TradeInConditionTier;
@@ -329,18 +476,17 @@ export function computeEffectivePrice(
         MAX_VALID_VND_PRICE,
         conditionAdjustedTradeInVnd + tradeInBonusVnd
       );
-      selfResaleComparisonDeltaVnd =
-        storeTradeInCreditVnd - oldDeviceBenchmarkVnd;
+      selfResaleComparisonDeltaVnd = normalizeZero(
+        storeTradeInCreditVnd - oldDeviceBenchmarkVnd
+      );
     }
   }
 
-  const netCashPayableVnd = Math.max(
-    0,
-    priceAfterVoucherVnd - storeTradeInCreditVnd
+  const netCashPayableVnd = normalizeZero(
+    Math.max(0, priceAfterVoucherVnd - storeTradeInCreditVnd)
   );
-  const selfResaleNetPayableVnd = Math.max(
-    0,
-    priceAfterVoucherVnd - oldDeviceBenchmarkVnd
+  const selfResaleNetPayableVnd = normalizeZero(
+    Math.max(0, priceAfterVoucherVnd - oldDeviceBenchmarkVnd)
   );
 
   if (installmentTerm === 'cash') {
@@ -371,16 +517,21 @@ export function computeEffectivePrice(
     };
   }
 
-  const conversionFeeVnd = Math.min(
-    MAX_VALID_VND_PRICE,
-    Math.round((netCashPayableVnd * rawInstallmentFeePct) / 100)
+  const conversionFeeVnd = normalizeZero(
+    Math.min(
+      MAX_VALID_VND_PRICE,
+      Math.round((netCashPayableVnd * rawInstallmentFeePct) / 100)
+    )
   );
-  const totalPaidVnd = Math.min(
-    MAX_VALID_VND_PRICE,
-    netCashPayableVnd + conversionFeeVnd
+  const totalPaidVnd = normalizeZero(
+    Math.min(MAX_VALID_VND_PRICE, netCashPayableVnd + conversionFeeVnd)
   );
-  const monthlyPaymentVnd = Math.round(totalPaidVnd / installmentTerm);
-  const totalDiffVsCashVnd = Math.max(0, totalPaidVnd - netCashPayableVnd);
+  const monthlyPaymentVnd = normalizeZero(
+    Math.round(totalPaidVnd / installmentTerm)
+  );
+  const totalDiffVsCashVnd = normalizeZero(
+    Math.max(0, totalPaidVnd - netCashPayableVnd)
+  );
 
   return {
     basePriceVnd,
@@ -415,18 +566,22 @@ function channelSortRank(channel: SellerChannel): number {
   return 2;
 }
 
+function comparePlausibleCandidates<T extends EffectivePriceOfferCandidate>(
+  a: SelectedOfferCandidate<T>,
+  b: SelectedOfferCandidate<T>
+): number {
+  if (a.priceVnd !== b.priceVnd) return a.priceVnd - b.priceVnd;
+  const rankDiff =
+    channelSortRank(a.sellerChannel) - channelSortRank(b.sellerChannel);
+  if (rankDiff !== 0) return rankDiff;
+  return (b.trustScore ?? -1) - (a.trustScore ?? -1);
+}
+
 function safeOfferTrustScore(riskScore: unknown): number | null {
-  if (
-    typeof riskScore === 'string'
-      ? !riskScore.trim()
-      : typeof riskScore !== 'number'
-  ) {
-    return null;
-  }
-  const num = typeof riskScore === 'number' ? riskScore : Number(riskScore);
+  const num = parseFiniteNumber(riskScore);
   if (!Number.isFinite(num)) return null;
   const clampedRisk = Math.max(0, Math.min(100, Math.round(num)));
-  return 100 - clampedRisk;
+  return normalizeZero(100 - clampedRisk);
 }
 
 interface SanitizedMerchantSnapshot {
@@ -463,9 +618,9 @@ function sanitizeOfferMerchant(rawMerchant: unknown): {
   const trustScore = safeOfferTrustScore(rawRiskScore);
 
   const record = cloneOwnProperties(rawMerchant);
-  record.name = name;
-  record.is_official = isOfficial;
-  record.risk_score = riskScore;
+  setOwnProperty(record, 'name', name);
+  setOwnProperty(record, 'is_official', isOfficial);
+  setOwnProperty(record, 'risk_score', riskScore);
 
   return {
     snapshot: {
@@ -505,16 +660,23 @@ function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
 
   const merchantResult = sanitizeOfferMerchant(ownProp(raw, 'merchant'));
   const sanitizedOffer = cloneOwnProperties(raw);
-  sanitizedOffer.id = id;
-  sanitizedOffer.platform = platform;
-  sanitizedOffer.title = title;
-  sanitizedOffer.price_current =
-    ownOptionalFiniteNumber(raw, 'price_current') ?? priceVnd;
-  sanitizedOffer.availability = availability;
-  if (Object.prototype.hasOwnProperty.call(raw, 'observed_at')) {
-    sanitizedOffer.observed_at = observedAt;
+  setOwnProperty(sanitizedOffer, 'id', id);
+  setOwnProperty(sanitizedOffer, 'platform', platform);
+  setOwnProperty(sanitizedOffer, 'title', title);
+  setOwnProperty(
+    sanitizedOffer,
+    'price_current',
+    ownOptionalFiniteNumber(raw, 'price_current') ?? priceVnd
+  );
+  setOwnProperty(sanitizedOffer, 'availability', availability);
+  if (hasOwnKey(raw, 'observed_at')) {
+    setOwnProperty(sanitizedOffer, 'observed_at', observedAt);
   }
-  sanitizedOffer.merchant = merchantResult ? merchantResult.record : null;
+  setOwnProperty(
+    sanitizedOffer,
+    'merchant',
+    merchantResult ? merchantResult.record : null
+  );
 
   return {
     offer: sanitizedOffer as unknown as T,
@@ -536,7 +698,7 @@ export function selectEffectivePriceBaseOffers<
   fallbackMinPriceVnd: number
 ): EffectivePriceBaseSelection<T> {
   const safeFallback = sanitizePositiveCatalogPrice(fallbackMinPriceVnd);
-  if (!Array.isArray(offers) || offers.length === 0) {
+  if (!safeIsArray(offers) || safeArrayLength(offers) === 0) {
     return {
       bestPlausibleOffer: null,
       bestOfficialVnaOffer: null,
@@ -546,17 +708,30 @@ export function selectEffectivePriceBaseOffers<
   }
 
   const inStockEntries: NormalizedOfferEntry<T>[] = [];
-  for (const raw of offers) {
+  const inStockSnapshots: NormalizedOfferEntry<T>['plausibilitySnapshot'][] =
+    [];
+  forOwnArrayElements(offers, (raw) => {
     const entry = normalizeOfferEntry<T>(raw);
     if (entry) {
-      inStockEntries.push(entry);
+      appendItem(inStockEntries, entry);
+      appendItem(inStockSnapshots, entry.plausibilitySnapshot);
     }
+  });
+  if (inStockEntries.length === 0) {
+    return {
+      bestPlausibleOffer: null,
+      bestOfficialVnaOffer: null,
+      bestPlausiblePriceVnd: safeFallback,
+      bestOfficialVnaPriceVnd: null,
+    };
   }
-  const inStockSnapshots = inStockEntries.map((e) => e.plausibilitySnapshot);
   const implausibleIds = implausiblyLowOfferIds(inStockSnapshots);
 
-  const plausibleCandidates: SelectedOfferCandidate<T>[] = [];
-  for (const entry of inStockEntries) {
+  let bestPlausibleOffer: SelectedOfferCandidate<T> | null = null;
+  let bestOfficialVnaOffer: SelectedOfferCandidate<T> | null = null;
+
+  for (let i = 0; i < inStockEntries.length; i += 1) {
+    const entry = inStockEntries[i]!;
     if (
       isOfferImplausiblyLowAgainstInStock(
         entry.plausibilitySnapshot,
@@ -576,26 +751,28 @@ export function selectEffectivePriceBaseOffers<
       title: entry.plausibilitySnapshot.title,
     });
 
-    plausibleCandidates.push({
+    const candidate: SelectedOfferCandidate<T> = {
       offer: entry.offer,
       priceVnd: entry.priceVnd,
       origin,
       sellerChannel,
       trustScore: entry.trustScore,
-    });
+    };
+
+    if (
+      !bestPlausibleOffer ||
+      comparePlausibleCandidates(candidate, bestPlausibleOffer) < 0
+    ) {
+      bestPlausibleOffer = candidate;
+    }
+    if (
+      origin === 'official_vna' &&
+      (!bestOfficialVnaOffer ||
+        comparePlausibleCandidates(candidate, bestOfficialVnaOffer) < 0)
+    ) {
+      bestOfficialVnaOffer = candidate;
+    }
   }
-
-  plausibleCandidates.sort((a, b) => {
-    if (a.priceVnd !== b.priceVnd) return a.priceVnd - b.priceVnd;
-    const rankDiff =
-      channelSortRank(a.sellerChannel) - channelSortRank(b.sellerChannel);
-    if (rankDiff !== 0) return rankDiff;
-    return (b.trustScore ?? -1) - (a.trustScore ?? -1);
-  });
-
-  const bestPlausibleOffer = plausibleCandidates[0] ?? null;
-  const bestOfficialVnaOffer =
-    plausibleCandidates.find((c) => c.origin === 'official_vna') ?? null;
 
   return {
     bestPlausibleOffer,
@@ -620,7 +797,12 @@ export function pickEffectivePriceCandidates<
     selectEffectivePriceBaseOffers(offers, fallbackMinPriceVnd);
   const picked: EffectivePriceOfferCandidate[] = [];
   const seen = new Set<string>();
-  for (const candidate of [bestPlausibleOffer, bestOfficialVnaOffer]) {
+  const candidates: readonly (SelectedOfferCandidate<T> | null)[] = [
+    bestPlausibleOffer,
+    bestOfficialVnaOffer,
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
     if (!candidate || !isPlainRecord(candidate.offer)) continue;
     const raw = candidate.offer;
     const id = ownString(raw, 'id');
@@ -635,7 +817,7 @@ export function pickEffectivePriceCandidates<
           risk_score: ownOptionalFiniteNumber(rawMerchant, 'risk_score'),
         }
       : null;
-    picked.push({
+    appendItem(picked, {
       id,
       platform: ownString(raw, 'platform'),
       title: ownString(raw, 'title'),

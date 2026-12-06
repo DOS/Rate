@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
@@ -78,5 +80,68 @@ for (const theme of THEMES) {
         expect(summary).toEqual([]);
       });
     }
+  }
+}
+
+// DOS/Rate#3088: the same card CTA text for every product made a screen reader's links
+// list read "Xem chi tiet" 37 times (WCAG 2.4.4). Each CTA now carries an aria-label with
+// the item name that still contains the visible text (WCAG 2.5.3).
+const CTA_LABELS: [string, string][] = [
+  ['productCard', 'viewDetails'],
+  ['productCard', 'priceHistory'],
+  ['rate.home', 'viewMerchantAuditBtn'],
+  ['leaderboard', 'viewAuditDetailBtn'],
+  ['leaderboard', 'view1v1DeepBtn'],
+  ['deals', 'audit10PlatformsLink'],
+  ['merchants', 'viewTrustProfileCta'],
+  ['merchants', 'openStorefrontCta'],
+];
+const CTA_PAGES = ['/', '/smartphones', '/leaderboard', '/deals', '/merchants'];
+
+for (const lang of ['vi', 'en'] as const) {
+  const messages = JSON.parse(
+    readFileSync(join(__dirname, `../locales/${lang}.json`), 'utf8')
+  ) as Record<string, unknown>;
+  const visibleTexts = CTA_LABELS.map(([ns, key]) => {
+    const value = [...ns.split('.'), key].reduce<unknown>(
+      (o, k) => (o as Record<string, unknown>)[k],
+      messages
+    );
+    return String(value)
+      .replace(/\s*[\u2192\u2197]+\s*$/u, '')
+      .trim();
+  });
+
+  for (const path of CTA_PAGES) {
+    test(`card CTA links name their item on ${path} (${lang})`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.setTimeout(90_000);
+      await page
+        .context()
+        .addCookies([{ name: 'NEXT_LOCALE', value: lang, url: baseURL! }]);
+      await page.goto(path);
+      await page.waitForLoadState('networkidle');
+      const found = await page.evaluate((texts) => {
+        const bad: string[] = [];
+        let count = 0;
+        for (const a of document.querySelectorAll('a[href]')) {
+          const own = (a.textContent ?? '')
+            .replace(/\s*[\u2192\u2197]+\s*$/u, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!texts.includes(own)) continue;
+          count += 1;
+          const name = a.getAttribute('aria-label') ?? '';
+          if (name.length <= own.length || !name.includes(own)) {
+            bad.push(`${own} -> "${name}" (${a.getAttribute('href')})`);
+          }
+        }
+        return { count, bad: bad.slice(0, 5) };
+      }, visibleTexts);
+      expect(found.bad).toEqual([]);
+      if (path === '/smartphones') expect(found.count).toBeGreaterThan(0);
+    });
   }
 }

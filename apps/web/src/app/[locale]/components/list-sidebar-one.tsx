@@ -627,9 +627,14 @@ export default function ListSidebarOne({
           className={styles.drawer}
           data-open={drawerOpen ? 'true' : 'false'}
           tabIndex={-1}
-          {...(drawerOpen ? { role: 'dialog', 'aria-modal': true } : {})}
+          {...(drawerOpen
+            ? {
+                role: 'dialog',
+                'aria-modal': true,
+                'aria-labelledby': 'filterSliderTitle',
+              }
+            : {})}
           id="filterSlider"
-          aria-labelledby="filterSliderTitle"
         >
           <div className={styles.head}>
             <h2
