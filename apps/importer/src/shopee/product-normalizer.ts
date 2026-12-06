@@ -617,6 +617,13 @@ const PHONE_BRAND_RE =
   /\b(?:samsung|galaxy|xiaomi|redmi|poco|oppo|vivo(?!\s*book)|realme|pixel|oneplus|honor|xperia|nokia|motorola|tecno|infinix|nothing\s*(?:-\s*)?phone|cmf\s*phone)\b/i;
 
 /**
+ * A Huawei phone line (P, Nova, Mate, Pura, Y, Enjoy). Huawei is not in PHONE_BRAND_RE, which stays
+ * narrow because Huawei also makes watches, bands, tablets and earbuds, but a title whose own part
+ * is one of these phones keeps the phone default when its gift is a Huawei Band or Watch (#3102).
+ */
+const HUAWEI_PHONE_RE = /\bhuawei\s{0,2}(?:p\d|nova|mate\s{0,2}\d|pura|enjoy|y\d|pocket)/i;
+
+/**
  * Where a gift or bundle starts: "tặng" / "kèm" as words, a "+" with spaces round it, or a
  * " +" right before a letter ("HomePod mini +Apple Watch"). A "+" glued on both sides is
  * part of a name ("iPhone 15+128GB"), and "+ Cellular" / "+ LTE" / "+ 5 năm" belong to the
@@ -1005,7 +1012,12 @@ export function detectCategorySlug(
     // A cut inside an opening promo bracket ("[Samsung tặng bao da] Galaxy Tab S9") leaves
     // no product to go by, so the whole title decides.
     const insidePromo = /^\s*(?:\[[^\]]*|\([^)]*|【[^】]*)$/u.test(own);
-    if (!insidePromo && (namesAppleFamilyOtherThan(own, 'Watch') || PHONE_BRAND_RE.test(own)))
+    if (
+      !insidePromo &&
+      (namesAppleFamilyOtherThan(own, 'Watch') ||
+        PHONE_BRAND_RE.test(own) ||
+        HUAWEI_PHONE_RE.test(own))
+    )
       return 'smartphones';
   }
   return categorySlugOf(t) ?? 'smartphones';
@@ -1062,7 +1074,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'earbuds';
   }
   if (
-    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
+    /apple\s*watch|galaxy\s*watch|huawei[\s-]{0,2}watch|(?:xiaomi|redmi|poco|\bmi)[\s-]{0,2}watch(?![a-z])|(?:smart|\bmi)[\s-]{0,2}band(?![a-z])|galaxy[\s-]{0,2}fit\d?(?![a-z\d])|pixel[\s-]{0,2}watch(?![a-z])|(?:huawei|honor|oppo|vivo|realme|poco|redmi|xiaomi)[\s-]{0,2}band(?![a-z])|(?:honor|oppo|vivo|realme)[\s-]{0,2}(?:(?:choice|magic)[\s-]{0,2})?watch(?![a-z])|\bfitbit(?![a-z])|gear[\s-]{0,2}(?:fit\d?|s\d|sport)(?![a-z\d])|galaxy[\s-]{0,2}gear(?![a-z]|[\s-]{0,2}vr)|cmf\s*(?:by\s*nothing\s*)?watch|\bgarmin\b|forerunner|fenix|venu|vivo(?:active|smart|move|fit|sport|life)|watch\s*(?:ultra|series|gt|fit|se)|đồng\s*hồ\s*thông\s*minh|vòng\s*(?:đeo\s*)?tay\s*thông\s*minh|smartwatch|amazfit|coros/i.test(
       t
     )
   ) {
