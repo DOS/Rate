@@ -19,7 +19,7 @@ export const EXTENSION_OBSERVATION_VERSION = 1;
  * `DOS-Me`, expanding `20261106160000` from 10 to all 22 retail platforms; see
  * `DOS/Rate#1762` and `DOS/Rate#1850`).
  */
-const EXTENSION_MARKETPLACES = [
+const EXTENSION_MARKETPLACES = Object.freeze([
   'shopee',
   'lazada',
   'tiki',
@@ -42,50 +42,54 @@ const EXTENSION_MARKETPLACES = [
   'mediamart',
   'memoryzone',
   'anphatpc',
-] as const;
+] as const);
 
 export type ExtensionMarketplace = (typeof EXTENSION_MARKETPLACES)[number];
 
-const EXTENSION_STOCK_STATES = [
+const EXTENSION_STOCK_STATES = Object.freeze([
   'in_stock',
   'low_stock',
   'out_of_stock',
   'unknown',
-] as const;
+] as const);
 
 export type ExtensionStockState = (typeof EXTENSION_STOCK_STATES)[number];
 
-const EXTENSION_EXTRACTOR_SOURCES = ['json_ld', 'dom', 'mixed'] as const;
+const EXTENSION_EXTRACTOR_SOURCES = Object.freeze([
+  'json_ld',
+  'dom',
+  'mixed',
+] as const);
 
 /** The hosts each marketplace's listings live on; `.x` also allows subdomains. */
 const EXTENSION_MARKETPLACE_HOSTS: Readonly<
   Record<ExtensionMarketplace, readonly string[]>
-> = {
-  shopee: ['shopee.vn'],
-  lazada: ['lazada.vn', '.lazada.vn'],
-  tiki: ['tiki.vn'],
-  tiktok: ['www.tiktok.com', 'shop.tiktok.com'],
-  cellphones: ['cellphones.com.vn'],
-  tgdd: ['thegioididong.com', '.thegioididong.com'],
-  fptshop: ['fptshop.com.vn'],
-  hoangha: ['hoanghamobile.com'],
-  didongviet: ['didongviet.vn'],
-  phongvu: ['phongvu.vn'],
-  dienmayxanh: ['dienmayxanh.com', '.dienmayxanh.com'],
-  topzone: ['topzone.vn', '.topzone.vn'],
-  gearvn: ['gearvn.com', '.gearvn.com'],
-  nguyenkim: ['nguyenkim.com', '.nguyenkim.com'],
-  shopdunk: ['shopdunk.com', '.shopdunk.com'],
-  hacom: ['hacom.vn', '.hacom.vn'],
-  clickbuy: ['clickbuy.com.vn', '.clickbuy.com.vn'],
-  viettelstore: ['viettelstore.vn', '.viettelstore.vn'],
-  pico: ['pico.vn', '.pico.vn'],
-  mediamart: ['mediamart.vn', '.mediamart.vn'],
-  memoryzone: ['memoryzone.com.vn', '.memoryzone.com.vn'],
-  anphatpc: ['anphatpc.com.vn', '.anphatpc.com.vn'],
-};
+> = Object.freeze({
+  shopee: Object.freeze(['shopee.vn']),
+  lazada: Object.freeze(['lazada.vn', '.lazada.vn']),
+  tiki: Object.freeze(['tiki.vn']),
+  tiktok: Object.freeze(['www.tiktok.com', 'shop.tiktok.com']),
+  cellphones: Object.freeze(['cellphones.com.vn']),
+  tgdd: Object.freeze(['thegioididong.com', '.thegioididong.com']),
+  fptshop: Object.freeze(['fptshop.com.vn']),
+  hoangha: Object.freeze(['hoanghamobile.com']),
+  didongviet: Object.freeze(['didongviet.vn']),
+  phongvu: Object.freeze(['phongvu.vn']),
+  dienmayxanh: Object.freeze(['dienmayxanh.com', '.dienmayxanh.com']),
+  topzone: Object.freeze(['topzone.vn', '.topzone.vn']),
+  gearvn: Object.freeze(['gearvn.com', '.gearvn.com']),
+  nguyenkim: Object.freeze(['nguyenkim.com', '.nguyenkim.com']),
+  shopdunk: Object.freeze(['shopdunk.com', '.shopdunk.com']),
+  hacom: Object.freeze(['hacom.vn', '.hacom.vn']),
+  clickbuy: Object.freeze(['clickbuy.com.vn', '.clickbuy.com.vn']),
+  viettelstore: Object.freeze(['viettelstore.vn', '.viettelstore.vn']),
+  pico: Object.freeze(['pico.vn', '.pico.vn']),
+  mediamart: Object.freeze(['mediamart.vn', '.mediamart.vn']),
+  memoryzone: Object.freeze(['memoryzone.com.vn', '.memoryzone.com.vn']),
+  anphatpc: Object.freeze(['anphatpc.com.vn', '.anphatpc.com.vn']),
+});
 
-export const EXTENSION_OBSERVATION_LIMITS = {
+export const EXTENSION_OBSERVATION_LIMITS = Object.freeze({
   urlMax: 2048,
   itemIdMax: 128,
   idMax: 64,
@@ -98,7 +102,7 @@ export const EXTENSION_OBSERVATION_LIMITS = {
   futureSkewMs: 10 * 60 * 1000,
   /** observed_at may be at most this old. */
   maxAgeMs: 24 * 60 * 60 * 1000,
-} as const;
+} as const);
 
 export interface ExtensionObservationV1 {
   schema_version: 1;
@@ -129,7 +133,9 @@ export type ExtensionObservationResult =
   | { ok: true; value: ExtensionObservationV1 }
   | { ok: false; field: ExtensionObservationField };
 
-const KEYS: readonly (keyof ExtensionObservationV1)[] = [
+const ALLOWED_OBSERVATION_KEYS: ReadonlySet<string> = new Set<
+  keyof ExtensionObservationV1
+>([
   'schema_version',
   'marketplace',
   'listing_url',
@@ -143,21 +149,107 @@ const KEYS: readonly (keyof ExtensionObservationV1)[] = [
   'stock_qty',
   'observed_at',
   'extractor',
-];
+]);
+
+const ALLOWED_EXTRACTOR_KEYS: ReadonlySet<string> = new Set([
+  'source',
+  'extension_version',
+]);
+
+const EXTENSION_MARKETPLACE_SET: ReadonlySet<string> = new Set(
+  EXTENSION_MARKETPLACES
+);
+const EXTENSION_STOCK_STATE_SET: ReadonlySet<string> = new Set(
+  EXTENSION_STOCK_STATES
+);
+const EXTENSION_EXTRACTOR_SOURCE_SET: ReadonlySet<string> = new Set(
+  EXTENSION_EXTRACTOR_SOURCES
+);
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 const ID_RE = /^[A-Za-z0-9_.-]+$/;
 const VERSION_RE = /^[0-9A-Za-z.+-]+$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const HOST_MAX_LENGTH = 255;
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
-const ownProp = (obj: Record<string, unknown>, key: string): unknown =>
-  Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
 
-const has = <T extends string>(list: readonly T[], v: unknown): v is T =>
-  typeof v === 'string' && (list as readonly string[]).includes(v);
+function safeOwnKeys(record: Record<string, unknown>): string[] | null {
+  try {
+    return Object.keys(record);
+  } catch {
+    return null;
+  }
+}
+
+function safeOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (UNSAFE_KEYS.has(key)) return { ok: true, value: undefined };
+  try {
+    if (!Object.hasOwn(record, key)) return { ok: true, value: undefined };
+    return { ok: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasAllowedKeysOnly(
+  record: Record<string, unknown>,
+  allowed: ReadonlySet<string>
+): boolean {
+  const keys = safeOwnKeys(record);
+  if (keys === null) return false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key) || !allowed.has(key)) return false;
+  }
+  return true;
+}
+
+function isExtensionMarketplace(v: unknown): v is ExtensionMarketplace {
+  return (
+    typeof v === 'string' &&
+    !UNSAFE_KEYS.has(v) &&
+    EXTENSION_MARKETPLACE_SET.has(v)
+  );
+}
+
+function isExtensionStockState(v: unknown): v is ExtensionStockState {
+  return typeof v === 'string' && EXTENSION_STOCK_STATE_SET.has(v);
+}
+
+function isExtensionExtractorSource(
+  v: unknown
+): v is (typeof EXTENSION_EXTRACTOR_SOURCES)[number] {
+  return typeof v === 'string' && EXTENSION_EXTRACTOR_SOURCE_SET.has(v);
+}
 
 function idOk(
   v: unknown,
@@ -175,6 +267,7 @@ const nullableId = (v: unknown) => v === null || idOk(v);
 
 const priceOk = (v: unknown): v is number =>
   typeof v === 'number' &&
+  Number.isFinite(v) &&
   Number.isInteger(v) &&
   v >= EXTENSION_OBSERVATION_LIMITS.priceMin &&
   v <= EXTENSION_OBSERVATION_LIMITS.priceMax;
@@ -184,6 +277,7 @@ function hasOwnExtensionMarketplace(
 ): marketplace is ExtensionMarketplace {
   return (
     typeof marketplace === 'string' &&
+    !UNSAFE_KEYS.has(marketplace) &&
     Object.hasOwn(EXTENSION_MARKETPLACE_HOSTS, marketplace)
   );
 }
@@ -194,23 +288,52 @@ export function isExtensionMarketplaceHost(
   host: string
 ): boolean {
   if (!hasOwnExtensionMarketplace(marketplace)) return false;
-  if (typeof host !== 'string') return false;
+  if (
+    typeof host !== 'string' ||
+    host.length === 0 ||
+    host.length > HOST_MAX_LENGTH ||
+    LONE_SURROGATE_RE.test(host)
+  ) {
+    return false;
+  }
   const h = host.toLowerCase();
-  return EXTENSION_MARKETPLACE_HOSTS[marketplace].some((allowed) => {
-    if (!allowed.startsWith('.')) return h === allowed;
+  const allowedHosts = EXTENSION_MARKETPLACE_HOSTS[marketplace];
+  for (let i = 0; i < allowedHosts.length; i += 1) {
+    const allowed = allowedHosts[i]!;
+    if (!allowed.startsWith('.')) {
+      if (h === allowed) return true;
+      continue;
+    }
     // A subdomain: non-empty labels of [a-z0-9-] before the base domain,
     // as the RPC's ^([a-z0-9-]+\.)*base$ requires. No pattern is built
     // from data.
     if (h === allowed.slice(1)) return true;
-    if (!h.endsWith(allowed)) return false;
-    return /^(?:[a-z0-9-]+\.)+$/.test(
-      h.slice(0, h.length - allowed.length + 1)
-    );
-  });
+    if (!h.endsWith(allowed)) continue;
+    if (/^(?:[a-z0-9-]+\.)+$/.test(h.slice(0, h.length - allowed.length + 1))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Code points, as the database's char_length counts them. */
-const codePoints = (v: string) => Array.from(v).length;
+function codePoints(v: string): number {
+  let count = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    const code = v.charCodeAt(i);
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < v.length &&
+      v.charCodeAt(i + 1) >= 0xdc00 &&
+      v.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
 
 /** An unpaired UTF-16 surrogate, which Postgres jsonb cannot store. */
 const LONE_SURROGATE_RE =
@@ -224,6 +347,7 @@ const URL_FORBIDDEN_RE = /[?#;\s\u0000-\u001f\u007f-\u009f]/;
 function listingUrlOk(v: unknown, marketplace: ExtensionMarketplace): boolean {
   if (
     typeof v !== 'string' ||
+    v.length > EXTENSION_OBSERVATION_LIMITS.urlMax * 2 ||
     codePoints(v) > EXTENSION_OBSERVATION_LIMITS.urlMax ||
     URL_FORBIDDEN_RE.test(v) ||
     LONE_SURROGATE_RE.test(v)
@@ -254,7 +378,7 @@ function daysInMonth(year: number, month: number): number {
 }
 
 function observedAtMs(v: unknown): number {
-  if (typeof v !== 'string') return Number.NaN;
+  if (typeof v !== 'string' || v.length > 64) return Number.NaN;
   const match = OBSERVED_AT_RE.exec(v);
   if (!match) return Number.NaN;
   const year = Number(match[1]);
@@ -293,74 +417,120 @@ export function parseExtensionObservationV1(
 ): ExtensionObservationResult {
   const fail = (field: ExtensionObservationField) =>
     ({ ok: false, field }) as const;
-  if (!isRecord(raw)) return fail('observation');
-  for (const key of Object.keys(raw)) {
-    if (!(KEYS as readonly string[]).includes(key)) return fail('observation');
+  if (!isPlainRecord(raw)) return fail('observation');
+  if (!hasAllowedKeysOnly(raw, ALLOWED_OBSERVATION_KEYS)) {
+    return fail('observation');
   }
-  if (ownProp(raw, 'schema_version') !== EXTENSION_OBSERVATION_VERSION) {
+  const schemaVersionProp = safeOwnProp(raw, 'schema_version');
+  if (
+    !schemaVersionProp.ok ||
+    schemaVersionProp.value !== EXTENSION_OBSERVATION_VERSION
+  ) {
     return fail('schema_version');
   }
-  const marketplace = ownProp(raw, 'marketplace');
-  if (!has(EXTENSION_MARKETPLACES, marketplace)) return fail('marketplace');
-  const listingUrl = ownProp(raw, 'listing_url');
-  if (!listingUrlOk(listingUrl, marketplace)) return fail('listing_url');
-  const externalItemId = ownProp(raw, 'external_item_id');
-  if (!idOk(externalItemId, EXTENSION_OBSERVATION_LIMITS.itemIdMax)) {
+  const marketplaceProp = safeOwnProp(raw, 'marketplace');
+  if (!marketplaceProp.ok || !isExtensionMarketplace(marketplaceProp.value)) {
+    return fail('marketplace');
+  }
+  const marketplace = marketplaceProp.value;
+  const listingUrlProp = safeOwnProp(raw, 'listing_url');
+  if (!listingUrlProp.ok || !listingUrlOk(listingUrlProp.value, marketplace)) {
+    return fail('listing_url');
+  }
+  const listingUrl = listingUrlProp.value;
+  const externalItemIdProp = safeOwnProp(raw, 'external_item_id');
+  if (
+    !externalItemIdProp.ok ||
+    !idOk(externalItemIdProp.value, EXTENSION_OBSERVATION_LIMITS.itemIdMax)
+  ) {
     return fail('external_item_id');
   }
-  const externalShopId = ownProp(raw, 'external_shop_id');
-  if (!nullableId(externalShopId)) return fail('external_shop_id');
-  const skuId = ownProp(raw, 'sku_id');
-  if (!nullableId(skuId)) return fail('sku_id');
-  const variant = ownProp(raw, 'variant_label');
+  const externalItemId = externalItemIdProp.value;
+  const externalShopIdProp = safeOwnProp(raw, 'external_shop_id');
+  if (!externalShopIdProp.ok || !nullableId(externalShopIdProp.value)) {
+    return fail('external_shop_id');
+  }
+  const externalShopId = externalShopIdProp.value;
+  const skuIdProp = safeOwnProp(raw, 'sku_id');
+  if (!skuIdProp.ok || !nullableId(skuIdProp.value)) {
+    return fail('sku_id');
+  }
+  const skuId = skuIdProp.value;
+  const variantProp = safeOwnProp(raw, 'variant_label');
+  if (!variantProp.ok) return fail('variant_label');
+  const variant = variantProp.value;
   if (
     variant !== null &&
     (typeof variant !== 'string' ||
-      codePoints(variant) < 1 ||
+      variant.length < 1 ||
+      variant.length > EXTENSION_OBSERVATION_LIMITS.variantMax * 2 ||
       LONE_SURROGATE_RE.test(variant) ||
       codePoints(variant) > EXTENSION_OBSERVATION_LIMITS.variantMax ||
       CONTROL_RE.test(variant))
   ) {
     return fail('variant_label');
   }
-  const priceVnd = ownProp(raw, 'price_vnd');
-  if (!priceOk(priceVnd)) return fail('price_vnd');
-  const listPrice = ownProp(raw, 'list_price_vnd');
+  const priceVndProp = safeOwnProp(raw, 'price_vnd');
+  if (!priceVndProp.ok || !priceOk(priceVndProp.value)) {
+    return fail('price_vnd');
+  }
+  const priceVnd = priceVndProp.value;
+  const listPriceProp = safeOwnProp(raw, 'list_price_vnd');
+  if (!listPriceProp.ok) return fail('list_price_vnd');
+  const listPrice = listPriceProp.value;
   if (listPrice !== null && (!priceOk(listPrice) || listPrice < priceVnd)) {
     return fail('list_price_vnd');
   }
-  const stockState = ownProp(raw, 'stock_state');
-  if (!has(EXTENSION_STOCK_STATES, stockState)) return fail('stock_state');
-  const qty = ownProp(raw, 'stock_qty');
+  const stockStateProp = safeOwnProp(raw, 'stock_state');
+  if (!stockStateProp.ok || !isExtensionStockState(stockStateProp.value)) {
+    return fail('stock_state');
+  }
+  const stockState = stockStateProp.value;
+  const qtyProp = safeOwnProp(raw, 'stock_qty');
+  if (!qtyProp.ok) return fail('stock_qty');
+  const qty = qtyProp.value;
   if (
     qty !== null &&
     (typeof qty !== 'number' ||
+      !Number.isFinite(qty) ||
       !Number.isInteger(qty) ||
       qty < 0 ||
       qty > EXTENSION_OBSERVATION_LIMITS.stockQtyMax)
   ) {
     return fail('stock_qty');
   }
-  const observedAt = ownProp(raw, 'observed_at');
+  const observedAtProp = safeOwnProp(raw, 'observed_at');
+  if (!observedAtProp.ok) return fail('observed_at');
+  const observedAt = observedAtProp.value;
   const observedMs = observedAtMs(observedAt);
   if (
+    typeof nowMs !== 'number' ||
+    !Number.isFinite(nowMs) ||
     !Number.isFinite(observedMs) ||
     observedMs > nowMs + EXTENSION_OBSERVATION_LIMITS.futureSkewMs ||
     observedMs < nowMs - EXTENSION_OBSERVATION_LIMITS.maxAgeMs
   ) {
     return fail('observed_at');
   }
-  const extractor = ownProp(raw, 'extractor');
-  if (!isRecord(extractor)) return fail('extractor');
-  for (const key of Object.keys(extractor)) {
-    if (key !== 'source' && key !== 'extension_version')
-      return fail('extractor');
+  const extractorProp = safeOwnProp(raw, 'extractor');
+  if (!extractorProp.ok || !isPlainRecord(extractorProp.value)) {
+    return fail('extractor');
   }
-  const extractorSource = ownProp(extractor, 'source');
-  if (!has(EXTENSION_EXTRACTOR_SOURCES, extractorSource)) {
+  const extractor = extractorProp.value;
+  if (!hasAllowedKeysOnly(extractor, ALLOWED_EXTRACTOR_KEYS)) {
+    return fail('extractor');
+  }
+  const extractorSourceProp = safeOwnProp(extractor, 'source');
+  if (
+    !extractorSourceProp.ok ||
+    !isExtensionExtractorSource(extractorSourceProp.value)
+  ) {
     return fail('extractor.source');
   }
-  const version = ownProp(extractor, 'extension_version');
+  const extractorSource = extractorSourceProp.value;
+  const versionProp = safeOwnProp(extractor, 'extension_version');
+  if (!versionProp.ok) return fail('extractor.extension_version');
+  const version = versionProp.value;
   if (
     typeof version !== 'string' ||
     version.length < 1 ||
@@ -375,14 +545,14 @@ export function parseExtensionObservationV1(
       schema_version: 1,
       marketplace,
       listing_url: listingUrl as string,
-      external_item_id: externalItemId as string,
+      external_item_id: externalItemId,
       external_shop_id: externalShopId as string | null,
       sku_id: skuId as string | null,
-      variant_label: variant as string | null,
-      price_vnd: priceVnd as number,
+      variant_label: variant,
+      price_vnd: priceVnd,
       list_price_vnd: listPrice as number | null,
       stock_state: stockState,
-      stock_qty: qty as number | null,
+      stock_qty: qty === null ? null : qty === 0 ? 0 : qty,
       observed_at: observedAt as string,
       extractor: {
         source: extractorSource,
