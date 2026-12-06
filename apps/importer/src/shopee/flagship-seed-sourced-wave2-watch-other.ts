@@ -711,7 +711,8 @@ function samsungGalaxyWatch(
     modelNumber
       ? `On sale at samsung.com/vn (${connectivityName} ${modelNumber} ${size} mm)`
       : `LTE variant of the ${size} mm watch; samsung.com/vn lists the LTE model for the ${g.ltePageSize} mm case only`,
-    g.availabilityExtra,
+    // The update date is on the Bluetooth pages only, and an LTE seed cites the LTE page.
+    lte ? undefined : g.availabilityExtra,
   ]
     .filter(Boolean)
     .join('. ');

@@ -450,4 +450,10 @@ test('Samsung Galaxy Watch seeds are per variant: the old one-Item keys are gone
       seed.model_key
     );
   }
+  // The security-update date is stated by the Bluetooth pages only, so an LTE seed (whose
+  // availability cites the LTE page) does not carry it.
+  for (const seed of SEEDS.filter(s => s.model_key.startsWith('samsung:galaxy-watch9'))) {
+    const hasDate = /2031-07-31/.test(seed.specifications.availability?.status ?? '');
+    assert.equal(hasDate, !seed.model_key.includes('-lte:'), seed.model_key);
+  }
 });
