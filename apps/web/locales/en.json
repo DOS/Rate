@@ -1142,6 +1142,7 @@
     "cancelBtn": "Cancel",
     "removeFromWatchlistBtn": "Remove from watchlist",
     "removeFromWatchlistAria": "Remove from watchlist: {name}",
+    "labelWithItem": "{label}: {name}",
     "priceChartLink": "Price history",
     "priceChartAria": "Price history of {name}",
     "viewBestSellersLink": "View best sellers →",

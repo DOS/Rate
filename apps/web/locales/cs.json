@@ -1142,6 +1142,7 @@
     "cancelBtn": "Zrušit",
     "removeFromWatchlistBtn": "Odebrat ze seznamu",
     "removeFromWatchlistAria": "Odebrat ze seznamu: {name}",
+    "labelWithItem": "{label}: {name}",
     "priceChartLink": "Graf cen",
     "priceChartAria": "Graf cen: {name}",
     "viewBestSellersLink": "Zobrazit nejlepší prodejce →",
