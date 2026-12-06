@@ -17,6 +17,45 @@ export const MIN_OFFERS_FOR_OUTLIER = 3;
 /** Maximum plausible VND listing price: the shared 1B VND ceiling. */
 export const MAX_PLAUSIBLE_VND_PRICE = MAX_VALID_VND_PRICE;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeOwnProp(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeOwnIndex<T>(arr: readonly T[], index: number): T | undefined {
+  try {
+    return Object.hasOwn(arr, index) ? arr[index] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toSafePlausiblePrice(raw: unknown): number {
   if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
   if (typeof raw === 'string') {
@@ -51,10 +90,15 @@ function isValidPlausiblePrice(price: unknown): price is number {
  */
 export function implausiblyLowIndexes(prices: readonly number[]): Set<number> {
   if (!Array.isArray(prices)) return new Set<number>();
-  const sorted = prices
-    .map((price, index) => ({ price: toSafePlausiblePrice(price), index }))
-    .filter(({ price }) => isValidPlausiblePrice(price))
-    .sort((a, b) => a.price - b.price);
+  const len = safeArrayLength(prices);
+  const sorted: { price: number; index: number }[] = [];
+  for (let index = 0; index < len; index++) {
+    const price = toSafePlausiblePrice(safeOwnIndex(prices, index));
+    if (isValidPlausiblePrice(price)) {
+      sorted.push({ price, index });
+    }
+  }
+  sorted.sort((a, b) => a.price - b.price);
   const flagged = new Set<number>();
   const m = sorted.length;
   if (m < MIN_OFFERS_FOR_OUTLIER) return flagged;
@@ -81,10 +125,17 @@ export function isImplausiblyLowPrice(
 ): boolean {
   const numPrice = toSafePlausiblePrice(price);
   if (!isValidPlausiblePrice(numPrice) || !Array.isArray(offers)) return false;
-  const sorted = offers
-    .map((o) => toSafePlausiblePrice(o?.price_current))
-    .filter((p) => isValidPlausiblePrice(p))
-    .sort((a, b) => a - b);
+  const len = safeArrayLength(offers);
+  const sorted: number[] = [];
+  for (let i = 0; i < len; i++) {
+    const item = safeOwnIndex(offers, i);
+    if (!isPlainRecord(item)) continue;
+    const p = toSafePlausiblePrice(safeOwnProp(item, 'price_current'));
+    if (isValidPlausiblePrice(p)) {
+      sorted.push(p);
+    }
+  }
+  sorted.sort((a, b) => a - b);
   if (sorted.length < MIN_OFFERS_FOR_OUTLIER - 1) return false;
   const lowerMedian = sorted[Math.floor((sorted.length - 1) / 2)]!;
   return numPrice < lowerMedian * IMPLAUSIBLY_LOW_RATIO;
@@ -95,12 +146,27 @@ export function plausibleOffers<T extends { price_current: number }>(
   offers: readonly T[]
 ): T[] {
   if (!Array.isArray(offers)) return [];
-  const flagged = implausiblyLowIndexes(offers.map((o) => o?.price_current));
-  return offers.filter(
-    (o, index): o is T =>
-      Boolean(o && typeof o === 'object' && !Array.isArray(o)) &&
-      !flagged.has(index)
-  );
+  const len = safeArrayLength(offers);
+  const prices: number[] = new Array<number>(len);
+  const entries: { item: T; index: number }[] = [];
+  for (let i = 0; i < len; i++) {
+    const item = safeOwnIndex(offers, i);
+    if (!isPlainRecord(item)) {
+      prices[i] = NaN;
+      continue;
+    }
+    prices[i] = toSafePlausiblePrice(safeOwnProp(item, 'price_current'));
+    entries.push({ item: item as unknown as T, index: i });
+  }
+  const flagged = implausiblyLowIndexes(prices);
+  const out: T[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (!flagged.has(entry.index)) {
+      out.push(entry.item);
+    }
+  }
+  return out;
 }
 
 function trimOfferString(raw: unknown): string {
@@ -125,14 +191,52 @@ function cleanOfferId(raw: unknown): string {
   return id;
 }
 
-function isNonArrayObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+function isNativeSet(value: unknown): value is ReadonlySet<string> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    Set.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function hasSetLookup(
   flaggedIds: ReadonlySet<string> | null | undefined
 ): flaggedIds is ReadonlySet<string> {
-  return Boolean(flaggedIds) && typeof flaggedIds?.has === 'function';
+  if (flaggedIds === null || typeof flaggedIds !== 'object') return false;
+  if (isNativeSet(flaggedIds)) return true;
+  try {
+    return (
+      Object.hasOwn(flaggedIds, 'has') &&
+      typeof (flaggedIds as { has?: unknown }).has === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeSetHas(
+  flaggedIds: ReadonlySet<string> | null | undefined,
+  id: string
+): boolean {
+  if (!id || flaggedIds === null || typeof flaggedIds !== 'object') {
+    return false;
+  }
+  try {
+    if (isNativeSet(flaggedIds)) {
+      return Set.prototype.has.call(flaggedIds, id);
+    }
+    if (
+      Object.hasOwn(flaggedIds, 'has') &&
+      typeof (flaggedIds as { has?: unknown }).has === 'function'
+    ) {
+      return Boolean((flaggedIds as ReadonlySet<string>).has(id));
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 interface PrecomputedReferenceBait {
@@ -154,12 +258,25 @@ const referenceBaitCache = new WeakMap<
 function getPrecomputedReferenceBait(
   referenceOffers: readonly { id?: string | null; price_current: number }[]
 ): PrecomputedReferenceBait {
+  const len = safeArrayLength(referenceOffers);
   const cached = referenceBaitCache.get(referenceOffers);
-  if (cached && cached.length === referenceOffers.length) return cached;
+  if (cached && cached.length === len) return cached;
 
-  const flaggedIndexes = implausiblyLowIndexes(
-    referenceOffers.map((o) => o?.price_current)
-  );
+  const prices: number[] = new Array<number>(len);
+  const items: (Record<string, unknown> | undefined)[] = new Array<
+    Record<string, unknown> | undefined
+  >(len);
+  for (let i = 0; i < len; i++) {
+    const item = safeOwnIndex(referenceOffers, i);
+    if (!isPlainRecord(item)) {
+      prices[i] = NaN;
+      continue;
+    }
+    items[i] = item;
+    prices[i] = toSafePlausiblePrice(safeOwnProp(item, 'price_current'));
+  }
+
+  const flaggedIndexes = implausiblyLowIndexes(prices);
   const flaggedObjects = new WeakSet<object>();
   const nonFlaggedObjects = new WeakSet<object>();
   const naturalBaitIds = new Set<string>();
@@ -168,11 +285,12 @@ function getPrecomputedReferenceBait(
   const flaggedTrimmedIds = new Set<string>();
   const plausiblePrices: number[] = [];
 
-  for (let i = 0; i < referenceOffers.length; i++) {
-    const item = referenceOffers[i];
-    if (!isNonArrayObject(item)) continue;
-    const canonical = cleanOfferId(item.id);
-    const trimmed = trimOfferString(item.id);
+  for (let i = 0; i < len; i++) {
+    const item = items[i];
+    if (!item) continue;
+    const rawId = safeOwnProp(item, 'id');
+    const canonical = cleanOfferId(rawId);
+    const trimmed = trimOfferString(rawId);
     if (canonical) presentCanonicalIds.add(canonical);
     if (trimmed) presentTrimmedIds.add(trimmed);
     if (flaggedIndexes.has(i)) {
@@ -181,7 +299,7 @@ function getPrecomputedReferenceBait(
       if (trimmed) flaggedTrimmedIds.add(trimmed);
     } else {
       nonFlaggedObjects.add(item);
-      const p = toSafePlausiblePrice(item.price_current);
+      const p = prices[i]!;
       if (isValidPlausiblePrice(p)) plausiblePrices.push(p);
     }
   }
@@ -194,7 +312,7 @@ function getPrecomputedReferenceBait(
       : 0;
 
   const entry: PrecomputedReferenceBait = {
-    length: referenceOffers.length,
+    length: len,
     flaggedObjects,
     nonFlaggedObjects,
     naturalBaitIds,
@@ -203,7 +321,11 @@ function getPrecomputedReferenceBait(
     flaggedTrimmedIds,
     plausibleCutoff,
   };
-  referenceBaitCache.set(referenceOffers, entry);
+  try {
+    referenceBaitCache.set(referenceOffers, entry);
+  } catch {
+    // Ignore uncacheable exotic references.
+  }
   return entry;
 }
 
@@ -223,7 +345,7 @@ export function hasImplausiblyLowOfferId(
 ): boolean {
   if (!hasSetLookup(flaggedIds)) return false;
   const id = cleanOfferId(rawId);
-  return Boolean(id) && flaggedIds.has(id);
+  return safeSetHas(flaggedIds, id);
 }
 
 /** Ids of the implausibly low offers. */
@@ -231,13 +353,29 @@ export function implausiblyLowOfferIds<
   T extends { id: string; price_current: number },
 >(offers: readonly T[]): Set<string> {
   if (!Array.isArray(offers)) return new Set<string>();
-  const flagged = implausiblyLowIndexes(offers.map((o) => o?.price_current));
-  return new Set(
-    offers
-      .filter((o, index) => isNonArrayObject(o) && flagged.has(index))
-      .map((o) => cleanOfferId(o.id))
-      .filter(Boolean)
-  );
+  const len = safeArrayLength(offers);
+  const prices: number[] = new Array<number>(len);
+  const items: (Record<string, unknown> | undefined)[] = new Array<
+    Record<string, unknown> | undefined
+  >(len);
+  for (let i = 0; i < len; i++) {
+    const item = safeOwnIndex(offers, i);
+    if (!isPlainRecord(item)) {
+      prices[i] = NaN;
+      continue;
+    }
+    items[i] = item;
+    prices[i] = toSafePlausiblePrice(safeOwnProp(item, 'price_current'));
+  }
+  const flagged = implausiblyLowIndexes(prices);
+  const result = new Set<string>();
+  for (const index of flagged) {
+    const item = items[index];
+    if (!item) continue;
+    const id = cleanOfferId(safeOwnProp(item, 'id'));
+    if (id) result.add(id);
+  }
+  return result;
 }
 
 /**
@@ -261,15 +399,16 @@ export function isOfferImplausiblyLowAgainstInStock(
   }[],
   inStockBaitIds?: ReadonlySet<string> | null
 ): boolean {
-  if (!isNonArrayObject(offer)) return false;
-  if (hasImplausiblyLowOfferId(inStockBaitIds, offer.id)) {
+  if (!isPlainRecord(offer)) return false;
+  const rawId = safeOwnProp(offer, 'id');
+  if (hasImplausiblyLowOfferId(inStockBaitIds, rawId)) {
     return true;
   }
-  if (!Array.isArray(inStockOffers) || inStockOffers.length === 0) {
+  if (!Array.isArray(inStockOffers) || safeArrayLength(inStockOffers) === 0) {
     return false;
   }
   const pre = getPrecomputedReferenceBait(inStockOffers);
-  const canonicalId = cleanOfferId(offer.id);
+  const canonicalId = cleanOfferId(rawId);
   const hasCustomSet = hasSetLookup(inStockBaitIds);
   if (pre.flaggedObjects.has(offer)) {
     return !(hasCustomSet && Boolean(canonicalId));
@@ -280,11 +419,11 @@ export function isOfferImplausiblyLowAgainstInStock(
   if (Boolean(canonicalId) && pre.presentCanonicalIds.has(canonicalId)) {
     return hasCustomSet ? false : pre.naturalBaitIds.has(canonicalId);
   }
-  const trimmedId = trimOfferString(offer.id);
+  const trimmedId = trimOfferString(rawId);
   if (Boolean(trimmedId) && pre.presentTrimmedIds.has(trimmedId)) {
     return pre.flaggedTrimmedIds.has(trimmedId);
   }
-  const numPrice = toSafePlausiblePrice(offer.price_current);
+  const numPrice = toSafePlausiblePrice(safeOwnProp(offer, 'price_current'));
   return (
     isValidPlausiblePrice(numPrice) &&
     pre.plausibleCutoff > 0 &&
@@ -300,16 +439,17 @@ export function plausibleMinPrice(
   storedMinPrice: number,
   offers: readonly { price_current: number }[]
 ): number {
-  const prices = plausibleOffers(offers)
-    .map((o) => toSafePlausiblePrice(o?.price_current))
-    .filter((p) => isValidPlausiblePrice(p));
-  if (prices.length > 0) {
-    let min = prices[0]!;
-    for (let i = 1; i < prices.length; i++) {
-      if (prices[i]! < min) min = prices[i]!;
+  const plausible = plausibleOffers(offers);
+  let min = Infinity;
+  for (let i = 0; i < plausible.length; i++) {
+    const item = plausible[i];
+    if (!isPlainRecord(item)) continue;
+    const price = toSafePlausiblePrice(safeOwnProp(item, 'price_current'));
+    if (isValidPlausiblePrice(price) && price < min) {
+      min = price;
     }
-    return min;
   }
+  if (Number.isFinite(min)) return min;
   const safeStored = toSafePlausiblePrice(storedMinPrice);
   return isValidPlausiblePrice(safeStored) ? safeStored : 0;
 }

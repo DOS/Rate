@@ -10,9 +10,11 @@ import {
 } from '@/lib/seo';
 import {
   buildOgTruthCardElement,
+  isGenericOgBrandPlaceholder,
   renderOgTruthCardPng,
   resolveOgEntityType,
   resolveOgOrganizationCategoryLabel,
+  resolveOgPlaceOrServiceCategoryLabel,
   type ComboTruthCardData,
   type ProductTruthCardData,
   type VersusTruthCardData,
@@ -939,6 +941,233 @@ async function main() {
     );
   }
 
+  // Brandless place and service OG cards must never show the raw English INDEPENDENT eyebrow (#3003).
+  assert.equal(isGenericOgBrandPlaceholder('Independent'), true);
+  assert.equal(isGenericOgBrandPlaceholder('  INDEPENDENT  '), true);
+  assert.equal(isGenericOgBrandPlaceholder('Độc lập'), true);
+  assert.equal(isGenericOgBrandPlaceholder('Nezávislé'), true);
+  assert.equal(isGenericOgBrandPlaceholder(''), true);
+  assert.equal(isGenericOgBrandPlaceholder(null), true);
+  assert.equal(isGenericOgBrandPlaceholder('Highlands Coffee'), false);
+  assert.equal(isGenericOgBrandPlaceholder('Vinhomes'), false);
+
+  assert.equal(
+    resolveOgPlaceOrServiceCategoryLabel('/cafes', 'vi'),
+    'quán cà phê'
+  );
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/cafes', 'en'), 'cafe');
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/cafes', 'cs'), 'kavárna');
+  assert.equal(
+    resolveOgPlaceOrServiceCategoryLabel('/vps-hosting', 'cs'),
+    'VPS a hosting'
+  );
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('constructor', 'en'), '');
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('__proto__', 'vi'), '');
+  assert.equal(resolveOgPlaceOrServiceCategoryLabel('/unknown-slug', 'en'), '');
+
+  const expectedCafeEyebrow = {
+    vi: 'QUÁN CÀ PHÊ',
+    en: 'CAFE',
+    cs: 'KAVÁRNA',
+  } as const;
+  const expectedVpsEyebrow = {
+    vi: 'VPS &amp; HOSTING',
+    en: 'VPS &amp; HOSTING',
+    cs: 'VPS A HOSTING',
+  } as const;
+
+  for (const placeholderBrand of [
+    'Independent',
+    'Độc lập',
+    'Nezávislé',
+    '',
+    null as unknown as string,
+  ]) {
+    const brandlessCafeCard: ProductTruthCardData = {
+      type: 'product',
+      slug: 'lac-coffee-hcm-q7-cf5942be47ba',
+      categoryPath: '/cafes',
+      entityType: 'place',
+      name: 'Lac Coffee',
+      brand: placeholderBrand,
+      minPriceVnd: 0,
+      maxPriceVnd: 0,
+      sellerCount: 0,
+      userScore5: 4.6,
+      expertScore10: null,
+      authenticReviews: 24,
+      filteredReviews: 2,
+      radarKind: 'verified',
+      savingsPct: 0,
+      fakeMarkupPct: 0,
+      hasFakeSaleTrap: false,
+    };
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const format of ['og', 'social'] as const) {
+        const cafeHtml = renderToStaticMarkup(
+          buildOgTruthCardElement(brandlessCafeCard, format, locale)
+        );
+        assert.equal(
+          cafeHtml.includes('>INDEPENDENT<'),
+          false,
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not render INDEPENDENT eyebrow`
+        );
+        assert.equal(
+          cafeHtml.includes('>ĐỘC LẬP<'),
+          false,
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not render ĐỘC LẬP eyebrow`
+        );
+        assert.equal(
+          cafeHtml.includes('>NEZÁVISLÉ<'),
+          false,
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not render NEZÁVISLÉ eyebrow`
+        );
+        if (locale !== 'en') {
+          assert.equal(
+            cafeHtml.toLowerCase().includes('independent'),
+            false,
+            `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must not contain raw English "independent"`
+          );
+        }
+        assert.ok(
+          cafeHtml.includes(`>${expectedCafeEyebrow[locale]}<`),
+          `brandlessCafeCard(${String(placeholderBrand)}, ${locale}/${format}) must show localized category eyebrow "${expectedCafeEyebrow[locale]}"`
+        );
+      }
+    }
+  }
+
+  // Unknown-category brandless place omits the eyebrow completely rather than printing INDEPENDENT.
+  const unknownCategoryPlaceCard: ProductTruthCardData = {
+    type: 'product',
+    slug: 'place-vn-340d434662cd',
+    categoryPath: '/custom-place',
+    entityType: 'place',
+    name: 'Local Spot',
+    brand: 'Independent',
+    minPriceVnd: 0,
+    maxPriceVnd: 0,
+    sellerCount: 0,
+    userScore5: 4.4,
+    expertScore10: null,
+    authenticReviews: 12,
+    filteredReviews: 0,
+    radarKind: 'verified',
+    savingsPct: 0,
+    fakeMarkupPct: 0,
+    hasFakeSaleTrap: false,
+  };
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const unknownHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(unknownCategoryPlaceCard, 'og', locale)
+    );
+    assert.equal(
+      unknownHtml.includes('>INDEPENDENT<'),
+      false,
+      `unknownCategoryPlaceCard(${locale}) must not render INDEPENDENT eyebrow`
+    );
+    assert.equal(
+      unknownHtml.includes('color:#FF2E29'),
+      false,
+      `unknownCategoryPlaceCard(${locale}) must omit eyebrow when category label is unavailable`
+    );
+    if (locale !== 'en') {
+      assert.equal(
+        unknownHtml.toLowerCase().includes('independent'),
+        false,
+        `unknownCategoryPlaceCard(${locale}) must not contain raw English "independent"`
+      );
+    }
+  }
+
+  // Brandless service card uses localized service category eyebrow and never INDEPENDENT.
+  const brandlessServiceCard: ProductTruthCardData = {
+    type: 'product',
+    slug: 'sample-vps-plan',
+    categoryPath: '/vps-hosting',
+    entityType: 'service',
+    name: 'Cloud NVMe 4GB',
+    brand: 'Independent',
+    minPriceVnd: 0,
+    maxPriceVnd: 0,
+    sellerCount: 0,
+    userScore5: 4.5,
+    expertScore10: null,
+    authenticReviews: 18,
+    filteredReviews: 1,
+    radarKind: 'verified',
+    savingsPct: 0,
+    fakeMarkupPct: 0,
+    hasFakeSaleTrap: false,
+  };
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const svcHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(brandlessServiceCard, 'og', locale)
+    );
+    assert.equal(
+      svcHtml.includes('>INDEPENDENT<'),
+      false,
+      `brandlessServiceCard(${locale}) must not render INDEPENDENT eyebrow`
+    );
+    assert.ok(
+      svcHtml.includes(`>${expectedVpsEyebrow[locale]}<`),
+      `brandlessServiceCard(${locale}) must show localized service category eyebrow`
+    );
+  }
+
+  // Brandless place versus card uses localized category eyebrow instead of INDEPENDENT.
+  const brandlessCafeVersus: VersusTruthCardData = {
+    type: 'versus',
+    versusSlug: 'cafe-a-vs-cafe-b',
+    itemA: {
+      slug: 'cafe-a',
+      categoryPath: '/cafes',
+      entityType: 'place',
+      name: 'Cafe A',
+      brand: 'Independent',
+      score5: 4.7,
+      minPriceVnd: 0,
+      sellerCount: 0,
+      criterionWins: 3,
+      authenticReviews: 20,
+    },
+    itemB: {
+      slug: 'cafe-b',
+      categoryPath: '/custom-place',
+      entityType: 'place',
+      name: 'Place B',
+      brand: 'Independent',
+      score5: 4.5,
+      minPriceVnd: 0,
+      sellerCount: 0,
+      criterionWins: 1,
+      authenticReviews: 15,
+    },
+    winnerSide: 'A',
+    scoreDelta: '0.2',
+  };
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const versusPlaceHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(brandlessCafeVersus, 'og', locale)
+    );
+    assert.equal(
+      versusPlaceHtml.includes('>INDEPENDENT<'),
+      false,
+      `brandlessCafeVersus(${locale}) must not render INDEPENDENT side eyebrow`
+    );
+    assert.ok(
+      versusPlaceHtml.includes(`>${expectedCafeEyebrow[locale]}<`),
+      `brandlessCafeVersus(${locale}) must show localized cafe side eyebrow`
+    );
+    const fallbackPlace =
+      locale === 'en' ? 'PLACE' : locale === 'cs' ? 'MÍSTO' : 'ĐỊA ĐIỂM';
+    assert.ok(
+      versusPlaceHtml.includes(`>${fallbackPlace}<`),
+      `brandlessCafeVersus(${locale}) must fall back to localized place label when category is unknown`
+    );
+  }
+
   // Real PNG rendering across all locales and formats.
   await assertPngRendersCleanly(devProductCard, 'organization-product');
   await assertPngRendersCleanly(chainProductCard, 'organization-chains');
@@ -950,6 +1179,136 @@ async function main() {
   await assertPngRendersCleanly(vpsProductCard, 'unpriced-service-product');
   await assertPngRendersCleanly(projectVersus, 'unpriced-place-versus');
   await assertPngRendersCleanly(bankVersus, 'service-pct-versus');
+
+  // Regression guard for DOS/Rate#3012: portrait (4:5, format=social) versus cards
+  // must keep full-height non-overlapping product boxes instead of collapsing to ~60px,
+  // while landscape (format=og) keeps its side-by-side flex:1 layout unchanged.
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const portraitHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(monVersus, 'social', locale)
+    );
+    const portraitBoxes = portraitHtml.match(
+      /style="[^"]*background:#161a1e[^"]*"/g
+    );
+    assert.equal(
+      portraitBoxes?.length,
+      2,
+      `monVersus(${locale}/social) must render 2 product boxes`
+    );
+    for (const boxStyle of portraitBoxes ?? []) {
+      assert.ok(
+        boxStyle.includes('min-height:340px'),
+        `monVersus(${locale}/social) box must set min-height:340px, got ${boxStyle}`
+      );
+      assert.ok(
+        boxStyle.includes('width:100%') && boxStyle.includes('flex-shrink:0'),
+        `monVersus(${locale}/social) box must set width:100% and flex-shrink:0, got ${boxStyle}`
+      );
+      assert.equal(
+        /(?:^|[";])flex:1(?:[;"]|$)/.test(boxStyle),
+        false,
+        `monVersus(${locale}/social) box must not set flex:1 inside column container, got ${boxStyle}`
+      );
+    }
+
+    const landscapeHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(monVersus, 'og', locale)
+    );
+    const landscapeBoxes = landscapeHtml.match(
+      /style="[^"]*background:#161a1e[^"]*"/g
+    );
+    assert.equal(
+      landscapeBoxes?.length,
+      2,
+      `monVersus(${locale}/og) must render 2 product boxes`
+    );
+    for (const boxStyle of landscapeBoxes ?? []) {
+      assert.ok(
+        /(?:^|[";])flex:1(?:[;"]|$)/.test(boxStyle),
+        `monVersus(${locale}/og) landscape box must keep flex:1, got ${boxStyle}`
+      );
+      assert.equal(
+        boxStyle.includes('min-height:340px'),
+        false,
+        `monVersus(${locale}/og) landscape box must not add portrait min-height, got ${boxStyle}`
+      );
+    }
+
+    // Verify rendered portrait PNG pixels: scan x=900 (inside both product boxes,
+    // clear of the centered VS circle and left-aligned header badge) for the #161a1e
+    // box fill and confirm two tall, vertically separated boxes (>= 300px each).
+    const socialBytes: Buffer = Buffer.from(
+      await renderOgTruthCardPng(monVersus, 'social', locale)
+    );
+    const rendered: {
+      data: Buffer;
+      info: { width: number; height: number; channels: number };
+    } = await sharp(socialBytes)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const { data: rawRgba, info } = rendered;
+    assert.equal(info.width, SOCIAL_TRUTH_CARD_WIDTH);
+    assert.equal(info.height, SOCIAL_TRUTH_CARD_HEIGHT);
+
+    const sampleX = 900;
+    const isBoxFill = (y: number) => {
+      const idx = (y * info.width + sampleX) * info.channels;
+      const r = rawRgba[idx] ?? 0;
+      const g = rawRgba[idx + 1] ?? 0;
+      const b = rawRgba[idx + 2] ?? 0;
+      return (
+        Math.abs(r - 0x16) <= 3 &&
+        Math.abs(g - 0x1a) <= 3 &&
+        Math.abs(b - 0x1e) <= 3
+      );
+    };
+
+    const bands: Array<{ start: number; end: number }> = [];
+    let bandStart = -1;
+    let gapRun = 0;
+    for (let y = 200; y < info.height - 140; y += 1) {
+      if (isBoxFill(y)) {
+        if (bandStart === -1) bandStart = y;
+        gapRun = 0;
+      } else if (bandStart !== -1) {
+        gapRun += 1;
+        // Allow small internal text/divider interruptions inside a box (< 40px),
+        // split into separate boxes on the ~112px VS separator gap.
+        if (gapRun >= 50) {
+          bands.push({ start: bandStart, end: y - gapRun });
+          bandStart = -1;
+          gapRun = 0;
+        }
+      }
+    }
+    if (bandStart !== -1) {
+      bands.push({ start: bandStart, end: info.height - 141 - gapRun });
+    }
+
+    assert.equal(
+      bands.length,
+      2,
+      `monVersus(${locale}/social) PNG must show 2 distinct vertically separated product boxes, got ${JSON.stringify(bands)}`
+    );
+    const [topBox, bottomBox] = bands;
+    assert.ok(topBox && bottomBox);
+    const topHeight = topBox.end - topBox.start;
+    const bottomHeight = bottomBox.end - bottomBox.start;
+    const verticalGap = bottomBox.start - topBox.end;
+    assert.ok(
+      topHeight >= 300,
+      `monVersus(${locale}/social) top product box must be >= 300px tall, got ${topHeight}px`
+    );
+    assert.ok(
+      bottomHeight >= 300,
+      `monVersus(${locale}/social) bottom product box must be >= 300px tall, got ${bottomHeight}px`
+    );
+    assert.ok(
+      verticalGap >= 80,
+      `monVersus(${locale}/social) product boxes must not overlap (gap >= 80px), got ${verticalGap}px`
+    );
+  }
 
   // End-to-end GET handler checks against stubbed Supabase fetch.
   const orgRes = await GET(

@@ -142,6 +142,14 @@ export interface ContentSecurityPolicyOptions {
   scriptHashes?: readonly string[];
   reportUri?: string;
   reportTo?: string;
+  /**
+   * The page is served from the cache (ISR or static), so its HTML has no nonce: scripts are
+   * limited to this origin plus inline ones instead of a nonce and `'strict-dynamic'`
+   * (DOS/Rate#1348, see csp-routes.ts), event-handler attributes stay blocked
+   * (`script-src-attr 'none'`) and its reports carry their own tag and group. The other
+   * directives are the same.
+   */
+  cached?: boolean;
 }
 
 export interface InlineScriptPolicyOptions {
@@ -161,6 +169,10 @@ export interface InlineScriptPolicyOptions {
  *   Next.js runtime loads (chunks, `/_vercel/*` analytics if added) is allowed
  *   and no other inline or injected script is. JSON-LD blocks
  *   (`type="application/ld+json"`) are data, not scripts, and need nothing.
+ * - Cached (ISR or static) pages are rendered once, without a nonce, so the nonce
+ *   policy would flag every one of their scripts. They get the same policy with
+ *   `script-src 'self' 'unsafe-inline'` (`cached: true`, routes in csp-routes.ts),
+ *   which their HTML satisfies; ISR stays (DOS/Rate#1348).
  * - Styles stay `'unsafe-inline'`: React `style` attributes and Next.js inline
  *   styles have no nonce.
  * - Images come from any HTTPS shop CDN (as `images.remotePatterns`).
@@ -226,6 +238,7 @@ const CSP_REPORT_PATH = '/api/csp-report';
  */
 const CSP_REPORT_GROUP = 'csp';
 const CSP_INLINE_REPORT_GROUP = 'csp-inline';
+const CSP_CACHED_REPORT_GROUP = 'csp-cached';
 export const REPORTING_ENDPOINTS_HEADER = 'Reporting-Endpoints';
 
 /**
@@ -287,10 +300,19 @@ export function shouldSendCspReports(
   );
 }
 
-/** The `Reporting-Endpoints` header value naming both report groups. */
-export function buildReportingEndpoints(): string {
+/**
+ * The `Reporting-Endpoints` header value naming the report groups of the page's two
+ * policies: the strict nonce policy (`csp`) or, for a cached page, its own policy
+ * (`csp-cached`), and the measured inline-script policy (`csp-inline`).
+ */
+export function buildReportingEndpoints(
+  options: { cached?: boolean } = {}
+): string {
+  const cached = isPlainRecord(options) && ownProp(options, 'cached') === true;
   return [
-    `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`,
+    cached
+      ? `${CSP_CACHED_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}"`
+      : `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`,
     `${CSP_INLINE_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}"`,
   ].join(', ');
 }
@@ -300,6 +322,12 @@ export function buildReportingEndpoints(): string {
  * Reports with no tag are the strict nonce policy's (DOS/Rate#1323).
  */
 export const CSP_INLINE_POLICY_TAG = 'inline';
+
+/**
+ * The tag on reports of a cached page's policy. Its `script-src` allows inline scripts, so
+ * its reports are not the strict nonce policy's and must not be counted as such (#1323).
+ */
+export const CSP_CACHED_POLICY_TAG = 'cached';
 
 /** A base64 nonce from 128 random bits. */
 export function createCspNonce(): string {
@@ -357,41 +385,58 @@ export function buildContentSecurityPolicy(
   }
   if (dev) connect.push('ws:');
 
+  const cached = safeOptions ? ownProp(safeOptions, 'cached') === true : false;
   const safeNonce = sanitizeCspNonce(nonce);
-  // The theme script in <head> runs before paint on cached pages too, which
-  // carry no nonce, so it is allowed by its hash (DOS/Rate#1435).
+  // On a per-request page the theme script in <head> runs before paint and is
+  // allowed by its hash (DOS/Rate#1435). A cached page has no hash: `'unsafe-inline'`.
   const script = ["'self'"];
-  if (safeNonce) {
-    script.push(`'nonce-${safeNonce}'`);
-  }
-  script.push(THEME_INIT_SCRIPT_HASH);
-  const seenHashes = new Set<string>([THEME_INIT_SCRIPT_HASH]);
-  if (safeOptions) {
-    const rawHashes = ownProp(safeOptions, 'scriptHashes');
-    for (const entry of denseArrayElements(rawHashes, MAX_CSP_SCRIPT_HASHES)) {
-      const safeHash = sanitizeCspScriptHash(entry);
-      if (safeHash && !seenHashes.has(safeHash)) {
-        seenHashes.add(safeHash);
-        script.push(safeHash);
+  if (cached) {
+    // A cached page is rendered once, without a nonce: its inline Next.js flight scripts
+    // can only be allowed as a class, and `'strict-dynamic'` would ignore `'unsafe-inline'`.
+    script.push("'unsafe-inline'");
+  } else {
+    if (safeNonce) {
+      script.push(`'nonce-${safeNonce}'`);
+    }
+    script.push(THEME_INIT_SCRIPT_HASH);
+    const seenHashes = new Set<string>([THEME_INIT_SCRIPT_HASH]);
+    if (safeOptions) {
+      const rawHashes = ownProp(safeOptions, 'scriptHashes');
+      for (const entry of denseArrayElements(
+        rawHashes,
+        MAX_CSP_SCRIPT_HASHES
+      )) {
+        const safeHash = sanitizeCspScriptHash(entry);
+        if (safeHash && !seenHashes.has(safeHash)) {
+          seenHashes.add(safeHash);
+          script.push(safeHash);
+        }
       }
     }
+    script.push("'strict-dynamic'");
   }
-  script.push("'strict-dynamic'");
   // React Refresh evaluates code in development.
   if (dev) script.push("'unsafe-eval'");
 
   const reportUri =
     (safeOptions
       ? sanitizeCspReportUri(ownProp(safeOptions, 'reportUri'))
-      : null) ?? CSP_REPORT_PATH;
+      : null) ??
+    (cached
+      ? `${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}`
+      : CSP_REPORT_PATH);
   const reportTo =
     (safeOptions
       ? sanitizeCspReportGroup(ownProp(safeOptions, 'reportTo'))
-      : null) ?? CSP_REPORT_GROUP;
+      : null) ?? (cached ? CSP_CACHED_REPORT_GROUP : CSP_REPORT_GROUP);
 
   return [
     "default-src 'self'",
     `script-src ${script.join(' ')}`,
+    // Inline scripts stay allowed on a cached page, event-handler attributes do not: an
+    // injected `onerror=` still reports, as it does under the strict policy (where
+    // script-src-attr falls back to the nonce list).
+    ...(cached ? ["script-src-attr 'none'"] : []),
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",

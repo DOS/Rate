@@ -2,6 +2,8 @@
 
 **Status:** recommendation with a working change in the PR. It builds on [`2026-10-30-csp-enforce-options.md`](./2026-10-30-csp-enforce-options.md), which compared the options; this note confirms its pick with the measured data and ships it. JOY decides the one trade-off below before merge.
 
+> **Update (DOS/Rate#1348):** cached pages now get their own report-only policy (`script-src 'self' 'unsafe-inline'; script-src-attr 'none'`, reports tagged `policy=cached`), so the strict policy no longer reports ISR noise. The measurements below are from before that change.
+
 ## Recommendation
 
 **Enforce an origin plus inline `script-src` now, in the page `<meta>` tag. Keep the strict nonce policy report-only.** Pages stay ISR.
