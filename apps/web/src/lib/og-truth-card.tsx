@@ -197,6 +197,7 @@ const OG_SERVICE_CATEGORY_LABELS: Readonly<
     en: 'VPS & hosting',
     cs: 'VPS a hosting',
   },
+  services: { vi: 'Dịch vụ', en: 'Services', cs: 'Služby' },
 };
 
 /**
@@ -222,11 +223,43 @@ export function resolveOgPlaceOrServiceCategoryLabel(
   return '';
 }
 
+/** True when the name still has a letter after the glyph filter, so the card can draw it. */
+export function hasDrawableOgName(rawName: unknown, maxLength = 120): boolean {
+  return /\p{L}/u.test(sanitizeOgCardText(rawName, maxLength));
+}
+
+const OG_SLUG_HASH_RE = /^[0-9a-f]{8,}$/;
+
+/** `lac-coffee-hcm-q7-cf5942be47ba` -> `Lac Coffee Hcm Q7`; a hash-only place slug gives ''. */
+function ogSlugWords(slug: unknown): string {
+  if (typeof slug !== 'string') return '';
+  const tokens = slug.toLowerCase().split('-').filter(Boolean);
+  if (tokens.length > 0 && OG_SLUG_HASH_RE.test(tokens[tokens.length - 1]!)) {
+    tokens.pop();
+  }
+  // Only the leading `place-vn-` marker is dropped, so `market-place-cafe` keeps its word.
+  while (tokens[0] === 'place' || tokens[0] === 'vn') tokens.shift();
+  const words = tokens;
+  if (words.length === 0) return '';
+  return words
+    .map((w) => `${w.charAt(0).toUpperCase()}${w.slice(1)}`)
+    .join(' ');
+}
+
+export interface OgCardNameExtras {
+  readonly brand?: unknown;
+  readonly slug?: unknown;
+  /** Localized district and city, e.g. `District 1, Ho Chi Minh City`. */
+  readonly location?: unknown;
+}
+
 /**
- * The name drawn on a card (DOS/Rate#3002). The card font has no CJK glyphs and
- * `sanitizeOgCardText` strips what it cannot draw, so a Japanese, Chinese or Korean
- * name would leave the title area empty. When no drawable name is left, the card
- * shows the entity's brand, else its localized category label, instead of a blank.
+ * The name drawn on a card (DOS/Rate#3002, #3060). The card font has no CJK glyphs and
+ * `sanitizeOgCardText` strips what it cannot draw, so a Japanese, Chinese or Korean name
+ * would leave the title area empty. When no drawable name is left the card uses, in order:
+ * a real Latin brand, the localized category label (with the district and city when known,
+ * so two places of one category differ), the slug words, the category slug words, then
+ * `Rate.vn`. It never returns an empty string.
  */
 export function resolveOgCardName(
   rawName: unknown,
@@ -234,14 +267,17 @@ export function resolveOgCardName(
   entityType: EntityType | null | undefined,
   locale: OgTruthCardLocale,
   maxLength: number,
-  brand?: unknown
+  extras: OgCardNameExtras = {}
 ): string {
   const drawable = sanitizeOgCardText(rawName, maxLength);
   // Leftover digits or punctuation (`ホテル 123` -> `123`) is not a name either.
   if (drawable && /\p{L}/u.test(drawable)) return drawable;
   // A real Latin brand names the entity better than its category does.
-  if (typeof brand === 'string' && !isGenericOgBrandPlaceholder(brand)) {
-    const safeBrand = sanitizeOgCardText(brand, maxLength);
+  if (
+    typeof extras.brand === 'string' &&
+    !isGenericOgBrandPlaceholder(extras.brand)
+  ) {
+    const safeBrand = sanitizeOgCardText(extras.brand, maxLength);
     if (safeBrand && /\p{L}/u.test(safeBrand)) return safeBrand;
   }
   const resolved = resolveOgEntityType(entityType, categoryPath);
@@ -251,10 +287,26 @@ export function resolveOgCardName(
       : resolved === 'place' || resolved === 'service'
         ? resolveOgPlaceOrServiceCategoryLabel(categoryPath, locale)
         : '';
-  const text = sanitizeOgCardText(label, maxLength);
-  return text
-    ? `${text.charAt(0).toLocaleUpperCase(locale)}${text.slice(1)}`
-    : '';
+  const capital = (text: string) =>
+    text ? `${text.charAt(0).toLocaleUpperCase(locale)}${text.slice(1)}` : '';
+  const location = sanitizeOgCardText(extras.location, maxLength);
+  if (label && location) {
+    const withPlace = sanitizeOgCardText(
+      `${capital(sanitizeOgCardText(label, maxLength))}, ${location}`,
+      maxLength
+    );
+    if (withPlace) return withPlace;
+  }
+  const labelText = capital(sanitizeOgCardText(label, maxLength));
+  if (labelText) return labelText;
+  const fromSlug = sanitizeOgCardText(ogSlugWords(extras.slug), maxLength);
+  if (fromSlug) return fromSlug;
+  const catSlug =
+    typeof categoryPath === 'string'
+      ? (categoryPath.replace(/^\/+/, '').split('/')[0] ?? '')
+      : '';
+  const fromCategory = sanitizeOgCardText(ogSlugWords(catSlug), maxLength);
+  return fromCategory || 'Rate.vn';
 }
 
 export interface ProductTruthCardData {
@@ -265,6 +317,8 @@ export interface ProductTruthCardData {
   readonly currency?: 'VND' | 'PCT';
   readonly name: string;
   readonly brand: string;
+  /** Localized district and city of a place, used only when its name cannot be drawn. */
+  readonly locationLabel?: string;
   readonly minPriceVnd: number;
   readonly maxPriceVnd: number;
   readonly sellerCount: number;
@@ -285,6 +339,8 @@ interface VersusTruthCardSide {
   readonly currency?: 'VND' | 'PCT';
   readonly name: string;
   readonly brand: string;
+  /** Localized district and city of a place, used only when its name cannot be drawn. */
+  readonly locationLabel?: string;
   readonly score5: number;
   readonly minPriceVnd: number;
   readonly sellerCount: number;
@@ -1398,7 +1454,7 @@ function renderProductCardElement(
     data.entityType,
     locale,
     isPortrait ? 90 : 72,
-    data.brand
+    { brand: data.brand, slug: data.slug, location: data.locationLabel }
   );
   const orgCategoryLabel = resolveOgOrganizationCategoryLabel(
     data.categoryPath,
@@ -1829,6 +1885,7 @@ function renderVersusSideBox(params: {
   readonly side: VersusTruthCardSide;
   readonly isWinner: boolean;
   readonly showWins: boolean;
+  readonly name: string;
   readonly locale: OgTruthCardLocale;
   readonly isPortrait: boolean;
 }) {
@@ -1886,14 +1943,7 @@ function renderVersusSideBox(params: {
           params.locale
         )
       : '';
-  const sideName = resolveOgCardName(
-    params.side.name,
-    params.side.categoryPath,
-    params.side.entityType,
-    params.locale,
-    params.isPortrait ? 64 : 46,
-    params.side.brand
-  );
+  const sideName = params.name;
   const sideEyebrowCandidate = sanitizeOgCardText(
     (
       rawSideBrand ||
@@ -2145,31 +2195,49 @@ function renderVersusSideBox(params: {
   );
 }
 
+/**
+ * Both sides' names (DOS/Rate#3060). A side whose name cannot be drawn falls back through
+ * `resolveOgCardName`; when both sides end up with the same text (two CJK-named places of one
+ * category with no location), they read `... A` and `... B` so the card never shows two
+ * identical sides or a leader badge that says only "Hotel".
+ */
+export function resolveVersusSideNames(
+  data: VersusTruthCardData,
+  locale: OgTruthCardLocale,
+  isPortrait: boolean
+): { readonly a: string; readonly b: string } {
+  const max = isPortrait ? 64 : 46;
+  const nameOf = (side: VersusTruthCardData['itemA']) =>
+    resolveOgCardName(
+      side.name,
+      side.categoryPath,
+      side.entityType,
+      locale,
+      max,
+      { brand: side.brand, slug: side.slug, location: side.locationLabel }
+    );
+  const a = nameOf(data.itemA);
+  const b = nameOf(data.itemB);
+  if (a !== b) return { a, b };
+  const room = Math.max(8, max - 2);
+  return {
+    a: `${sanitizeOgCardText(a, room)} A`,
+    b: `${sanitizeOgCardText(b, room)} B`,
+  };
+}
+
 function renderVersusCardElement(
   data: VersusTruthCardData,
   locale: OgTruthCardLocale,
   isPortrait: boolean
 ) {
   const copy = OG_COPY[locale];
+  const sideNames = resolveVersusSideNames(data, locale, isPortrait);
   const winnerName =
     data.winnerSide === 'A'
-      ? resolveOgCardName(
-          data.itemA.name,
-          data.itemA.categoryPath,
-          data.itemA.entityType,
-          locale,
-          34,
-          data.itemA.brand
-        )
+      ? sanitizeOgCardText(sideNames.a, 34)
       : data.winnerSide === 'B'
-        ? resolveOgCardName(
-            data.itemB.name,
-            data.itemB.categoryPath,
-            data.itemB.entityType,
-            locale,
-            34,
-            data.itemB.brand
-          )
+        ? sanitizeOgCardText(sideNames.b, 34)
         : '';
   const hasLeader = versusHasLeader(data);
   const showWins =
@@ -2218,6 +2286,7 @@ function renderVersusCardElement(
       >
         {renderVersusSideBox({
           side: data.itemA,
+          name: sideNames.a,
           isWinner: hasLeader && data.winnerSide === 'A',
           showWins,
           locale,
@@ -2246,6 +2315,7 @@ function renderVersusCardElement(
 
         {renderVersusSideBox({
           side: data.itemB,
+          name: sideNames.b,
           isWinner: hasLeader && data.winnerSide === 'B',
           showWins,
           locale,
@@ -2509,7 +2579,13 @@ function renderDealsCardElement(
                       fontWeight: 700,
                     }}
                   >
-                    {sanitizeOgCardText(deal.name, isPortrait ? 48 : 54)}
+                    {resolveOgCardName(
+                      deal.name,
+                      deal.categoryPath ?? deal.categorySlug,
+                      null,
+                      locale,
+                      isPortrait ? 48 : 54
+                    )}
                   </div>
                   <div
                     style={{
@@ -2794,8 +2870,11 @@ function renderComboCardElement(
           : { text: copy.comboBadgeUnavailable, tone: 'amber' as const };
 
   const itemsLine = data.items
-    .map((item) => sanitizeOgCardText(item.name || item.slug, 38))
-    .filter(Boolean)
+    .map((item) =>
+      resolveOgCardName(item.name, null, null, locale, 38, {
+        slug: item.slug,
+      })
+    )
     .join(' + ');
 
   const filterPills = [
