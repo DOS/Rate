@@ -1605,6 +1605,136 @@ async function main() {
     );
 
     await assertPngRendersCleanly(comboCard, `combo-${locale}`);
+
+    // Regression guard for DOS/Rate#3044: portrait (4:5, format=social) combo cards
+    // must keep full-height non-overlapping plan boxes instead of collapsing vertically,
+    // while landscape (format=og) keeps its side-by-side flex:1 layout unchanged.
+    const comboPortraitHtml = renderToStaticMarkup(
+      buildOgTruthCardElement(comboCard, 'social', locale)
+    );
+    const comboPortraitBoxes = comboPortraitHtml.match(
+      /style="[^"]*background:#161a1e[^"]*"/g
+    );
+    assert.equal(
+      comboPortraitBoxes?.length,
+      2,
+      `comboCard(${locale}/social) must render 2 plan boxes`
+    );
+    for (const boxStyle of comboPortraitBoxes ?? []) {
+      assert.ok(
+        boxStyle.includes('min-height:300px'),
+        `comboCard(${locale}/social) plan box must set min-height:300px, got ${boxStyle}`
+      );
+      assert.ok(
+        boxStyle.includes('width:100%') && boxStyle.includes('flex-shrink:0'),
+        `comboCard(${locale}/social) plan box must set width:100% and flex-shrink:0, got ${boxStyle}`
+      );
+      assert.equal(
+        /(?:^|[";])flex:1(?:[;"]|$)/.test(boxStyle),
+        false,
+        `comboCard(${locale}/social) plan box must not set flex:1 inside column container, got ${boxStyle}`
+      );
+    }
+
+    const comboLandscapeBoxes = comboHtml.match(
+      /style="[^"]*background:#161a1e[^"]*"/g
+    );
+    assert.equal(
+      comboLandscapeBoxes?.length,
+      2,
+      `comboCard(${locale}/og) must render 2 plan boxes`
+    );
+    for (const boxStyle of comboLandscapeBoxes ?? []) {
+      assert.ok(
+        /(?:^|[";])flex:1(?:[;"]|$)/.test(boxStyle),
+        `comboCard(${locale}/og) landscape plan box must keep flex:1, got ${boxStyle}`
+      );
+      assert.equal(
+        boxStyle.includes('min-height:300px'),
+        false,
+        `comboCard(${locale}/og) landscape plan box must not add portrait min-height, got ${boxStyle}`
+      );
+    }
+
+    // Verify rendered portrait PNG pixels: scan x=1004 (inside the 30px right padding
+    // of both plan boxes, clear of text and 20px border radius) for the #161a1e fill
+    // and confirm two tall, vertically separated boxes (>= 280px each) that fit above footer.
+    const comboSocialBytes: Buffer = Buffer.from(
+      await renderOgTruthCardPng(comboCard, 'social', locale)
+    );
+    const comboRendered: {
+      data: Buffer;
+      info: { width: number; height: number; channels: number };
+    } = await sharp(comboSocialBytes)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const { data: comboRawRgba, info: comboInfo } = comboRendered;
+    assert.equal(comboInfo.width, SOCIAL_TRUTH_CARD_WIDTH);
+    assert.equal(comboInfo.height, SOCIAL_TRUTH_CARD_HEIGHT);
+
+    const comboSampleX = 1004;
+    const isComboBoxFill = (y: number) => {
+      const idx = (y * comboInfo.width + comboSampleX) * comboInfo.channels;
+      const r = comboRawRgba[idx] ?? 0;
+      const g = comboRawRgba[idx + 1] ?? 0;
+      const b = comboRawRgba[idx + 2] ?? 0;
+      return (
+        Math.abs(r - 0x16) <= 3 &&
+        Math.abs(g - 0x1a) <= 3 &&
+        Math.abs(b - 0x1e) <= 3
+      );
+    };
+
+    const comboBands: Array<{ start: number; end: number }> = [];
+    let comboBandStart = -1;
+    let comboGapRun = 0;
+    for (let y = 200; y < comboInfo.height - 120; y += 1) {
+      if (isComboBoxFill(y)) {
+        if (comboBandStart === -1) comboBandStart = y;
+        comboGapRun = 0;
+      } else if (comboBandStart !== -1) {
+        comboGapRun += 1;
+        if (comboGapRun >= 10) {
+          comboBands.push({ start: comboBandStart, end: y - comboGapRun });
+          comboBandStart = -1;
+          comboGapRun = 0;
+        }
+      }
+    }
+    if (comboBandStart !== -1) {
+      comboBands.push({
+        start: comboBandStart,
+        end: comboInfo.height - 121 - comboGapRun,
+      });
+    }
+
+    assert.equal(
+      comboBands.length,
+      2,
+      `comboCard(${locale}/social) PNG must show 2 distinct vertically separated plan boxes, got ${JSON.stringify(comboBands)}`
+    );
+    const [topPlanBox, bottomPlanBox] = comboBands;
+    assert.ok(topPlanBox && bottomPlanBox);
+    const topPlanHeight = topPlanBox.end - topPlanBox.start;
+    const bottomPlanHeight = bottomPlanBox.end - bottomPlanBox.start;
+    const planVerticalGap = bottomPlanBox.start - topPlanBox.end;
+    assert.ok(
+      topPlanHeight >= 280,
+      `comboCard(${locale}/social) top plan box must be >= 280px tall, got ${topPlanHeight}px`
+    );
+    assert.ok(
+      bottomPlanHeight >= 280,
+      `comboCard(${locale}/social) bottom plan box must be >= 280px tall, got ${bottomPlanHeight}px`
+    );
+    assert.ok(
+      planVerticalGap >= 12,
+      `comboCard(${locale}/social) plan boxes must not overlap (gap >= 12px), got ${planVerticalGap}px`
+    );
+    assert.ok(
+      bottomPlanBox.end <= comboInfo.height - 130,
+      `comboCard(${locale}/social) bottom plan box must stay clear of footer, got end=${bottomPlanBox.end}px`
+    );
   }
 
   const comboLimiter = new BoundedSlidingWindowRateLimiter({
