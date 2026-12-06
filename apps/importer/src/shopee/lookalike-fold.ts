@@ -45,6 +45,8 @@ const LATIN_LOOKALIKES = table([
   ['ʏ', 'y'],
   ['ᴢ', 'z'],
   ['ı', 'i'],
+  ['ɑ', 'a'],
+  ['ɡ', 'g'],
 ]);
 
 /** Cyrillic and Greek letters drawn like an ASCII letter. */
@@ -68,6 +70,7 @@ const SCRIPT_LOOKALIKES = table([
   ['Ӏ', 'I'],
   ['Ԛ', 'Q'],
   ['Ԝ', 'W'],
+  ['Ү', 'Y'],
   // Cyrillic small letters
   ['а', 'a'],
   ['с', 'c'],
@@ -84,6 +87,8 @@ const SCRIPT_LOOKALIKES = table([
   ['ԛ', 'q'],
   ['ԝ', 'w'],
   ['ӏ', 'l'],
+  // Armenian oh
+  ['օ', 'o'],
   // Greek capitals and the small letters that are drawn like o and v
   ['Α', 'A'],
   ['Β', 'B'],
@@ -135,11 +140,37 @@ const COMPAT_LETTERS = new RegExp(
   'gu'
 );
 
-/** Soft hyphen, zero-width space, word joiner and byte order mark never show; they split words. */
-const INVISIBLE = new RegExp(`[${charClass([[0x00ad], [0x200b], [0x2060], [0xfeff]])}]`, 'g');
-/** A zero-width non-joiner or joiner between two letters (a ZWJ in an emoji sequence stays). */
+/**
+ * Characters that never show and split a word: soft hyphen, zero-width space, word joiner and
+ * invisible math operators, byte order mark, combining grapheme joiner, Mongolian vowel
+ * separator, left-to-right and right-to-left marks and bidi controls, and tag characters.
+ */
+const INVISIBLE = new RegExp(
+  `[${charClass([
+    [0x00ad],
+    [0x034f],
+    [0x061c],
+    [0x180e],
+    [0x200b],
+    [0x200e, 0x200f],
+    [0x202a, 0x202e],
+    [0x2060, 0x2064],
+    [0x2066, 0x2069],
+    [0xfeff],
+    [0xe0000, 0xe007f],
+  ])}]`,
+  'gu'
+);
+/**
+ * A zero-width non-joiner or joiner, or a variation selector, between two letters (a ZWJ or a
+ * variation selector in an emoji sequence stays, as no letter stands beside it).
+ */
 const JOINER_IN_WORD = new RegExp(
-  `(?<=\\p{L})[${charClass([[0x200c], [0x200d]])}](?=\\p{L})`,
+  `(?<=\\p{L})[${charClass([
+    [0x200c, 0x200d],
+    [0xfe00, 0xfe0f],
+    [0xe0100, 0xe01ef],
+  ])}](?=\\p{L})`,
   'gu'
 );
 const WORD = /[\p{L}\p{M}\p{N}]+/gu;

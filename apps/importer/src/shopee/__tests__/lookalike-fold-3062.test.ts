@@ -148,3 +148,35 @@ test('a long title folds in linear time', () => {
   assert.equal(out.endsWith('c'), true);
   assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)}ms`);
 });
+
+test('bidi marks, tag characters and variation selectors inside a word are dropped', () => {
+  const cp = (...codes: number[]) => String.fromCodePoint(...codes);
+  for (const hidden of [
+    cp(0x200e),
+    cp(0x200f),
+    cp(0x202a),
+    cp(0x202c),
+    cp(0x2066),
+    cp(0x2069),
+    cp(0x061c),
+    cp(0x2063),
+    cp(0xfe0f),
+    cp(0xe0100),
+    cp(0xe0063),
+  ]) {
+    assert.equal(
+      foldLookalikes(`Wat${hidden}ch`),
+      'Watch',
+      `U+${hidden.codePointAt(0)!.toString(16)}`
+    );
+  }
+  // An emoji keeps its variation selector: no letter stands next to it.
+  assert.equal(foldLookalikes(`Quà ${cp(0x2764, 0xfe0f)} tặng`), `Quà ${cp(0x2764, 0xfe0f)} tặng`);
+});
+
+test('Latin alpha and script g, Armenian oh and Cyrillic U fold inside a mixed word', () => {
+  assert.equal(foldLookalikes('W\u0251tch'), 'Watch');
+  assert.equal(foldLookalikes('Samsun\u0261'), 'Samsung');
+  assert.equal(foldLookalikes('Wat\u0585h'), 'Watoh');
+  assert.equal(foldLookalikes('\u04aePhone5'), 'YPhone5');
+});

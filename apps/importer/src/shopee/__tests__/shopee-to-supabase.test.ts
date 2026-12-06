@@ -708,6 +708,21 @@ async function runTests() {
     );
     assert.equal(descEvents.productUpserts.length, 1, `${description} keeps the listing`);
   }
+  // A look-alike title is folded once at the entry, so every check and the stored title agree
+  // (DOS/Rate#3062).
+  const { stub: lookalikeStub, events: lookalikeEvents } = createPipelineStubSupabase({
+    hintRow: { id: 'master-hint-verified' },
+  });
+  await new ShopeeIngestionPipeline({ supabaseClient: lookalikeStub, apiKey: '' }).ingestProduct(
+    createBaseProduct({ title: 'Điện thoại Apple iPhone 16 Pro Maх 256\u0262\u0299 Chính hãng' }),
+    undefined,
+    { masterIdHint: 'master-hint-verified' }
+  );
+  assert.equal(
+    lookalikeEvents.productUpserts[0]?.title,
+    'Điện thoại Apple iPhone 16 Pro Max 256gb Chính hãng',
+    'the stored title is the folded one'
+  );
   assert.equal(hintOkEvents.productUpserts[0]?.cluster_id, 'master-hint-verified');
   assert.equal(hintOkEvents.productUpserts[0]?.category_id, 'cat-smartphones');
   assert.equal(
