@@ -1,29 +1,92 @@
 import { NextResponse } from 'next/server';
-import { checkDatabase } from '@/server/health';
+import { checkDatabase, type CheckStatus } from '@/server/health';
 
 export const dynamic = 'force-dynamic';
+
+const MAX_COMMIT_SHA_LENGTH = 128;
+const CTRL_OR_REPLACEMENT_GLOBAL_RE = /[\p{Cc}\uFFFD]+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeReadCommitSha(): string | null {
+  try {
+    if (typeof process === 'undefined' || !process.env) return null;
+    if (!Object.hasOwn(process.env, 'VERCEL_GIT_COMMIT_SHA')) return null;
+    const raw = process.env.VERCEL_GIT_COMMIT_SHA;
+    if (typeof raw !== 'string') return null;
+    const cleaned = sanitizeLoneSurrogates(raw)
+      .replace(CTRL_OR_REPLACEMENT_GLOBAL_RE, '')
+      .trim();
+    if (!cleaned) return null;
+    return cleaned.length > MAX_COMMIT_SHA_LENGTH
+      ? cleaned.slice(0, MAX_COMMIT_SHA_LENGTH)
+      : cleaned;
+  } catch {
+    return null;
+  }
+}
+
+function safeIsoTimestamp(): string {
+  try {
+    return new Date().toISOString();
+  } catch {
+    return '1970-01-01T00:00:00.000Z';
+  }
+}
+
+async function safeCheckDatabase(): Promise<CheckStatus> {
+  try {
+    const status = await checkDatabase();
+    return status === 'ok' ? 'ok' : 'error';
+  } catch {
+    return 'error';
+  }
+}
 
 // 503 when the app cannot read its database, so an uptime monitor sees an
 // outage that only uncached pages would otherwise show (DOS/Rate#829).
 export async function GET() {
-  const database = await checkDatabase();
+  const database = await safeCheckDatabase();
   const healthy = database === 'ok';
-  return NextResponse.json(
-    {
-      status: healthy ? 'ok' : 'degraded',
-      service: 'rate-web',
-      version: '2.0.0',
-      timestamp: new Date().toISOString(),
-      // The Git commit this deployment was built from, so a release check can
-      // compare it with main (scripts/ops/verify-live.mjs). Null off Vercel.
-      commit: process.env.VERCEL_GIT_COMMIT_SHA || null,
-      checks: { database },
-    },
-    {
-      status: healthy ? 200 : 503,
-      headers: {
-        'Cache-Control': 'no-store, max-age=0',
-      },
-    }
-  );
+
+  const checks: Record<string, unknown> = {};
+  setOwnProperty(checks, 'database', database);
+
+  const payload: Record<string, unknown> = {};
+  setOwnProperty(payload, 'status', healthy ? 'ok' : 'degraded');
+  setOwnProperty(payload, 'service', 'rate-web');
+  setOwnProperty(payload, 'version', '2.0.0');
+  setOwnProperty(payload, 'timestamp', safeIsoTimestamp());
+  // The Git commit this deployment was built from, so a release check can
+  // compare it with main (scripts/ops/verify-live.mjs). Null off Vercel.
+  setOwnProperty(payload, 'commit', safeReadCommitSha());
+  setOwnProperty(payload, 'checks', checks);
+
+  const headers: Record<string, string> = {};
+  setOwnProperty(headers, 'Cache-Control', 'no-store, max-age=0');
+
+  return NextResponse.json(payload, {
+    status: healthy ? 200 : 503,
+    headers,
+  });
 }
