@@ -1,5 +1,5 @@
 /**
- * DOS/Rate#3004: the versus OG card shows each score as its stars (`4.9 / 5 stars`), never a bare number
+ * DOS/Rate#3004: the versus OG card shows each score as its stars (`★ 4.9`, the star drawn as inline SVG because the card font has no ★ glyph), never a bare number
  * (AGENTS.md 0.8), and names no "leader" when neither side wins a criterion.
  */
 import assert from 'node:assert/strict';
@@ -10,6 +10,14 @@ import {
   versusHasLeader,
   type VersusTruthCardData,
 } from '../og-truth-card';
+
+const STAR_PATH = '<path d="M3.612 15.443';
+const STAR_THEN_4_9 = new RegExp(
+  `${STAR_PATH}[^>]*></path></svg><div[^>]*>4[.,]9<`
+);
+const STAR_THEN_4_8 = new RegExp(
+  `${STAR_PATH}[^>]*></path></svg><div[^>]*>4[.,]8<`
+);
 
 const side = (name: string, score5: number, criterionWins: number) => ({
   slug: name.toLowerCase().replace(/\s+/g, '-'),
@@ -41,9 +49,9 @@ const html = (
   f: 'og' | 'social' = 'og'
 ) => renderToStaticMarkup(buildOgTruthCardElement(c, f, locale));
 
-// The score text is a number of stars with the locale's decimal sign and word.
-assert.equal(formatOgVersusScore(4.9, 'en'), '4.9 / 5 stars');
-assert.equal(formatOgVersusScore(4.9, 'vi'), '4,9 / 5 sao');
+// The number beside the star takes the locale's decimal sign.
+assert.equal(formatOgVersusScore(4.9, 'en'), '4.9');
+assert.equal(formatOgVersusScore(4.9, 'vi'), '4,9');
 assert.equal(formatOgVersusScore(0, 'en'), '');
 
 // Leader rule.
@@ -54,21 +62,13 @@ assert.equal(versusHasLeader(card(2, 1, 'tie')), false);
 for (const locale of ['vi', 'en', 'cs'] as const) {
   for (const format of ['og', 'social'] as const) {
     const withWins = html(card(3, 1), locale, format);
-    // No bare score: both scores sit right after a star.
-    assert.match(
-      withWins,
-      /4[.,]9 \/ 5 (stars|sao|hvězd)/,
-      `${locale}/${format} star score A`
-    );
-    assert.match(
-      withWins,
-      /4[.,]8 \/ 5 (stars|sao|hvězd)/,
-      `${locale}/${format} star score B`
-    );
+    // Each score is a drawn star right before its number (`★ 4.9`), never a bare number.
+    assert.match(withWins, STAR_THEN_4_9, `${locale}/${format} star score A`);
+    assert.match(withWins, STAR_THEN_4_8, `${locale}/${format} star score B`);
     assert.doesNotMatch(
       withWins,
-      />4[.,][89]</,
-      `${locale}/${format} bare score`
+      /\/ 5 (stars|sao|hvězd)/,
+      `${locale}/${format} old wording`
     );
     // A leader with wins keeps its badge and tag.
     assert.match(withWins, /Overall leader|Dẫn điểm tổng|Celkový vítěz/);
@@ -90,7 +90,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
       /criterion win|tiêu chí|kritéri/,
       `${locale}/${format} wins line`
     );
-    assert.match(noWins, /4[.,]9 \/ 5 (stars|sao|hvězd)/);
+    assert.match(noWins, STAR_THEN_4_9);
   }
 }
 

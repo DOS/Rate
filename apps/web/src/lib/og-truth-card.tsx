@@ -669,16 +669,33 @@ export function formatOgScore5(
 }
 
 /**
- * A versus score is a rating, so it is written with its stars, never as a bare number
- * (AGENTS.md 0.8, DOS/Rate#3004): `4.9 / 5 stars`, the wording the product card uses (the
- * card font has no star glyph). Empty when the side is unrated.
+ * Bootstrap Icons `star-fill` (16x16). The card font has no ★ glyph and
+ * `sanitizeOgCardText` strips symbols, so the star is drawn as inline SVG
+ * (Satori supports `<svg>`), beside the number: `★ 4.9` (AGENTS.md 0.8,
+ * Docs/Resources/design-system/README.md, DOS/Rate#3004).
  */
+const OG_STAR_FILL_PATH =
+  'M3.612 15.443c-.386.198-.824-.149-.746-.592l.83-4.73L.173 6.765c-.329-.314-.158-.888.283-.95l4.898-.696L7.538.792c.197-.39.73-.39.927 0l2.184 4.327 4.898.696c.441.062.612.636.282.95l-3.522 3.356.83 4.73c.078.443-.36.79-.746.592L8 13.187l-4.389 2.256z';
+
+function OgStarIcon(params: { readonly size: number }) {
+  return (
+    <svg
+      width={params.size}
+      height={params.size}
+      viewBox="0 0 16 16"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d={OG_STAR_FILL_PATH} fill="#fbbf24" />
+    </svg>
+  );
+}
+
+/** A versus score on the 5-star scale, as the number shown next to the star (`4.9`). Empty when unrated. */
 export function formatOgVersusScore(
   score: number,
   locale: OgTruthCardLocale
 ): string {
-  const plain = formatOgScore5(score, locale);
-  return plain ? OG_COPY[locale].orgPrimaryUserRating(plain) : '';
+  return formatOgScore5(score, locale);
 }
 
 /**
@@ -1854,12 +1871,19 @@ function renderVersusSideBox(params: {
           <div
             style={{
               display: 'flex',
+              alignItems: 'center',
+              gap: 8,
               color: scoreStr ? '#f8fafc' : '#94a3b8',
               fontSize: params.isPortrait ? 34 : 28,
               fontWeight: 800,
             }}
           >
-            {sanitizeOgCardText(scoreStr || copy.versusUnrated, 24)}
+            {scoreStr ? (
+              <OgStarIcon size={params.isPortrait ? 30 : 25} />
+            ) : null}
+            <div style={{ display: 'flex' }}>
+              {sanitizeOgCardText(scoreStr || copy.versusUnrated, 24)}
+            </div>
           </div>
           {params.showWins ? (
             <div
