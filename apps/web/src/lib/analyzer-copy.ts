@@ -40,6 +40,21 @@ export type AnalyzerCopy =
   | { key: AnalyzerCopyKey; values: Record<string, string | number> }
   | { text: string; lang?: 'vi' };
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const WHITESPACE_GLOBAL_RE = /\s+/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const WHOLE_NUMBER_RE = /^\d+$/;
+const PLACEHOLDER_GLOBAL_RE = /\{(\w+)\}/g;
+
 // Each pattern mirrors one string the analyzer writes; named groups become
 // message values. Keep in sync with ai-review-analyzer.ts.
 const TEMPLATES: ReadonlyArray<readonly [RegExp, AnalyzerCopyKey]> = [
@@ -145,25 +160,73 @@ const TEMPLATES: ReadonlyArray<readonly [RegExp, AnalyzerCopyKey]> = [
 
 const MAX_ANALYZER_COPY_LEN = 4_000;
 
-export function analyzerCopy(text: string): AnalyzerCopy {
-  if (typeof text !== 'string') return { text: '' };
-  const safeText = (
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function sanitizeAnalyzerInput(text: string): string {
+  const bounded =
     text.length > MAX_ANALYZER_COPY_LEN
       ? text.slice(0, MAX_ANALYZER_COPY_LEN)
-      : text
-  )
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
+      : text;
+  return sanitizeLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(WHITESPACE_GLOBAL_RE, ' ')
     .trim();
+}
+
+export function analyzerCopy(text: string): AnalyzerCopy {
+  if (typeof text !== 'string') return { text: '' };
+  const safeText = sanitizeAnalyzerInput(text);
   const normalized = safeText.normalize('NFC');
-  for (const [pattern, key] of TEMPLATES) {
+  for (let i = 0; i < TEMPLATES.length; i += 1) {
+    const entry = TEMPLATES[i]!;
+    const pattern = entry[0];
+    const key = entry[1];
     const match = pattern.exec(normalized);
     if (match) {
       // Whole numbers go to the messages as numbers, so a plural message
       // picks its form ("1 recenze", "5 recenzí"; DOS/Rate#1370).
       const values: Record<string, string | number> = {};
-      for (const [name, value] of Object.entries(match.groups ?? {})) {
-        values[name] = /^\d+$/.test(value) ? Number(value) : value;
+      const groups = match.groups;
+      if (groups !== null && typeof groups === 'object') {
+        const names = Object.keys(groups);
+        for (let j = 0; j < names.length; j += 1) {
+          const name = names[j]!;
+          if (UNSAFE_KEYS.has(name) || !Object.hasOwn(groups, name)) continue;
+          const rawValue = groups[name];
+          if (typeof rawValue !== 'string') continue;
+          if (WHOLE_NUMBER_RE.test(rawValue)) {
+            const parsed = Number(rawValue);
+            setOwnProperty(
+              values,
+              name,
+              Number.isSafeInteger(parsed)
+                ? normalizeZero(parsed)
+                : sanitizeLoneSurrogates(rawValue)
+            );
+          } else {
+            setOwnProperty(values, name, sanitizeLoneSurrogates(rawValue));
+          }
+        }
       }
       return { key, values };
     }
@@ -174,17 +237,24 @@ export function analyzerCopy(text: string): AnalyzerCopy {
     : { text: safeText };
 }
 
-export const ANALYZER_COPY_KEYS: readonly AnalyzerCopyKey[] = [
+export const ANALYZER_COPY_KEYS: readonly AnalyzerCopyKey[] = Object.freeze([
   ...new Set(TEMPLATES.map(([, key]) => key)),
-];
+]);
 
 // The Vietnamese wording of the review summary, as in vi.json analyzerCopy.
-const VI_SUMMARY: Partial<Record<AnalyzerCopyKey, string>> = {
-  summaryDefault:
+const VI_SUMMARY: ReadonlyMap<AnalyzerCopyKey, string> = new Map<
+  AnalyzerCopyKey,
+  string
+>([
+  [
+    'summaryDefault',
     'Lần phân tích gần nhất (một nơi bán) đã xét {total} đánh giá: giữ lại {kept} đánh giá thực chất và loại bỏ {removed} đánh giá rác, nhận xu, ảo hoặc bom hàng.',
-  summaryNoAuthentic:
+  ],
+  [
+    'summaryNoAuthentic',
     'Lần phân tích gần nhất (một nơi bán) chưa thấy đánh giá thực chất sau khi lọc {removed} bình luận rác/nhận xu.',
-};
+  ],
+]);
 
 /**
  * The stored review summary as surfaces without a locale (API v1, the
@@ -198,11 +268,21 @@ const VI_SUMMARY: Partial<Record<AnalyzerCopyKey, string>> = {
 export function listingReviewSummary(
   text: string | null | undefined
 ): string | null {
-  if (typeof text !== 'string' || !text.trim()) return null;
-  const copy = analyzerCopy(text);
-  const template = 'key' in copy ? VI_SUMMARY[copy.key] : undefined;
-  if (!template || !('key' in copy)) return scopeLlmReviewSummary(text);
-  return template.replace(/\{(\w+)\}/g, (_, name: string) =>
-    String(copy.values[name] ?? '')
-  );
+  if (typeof text !== 'string') return null;
+  const cleanInput = sanitizeLoneSurrogates(text);
+  if (!cleanInput.trim()) return null;
+  const copy = analyzerCopy(cleanInput);
+  const template = 'key' in copy ? VI_SUMMARY.get(copy.key) : undefined;
+  if (!template || !('key' in copy)) {
+    const scoped = scopeLlmReviewSummary(cleanInput);
+    return typeof scoped === 'string' ? sanitizeLoneSurrogates(scoped) : null;
+  }
+  return template.replace(PLACEHOLDER_GLOBAL_RE, (_, name: string) => {
+    if (UNSAFE_KEYS.has(name) || !Object.hasOwn(copy.values, name)) return '';
+    const val = copy.values[name];
+    if (typeof val === 'number') {
+      return Number.isFinite(val) ? String(normalizeZero(val)) : '';
+    }
+    return typeof val === 'string' ? sanitizeLoneSurrogates(val) : '';
+  });
 }
