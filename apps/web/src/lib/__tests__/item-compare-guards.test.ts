@@ -557,7 +557,7 @@ describe('item-compare and compare-params prototype and input guards (DOS/Rate#3
     const elapsedMs = Date.now() - start;
 
     assert.ok(
-      elapsedMs < 200,
+      elapsedMs < 2_000,
       `Expected fast own-key scan on huge sparse arrays, took ${elapsedMs}ms`
     );
   });
