@@ -73,3 +73,21 @@ test('a watch, a phone and a brand label keep their category', () => {
   ] as const)
     assert.equal(detectCategorySlug(title), slug, title);
 });
+
+test('words that only contain "mate pad" or "samsung tab" are not tablets', () => {
+  for (const title of [
+    'Intimate pad giấy',
+    'Băng vệ sinh Intimate Pad',
+    'Bàn di chuột Ultimate Pad',
+    'Lót chuột Logitech Ultimate Pad',
+    'Miếng lót chuột Teammate Pad',
+    'Classmate pad',
+    'Roommate padded',
+    'Mate padlock',
+    'Huawei Mate Padlock',
+    'Climate Pad điều hòa',
+    'Samsung Tabletop Speaker',
+    'Samsung Tabs',
+  ])
+    assert.notEqual(detectCategorySlug(title), 'tablets', title);
+});
