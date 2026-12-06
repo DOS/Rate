@@ -9,17 +9,53 @@
 // Private-use characters: never in catalogue text or spec data.
 const OPEN = '\uE000';
 const CLOSE = '\uE001';
+const MARKERS_GLOBAL_RE = /[\uE000\uE001]/g;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function createSegment(text: string, spec: boolean): CompareCellSegment {
+  const seg = {} as CompareCellSegment;
+  setOwnProperty(seg, 'text', text);
+  setOwnProperty(seg, 'spec', spec);
+  return seg;
+}
 
 /** A spec value marked as such; empty values and "-" stay as they are. */
 export function specPart(value: string | null | undefined): string {
   if (typeof value !== 'string') return '';
-  if (value === '' || value === '-' || value.includes(OPEN)) return value;
-  return `${OPEN}${value}${CLOSE}`;
+  const clean = sanitizeLoneSurrogates(value);
+  if (clean === '' || clean === '-' || clean.includes(OPEN)) return clean;
+  return `${OPEN}${clean}${CLOSE}`;
 }
 
 /** The cell as text, without the marks. */
 export function plainCompareCell(cell: string): string {
-  return cell.split(OPEN).join('').split(CLOSE).join('');
+  if (typeof cell !== 'string') return '';
+  return sanitizeLoneSurrogates(cell).replace(MARKERS_GLOBAL_RE, '');
 }
 
 export interface CompareCellSegment {
@@ -30,22 +66,31 @@ export interface CompareCellSegment {
 
 /** The cell split into catalogue text and marked spec values, in order. */
 export function compareCellSegments(cell: string): CompareCellSegment[] {
+  if (typeof cell !== 'string') return [];
+  const clean = sanitizeLoneSurrogates(cell);
   const segments: CompareCellSegment[] = [];
-  let rest = cell;
-  while (rest.length > 0) {
-    const open = rest.indexOf(OPEN);
+  let pos = 0;
+  while (pos < clean.length) {
+    const open = clean.indexOf(OPEN, pos);
     if (open < 0) {
-      segments.push({ text: rest, spec: false });
+      const tail = clean.slice(pos);
+      if (tail.length > 0) appendItem(segments, createSegment(tail, false));
       break;
     }
-    if (open > 0) segments.push({ text: rest.slice(0, open), spec: false });
-    const close = rest.indexOf(CLOSE, open + 1);
+    if (open > pos) {
+      appendItem(segments, createSegment(clean.slice(pos, open), false));
+    }
+    const close = clean.indexOf(CLOSE, open + 1);
     if (close < 0) {
-      segments.push({ text: rest.slice(open + 1), spec: true });
+      const tail = clean.slice(open + 1);
+      if (tail.length > 0) appendItem(segments, createSegment(tail, true));
       break;
     }
-    segments.push({ text: rest.slice(open + 1, close), spec: true });
-    rest = rest.slice(close + 1);
+    const inner = clean.slice(open + 1, close);
+    if (inner.length > 0) {
+      appendItem(segments, createSegment(inner, true));
+    }
+    pos = close + 1;
   }
-  return segments.filter((s) => s.text.length > 0);
+  return segments;
 }

@@ -49,6 +49,21 @@ const LAZY_ITEM_SIZES_ABOVE = 4;
 /** Or when the other sizes' panel data would add about this many bytes. */
 const LAZY_ITEM_PANEL_BYTES = 150_000;
 
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Object.is(value, -0) ? 0 : value;
+}
+
 /**
  * Whether an Item page loads its other sizes on demand: above 4 sizes, or
  * when the other sizes' offers and history would add about 150 KB.
@@ -57,10 +72,11 @@ export function shouldLazyLoadSizes(
   sizeCount: number,
   otherSizesBytes: number
 ): boolean {
-  return (
-    sizeCount > LAZY_ITEM_SIZES_ABOVE ||
-    (sizeCount > 1 && otherSizesBytes >= LAZY_ITEM_PANEL_BYTES)
-  );
+  const count = safeFiniteNumber(sizeCount);
+  if (count === null || count <= 1) return false;
+  if (count > LAZY_ITEM_SIZES_ABOVE) return true;
+  const bytes = safeFiniteNumber(otherSizesBytes);
+  return bytes !== null && bytes >= LAZY_ITEM_PANEL_BYTES;
 }
 
 /** The size panel route of a variant slug. */
@@ -68,7 +84,11 @@ export function itemSizePanelPath(
   variantSlug: string,
   locale?: string
 ): string {
-  const base = `/api/v1/rate/item-size/${encodeURIComponent(variantSlug)}`;
-  if (!locale || !locale.trim()) return base;
-  return `${base}?locale=${encodeURIComponent(toFormatLocale(locale))}`;
+  const safeSlug =
+    typeof variantSlug === 'string' ? sanitizeLoneSurrogates(variantSlug) : '';
+  const base = `/api/v1/rate/item-size/${encodeURIComponent(safeSlug)}`;
+  if (typeof locale !== 'string') return base;
+  const cleanLocale = sanitizeLoneSurrogates(locale).trim();
+  if (!cleanLocale) return base;
+  return `${base}?locale=${encodeURIComponent(toFormatLocale(cleanLocale))}`;
 }
