@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { NextRequest } from 'next/server';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
 import { encodeReviewCursor } from '@/lib/review-cursor';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -10,11 +12,18 @@ import {
   PublicApiError,
   countPlausibleInStockOffers,
   extractClientRateLimitKey,
+  isSafeCrowdIngestHttpUrl,
   jsonApiError,
+  parseBoundedIntParam,
+  parseBoundedNumberParam,
+  parseBoundedStringParam,
   parseCatalogLocationSectorFilters,
+  parseCompareSlugsParam,
+  parseFiniteDecimalInput,
   parseProductsFilterBounds,
   parseReviewsQueryParams,
   parseVersusQueryParams,
+  parseWatchlistSlugsParam,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
@@ -23,6 +32,8 @@ import {
   resolveReviewVoteInput,
   sanitizePublicApiError,
   selectBestOfferFromListings,
+  specFiltersOutsideCategory,
+  trimEdgeControlAndWhitespace,
   withPlausibleMinPrice,
   withPublicOfferReviewRisk,
   withPublicReviewRisk,
@@ -960,4 +971,343 @@ test('resolveCatalogLocationSectorItemIds supports class-based providers/Supabas
       );
     }
   );
+});
+
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function makeRevokedProxy<T extends object>(target: T): T {
+  const { proxy, revoke } = Proxy.revocable(target, {});
+  revoke();
+  return proxy;
+}
+
+test('api-handler survives revoked Proxies across payload builders, body readers, and parsers', async () => {
+  const revokedObj = makeRevokedProxy<Record<string, unknown>>({});
+  const revokedArr = makeRevokedProxy<unknown[]>([]);
+
+  assert.deepEqual(withPublicReviewRisk(revokedObj), {
+    review_risk_score: null,
+    dosafe_risk_score: null,
+  });
+  assert.equal(
+    withPublicOfferReviewRisk(revokedObj as { merchant?: null }),
+    revokedObj
+  );
+  assert.equal(
+    sanitizePublicApiError(revokedObj, 'Safe fallback'),
+    'Safe fallback'
+  );
+
+  const errRes = jsonApiError(
+    400,
+    'Bad input',
+    revokedObj,
+    revokedObj as unknown as Record<string, string>
+  );
+  assert.equal(errRes.status, 400);
+  assert.equal(errRes.headers.get('cache-control'), 'no-store');
+
+  assert.deepEqual(
+    await readBoundedJsonBody(revokedObj as unknown as Request),
+    {
+      tooLarge: false,
+      value: null,
+    }
+  );
+  assert.deepEqual(
+    await readBoundedJsonBody(revokedArr as unknown as Request),
+    {
+      tooLarge: false,
+      value: null,
+    }
+  );
+
+  assert.deepEqual(
+    specFiltersOutsideCategory(
+      'earbuds',
+      revokedObj as unknown as Parameters<typeof specFiltersOutsideCategory>[1]
+    ),
+    []
+  );
+  assert.deepEqual(
+    specFiltersOutsideCategory('earbuds', {
+      ramGb: revokedArr as unknown as number[],
+      storageGb: revokedArr as unknown as number[],
+    }),
+    []
+  );
+
+  const minMaster = withPlausibleMinPrice(
+    revokedObj as unknown as { min_price?: unknown },
+    revokedArr as unknown as { price_current: number }[]
+  );
+  assert.equal(minMaster.min_price, 0);
+
+  assert.equal(
+    countPlausibleInStockOffers(
+      revokedArr as unknown as Parameters<typeof countPlausibleInStockOffers>[0]
+    ),
+    0
+  );
+  assert.deepEqual(
+    selectBestOfferFromListings(
+      revokedArr as unknown as Parameters<typeof selectBestOfferFromListings>[0]
+    ),
+    { bestOffer: null, offerPlatforms: [] }
+  );
+  assert.equal(resolveReviewVoteInput(revokedObj), null);
+  assert.deepEqual(
+    resolveInspectObservedPrices(
+      revokedObj as unknown as Parameters<
+        typeof resolveInspectObservedPrices
+      >[0]
+    ),
+    { observedPrice: 0, observedOriginalPrice: 0 }
+  );
+  assert.equal(
+    parseReviewsQueryParams(revokedObj as unknown as URLSearchParams),
+    null
+  );
+  assert.equal(
+    parseProductsFilterBounds(revokedObj as unknown as URLSearchParams),
+    null
+  );
+  assert.equal(
+    parseVersusQueryParams(revokedObj as unknown as URLSearchParams),
+    null
+  );
+  assert.equal(
+    extractClientRateLimitKey(revokedObj as unknown as Headers),
+    'anon'
+  );
+  assert.deepEqual(
+    parseCatalogLocationSectorFilters(
+      'cafes',
+      revokedObj as unknown as Parameters<
+        typeof parseCatalogLocationSectorFilters
+      >[1]
+    ),
+    {
+      ok: true,
+      filters: {
+        provinceCode: null,
+        districtCode: null,
+        sectorSlug: null,
+        bankType: null,
+      },
+    }
+  );
+  assert.equal(
+    await resolveCatalogLocationSectorItemIds(
+      'cafes',
+      revokedObj as unknown as Parameters<
+        typeof resolveCatalogLocationSectorItemIds
+      >[1]
+    ),
+    undefined
+  );
+});
+
+test('api-handler uses dense own-index scanning on sparse arrays without hole scans', async () => {
+  const holeWatch = createHoleWatch();
+
+  const sparseOffers = new Array<Record<string, unknown>>(10_000_000);
+  sparseOffers[0] = {
+    id: 'offer-1',
+    title: 'Sparse Phone',
+    price_current: 15_000_000,
+    price_original: 17_000_000,
+    availability: 'in_stock',
+    url: 'https://shopee.vn/sparse-phone',
+    platform: 'shopee',
+    merchant: { name: 'Official Shop', platform: 'shopee', is_official: true },
+  };
+  sparseOffers[9_999_999] = {
+    id: 'offer-2',
+    title: 'Sparse Phone 2',
+    price_current: 16_000_000,
+    availability: 'in_stock',
+    url: 'https://tiki.vn/sparse-phone',
+    platform: 'tiki',
+    merchant: { name: 'Tiki Trading', platform: 'tiki', is_official: true },
+  };
+  const trackedOffers = holeWatch.track(sparseOffers);
+
+  const minRes = withPlausibleMinPrice(
+    { id: 'm-1', min_price: 1_000 },
+    trackedOffers as unknown as { price_current: number }[]
+  );
+  assert.equal(minRes.min_price, 15_000_000);
+
+  assert.equal(
+    countPlausibleInStockOffers(
+      trackedOffers as unknown as Parameters<
+        typeof countPlausibleInStockOffers
+      >[0]
+    ),
+    2
+  );
+  const best = selectBestOfferFromListings(
+    trackedOffers as unknown as Parameters<
+      typeof selectBestOfferFromListings
+    >[0]
+  );
+  assert.equal(best.bestOffer?.id, 'offer-1');
+
+  const sparseEmptyRam = holeWatch.track(new Array<number>(10_000_000));
+  assert.deepEqual(
+    specFiltersOutsideCategory('earbuds', { ramGb: sparseEmptyRam }),
+    []
+  );
+
+  const sparseIds = new Array<string>(10_000_000);
+  sparseIds[42] = '11111111-1111-4111-8111-111111111111';
+  const trackedIds = holeWatch.track(sparseIds);
+  const resolvedIds = await resolveCatalogLocationSectorItemIds(
+    'cafes',
+    {
+      provinceCode: 'ho-chi-minh',
+      districtCode: null,
+      sectorSlug: null,
+      bankType: null,
+    },
+    {
+      getPlaceItemIdsByLocation: async () => trackedIds,
+    }
+  );
+  assert.deepEqual(resolvedIds, ['11111111-1111-4111-8111-111111111111']);
+
+  holeWatch.assertNoHoleScan();
+});
+
+test('api-handler sanitizes lone surrogates, normalizes -0/non-finite numbers, and resists setter pollution', async () => {
+  // Lone surrogate sanitization
+  const dirtyErr = new PublicApiError('Bad \uD800 input \uDC00 value');
+  const cleanErr = sanitizePublicApiError(dirtyErr, 'Fallback \uD800');
+  assert.equal(LONE_SURROGATE_RE.test(cleanErr), false);
+  assert.equal(cleanErr, 'Bad input value');
+
+  const cleanedStr = parseBoundedStringParam('hello\uD800world\uDC00', 64);
+  assert.equal(cleanedStr, 'helloworld');
+  assert.equal(
+    trimEdgeControlAndWhitespace('  abc\uD800def\uDC00  '),
+    'abcdef'
+  );
+  assert.equal(
+    isSafeCrowdIngestHttpUrl('https://shopee.vn/item-\uD800'),
+    false
+  );
+
+  const bestRes = selectBestOfferFromListings([
+    {
+      id: 'id-\uD800-1',
+      title: 'Phone\uD800 Pro\uDC00',
+      price_current: 10_000_000,
+      availability: 'in_stock',
+      url: 'https://shopee.vn/phone',
+      platform: 'shopee\uD800',
+      merchant: {
+        name: 'Store\uDC00 Official',
+        platform: 'shopee\uD800',
+        is_official: true,
+      },
+    },
+  ]);
+  assert.equal(bestRes.bestOffer?.id, 'id--1');
+  assert.equal(bestRes.bestOffer?.title, 'Phone Pro');
+  assert.equal(bestRes.bestOffer?.merchant_name, 'Store Official');
+
+  const rateLimited = rateLimitExceededResponse('Too many\uD800 requests', {
+    'X-Safe': 'ok\uD800\r\nInjected: 1',
+    'Bad\r\nHeader': 'drop',
+  });
+  assert.equal(rateLimited.status, 429);
+  const body = (await rateLimited.json()) as { error: string };
+  assert.equal(LONE_SURROGATE_RE.test(body.error), false);
+  assert.equal(rateLimited.headers.get('x-safe'), 'okInjected: 1');
+
+  // Finite-number and -0 normalization
+  assert.equal(Object.is(parseFiniteDecimalInput(-0), 0), true);
+  assert.equal(Object.is(parseFiniteDecimalInput('-0'), 0), true);
+  assert.equal(Object.is(parseBoundedIntParam('-0', 10, -5, 5), 0), true);
+  assert.equal(Object.is(parseBoundedNumberParam('-0', -5, 5), 0), true);
+  assert.deepEqual(parseCompareSlugsParam('iphone-16,galaxy-s25', Number.NaN), [
+    'iphone-16',
+    'galaxy-s25',
+  ]);
+  assert.deepEqual(
+    parseWatchlistSlugsParam('iphone-16,galaxy-s25', Number.POSITIVE_INFINITY),
+    ['iphone-16', 'galaxy-s25']
+  );
+
+  const normalizedMerchant = withPublicReviewRisk({
+    id: 'm-neg-zero',
+    review_risk_score: -0,
+    review_risk_breakdown: { total_reviews: 5 },
+    dosafe_risk_score: -0,
+    dosafe_risk_known: true,
+  });
+  assert.equal(Object.is(normalizedMerchant.review_risk_score, 0), true);
+  assert.equal(Object.is(normalizedMerchant.dosafe_risk_score, 0), true);
+
+  const nanDosafeMerchant = withPublicReviewRisk({
+    id: 'm-nan-dosafe',
+    review_risk_score: Number.NaN,
+    review_risk_breakdown: { total_reviews: 5 },
+    dosafe_risk_score: Number.POSITIVE_INFINITY,
+    dosafe_risk_known: true,
+  });
+  assert.equal(nanDosafeMerchant.review_risk_score, null);
+  assert.equal(nanDosafeMerchant.dosafe_risk_score, null);
+
+  // Setter pollution immunity (setOwnProperty)
+  const objectProto = Object.prototype as Record<string, unknown>;
+  const savedReview = Object.getOwnPropertyDescriptor(
+    objectProto,
+    'review_risk_score'
+  );
+  const savedHeader = Object.getOwnPropertyDescriptor(objectProto, 'X-Custom');
+  try {
+    Object.defineProperty(objectProto, 'review_risk_score', {
+      configurable: true,
+      set() {
+        throw new Error('Polluted setter invoked');
+      },
+    });
+    Object.defineProperty(objectProto, 'X-Custom', {
+      configurable: true,
+      set() {
+        throw new Error('Polluted header setter invoked');
+      },
+    });
+    const safeMerchant = withPublicReviewRisk({
+      id: 'm-setter',
+      review_risk_score: 12,
+      review_risk_breakdown: { total_reviews: 3 },
+      dosafe_risk_score: 5,
+      dosafe_risk_known: true,
+    });
+    assert.equal(safeMerchant.review_risk_score, 12);
+    const res = jsonApiError(400, 'Bad', undefined, { 'X-Custom': 'ok' });
+    assert.equal(res.headers.get('x-custom'), 'ok');
+  } finally {
+    if (savedReview) {
+      Object.defineProperty(objectProto, 'review_risk_score', savedReview);
+    } else {
+      delete objectProto.review_risk_score;
+    }
+    if (savedHeader) {
+      Object.defineProperty(objectProto, 'X-Custom', savedHeader);
+    } else {
+      delete objectProto['X-Custom'];
+    }
+  }
+
+  // server-only marker preserved
+  const src = readFileSync(
+    new URL('../api-handler.ts', import.meta.url),
+    'utf8'
+  );
+  assert.equal(src.startsWith("import 'server-only';"), true);
 });
