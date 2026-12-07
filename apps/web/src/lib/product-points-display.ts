@@ -336,24 +336,161 @@ const LEGACY_CRITERION_MAP: Readonly<
 
 const CRITERION_KEY_RE = /^[a-z_]{2,32}$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const MAX_LABEL_LENGTH = 200;
+const MAX_ID_LENGTH = 128;
+const MAX_SLUG_LENGTH = 128;
+const MAX_KEY_LENGTH = 64;
+const MAX_LOCALE_LENGTH = 32;
+const MAX_TIMESTAMP_LENGTH = 64;
+const MAX_NUMERIC_STRING_LENGTH = 32;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown, index: number) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    const index = Number(key);
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[index];
+    } catch {
+      continue;
+    }
+    if (visitor(item, index) === false) break;
+  }
+}
+
+function parseFiniteNumber(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : Number.NaN;
+  }
+  if (typeof raw === 'string') {
+    const cleaned = raw
+      .replace(LONE_SURROGATE_RE, '')
+      .replace(CONTROL_CHARS_RE, '')
+      .trim();
+    if (
+      !cleaned ||
+      cleaned.length > MAX_NUMERIC_STRING_LENGTH ||
+      RADIX_PREFIX_RE.test(cleaned)
+    ) {
+      return Number.NaN;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
+  }
+  return Number.NaN;
+}
 
 function ownValue<T>(
   record: Readonly<Record<string, T>> | null | undefined,
   key: string | null | undefined
 ): T | undefined {
-  return record && key && Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  if (
+    !record ||
+    typeof key !== 'string' ||
+    !key ||
+    key.length > MAX_SLUG_LENGTH ||
+    UNSAFE_KEYS.has(key)
+  ) {
+    return undefined;
+  }
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 /** Translation key in the `reviews` namespace for a criterion key, or null. */
 export function pointCriterionMessageKey(
   key: string | null | undefined
 ): PointCriterionMessageKey | null {
+  if (typeof key !== 'string' || key.length > MAX_KEY_LENGTH) return null;
   return ownValue(CRITERION_MESSAGE_KEYS, key) ?? null;
 }
 
@@ -362,10 +499,28 @@ function normalizeCleanCategorySlug(
 ): string | null {
   if (typeof categorySlug !== 'string') return null;
   const cleaned = categorySlug
+    .replace(LONE_SURROGATE_RE, '')
     .replace(CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase();
-  return cleaned || null;
+  if (
+    !cleaned ||
+    cleaned.length > MAX_SLUG_LENGTH ||
+    UNSAFE_KEYS.has(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function normalizeLocaleInput(locale: unknown): string {
+  if (typeof locale !== 'string') return 'vi';
+  const cleaned = locale
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .slice(0, MAX_LOCALE_LENGTH);
+  return cleaned || 'vi';
 }
 
 /**
@@ -403,16 +558,27 @@ export function resolvePointCriterionLabel(
 ): string {
   const cleanKey =
     typeof key === 'string'
-      ? key.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
+      ? key
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
+          .toLowerCase()
       : '';
-  if (!cleanKey) return '';
+  if (
+    !cleanKey ||
+    cleanKey.length > MAX_KEY_LENGTH ||
+    UNSAFE_KEYS.has(cleanKey)
+  ) {
+    return '';
+  }
+  const cleanLocale = normalizeLocaleInput(locale);
   const cleanCat = normalizeCleanCategorySlug(categorySlug);
   if (cleanCat && hasRatingCriteria(cleanCat)) {
     const currentMatch = getRatingCriteria(cleanCat).find(
       (c) => c.key === cleanKey
     );
     if (currentMatch) {
-      return getRatingCriterionLabel(currentMatch, locale);
+      return getRatingCriterionLabel(currentMatch, cleanLocale);
     }
     const versionsDesc = [...getRatingCriteriaVersions(cleanCat)].reverse();
     for (const version of versionsDesc) {
@@ -420,20 +586,33 @@ export function resolvePointCriterionLabel(
         (c) => c.key === cleanKey
       );
       if (historicalMatch) {
-        return getRatingCriterionLabel(historicalMatch, locale);
+        return getRatingCriterionLabel(historicalMatch, cleanLocale);
       }
     }
   }
-  if (fallbackTranslate) {
+  if (typeof fallbackTranslate === 'function') {
     const msgKey = pointCriterionMessageKey(cleanKey);
-    if (msgKey) return fallbackTranslate(msgKey);
+    if (msgKey) {
+      try {
+        const translated = fallbackTranslate(msgKey);
+        if (typeof translated === 'string') {
+          return translated
+            .replace(LONE_SURROGATE_RE, '')
+            .replace(CONTROL_CHARS_RE, ' ')
+            .trim()
+            .slice(0, MAX_LABEL_LENGTH);
+        }
+      } catch {
+        // Ignore throwing translator callbacks and fall through safely.
+      }
+    }
   }
   if (!cleanCat || !hasRatingCriteria(cleanCat)) {
     const defaultMatch = getRatingCriteria(cleanCat).find(
       (c) => c.key === cleanKey
     );
     if (defaultMatch) {
-      return getRatingCriterionLabel(defaultMatch, locale);
+      return getRatingCriterionLabel(defaultMatch, cleanLocale);
     }
   }
   return cleanKey;
@@ -448,9 +627,15 @@ export function mapLegacyPointCriterionKey(
   categorySlug: string | null | undefined,
   legacyKey: string | null | undefined
 ): RatingCriterionKey | null {
-  if (!legacyKey || UNSAFE_KEYS.has(legacyKey)) return null;
-  const cleanCat =
-    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
+  if (
+    typeof legacyKey !== 'string' ||
+    !legacyKey ||
+    legacyKey.length > MAX_KEY_LENGTH ||
+    UNSAFE_KEYS.has(legacyKey)
+  ) {
+    return null;
+  }
+  const cleanCat = normalizeCleanCategorySlug(categorySlug) ?? '';
   const map =
     ownValue(LEGACY_CRITERION_MAP, cleanCat) ??
     LEGACY_CRITERION_MAP.smartphones!;
@@ -463,8 +648,17 @@ export function normalizePointCriterionKey(
   categorySlug?: string | null
 ): string | null {
   if (typeof rawKey !== 'string') return null;
-  const cleaned = rawKey.replace(CONTROL_CHARS_RE, '').trim().toLowerCase();
-  if (!cleaned || UNSAFE_KEYS.has(cleaned) || !CRITERION_KEY_RE.test(cleaned)) {
+  const cleaned = rawKey
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .toLowerCase();
+  if (
+    !cleaned ||
+    cleaned.length > MAX_KEY_LENGTH ||
+    UNSAFE_KEYS.has(cleaned) ||
+    !CRITERION_KEY_RE.test(cleaned)
+  ) {
     return null;
   }
   if (cleaned === 'screen') {
@@ -485,9 +679,14 @@ function sanitizePointLabel(raw: unknown): string {
 }
 
 function parseTimestampMs(raw: unknown): number {
-  if (typeof raw !== 'string' || !raw.trim()) return 0;
-  const ms = Date.parse(raw);
-  return Number.isFinite(ms) ? ms : 0;
+  if (typeof raw !== 'string') return 0;
+  const trimmed = raw
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  if (!trimmed || trimmed.length > MAX_TIMESTAMP_LENGTH) return 0;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? normalizeZero(ms) : 0;
 }
 
 function normalizeRow(
@@ -495,70 +694,103 @@ function normalizeRow(
   index: number,
   categorySlug?: string | null
 ): DisplayProductPoint | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const row = raw as Partial<StoredProductPointRow>;
+  if (!isPlainRecord(raw)) return null;
 
+  const rawMethodValue = safeGetOwn(raw, 'method');
   const rawMethod =
-    typeof row.method === 'string' ? row.method.trim().toLowerCase() : '';
+    typeof rawMethodValue === 'string'
+      ? rawMethodValue
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
+          .toLowerCase()
+      : '';
   if (rawMethod !== 'ai' && rawMethod !== 'code') return null;
 
+  const rawKindValue = safeGetOwn(raw, 'kind');
   const rawKind =
-    typeof row.kind === 'string' ? row.kind.trim().toLowerCase() : '';
+    typeof rawKindValue === 'string'
+      ? rawKindValue
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
+          .toLowerCase()
+      : '';
   if (rawKind !== 'pro' && rawKind !== 'con') return null;
 
-  const label = sanitizePointLabel(row.label);
+  const label = sanitizePointLabel(safeGetOwn(raw, 'label'));
   if (!label) return null;
 
-  const hasExpert = row.has_expert === true;
-  const rawReviewers = Number(row.reviewer_count);
+  const hasExpert = safeGetOwn(raw, 'has_expert') === true;
+  const rawReviewers = parseFiniteNumber(safeGetOwn(raw, 'reviewer_count'));
   const parsedReviewers =
     Number.isFinite(rawReviewers) && rawReviewers >= 0
-      ? Math.trunc(rawReviewers)
+      ? Math.min(Math.trunc(rawReviewers), Number.MAX_SAFE_INTEGER)
       : 0;
   const reviewerCount =
     parsedReviewers > 0 ? parsedReviewers : hasExpert ? 1 : 0;
   // Never display a point with "0 people".
   if (reviewerCount <= 0) return null;
 
-  const rawSupport = Number(row.support);
+  const rawSupport = parseFiniteNumber(safeGetOwn(raw, 'support'));
   const support =
-    Number.isFinite(rawSupport) && rawSupport >= 0 ? rawSupport : 0;
+    Number.isFinite(rawSupport) && rawSupport >= 0
+      ? normalizeZero(rawSupport)
+      : 0;
 
   // Every AI-only line contributes at most POINT_AI_WEIGHT_SHARE * POINT_WRITER_SHARE_CAP
   // (0.5) per writer and is never an expert line, so any row with hasExpert or
   // support above 0.5 * reviewerCount provably contains a writer's own words.
   const aiOnlySupportCeiling =
     POINT_AI_WEIGHT_SHARE * POINT_WRITER_SHARE_CAP * reviewerCount + 1e-6;
+  const rawHasOwnWords = safeGetOwn(raw, 'has_own_words');
   const hasOwnWords =
-    typeof row.has_own_words === 'boolean'
-      ? row.has_own_words
+    typeof rawHasOwnWords === 'boolean'
+      ? rawHasOwnWords
       : hasExpert || support > aiOnlySupportCeiling;
 
+  const rawIdValue = safeGetOwn(raw, 'id');
   const rawId =
-    typeof row.id === 'string'
-      ? row.id.replace(CONTROL_CHARS_RE, '').trim()
+    typeof rawIdValue === 'string'
+      ? rawIdValue
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
       : '';
-  const id = rawId.slice(0, 128) || `point-${index}`;
+  const id = rawId.slice(0, MAX_ID_LENGTH) || `point-${index}`;
 
-  const updatedMs = parseTimestampMs(row.updated_at);
+  const rawUpdatedAt = safeGetOwn(raw, 'updated_at');
+  const updatedMs = parseTimestampMs(rawUpdatedAt);
   const updatedAt =
-    updatedMs > 0 && typeof row.updated_at === 'string'
-      ? row.updated_at.trim()
+    updatedMs > 0 && typeof rawUpdatedAt === 'string'
+      ? rawUpdatedAt
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
+          .slice(0, MAX_TIMESTAMP_LENGTH)
       : '';
 
-  return {
-    id,
-    criterionKey: normalizePointCriterionKey(row.criterion_key, categorySlug),
-    kind: rawKind,
-    label,
-    support,
-    reviewerCount,
-    hasExpert,
-    hasOwnWords,
-    lastSeenMs: parseTimestampMs(row.last_seen),
-    method: rawMethod,
-    updatedAt,
-  };
+  const point = {} as DisplayProductPoint;
+  setOwnProperty(point, 'id', id);
+  setOwnProperty(
+    point,
+    'criterionKey',
+    normalizePointCriterionKey(safeGetOwn(raw, 'criterion_key'), categorySlug)
+  );
+  setOwnProperty(point, 'kind', rawKind);
+  setOwnProperty(point, 'label', label);
+  setOwnProperty(point, 'support', support);
+  setOwnProperty(point, 'reviewerCount', reviewerCount);
+  setOwnProperty(point, 'hasExpert', hasExpert);
+  setOwnProperty(point, 'hasOwnWords', hasOwnWords);
+  setOwnProperty(
+    point,
+    'lastSeenMs',
+    parseTimestampMs(safeGetOwn(raw, 'last_seen'))
+  );
+  setOwnProperty(point, 'method', rawMethod);
+  setOwnProperty(point, 'updatedAt', updatedAt);
+  return point;
 }
 
 /**
@@ -587,22 +819,40 @@ function compareProductPoints(
 export function preferProductPointsMethod(
   rows: readonly StoredProductPointRow[] | null | undefined
 ): StoredProductPointRow[] {
-  if (!Array.isArray(rows) || rows.length === 0) return [];
+  if (!safeIsArray(rows) || safeArrayLength(rows) === 0) return [];
   const valid: Array<{
     raw: StoredProductPointRow;
     method: ProductPointMethod;
   }> = [];
-  rows.forEach((raw, idx) => {
+  forEachOwnArrayItem(rows, (raw, idx) => {
     const normalized = normalizeRow(raw, idx);
     if (normalized) {
-      valid.push({ raw, method: normalized.method });
+      const entry = {} as {
+        raw: StoredProductPointRow;
+        method: ProductPointMethod;
+      };
+      setOwnProperty(entry, 'raw', raw);
+      setOwnProperty(entry, 'method', normalized.method);
+      appendItem(valid, entry);
     }
   });
   if (valid.length === 0) return [];
-  const targetMethod: ProductPointMethod = valid.some((v) => v.method === 'ai')
-    ? 'ai'
-    : 'code';
-  return valid.filter((v) => v.method === targetMethod).map((v) => v.raw);
+  let hasAi = false;
+  for (let i = 0; i < valid.length; i += 1) {
+    if (valid[i]!.method === 'ai') {
+      hasAi = true;
+      break;
+    }
+  }
+  const targetMethod: ProductPointMethod = hasAi ? 'ai' : 'code';
+  const result: StoredProductPointRow[] = [];
+  for (let i = 0; i < valid.length; i += 1) {
+    const entry = valid[i]!;
+    if (entry.method === targetMethod) {
+      appendItem(result, entry.raw);
+    }
+  }
+  return result;
 }
 
 /**
@@ -619,72 +869,106 @@ export function selectProductPoints(
   rows: readonly StoredProductPointRow[] | null | undefined,
   options: SelectProductPointsOptions = {}
 ): ProductPointsSelection | null {
-  if (!Array.isArray(rows) || rows.length === 0) return null;
+  if (!safeIsArray(rows) || safeArrayLength(rows) === 0) return null;
 
-  const cleanCategory =
-    typeof options.categorySlug === 'string'
-      ? options.categorySlug.replace(CONTROL_CHARS_RE, '').trim().toLowerCase()
-      : null;
+  const optsRecord = isPlainRecord(options) ? options : null;
+  const rawCategorySlug = optsRecord
+    ? safeGetOwn(optsRecord, 'categorySlug')
+    : undefined;
+  const cleanCategory = normalizeCleanCategorySlug(
+    typeof rawCategorySlug === 'string' ? rawCategorySlug : null
+  );
 
   const valid: DisplayProductPoint[] = [];
-  rows.forEach((raw, idx) => {
+  forEachOwnArrayItem(rows, (raw, idx) => {
     const normalized = normalizeRow(raw, idx, cleanCategory);
-    if (normalized) valid.push(normalized);
+    if (normalized) appendItem(valid, normalized);
   });
   if (valid.length === 0) return null;
 
-  const chosenMethod: ProductPointMethod = valid.some((r) => r.method === 'ai')
-    ? 'ai'
-    : 'code';
-  const methodRows = valid
-    .filter((r) => r.method === chosenMethod)
-    .sort(compareProductPoints);
+  let hasAi = false;
+  for (let i = 0; i < valid.length; i += 1) {
+    if (valid[i]!.method === 'ai') {
+      hasAi = true;
+      break;
+    }
+  }
+  const chosenMethod: ProductPointMethod = hasAi ? 'ai' : 'code';
+  const methodRows: DisplayProductPoint[] = [];
+  for (let i = 0; i < valid.length; i += 1) {
+    const row = valid[i]!;
+    if (row.method === chosenMethod) appendItem(methodRows, row);
+  }
+  methodRows.sort(compareProductPoints);
 
   const presentKeys = new Set<string>();
-  for (const row of methodRows) {
-    if (row.criterionKey) presentKeys.add(row.criterionKey);
+  for (let i = 0; i < methodRows.length; i += 1) {
+    const criterionKey = methodRows[i]!.criterionKey;
+    if (criterionKey) presentKeys.add(criterionKey);
   }
 
   const categoryCriteria = getRatingCriteria(cleanCategory);
-  const categoryKeyOrder = categoryCriteria.map((c) => c.key as string);
+  const categoryKeyOrder: string[] = [];
+  for (let i = 0; i < categoryCriteria.length; i += 1) {
+    appendItem(categoryKeyOrder, categoryCriteria[i]!.key as string);
+  }
   const strictCategory = hasRatingCriteria(cleanCategory);
   const validHistoricalKeys = strictCategory
     ? getCategoryCriterionKeysWithHistory(cleanCategory)
     : null;
 
   const availableCriteria: string[] = [];
-  for (const key of categoryKeyOrder) {
-    if (presentKeys.has(key)) availableCriteria.push(key);
+  const addedCriteria = new Set<string>();
+  for (let i = 0; i < categoryKeyOrder.length; i += 1) {
+    const key = categoryKeyOrder[i]!;
+    if (presentKeys.has(key) && !addedCriteria.has(key)) {
+      appendItem(availableCriteria, key);
+      addedCriteria.add(key);
+    }
   }
-  for (const key of [...presentKeys].sort()) {
+  const sortedPresentKeys = [...presentKeys].sort();
+  for (let i = 0; i < sortedPresentKeys.length; i += 1) {
+    const key = sortedPresentKeys[i]!;
     if (
-      !availableCriteria.includes(key) &&
+      !addedCriteria.has(key) &&
       (!strictCategory || Boolean(validHistoricalKeys?.has(key)))
     ) {
-      availableCriteria.push(key);
+      appendItem(availableCriteria, key);
+      addedCriteria.add(key);
     }
   }
 
   const requestedCriterion = normalizePointCriterionKey(
-    options.criterionKey,
+    optsRecord ? safeGetOwn(optsRecord, 'criterionKey') : undefined,
     cleanCategory
   );
-  const scopedRows =
-    requestedCriterion !== null
-      ? methodRows.filter((r) => r.criterionKey === requestedCriterion)
-      : methodRows;
   const maxPerSide =
     requestedCriterion !== null
       ? PRODUCT_POINTS_CRITERION_MAX
       : PRODUCT_POINTS_OVERALL_MAX;
 
-  const pros = scopedRows.filter((r) => r.kind === 'pro').slice(0, maxPerSide);
-  const cons = scopedRows.filter((r) => r.kind === 'con').slice(0, maxPerSide);
+  const pros: DisplayProductPoint[] = [];
+  const cons: DisplayProductPoint[] = [];
+  for (let i = 0; i < methodRows.length; i += 1) {
+    const row = methodRows[i]!;
+    if (
+      requestedCriterion !== null &&
+      row.criterionKey !== requestedCriterion
+    ) {
+      continue;
+    }
+    if (row.kind === 'pro' && pros.length < maxPerSide) {
+      appendItem(pros, row);
+    } else if (row.kind === 'con' && cons.length < maxPerSide) {
+      appendItem(cons, row);
+    }
+  }
 
   let latestUpdatedMs = 0;
   let updatedAt: string | null = null;
   let maxReviewerCount = 0;
-  for (const row of methodRows) {
+  for (let i = 0; i < methodRows.length; i += 1) {
+    const row = methodRows[i]!;
     if (row.reviewerCount > maxReviewerCount) {
       maxReviewerCount = row.reviewerCount;
     }
@@ -695,36 +979,48 @@ export function selectProductPoints(
     }
   }
 
-  const rawPointsReviews = options.pointsReviewCount;
+  const rawPointsReviews = optsRecord
+    ? safeGetOwn(optsRecord, 'pointsReviewCount')
+    : undefined;
   const safePointsReviews =
     typeof rawPointsReviews === 'number' &&
     Number.isFinite(rawPointsReviews) &&
     rawPointsReviews > 0
-      ? Math.trunc(rawPointsReviews)
+      ? Math.min(Math.trunc(rawPointsReviews), Number.MAX_SAFE_INTEGER)
       : 0;
   const reviewCount = Math.max(safePointsReviews, maxReviewerCount);
 
-  return {
-    method: chosenMethod,
-    pros,
-    cons,
-    availableCriteria,
-    activeCriterion: requestedCriterion,
-    updatedAt,
-    reviewCount,
-  };
+  const selection = {} as ProductPointsSelection;
+  setOwnProperty(selection, 'method', chosenMethod);
+  setOwnProperty(selection, 'pros', pros);
+  setOwnProperty(selection, 'cons', cons);
+  setOwnProperty(selection, 'availableCriteria', availableCriteria);
+  setOwnProperty(selection, 'activeCriterion', requestedCriterion);
+  setOwnProperty(selection, 'updatedAt', updatedAt);
+  setOwnProperty(selection, 'reviewCount', reviewCount);
+  return selection;
 }
 
 export function isPointLineBeforeCutoff(
   line: PointReviewLineCandidate,
   latestUpdatedMs = 0
 ): boolean {
-  if (!line || (line.kind !== 'pro' && line.kind !== 'con')) return false;
-  const method = line.method ?? 'writer';
+  if (!isPlainRecord(line)) return false;
+  const kind = safeGetOwn(line, 'kind');
+  if (kind !== 'pro' && kind !== 'con') return false;
+  const rawMethod = safeGetOwn(line, 'method');
+  const method =
+    rawMethod === undefined || rawMethod === null ? 'writer' : rawMethod;
   if (method !== 'writer' && method !== 'ai') return false;
-  if (latestUpdatedMs > 0) {
-    const lineCreatedMs = parseTimestampMs(line.created_at);
-    if (lineCreatedMs > latestUpdatedMs) return false;
+  const safeCutoff =
+    typeof latestUpdatedMs === 'number' &&
+    Number.isFinite(latestUpdatedMs) &&
+    latestUpdatedMs > 0
+      ? latestUpdatedMs
+      : 0;
+  if (safeCutoff > 0) {
+    const lineCreatedMs = parseTimestampMs(safeGetOwn(line, 'created_at'));
+    if (lineCreatedMs > safeCutoff) return false;
   }
   return true;
 }
@@ -738,34 +1034,70 @@ export function eligiblePointReviewWeight(
   review: PointEligibleReviewCandidate,
   latestUpdatedMs = 0
 ): number {
-  if (!review || typeof review.id !== 'string' || !review.id.trim()) {
-    return 0;
-  }
-  if (latestUpdatedMs > 0) {
-    const createdMs = parseTimestampMs(review.created_at);
-    if (createdMs > latestUpdatedMs) return 0;
-  }
+  if (!isPlainRecord(review)) return 0;
+  const rawId = safeGetOwn(review, 'id');
   if (
-    Array.isArray(review.review_points) &&
-    !review.review_points.some((pt) =>
-      isPointLineBeforeCutoff(pt, latestUpdatedMs)
-    )
+    typeof rawId !== 'string' ||
+    !rawId.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHARS_RE, '').trim()
   ) {
     return 0;
   }
-  const flag = Array.isArray(review.review_flags)
-    ? (review.review_flags[0] ?? null)
-    : (review.review_flags ?? null);
-  const stored = Number(review.helpfulness_weight ?? 0);
-  const weight = Number.isFinite(stored) && stored > 0 ? stored : 0;
-  if (review.reviewer_type === 'expert') {
+  const safeCutoff =
+    typeof latestUpdatedMs === 'number' &&
+    Number.isFinite(latestUpdatedMs) &&
+    latestUpdatedMs > 0
+      ? latestUpdatedMs
+      : 0;
+  if (safeCutoff > 0) {
+    const createdMs = parseTimestampMs(safeGetOwn(review, 'created_at'));
+    if (createdMs > safeCutoff) return 0;
+  }
+  const rawReviewPoints = safeGetOwn(review, 'review_points');
+  if (safeIsArray(rawReviewPoints)) {
+    let hasEligibleLine = false;
+    forEachOwnArrayItem(rawReviewPoints, (pt) => {
+      if (isPointLineBeforeCutoff(pt as PointReviewLineCandidate, safeCutoff)) {
+        hasEligibleLine = true;
+        return false;
+      }
+      return undefined;
+    });
+    if (!hasEligibleLine) return 0;
+  }
+  const rawFlags = safeGetOwn(review, 'review_flags');
+  let flag: Record<string, unknown> | null = null;
+  if (safeIsArray(rawFlags)) {
+    let firstFlag: unknown;
+    try {
+      firstFlag = Object.hasOwn(rawFlags, '0') ? rawFlags[0] : undefined;
+    } catch {
+      firstFlag = undefined;
+    }
+    flag = isPlainRecord(firstFlag) ? firstFlag : null;
+  } else if (isPlainRecord(rawFlags)) {
+    flag = rawFlags;
+  }
+
+  const stored = parseFiniteNumber(safeGetOwn(review, 'helpfulness_weight'));
+  const weight =
+    Number.isFinite(stored) && stored > 0 ? normalizeZero(stored) : 0;
+  const reviewerType = safeGetOwn(review, 'reviewer_type');
+  if (reviewerType === 'expert') {
+    const includeInRating = flag
+      ? safeGetOwn(flag, 'include_in_rating')
+      : undefined;
+    const rawVerdict = flag ? safeGetOwn(flag, 'verdict') : undefined;
+    const verdict =
+      rawVerdict === undefined || rawVerdict === null
+        ? 'unanalyzed'
+        : rawVerdict;
     const excluded =
-      flag !== null &&
-      flag.include_in_rating === false &&
-      (flag.verdict ?? 'unanalyzed') !== 'unanalyzed';
+      flag !== null && includeInRating === false && verdict !== 'unanalyzed';
     return excluded ? 0 : Math.max(1, weight);
   }
-  return flag !== null && flag.include_in_rating !== false ? weight : 0;
+  return flag !== null && safeGetOwn(flag, 'include_in_rating') !== false
+    ? weight
+    : 0;
 }
 
 export function isEligiblePointReview(
