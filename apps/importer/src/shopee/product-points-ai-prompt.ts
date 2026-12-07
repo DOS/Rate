@@ -36,6 +36,11 @@ const REDACTED_MARKER_RE = /\[(?:link|phone)-removed\]/iu;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_LLM_RESPONSE_CHARS = 1_000_000;
 const MAX_AI_TEXT_SCAN_CHARS = 16_384;
+const MAX_JSON_DEPTH = 32;
+const MAX_AI_REWRITE_GROUPS = 2_000;
+const MAX_AI_CLUSTER_KEYS_PER_GROUP = 500;
+const MAX_CLUSTER_KEY_CHARS = 256;
+const MAX_LABEL_CHARS = 512;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -55,8 +60,16 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -68,7 +81,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -94,7 +107,7 @@ function appendArrayElement<T>(arr: T[], value: T): void {
 }
 
 function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -107,16 +120,24 @@ function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_AR
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (const key of keys) {
+    if (out.length >= safeMax) break;
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= rawLength || String(idx) !== key) {
+      continue;
+    }
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        appendArrayElement(out, value[i] as T);
-      }
+      appendArrayElement(out, value[idx] as T);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -131,7 +152,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -197,6 +218,54 @@ function toWellFormedUtf16(value: string): string {
   return out;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) {
+    return toWellFormedUtf16(value);
+  }
+  if (maxUnits <= 0) return '';
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function normalizeNonNegativeNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function exceedsJsonDepth(text: string, maxDepth: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      depth += 1;
+      if (depth > maxDepth) return true;
+    } else if (ch === '}' || ch === ']') {
+      if (depth > 0) depth -= 1;
+    }
+  }
+  return false;
+}
+
 function isValidDate(value: unknown): value is Date {
   if (typeof value !== 'object' || value === null) return false;
   try {
@@ -247,7 +316,7 @@ function validateGroundedSentence(
   ) {
     return null;
   }
-  const cleaned = storedPoint(sanitizeAiGeneratedText(aiSentence, 200));
+  const cleaned = storedPoint(sanitizeAiGeneratedText(toWellFormedUtf16(aiSentence), 200));
   if (REDACTED_MARKER_RE.test(cleaned)) return null;
   const length = [...cleaned].length;
   if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX) return null;
@@ -262,10 +331,7 @@ function validateGroundedSentence(
   const rawDigits = new Set<string>();
   for (const line of denseArrayElements(rawLines)) {
     if (typeof line !== 'string' || !line) continue;
-    const bounded =
-      line.length > MAX_AI_TEXT_SCAN_CHARS
-        ? toWellFormedUtf16(line.slice(0, MAX_AI_TEXT_SCAN_CHARS))
-        : toWellFormedUtf16(line);
+    const bounded = truncateUtf16Safe(line, MAX_AI_TEXT_SCAN_CHARS);
     for (const tok of pointTokens(bounded)) rawTokenSet.add(tok);
     for (const num of extractNumbers(bounded)) rawDigits.add(num);
   }
@@ -404,16 +470,10 @@ function sanitizePointCluster(raw: unknown): PointCluster | null {
     key: rawKey,
     criterionKey,
     kind: rawKind,
-    label: toWellFormedUtf16(rawLabel),
-    support: typeof rawSupport === 'number' && Number.isFinite(rawSupport) ? rawSupport : 0,
-    reviewerCount:
-      typeof rawReviewerCount === 'number' && Number.isFinite(rawReviewerCount)
-        ? rawReviewerCount
-        : 0,
-    aiReviewerCount:
-      typeof rawAiReviewerCount === 'number' && Number.isFinite(rawAiReviewerCount)
-        ? rawAiReviewerCount
-        : 0,
+    label: truncateUtf16Safe(rawLabel, MAX_LABEL_CHARS),
+    support: normalizeNonNegativeNumber(rawSupport),
+    reviewerCount: normalizeNonNegativeNumber(rawReviewerCount),
+    aiReviewerCount: normalizeNonNegativeNumber(rawAiReviewerCount),
     hasExpert: ownProp(raw, 'hasExpert') === true,
     firstSeen: isValidDate(rawFirstSeen) ? rawFirstSeen : new Date(0),
     lastSeen: isValidDate(rawLastSeen) ? rawLastSeen : new Date(0),
@@ -455,10 +515,7 @@ function sanitizePointLine(raw: unknown, now: Date): PointLine | null {
   }
   const rawCrit = ownProp(raw, 'criterionKey');
   const rawRevId = ownProp(raw, 'reviewId');
-  const boundedBody =
-    rawBody.length > MAX_AI_TEXT_SCAN_CHARS
-      ? toWellFormedUtf16(rawBody.slice(0, MAX_AI_TEXT_SCAN_CHARS))
-      : toWellFormedUtf16(rawBody);
+  const boundedBody = truncateUtf16Safe(rawBody, MAX_AI_TEXT_SCAN_CHARS);
   return {
     id: rawId,
     reviewId: typeof rawRevId === 'string' ? rawRevId : '',
@@ -652,9 +709,9 @@ export function mergeAndSelectAiProductPoints(
       criterionKey: leader.criterionKey,
       kind: leader.kind,
       label: resolveGroundedClusterLabel(sentence, leader.label, rawBodies, leader.kind),
-      support: Math.round(rawSupport * 100) / 100,
+      support: normalizeNonNegativeNumber(Math.round(rawSupport * 100) / 100),
       reviewerCount: writers.size,
-      aiReviewerCount: writers.size - ownWords.size,
+      aiReviewerCount: Math.max(0, writers.size - ownWords.size),
       hasExpert,
       firstSeen,
       lastSeen,
@@ -752,7 +809,7 @@ function extractSummaryLabels(rawList: unknown): string[] {
     if (!isPlainRecord(item)) continue;
     const rawLabel = ownProp(item, 'label');
     if (typeof rawLabel !== 'string') continue;
-    const label = toWellFormedUtf16(rawLabel);
+    const label = truncateUtf16Safe(rawLabel, MAX_LABEL_CHARS);
     if (!label.trim()) continue;
     appendArrayElement(out, label);
   }
@@ -799,7 +856,9 @@ export function formatGroundedProductVerdict(input: {
     aiVerdict.length <= MAX_AI_TEXT_SCAN_CHARS &&
     !REDACTED_MARKER_RE.test(aiVerdict)
   ) {
-    const cleaned = stripTrailingVerdictFooter(sanitizeAiGeneratedText(aiVerdict, 320));
+    const cleaned = stripTrailingVerdictFooter(
+      sanitizeAiGeneratedText(toWellFormedUtf16(aiVerdict), 320)
+    );
     const len = [...cleaned].length;
     const sentenceCount = countVerdictSentences(cleaned);
     if (
@@ -889,10 +948,7 @@ export function buildProductPointsAiMessages(
       if (!isPlainRecord(line)) continue;
       const rawBody = ownProp(line, 'body');
       if (typeof rawBody !== 'string' || !rawBody) continue;
-      const bounded =
-        rawBody.length > MAX_AI_TEXT_SCAN_CHARS
-          ? toWellFormedUtf16(rawBody.slice(0, MAX_AI_TEXT_SCAN_CHARS))
-          : toWellFormedUtf16(rawBody);
+      const bounded = truncateUtf16Safe(rawBody, MAX_AI_TEXT_SCAN_CHARS);
       appendArrayElement(samples, bounded);
     }
     appendArrayElement(payload, {
@@ -933,6 +989,11 @@ export function parseProductPointsAiResponse(raw: string): {
   if (!trimmed) {
     throw new Error('Invalid product-points AI response: empty response.');
   }
+  if (exceedsJsonDepth(trimmed, MAX_JSON_DEPTH)) {
+    throw new Error(
+      'Invalid product-points AI response: JSON nesting depth exceeds maximum allowed.'
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed, (key, value) =>
@@ -947,23 +1008,27 @@ export function parseProductPointsAiResponse(raw: string): {
   const rawGroups = ownProp(parsed, 'groups');
   const rawVerdict = ownProp(parsed, 'verdict');
   const rewrites: AiClusterRewrite[] = [];
-  for (const g of denseArrayElements(rawGroups)) {
+  for (const g of denseArrayElements(rawGroups, MAX_AI_REWRITE_GROUPS)) {
     if (!isPlainRecord(g)) continue;
     const rawKeys = ownProp(g, 'cluster_keys');
     const rawSentence = ownProp(g, 'sentence');
     const clusterKeys: string[] = [];
-    for (const k of denseArrayElements(rawKeys)) {
-      if (typeof k === 'string') {
-        appendArrayElement(clusterKeys, toWellFormedUtf16(k));
+    for (const k of denseArrayElements(rawKeys, MAX_AI_CLUSTER_KEYS_PER_GROUP)) {
+      if (typeof k === 'string' && !/\p{Cc}/u.test(k)) {
+        appendArrayElement(clusterKeys, truncateUtf16Safe(k, MAX_CLUSTER_KEY_CHARS));
       }
     }
     appendArrayElement(rewrites, {
       clusterKeys,
-      sentence: typeof rawSentence === 'string' ? toWellFormedUtf16(rawSentence) : null,
+      sentence:
+        typeof rawSentence === 'string'
+          ? truncateUtf16Safe(rawSentence, MAX_AI_TEXT_SCAN_CHARS)
+          : null,
     });
   }
   return {
     rewrites,
-    verdict: typeof rawVerdict === 'string' ? toWellFormedUtf16(rawVerdict) : null,
+    verdict:
+      typeof rawVerdict === 'string' ? truncateUtf16Safe(rawVerdict, MAX_AI_TEXT_SCAN_CHARS) : null,
   };
 }

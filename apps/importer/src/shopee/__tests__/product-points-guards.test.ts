@@ -13,6 +13,19 @@ import {
   type PointReviewRow,
   type ReviewPointRow,
 } from '../jobs/product-points.js';
+import {
+  isMasterDueForAiPoints,
+  parseProductPointsAiArgs,
+  runProductPointsAiJob,
+} from '../jobs/product-points-ai.js';
+import {
+  buildProductPointsAiMessages,
+  formatGroundedProductVerdict,
+  mergeAndSelectAiProductPoints,
+  parseProductPointsAiResponse,
+  resolveGroundedClusterLabel,
+} from '../product-points-ai-prompt.js';
+import type { PointCluster, PointLine } from '@repo/shared-data/rules';
 import type { RateSupabaseClient } from '../types.js';
 
 const NOW = new Date('2026-11-01T00:00:00Z');
@@ -983,4 +996,337 @@ test('buildProductPoints and runProductPointsJob handle > 50_000 catalog items w
     now: NOW,
   });
   assert.deepEqual(jobRes, { apply: true, masters: 1, points: 1, inserted: 1, deleted: 0 });
+});
+
+function makeHoleWatchedSparseArray<T>(
+  length: number,
+  populated: ReadonlyArray<[number, T]>
+): {
+  proxy: T[];
+  holeAccesses: string[];
+} {
+  const backing = new Array<T>(length);
+  const populatedKeys = new Set<string>();
+  for (const [idx, val] of populated) {
+    backing[idx] = val;
+    populatedKeys.add(String(idx));
+  }
+  const holeAccesses: string[] = [];
+  const isHoleIndex = (prop: PropertyKey): boolean => {
+    if (typeof prop !== 'string') return false;
+    const n = Number(prop);
+    return (
+      Number.isInteger(n) && n >= 0 && n < length && String(n) === prop && !populatedKeys.has(prop)
+    );
+  };
+  const proxy = new Proxy(backing, {
+    get(target, prop, receiver) {
+      if (isHoleIndex(prop)) holeAccesses.push(`get:${String(prop)}`);
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (isHoleIndex(prop)) holeAccesses.push(`has:${String(prop)}`);
+      return Reflect.has(target, prop);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (isHoleIndex(prop)) holeAccesses.push(`desc:${String(prop)}`);
+      return Reflect.getOwnPropertyDescriptor(target, prop);
+    },
+  });
+  return { proxy, holeAccesses };
+}
+
+test('Issue #3247: sparse-array hole-watch proxies verify zero hole accesses across all 3 modules', () => {
+  // 1. product-points.ts: hideAiLinesFrom on 1e7 sparse array
+  const sparseArgv = makeHoleWatchedSparseArray<string>(10_000_000, [[9_999_999, '--hide-ai']]);
+  assert.equal(hideAiLinesFrom(sparseArgv.proxy, {}), true);
+  assert.deepEqual(sparseArgv.holeAccesses, []);
+
+  // 2. product-points.ts: buildProductPoints on sparse catalog arrays
+  const sparsePoints = makeHoleWatchedSparseArray<ReviewPointRow>(100_000, [
+    [
+      99_998,
+      {
+        id: 'p-sparse-1',
+        review_id: 'r1',
+        criterion_key: 'battery',
+        kind: 'pro',
+        body: 'Pin rat ben dung ca ngay',
+        method: 'writer',
+      },
+    ],
+    [
+      99_999,
+      {
+        id: 'p-sparse-2',
+        review_id: 'r2',
+        criterion_key: 'battery',
+        kind: 'pro',
+        body: 'Pin rat ben dung ca ngay luon',
+        method: 'writer',
+      },
+    ],
+  ]);
+  const built = buildProductPoints(
+    {
+      points: sparsePoints.proxy,
+      reviews: [
+        makeReview('r1', 'l-phone', { helpfulness_weight: 1 }),
+        makeReview('r2', 'l-phone', { helpfulness_weight: 1 }),
+      ],
+      listings: [{ id: 'l-phone', cluster_id: MASTER_PHONE, origin: 'crawl' }],
+      masters: [{ id: MASTER_PHONE, category_id: CAT_PHONES }],
+      categories: [{ id: CAT_PHONES, slug: 'smartphones' }],
+    },
+    NOW
+  );
+  assert.equal((built.get(MASTER_PHONE) ?? []).length, 1);
+  assert.deepEqual(sparsePoints.holeAccesses, []);
+
+  // 3. product-points-ai.ts: isMasterDueForAiPoints on 1e7 sparse arrays
+  const sparseCodeRows = makeHoleWatchedSparseArray<{ updated_at: string }>(10_000_000, [
+    [9_999_999, { updated_at: '2026-11-02T00:00:00Z' }],
+  ]);
+  const sparseAiRows = makeHoleWatchedSparseArray<{ updated_at: string }>(10_000_000, [
+    [9_999_999, { updated_at: '2026-11-01T00:00:00Z' }],
+  ]);
+  assert.equal(isMasterDueForAiPoints(sparseCodeRows.proxy, sparseAiRows.proxy), true);
+  assert.deepEqual(sparseCodeRows.holeAccesses, []);
+  assert.deepEqual(sparseAiRows.holeAccesses, []);
+
+  // 4. product-points-ai-prompt.ts: resolveGroundedClusterLabel, mergeAndSelectAiProductPoints,
+  //    formatGroundedProductVerdict, buildProductPointsAiMessages on 1e7 sparse arrays
+  const sparseLines = makeHoleWatchedSparseArray<string>(10_000_000, [
+    [9_999_999, 'Pin trau dung ca ngay khong het'],
+  ]);
+  const resolved = resolveGroundedClusterLabel(
+    'Pin trau dung ca ngay',
+    'Pin trau',
+    sparseLines.proxy,
+    'pro'
+  );
+  assert.equal(resolved, 'Pin trau dung ca ngay');
+  assert.deepEqual(sparseLines.holeAccesses, []);
+
+  const sparseClusters = makeHoleWatchedSparseArray<PointCluster>(10_000_000, []);
+  const sparsePointLines = makeHoleWatchedSparseArray<PointLine>(10_000_000, []);
+  const merged = mergeAndSelectAiProductPoints(
+    sparseClusters.proxy,
+    sparsePointLines.proxy,
+    [],
+    NOW
+  );
+  assert.deepEqual(merged.shown, []);
+  assert.deepEqual(sparseClusters.holeAccesses, []);
+  assert.deepEqual(sparsePointLines.holeAccesses, []);
+
+  const sparseSummaryPros = makeHoleWatchedSparseArray<PointCluster>(10_000_000, [
+    [
+      9_999_999,
+      {
+        key: 'k1',
+        criterionKey: 'battery',
+        kind: 'pro',
+        label: 'Pin trau dung ca ngay',
+        support: 2,
+        reviewerCount: 2,
+        aiReviewerCount: 0,
+        hasExpert: false,
+        firstSeen: NOW,
+        lastSeen: NOW,
+        lineIds: ['l1'],
+        visible: true,
+      },
+    ],
+  ]);
+  const verdict = formatGroundedProductVerdict({
+    summary: { pros: sparseSummaryPros.proxy, cons: [] },
+    reviewCount: 5,
+    updatedAt: NOW,
+  });
+  assert.ok(typeof verdict === 'string' && verdict.includes('Pin trau dung ca ngay'));
+  assert.deepEqual(sparseSummaryPros.holeAccesses, []);
+
+  const msgs = buildProductPointsAiMessages('smartphones', sparseSummaryPros.proxy, new Map());
+  assert.equal(msgs.length, 2);
+  assert.deepEqual(sparseSummaryPros.holeAccesses, []);
+});
+
+test('Issue #3247: revoked Proxy inputs never throw raw TypeError across all 3 modules', async () => {
+  const revokedArr = Proxy.revocable<string[]>([], {});
+  revokedArr.revoke();
+  const revokedObj = Proxy.revocable<Record<string, unknown>>({}, {});
+  revokedObj.revoke();
+  const revokedDate = Proxy.revocable(new Date(NOW.getTime()), {});
+  revokedDate.revoke();
+
+  // product-points.ts
+  assert.equal(
+    hideAiLinesFrom(
+      revokedArr.proxy,
+      revokedObj.proxy as unknown as Record<string, string | undefined>
+    ),
+    false
+  );
+  assert.throws(
+    () => parseProductPointsArgs(revokedArr.proxy, {}),
+    /CLI arguments must be an array/
+  );
+  assert.equal(reviewPointWeight(revokedObj.proxy as unknown as PointReviewRow), 0);
+  assert.equal(
+    buildProductPoints(revokedObj.proxy as unknown as Parameters<typeof buildProductPoints>[0], NOW)
+      .size,
+    0
+  );
+  assert.throws(
+    () =>
+      buildProductPoints(
+        { points: [], reviews: [], listings: [], masters: [], categories: [] },
+        revokedDate.proxy
+      ),
+    /valid Date/
+  );
+  await assert.rejects(
+    () =>
+      runProductPointsJob({} as unknown as RateSupabaseClient, {
+        now: revokedDate.proxy,
+      }),
+    /valid Date/
+  );
+
+  // product-points-ai.ts
+  assert.throws(
+    () => parseProductPointsAiArgs(revokedArr.proxy, {}),
+    /CLI arguments must be an array/
+  );
+  assert.equal(
+    isMasterDueForAiPoints(
+      revokedArr.proxy as unknown as Array<{ updated_at: string }>,
+      revokedArr.proxy as unknown as Array<{ updated_at: string }>
+    ),
+    false
+  );
+  await assert.rejects(
+    () =>
+      runProductPointsAiJob({} as unknown as RateSupabaseClient, {
+        now: revokedDate.proxy,
+      }),
+    /valid Date/
+  );
+
+  // product-points-ai-prompt.ts
+  const merged = mergeAndSelectAiProductPoints(
+    revokedArr.proxy as unknown as PointCluster[],
+    revokedArr.proxy as unknown as PointLine[],
+    revokedArr.proxy as unknown as Array<{ clusterKeys: string[] }>,
+    revokedDate.proxy
+  );
+  assert.deepEqual(merged.shown, []);
+  assert.equal(
+    formatGroundedProductVerdict(
+      revokedObj.proxy as unknown as Parameters<typeof formatGroundedProductVerdict>[0]
+    ),
+    null
+  );
+  const msgs = buildProductPointsAiMessages(
+    null,
+    revokedArr.proxy as unknown as PointCluster[],
+    revokedObj.proxy as unknown as Map<string, PointLine>
+  );
+  assert.equal(msgs.length, 2);
+});
+
+test('Issue #3247: numeric -0/non-finite safety, deep LLM JSON nesting, and UTF-16 surrogate-pair safety', () => {
+  // reviewPointWeight normalizes -0, NaN, Infinity, negative, and hex strings to +0
+  for (const hostileWeight of [
+    -0,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    -3,
+    '0x10',
+    '-0',
+  ]) {
+    const w = reviewPointWeight(
+      makeReview('r-num', 'l1', { helpfulness_weight: hostileWeight as number | string })
+    );
+    assert.equal(Object.is(w, 0), true, `expected +0 for weight ${String(hostileWeight)}`);
+  }
+
+  // parseProductPointsAiArgs rejects oversized CLI arg (> 1024 chars)
+  assert.throws(
+    () => parseProductPointsAiArgs(['--' + 'a'.repeat(1100)], {}),
+    /exceed length bounds/
+  );
+
+  // parseProductPointsAiResponse rejects deeply nested JSON before stack overflow
+  const deepJson = '{"a":'.repeat(40) + '1' + '}'.repeat(40);
+  assert.throws(
+    () => parseProductPointsAiResponse(deepJson),
+    /JSON nesting depth exceeds maximum allowed/
+  );
+
+  // parseProductPointsAiResponse strips prototype pollution keys and control-char cluster keys
+  const hostilePayload = JSON.stringify({
+    groups: [
+      {
+        cluster_keys: ['valid-key', 'bad\u0000key', 'key\nwith\rctrl'],
+        sentence: 'Pin \uD800 ben',
+      },
+    ],
+    verdict: 'Pin \uDC00 tot',
+  }).replace('{', '{"__proto__":{"polluted3247":true},"constructor":{"prototype":{"x":1}},');
+  const parsed = parseProductPointsAiResponse(hostilePayload);
+  assert.equal(({} as Record<string, unknown>).polluted3247, undefined);
+  assert.deepEqual(parsed.rewrites[0]?.clusterKeys, ['valid-key']);
+  assert.equal(parsed.rewrites[0]?.sentence, 'Pin \uFFFD ben');
+  assert.equal(parsed.verdict, 'Pin \uFFFD tot');
+
+  // Surrogate-pair boundary truncation never splits an emoji pair into a lone high surrogate
+  const boundaryPayload = JSON.stringify({
+    groups: [{ cluster_keys: ['k1'], sentence: 'a'.repeat(16_383) + '\u{1F600}tail' }],
+    verdict: 'a'.repeat(16_383) + '\u{1F600}tail',
+  });
+  const parsedBoundary = parseProductPointsAiResponse(boundaryPayload);
+  assert.equal(parsedBoundary.rewrites[0]?.sentence?.length, 16_383);
+  assert.equal(parsedBoundary.verdict?.length, 16_383);
+  assert.equal(parsedBoundary.verdict?.includes('\uFFFD'), false);
+
+  // Lone surrogates in buildProductPoints point body are healed cleanly
+  const built = buildProductPoints(
+    {
+      points: [
+        {
+          id: 'p-sur-1',
+          review_id: 'r1',
+          criterion_key: 'battery',
+          kind: 'pro',
+          body: 'Pin trau dung ca ngay \uD800',
+          method: 'writer',
+        },
+        {
+          id: 'p-sur-2',
+          review_id: 'r2',
+          criterion_key: 'battery',
+          kind: 'pro',
+          body: 'Pin trau dung ca ngay \uDC00',
+          method: 'writer',
+        },
+      ],
+      reviews: [
+        makeReview('r1', 'l-phone', { helpfulness_weight: 1 }),
+        makeReview('r2', 'l-phone', { helpfulness_weight: 1 }),
+      ],
+      listings: [{ id: 'l-phone', cluster_id: MASTER_PHONE, origin: 'crawl' }],
+      masters: [{ id: MASTER_PHONE, category_id: CAT_PHONES }],
+      categories: [{ id: CAT_PHONES, slug: 'smartphones' }],
+    },
+    NOW
+  );
+  const rows = built.get(MASTER_PHONE) ?? [];
+  assert.equal(rows.length, 1);
+  assert.equal(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(rows[0]!.label),
+    false
+  );
 });

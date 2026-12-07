@@ -60,6 +60,9 @@ const DEFAULT_WAIT_MINUTES = 30;
 const MAX_WAIT_MINUTES = 1440;
 const POLL_MS = 5_000;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CLI_ARG_LENGTH = 1024;
+const MAX_POINT_BODY_CHARS = 16_384;
+const MAX_TIMESTAMP_CHARS = 128;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
@@ -80,8 +83,16 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -92,8 +103,76 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
+function isValidDate(value: unknown): value is Date {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (!(value instanceof Date)) return false;
+    return Number.isFinite(Date.prototype.getTime.call(value));
+  } catch {
+    return false;
+  }
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) {
+    return toWellFormedUtf16(value);
+  }
+  if (maxUnits <= 0) return '';
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function normalizeNonNegativeNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function defineOwnDataProperty(target: object, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProperty(arr, arr.length, value);
+}
+
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -111,7 +190,7 @@ function ownProp(obj: unknown, key: string): unknown {
 }
 
 function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -124,16 +203,24 @@ function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_AR
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (const key of keys) {
+    if (out.length >= safeMax) break;
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= rawLength || String(idx) !== key) {
+      continue;
+    }
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
-      }
+      appendArrayElement(out, value[idx] as T);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -148,7 +235,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -185,8 +272,12 @@ function callResolvedMethod(
 }
 
 async function awaitResolvedResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
-    return await value;
+  try {
+    if (value instanceof Promise) {
+      return await value;
+    }
+  } catch {
+    return value;
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
@@ -202,27 +293,22 @@ async function awaitResolvedResult(value: unknown): Promise<unknown> {
 function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (!rawError) return null;
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = truncateUtf16Safe(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500);
     return cleaned || 'unknown error';
   }
-  if (
-    typeof rawError !== 'object' ||
-    Array.isArray(rawError) ||
-    rawError instanceof Date ||
-    rawError instanceof Map ||
-    rawError instanceof Set
-  ) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
+    return 'unknown error';
+  }
+  try {
+    if (rawError instanceof Date || rawError instanceof Map || rawError instanceof Set) {
+      return 'unknown error';
+    }
+  } catch {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = truncateUtf16Safe(msg.replace(/\p{Cc}+/gu, ' ').trim(), 500);
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -232,14 +318,14 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (
-    typeof raw !== 'object' ||
-    raw === null ||
-    Array.isArray(raw) ||
-    raw instanceof Date ||
-    raw instanceof Map ||
-    raw instanceof Set
-  ) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
+    return { data: null, errorMessage: null };
+  }
+  try {
+    if (raw instanceof Date || raw instanceof Map || raw instanceof Set) {
+      return { data: null, errorMessage: null };
+    }
+  } catch {
     return { data: null, errorMessage: null };
   }
   const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
@@ -293,7 +379,7 @@ export function parseProductPointsAiArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env
 ): ProductPointsAiCliArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let argvLen = 0;
@@ -321,8 +407,8 @@ export function parseProductPointsAiArgs(
     if (typeof rawArg !== 'string') {
       throw new Error('CLI arguments must be strings.');
     }
-    if (/\p{Cc}/u.test(rawArg)) {
-      throw new Error('CLI arguments must not contain control characters.');
+    if (rawArg.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(rawArg)) {
+      throw new Error('CLI arguments must not contain control characters or exceed length bounds.');
     }
     safeArgs.push(rawArg);
   }
@@ -403,7 +489,7 @@ export function parseProductPointsAiArgs(
       hideAiLines = hideAiLinesFrom([arg], safeEnv);
       continue;
     }
-    throw new Error(`Unknown CLI argument: ${JSON.stringify(arg.slice(0, 120))}.`);
+    throw new Error(`Unknown CLI argument: ${JSON.stringify(truncateUtf16Safe(arg, 120))}.`);
   }
 
   return {
@@ -447,7 +533,14 @@ export interface ProductPointAiInsert {
 function readRowUpdatedAtMs(row: unknown): number | null {
   if (!isPlainRecord(row)) return null;
   const raw = ownProp(row, 'updated_at');
-  if (typeof raw !== 'string' || !raw.trim() || /\p{Cc}/u.test(raw)) return null;
+  if (
+    typeof raw !== 'string' ||
+    raw.length > MAX_TIMESTAMP_CHARS ||
+    !raw.trim() ||
+    /\p{Cc}/u.test(raw)
+  ) {
+    return null;
+  }
   const ms = Date.parse(raw);
   return Number.isFinite(ms) ? ms : null;
 }
@@ -528,7 +621,7 @@ export interface ProductPointsAiJobResult {
 function sanitizeReviewFlags(
   rawFlags: unknown
 ): { include_in_rating: boolean | null; verdict: string | null } | null {
-  const flagCandidate = Array.isArray(rawFlags) ? denseArrayElements(rawFlags, 10)[0] : rawFlags;
+  const flagCandidate = safeIsArray(rawFlags) ? denseArrayElements(rawFlags, 10)[0] : rawFlags;
   if (!isPlainRecord(flagCandidate)) return null;
   const rawInclude = ownProp(flagCandidate, 'include_in_rating');
   const rawVerdict = ownProp(flagCandidate, 'verdict');
@@ -549,17 +642,23 @@ function sanitizePointReviewRow(raw: unknown): PointReviewRow | null {
   const rawWeight = ownProp(raw, 'helpfulness_weight');
   let safeWeight: number | string | null = null;
   if (typeof rawWeight === 'number') {
-    safeWeight = Number.isFinite(rawWeight) && rawWeight >= 0 ? rawWeight : 0;
+    safeWeight = normalizeNonNegativeNumber(rawWeight);
   } else if (typeof rawWeight === 'string') {
-    const trimmed = rawWeight.trim();
-    const parsed = Number(trimmed);
-    safeWeight = trimmed !== '' && Number.isFinite(parsed) && parsed >= 0 ? trimmed : 0;
+    const trimmed = rawWeight.replace(/\p{Cc}+/gu, '').trim();
+    if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
+      safeWeight = 0;
+    } else {
+      const parsed = Number(trimmed);
+      safeWeight = Number.isFinite(parsed) && parsed > 0 ? trimmed : 0;
+    }
   }
 
   const rawCriteriaVersion = ownProp(raw, 'criteria_version');
   const criteriaVersion =
-    typeof rawCriteriaVersion === 'number' && Number.isFinite(rawCriteriaVersion)
-      ? rawCriteriaVersion
+    typeof rawCriteriaVersion === 'number' && Number.isSafeInteger(rawCriteriaVersion)
+      ? Object.is(rawCriteriaVersion, -0)
+        ? 0
+        : rawCriteriaVersion
       : null;
 
   return {
@@ -606,7 +705,7 @@ export async function runProductPointsAiJob(
   let now: Date;
   if (rawNow === undefined) {
     now = new Date();
-  } else if (rawNow instanceof Date && Number.isFinite(rawNow.getTime())) {
+  } else if (isValidDate(rawNow)) {
     now = rawNow;
   } else {
     throw new Error('options.now must be a valid Date.');
@@ -870,7 +969,7 @@ export async function runProductPointsAiJob(
       writerId: rev.id,
       kind,
       criterionKey,
-      body,
+      body: truncateUtf16Safe(body, MAX_POINT_BODY_CHARS),
       weight: reviewPointWeight(rev),
       isExpert: rev.reviewer_type === 'expert',
       writtenAt: rev.platform_created_at ?? rev.created_at ?? '',
@@ -923,7 +1022,7 @@ export async function runProductPointsAiJob(
     const deadline = Date.now() + Math.max(1, waitMinutes) * 60_000;
     const batch = await boundAiClient.createBatch(batchRequests);
     const batchId =
-      typeof batch === 'object' && batch !== null && !Array.isArray(batch)
+      typeof batch === 'object' && batch !== null && !safeIsArray(batch)
         ? readNonEmptyId(batch, 'id')
         : null;
     if (!batchId) {
@@ -937,13 +1036,19 @@ export async function runProductPointsAiJob(
       await waitFn(POLL_MS);
     }
     const resultsIterable = boundAiClient.results(batchId);
-    if (
-      typeof resultsIterable !== 'object' ||
-      resultsIterable === null ||
-      (typeof (resultsIterable as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] !==
-        'function' &&
-        typeof (resultsIterable as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function')
-    ) {
+    let isIterable = false;
+    if (typeof resultsIterable === 'object' && resultsIterable !== null) {
+      try {
+        isIterable =
+          typeof (resultsIterable as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] ===
+            'function' ||
+          typeof (resultsIterable as { [Symbol.iterator]?: unknown })[Symbol.iterator] ===
+            'function';
+      } catch {
+        isIterable = false;
+      }
+    }
+    if (!isIterable) {
       throw new Error('AI client results() did not return an iterable.');
     }
     for await (const item of resultsIterable) {
@@ -974,7 +1079,7 @@ export async function runProductPointsAiJob(
     throw new Error('Missing AI client (DOS_AI_API_KEY) when running with --apply.');
   }
 
-  const stamp = now.toISOString();
+  const stamp = Date.prototype.toISOString.call(now);
   const verdicts: Record<string, string> = {};
   let totalPoints = 0;
 
@@ -999,12 +1104,19 @@ export async function runProductPointsAiJob(
       master_id: id,
       criterion_key: c.criterionKey,
       kind: c.kind,
-      label: c.label,
-      support: c.support,
-      reviewer_count: c.reviewerCount,
-      has_expert: c.hasExpert,
-      first_seen: c.firstSeen.toISOString(),
-      last_seen: c.lastSeen.toISOString(),
+      label: toWellFormedUtf16(c.label),
+      support: normalizeNonNegativeNumber(c.support),
+      reviewer_count:
+        typeof c.reviewerCount === 'number' &&
+        Number.isSafeInteger(c.reviewerCount) &&
+        c.reviewerCount >= 0
+          ? Object.is(c.reviewerCount, -0)
+            ? 0
+            : c.reviewerCount
+          : 0,
+      has_expert: Boolean(c.hasExpert),
+      first_seen: isValidDate(c.firstSeen) ? Date.prototype.toISOString.call(c.firstSeen) : stamp,
+      last_seen: isValidDate(c.lastSeen) ? Date.prototype.toISOString.call(c.lastSeen) : stamp,
       method: 'ai',
       updated_at: stamp,
     }));
@@ -1014,7 +1126,7 @@ export async function runProductPointsAiJob(
       reviewCount: plan.reviewCount,
       updatedAt: now,
     });
-    if (verdict) verdicts[id] = verdict;
+    if (verdict) defineOwnDataProperty(verdicts, id, verdict);
     const oldAiIds = (aiByMaster.get(id) ?? []).map(r => r.id);
     totalPoints += rows.length;
 
