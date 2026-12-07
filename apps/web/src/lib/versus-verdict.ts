@@ -14,6 +14,8 @@ const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const MAX_TEXT_LEN = 512;
+const MAX_LOCALE_LEN = 32;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -55,19 +57,35 @@ function sanitizeFiniteNumber(value: unknown): number | null {
     : null;
 }
 
-function sanitizeText(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return value.replace(LONE_SURROGATE_RE, '');
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
-function sanitizeNullableText(value: unknown): string | null {
+function sanitizeText(value: unknown, maxLen = MAX_TEXT_LEN): string {
+  if (typeof value !== 'string') return '';
+  return truncateUtf16Safe(value.replace(LONE_SURROGATE_RE, ''), maxLen);
+}
+
+function sanitizeNullableText(
+  value: unknown,
+  maxLen = MAX_TEXT_LEN
+): string | null {
   if (typeof value !== 'string') return null;
-  return value.replace(LONE_SURROGATE_RE, '');
+  return truncateUtf16Safe(value.replace(LONE_SURROGATE_RE, ''), maxLen);
 }
 
 function sanitizeLocale(locale: unknown): string | null | undefined {
   if (typeof locale !== 'string') return undefined;
-  if (HAS_LONE_SURROGATE_RE.test(locale)) return undefined;
+  if (locale.length > MAX_LOCALE_LEN || HAS_LONE_SURROGATE_RE.test(locale)) {
+    return undefined;
+  }
   return locale;
 }
 

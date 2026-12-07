@@ -13,6 +13,8 @@ import {
 const MAX_COMPETITOR_VND_PRICE = 1_000_000_000;
 const MAX_COMPETITOR_PEERS_SCAN = 1_000;
 const MAX_SPEC_SEGMENT_LENGTH = 80;
+const MAX_RAW_TEXT_LEN = 2_048;
+const MAX_RAW_PRICE_TEXT_LEN = 128;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -92,6 +94,17 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function clipCodePoints(value: string, maxUnits: number): string {
   let out = '';
   for (const ch of value) {
@@ -116,7 +129,12 @@ function toValidCompetitorPrice(value: unknown): number {
   if (typeof value === 'number') {
     n = normalizeZero(value);
   } else {
-    if (HAS_LONE_SURROGATE_RE.test(value)) return 0;
+    if (
+      value.length > MAX_RAW_PRICE_TEXT_LEN ||
+      HAS_LONE_SURROGATE_RE.test(value)
+    ) {
+      return 0;
+    }
     const cleaned = value.replace(CONTROL_CHAR_RE, '').trim();
     if (
       cleaned.length > 0 &&
@@ -130,7 +148,13 @@ function toValidCompetitorPrice(value: unknown): number {
 }
 
 function normalizeCompetitorSlug(value: unknown): string {
-  if (typeof value !== 'string' || HAS_LONE_SURROGATE_RE.test(value)) return '';
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_RAW_TEXT_LEN ||
+    HAS_LONE_SURROGATE_RE.test(value)
+  ) {
+    return '';
+  }
   const cleaned = value
     .replace(CONTROL_CHAR_RE, '')
     .trim()
@@ -149,7 +173,8 @@ function normalizeCompetitorSlug(value: unknown): string {
 
 function sanitizeSpecSegment(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const cleaned = value
+  const bounded = truncateUtf16Safe(value, MAX_RAW_TEXT_LEN);
+  const cleaned = bounded
     .replace(LONE_SURROGATE_RE, '')
     .replace(CONTROL_CHAR_RE, ' ')
     .replace(/\s+/g, ' ')
@@ -316,10 +341,16 @@ export function buildKeySpecLine(
   const cleanInput = sanitizeKeySpecInput(storedProduct);
   const safeCategorySlug =
     typeof categorySlug === 'string' &&
+    categorySlug.length <= MAX_RAW_TEXT_LEN &&
     !HAS_LONE_SURROGATE_RE.test(categorySlug)
       ? categorySlug
       : null;
-  const product = applyCategorySpecTemplate(safeCategorySlug, cleanInput);
+  let product: KeySpecProductInput = cleanInput;
+  try {
+    product = applyCategorySpecTemplate(safeCategorySlug, cleanInput);
+  } catch {
+    product = cleanInput;
+  }
   const productRecord = isPlainRecord(product)
     ? product
     : (Object.create(null) as Record<string, unknown>);
@@ -333,9 +364,24 @@ export function buildKeySpecLine(
   const chip =
     sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'chip') : undefined) ||
     sanitizeSpecSegment(hardware ? ownProp(hardware, 'chipset') : undefined);
-  const ramGb = toPositiveFiniteNumber(resolveCompareRamGb(product));
-  const storageGb = toPositiveFiniteNumber(resolveCompareStorageGb(product));
-  const batteryMah = toPositiveFiniteNumber(resolveCompareBatteryMah(product));
+  let ramGb: number | null = null;
+  let storageGb: number | null = null;
+  let batteryMah: number | null = null;
+  try {
+    ramGb = toPositiveFiniteNumber(resolveCompareRamGb(product));
+  } catch {
+    ramGb = null;
+  }
+  try {
+    storageGb = toPositiveFiniteNumber(resolveCompareStorageGb(product));
+  } catch {
+    storageGb = null;
+  }
+  try {
+    batteryMah = toPositiveFiniteNumber(resolveCompareBatteryMah(product));
+  } catch {
+    batteryMah = null;
+  }
 
   const ram =
     sanitizeSpecSegment(keySpecs ? ownProp(keySpecs, 'ram') : undefined) ||

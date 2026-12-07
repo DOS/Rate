@@ -14,6 +14,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+const MAX_TEXT_LEN = 2_048;
+const MAX_MODEL_KEY_LEN = 256;
+const MAX_CANDIDATES_SCAN = 5_000;
+const MAX_MODEL_TOKENS = 256;
+
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -131,7 +136,8 @@ function safeArrayLength(arr: readonly unknown[]): number {
 
 function forEachOwnArrayItem(
   raw: unknown,
-  visitor: (item: unknown) => boolean | void
+  visitor: (item: unknown) => boolean | void,
+  maxItems = MAX_CANDIDATES_SCAN
 ): void {
   if (!safeIsArray(raw)) return;
   const length = safeArrayLength(raw);
@@ -142,9 +148,11 @@ function forEachOwnArrayItem(
   } catch {
     return;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    visited += 1;
     let item: unknown;
     try {
       if (!Object.hasOwn(raw, key)) continue;
@@ -160,15 +168,34 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
-function ownStringProp(obj: unknown, key: string): string | null {
+function sanitizeBoundedText(value: string, maxLen = MAX_TEXT_LEN): string {
+  return truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen);
+}
+
+function ownStringProp(
+  obj: unknown,
+  key: string,
+  maxLen = MAX_TEXT_LEN
+): string | null {
   const raw = ownProp(obj, key);
   if (typeof raw !== 'string') return null;
-  return sanitizeLoneSurrogates(raw);
+  return sanitizeBoundedText(raw, maxLen);
 }
 
 function ownFiniteNumberProp(obj: unknown, key: string): number | null {
@@ -195,7 +222,7 @@ function suffixCounts(tokens: readonly string[]): Map<string, number> {
 
 export function modelTokens(text: string): string[] {
   if (typeof text !== 'string') return [];
-  const normalized = sanitizeLoneSurrogates(text)
+  const normalized = sanitizeBoundedText(text, MAX_TEXT_LEN)
     .toLowerCase()
     .replace(PLUS_GLOBAL_RE, ' plus ')
     .normalize('NFD')
@@ -206,7 +233,7 @@ export function modelTokens(text: string): string[] {
   if (!normalized) return [];
   const parts = normalized.split(WHITESPACE_SPLIT_RE);
   const out: string[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
+  for (let i = 0; i < parts.length && out.length < MAX_MODEL_TOKENS; i += 1) {
     const t = parts[i]!;
     if (!t || SIZE_TOKEN.test(t)) continue;
     const m = NUMBER_LETTERS_RE.exec(t);
@@ -218,10 +245,12 @@ export function modelTokens(text: string): string[] {
     const letters = m[2]!;
     if (MODEL_SUFFIXES.has(letters)) {
       appendItem(out, number);
-      appendItem(out, letters);
+      if (out.length < MAX_MODEL_TOKENS) appendItem(out, letters);
     } else if (letters.length <= 2) {
       appendItem(out, number);
-      appendItem(out, `${GLUED_MARK}${letters}`);
+      if (out.length < MAX_MODEL_TOKENS) {
+        appendItem(out, `${GLUED_MARK}${letters}`);
+      }
     } else {
       appendItem(out, t);
     }
@@ -248,7 +277,7 @@ const QUERY_SIM_5G_RE =
 
 function hasQuery5g(query: string): boolean {
   if (typeof query !== 'string') return false;
-  const cleaned = sanitizeLoneSurrogates(query)
+  const cleaned = sanitizeBoundedText(query, MAX_TEXT_LEN)
     .normalize('NFC')
     .replace(QUERY_PROMO_BRACKET_RE, (b) =>
       QUERY_PROMO_BRACKET_CONTENT_RE.test(b) ? ' ' : b
@@ -279,7 +308,7 @@ function candidateBaseModelKey(
   candidate: unknown,
   tokens: readonly string[]
 ): string {
-  const modelKey = ownStringProp(candidate, 'model_key');
+  const modelKey = ownStringProp(candidate, 'model_key', MAX_MODEL_KEY_LEN);
   if (modelKey) {
     const parts = modelKey.toLowerCase().split(':');
     if (parts.length >= 2) {
@@ -323,7 +352,10 @@ export function rankModelCandidates<T extends ModelCandidate>(
   const wanted = suffixCounts(modelTokens(safeQuery));
   const queryHas5g = hasQuery5g(safeQuery);
   const targetStorageGb =
-    typeof storageGb === 'number' && Number.isFinite(storageGb) && storageGb > 0
+    typeof storageGb === 'number' &&
+    Number.isFinite(storageGb) &&
+    storageGb > 0 &&
+    storageGb <= Number.MAX_SAFE_INTEGER
       ? normalizeZero(storageGb)
       : null;
 

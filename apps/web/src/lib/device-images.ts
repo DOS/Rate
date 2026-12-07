@@ -8,6 +8,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 
 const DEVICE_SLUG_RE = /^\/img\/devices\/([a-z0-9-]+)\.jpg$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_SRC_LEN = 512;
+const MAX_URL_LEN = 2_048;
+const MAX_CREDIT_TEXT_LEN = 512;
+const MAX_IMAGE_DIMENSION = 100_000;
+const MAX_RENDITION_WIDTHS = 32;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -61,9 +66,24 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function sanitizeBoundedText(value: string, maxLen: number): string {
+  return truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -85,7 +105,8 @@ function safeArrayLength(arr: readonly unknown[]): number {
 
 function forEachOwnArrayItem(
   raw: unknown,
-  visitor: (item: unknown) => boolean | void
+  visitor: (item: unknown) => boolean | void,
+  maxItems = MAX_RENDITION_WIDTHS
 ): void {
   if (!safeIsArray(raw)) return;
   const length = safeArrayLength(raw);
@@ -96,9 +117,11 @@ function forEachOwnArrayItem(
   } catch {
     return;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    visited += 1;
     let item: unknown;
     try {
       if (!Object.hasOwn(raw, key)) continue;
@@ -124,7 +147,9 @@ function readOwnProp(
 }
 
 function extractDeviceSlug(src: unknown): string | null {
-  if (typeof src !== 'string') return null;
+  if (typeof src !== 'string' || src.length === 0 || src.length > MAX_SRC_LEN) {
+    return null;
+  }
   const match = DEVICE_SLUG_RE.exec(src);
   if (!match) return null;
   const slug = Object.hasOwn(match, 1) ? match[1] : undefined;
@@ -178,11 +203,18 @@ function deviceRendition(
   }
 
   const widths: number[] = [];
-  forEachOwnArrayItem(widthsProp.value, (item) => {
-    if (typeof item === 'number' && Number.isFinite(item) && item > 0) {
-      appendItem(widths, normalizeZero(Math.round(item)));
-    }
-  });
+  forEachOwnArrayItem(
+    widthsProp.value,
+    (item) => {
+      if (typeof item === 'number' && Number.isFinite(item) && item > 0) {
+        const rounded = normalizeZero(Math.round(item));
+        if (rounded >= 1 && rounded <= MAX_IMAGE_DIMENSION) {
+          appendItem(widths, rounded);
+        }
+      }
+    },
+    MAX_RENDITION_WIDTHS
+  );
   if (widths.length === 0) return null;
 
   const rendition = Object.create(null) as {
@@ -245,10 +277,12 @@ export function deviceImageSizesForHeight(
     typeof phoneProp.value !== 'number' ||
     !Number.isFinite(phoneProp.value) ||
     phoneProp.value < 0 ||
+    phoneProp.value > MAX_IMAGE_DIMENSION ||
     !otherProp.ok ||
     typeof otherProp.value !== 'number' ||
     !Number.isFinite(otherProp.value) ||
-    otherProp.value < 0
+    otherProp.value < 0 ||
+    otherProp.value > MAX_IMAGE_DIMENSION
   ) {
     return undefined;
   }
@@ -262,6 +296,9 @@ export function deviceImageSizesForHeight(
   const otherWidth = normalizeZero(
     Math.round(normalizeZero(otherProp.value) * found.rendition.aspect)
   );
+  if (!Number.isFinite(phoneWidth) || !Number.isFinite(otherWidth)) {
+    return undefined;
+  }
   return `(max-width: 767.98px) ${phoneWidth}px, ${otherWidth}px`;
 }
 
@@ -288,7 +325,7 @@ export interface DeviceImageCredit {
 // (DOS/Rate#1756). Add a photo together with its entry here and its row in
 // public/img/devices/CREDITS.md.
 export const DEVICE_IMAGE_CREDITS: Readonly<Record<string, DeviceImageCredit>> =
-  {};
+  Object.freeze(Object.create(null) as Record<string, DeviceImageCredit>);
 
 function isValidDeviceImageCredit(value: unknown): value is DeviceImageCredit {
   if (!isPlainRecord(value)) return false;
@@ -350,14 +387,36 @@ export function deviceImageJsonLd(
   credits: Readonly<Record<string, DeviceImageCredit>> = DEVICE_IMAGE_CREDITS
 ): string | Record<string, unknown> {
   const safeAbsoluteSrc =
-    typeof absoluteSrc === 'string' ? sanitizeLoneSurrogates(absoluteSrc) : '';
+    typeof absoluteSrc === 'string'
+      ? sanitizeBoundedText(absoluteSrc, MAX_URL_LEN)
+      : '';
   const credit = deviceImageCredit(src, credits);
-  if (!credit) return safeAbsoluteSrc;
+  if (!credit || !isPlainRecord(credit)) return safeAbsoluteSrc;
 
-  const safeAuthor = sanitizeLoneSurrogates(credit.author);
-  const safeLicense = sanitizeLoneSurrogates(credit.license);
-  const safeLicenseUrl = sanitizeLoneSurrogates(credit.licenseUrl);
-  const safeSourceUrl = sanitizeLoneSurrogates(credit.sourceUrl);
+  const authorProp = readOwnProp(credit, 'author');
+  const licenseProp = readOwnProp(credit, 'license');
+  const licenseUrlProp = readOwnProp(credit, 'licenseUrl');
+  const sourceUrlProp = readOwnProp(credit, 'sourceUrl');
+  if (
+    !authorProp.ok ||
+    typeof authorProp.value !== 'string' ||
+    !licenseProp.ok ||
+    typeof licenseProp.value !== 'string' ||
+    !licenseUrlProp.ok ||
+    typeof licenseUrlProp.value !== 'string' ||
+    !sourceUrlProp.ok ||
+    typeof sourceUrlProp.value !== 'string'
+  ) {
+    return safeAbsoluteSrc;
+  }
+
+  const safeAuthor = sanitizeBoundedText(authorProp.value, MAX_CREDIT_TEXT_LEN);
+  const safeLicense = sanitizeBoundedText(
+    licenseProp.value,
+    MAX_CREDIT_TEXT_LEN
+  );
+  const safeLicenseUrl = sanitizeBoundedText(licenseUrlProp.value, MAX_URL_LEN);
+  const safeSourceUrl = sanitizeBoundedText(sourceUrlProp.value, MAX_URL_LEN);
 
   const creator: Record<string, unknown> = {};
   setOwnProperty(creator, '@type', 'Person');

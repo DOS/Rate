@@ -18,6 +18,8 @@ export interface JReviewsUserScores {
 const PRIOR_MEAN = 4.2;
 const PRIOR_STRENGTH = 3;
 const MAX_STAR_RATING = 5;
+const MAX_REVIEWS_SCAN = 20_000;
+const MAX_REVIEWER_TYPE_LEN = 64;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -93,7 +95,8 @@ function safeArrayLength(arr: readonly unknown[]): number {
 
 function forEachOwnArrayItem(
   raw: unknown,
-  visitor: (item: unknown) => boolean | void
+  visitor: (item: unknown) => boolean | void,
+  maxItems = MAX_REVIEWS_SCAN
 ): void {
   if (!safeIsArray(raw)) return;
   const length = safeArrayLength(raw);
@@ -104,9 +107,11 @@ function forEachOwnArrayItem(
   } catch {
     return;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    visited += 1;
     let item: unknown;
     try {
       if (!Object.hasOwn(raw, key)) continue;
@@ -187,6 +192,7 @@ export function computeJReviewsUserScores(
     if (
       reviewerTypeProp.present &&
       typeof reviewerTypeProp.value === 'string' &&
+      reviewerTypeProp.value.length <= MAX_REVIEWER_TYPE_LEN &&
       sanitizeLoneSurrogates(reviewerTypeProp.value) === 'expert'
     ) {
       return;

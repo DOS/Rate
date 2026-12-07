@@ -19,6 +19,11 @@ const RATING_FAIR_MIN = 3.0;
 
 const POSITIVE_DECIMAL_RE = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const MAX_RATING_RAW_STR_LEN = 128;
+const MAX_LOCALE_STR_LEN = 32;
 
 const LOCALE_TAG_MAP: ReadonlyMap<FormatLocale, string> = new Map<
   FormatLocale,
@@ -60,7 +65,14 @@ function normalizeScoreDigits(digits: unknown): number {
 }
 
 function safeLocaleInput(locale: unknown): string | undefined {
-  return typeof locale === 'string' ? locale : undefined;
+  if (
+    typeof locale !== 'string' ||
+    locale.length > MAX_LOCALE_STR_LEN ||
+    HAS_LONE_SURROGATE_RE.test(locale)
+  ) {
+    return undefined;
+  }
+  return locale;
 }
 
 function parseSafeRatingNumber(value: unknown): number {
@@ -68,6 +80,13 @@ function parseSafeRatingNumber(value: unknown): number {
     return Number.isFinite(value) ? normalizeZero(value) : Number.NaN;
   }
   if (typeof value === 'string') {
+    if (
+      value.length > MAX_RATING_RAW_STR_LEN ||
+      HAS_LONE_SURROGATE_RE.test(value) ||
+      CONTROL_CHAR_RE.test(value)
+    ) {
+      return Number.NaN;
+    }
     const cleaned = value.trim();
     if (!cleaned || cleaned.length > 64 || RADIX_PREFIX_RE.test(cleaned)) {
       return Number.NaN;
@@ -199,11 +218,15 @@ export function formatRatingCount(
 ): string {
   const n =
     typeof count === 'number' && Number.isFinite(count) && count > 0
-      ? normalizeZero(Math.round(count))
+      ? normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, Math.round(count)))
       : 0;
   const tag =
     LOCALE_TAG_MAP.get(toFormatLocale(safeLocaleInput(locale))) ?? 'vi-VN';
-  return n.toLocaleString(tag, COUNT_FORMAT_OPTS);
+  try {
+    return n.toLocaleString(tag, COUNT_FORMAT_OPTS);
+  } catch {
+    return String(n);
+  }
 }
 
 /**
