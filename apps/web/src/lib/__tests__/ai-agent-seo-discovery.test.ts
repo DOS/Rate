@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import type { MetadataRoute } from 'next';
+import { GET as getWellKnownMcpJson } from '../../app/.well-known/mcp.json/route';
+import { GET as getLlmsFullTxt } from '../../app/llms-full.txt/route';
+import { GET as getLlmsTxt } from '../../app/llms.txt/route';
+import robots from '../../app/robots';
+import {
+  CANONICAL_RATE_ORIGIN,
+  MCP_SUPPORTED_CATEGORY_COUNT,
+  MCP_SUPPORTED_CATEGORY_GROUPS,
+  MCP_TOOL_DEFINITIONS,
+  buildRateLlmsFullTxt,
+  buildRateWellKnownMcpDescriptor,
+} from '../../server/rate/mcp';
+
+async function main() {
+  // 1. /llms-full.txt route response, headers, and content guarantees
+  const llmsFullRes = await getLlmsFullTxt();
+  assert.equal(llmsFullRes.status, 200);
+  assert.equal(
+    llmsFullRes.headers.get('content-type'),
+    'text/plain; charset=utf-8'
+  );
+  assert.equal(llmsFullRes.headers.get('access-control-allow-origin'), '*');
+  assert.equal(
+    llmsFullRes.headers.get('cache-control'),
+    'public, s-maxage=3600, stale-while-revalidate=86400'
+  );
+  assert.equal(llmsFullRes.headers.get('x-content-type-options'), 'nosniff');
+
+  const llmsFullBody = await llmsFullRes.text();
+  assert.equal(llmsFullBody, buildRateLlmsFullTxt());
+  assert.equal(
+    /[\u2013\u2014]/.test(llmsFullBody),
+    false,
+    '/llms-full.txt must contain zero em-dashes or en-dashes'
+  );
+  assert.doesNotMatch(
+    llmsFullBody,
+    /(?:\d+\s*\/\s*10\b|\bout of 10\b|\bthang (?:điểm )?10\b)/i,
+    '/llms-full.txt must strictly use the 5-star rating scale'
+  );
+
+  // Verify all supported categories from MCP_SUPPORTED_CATEGORY_GROUPS are present
+  const allSlugs = MCP_SUPPORTED_CATEGORY_GROUPS.flatMap((group) => [
+    ...group.slugs,
+  ]);
+  assert.equal(allSlugs.length, MCP_SUPPORTED_CATEGORY_COUNT);
+  assert.ok(
+    allSlugs.length >= 33,
+    `expected at least 33 categories, got ${allSlugs.length}`
+  );
+  for (const slug of allSlugs) {
+    assert.ok(
+      llmsFullBody.includes(`\`${slug}\``),
+      `/llms-full.txt must list category slug ${slug}`
+    );
+  }
+
+  // Verify all MCP tools are documented
+  for (const tool of MCP_TOOL_DEFINITIONS) {
+    assert.ok(
+      llmsFullBody.includes(`\`${tool.name}\``),
+      `/llms-full.txt must document MCP tool ${tool.name}`
+    );
+  }
+
+  // Verify core AI-agent discovery content
+  for (const expectedFragment of [
+    'zero sponsored rankings',
+    'EU Omnibus-aligned 30-day',
+    '★ X.X/5',
+    '/api/mcp',
+    '/.well-known/mcp.json',
+    '/api/v1/rate/openapi.json',
+    '`vi`',
+    '`en`',
+    '`cs`',
+    'canonical_citation_url',
+    'observed_at',
+  ]) {
+    assert.ok(
+      llmsFullBody.includes(expectedFragment),
+      `/llms-full.txt must include "${expectedFragment}"`
+    );
+  }
+
+  // 2. /llms.txt links to /llms-full.txt
+  const llmsRes = await getLlmsTxt();
+  assert.equal(llmsRes.status, 200);
+  const llmsBody = await llmsRes.text();
+  assert.ok(
+    llmsBody.includes('/llms-full.txt'),
+    '/llms.txt must link to /llms-full.txt'
+  );
+
+  // 3. /.well-known/mcp.json exposes llmsFullTxtUrl validated via URL parsing
+  const mcpRes = await getWellKnownMcpJson();
+  assert.equal(mcpRes.status, 200);
+  const mcpDescriptor = (await mcpRes.json()) as Record<string, unknown>;
+  assert.deepEqual(mcpDescriptor, buildRateWellKnownMcpDescriptor());
+
+  const canonicalOrigin = new URL(CANONICAL_RATE_ORIGIN).origin;
+  assert.equal(typeof mcpDescriptor.llmsTxtUrl, 'string');
+  assert.equal(typeof mcpDescriptor.llmsFullTxtUrl, 'string');
+  const parsedLlmsTxt = new URL(mcpDescriptor.llmsTxtUrl as string);
+  const parsedLlmsFullTxt = new URL(mcpDescriptor.llmsFullTxtUrl as string);
+  assert.equal(parsedLlmsTxt.origin, canonicalOrigin);
+  assert.equal(parsedLlmsTxt.pathname, '/llms.txt');
+  assert.equal(parsedLlmsFullTxt.origin, canonicalOrigin);
+  assert.equal(parsedLlmsFullTxt.pathname, '/llms-full.txt');
+
+  // 4. robots.ts production vs non-production rules
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  try {
+    process.env.VERCEL_ENV = 'production';
+    const prodRobots = robots();
+    if (!Array.isArray(prodRobots.rules)) {
+      assert.fail('production robots.rules must be an array');
+    }
+    const prodRules: Extract<MetadataRoute.Robots['rules'], unknown[]> =
+      prodRobots.rules;
+    assert.equal(typeof prodRobots.sitemap, 'string');
+    const parsedSitemap = new URL(prodRobots.sitemap as string);
+    assert.equal(parsedSitemap.origin, canonicalOrigin);
+    assert.equal(parsedSitemap.pathname, '/sitemap.xml');
+
+    const expectedAllow = [
+      '/',
+      '/llms.txt',
+      '/llms-full.txt',
+      '/.well-known/mcp.json',
+      '/.well-known/api-catalog',
+      '/api/mcp',
+      '/api/v1/rate/openapi.json',
+    ];
+    const expectedPrivateDisallow = [
+      '/login',
+      '/account',
+      '/admin',
+      '/watchlist',
+      '/api/watchlist',
+      '/api/alerts',
+      '/api/v1/auth',
+      '/api/csp-report',
+      '/api/v1/rate/revalidate',
+      '/api/v1/rate/watchlist/unsubscribe',
+    ];
+    const expectedAgents = [
+      '*',
+      'GPTBot',
+      'OAI-SearchBot',
+      'ChatGPT-User',
+      'ClaudeBot',
+      'Claude-SearchBot',
+      'Claude-User',
+      'PerplexityBot',
+      'Google-Extended',
+      'Applebot-Extended',
+    ];
+
+    for (const agent of expectedAgents) {
+      const matched = prodRules.find((entry) => entry.userAgent === agent);
+      if (!matched) {
+        assert.fail(`production robots must define rule for ${agent}`);
+      }
+      assert.deepEqual(matched.allow, expectedAllow);
+      assert.deepEqual(matched.disallow, expectedPrivateDisallow);
+    }
+
+    process.env.VERCEL_ENV = 'preview';
+    const nonProdRobots = robots();
+    assert.deepEqual(nonProdRobots, {
+      rules: {
+        userAgent: '*',
+        disallow: '/',
+      },
+    });
+  } finally {
+    if (prevVercelEnv === undefined) {
+      delete process.env.VERCEL_ENV;
+    } else {
+      process.env.VERCEL_ENV = prevVercelEnv;
+    }
+  }
+
+  console.warn('  ✅ ai-agent-seo-discovery suite passed');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

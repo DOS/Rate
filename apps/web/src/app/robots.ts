@@ -19,18 +19,27 @@ const PUBLIC_ALLOW_PATHS = [
 
 const PRIVATE_DISALLOW_PATHS = [
   '/login',
+  '/account',
+  '/admin',
   '/watchlist',
+  '/api/watchlist',
+  '/api/alerts',
+  '/api/v1/auth',
   '/api/csp-report',
   '/api/v1/rate/revalidate',
   '/api/v1/rate/watchlist/unsubscribe',
 ];
 
-const AI_RETRIEVAL_CRAWLERS = [
+const AI_SEARCH_AND_CITATION_CRAWLERS = [
+  'GPTBot',
   'OAI-SearchBot',
   'ChatGPT-User',
-  'PerplexityBot',
+  'ClaudeBot',
   'Claude-SearchBot',
   'Claude-User',
+  'PerplexityBot',
+  'Google-Extended',
+  'Applebot-Extended',
 ] as const;
 
 function stripTrailingSlashes(value: string): string {
@@ -98,7 +107,7 @@ export default function robots(): MetadataRoute.Robots {
             allow: [...PUBLIC_ALLOW_PATHS],
             disallow: [...PRIVATE_DISALLOW_PATHS],
           },
-          ...AI_RETRIEVAL_CRAWLERS.map((userAgent) => ({
+          ...AI_SEARCH_AND_CITATION_CRAWLERS.map((userAgent) => ({
             userAgent,
             allow: [...PUBLIC_ALLOW_PATHS],
             disallow: [...PRIVATE_DISALLOW_PATHS],

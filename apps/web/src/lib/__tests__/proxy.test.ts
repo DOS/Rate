@@ -1027,10 +1027,26 @@ async function main() {
     ];
     const expectedDisallow = [
       '/login',
+      '/account',
+      '/admin',
       '/watchlist',
+      '/api/watchlist',
+      '/api/alerts',
+      '/api/v1/auth',
       '/api/csp-report',
       '/api/v1/rate/revalidate',
       '/api/v1/rate/watchlist/unsubscribe',
+    ];
+    const expectedAiCrawlers = [
+      'GPTBot',
+      'OAI-SearchBot',
+      'ChatGPT-User',
+      'ClaudeBot',
+      'Claude-SearchBot',
+      'Claude-User',
+      'PerplexityBot',
+      'Google-Extended',
+      'Applebot-Extended',
     ];
     assert.deepEqual(prodRobots.rules, [
       {
@@ -1038,13 +1054,7 @@ async function main() {
         allow: expectedAllow,
         disallow: expectedDisallow,
       },
-      ...[
-        'OAI-SearchBot',
-        'ChatGPT-User',
-        'PerplexityBot',
-        'Claude-SearchBot',
-        'Claude-User',
-      ].map((userAgent) => ({
+      ...expectedAiCrawlers.map((userAgent) => ({
         userAgent,
         allow: expectedAllow,
         disallow: expectedDisallow,
@@ -1052,12 +1062,19 @@ async function main() {
     ]);
     assert.equal(prodRobots.sitemap, 'https://rate.vn/sitemap.xml');
 
-    const rulesJson = JSON.stringify(prodRobots.rules);
-    for (const trainingBot of ['GPTBot', 'ClaudeBot', 'Google-Extended']) {
+    const prodRules = prodRobots.rules;
+    assert.ok(Array.isArray(prodRules));
+    for (const aiCrawler of expectedAiCrawlers) {
+      const rule = prodRules.find((r) => r.userAgent === aiCrawler);
+      assert.ok(
+        rule,
+        `robots.ts must include explicit allow rule for ${aiCrawler}`
+      );
+      assert.deepEqual(rule.allow, expectedAllow);
       assert.equal(
-        rulesJson.includes(trainingBot),
+        Array.isArray(rule.disallow) && rule.disallow.includes('/'),
         false,
-        `robots.ts must not block ${trainingBot}`
+        `robots.ts must not block ${aiCrawler}`
       );
     }
 
