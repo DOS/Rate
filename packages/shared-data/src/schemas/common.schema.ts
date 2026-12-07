@@ -20,6 +20,12 @@ export function hasNoLoneSurrogates(value: string): boolean {
   return !LONE_SURROGATE_RE.test(value);
 }
 
+export function stripLoneSurrogates(value: string): string {
+  if (typeof value !== 'string') return '';
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
     return Array.isArray(value);

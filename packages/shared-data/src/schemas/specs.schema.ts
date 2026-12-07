@@ -23,6 +23,7 @@ import {
   HttpUrlSchema,
   safeUnknownRecordSchema,
   StatusSchema,
+  stripLoneSurrogates,
 } from './common.schema.js';
 
 /**
@@ -310,7 +311,7 @@ export const PlaceDetailSchema = hardenObjectSchema(
       address: z
         .string()
         .max(500)
-        .refine(hasNoLoneSurrogates)
+        .transform(stripLoneSurrogates)
         .nullable()
         .optional(),
       provinceCode: z.string().regex(ADMIN_CODE_RE, {
@@ -342,20 +343,20 @@ export const PlaceDetailSchema = hardenObjectSchema(
       openingHours: z
         .string()
         .max(500)
-        .refine(hasNoLoneSurrogates)
+        .transform(stripLoneSurrogates)
         .nullable()
         .optional(),
       phone: z
         .string()
         .max(64)
-        .refine(hasNoLoneSurrogates)
+        .transform(stripLoneSurrogates)
         .nullable()
         .optional(),
       website: HttpUrlSchema.nullable().optional(),
       cuisine: z
         .string()
         .max(200)
-        .refine(hasNoLoneSurrogates)
+        .transform(stripLoneSurrogates)
         .nullable()
         .optional(),
       starRating: z

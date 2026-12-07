@@ -609,6 +609,22 @@ function testUtf16LoneSurrogateGuards(): void {
     }).success,
     false
   );
+
+  // PlaceDetailSchema heals lone surrogates in scraped free-text fields while preserving valid emoji pairs.
+  const healedPlace = PlaceDetailSchema.parse({
+    masterId: VALID_UUID,
+    placeKey: 'overture:hcm:pho-1',
+    branchGroupKey: 'pho-1',
+    provinceCode: 'hcm',
+    address: '123 Le Loi\ud800, District 1 🍜',
+    openingHours: '08:00-22:00\udc00',
+    phone: '+84\ud800123456789',
+    cuisine: 'Vietnamese\ud800 Phở 🍲',
+  });
+  assert.equal(healedPlace.address, '123 Le Loi, District 1 🍜');
+  assert.equal(healedPlace.openingHours, '08:00-22:00');
+  assert.equal(healedPlace.phone, '+84123456789');
+  assert.equal(healedPlace.cuisine, 'Vietnamese Phở 🍲');
 }
 
 function testRouteConstantsImmutabilityAndHostileInputs(): void {
