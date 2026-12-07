@@ -163,6 +163,10 @@ interface NormalizedCandidateOffer {
   priceVnd: number;
 }
 
+const MAX_RAW_ITEMS_SCAN = 1_000;
+const MAX_OFFERS_PER_ITEM = 5_000;
+const MAX_BAIT_IDS = 10_000;
+const MAX_ITERATOR_STEPS = 20_000;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -256,7 +260,8 @@ function appendItem<T>(list: T[], item: T): void {
 
 function forOwnArrayElements(
   raw: unknown,
-  visit: (element: unknown) => boolean | void
+  visit: (element: unknown) => boolean | void,
+  maxVisited = Number.MAX_SAFE_INTEGER
 ): number {
   if (!safeIsArray(raw)) return 0;
   const length = safeArrayLength(raw);
@@ -268,7 +273,7 @@ function forOwnArrayElements(
     return 0;
   }
   let visited = 0;
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && visited < maxVisited; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     let element: unknown;
@@ -319,11 +324,18 @@ function cleanText(raw: unknown, maxLen: number): string {
 
 function cleanKeyPart(raw: unknown, maxLen = 128): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/\p{Cc}+/gu, '')
-    .trim();
-  return clipCodePoints(cleaned, maxLen);
+  return clipCodePoints(
+    raw
+      .replace(LONE_SURROGATE_RE, '')
+      .replace(/\p{Cc}+/gu, '')
+      .trim(),
+    maxLen
+  );
+}
+
+function sanitizeSnapshotString(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return clipCodePoints(raw.replace(LONE_SURROGATE_RE, ''), maxLen);
 }
 
 const GENERIC_FALLBACK_MERCHANT_NAMES = new Set([
@@ -532,17 +544,24 @@ function buildCombinedBaitIdSet(
     return combined;
   }
   if (safeIsArray(callerBaitIds)) {
-    forOwnArrayElements(callerBaitIds, (rawId) => {
-      const normalized = normalizeOfferId(rawId);
-      if (normalized) {
-        combined.add(normalized);
-      }
-    });
+    forOwnArrayElements(
+      callerBaitIds,
+      (rawId) => {
+        const normalized = normalizeOfferId(rawId);
+        if (normalized) {
+          combined.add(normalized);
+        }
+      },
+      MAX_BAIT_IDS
+    );
     return combined;
   }
   if (isNativeSet(callerBaitIds)) {
     try {
+      let seen = 0;
       for (const rawId of Set.prototype.values.call(callerBaitIds)) {
+        if (seen >= MAX_BAIT_IDS) break;
+        seen += 1;
         const normalized = normalizeOfferId(rawId);
         if (normalized) {
           combined.add(normalized);
@@ -563,10 +582,15 @@ function buildCombinedBaitIdSet(
           typeof iter === 'object' &&
           typeof (iter as Iterable<unknown>)[Symbol.iterator] === 'function'
         ) {
+          let steps = 0;
+          let added = 0;
           for (const rawId of iter as Iterable<unknown>) {
+            steps += 1;
+            if (steps > MAX_ITERATOR_STEPS || added >= MAX_BAIT_IDS) break;
             const normalized = normalizeOfferId(rawId);
             if (normalized) {
               combined.add(normalized);
+              added += 1;
             }
           }
         }
@@ -926,22 +950,26 @@ export function optimizeComboCart(
 
   const seenSlugs = new Set<string>();
   const items: NormalizedComboItem[] = [];
-  forOwnArrayElements(rawItems, (rawItem) => {
-    if (!isPlainRecord(rawItem)) return;
-    const slug = cleanKeyPart(safeOwnProp(rawItem, 'slug'), 160);
-    if (!slug) return;
-    const lowerSlug = slug.toLowerCase();
-    if (seenSlugs.has(lowerSlug)) return;
-    seenSlugs.add(lowerSlug);
-    const rawOffersVal = safeOwnProp(rawItem, 'offers');
-    appendItem(items, {
-      slug,
-      name: cleanText(safeOwnProp(rawItem, 'name'), 240) || slug,
-      offers: safeIsArray(rawOffersVal) ? rawOffersVal : [],
-      implausiblyLowOfferIds: safeOwnProp(rawItem, 'implausiblyLowOfferIds'),
-    });
-    if (items.length > COMBO_CART_MAX_ITEMS) return false;
-  });
+  forOwnArrayElements(
+    rawItems,
+    (rawItem) => {
+      if (!isPlainRecord(rawItem)) return;
+      const slug = cleanKeyPart(safeOwnProp(rawItem, 'slug'), 160);
+      if (!slug) return;
+      const lowerSlug = slug.toLowerCase();
+      if (seenSlugs.has(lowerSlug)) return;
+      seenSlugs.add(lowerSlug);
+      const rawOffersVal = safeOwnProp(rawItem, 'offers');
+      appendItem(items, {
+        slug,
+        name: cleanText(safeOwnProp(rawItem, 'name'), 240) || slug,
+        offers: safeIsArray(rawOffersVal) ? rawOffersVal : [],
+        implausiblyLowOfferIds: safeOwnProp(rawItem, 'implausiblyLowOfferIds'),
+      });
+      if (items.length > COMBO_CART_MAX_ITEMS) return false;
+    },
+    MAX_RAW_ITEMS_SCAN
+  );
 
   if (
     items.length < COMBO_CART_MIN_ITEMS ||
@@ -983,33 +1011,40 @@ export function optimizeComboCart(
     }
 
     const inStockEntries: InStockEntry[] = [];
-    const totalOffers = forOwnArrayElements(rawOffers, (rawOffer) => {
-      if (!isPlainRecord(rawOffer)) return;
-      const avail = normalizeOfferAvailability(
-        safeOwnProp(rawOffer, 'availability')
-      );
-      const rawPlatform = safeOwnProp(rawOffer, 'platform');
-      const rawObservedAt = safeOwnProp(rawOffer, 'observed_at');
-      const rawPrice = safeOwnProp(rawOffer, 'price_current');
-      if (!isValidIntegerVndPrice(rawPrice)) return;
-      const rawId = safeOwnProp(rawOffer, 'id');
-      const rawTitle = safeOwnProp(rawOffer, 'title');
+    const totalOffers = forOwnArrayElements(
+      rawOffers,
+      (rawOffer) => {
+        if (!isPlainRecord(rawOffer)) return;
+        const avail = normalizeOfferAvailability(
+          safeOwnProp(rawOffer, 'availability')
+        );
+        const rawPlatform = safeOwnProp(rawOffer, 'platform');
+        const rawObservedAt = safeOwnProp(rawOffer, 'observed_at');
+        const rawPrice = safeOwnProp(rawOffer, 'price_current');
+        if (!isValidIntegerVndPrice(rawPrice)) return;
+        const rawId = safeOwnProp(rawOffer, 'id');
+        const rawTitle = safeOwnProp(rawOffer, 'title');
 
-      const plausibilitySnapshot: PlausibilitySnapshot = {
-        id: typeof rawId === 'string' ? rawId : '',
-        platform: typeof rawPlatform === 'string' ? rawPlatform : '',
-        title: typeof rawTitle === 'string' ? rawTitle : '',
-        price_current: rawPrice,
-        availability: avail,
-        observed_at: typeof rawObservedAt === 'string' ? rawObservedAt : null,
-      };
-      if (!isOfferCurrent(plausibilitySnapshot)) return;
+        const plausibilitySnapshot: PlausibilitySnapshot = {
+          id: sanitizeSnapshotString(rawId, 256),
+          platform: sanitizeSnapshotString(rawPlatform, 64),
+          title: sanitizeSnapshotString(rawTitle, 512),
+          price_current: rawPrice,
+          availability: avail,
+          observed_at:
+            typeof rawObservedAt === 'string'
+              ? sanitizeSnapshotString(rawObservedAt, 64)
+              : null,
+        };
+        if (!isOfferCurrent(plausibilitySnapshot)) return;
 
-      appendItem(inStockEntries, {
-        rawOffer,
-        plausibilitySnapshot,
-      });
-    });
+        appendItem(inStockEntries, {
+          rawOffer,
+          plausibilitySnapshot,
+        });
+      },
+      MAX_OFFERS_PER_ITEM
+    );
 
     const inStockSnapshots = inStockEntries.map(
       (entry) => entry.plausibilitySnapshot

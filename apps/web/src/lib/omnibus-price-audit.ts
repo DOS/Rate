@@ -30,6 +30,13 @@ import {
 } from '@/lib/product-market-stats';
 
 const DAY_MS = 86_400_000;
+const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
+const MAX_ARRAY_ITEMS = 20_000;
+const MAX_SET_ITEMS = 10_000;
+const MAX_ITERATOR_STEPS = 20_000;
+const MAX_OFFER_ID_LEN = 256;
+const MAX_LOCALE_LEN = 32;
+const MAX_SLUG_LEN = 512;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -119,7 +126,10 @@ function setItem<T>(list: T[], index: number, item: T): void {
   Object.defineProperty(list, index, desc);
 }
 
-function readDenseOwnArray(raw: unknown): unknown[] {
+function readDenseOwnArray(
+  raw: unknown,
+  maxItems = MAX_ARRAY_ITEMS
+): unknown[] {
   if (!safeIsArray(raw)) return [];
   let length: number;
   try {
@@ -135,7 +145,7 @@ function readDenseOwnArray(raw: unknown): unknown[] {
     return [];
   }
   const items: unknown[] = [];
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && items.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -168,12 +178,38 @@ function finiteOrNull(value: unknown): number | null {
 
 function nonNegIntOrZero(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
     : 0;
+}
+
+function finitePriceOrNull(value: unknown): number | null {
+  const num = finiteOrNull(value);
+  return num != null && num > 0 && num <= MAX_VALID_VND_PRICE ? num : null;
+}
+
+function finiteNonNegPriceOrNull(value: unknown): number | null {
+  const num = finiteOrNull(value);
+  return num != null && num >= 0 && num <= MAX_VALID_VND_PRICE ? num : null;
+}
+
+function finiteDeltaOrNull(value: unknown): number | null {
+  const num = finiteOrNull(value);
+  return num != null && Math.abs(num) <= MAX_VALID_VND_PRICE ? num : null;
 }
 
 function sanitizeTextWithoutLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
 function normalizeCurrencySafe(currency: unknown): 'VND' | 'PCT' {
@@ -199,6 +235,7 @@ function readOwnSetStrings(raw: unknown): string[] {
   if (isNativeSet(raw)) {
     try {
       for (const item of Set.prototype.values.call(raw)) {
+        if (out.length >= MAX_SET_ITEMS) break;
         if (typeof item === 'string') {
           appendItem(out, item);
         }
@@ -215,8 +252,16 @@ function readOwnSetStrings(raw: unknown): string[] {
     if (typeof iterFn !== 'function') return [];
     const iterator = (iterFn as () => Iterator<unknown>).call(raw);
     if (!iterator || typeof iterator.next !== 'function') return [];
+    let steps = 0;
     let step = iterator.next();
-    while (!step.done) {
+    while (
+      steps < MAX_ITERATOR_STEPS &&
+      out.length < MAX_SET_ITEMS &&
+      step !== null &&
+      typeof step === 'object' &&
+      !step.done
+    ) {
+      steps += 1;
       if (typeof step.value === 'string') {
         appendItem(out, step.value);
       }
@@ -242,9 +287,10 @@ function isRecordOfferUnavailable(record: Record<string, unknown>): boolean {
 
 function sanitizeOfferIdToken(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = sanitizeTextWithoutLoneSurrogates(raw)
-    .replace(CONTROL_CHAR_RE, '')
-    .trim();
+  const cleaned = truncateUtf16Safe(
+    sanitizeTextWithoutLoneSurrogates(raw).replace(CONTROL_CHAR_RE, '').trim(),
+    MAX_OFFER_ID_LEN
+  );
   return cleaned && !UNSAFE_KEYS.has(cleaned) ? cleaned : '';
 }
 
@@ -478,7 +524,7 @@ export function sanitizeOmnibusPriceVnd(
 
 function parseRecordedAtMs(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0
+    return Number.isFinite(raw) && raw > 0 && raw <= MAX_VALID_TIMESTAMP_MS
       ? normalizeZero(Math.round(raw))
       : null;
   }
@@ -487,12 +533,16 @@ function parseRecordedAtMs(raw: unknown): number | null {
     const cleaned = raw.replace(CONTROL_CHAR_RE, '').trim();
     if (!cleaned || cleaned.length > 64) return null;
     const ms = Date.parse(cleaned);
-    return Number.isFinite(ms) && ms > 0 ? normalizeZero(ms) : null;
+    return Number.isFinite(ms) && ms > 0 && ms <= MAX_VALID_TIMESTAMP_MS
+      ? normalizeZero(ms)
+      : null;
   }
   if (raw !== null && typeof raw === 'object') {
     try {
       const ms = Date.prototype.getTime.call(raw);
-      return Number.isFinite(ms) && ms > 0 ? normalizeZero(ms) : null;
+      return Number.isFinite(ms) && ms > 0 && ms <= MAX_VALID_TIMESTAMP_MS
+        ? normalizeZero(ms)
+        : null;
     } catch {
       return null;
     }
@@ -1142,8 +1192,9 @@ export function evaluateOmnibusPriceAudit(
   const explicitAnchorMs =
     typeof rawReferenceTimestampMs === 'number' &&
     Number.isFinite(rawReferenceTimestampMs) &&
-    rawReferenceTimestampMs > 0
-      ? Math.round(rawReferenceTimestampMs)
+    rawReferenceTimestampMs > 0 &&
+    rawReferenceTimestampMs <= MAX_VALID_TIMESTAMP_MS
+      ? normalizeZero(Math.round(rawReferenceTimestampMs))
       : null;
 
   const cleanPoints = extractCleanHistoryPoints({
@@ -1474,15 +1525,17 @@ export function formatOmnibusAuditCopy(
     typeof rawVd === 'string' && VALID_VERDICTS.has(rawVd)
       ? (rawVd as OmnibusAuditVerdict)
       : 'unverified_window';
-  const curVnd = finiteOrNull(ownProp(safeAudit, 'currentPriceVnd'));
-  const origVnd = finiteOrNull(ownProp(safeAudit, 'claimedOriginalPriceVnd'));
+  const curVnd = finitePriceOrNull(ownProp(safeAudit, 'currentPriceVnd'));
+  const origVnd = finitePriceOrNull(
+    ownProp(safeAudit, 'claimedOriginalPriceVnd')
+  );
   const claimPct = finiteOrNull(ownProp(safeAudit, 'claimedDiscountPct'));
-  const flrVnd = finiteOrNull(ownProp(safeAudit, 'priorFloorPriceVnd'));
+  const flrVnd = finitePriceOrNull(ownProp(safeAudit, 'priorFloorPriceVnd'));
   const days = nonNegIntOrZero(ownProp(safeAudit, 'windowDaysUsed'));
   const cert = ownProp(safeAudit, 'isOmnibusCertified') === true;
-  const dVnd = finiteOrNull(ownProp(safeAudit, 'deltaVsPriorFloorVnd'));
+  const dVnd = finiteDeltaOrNull(ownProp(safeAudit, 'deltaVsPriorFloorVnd'));
   const dPct = finiteOrNull(ownProp(safeAudit, 'deltaVsPriorFloorPct'));
-  const mkVnd = finiteOrNull(
+  const mkVnd = finiteDeltaOrNull(
     ownProp(safeAudit, 'claimedVsPriorFloorMarkupVnd')
   );
   const mkPct = finiteOrNull(
@@ -1504,10 +1557,10 @@ export function formatOmnibusAuditCopy(
     topPercentileDisplay: finiteOrNull(
       ownProp(safeCycle, 'topPercentileDisplay')
     ),
-    low90dVnd: finiteOrNull(ownProp(safeCycle, 'low90dVnd')),
-    high90dVnd: finiteOrNull(ownProp(safeCycle, 'high90dVnd')),
-    median90dVnd: finiteOrNull(ownProp(safeCycle, 'median90dVnd')),
-    aboveFloorVnd: finiteOrNull(ownProp(safeCycle, 'aboveFloorVnd')),
+    low90dVnd: finitePriceOrNull(ownProp(safeCycle, 'low90dVnd')),
+    high90dVnd: finitePriceOrNull(ownProp(safeCycle, 'high90dVnd')),
+    median90dVnd: finitePriceOrNull(ownProp(safeCycle, 'median90dVnd')),
+    aboveFloorVnd: finiteNonNegPriceOrNull(ownProp(safeCycle, 'aboveFloorVnd')),
     aboveFloorPct: finiteOrNull(ownProp(safeCycle, 'aboveFloorPct')),
     observedPointDays: nonNegIntOrZero(ownProp(safeCycle, 'observedPointDays')),
     observedSpanDays90d: nonNegIntOrZero(
@@ -1515,11 +1568,23 @@ export function formatOmnibusAuditCopy(
     ),
   };
 
-  const safeT: OmnibusVerdictTranslator =
-    typeof t === 'function' ? t : fallbackOmnibusTranslator;
+  const safeT: OmnibusVerdictTranslator = (key, values) => {
+    if (typeof t !== 'function') return fallbackOmnibusTranslator(key);
+    try {
+      const rendered = t(key, values);
+      return typeof rendered === 'string'
+        ? sanitizeTextWithoutLoneSurrogates(rendered)
+        : fallbackOmnibusTranslator(key);
+    } catch {
+      return fallbackOmnibusTranslator(key);
+    }
+  };
   const safeLocale =
     typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
-      ? locale
+      ? truncateUtf16Safe(
+          locale.replace(CONTROL_CHAR_RE, '').trim(),
+          MAX_LOCALE_LEN
+        ) || undefined
       : undefined;
   const resolvedCurrency = normalizeCurrencySafe(
     currency ?? ownProp(safeAudit, 'currency')
@@ -1820,7 +1885,13 @@ export function countSeasonalSaleCampaignDeals<T extends { slug: string }>(
     const d = safeDeals[i];
     if (!isPlainRecord(d)) continue;
     const slug = ownProp(d, 'slug');
-    if (typeof slug !== 'string' || HAS_LONE_SURROGATE_RE.test(slug)) continue;
+    if (
+      typeof slug !== 'string' ||
+      slug.length > MAX_SLUG_LEN ||
+      HAS_LONE_SURROGATE_RE.test(slug)
+    ) {
+      continue;
+    }
     let sig: RadarSignal | null | undefined;
     try {
       sig = getSignal(slug);

@@ -117,6 +117,13 @@ export interface EffectivePriceBaseSelection<
   readonly bestOfficialVnaPriceVnd: number | null;
 }
 
+const MAX_OFFERS = 5_000;
+const MAX_CLONE_KEYS = 256;
+const MAX_ID_LEN = 256;
+const MAX_PLATFORM_LEN = 64;
+const MAX_TITLE_LEN = 512;
+const MAX_MERCHANT_NAME_LEN = 256;
+const MAX_OBSERVED_AT_LEN = 64;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -192,17 +199,37 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, '');
 }
 
-function ownString(obj: Record<string, unknown>, key: string): string {
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function ownString(
+  obj: Record<string, unknown>,
+  key: string,
+  maxLen: number
+): string {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+  return typeof value === 'string'
+    ? truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen)
+    : '';
 }
 
 function ownOptionalString(
   obj: Record<string, unknown>,
-  key: string
+  key: string,
+  maxLen: number
 ): string | null {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : null;
+  return typeof value === 'string'
+    ? truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen)
+    : null;
 }
 
 function ownOptionalBoolean(
@@ -265,7 +292,8 @@ function safeArrayLength(arr: readonly unknown[]): number {
 
 function forOwnArrayElements(
   raw: unknown,
-  visit: (element: unknown) => void
+  visit: (element: unknown) => void,
+  maxVisited = MAX_OFFERS
 ): void {
   if (!safeIsArray(raw)) return;
   const length = safeArrayLength(raw);
@@ -276,7 +304,8 @@ function forOwnArrayElements(
   } catch {
     return;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxVisited; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     let element: unknown;
@@ -286,6 +315,7 @@ function forOwnArrayElements(
     } catch {
       continue;
     }
+    visited += 1;
     visit(element);
   }
 }
@@ -300,10 +330,12 @@ function cloneOwnProperties(
   } catch {
     return copy;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let copied = 0;
+  for (let i = 0; i < keys.length && copied < MAX_CLONE_KEYS; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
     setOwnProperty(copy, key, ownProp(obj, key));
+    copied += 1;
   }
   return copy;
 }
@@ -611,7 +643,7 @@ function sanitizeOfferMerchant(rawMerchant: unknown): {
   readonly record: Record<string, unknown>;
 } | null {
   if (!isPlainRecord(rawMerchant)) return null;
-  const name = ownOptionalString(rawMerchant, 'name');
+  const name = ownOptionalString(rawMerchant, 'name', MAX_MERCHANT_NAME_LEN);
   const isOfficial = ownOptionalBoolean(rawMerchant, 'is_official');
   const rawRiskScore = ownProp(rawMerchant, 'risk_score');
   const riskScore = ownOptionalFiniteNumber(rawMerchant, 'risk_score');
@@ -638,12 +670,12 @@ function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
 ): NormalizedOfferEntry<T> | null {
   if (!isPlainRecord(raw)) return null;
 
-  const id = ownString(raw, 'id');
-  const platform = ownString(raw, 'platform');
-  const title = ownString(raw, 'title');
+  const id = ownString(raw, 'id', MAX_ID_LEN);
+  const platform = ownString(raw, 'platform', MAX_PLATFORM_LEN);
+  const title = ownString(raw, 'title', MAX_TITLE_LEN);
   const priceVnd = sanitizePositiveCatalogPrice(ownProp(raw, 'price_current'));
   const availability = toOfferAvailabilityValue(ownProp(raw, 'availability'));
-  const observedAt = ownOptionalString(raw, 'observed_at');
+  const observedAt = ownOptionalString(raw, 'observed_at', MAX_OBSERVED_AT_LEN);
 
   const plausibilitySnapshot = {
     id,
@@ -805,22 +837,22 @@ export function pickEffectivePriceCandidates<
     const candidate = candidates[i];
     if (!candidate || !isPlainRecord(candidate.offer)) continue;
     const raw = candidate.offer;
-    const id = ownString(raw, 'id');
+    const id = ownString(raw, 'id', MAX_ID_LEN);
     if (seen.has(id)) continue;
     seen.add(id);
     const availability = toOfferAvailabilityValue(ownProp(raw, 'availability'));
     const rawMerchant = ownProp(raw, 'merchant');
     const merchant = isPlainRecord(rawMerchant)
       ? {
-          name: ownOptionalString(rawMerchant, 'name'),
+          name: ownOptionalString(rawMerchant, 'name', MAX_MERCHANT_NAME_LEN),
           is_official: ownOptionalBoolean(rawMerchant, 'is_official'),
           risk_score: ownOptionalFiniteNumber(rawMerchant, 'risk_score'),
         }
       : null;
     appendItem(picked, {
       id,
-      platform: ownString(raw, 'platform'),
-      title: ownString(raw, 'title'),
+      platform: ownString(raw, 'platform', MAX_PLATFORM_LEN),
+      title: ownString(raw, 'title', MAX_TITLE_LEN),
       price_current:
         ownOptionalFiniteNumber(raw, 'price_current') ?? candidate.priceVnd,
       availability,
