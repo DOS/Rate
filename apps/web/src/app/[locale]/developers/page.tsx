@@ -548,6 +548,15 @@ export default async function DevelopersPage({
                 </Button>
                 <Button variant="outline" size="sm" wrap asChild>
                   <a
+                    href="/llms-full.txt"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    /llms-full.txt
+                  </a>
+                </Button>
+                <Button variant="outline" size="sm" wrap asChild>
+                  <a
                     href="/.well-known/mcp.json"
                     target="_blank"
                     rel="noopener noreferrer"
