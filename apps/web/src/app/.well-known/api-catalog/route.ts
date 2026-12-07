@@ -6,13 +6,49 @@ import {
 
 export const dynamic = 'force-static';
 
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assembleCorsHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (
+    MCP_DISCOVERY_CORS_HEADERS &&
+    typeof MCP_DISCOVERY_CORS_HEADERS === 'object'
+  ) {
+    for (const key of Object.keys(MCP_DISCOVERY_CORS_HEADERS)) {
+      if (UNSAFE_KEYS.has(key) || !HEADER_NAME_RE.test(key)) continue;
+      if (
+        !Object.prototype.hasOwnProperty.call(MCP_DISCOVERY_CORS_HEADERS, key)
+      ) {
+        continue;
+      }
+      const value = (MCP_DISCOVERY_CORS_HEADERS as Record<string, unknown>)[
+        key
+      ];
+      if (typeof value === 'string' && !/[\r\n\0]/.test(value)) {
+        headers[key] = value;
+      }
+    }
+  }
+  headers['X-Content-Type-Options'] = 'nosniff';
+  return headers;
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: assembleCorsHeaders(),
+  });
+}
+
 export async function GET() {
+  const headers = assembleCorsHeaders();
+  headers['Content-Type'] = 'application/linkset+json; charset=utf-8';
+  headers['Cache-Control'] =
+    'public, s-maxage=3600, stale-while-revalidate=86400';
+
   return NextResponse.json(buildRateApiCatalogLinkset(), {
     status: 200,
-    headers: {
-      ...MCP_DISCOVERY_CORS_HEADERS,
-      'Content-Type': 'application/linkset+json; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
-    },
+    headers,
   });
 }
