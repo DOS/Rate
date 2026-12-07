@@ -17,6 +17,7 @@ import {
   resolveExtensionMasterRating,
   resolveLookupPriceCurrency,
   shouldRenderTrustPill,
+  sliceCodePoints,
   stripLoneSurrogates,
 } from '../security-guards.js';
 import { escapeHtml, isForeignVietnamese, t } from '../i18n.js';
@@ -33,15 +34,199 @@ import {
 
 const HOST_ID = 'rate-vn-trust-pill-host';
 const CHECKOUT_GUARD_HOST_ID = 'rate-vn-checkout-guard-host';
+const MAX_CHECKOUT_WARNINGS = 3;
+const MAX_WARNING_TITLE_LENGTH = 200;
+const MAX_STORE_LABEL_LENGTH = 120;
+const MAX_URL_LENGTH = 2048;
+const MAX_PROTO_DEPTH = 16;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  maxItems: number,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw) || maxItems <= 0) return;
+  let length = 0;
+  try {
+    const rawLen = raw.length;
+    length = Number.isSafeInteger(rawLen) && rawLen >= 0 ? rawLen : 0;
+  } catch {
+    return;
+  }
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
+    let hasOwn = false;
+    try {
+      hasOwn = Object.hasOwn(raw, key);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) continue;
+    let item: unknown;
+    try {
+      item = raw[index];
+    } catch {
+      continue;
+    }
+    visited += 1;
+    if (visitor(item) === false) break;
+  }
+}
+
+function safeReadProp(obj: unknown, propName: string): unknown {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    UNSAFE_OBJECT_KEYS.has(propName)
+  ) {
+    return undefined;
+  }
+  try {
+    let current: object | null = obj;
+    let depth = 0;
+    while (current && current !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+      const desc = Object.getOwnPropertyDescriptor(current, propName);
+      if (desc) {
+        if ('value' in desc) return desc.value;
+        if (typeof desc.get === 'function') return desc.get.call(obj);
+        return undefined;
+      }
+      current = Object.getPrototypeOf(current) as object | null;
+      depth += 1;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function safeCallMethod(
+  obj: unknown,
+  methodName: string,
+  ...args: unknown[]
+): unknown {
+  const fn = safeReadProp(obj, methodName);
+  if (typeof fn !== 'function') return undefined;
+  try {
+    return Function.prototype.apply.call(fn, obj, args);
+  } catch {
+    return undefined;
+  }
+}
+
+function safeLocationHref(): string {
+  try {
+    if (typeof window === 'undefined' || !window) return '';
+    const loc = safeReadProp(window, 'location');
+    const href = safeReadProp(loc, 'href');
+    if (typeof href !== 'string' || href.length > MAX_URL_LENGTH * 2) {
+      return '';
+    }
+    return stripLoneSurrogates(href);
+  } catch {
+    return '';
+  }
+}
+
+function buildRuntimePayload(
+  entries: ReadonlyArray<readonly [string, unknown]>
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const [key, value] of entries) {
+    setOwnProperty(payload, key, value);
+  }
+  return payload;
+}
 
 function removeTrustPillHost(): void {
-  const existing = document.getElementById(HOST_ID);
-  if (existing) existing.remove();
+  try {
+    const existing = safeCallMethod(document, 'getElementById', HOST_ID);
+    if (existing) {
+      safeCallMethod(existing, 'remove');
+    }
+  } catch {
+    // Ignore host page DOM mutation errors
+  }
 }
 
 function removeCheckoutGuardHost(): void {
-  const existing = document.getElementById(CHECKOUT_GUARD_HOST_ID);
-  if (existing) existing.remove();
+  try {
+    const existing = safeCallMethod(
+      document,
+      'getElementById',
+      CHECKOUT_GUARD_HOST_ID
+    );
+    if (existing) {
+      safeCallMethod(existing, 'remove');
+    }
+  } catch {
+    // Ignore host page DOM mutation errors
+  }
 }
 
 function formatPillPrice(
@@ -61,14 +246,22 @@ function formatPillPrice(
  * Zero host CSS pollution; clicking opens the Chrome Native Side Panel.
  */
 function renderShadowTrustPill(
-  lookup: ExtensionLookupData,
+  rawLookup: ExtensionLookupData,
   expectedGeneration = detectGeneration,
   expectedCanonicalUrl?: string
 ): void {
-  if (!shouldRenderTrustPill(lookup)) {
+  if (!isPlainRecord(rawLookup) || !shouldRenderTrustPill(rawLookup)) {
     removeTrustPillHost();
     return;
   }
+
+  const lookup = {} as ExtensionLookupData;
+  const rawMasterProduct = safeGetOwn(rawLookup, 'masterProduct');
+  setOwnProperty(
+    lookup,
+    'masterProduct',
+    isPlainRecord(rawMasterProduct) ? rawMasterProduct : null
+  );
 
   requestAnimationFrame(() => {
     if (expectedGeneration !== detectGeneration) {
@@ -76,9 +269,13 @@ function renderShadowTrustPill(
     }
     if (
       expectedCanonicalUrl &&
-      sanitizeProductUrl(window.location.href) !== expectedCanonicalUrl
+      sanitizeProductUrl(safeLocationHref()) !== expectedCanonicalUrl
     ) {
       void inspectCurrentPage();
+      return;
+    }
+    const body = safeReadProp(document, 'body');
+    if (!body || typeof body !== 'object') {
       return;
     }
     let host = document.getElementById(HOST_ID);
@@ -90,61 +287,128 @@ function renderShadowTrustPill(
 
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
     const uiLocale = t('langCode');
-    const assessment = lookup.priceAssessment;
-    const lookupCurrency = resolveLookupPriceCurrency(lookup);
-    const isNonRetail = isNonRetailEntity(lookup);
+    const rawAssessment = safeGetOwn(rawLookup, 'priceAssessment');
+    const assessment = isPlainRecord(rawAssessment)
+      ? (rawAssessment as unknown as ExtensionLookupData['priceAssessment'])
+      : null;
+    const lookupCurrency = resolveLookupPriceCurrency(rawLookup);
+    const isNonRetail = isNonRetailEntity(rawLookup);
     // The verdict in the extension's language (DOS/Rate#1326).
     const verdict =
       isNonRetail || !assessment
         ? { label: '', explanation: '' }
         : verdictTexts(assessment, lookupCurrency);
     // A bait price uses the warning theme, not the neutral one (#1298).
+    const assessmentVerdict = assessment
+      ? safeGetOwn(assessment, 'verdict')
+      : undefined;
+    const assessmentImplausiblyLow = assessment
+      ? safeGetOwn(assessment, 'implausiblyLow') === true
+      : false;
     const theme =
       isNonRetail || !assessment
         ? resolvePillTheme('fair_market_price', false)
-        : resolvePillTheme(assessment.verdict, assessment.implausiblyLow);
+        : resolvePillTheme(
+            typeof assessmentVerdict === 'string'
+              ? (assessmentVerdict as NonNullable<
+                  ExtensionLookupData['priceAssessment']
+                >['verdict'])
+              : 'fair_market_price',
+            assessmentImplausiblyLow
+          );
 
     const trustedRating = resolveExtensionMasterRating(lookup.masterProduct);
     // No share of genuine reviews when none was analysed (#1301).
+    const rawReviewSummary = safeGetOwn(rawLookup, 'reviewSummary');
+    const reviewSummary = isPlainRecord(rawReviewSummary)
+      ? rawReviewSummary
+      : null;
+    const totalAnalyzed = safeFiniteNumber(
+      reviewSummary ? safeGetOwn(reviewSummary, 'total_analyzed') : null
+    );
+    const authenticPct = safeFiniteNumber(
+      reviewSummary ? safeGetOwn(reviewSummary, 'authentic_pct') : null
+    );
     const authenticRatio =
-      (lookup.reviewSummary?.total_analyzed ?? 0) > 0
-        ? (lookup.reviewSummary?.authentic_pct ?? null)
-        : null;
+      totalAnalyzed !== null && totalAnalyzed > 0 ? authenticPct : null;
 
+    const cheaperOfferCount = safeFiniteNumber(
+      assessment ? safeGetOwn(assessment, 'cheaperOfferCount') : null
+    );
+    const maxSavingsAmount = safeFiniteNumber(
+      assessment ? safeGetOwn(assessment, 'maxSavingsAmount') : null
+    );
+    const marketMinPrice = safeFiniteNumber(
+      assessment ? safeGetOwn(assessment, 'marketMinPrice') : null
+    );
     const hasCheaperOffers =
       !isNonRetail &&
       assessment !== null &&
-      typeof assessment.cheaperOfferCount === 'number' &&
-      Number.isFinite(assessment.cheaperOfferCount) &&
-      assessment.cheaperOfferCount > 0;
+      cheaperOfferCount !== null &&
+      cheaperOfferCount > 0;
     const cheaperSummary =
       isNonRetail || !assessment
         ? t('pillPrompt')
         : hasCheaperOffers &&
-            isValidExtensionPrice(assessment.maxSavingsAmount, lookupCurrency)
+            isValidExtensionPrice(maxSavingsAmount, lookupCurrency)
           ? t('pillCheaperAt', [
-              formatSafeNumber(
-                assessment.cheaperOfferCount,
-                { min: 1 },
-                uiLocale
-              ),
-              formatPillPrice(
-                assessment.maxSavingsAmount,
-                lookupCurrency,
-                uiLocale
-              ),
+              formatSafeNumber(cheaperOfferCount, { min: 1 }, uiLocale),
+              formatPillPrice(maxSavingsAmount, lookupCurrency, uiLocale),
             ])
-          : isValidExtensionPrice(assessment.marketMinPrice, lookupCurrency)
+          : isValidExtensionPrice(marketMinPrice, lookupCurrency)
             ? t('pillMarketLow', [
-                formatPillPrice(
-                  assessment.marketMinPrice,
-                  lookupCurrency,
-                  uiLocale
-                ),
+                formatPillPrice(marketMinPrice, lookupCurrency, uiLocale),
               ])
             : t('pillPrompt');
-    const radarSig = isNonRetail ? null : lookup.radarSignal;
-    const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
+    const rawRadarSig = isNonRetail
+      ? null
+      : safeGetOwn(rawLookup, 'radarSignal');
+    let radarSig: {
+      verdict?: unknown;
+      genuineDeal?: { verdict?: unknown } | null;
+      savingsPct?: number | null;
+      fakeMarkupPct?: number | null;
+      spreadPct?: number | null;
+    } | null = null;
+    if (isPlainRecord(rawRadarSig)) {
+      const safeRadar: {
+        verdict?: unknown;
+        genuineDeal?: { verdict?: unknown } | null;
+        savingsPct?: number | null;
+        fakeMarkupPct?: number | null;
+        spreadPct?: number | null;
+      } = {};
+      setOwnProperty(safeRadar, 'verdict', safeGetOwn(rawRadarSig, 'verdict'));
+      const rawGenuineDeal = safeGetOwn(rawRadarSig, 'genuineDeal');
+      if (isPlainRecord(rawGenuineDeal)) {
+        const safeGenuine: { verdict?: unknown } = {};
+        setOwnProperty(
+          safeGenuine,
+          'verdict',
+          safeGetOwn(rawGenuineDeal, 'verdict')
+        );
+        setOwnProperty(safeRadar, 'genuineDeal', safeGenuine);
+      } else {
+        setOwnProperty(safeRadar, 'genuineDeal', null);
+      }
+      setOwnProperty(
+        safeRadar,
+        'savingsPct',
+        safeFiniteNumber(safeGetOwn(rawRadarSig, 'savingsPct'))
+      );
+      setOwnProperty(
+        safeRadar,
+        'fakeMarkupPct',
+        safeFiniteNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'))
+      );
+      setOwnProperty(
+        safeRadar,
+        'spreadPct',
+        safeFiniteNumber(safeGetOwn(rawRadarSig, 'spreadPct'))
+      );
+      radarSig = safeRadar;
+    }
+    const radarSpreadPct = radarSig?.spreadPct ?? 0;
     const radarBadge = radarSig
       ? radarSig.verdict === 'genuine_deal'
         ? // Only a 3+ offer floor is the multi-platform floor; fewer offers
@@ -187,13 +451,13 @@ function renderShadowTrustPill(
                 ),
               ]),
             }
-          : Number.isFinite(radarSpreadPct) && radarSpreadPct >= 5
+          : radarSpreadPct >= 5
             ? {
                 cls: 'radar-spread',
                 icon: '📊',
                 text: t('pillRadarSpread', [
                   formatSafeNumber(
-                    radarSig.spreadPct,
+                    radarSpreadPct,
                     { min: 0, max: 10000 },
                     uiLocale
                   ),
@@ -333,7 +597,9 @@ function renderShadowTrustPill(
     const trigger = shadow.getElementById('rate-pill-trigger');
     if (trigger) {
       const openSidePanel = () => {
-        sendRuntimeMessageFireAndForget({ type: 'RATE_OPEN_SIDE_PANEL' });
+        sendRuntimeMessageFireAndForget(
+          buildRuntimePayload([['type', 'RATE_OPEN_SIDE_PANEL']])
+        );
       };
       trigger.addEventListener('click', openSidePanel);
       trigger.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -350,6 +616,12 @@ function sendRuntimeMessageFireAndForget(
   payload: Record<string, unknown>
 ): void {
   try {
+    if (
+      typeof chrome === 'undefined' ||
+      typeof chrome.runtime?.sendMessage !== 'function'
+    ) {
+      return;
+    }
     void Promise.resolve(chrome.runtime.sendMessage(payload)).catch(() => {
       // Ignore messaging rejections during page unload or worker restart
     });
@@ -488,6 +760,18 @@ function clearShadowChildren(shadow: ShadowRoot): void {
   }
 }
 
+function collectSafeCheckoutWarnings(
+  warnings: unknown
+): Record<string, unknown>[] {
+  const safeWarnings: Record<string, unknown>[] = [];
+  forEachOwnArrayItem(warnings, MAX_CHECKOUT_WARNINGS, (entry) => {
+    if (isPlainRecord(entry)) {
+      safeWarnings.push(entry);
+    }
+  });
+  return safeWarnings;
+}
+
 /**
  * Renders an accessible, Shadow-DOM-isolated, dismissible checkout warning banner
  * built strictly with safe DOM APIs (`createElement` + `textContent`) and a
@@ -498,7 +782,8 @@ function renderShadowCheckoutGuardBanner(
   expectedGeneration: number,
   expectedSignature: string
 ): void {
-  if (!warnings || warnings.length === 0 || !localCheckoutGuardEnabled) {
+  const safeWarnings = collectSafeCheckoutWarnings(warnings);
+  if (safeWarnings.length === 0 || !localCheckoutGuardEnabled) {
     removeCheckoutGuardHost();
     return;
   }
@@ -508,8 +793,13 @@ function renderShadowCheckoutGuardBanner(
       expectedGeneration !== checkoutGeneration ||
       !localCheckoutGuardEnabled ||
       dismissedCheckoutSignature === expectedSignature ||
-      !isCheckoutOrCartUrl(window.location.href)
+      !isCheckoutOrCartUrl(safeLocationHref())
     ) {
+      return;
+    }
+
+    const body = safeReadProp(document, 'body');
+    if (!body || typeof body !== 'object') {
       return;
     }
 
@@ -580,15 +870,20 @@ function renderShadowCheckoutGuardBanner(
     header.appendChild(dismissBtn);
     card.appendChild(header);
 
-    for (const warning of warnings.slice(0, 3)) {
+    for (const warning of safeWarnings) {
       const row = document.createElement('div');
       row.className = 'guard-item';
 
       const titleEl = document.createElement('div');
       titleEl.className = 'guard-item-title';
-      const cleanTitle = stripLoneSurrogates(
-        String(warning.itemTitle ?? '')
-      ).trim();
+      const rawTitle = safeGetOwn(warning, 'itemTitle');
+      const cleanTitle =
+        typeof rawTitle === 'string'
+          ? sliceCodePoints(
+              stripLoneSurrogates(rawTitle),
+              MAX_WARNING_TITLE_LENGTH
+            ).trim()
+          : '';
       titleEl.textContent = cleanTitle;
       if (isForeignVietnamese(cleanTitle)) {
         titleEl.setAttribute('lang', 'vi');
@@ -597,41 +892,57 @@ function renderShadowCheckoutGuardBanner(
 
       const bodyEl = document.createElement('div');
       bodyEl.className = 'guard-item-body';
-      if (warning.reason === 'cheaper_official') {
+      const reason = safeGetOwn(warning, 'reason');
+      if (reason === 'cheaper_official') {
+        const rawMerchant = safeGetOwn(warning, 'cheaperMerchantName');
+        const rawPlatform = safeGetOwn(warning, 'cheaperPlatform');
+        const rawStoreLabel =
+          typeof rawMerchant === 'string' && rawMerchant.trim()
+            ? rawMerchant
+            : typeof rawPlatform === 'string' && rawPlatform.trim()
+              ? rawPlatform
+              : 'Rate.vn';
         const storeLabel =
-          stripLoneSurrogates(
-            String(
-              warning.cheaperMerchantName ||
-                warning.cheaperPlatform ||
-                'Rate.vn'
-            )
+          sliceCodePoints(
+            stripLoneSurrogates(rawStoreLabel),
+            MAX_STORE_LABEL_LENGTH
           ).trim() || 'Rate.vn';
+        const savingsVnd = safeFiniteNumber(safeGetOwn(warning, 'savingsVnd'));
+        const savingsPct = safeFiniteNumber(safeGetOwn(warning, 'savingsPct'));
         bodyEl.textContent = t('checkoutGuardCheaperOfficial', [
           storeLabel,
-          formatPillPrice(warning.savingsVnd, 'VND', uiLocale),
+          formatPillPrice(savingsVnd, 'VND', uiLocale),
           formatSafeNumber(
-            warning.savingsPct,
+            savingsPct,
             { min: 1, max: 99, decimals: 1 },
             uiLocale
           ),
         ]);
       } else {
+        const markupPct = safeFiniteNumber(safeGetOwn(warning, 'markupPct'));
+        const referencePriceVnd = safeFiniteNumber(
+          safeGetOwn(warning, 'referencePriceVnd')
+        );
         bodyEl.textContent = t('checkoutGuardMarkupTrap', [
           formatSafeNumber(
-            warning.markupPct,
+            markupPct,
             { min: 1, max: 10000, decimals: 1 },
             uiLocale
           ),
-          formatPillPrice(warning.referencePriceVnd, 'VND', uiLocale),
+          formatPillPrice(referencePriceVnd, 'VND', uiLocale),
         ]);
       }
       row.appendChild(bodyEl);
 
       const linkEl = document.createElement('a');
       linkEl.className = 'guard-cta-link';
-      linkEl.href = sanitizeRateComparisonUrl(warning.comparisonUrl, {
-        strictProdHttpsOnly: true,
-      });
+      const rawComparisonUrl = safeGetOwn(warning, 'comparisonUrl');
+      linkEl.href = sanitizeRateComparisonUrl(
+        typeof rawComparisonUrl === 'string' ? rawComparisonUrl : '',
+        {
+          strictProdHttpsOnly: true,
+        }
+      );
       linkEl.target = '_blank';
       linkEl.rel = 'noopener noreferrer';
       linkEl.textContent = t('checkoutGuardCompareCta');
@@ -658,8 +969,13 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
     typeof chrome.storage?.local?.get === 'function'
   ) {
     try {
-      const stored = await chrome.storage.local.get('checkoutGuardEnabled');
-      localCheckoutGuardEnabled = stored?.checkoutGuardEnabled !== false;
+      const stored: unknown = await chrome.storage.local.get(
+        'checkoutGuardEnabled'
+      );
+      if (isPlainRecord(stored)) {
+        localCheckoutGuardEnabled =
+          safeGetOwn(stored, 'checkoutGuardEnabled') !== false;
+      }
     } catch {
       // Fall through to service worker settings check
     }
@@ -685,33 +1001,49 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
   const generation = ++checkoutGeneration;
 
   try {
-    const response = (await chrome.runtime.sendMessage({
-      type: 'RATE_CHECKOUT_GUARD_LOOKUP',
-      pageUrl: currentUrl,
-      items,
-    })) as {
-      ok?: boolean;
-      enabled?: boolean;
-      stale?: boolean;
-      status?: number | null;
-      retryAfterSeconds?: number;
-      warnings?: CheckoutPriceTrapWarning[];
-    };
+    const response: unknown = await chrome.runtime.sendMessage(
+      buildRuntimePayload([
+        ['type', 'RATE_CHECKOUT_GUARD_LOOKUP'],
+        ['pageUrl', currentUrl],
+        ['items', items],
+      ])
+    );
 
-    if (generation !== checkoutGeneration || response?.stale === true) return;
-    if (!isCheckoutOrCartUrl(window.location.href)) {
+    if (generation !== checkoutGeneration) return;
+    if (!isPlainRecord(response)) {
+      lastCheckoutSignature = '';
       removeCheckoutGuardHost();
       return;
     }
-    if (response?.enabled === false) {
+    if (safeGetOwn(response, 'stale') === true) return;
+    if (!isCheckoutOrCartUrl(safeLocationHref())) {
+      removeCheckoutGuardHost();
+      return;
+    }
+    if (safeGetOwn(response, 'enabled') === false) {
       localCheckoutGuardEnabled = false;
       lastCheckoutSignature = '';
       removeCheckoutGuardHost();
       return;
     }
-    if (response?.ok === false) {
-      if (response.status === 429) {
-        rateLimitRetry.after(signature, response, () => {
+    const ok = safeGetOwn(response, 'ok');
+    const status = safeGetOwn(response, 'status');
+    const retryAfterSeconds = safeFiniteNumber(
+      safeGetOwn(response, 'retryAfterSeconds')
+    );
+    if (ok === false) {
+      if (status === 429) {
+        const retryMeta: {
+          ok?: boolean;
+          status?: number | null;
+          retryAfterSeconds?: number;
+        } = {};
+        setOwnProperty(retryMeta, 'ok', false);
+        setOwnProperty(retryMeta, 'status', 429);
+        if (retryAfterSeconds !== null) {
+          setOwnProperty(retryMeta, 'retryAfterSeconds', retryAfterSeconds);
+        }
+        rateLimitRetry.after(signature, retryMeta, () => {
           lastCheckoutSignature = '';
           void inspectCurrentPage();
         });
@@ -721,12 +1053,14 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       removeCheckoutGuardHost();
       return;
     }
-    if (
-      response?.ok &&
-      Array.isArray(response.warnings) &&
-      response.warnings.length > 0
-    ) {
-      renderShadowCheckoutGuardBanner(response.warnings, generation, signature);
+    const rawWarnings = safeGetOwn(response, 'warnings');
+    const safeWarnings = collectSafeCheckoutWarnings(rawWarnings);
+    if (ok === true && safeWarnings.length > 0) {
+      renderShadowCheckoutGuardBanner(
+        safeWarnings as unknown as readonly CheckoutPriceTrapWarning[],
+        generation,
+        signature
+      );
     } else {
       removeCheckoutGuardHost();
     }
@@ -739,30 +1073,26 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
 }
 
 function deferWhilePrerendering(): boolean {
-  const prerenderingDoc = document as Document & {
-    prerendering?: boolean;
-    addEventListener?: (
-      type: string,
-      listener: () => void,
-      options?: { once?: boolean }
-    ) => void;
-  };
-  if (prerenderingDoc.prerendering !== true) {
+  if (safeReadProp(document, 'prerendering') !== true) {
     return false;
   }
-  if (
-    !prerenderListenerAttached &&
-    typeof prerenderingDoc.addEventListener === 'function'
-  ) {
-    prerenderListenerAttached = true;
-    prerenderingDoc.addEventListener(
-      'prerenderingchange',
-      () => {
-        prerenderListenerAttached = false;
-        void inspectCurrentPage();
-      },
-      { once: true }
-    );
+  if (!prerenderListenerAttached) {
+    const addListener = safeReadProp(document, 'addEventListener');
+    if (typeof addListener === 'function') {
+      prerenderListenerAttached = true;
+      const opts = {} as { once: boolean };
+      setOwnProperty(opts, 'once', true);
+      safeCallMethod(
+        document,
+        'addEventListener',
+        'prerenderingchange',
+        () => {
+          prerenderListenerAttached = false;
+          void inspectCurrentPage();
+        },
+        opts
+      );
+    }
   }
   return true;
 }
@@ -771,7 +1101,7 @@ async function inspectCurrentPage(): Promise<void> {
   if (deferWhilePrerendering()) return;
   requestAnimationFrame(async () => {
     if (deferWhilePrerendering()) return;
-    const currentUrl = window.location.href;
+    const currentUrl = safeLocationHref();
     const isCheckoutRoute = isCheckoutOrCartUrl(currentUrl);
     const signal = isCheckoutRoute
       ? null
@@ -784,7 +1114,9 @@ async function inspectCurrentPage(): Promise<void> {
       rateLimitRetry.track('');
       removeTrustPillHost();
       if (shouldNotifyCleared) {
-        sendRuntimeMessageFireAndForget({ type: 'RATE_PRODUCT_CLEARED' });
+        sendRuntimeMessageFireAndForget(
+          buildRuntimePayload([['type', 'RATE_PRODUCT_CLEARED']])
+        );
       }
       if (isCheckoutRoute) {
         await inspectCheckoutCartPage(currentUrl);
@@ -810,34 +1142,61 @@ async function inspectCurrentPage(): Promise<void> {
     const generation = ++detectGeneration;
 
     try {
-      const response = (await chrome.runtime.sendMessage({
-        type: 'RATE_PRODUCT_DETECTED',
-        signal,
-      })) as {
-        ok?: boolean;
-        stale?: boolean;
-        data?: ExtensionLookupData | null;
-        status?: number | null;
-        retryAfterSeconds?: number;
-      };
+      const rawResponse: unknown = await chrome.runtime.sendMessage(
+        buildRuntimePayload([
+          ['type', 'RATE_PRODUCT_DETECTED'],
+          ['signal', signal],
+        ])
+      );
 
-      if (generation !== detectGeneration || response?.stale === true) return;
-      if (sanitizeProductUrl(window.location.href) !== signal.canonicalUrl) {
+      if (generation !== detectGeneration) return;
+      if (!isPlainRecord(rawResponse)) {
+        removeTrustPillHost();
+        return;
+      }
+      if (safeGetOwn(rawResponse, 'stale') === true) return;
+      if (sanitizeProductUrl(safeLocationHref()) !== signal.canonicalUrl) {
         void inspectCurrentPage();
         return;
       }
-      if (response?.ok === false && response.status === undefined) {
+      const ok = safeGetOwn(rawResponse, 'ok');
+      const status = safeGetOwn(rawResponse, 'status');
+      const retryAfterSeconds = safeFiniteNumber(
+        safeGetOwn(rawResponse, 'retryAfterSeconds')
+      );
+      if (ok === false && status === undefined) {
         lastProcessedSignature = '';
         hasDetectedProduct = false;
         removeTrustPillHost();
         return;
       }
+      const response: {
+        ok?: boolean;
+        status?: number | null;
+        retryAfterSeconds?: number;
+      } = {};
+      if (typeof ok === 'boolean') {
+        setOwnProperty(response, 'ok', ok);
+      }
+      if (typeof status === 'number' && Number.isFinite(status)) {
+        setOwnProperty(response, 'status', status);
+      } else if (status === null) {
+        setOwnProperty(response, 'status', null);
+      }
+      if (retryAfterSeconds !== null) {
+        setOwnProperty(response, 'retryAfterSeconds', retryAfterSeconds);
+      }
       rateLimitRetry.after(signature, response, () => {
         lastProcessedSignature = '';
         void inspectCurrentPage();
       });
-      if (response?.ok && response.data) {
-        renderShadowTrustPill(response.data, generation, signal.canonicalUrl);
+      const responseData = safeGetOwn(rawResponse, 'data');
+      if (ok === true && isPlainRecord(responseData)) {
+        renderShadowTrustPill(
+          responseData as unknown as ExtensionLookupData,
+          generation,
+          signal.canonicalUrl
+        );
       } else {
         // Nothing matched or the lookup failed: never leave the previous
         // product's pill on a single-page shop (DOS/Rate#1300).
@@ -897,19 +1256,18 @@ if (document.body) {
 
 if (typeof chrome !== 'undefined') {
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
-    if (areaName !== 'local') return;
-    if (
-      !Object.prototype.hasOwnProperty.call(changes, 'checkoutGuardEnabled')
-    ) {
+    if (areaName !== 'local' || !isPlainRecord(changes)) return;
+    const change = safeGetOwn(changes, 'checkoutGuardEnabled');
+    if (!isPlainRecord(change)) {
       return;
     }
-    const enabled = changes.checkoutGuardEnabled?.newValue !== false;
+    const enabled = safeGetOwn(change, 'newValue') !== false;
     localCheckoutGuardEnabled = enabled;
     if (!enabled) {
       ++checkoutGeneration;
       lastCheckoutSignature = '';
       removeCheckoutGuardHost();
-    } else if (isCheckoutOrCartUrl(window.location.href)) {
+    } else if (isCheckoutOrCartUrl(safeLocationHref())) {
       lastCheckoutSignature = '';
       dismissedCheckoutSignature = '';
       void inspectCurrentPage();
