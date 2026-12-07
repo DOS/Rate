@@ -133,6 +133,7 @@ async function main() {
       '/.well-known/api-catalog',
       '/api/mcp',
       '/api/v1/rate/openapi.json',
+      '/manifest.webmanifest',
     ];
     const expectedPrivateDisallow = [
       '/login',
@@ -155,6 +156,8 @@ async function main() {
       'Claude-SearchBot',
       'Claude-User',
       'PerplexityBot',
+      'Perplexity-User',
+      'MistralAI-User',
       'Google-Extended',
       'Applebot-Extended',
     ];
