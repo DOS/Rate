@@ -219,6 +219,9 @@ function resolveValidatedOrigin(request: Request): string {
   const boundedUrl =
     rawUrl.length > MAX_URL_LENGTH ? rawUrl.slice(0, MAX_URL_LENGTH) : rawUrl;
   const cleanUrl = sanitizeLoneSurrogates(boundedUrl);
+  if (CTRL_CHAR_RE.test(cleanUrl)) {
+    throw new Error('Invalid request URL');
+  }
   const url = new URL(cleanUrl);
   if (!ALLOWED_PROTOCOLS.has(url.protocol) || !url.host) {
     throw new Error('Unsupported request URL origin');
@@ -242,6 +245,9 @@ export async function GET(request: Request) {
     const serverOrigin = resolveValidatedOrigin(request);
     const spec = buildRateOpenApiSpec(serverOrigin);
     const safeSpec = sanitizeOpenApiValue(spec);
+    if (!isPlainRecord(safeSpec)) {
+      throw new Error('Invalid OpenAPI specification');
+    }
 
     return NextResponse.json(safeSpec, {
       status: 200,
