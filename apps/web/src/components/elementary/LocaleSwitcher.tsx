@@ -118,26 +118,39 @@ interface LocaleSwitcherProps {
 }
 
 const SUPPORTED_SWITCHER_LOCALES = new Set<string>(routing.locales);
+const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cs}]+/gu;
+
+const stripUnsafeText = (value: unknown): string =>
+  typeof value === 'string' ? value.replace(UNSAFE_TEXT_RE, '') : '';
 
 export function sanitizeSwitcherLocale(
   value: unknown,
   fallback: AppLocale = 'vi'
 ): AppLocale {
-  if (typeof value !== 'string') return fallback;
-  const cleaned = value
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
-  if (SUPPORTED_SWITCHER_LOCALES.has(cleaned)) {
-    return cleaned as AppLocale;
+  const safeFallback: AppLocale =
+    typeof fallback === 'string' && SUPPORTED_SWITCHER_LOCALES.has(fallback)
+      ? fallback
+      : 'vi';
+  const cleaned = stripUnsafeText(value).trim().toLowerCase();
+  return SUPPORTED_SWITCHER_LOCALES.has(cleaned)
+    ? (cleaned as AppLocale)
+    : safeFallback;
+}
+
+export function sanitizeSwitcherPathname(rawPathname: unknown): string {
+  const cleaned = stripUnsafeText(rawPathname).trim().slice(0, 1024);
+  if (
+    !cleaned.startsWith('/') ||
+    cleaned.startsWith('//') ||
+    cleaned.includes('\\')
+  ) {
+    return '/';
   }
-  return fallback;
+  return cleaned.split(/[?#]/, 1)[0] || '/';
 }
 
 export function sanitizeSwitcherQueryString(rawSearch: unknown): string {
-  if (typeof rawSearch !== 'string') return '';
-  const cleaned = rawSearch
-    .replace(/\p{Cc}+/gu, '')
+  const cleaned = stripUnsafeText(rawSearch)
     .trim()
     .replace(/^\?+/, '')
     .slice(0, 1024);
@@ -151,7 +164,9 @@ export function sanitizeSwitcherQueryString(rawSearch: unknown): string {
 
 export function getSwitcherShortCode(locale: string): string {
   const safe = sanitizeSwitcherLocale(locale, 'vi');
-  return localeConfig[safe]?.short ?? safe.toUpperCase();
+  return Object.hasOwn(localeConfig, safe)
+    ? localeConfig[safe]!.short
+    : safe.toUpperCase();
 }
 
 // Keep visible button text (e.g. "VI", "EN", "CS") inside aria-label without
@@ -161,8 +176,8 @@ export function formatSwitcherAriaLabel(
   selectLanguageLabel: string,
   shortCode: string
 ): string {
-  const base = selectLanguageLabel.replace(/\p{Cc}+/gu, '').trim();
-  const code = shortCode.replace(/\p{Cc}+/gu, '').trim();
+  const base = stripUnsafeText(selectLanguageLabel).trim();
+  const code = stripUnsafeText(shortCode).trim();
   if (!code) return base;
   if (!base) return code;
   return `${base}: ${code}`;
@@ -229,7 +244,7 @@ export function LocaleSwitcher({
         Home: 0,
         End: buttons.length - 1,
       };
-      if (event.key in moves) {
+      if (Object.hasOwn(moves, event.key)) {
         event.preventDefault();
         focusOption(menuRef.current, moves[event.key]!);
       }
@@ -256,28 +271,41 @@ export function LocaleSwitcher({
     const safeNextLocale = sanitizeSwitcherLocale(nextLocale, currentLocale);
     if (safeNextLocale === currentLocale) return;
 
-    if (typeof document !== 'undefined') {
-      document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
+    try {
+      if (typeof document !== 'undefined') {
+        document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
+      }
+    } catch {
+      // Ignore blocked cookie writes in restricted contexts.
     }
 
     // Read at click time: useSearchParams would make the switcher
     // client-only on cached pages, so it popped in after hydration and
     // shifted the navbar (DOS/Rate#515).
-    const queryParams = sanitizeSwitcherQueryString(window.location.search);
+    let rawSearch = '';
+    try {
+      rawSearch = typeof window !== 'undefined' ? window.location.search : '';
+    } catch {
+      rawSearch = '';
+    }
+    const safePath = sanitizeSwitcherPathname(pathname);
+    const queryParams = sanitizeSwitcherQueryString(rawSearch);
     startTransition(() => {
       router.replace(
-        queryParams.length > 0 ? `${pathname}?${queryParams}` : pathname,
+        queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath,
         { locale: safeNextLocale }
       );
       router.refresh();
     });
   };
 
-  const active = localeConfig[currentLocale] || {
-    label: currentLocale.toUpperCase(),
-    flag: '🌐',
-    short: currentLocale.toUpperCase(),
-  };
+  const active = Object.hasOwn(localeConfig, currentLocale)
+    ? localeConfig[currentLocale]!
+    : {
+        label: currentLocale.toUpperCase(),
+        flag: '🌐',
+        short: currentLocale.toUpperCase(),
+      };
 
   return (
     <div
@@ -332,11 +360,13 @@ export function LocaleSwitcher({
           className="absolute top-[calc(100%+6px)] right-0 left-auto z-[99999] m-[0px]! flex! min-w-[155px] list-none flex-col! gap-0.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px]! text-fg-primary shadow-[0_10px_25px_rgba(15,23,42,0.18)]"
         >
           {routing.locales.map((loc) => {
-            const item = localeConfig[loc] || {
-              label: loc.toUpperCase(),
-              flag: '🌐',
-              short: loc.toUpperCase(),
-            };
+            const item = Object.hasOwn(localeConfig, loc)
+              ? localeConfig[loc]!
+              : {
+                  label: loc.toUpperCase(),
+                  flag: '🌐',
+                  short: loc.toUpperCase(),
+                };
             const isSelected = loc === currentLocale;
             return (
               <li key={loc} className="block! w-full">
