@@ -264,9 +264,54 @@ function testRevokedProxyAndNonPlainObjects(): void {
     assert.equal(throwRes.success, false);
   }
 
-  // Union containing array branch must not throw on revoked proxy.
+  // Union containing array branch must not throw on revoked proxy (object, array, or function).
+  const revokedFn = makeRevokedProxy(() => 'fn');
   assert.equal(CustomFieldValueSchema.safeParse(revokedArr).success, false);
   assert.equal(CustomFieldValueSchema.safeParse(revokedObj).success, false);
+  assert.equal(CustomFieldValueSchema.safeParse(revokedFn).success, false);
+
+  // Nested revoked Proxy values in object fields, array elements, records, unions, and .catch() fields.
+  for (const nestedRevoked of [revokedObj, revokedArr, revokedFn]) {
+    assert.equal(SortSchema.safeParse({ field: nestedRevoked }).success, false);
+    assert.equal(
+      DesignSchema.safeParse({ colors: [nestedRevoked] }).success,
+      false
+    );
+    assert.equal(
+      BatterySchema.safeParse({ reverse_charging: nestedRevoked }).success,
+      false
+    );
+    assert.equal(
+      CustomFieldsSchema.safeParse({ cpu_cores: nestedRevoked }).success,
+      false
+    );
+    assert.equal(
+      CustomFieldValueSchema.safeParse([nestedRevoked]).success,
+      false
+    );
+    assert.equal(
+      MasterProductSchema.safeParse(
+        baseMasterProduct({ metadata: { nested: nestedRevoked } })
+      ).success,
+      false
+    );
+    assert.equal(
+      ScrapedReviewSchema.safeParse({
+        reviewId: 'r1',
+        author: 'Buyer',
+        authorKey: nestedRevoked,
+        ratingStar: 5,
+        comment: 'Great product',
+      }).success,
+      false
+    );
+    assert.equal(
+      ScrapedProductSchema.safeParse(
+        baseScrapedProduct({ historicalSoldDisplay: nestedRevoked })
+      ).success,
+      false
+    );
+  }
 }
 
 function testPrototypePollutionIsolation(): void {

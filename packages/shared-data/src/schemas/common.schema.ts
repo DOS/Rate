@@ -28,6 +28,21 @@ function safeIsArray(value: unknown): value is readonly unknown[] {
   }
 }
 
+function isRevokedProxy(value: unknown): boolean {
+  if (
+    value === null ||
+    (typeof value !== 'object' && typeof value !== 'function')
+  ) {
+    return false;
+  }
+  try {
+    Object.getPrototypeOf(value);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || safeIsArray(value)) {
     return false;
@@ -113,6 +128,10 @@ export function hardenObjectSchema<T extends z.ZodType>(
         payload.value = null;
         return origRun(payload, ctx);
       }
+      if (isRevokedProxy(val)) {
+        payload.value = null;
+        return origRun(payload, ctx);
+      }
       setOwnProperty(clean, key, val);
     }
     payload.value = clean;
@@ -167,6 +186,10 @@ export function hardenRecordSchema<T extends z.ZodType>(
       try {
         val = raw[key];
       } catch {
+        payload.value = null;
+        return origRun(payload, ctx);
+      }
+      if (isRevokedProxy(val)) {
         payload.value = null;
         return origRun(payload, ctx);
       }
@@ -233,6 +256,10 @@ export function hardenArraySchema<T extends z.ZodType>(
         payload.value = null;
         return origRun(payload, ctx);
       }
+      if (isRevokedProxy(item)) {
+        payload.value = null;
+        return origRun(payload, ctx);
+      }
       setOwnProperty(clean, i, item);
     }
     payload.value = clean;
@@ -257,13 +284,8 @@ export function hardenRevokedProxySchema<T extends z.ZodType>(schema: T): T {
   const internal = getZodInternal(schema);
   const origRun = internal.run.bind(internal);
   internal.run = (payload, ctx) => {
-    const raw = payload.value;
-    if (raw !== null && typeof raw === 'object') {
-      try {
-        Object.getPrototypeOf(raw);
-      } catch {
-        payload.value = null;
-      }
+    if (isRevokedProxy(payload.value)) {
+      payload.value = null;
     }
     return origRun(payload, ctx);
   };
