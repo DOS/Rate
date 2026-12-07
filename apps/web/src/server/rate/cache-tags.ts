@@ -33,30 +33,133 @@ const UNSAFE_CACHE_PARAM_KEYS = new Set([
   'hasownproperty',
 ]);
 const DEFAULT_RATE_DATA_CACHE_REVALIDATE_SEC = 300;
+const MAX_REVALIDATE_SEC = 31_536_000;
 const MAX_CACHE_KEY_PARTS = 100;
+const MAX_CACHE_KEY_PART_LENGTH = 256;
 const MAX_CACHE_TAGS = 100;
+const MAX_CACHE_TAG_LENGTH = 200;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function safeIsInstanceOf<T>(
+  value: unknown,
+  ctor: abstract new (...args: never[]) => T
+): value is T {
+  try {
+    return value instanceof ctor;
+  } catch {
+    return false;
+  }
+}
+
+function safeObjectKeys(target: object): string[] {
+  try {
+    return Object.keys(target);
+  } catch {
+    return [];
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function tryReadOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (isUnsafePrototypeKey(key)) return { ok: false };
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      return { ok: false };
+    }
+    return { ok: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  const read = tryReadOwnProp(record, key);
+  return read.ok ? read.value : undefined;
+}
+
+function hasLoneSurrogate(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeLoneSurrogates(str: string): string {
+  if (!hasLoneSurrogate(str)) return str;
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop lone low surrogate.
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function truncateUtf16Safe(str: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const lastCode = str.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
 }
 
 function denseArrayElements(value: unknown, maxItems: number): unknown[] {
-  if (!Array.isArray(value)) return [];
-  const limit = Math.min(value.length, maxItems);
+  if (!safeIsArray(value) || maxItems <= 0) return [];
+  const keys = safeObjectKeys(value);
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
-    if (Object.prototype.hasOwnProperty.call(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 0xffff_fffe) continue;
+    try {
+      out.push(value[idx]);
+    } catch {
+      // Skip throwing element getters or revoked proxies.
     }
   }
   return out;
@@ -68,17 +171,37 @@ function isUnsafePrototypeKey(value: string): boolean {
 
 function normalizeCacheTagToken(raw: string, maxLength: number): string {
   if (typeof raw !== 'string') return '';
-  const clean = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, maxLength);
+  const clean = truncateUtf16Safe(
+    sanitizeLoneSurrogates(raw.replace(/\p{Cc}+/gu, ''))
+      .trim()
+      .toLowerCase(),
+    maxLength
+  );
   if (!clean) return '';
   const segments = clean.split(':');
   if (segments.some((seg) => isUnsafePrototypeKey(seg))) {
     return '';
   }
   return clean;
+}
+
+function safeErrorMessage(err: unknown): string {
+  if (safeIsInstanceOf(err, Error)) {
+    try {
+      return typeof err.message === 'string' ? err.message : '';
+    } catch {
+      return '';
+    }
+  }
+  if (typeof err === 'string') return err;
+  if (
+    typeof err === 'number' ||
+    typeof err === 'boolean' ||
+    typeof err === 'bigint'
+  ) {
+    return String(err);
+  }
+  return '';
 }
 
 export function productCacheTag(slug: string): string {
@@ -118,16 +241,24 @@ export function canonicalizeCacheParams(
     typeof depth === 'number' && Number.isFinite(depth) && depth >= 0
       ? Math.trunc(depth)
       : 0;
-  const safeSeen = seen instanceof WeakSet ? seen : new WeakSet<object>();
+  const safeSeen = safeIsInstanceOf(seen, WeakSet)
+    ? seen
+    : new WeakSet<object>();
 
   if (value === null || value === undefined) {
     return safeDepth === 0 ? '{}' : 'null';
   }
   if (typeof value === 'string') {
-    return JSON.stringify(value.replace(/\p{Cc}+/gu, '').slice(0, 500));
+    return JSON.stringify(
+      truncateUtf16Safe(
+        sanitizeLoneSurrogates(value.replace(/\p{Cc}+/gu, '')),
+        500
+      )
+    );
   }
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+    if (!Number.isFinite(value)) return 'null';
+    return JSON.stringify(value === 0 ? 0 : value);
   }
   if (typeof value === 'bigint') {
     return JSON.stringify(value.toString());
@@ -138,21 +269,47 @@ export function canonicalizeCacheParams(
   if (typeof value !== 'object') {
     return 'null';
   }
-  if (safeSeen.has(value)) {
-    return '"[Circular]"';
+  try {
+    if (safeSeen.has(value)) {
+      return '"[Circular]"';
+    }
+  } catch {
+    return safeDepth === 0 ? '{}' : 'null';
   }
   if (safeDepth > 6) {
     return '"[MaxDepth]"';
   }
-  safeSeen.add(value);
   try {
-    if (Array.isArray(value)) {
-      const limit = Math.min(value.length, 100);
+    safeSeen.add(value);
+  } catch {
+    return safeDepth === 0 ? '{}' : 'null';
+  }
+  try {
+    if (safeIsArray(value)) {
+      let rawLen = 0;
+      try {
+        rawLen = value.length;
+      } catch {
+        rawLen = 0;
+      }
+      const limit =
+        typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0
+          ? Math.min(Math.trunc(rawLen), 100)
+          : 0;
+      const present = new Map<number, unknown>();
+      for (const key of safeObjectKeys(value)) {
+        if (!ARRAY_INDEX_RE.test(key)) continue;
+        const idx = Number(key);
+        if (!Number.isSafeInteger(idx) || idx < 0 || idx >= limit) continue;
+        try {
+          present.set(idx, value[idx]);
+        } catch {
+          // Skip throwing element getters or revoked proxies.
+        }
+      }
       const serializedItems: string[] = [];
       for (let i = 0; i < limit; i += 1) {
-        const item = Object.prototype.hasOwnProperty.call(value, i)
-          ? value[i]
-          : undefined;
+        const item = present.has(i) ? present.get(i) : undefined;
         serializedItems.push(
           canonicalizeCacheParams(item, safeDepth + 1, safeSeen)
         );
@@ -163,17 +320,13 @@ export function canonicalizeCacheParams(
       return safeDepth === 0 ? '{}' : 'null';
     }
     const entries: Array<[string, unknown]> = [];
-    for (const key of Object.keys(value)) {
-      if (
-        !Object.prototype.hasOwnProperty.call(value, key) ||
-        key.length > 128 ||
-        isUnsafePrototypeKey(key)
-      ) {
+    for (const key of safeObjectKeys(value)) {
+      if (key.length > 128 || isUnsafePrototypeKey(key)) {
         continue;
       }
-      const propValue = ownProp(value, key);
-      if (propValue !== undefined) {
-        entries.push([key, propValue]);
+      const read = tryReadOwnProp(value, key);
+      if (read.ok && read.value !== undefined) {
+        entries.push([sanitizeLoneSurrogates(key), read.value]);
       }
     }
     entries.sort(([keyA], [keyB]) => keyA.localeCompare(keyB));
@@ -185,14 +338,18 @@ export function canonicalizeCacheParams(
       )
       .join(',')}}`;
   } finally {
-    safeSeen.delete(value);
+    try {
+      safeSeen.delete(value);
+    } catch {
+      // Ignore revoked proxy cleanup errors.
+    }
   }
 }
 
 export function isSafeRevalidationPath(rawPath: string): boolean {
   if (typeof rawPath !== 'string') return false;
   const clean = rawPath.trim();
-  if (!clean || clean.length > 200) return false;
+  if (!clean || clean.length > 200 || hasLoneSurrogate(clean)) return false;
   if (!clean.startsWith('/') || clean.startsWith('//')) return false;
   if (clean.includes('\\') || /\p{Cc}/u.test(clean) || /[\s?#]/.test(clean)) {
     return false;
@@ -356,7 +513,10 @@ export function withRateDataCache<TArgs extends unknown[], TResult>(
   const safeKeyParts: string[] = [];
   for (const part of denseArrayElements(keyParts, MAX_CACHE_KEY_PARTS)) {
     if (typeof part !== 'string') continue;
-    const clean = part.replace(/\p{Cc}+/gu, '');
+    const clean = truncateUtf16Safe(
+      sanitizeLoneSurrogates(part.replace(/\p{Cc}+/gu, '')),
+      MAX_CACHE_KEY_PART_LENGTH
+    );
     if (isUnsafePrototypeKey(clean.trim())) continue;
     safeKeyParts.push(clean);
   }
@@ -368,15 +528,19 @@ export function withRateDataCache<TArgs extends unknown[], TResult>(
   const revalidate =
     typeof rawRevalidate === 'number' &&
     Number.isFinite(rawRevalidate) &&
-    rawRevalidate > 0
+    rawRevalidate > 0 &&
+    rawRevalidate <= MAX_REVALIDATE_SEC
       ? rawRevalidate
       : DEFAULT_RATE_DATA_CACHE_REVALIDATE_SEC;
 
   const rawTags = safeOptions ? ownProp(safeOptions, 'tags') : undefined;
   const safeTags: string[] = [];
   for (const tag of denseArrayElements(rawTags, MAX_CACHE_TAGS)) {
-    if (typeof tag !== 'string') continue;
-    const clean = tag.replace(/\p{Cc}+/gu, '').trim();
+    if (typeof tag !== 'string' || hasLoneSurrogate(tag)) continue;
+    const clean = truncateUtf16Safe(
+      tag.replace(/\p{Cc}+/gu, '').trim(),
+      MAX_CACHE_TAG_LENGTH
+    );
     if (!clean || clean.split(':').some((seg) => isUnsafePrototypeKey(seg))) {
       continue;
     }
@@ -392,7 +556,7 @@ export function withRateDataCache<TArgs extends unknown[], TResult>(
     try {
       return await cachedFn(...args);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = safeErrorMessage(err);
       if (
         msg.includes('incrementalCache') ||
         msg.includes('Invariant: incrementalCache missing') ||

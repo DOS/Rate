@@ -33,6 +33,8 @@ const UNSAFE_OBJECT_KEYS_LOWER = new Set(
 );
 const MAX_SIBLING_MASTERS = 200;
 const MAX_CACHE_TAGS = 250;
+const MAX_PROTO_CHAIN_HOPS = 16;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 function isUnsafeObjectKey(key: string): boolean {
   return (
@@ -41,35 +43,130 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function safeIsInstanceOf<T>(
+  value: unknown,
+  ctor: abstract new (...args: never[]) => T
+): value is T {
+  try {
+    return value instanceof ctor;
+  } catch {
+    return false;
+  }
+}
+
+function safeHasOwn(target: object, key: PropertyKey): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(target, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeObjectKeys(target: object): string[] {
+  try {
+    return Object.keys(target);
+  } catch {
+    return [];
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
   if (isUnsafeObjectKey(key)) return undefined;
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key)
+      ? record[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function hasLoneSurrogate(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeLoneSurrogates(str: string): string {
+  if (!hasLoneSurrogate(str)) return str;
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop lone low surrogate.
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function truncateUtf16Safe(str: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const lastCode = str.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
 }
 
 function denseArrayElements(value: unknown, maxItems?: number): unknown[] {
-  if (!Array.isArray(value)) return [];
-  const limit =
-    typeof maxItems === 'number' && maxItems >= 0
-      ? Math.min(value.length, maxItems)
-      : value.length;
+  if (!safeIsArray(value)) return [];
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.trunc(maxItems)
+      : MAX_CACHE_TAGS;
+  if (cap <= 0) return [];
+  const keys = safeObjectKeys(value);
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < keys.length && out.length < cap; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 0xffff_fffe) continue;
+    try {
+      out.push(value[idx]);
+    } catch {
+      // Skip throwing element getters or revoked proxies.
     }
   }
   return out;
@@ -84,33 +181,36 @@ function resolveObjectMethod<T extends AnyFn>(
   if (
     typeof value !== 'object' ||
     value === null ||
-    Array.isArray(value) ||
+    safeIsArray(value) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
   }
-  if (Object.prototype.hasOwnProperty.call(value, methodName)) {
-    const candidate = (value as Record<string, unknown>)[methodName];
-    return typeof candidate === 'function'
-      ? (candidate.bind(value) as T)
-      : null;
-  }
-  let cur: object | null = Object.getPrototypeOf(value);
-  while (cur && cur !== Object.prototype) {
-    const hasClassConstructor =
-      Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
-      typeof (cur as Record<string, unknown>).constructor === 'function' &&
-      (cur as Record<string, unknown>).constructor !== Object;
-    if (
-      hasClassConstructor &&
-      Object.prototype.hasOwnProperty.call(cur, methodName)
-    ) {
-      const candidate = (cur as Record<string, unknown>)[methodName];
+  try {
+    if (safeHasOwn(value, methodName)) {
+      const candidate = (value as Record<string, unknown>)[methodName];
       return typeof candidate === 'function'
         ? (candidate.bind(value) as T)
         : null;
     }
-    cur = Object.getPrototypeOf(cur);
+    let cur: object | null = Object.getPrototypeOf(value);
+    let hops = 0;
+    while (cur && cur !== Object.prototype && hops < MAX_PROTO_CHAIN_HOPS) {
+      hops += 1;
+      const hasClassConstructor =
+        safeHasOwn(cur, 'constructor') &&
+        typeof (cur as Record<string, unknown>).constructor === 'function' &&
+        (cur as Record<string, unknown>).constructor !== Object;
+      if (hasClassConstructor && safeHasOwn(cur, methodName)) {
+        const candidate = (cur as Record<string, unknown>)[methodName];
+        return typeof candidate === 'function'
+          ? (candidate.bind(value) as T)
+          : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -138,10 +238,7 @@ function resolveRateClient(
     const direct = extractClientMethods(rateClient);
     if (direct) return direct;
     if (isPlainRecord(rateClient)) {
-      const hasClientProp = Object.prototype.hasOwnProperty.call(
-        rateClient,
-        'client'
-      );
+      const hasClientProp = safeHasOwn(rateClient, 'client');
       const nested = hasClientProp
         ? ownProp(rateClient, 'client')
         : ownProp(rateClient, 'supabase');
@@ -152,7 +249,7 @@ function resolveRateClient(
     return null;
   }
   if (isPlainRecord(deps)) {
-    const hasClientProp = Object.prototype.hasOwnProperty.call(deps, 'client');
+    const hasClientProp = safeHasOwn(deps, 'client');
     const injected = hasClientProp
       ? ownProp(deps, 'client')
       : ownProp(deps, 'supabase');
@@ -223,7 +320,7 @@ function buildEqQuery(
 }
 
 async function resolveQueryResult(query: unknown): Promise<unknown> {
-  if (query instanceof Promise) return query;
+  if (safeIsInstanceOf(query, Promise)) return query;
   const thenFn = resolveObjectMethod<
     (
       onfulfilled: (value: unknown) => unknown,
@@ -271,7 +368,14 @@ async function queryList(
 function isSafeCacheTag(tag: unknown): tag is string {
   if (typeof tag !== 'string') return false;
   const clean = tag.trim();
-  if (!clean || clean.length > 200) return false;
+  if (
+    !clean ||
+    clean.length > 200 ||
+    hasLoneSurrogate(clean) ||
+    /[\s\p{Cc}]/u.test(clean)
+  ) {
+    return false;
+  }
   if (!clean.startsWith('rate:')) return false;
   const segments = clean.split(':');
   if (
@@ -305,7 +409,7 @@ function addMasterReviewsTag(tags: Set<string>, rawMasterId: unknown): string {
 
 function addProductTag(tags: Set<string>, rawSlug: unknown): void {
   if (typeof rawSlug !== 'string') return;
-  const clean = rawSlug.replace(/\p{Cc}+/gu, '').trim();
+  const clean = sanitizeLoneSurrogates(rawSlug.replace(/\p{Cc}+/gu, '')).trim();
   if (!clean) return;
   if (
     isUnsafeObjectKey(clean) ||
@@ -321,10 +425,10 @@ function addProductTag(tags: Set<string>, rawSlug: unknown): void {
 
 function normalizeRateLimitUserId(userId: unknown): string {
   if (typeof userId !== 'string') return '';
-  const cleaned = userId
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, 128);
+  const cleaned = truncateUtf16Safe(
+    sanitizeLoneSurrogates(userId.replace(/\p{Cc}+/gu, '')).trim(),
+    128
+  );
   if (!cleaned || isUnsafeObjectKey(cleaned)) return '';
   return cleaned;
 }
