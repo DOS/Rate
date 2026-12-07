@@ -3371,6 +3371,7 @@ function setOwnProperty<T extends object>(
   key: PropertyKey,
   value: unknown
 ): void {
+  if (typeof key === 'string' && UNSAFE_KEYS.has(key)) return;
   const desc = Object.create(null) as PropertyDescriptor;
   desc.value = value;
   desc.writable = true;
@@ -3383,18 +3384,39 @@ function appendItem<T>(list: T[], item: T): void {
   setOwnProperty(list, list.length, item);
 }
 
+const MAX_CUSTOM_FIELD_ABS_NUMBER = 1e15;
+const MAX_DISPLAY_ARRAY_ITEMS = 256;
+const MAX_ORDER_KEYS = 1024;
+
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
 function safeFiniteNumber(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Math.abs(value) > MAX_CUSTOM_FIELD_ABS_NUMBER
+  ) {
+    return null;
+  }
   return normalizeZero(value);
 }
 
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
 function safeNormalizeLocale(locale: unknown): RateLocale {
@@ -3568,9 +3590,10 @@ const MAX_DISPLAY_REGEX_INPUT_LEN = 500;
 
 function normalizeLookupToken(raw: string): string {
   return trimOuterChars(
-    sanitizeLoneSurrogates(raw)
-      .trim()
-      .slice(0, MAX_DISPLAY_REGEX_INPUT_LEN)
+    truncateUtf16Safe(
+      sanitizeLoneSurrogates(raw).trim(),
+      MAX_DISPLAY_REGEX_INPUT_LEN
+    )
       .normalize('NFKD')
       .replace(DIACRITICS_GLOBAL_RE, '')
       .replace(VI_D_LOWER_GLOBAL_RE, 'd')
@@ -3719,10 +3742,7 @@ function detectRawStringLang(
   text: string,
   pageLocale: RateLocale
 ): 'en' | 'vi' | undefined {
-  const bounded =
-    text.length > MAX_DISPLAY_REGEX_INPUT_LEN
-      ? text.slice(0, MAX_DISPLAY_REGEX_INPUT_LEN)
-      : text;
+  const bounded = truncateUtf16Safe(text, MAX_DISPLAY_REGEX_INPUT_LEN);
   if (isVietnamese(bounded)) {
     return pageLocale === 'vi' ? undefined : 'vi';
   }
@@ -3747,7 +3767,7 @@ function detectRawStringLang(
  */
 export function humanizeCustomFieldKey(key: string): string {
   if (typeof key !== 'string') return '';
-  const clean = sanitizeLoneSurrogates(key);
+  const clean = truncateUtf16Safe(sanitizeLoneSurrogates(key), 256);
   const rawParts = clean.split('_');
   const formatted: string[] = [];
   for (let i = 0; i < rawParts.length; i += 1) {
@@ -3758,7 +3778,12 @@ export function humanizeCustomFieldKey(key: string): string {
     } else if (UPPERCASE_KEY_TOKENS.has(part)) {
       appendItem(formatted, part.toUpperCase());
     } else if (formatted.length === 0) {
-      appendItem(formatted, part.charAt(0).toUpperCase() + part.slice(1));
+      const firstCp = part.codePointAt(0);
+      const firstLen = firstCp !== undefined && firstCp > 0xffff ? 2 : 1;
+      appendItem(
+        formatted,
+        part.slice(0, firstLen).toUpperCase() + part.slice(firstLen)
+      );
     } else {
       appendItem(formatted, part);
     }
@@ -3820,14 +3845,20 @@ export function orderCustomFieldKeys(
   const seen = new Set<string>();
   const unique: string[] = [];
   if (safeIsArray(keys)) {
+    let scanned = 0;
     forEachOwnArrayItem(keys, (item) => {
+      if (scanned >= MAX_ORDER_KEYS) return false;
+      scanned += 1;
       collectOrderKey(item, seen, unique);
     });
   } else if (keys !== null && typeof keys === 'object') {
     try {
       const iterFn = (keys as Partial<Iterable<unknown>>)[Symbol.iterator];
       if (typeof iterFn === 'function') {
+        let scanned = 0;
         for (const item of keys) {
+          if (scanned >= MAX_ORDER_KEYS) break;
+          scanned += 1;
           collectOrderKey(item, seen, unique);
         }
       }
@@ -3868,8 +3899,7 @@ function parseFiniteNumericValue(value: CustomFieldValue): number | null {
     }
     const normalized = trimmed.replace(',', '.');
     if (FINITE_DECIMAL_RE.test(normalized)) {
-      const parsed = Number(normalized);
-      return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+      return safeFiniteNumber(Number(normalized));
     }
   }
   return null;
@@ -3885,8 +3915,7 @@ function parseEnergyRatingNumber(
   if (regexSafeStr !== null) {
     const m = ENERGY_RATING_RE.exec(regexSafeStr);
     if (m?.[1]) {
-      const parsed = Number(m[1].replace(',', '.'));
-      return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+      return safeFiniteNumber(Number(m[1].replace(',', '.')));
     }
   }
   return null;
@@ -3898,13 +3927,13 @@ function formatTenorUnitMatch(
   unitFn: (n: number | null, loc: RateLocale) => string
 ): string | null {
   if (!match?.[1]) return null;
-  const start = Number(match[1].replace(',', '.'));
-  const end = match[2] ? Number(match[2].replace(',', '.')) : null;
-  if (!Number.isFinite(start) || (end !== null && !Number.isFinite(end))) {
+  const safeStart = safeFiniteNumber(Number(match[1].replace(',', '.')));
+  const safeEnd = match[2]
+    ? safeFiniteNumber(Number(match[2].replace(',', '.')))
+    : null;
+  if (safeStart === null || (match[2] !== undefined && safeEnd === null)) {
     return null;
   }
-  const safeStart = normalizeZero(start);
-  const safeEnd = end !== null ? normalizeZero(end) : null;
   const sep = locale === 'cs' ? NBSP : ' ';
   const numText =
     safeEnd !== null
@@ -4069,13 +4098,16 @@ function formatCustomFieldValue(
     if (regexSafeStr !== null) {
       const rangeMatch = AGE_MONTHS_RANGE_RE.exec(regexSafeStr);
       if (rangeMatch?.[1]) {
-        const start = Number(rangeMatch[1].replace(',', '.'));
-        const end = rangeMatch[2]
-          ? Number(rangeMatch[2].replace(',', '.'))
+        const safeStart = safeFiniteNumber(
+          Number(rangeMatch[1].replace(',', '.'))
+        );
+        const safeEnd = rangeMatch[2]
+          ? safeFiniteNumber(Number(rangeMatch[2].replace(',', '.')))
           : null;
-        if (Number.isFinite(start) && (end === null || Number.isFinite(end))) {
-          const safeStart = normalizeZero(start);
-          const safeEnd = end !== null ? normalizeZero(end) : null;
+        if (
+          safeStart !== null &&
+          (rangeMatch[2] === undefined || safeEnd !== null)
+        ) {
           const isPlus = Boolean(rangeMatch[3]);
           const sep = locale === 'cs' ? NBSP : ' ';
           const rangeText =
@@ -4091,9 +4123,10 @@ function formatCustomFieldValue(
       }
       const singleMatch = AGE_MONTHS_SINGLE_RE.exec(regexSafeStr);
       if (singleMatch?.[1]) {
-        const singleNum = Number(singleMatch[1].replace(',', '.'));
-        if (Number.isFinite(singleNum)) {
-          const safeSingle = normalizeZero(singleNum);
+        const safeSingle = safeFiniteNumber(
+          Number(singleMatch[1].replace(',', '.'))
+        );
+        if (safeSingle !== null) {
           const sep = locale === 'cs' ? NBSP : ' ';
           return createFormattedValue(
             `${formatLocaleNumber(safeSingle, locale)}${sep}${formatMonthsUnit(safeSingle, locale)}`
@@ -4167,7 +4200,11 @@ function formatCustomFieldValue(
       // only rewrite when at least one part matched the enum dictionary.
       const splitParts = trimmedStr.split(ENUM_SPLIT_RE);
       const parts: string[] = [];
-      for (let i = 0; i < splitParts.length; i += 1) {
+      for (
+        let i = 0;
+        i < splitParts.length && parts.length < MAX_DISPLAY_ARRAY_ITEMS;
+        i += 1
+      ) {
         const p = splitParts[i]!.trim();
         if (p) appendItem(parts, p);
       }
@@ -4190,6 +4227,7 @@ function formatCustomFieldValue(
     if (safeIsArray(raw)) {
       const resolvedParts: EnumPart[] = [];
       forEachOwnArrayItem(raw, (item) => {
+        if (resolvedParts.length >= MAX_DISPLAY_ARRAY_ITEMS) return false;
         if (typeof item !== 'string') return;
         const cleanItem = sanitizeLoneSurrogates(item).trim();
         if (!cleanItem) return;
@@ -4203,6 +4241,7 @@ function formatCustomFieldValue(
   if (safeIsArray(raw)) {
     const items: string[] = [];
     forEachOwnArrayItem(raw, (item) => {
+      if (items.length >= MAX_DISPLAY_ARRAY_ITEMS) return false;
       if (typeof item !== 'string') return;
       const cleanItem = sanitizeLoneSurrogates(item).trim();
       if (!cleanItem) return;

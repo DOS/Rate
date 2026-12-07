@@ -27,6 +27,8 @@ const HAS_LONE_SURROGATE_RE =
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_WHITESPACE_OR_CONTROL_RE = /[\s\p{Cc}]/u;
+const MAX_SAFE_REVIEW_COUNT = Math.floor(Number.MAX_SAFE_INTEGER / 4);
+const MAX_TRUST_REVIEW_POINTS = 256;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -127,6 +129,17 @@ function sanitizeLoneSurrogates(value: string): string {
   return HAS_LONE_SURROGATE_RE.test(value)
     ? value.replace(LONE_SURROGATE_RE, '')
     : value;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
 function safeString(value: unknown): string {
@@ -325,9 +338,16 @@ export function computeReviewStarCounts(
 
 function readSafeStarCount(record: unknown, key: string): number {
   const raw = safeOwnProp(record, key);
-  return typeof raw === 'number' && Number.isFinite(raw)
-    ? normalizeZero(raw)
-    : 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return normalizeZero(
+    Math.max(-MAX_SAFE_REVIEW_COUNT, Math.min(MAX_SAFE_REVIEW_COUNT, raw))
+  );
+}
+
+function safeSumStarCount(baseVal: number, deltaVal: number): number {
+  const sum = baseVal + deltaVal;
+  if (!Number.isFinite(sum) || sum <= 0) return 0;
+  return normalizeZero(Math.min(MAX_SAFE_REVIEW_COUNT, sum));
 }
 
 export function addReviewStarCounts(
@@ -335,26 +355,29 @@ export function addReviewStarCounts(
   delta: ReviewStarCounts
 ): ReviewStarCounts {
   return {
-    1: normalizeZero(
-      Math.max(0, readSafeStarCount(base, '1') + readSafeStarCount(delta, '1'))
+    1: safeSumStarCount(
+      readSafeStarCount(base, '1'),
+      readSafeStarCount(delta, '1')
     ),
-    2: normalizeZero(
-      Math.max(0, readSafeStarCount(base, '2') + readSafeStarCount(delta, '2'))
+    2: safeSumStarCount(
+      readSafeStarCount(base, '2'),
+      readSafeStarCount(delta, '2')
     ),
-    3: normalizeZero(
-      Math.max(0, readSafeStarCount(base, '3') + readSafeStarCount(delta, '3'))
+    3: safeSumStarCount(
+      readSafeStarCount(base, '3'),
+      readSafeStarCount(delta, '3')
     ),
-    4: normalizeZero(
-      Math.max(0, readSafeStarCount(base, '4') + readSafeStarCount(delta, '4'))
+    4: safeSumStarCount(
+      readSafeStarCount(base, '4'),
+      readSafeStarCount(delta, '4')
     ),
-    5: normalizeZero(
-      Math.max(0, readSafeStarCount(base, '5') + readSafeStarCount(delta, '5'))
+    5: safeSumStarCount(
+      readSafeStarCount(base, '5'),
+      readSafeStarCount(delta, '5')
     ),
-    total: normalizeZero(
-      Math.max(
-        0,
-        readSafeStarCount(base, 'total') + readSafeStarCount(delta, 'total')
-      )
+    total: safeSumStarCount(
+      readSafeStarCount(base, 'total'),
+      readSafeStarCount(delta, 'total')
     ),
   };
 }
@@ -377,7 +400,16 @@ export const REVIEW_IMAGE_HOST_ALLOWLIST: readonly string[] = [
 
 /** True when `host` (lowercase hostname) is an allowlisted review-photo host. */
 export function isAllowedReviewImageHost(host: string): boolean {
-  if (typeof host !== 'string' || !host || HAS_LONE_SURROGATE_RE.test(host)) {
+  if (
+    typeof host !== 'string' ||
+    !host ||
+    host.length > 255 ||
+    HAS_LONE_SURROGATE_RE.test(host) ||
+    HAS_WHITESPACE_OR_CONTROL_RE.test(host) ||
+    host.startsWith('.') ||
+    host.endsWith('.') ||
+    host.includes('..')
+  ) {
     return false;
   }
   for (let i = 0; i < REVIEW_IMAGE_HOST_ALLOWLIST.length; i += 1) {
@@ -624,13 +656,14 @@ export function evaluateReviewTrustAssessment(
   const safeVerdictText =
     typeof rawVerdictText === 'string'
       ? sanitizeLoneSurrogates(rawVerdictText)
-      : rawVerdictText;
+      : undefined;
   let safePoints: unknown[] | undefined;
   if (isPlainRecord(reviewText)) {
     const rawPoints = safeOwnProp(reviewText, 'points');
     if (safeIsArray(rawPoints)) {
       const collected: unknown[] = [];
       forEachDenseArrayItem(rawPoints, (pt) => {
+        if (collected.length >= MAX_TRUST_REVIEW_POINTS) return false;
         if (typeof pt === 'string') {
           appendItem(collected, sanitizeLoneSurrogates(pt));
         } else if (isPlainRecord(pt)) {
@@ -1245,11 +1278,10 @@ export interface RawMerchantSafeRow {
 }
 
 export function getCategoryRouteHref(slug: string): string {
-  const safeSlug = safeString(slug)
-    .replace(CONTROL_CHARS_RE, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 128);
+  const safeSlug = truncateUtf16Safe(
+    safeString(slug).replace(CONTROL_CHARS_RE, '').trim().toLowerCase(),
+    128
+  );
   if (!safeSlug) {
     return '/smartphones';
   }
@@ -1477,7 +1509,14 @@ export function sizedStoreImageUrl(
   } catch {
     return cleanUrl;
   }
-  if (parsed.protocol !== 'https:') return cleanUrl;
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    (parsed.port !== '' && parsed.port !== '443')
+  ) {
+    return cleanUrl;
+  }
   if (parsed.hostname === 'cdn2.fptshop.com.vn') {
     // Only the plain form `/unsafe/[WxH/][filters:.../]image` is rewritten.
     // Other Thumbor options (fit-in, smart, trim, crop, align, meta) would be
@@ -1526,7 +1565,17 @@ export function storeImageSrcSet(
   let host: string;
   let path: string;
   try {
-    ({ hostname: host, pathname: path } = new URL(url));
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      (parsed.port !== '' && parsed.port !== '443')
+    ) {
+      return null;
+    }
+    host = parsed.hostname;
+    path = parsed.pathname;
   } catch {
     return null;
   }
@@ -2144,11 +2193,13 @@ function normalizeCanonicalCategoryHint(
   hint: unknown
 ): CanonicalCategorySlug | null {
   if (typeof hint !== 'string') return null;
-  const cleaned = sanitizeLoneSurrogates(hint)
-    .replace(CONTROL_CHARS_RE, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 64);
+  const cleaned = truncateUtf16Safe(
+    sanitizeLoneSurrogates(hint)
+      .replace(CONTROL_CHARS_RE, '')
+      .trim()
+      .toLowerCase(),
+    64
+  );
   return isCanonicalCategorySlug(cleaned) ? cleaned : null;
 }
 
@@ -2519,11 +2570,14 @@ export function getMasterProductHref(
     >[0],
     categorySlugById
   );
-  const rawSlug = trimOuterSlashes(
-    safeString(safeOwnProp(safeProduct, 'slug'))
-      .replace(CONTROL_CHARS_RE, '')
-      .trim()
-  ).slice(0, 256);
+  const rawSlug = truncateUtf16Safe(
+    trimOuterSlashes(
+      safeString(safeOwnProp(safeProduct, 'slug'))
+        .replace(CONTROL_CHARS_RE, '')
+        .trim()
+    ),
+    256
+  );
   const safeSlug =
     VALID_MASTER_SLUG_RE.test(rawSlug) &&
     !rawSlug.endsWith('.') &&
@@ -2584,6 +2638,17 @@ export interface MerchantListFilterParams {
   nameContains?: string;
 }
 
+function clampSafeReviewCount(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return normalizeZero(Math.min(MAX_SAFE_REVIEW_COUNT, Math.round(value)));
+}
+
+function clampRatioCount(totalReviews: number, ratio: number): number {
+  if (!Number.isFinite(ratio) || ratio <= 0 || totalReviews <= 0) return 0;
+  const clampedRatio = Math.min(1, ratio);
+  return clampSafeReviewCount(totalReviews * clampedRatio);
+}
+
 function parseMerchantRiskBreakdownCandidate(
   raw: unknown
 ): MerchantRiskBreakdown | null {
@@ -2598,46 +2663,41 @@ function parseMerchantRiskBreakdownCandidate(
   ) {
     return null;
   }
-  const totalReviews = normalizeZero(Math.round(rawTotal));
+  const totalReviews = clampSafeReviewCount(rawTotal);
   const rawSeedingCount = safeOwnProp(raw, 'seeding_fake_count');
   const rawSeedingRatio = safeOwnProp(raw, 'seeding_ratio');
   const seedingFakeCount =
     typeof rawSeedingCount === 'number' && Number.isFinite(rawSeedingCount)
-      ? normalizeZero(Math.max(0, Math.round(rawSeedingCount)))
+      ? clampSafeReviewCount(rawSeedingCount)
       : typeof rawSeedingRatio === 'number' && Number.isFinite(rawSeedingRatio)
-        ? normalizeZero(Math.max(0, Math.round(totalReviews * rawSeedingRatio)))
+        ? clampRatioCount(totalReviews, rawSeedingRatio)
         : 0;
   const rawCoinCount = safeOwnProp(raw, 'coin_spam_count');
   const rawCoinRatio = safeOwnProp(raw, 'coin_spam_ratio');
   const coinSpamCount =
     typeof rawCoinCount === 'number' && Number.isFinite(rawCoinCount)
-      ? normalizeZero(Math.max(0, Math.round(rawCoinCount)))
+      ? clampSafeReviewCount(rawCoinCount)
       : typeof rawCoinRatio === 'number' && Number.isFinite(rawCoinRatio)
-        ? normalizeZero(Math.max(0, Math.round(totalReviews * rawCoinRatio)))
+        ? clampRatioCount(totalReviews, rawCoinRatio)
         : 0;
   const rawSabotageCount = safeOwnProp(raw, 'sabotage_or_bombing_count');
   const rawSabotageRatio = safeOwnProp(raw, 'sabotage_ratio');
   const sabotageOrBombingCount =
     typeof rawSabotageCount === 'number' && Number.isFinite(rawSabotageCount)
-      ? normalizeZero(Math.max(0, Math.round(rawSabotageCount)))
+      ? clampSafeReviewCount(rawSabotageCount)
       : typeof rawSabotageRatio === 'number' &&
           Number.isFinite(rawSabotageRatio)
-        ? normalizeZero(
-            Math.max(0, Math.round(totalReviews * rawSabotageRatio))
-          )
+        ? clampRatioCount(totalReviews, rawSabotageRatio)
         : 0;
   const rawAuthenticCount = safeOwnProp(raw, 'authentic_count');
   const authenticCount =
     typeof rawAuthenticCount === 'number' && Number.isFinite(rawAuthenticCount)
-      ? normalizeZero(Math.max(0, Math.round(rawAuthenticCount)))
-      : normalizeZero(
-          Math.max(
-            0,
-            totalReviews -
-              seedingFakeCount -
-              coinSpamCount -
-              sabotageOrBombingCount
-          )
+      ? clampSafeReviewCount(rawAuthenticCount)
+      : clampSafeReviewCount(
+          totalReviews -
+            seedingFakeCount -
+            coinSpamCount -
+            sabotageOrBombingCount
         );
   const flaggedTotal =
     coinSpamCount + seedingFakeCount + sabotageOrBombingCount;
@@ -2652,7 +2712,15 @@ function parseMerchantRiskBreakdownCandidate(
           )
         )
       : totalReviews > 0
-        ? normalizeZero(Math.round((flaggedTotal / totalReviews) * 1000) / 10)
+        ? normalizeZero(
+            Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round((flaggedTotal / totalReviews) * 1000) / 10
+              )
+            )
+          )
         : 0;
 
   return {
@@ -2713,12 +2781,10 @@ export function filterAndSortMerchants(
   const safeParams = isPlainRecord(params) ? params : null;
 
   const rawQ = safeOwnProp(safeParams, 'q');
-  const cleanQ = safeString(rawQ)
-    .replace(CONTROL_CHARS_RE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200)
-    .toLowerCase();
+  const cleanQ = truncateUtf16Safe(
+    safeString(rawQ).replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim(),
+    200
+  ).toLowerCase();
 
   if (cleanQ) {
     const filtered: MerchantSummary[] = [];
@@ -2882,6 +2948,14 @@ export interface ParsedEcommerceUrl {
 }
 
 function isDomainOrSubdomain(host: string, domain: string): boolean {
+  if (
+    !host ||
+    host.startsWith('.') ||
+    host.endsWith('.') ||
+    host.includes('..')
+  ) {
+    return false;
+  }
   return host === domain || host.endsWith(`.${domain}`);
 }
 
@@ -3438,7 +3512,12 @@ function extractValidRetailItemSlug(
     if (segments.length > 1 && !isDirectRoutePrefix) {
       const lastClean = lastRaw.replace(/\.html?$/i, '');
       if (!lastClean) return null;
-      const rawKey = [...segments.slice(0, -1), lastClean].join('/');
+      const keyParts: string[] = [];
+      for (let i = 0; i < segments.length - 1; i += 1) {
+        appendItem(keyParts, segments[i]!);
+      }
+      appendItem(keyParts, lastClean);
+      const rawKey = keyParts.join('/');
       const rawKeyLower = rawKey.toLowerCase();
       if (
         rawKey.length < 3 ||
@@ -3522,10 +3601,10 @@ function toPositiveNumericId(
 }
 
 export function parseEcommerceUrlOrQuery(raw: string): ParsedEcommerceUrl {
-  const trimmed = safeString(raw)
-    .replace(CONTROL_CHARS_RE, '')
-    .trim()
-    .slice(0, 2048);
+  const trimmed = truncateUtf16Safe(
+    safeString(raw).replace(CONTROL_CHARS_RE, '').trim(),
+    2048
+  );
   const hasHttpProtocol = HTTP_PROTOCOL_RE.test(trimmed);
   const hasKnownDomainToken = KNOWN_ECOMMERCE_DOMAIN_TOKEN_REGEX.test(trimmed);
   const isUrl = hasHttpProtocol || hasKnownDomainToken;
@@ -3914,7 +3993,21 @@ export function extractProductKeywordFromUrl(rawUrl?: string | null): string {
     const parsed = new URL(
       hasHttpProtocol ? trimmed : `https://${trimmed.replace(/^\/+/, '')}`
     );
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    const parsedHostLower = parsed.hostname.toLowerCase();
+    const isLoopback =
+      parsedHostLower === 'localhost' || parsedHostLower === '127.0.0.1';
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      Boolean(parsed.username || parsed.password) ||
+      !parsedHostLower ||
+      parsedHostLower.startsWith('.') ||
+      parsedHostLower.endsWith('.') ||
+      parsedHostLower.includes('..') ||
+      (!isLoopback &&
+        parsed.port !== '' &&
+        parsed.port !== '80' &&
+        parsed.port !== '443')
+    ) {
       return '';
     }
     let decodedPathname = parsed.pathname;
@@ -3926,7 +4019,6 @@ export function extractProductKeywordFromUrl(rawUrl?: string | null): string {
       decodedPathname = sanitizeLoneSurrogates(parsed.pathname);
     }
 
-    const parsedHostLower = parsed.hostname.toLowerCase();
     const rawSegments = decodedPathname
       .split('/')
       .map((s) => s.trim())
