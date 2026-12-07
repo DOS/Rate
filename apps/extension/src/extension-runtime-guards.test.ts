@@ -50,6 +50,42 @@ import {
   resolvePillTheme,
   verdictTexts,
 } from './verdict-display.js';
+import {
+  DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
+  LookupCooldown,
+  RateLimitRetry,
+  cooldownSecondsLeft,
+  parseRetryAfterSeconds,
+  rateLimitedUntilMs,
+} from './rate-limit.js';
+import {
+  applyDocumentMessages,
+  contentLangAttr,
+  contentTextHtml,
+  escapeHtml,
+  formatCatalogueEntry,
+  isForeignVietnamese,
+  isVietnameseText,
+  resolveExtensionMasterDisplayName,
+  t,
+  tHtml,
+} from './i18n.js';
+import {
+  buildSvgSparkline,
+  cheapestBuyableOfferId,
+  classifyLookupFailure,
+  extractLivePricesFromWatchlistResponse,
+  orderOffersForPanel,
+  renderActionRowsHtml,
+  renderLookupErrorHtml,
+  renderOffersCardHtml,
+  renderPinAlertButtonHtml,
+  renderPinnedAlertsCardHtml,
+  renderReviewCardHtml,
+  renderVariantPickerHtml,
+  sanitizePinnedAlerts,
+  sortMerchantTrustFeed,
+} from './sidepanel/panel-view.js';
 import type {
   ExtensionLookupData,
   ExtractedCartLineItem,
@@ -843,13 +879,649 @@ function testVerdictDisplayGuards(): void {
   assert.equal(/[\u2013\u2014]/.test(ownSource), false);
 }
 
+async function testRateLimitGuards(): Promise<void> {
+  const revokedObj = makeRevokedProxy({});
+  const now = Date.parse('2026-10-30T10:00:00Z');
+
+  // 1. parseRetryAfterSeconds: non-safe-integer, -0, negative, NaN, Infinity, control chars, revoked/throwing options
+  for (const badNow of [
+    -1,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    assert.equal(
+      parseRetryAfterSeconds('Fri, 30 Oct 2026 10:01:30 GMT', badNow),
+      null
+    );
+  }
+
+  const zeroWithNegZeroOpts = parseRetryAfterSeconds('0', now, {
+    minSeconds: -0,
+    maxSeconds: -0,
+    maxLength: -0,
+  });
+  assert.equal(zeroWithNegZeroOpts, null);
+
+  const pastDateNegZeroMin = parseRetryAfterSeconds(
+    'Fri, 30 Oct 2026 09:59:59 GMT',
+    now,
+    { minSeconds: -0, maxSeconds: 600 }
+  );
+  assert.equal(pastDateNegZeroMin, 0);
+  assert.equal(Object.is(pastDateNegZeroMin, -0), false);
+
+  const deltaWithNegZeroMin = parseRetryAfterSeconds('0', now, {
+    minSeconds: -0,
+    maxSeconds: 600,
+  });
+  assert.equal(deltaWithNegZeroMin, 0);
+  assert.equal(Object.is(deltaWithNegZeroMin, -0), false);
+
+  // Invalid numeric options fall back to defaults cleanly
+  assert.equal(
+    parseRetryAfterSeconds('60', now, {
+      minSeconds: Number.MAX_SAFE_INTEGER + 1,
+      maxSeconds: -5,
+      maxLength: NaN,
+    }),
+    60
+  );
+  assert.equal(
+    parseRetryAfterSeconds('60', now, revokedObj as unknown as never),
+    60
+  );
+  assert.equal(
+    parseRetryAfterSeconds(
+      '60',
+      now,
+      makeThrowingObject([
+        'minSeconds',
+        'maxSeconds',
+        'maxLength',
+      ]) as unknown as never
+    ),
+    60
+  );
+
+  // Control chars in Retry-After header are rejected
+  assert.equal(parseRetryAfterSeconds('60\u0000', now), null);
+  assert.equal(
+    parseRetryAfterSeconds('Fri, 30 Oct 2026 10:01:30 GMT\u0007', now),
+    null
+  );
+
+  // 2. rateLimitedUntilMs: non-safe-integer, negative, NaN, Infinity, -0, and overflow timestamps
+  for (const badNow of [
+    -1,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    assert.equal(rateLimitedUntilMs('60', badNow), 0);
+  }
+  const fromNegZeroNow = rateLimitedUntilMs('0', -0);
+  assert.equal(fromNegZeroNow, 0);
+  assert.equal(Object.is(fromNegZeroNow, -0), false);
+
+  const overflowUntil = rateLimitedUntilMs(
+    '60',
+    Number.MAX_SAFE_INTEGER - 1000
+  );
+  assert.equal(overflowUntil, Number.MAX_SAFE_INTEGER);
+  assert.equal(Number.isSafeInteger(overflowUntil), true);
+
+  // 3. cooldownSecondsLeft: non-safe-integer, -0, negative, NaN, Infinity, past timestamps
+  for (const badTs of [
+    -1,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    '60000',
+    revokedObj,
+  ]) {
+    const leftA = cooldownSecondsLeft(badTs, now);
+    assert.equal(leftA, 0);
+    assert.equal(Object.is(leftA, -0), false);
+    const leftB = cooldownSecondsLeft(now + 10_000, badTs as unknown as number);
+    assert.equal(leftB, 0);
+    assert.equal(Object.is(leftB, -0), false);
+  }
+  const justPassed = cooldownSecondsLeft(now - 500, now);
+  assert.equal(justPassed, 0);
+  assert.equal(Object.is(justPassed, -0), false);
+
+  // 4. RateLimitRetry: revoked proxy, throwing getters, non-safe-integer / -0 / negative / NaN budgets
+  const retryWithBadTimers = new RateLimitRetry(revokedObj as unknown as never);
+  retryWithBadTimers.track('sig-1');
+  assert.equal(
+    retryWithBadTimers.after('sig-1', revokedObj as unknown as never, () => {}),
+    null
+  );
+  assert.equal(
+    retryWithBadTimers.after(
+      'sig-1',
+      makeThrowingObject([
+        'ok',
+        'status',
+        'retryAfterSeconds',
+      ]) as unknown as never,
+      () => {}
+    ),
+    null
+  );
+
+  const throwingTimers = {
+    set() {
+      throw new Error('set boom');
+    },
+    clear() {
+      throw new Error('clear boom');
+    },
+  };
+  const retryThrowing = new RateLimitRetry(throwingTimers);
+  retryThrowing.track('sig-2');
+  assert.equal(
+    retryThrowing.after(
+      'sig-2',
+      { ok: false, status: 429, retryAfterSeconds: 5 },
+      () => {}
+    ),
+    null
+  );
+  retryThrowing.cancel();
+
+  const recordedDelays: number[] = [];
+  const fakeTimers = {
+    set(_run: () => void, ms: number) {
+      recordedDelays.push(ms);
+      return recordedDelays.length;
+    },
+    clear() {},
+  };
+  const retryBudget = new RateLimitRetry(fakeTimers);
+  retryBudget.track('sig-3');
+  assert.equal(
+    retryBudget.after(
+      'sig-3',
+      { ok: false, status: 429, retryAfterSeconds: -0 },
+      () => {}
+    ),
+    1_000
+  );
+  assert.equal(
+    retryBudget.after(
+      'sig-3',
+      {
+        ok: false,
+        status: 429,
+        retryAfterSeconds: Number.MAX_SAFE_INTEGER + 1,
+      },
+      () => {}
+    ),
+    (DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS + 1) * 1000
+  );
+  assert.equal(
+    retryBudget.after(
+      'sig-3',
+      { ok: false, status: 429, retryAfterSeconds: NaN },
+      () => {}
+    ),
+    (DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS + 1) * 1000
+  );
+
+  // 5. LookupCooldown: revoked proxy store, throwing getters, corrupt payloads, prototype keys
+  const revokedStoreCooldown = new LookupCooldown(
+    revokedObj as unknown as never,
+    () => Number.MAX_SAFE_INTEGER + 1
+  );
+  assert.equal(await revokedStoreCooldown.secondsLeft(), 0);
+  assert.equal(await revokedStoreCooldown.hold('10'), 10);
+  assert.equal(await revokedStoreCooldown.secondsLeft(), 10);
+
+  let storedPayload: unknown = Object.assign(Object.create(null), {
+    badNaN: NaN,
+    badInf: Infinity,
+    badUnsafe: Number.MAX_SAFE_INTEGER + 1,
+    badNeg: -100,
+    validKey: now + 20_000,
+  });
+  const keyedCooldown = new LookupCooldown(
+    {
+      get: async () => storedPayload,
+      set: async (v: unknown) => {
+        storedPayload = v;
+      },
+    },
+    () => now
+  );
+  // Control-char keys are rejected; prototype-colliding keys are handled safely without polluting Object.prototype
+  assert.equal(await keyedCooldown.secondsLeft('bad\u0000key'), 0);
+  assert.equal(await keyedCooldown.hold('30', 'bad\u0000key'), 0);
+  for (const protoKey of ['__proto__', 'constructor', 'prototype']) {
+    assert.equal(await keyedCooldown.secondsLeft(protoKey), 0);
+    assert.equal(await keyedCooldown.hold('30', protoKey), 30);
+    assert.equal(await keyedCooldown.secondsLeft(protoKey), 30);
+    await keyedCooldown.clear(protoKey);
+    assert.equal(await keyedCooldown.secondsLeft(protoKey), 0);
+  }
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(Object.prototype, 'validKey'),
+    false
+  );
+  assert.equal(await keyedCooldown.secondsLeft('validKey'), 20);
+  assert.equal(await keyedCooldown.hold('25', 'otherKey'), 25);
+  assert.equal(Object.getPrototypeOf(storedPayload), null);
+
+  // Corrupt store returning revoked proxy or throwing getters never crashes
+  storedPayload = revokedObj;
+  assert.equal(await keyedCooldown.secondsLeft(), 0);
+  assert.equal(await keyedCooldown.secondsLeft('newKey'), 0);
+  storedPayload = makeThrowingObject(['untilMs', 'keys', 'newKey']);
+  assert.equal(await keyedCooldown.secondsLeft(), 0);
+  assert.equal(await keyedCooldown.secondsLeft('newKey'), 0);
+}
+
+function testI18nGuards(): void {
+  const revokedObj = makeRevokedProxy({});
+  const revokedArr = makeRevokedProxy([]);
+
+  // 1. escapeHtml strips lone surrogates and control chars while keeping valid astral pairs
+  const escaped = escapeHtml('Hi \uD800\u0000\u0007😀\uDC00 <b>ok</b>');
+  assert.equal(LONE_SURROGATE_RE.test(escaped), false);
+  assert.equal(/\p{Cc}/u.test(escaped), false);
+  assert.equal(escaped, 'Hi 😀 &lt;b&gt;ok&lt;/b&gt;');
+
+  // 2. formatCatalogueEntry: lone surrogates, control chars, prototype keys, throwing getters, non-string args, -0
+  const formatted = formatCatalogueEntry(
+    {
+      message: 'A=$A$ B=$B$ C=$C$ D=$D$ E=$E$ F=$F$ P=$__proto__$',
+      placeholders: {
+        a: { content: '$1' },
+        b: { content: '$2' },
+        c: { content: '$3' },
+        d: { content: '$4' },
+        e: { content: '$5' },
+        f: { content: '$6' },
+      },
+    },
+    [
+      -0 as unknown as string,
+      NaN as unknown as string,
+      Infinity as unknown as string,
+      { evil: true } as unknown as string,
+      revokedObj as unknown as string,
+      'ok\u0000\uD800😀\uDC00',
+    ]
+  );
+  assert.equal(LONE_SURROGATE_RE.test(formatted), false);
+  assert.equal(/\p{Cc}/u.test(formatted), false);
+  assert.equal(formatted, 'A=0 B= C= D= E= F=ok😀 P=$__proto__$');
+
+  assert.equal(
+    formatCatalogueEntry(
+      revokedObj as unknown as never,
+      revokedArr as unknown as string[]
+    ),
+    ''
+  );
+  assert.equal(
+    formatCatalogueEntry(
+      makeThrowingObject(['message', 'placeholders']) as unknown as never,
+      makeThrowingArray() as unknown as string[]
+    ),
+    ''
+  );
+
+  // 3. t() and tHtml(): prototype-pollution keys, control chars, lone surrogates, -0, revoked arrays
+  for (const badKey of [
+    '__proto__',
+    'constructor',
+    'prototype',
+    'toString',
+    'langCode\u0000',
+    'langCode\uD800',
+  ]) {
+    assert.equal(t(badKey as unknown as never), '');
+    assert.equal(tHtml(badKey as unknown as never, ['<b>x</b>']), '');
+  }
+  const tNegZero = t('offersCardTitle', [-0]);
+  assert.equal(tNegZero.includes('-0'), false);
+  assert.equal(tNegZero.includes('0'), true);
+  assert.equal(
+    LONE_SURROGATE_RE.test(
+      t('offersCardTitle', ['5\uD800\u0000' as unknown as string])
+    ),
+    false
+  );
+  assert.equal(
+    /\p{Cc}/u.test(t('offersCardTitle', ['5\u0007' as unknown as string])),
+    false
+  );
+
+  const htmlOut = tHtml('noProductBody', [
+    '<b>A\uD800\u0000</b>',
+    -0 as unknown as string,
+    revokedObj as unknown as string,
+  ]);
+  assert.equal(LONE_SURROGATE_RE.test(htmlOut), false);
+  assert.equal(/\p{Cc}/u.test(htmlOut), false);
+  assert.equal(htmlOut.includes('<b>A</b>'), true);
+  assert.equal(htmlOut.includes('-0'), false);
+
+  // 4. resolveExtensionMasterDisplayName & Vietnamese text helpers
+  assert.equal(resolveExtensionMasterDisplayName(revokedObj as never), '');
+  assert.equal(
+    resolveExtensionMasterDisplayName(
+      makeThrowingObject(['display_name', 'name']) as never
+    ),
+    ''
+  );
+  const displayName = resolveExtensionMasterDisplayName({
+    display_name: '  iPhone\u0000\uD800 16 😀\uDC00  ',
+  });
+  assert.equal(LONE_SURROGATE_RE.test(displayName), false);
+  assert.equal(/\p{Cc}/u.test(displayName), false);
+  assert.equal(displayName, 'iPhone 16 😀');
+
+  assert.equal(isVietnameseText('Gi\u00e1\u0000\uD800 t\u1ed1t'), true);
+  assert.equal(isForeignVietnamese(revokedObj as unknown as string), false);
+  assert.equal(contentLangAttr(revokedObj as unknown as string), '');
+  const safeContentHtml = contentTextHtml('Shop\u0000\uD800 <A>');
+  assert.equal(LONE_SURROGATE_RE.test(safeContentHtml), false);
+  assert.equal(/\p{Cc}/u.test(safeContentHtml), false);
+  assert.equal(safeContentHtml, 'Shop &lt;A&gt;');
+
+  // 5. applyDocumentMessages: revoked proxy & throwing getters
+  applyDocumentMessages(revokedObj as unknown as Document);
+  applyDocumentMessages(
+    makeThrowingObject([
+      'documentElement',
+      'title',
+      'querySelectorAll',
+    ]) as unknown as Document
+  );
+}
+
+function testPanelViewGuards(): void {
+  const revokedObj = makeRevokedProxy({});
+  const revokedArr = makeRevokedProxy([]);
+
+  // 1. buildSvgSparkline: revoked proxy, throwing array, -0, NaN, Infinity, non-safe-integer
+  const sparkRevoked = buildSvgSparkline(revokedArr as unknown as never);
+  assert.equal(sparkRevoked.includes('<svg'), false);
+  const sparkBadPrices = buildSvgSparkline([
+    { recorded_at: '2026-10-01', price: -0 } as unknown as never,
+    { recorded_at: '2026-10-02', price: NaN } as unknown as never,
+    { recorded_at: '2026-10-03', price: Infinity } as unknown as never,
+    {
+      recorded_at: '2026-10-04',
+      price: Number.MAX_SAFE_INTEGER + 1,
+    } as unknown as never,
+    revokedObj as unknown as never,
+    makeThrowingObject(['price', 'recorded_at']) as unknown as never,
+  ]);
+  assert.equal(sparkBadPrices.includes('<svg'), false);
+
+  // 2. renderVariantPickerHtml: surrogate-pair-safe truncation, control chars, unsafe minPrice
+  const longAstralLabel = `${'😀'.repeat(210)}\u0000\uD800`;
+  const variantHtml = renderVariantPickerHtml({
+    variantCandidates: [
+      {
+        label: longAstralLabel,
+        slug: 'v1',
+        minPrice: Number.MAX_SAFE_INTEGER + 1,
+        maxPrice: Number.MAX_SAFE_INTEGER + 1,
+        storageGb: null,
+      },
+      {
+        label: '256GB\u0007\uDC00',
+        slug: 'v2',
+        minPrice: -0,
+        maxPrice: -0,
+        storageGb: 256,
+      },
+    ],
+    detectedStorageGb: null,
+    selectedVariant: null,
+  });
+  assert.equal(LONE_SURROGATE_RE.test(variantHtml), false);
+  assert.equal(/\p{Cc}/u.test(variantHtml.replace(/[\r\n\t]/g, '')), false);
+  assert.equal(variantHtml.includes('-0'), false);
+
+  // 3. orderOffersForPanel / cheapestBuyableOfferId / renderOffersCardHtml:
+  //    rejects -0, NaN, Infinity, non-safe-integer prices; enforces strict http/https URLs
+  const mixedOffers = [
+    {
+      id: 'unsafe-int',
+      platform: 'shopee',
+      title: 'Phone',
+      price_current: Number.MAX_SAFE_INTEGER + 1,
+      availability: 'in_stock',
+      url: 'https://shopee.vn/unsafe',
+      merchant: { name: 'Unsafe Price Shop', risk_score: 10 },
+    },
+    {
+      id: 'neg-zero',
+      platform: 'tiki',
+      title: 'Phone',
+      price_current: -0,
+      availability: 'in_stock',
+      url: '/relative-not-allowed',
+      merchant: { name: 'Zero\u0000\uD800 Shop', risk_score: 10 },
+    },
+    {
+      id: 'valid-buyable',
+      platform: 'lazada',
+      title: 'Phone',
+      price_current: 20_000_000,
+      availability: 'in_stock',
+      url: 'ftp://lazada.vn/not-http',
+      merchant: { name: 'Valid\u0007\uDC00 Shop', risk_score: 10 },
+    },
+  ];
+  assert.equal(cheapestBuyableOfferId(mixedOffers as never), 'valid-buyable');
+  const ordered = orderOffersForPanel(mixedOffers as never);
+  assert.equal(ordered[0]?.id, 'valid-buyable');
+  const offersHtml = renderOffersCardHtml(mixedOffers as never);
+  assert.equal(LONE_SURROGATE_RE.test(offersHtml), false);
+  assert.equal(/\p{Cc}/u.test(offersHtml.replace(/[\r\n\t]/g, '')), false);
+  const offerHrefs = [...offersHtml.matchAll(/href="([^"]+)"/g)].map(
+    (m) => m[1]!
+  );
+  assert.equal(offerHrefs.length, 3);
+  for (const href of offerHrefs) {
+    const parsed = new URL(href.replace(/&amp;/g, '&'));
+    assert.ok(parsed.protocol === 'https:' || parsed.protocol === 'http:');
+    assert.equal(parsed.username, '');
+    assert.equal(parsed.password, '');
+  }
+  assert.equal(new URL(offerHrefs[0]!).hostname, 'rate.vn');
+  assert.equal(new URL(offerHrefs[2]!).hostname, 'rate.vn');
+
+  // 4. renderReviewCardHtml: rejects non-safe-integer, -0, float, hex, control-char counts
+  for (const badCount of [
+    -0,
+    -5,
+    NaN,
+    Infinity,
+    3.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    '0x10',
+    '\u000010',
+  ]) {
+    const html = renderReviewCardHtml(
+      {
+        total_analyzed: badCount as unknown as number,
+        authentic_pct: 90,
+        suspicious_pct: 5,
+        fake_pct: 5,
+        pros: [],
+        cons: [],
+        ai_summary: 'Summary\u0000\uD800',
+      },
+      null,
+      'vi'
+    );
+    assert.equal(LONE_SURROGATE_RE.test(html), false);
+    assert.equal(html.includes('Summary'), false);
+  }
+
+  // 5. classifyLookupFailure & renderLookupErrorHtml
+  for (const badStatus of [
+    null,
+    undefined,
+    -0,
+    -1,
+    NaN,
+    Infinity,
+    500.5,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    assert.equal(
+      classifyLookupFailure(badStatus as unknown as number),
+      'network'
+    );
+  }
+  const errHtml = renderLookupErrorHtml(
+    'rate_limited',
+    'Product\u0000\uD800 😀',
+    Number.MAX_SAFE_INTEGER + 1
+  );
+  assert.equal(LONE_SURROGATE_RE.test(errHtml), false);
+  assert.equal(/\p{Cc}/u.test(errHtml.replace(/[\r\n\t]/g, '')), false);
+
+  // 6. renderActionRowsHtml: strict http/https URLs + surrogate-safe truncation
+  const actionsHtml = renderActionRowsHtml([
+    { href: 'javascript:alert(1)', label: 'Bad JS\u0000\uD800' },
+    { href: 'data:text/html,hi', label: 'Bad Data' },
+    { href: 'ftp://rate.vn/file', label: 'Bad FTP' },
+    { href: 'https://../evil', label: 'Bad Host' },
+    { href: '/relative/path', label: 'Bad Relative' },
+    {
+      href: 'https://rate.vn/inspect?q=a&amp;b=1',
+      label: `${'😀'.repeat(210)}\uD800`,
+      icon: `${'🔥'.repeat(20)}\uDC00`,
+    },
+  ]);
+  assert.equal(LONE_SURROGATE_RE.test(actionsHtml), false);
+  assert.equal(/\p{Cc}/u.test(actionsHtml.replace(/[\r\n\t]/g, '')), false);
+  const actionHrefs = [...actionsHtml.matchAll(/href="([^"]+)"/g)].map(
+    (m) => m[1]!
+  );
+  assert.equal(actionHrefs.length, 6);
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(actionHrefs[i], 'https://rate.vn');
+  }
+  const validActionUrl = new URL(actionHrefs[5]!.replace(/&amp;/g, '&'));
+  assert.equal(validActionUrl.protocol, 'https:');
+  assert.equal(validActionUrl.hostname, 'rate.vn');
+  assert.equal(validActionUrl.pathname, '/inspect');
+  assert.equal(validActionUrl.searchParams.get('q'), 'a');
+  assert.equal(validActionUrl.searchParams.get('b'), '1');
+
+  // 7. sortMerchantTrustFeed: revoked proxy, throwing getters, non-safe-integer product_count
+  assert.deepEqual(
+    sortMerchantTrustFeed(revokedArr as unknown as never, 'shopee'),
+    []
+  );
+  const sortedMerchants = sortMerchantTrustFeed(
+    [
+      revokedObj as unknown as never,
+      makeThrowingObject([
+        'platform',
+        'trust_score',
+        'product_count',
+      ]) as unknown as never,
+      {
+        id: 'm1',
+        platform: 'shopee',
+        name: 'A',
+        slug: 'a',
+        is_official: false,
+        dosafe_risk_score: null,
+        review_risk_score: null,
+        risk_score: 10,
+        trust_score: 90,
+        product_count: Number.MAX_SAFE_INTEGER + 1,
+      },
+      {
+        id: 'm2',
+        platform: 'shopee',
+        name: 'B',
+        slug: 'b',
+        is_official: false,
+        dosafe_risk_score: null,
+        review_risk_score: null,
+        risk_score: 10,
+        trust_score: 90,
+        product_count: 25,
+      },
+    ],
+    'shopee'
+  );
+  assert.equal(sortedMerchants[0]?.id, 'm2');
+
+  // 8. Pinned alerts & watchlist extraction: revoked proxy, proto keys, unsafe prices
+  assert.deepEqual(sanitizePinnedAlerts(revokedArr), []);
+  assert.equal(
+    renderPinAlertButtonHtml({
+      pinnedAlert: null,
+      defaultTargetVnd: -0,
+    }),
+    ''
+  );
+  assert.equal(
+    renderPinAlertButtonHtml({
+      pinnedAlert: null,
+      defaultTargetVnd: Number.MAX_SAFE_INTEGER + 1,
+    }),
+    ''
+  );
+  assert.equal(renderPinAlertButtonHtml(revokedObj as unknown as never), '');
+  assert.equal(
+    renderPinnedAlertsCardHtml(revokedArr as unknown as never, {
+      apiBaseUrl: 'https://rate.vn',
+    }),
+    ''
+  );
+  const extractedWatchlist = extractLivePricesFromWatchlistResponse({
+    ok: true,
+    items: Object.assign(Object.create(null), {
+      __proto__: { current_min_price: 10_000_000 },
+      constructor: { current_min_price: 10_000_000 },
+      prototype: { current_min_price: 10_000_000 },
+      'iphone-16-pro': {
+        best_offer: { price: Number.MAX_SAFE_INTEGER + 1, currency: 'VND' },
+      },
+      'macbook-air-m3': {
+        best_offer: { price: 25_000_000, currency: 'VND' },
+      },
+    }),
+  });
+  assert.equal(extractedWatchlist.has('__proto__'), false);
+  assert.equal(extractedWatchlist.has('constructor'), false);
+  assert.equal(extractedWatchlist.has('prototype'), false);
+  assert.equal(extractedWatchlist.get('iphone-16-pro'), null);
+  assert.equal(extractedWatchlist.get('macbook-air-m3'), 25_000_000);
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
   await testObservationClientGuards();
   testVerdictDisplayGuards();
+  await testRateLimitGuards();
+  testI18nGuards();
+  testPanelViewGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (4 modules).\n'
+    'All extension-runtime-guards tests passed (7 modules).\n'
   );
 }
 

@@ -19,7 +19,6 @@ import {
   type PinnedPriceAlert,
 } from '../types.js';
 import {
-  escapeSafeExternalHref,
   filterValidSparklinePrices,
   formatSafeExtensionPrice,
   formatSafeExtensionVnd,
@@ -102,7 +101,29 @@ function safeFiniteNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null;
   }
-  return value === 0 ? 0 : value;
+  return Object.is(value, -0) || value === 0 ? 0 : value;
+}
+
+function safePositivePrice(value: unknown): number | null {
+  const n = safeFiniteNumber(value);
+  if (n === null || n <= 0 || n > Number.MAX_SAFE_INTEGER) {
+    return null;
+  }
+  return n;
+}
+
+function safeNonNegativeCount(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 0) return null;
+    return Object.is(raw, -0) || raw === 0 ? 0 : raw;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d{1,15}$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  return null;
 }
 
 function safeString(
@@ -110,7 +131,7 @@ function safeString(
   maxCodePoints = MAX_PANEL_TEXT_LENGTH
 ): string {
   if (typeof value !== 'string') return '';
-  const cleaned = stripLoneSurrogates(value);
+  const cleaned = stripLoneSurrogates(value).replace(/\p{Cc}+/gu, '');
   return maxCodePoints > 0 ? sliceCodePoints(cleaned, maxCodePoints) : cleaned;
 }
 
@@ -158,6 +179,42 @@ function forEachOwnArrayItem(
   }
 }
 
+function isValidHttpHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    Boolean(lower) &&
+    !lower.startsWith('.') &&
+    !lower.endsWith('.') &&
+    !lower.includes('..')
+  );
+}
+
+function sanitizeStrictHttpHref(raw: unknown): string {
+  if (typeof raw !== 'string') return 'https://rate.vn';
+  const cleaned = stripLoneSurrogates(raw).trim();
+  if (
+    !cleaned ||
+    cleaned.length > MAX_ACTION_HREF_LENGTH ||
+    /[\s\p{Cc}]/u.test(cleaned)
+  ) {
+    return 'https://rate.vn';
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password ||
+      !isValidHttpHostname(parsed.hostname)
+    ) {
+      return 'https://rate.vn';
+    }
+    return escapeHtml(parsed.toString());
+  } catch {
+    return 'https://rate.vn';
+  }
+}
+
 function sanitizeActionHref(raw: unknown): string {
   if (typeof raw !== 'string') return 'https://rate.vn';
   const cleaned = stripLoneSurrogates(raw).trim();
@@ -169,19 +226,7 @@ function sanitizeActionHref(raw: unknown): string {
     return 'https://rate.vn';
   }
   const unescaped = cleaned.replace(/&amp;/g, '&');
-  try {
-    const parsed = new URL(unescaped);
-    if (
-      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-      parsed.username ||
-      parsed.password
-    ) {
-      return 'https://rate.vn';
-    }
-    return escapeHtml(parsed.toString());
-  } catch {
-    return 'https://rate.vn';
-  }
+  return sanitizeStrictHttpHref(unescaped);
 }
 
 function readSafeMapPrice(
@@ -213,8 +258,8 @@ export function buildSvgSparkline(
   const safePoints: ExtensionPriceHistoryPoint[] = [];
   forEachOwnArrayItem(points, MAX_SPARKLINE_POINTS, (item) => {
     if (!isPlainRecord(item)) return;
-    const price = safeFiniteNumber(safeGetOwn(item, 'price'));
-    if (price === null) return;
+    const price = safePositivePrice(safeGetOwn(item, 'price'));
+    if (price === null || price > MAX_VALID_EXTENSION_VND_PRICE) return;
     const rawRecordedAt = safeGetOwn(item, 'recordedAt');
     const recordedAt =
       typeof rawRecordedAt === 'string' ? safeString(rawRecordedAt, 64) : '';
@@ -377,7 +422,7 @@ export function renderVariantPickerHtml(
                 safeGetOwn(v, 'label'),
                 MAX_PANEL_SHORT_TEXT_LENGTH
               );
-              const minPrice = safeFiniteNumber(safeGetOwn(v, 'minPrice'));
+              const minPrice = safePositivePrice(safeGetOwn(v, 'minPrice'));
               return `
               <button
                 type="button"
@@ -411,8 +456,7 @@ function isOfferBuyable(offer: PanelOffer): boolean {
 }
 
 function hasValidPrice(offer: PanelOffer): boolean {
-  const price = safeFiniteNumber(safeGetOwn(offer, 'price_current'));
-  return price !== null && price > 0;
+  return safePositivePrice(safeGetOwn(offer, 'price_current')) !== null;
 }
 
 /**
@@ -433,10 +477,10 @@ export function orderOffersForPanel<T extends PanelOffer>(offers: T[]): T[] {
     .sort((a, b) => {
       const byGroup = group(a.offer) - group(b.offer);
       if (byGroup !== 0) return byGroup;
-      const aPrice = safeFiniteNumber(safeGetOwn(a.offer, 'price_current'));
-      const bPrice = safeFiniteNumber(safeGetOwn(b.offer, 'price_current'));
-      const aValid = aPrice !== null && aPrice > 0;
-      const bValid = bPrice !== null && bPrice > 0;
+      const aPrice = safePositivePrice(safeGetOwn(a.offer, 'price_current'));
+      const bPrice = safePositivePrice(safeGetOwn(b.offer, 'price_current'));
+      const aValid = aPrice !== null;
+      const bValid = bPrice !== null;
       if (aValid !== bValid) return aValid ? -1 : 1;
       const byPrice = aValid && bValid ? aPrice - bPrice : 0;
       return byPrice !== 0 ? byPrice : a.index - b.index;
@@ -638,7 +682,7 @@ function renderOfferRowHtml(
     ? ` title="${escapeHtml(t('offerLastSeenPrice'))}"`
     : '';
   const offerUrl = safeGetOwn(rawOff, 'url');
-  const offerPrice = safeFiniteNumber(safeGetOwn(rawOff, 'price_current'));
+  const offerPrice = safePositivePrice(safeGetOwn(rawOff, 'price_current'));
   const rawOfferCurrency = safeGetOwn(rawOff, 'currency');
   const offerCurrency =
     typeof rawOfferCurrency === 'string'
@@ -655,7 +699,7 @@ function renderOfferRowHtml(
                   ${meta.join(' - ')}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(typeof offerUrl === 'string' ? offerUrl : undefined)}" target="_blank" rel="noopener noreferrer" class="offer-price${muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
+              <a href="${sanitizeStrictHttpHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price${muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
                 ${formatSafeExtensionPrice(offerPrice, { currency: offerCurrency, fallbackText: t('notAvailable'), locale })}
               </a>
             </div>
@@ -741,12 +785,7 @@ export function renderReviewCardHtml(
   }
   const star = ratingStarText(resolveExtensionMasterRating(safeMaster), locale);
   const rawTotalAnalyzed = safeGetOwn(reviews, 'total_analyzed');
-  const analysed =
-    typeof rawTotalAnalyzed === 'number'
-      ? safeFiniteNumber(rawTotalAnalyzed)
-      : typeof rawTotalAnalyzed === 'string' && rawTotalAnalyzed.trim() !== ''
-        ? safeFiniteNumber(Number(rawTotalAnalyzed))
-        : null;
+  const analysed = safeNonNegativeCount(rawTotalAnalyzed);
   const hasReviews = analysed !== null && analysed > 0;
   // The server writes the summary in Vietnamese only. An English or Czech
   // panel leaves it out rather than machine-translating it or guessing its
@@ -754,7 +793,7 @@ export function renderReviewCardHtml(
   // (DOS/Rate#1374).
   const isViLocale =
     typeof locale === 'string' &&
-    locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0] === 'vi';
+    safeString(locale, 32).trim().toLowerCase().split(/[-_]/)[0] === 'vi';
   const rawAiSummary = safeGetOwn(reviews, 'ai_summary');
   const cleanSummary =
     typeof rawAiSummary === 'string'
@@ -848,12 +887,15 @@ type LookupFailureKind = 'rate_limited' | 'server' | 'network' | 'other';
 export function classifyLookupFailure(
   status: number | null | undefined
 ): LookupFailureKind {
-  const safeStatus = safeFiniteNumber(status);
-  if (safeStatus === null || safeStatus <= 0) {
+  if (
+    typeof status !== 'number' ||
+    !Number.isSafeInteger(status) ||
+    status <= 0
+  ) {
     return 'network';
   }
-  if (safeStatus === 429) return 'rate_limited';
-  if (safeStatus >= 500) return 'server';
+  if (status === 429) return 'rate_limited';
+  if (status >= 500) return 'server';
   return 'other';
 }
 
@@ -879,7 +921,10 @@ export function renderLookupErrorHtml(
   const safeRetryAfter = safeFiniteNumber(retryAfterSeconds);
   // A rate limit says how long to wait when the server said so (DOS/Rate#1466).
   const wait =
-    safeKind === 'rate_limited' && safeRetryAfter !== null && safeRetryAfter > 0
+    safeKind === 'rate_limited' &&
+    safeRetryAfter !== null &&
+    safeRetryAfter > 0 &&
+    safeRetryAfter <= Number.MAX_SAFE_INTEGER
       ? Math.ceil(safeRetryAfter)
       : null;
   const message =
@@ -1330,7 +1375,10 @@ export function removePinnedAlertBySlug(
 ): PinnedPriceAlert[] {
   const existing = sanitizePinnedAlerts(existingRaw);
   if (typeof rawSlug !== 'string') return existing;
-  const targetLower = stripLoneSurrogates(rawSlug).trim().toLowerCase();
+  const targetLower = stripLoneSurrogates(rawSlug)
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
   if (!targetLower) return existing;
   return existing.filter((a) => a.slug.toLowerCase() !== targetLower);
 }
@@ -1339,7 +1387,10 @@ function resolveExtensionUrlLocalePrefix(
   rawLocale = t('langCode')
 ): 'vi' | 'en' | 'cs' {
   if (typeof rawLocale !== 'string') return 'vi';
-  const primary = rawLocale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
+  const primary = safeString(rawLocale, 32)
+    .trim()
+    .toLowerCase()
+    .split(/[-_]/)[0];
   if (primary === 'en' || primary === 'cs') return primary;
   return 'vi';
 }
@@ -1514,12 +1565,7 @@ function readFiniteTrustScore(raw: unknown): number {
 }
 
 function readFiniteProductCount(raw: unknown): number {
-  const c =
-    typeof raw === 'number'
-      ? safeFiniteNumber(raw)
-      : typeof raw === 'string' && raw.trim() !== ''
-        ? safeFiniteNumber(Number(raw))
-        : null;
+  const c = safeNonNegativeCount(raw);
   return c !== null && c > 0 ? c : 0;
 }
 
@@ -1666,7 +1712,12 @@ export function resolvePinnedAlertLivePriceVnd(
     ? Math.round(rawBest)
     : 10_000;
   const lowerSlug =
-    typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+    typeof rawSlug === 'string'
+      ? stripLoneSurrogates(rawSlug)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .toLowerCase()
+      : '';
   if (lowerSlug) {
     const liveEntry = readSafeMapPrice(livePriceBySlug, lowerSlug);
     if (liveEntry.has) {
@@ -1785,7 +1836,13 @@ export function extractLivePricesFromWatchlistResponse(
     } else if (bestOffer === undefined && isValidPinnedVndPrice(currentMin)) {
       resolved = Math.round(currentMin);
     }
-    out.set(rawSlug.trim().toLowerCase(), resolved);
+    out.set(
+      stripLoneSurrogates(rawSlug)
+        .replace(/\p{Cc}+/gu, '')
+        .trim()
+        .toLowerCase(),
+      resolved
+    );
   }
   return out;
 }
@@ -1817,10 +1874,10 @@ export function renderPinAlertButtonHtml(options: {
   const rawLocale = safeGetOwn(options, 'locale');
   const locale =
     typeof rawLocale === 'string' ? safeString(rawLocale, 32) : t('langCode');
-  const existingTarget = safeFiniteNumber(
+  const existingTarget = safePositivePrice(
     safeGetOwn(existing, 'targetPriceVnd')
   );
-  const defaultTarget = safeFiniteNumber(
+  const defaultTarget = safePositivePrice(
     safeGetOwn(options, 'defaultTargetVnd')
   );
   const displayTarget = existingTarget ?? defaultTarget;
