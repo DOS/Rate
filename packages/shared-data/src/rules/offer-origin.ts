@@ -23,11 +23,49 @@ const MAX_ORIGIN_TITLE_LENGTH = 2000;
 const MAX_ORIGIN_DESCRIPTION_LENGTH = 8000;
 const MAX_SELLER_NAME_LENGTH = 200;
 const MAX_PLATFORM_LENGTH = 64;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function safeGetOwn(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function cleanOriginText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   return raw
     .slice(0, maxLen)
+    .replace(LONE_SURROGATE_RE, '')
     .replace(/\p{Cc}+/gu, ' ')
     .normalize('NFC');
 }
@@ -107,16 +145,21 @@ export function detectProductOrigin(
 function classifySellerChannelImpl(
   input: SellerChannelInput | null | undefined
 ): SellerChannel {
-  if (!input || typeof input !== 'object') return 'independent_shop';
+  if (!isPlainRecord(input)) return 'independent_shop';
 
-  const platform = cleanOriginText(input.platform, MAX_PLATFORM_LENGTH)
+  const rawPlatform = safeGetOwn(input, 'platform');
+  const rawIsOfficial = safeGetOwn(input, 'isOfficial');
+  const rawMerchantName = safeGetOwn(input, 'merchantName');
+  const rawTitle = safeGetOwn(input, 'title');
+
+  const platform = cleanOriginText(rawPlatform, MAX_PLATFORM_LENGTH)
     .trim()
     .toLowerCase();
   const merchantName = cleanOriginText(
-    input.merchantName,
+    rawMerchantName,
     MAX_SELLER_NAME_LENGTH
   ).trim();
-  const title = cleanOriginText(input.title, MAX_ORIGIN_TITLE_LENGTH).trim();
+  const title = cleanOriginText(rawTitle, MAX_ORIGIN_TITLE_LENGTH).trim();
 
   if (title && detectProductOriginImpl(title) === 'imported') {
     return 'independent_shop';
@@ -126,7 +169,7 @@ function classifySellerChannelImpl(
     return 'authorized_vat';
   }
 
-  if (input.isOfficial === true) {
+  if (rawIsOfficial === true) {
     if (
       isAuthorizedVatMerchantName(merchantName) ||
       EXPLICIT_AUTHORIZED_VAT_RE.test(`${merchantName} ${title}`)
@@ -137,7 +180,7 @@ function classifySellerChannelImpl(
   }
 
   if (
-    input.isOfficial !== false &&
+    rawIsOfficial !== false &&
     platform === 'tiki' &&
     /^tiki\s*trading$/i.test(merchantName)
   ) {
