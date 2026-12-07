@@ -1648,7 +1648,13 @@ const DEFAULT_SMARTPHONE_SCHEMA: CategoryFilterSchema = {
 
 const MAX_DYNAMIC_BRANDS = 100;
 const MAX_BRAND_NAME_LEN = 128;
+const MAX_SLUG_LEN = 128;
+const MAX_TRANSLATED_TEXT_LEN = 4_096;
+const MAX_SCHEMA_ARRAY_ITEMS = 256;
+const MAX_RECORD_KEYS = 64;
 const MAX_STORAGE_GB = 1_048_576;
+const MAX_PRICE_MILLION = 1_000_000;
+const MAX_PRICE_VND = 1_000_000_000_000_000;
 const CATEGORY_CONTROL_CHAR_RE = /\p{Cc}/gu;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -1663,6 +1669,8 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
+  'toString',
+  'valueOf',
 ]);
 const VALID_DIRECTORY_SLUGS: ReadonlySet<
   CategoryFilterSchema['directorySlug']
@@ -1762,7 +1770,10 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems(raw: unknown, maxItems?: number): unknown[] {
+function readOwnArrayItems(
+  raw: unknown,
+  maxItems = MAX_SCHEMA_ARRAY_ITEMS
+): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -1773,8 +1784,9 @@ function readOwnArrayItems(raw: unknown, maxItems?: number): unknown[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
-    if (maxItems !== undefined && out.length >= maxItems) break;
+  const scanLimit = Math.min(keys.length, Math.max(maxItems * 4, 1_024));
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (out.length >= maxItems) break;
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -1791,6 +1803,17 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  if (maxLen <= 0) return '';
+  let end = maxLen;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_RE, '');
@@ -1804,7 +1827,8 @@ function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
   } catch {
     return copy;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  const scanLimit = Math.min(keys.length, MAX_RECORD_KEYS);
+  for (let i = 0; i < scanLimit; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
     let val: unknown;
@@ -1816,11 +1840,29 @@ function copyOwnRecord(obj: Record<string, unknown>): Record<string, unknown> {
     }
     if (typeof val === 'number') {
       if (!Number.isFinite(val)) continue;
-      val = normalizeZero(val);
+      const cleanNum = normalizeZero(val);
+      if (
+        (key === 'minVnd' || key === 'maxVnd') &&
+        (cleanNum < 0 || cleanNum > MAX_PRICE_VND)
+      ) {
+        continue;
+      }
+      val = cleanNum;
     } else if (typeof val === 'string') {
-      val = sanitizeLoneSurrogates(val);
+      val = sanitizeLoneSurrogates(
+        truncateUtf16Safe(val, MAX_TRANSLATED_TEXT_LEN)
+      );
     }
     setOwnProperty(copy, key, val);
+  }
+  const minVnd = ownProp(copy, 'minVnd');
+  const maxVnd = ownProp(copy, 'maxVnd');
+  if (
+    typeof minVnd === 'number' &&
+    typeof maxVnd === 'number' &&
+    minVnd > maxVnd
+  ) {
+    setOwnProperty(copy, 'maxVnd', minVnd);
   }
   return copy;
 }
@@ -1834,8 +1876,28 @@ function isValidDirectorySlug(
   );
 }
 
-function finiteNumberOrFallback(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value)
+function finiteNonNegativeOrFallback(
+  value: unknown,
+  fallback: number,
+  maxValue = MAX_PRICE_MILLION
+): number {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= maxValue
+    ? normalizeZero(value)
+    : normalizeZero(fallback);
+}
+
+function finitePositiveOrFallback(
+  value: unknown,
+  fallback: number,
+  maxValue = MAX_PRICE_MILLION
+): number {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= maxValue
     ? normalizeZero(value)
     : normalizeZero(fallback);
 }
@@ -1844,11 +1906,16 @@ function filterFiniteNumbers(value: unknown, fallback: number[]): number[] {
   if (!safeIsArray(value)) {
     return copyArray(fallback);
   }
-  const items = readOwnArrayItems(value);
+  const items = readOwnArrayItems(value, MAX_SCHEMA_ARRAY_ITEMS);
   const out: number[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const entry = items[i];
-    if (typeof entry === 'number' && Number.isFinite(entry)) {
+    if (
+      typeof entry === 'number' &&
+      Number.isFinite(entry) &&
+      entry >= 0 &&
+      entry <= MAX_STORAGE_GB
+    ) {
       appendItem(out, normalizeZero(entry));
     }
   }
@@ -1859,12 +1926,15 @@ function filterStrings(value: unknown, fallback: string[]): string[] {
   if (!safeIsArray(value)) {
     return copyArray(fallback);
   }
-  const items = readOwnArrayItems(value);
+  const items = readOwnArrayItems(value, MAX_SCHEMA_ARRAY_ITEMS);
   const out: string[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const entry = items[i];
     if (typeof entry === 'string') {
-      appendItem(out, sanitizeLoneSurrogates(entry));
+      appendItem(
+        out,
+        sanitizeLoneSurrogates(truncateUtf16Safe(entry, MAX_BRAND_NAME_LEN))
+      );
     }
   }
   return out;
@@ -1874,7 +1944,11 @@ function safeTranslate(t: unknown, key: string): string {
   if (typeof t !== 'function') return key;
   try {
     const result = (t as (k: string) => unknown)(key);
-    return typeof result === 'string' ? sanitizeLoneSurrogates(result) : key;
+    return typeof result === 'string'
+      ? sanitizeLoneSurrogates(
+          truncateUtf16Safe(result, MAX_TRANSLATED_TEXT_LEN)
+        )
+      : key;
   } catch {
     return key;
   }
@@ -1889,12 +1963,13 @@ function appendNormalizedBrands(
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i];
     if (typeof candidate !== 'string') continue;
+    const bounded = truncateUtf16Safe(candidate, MAX_BRAND_NAME_LEN * 4);
+    const cleaned = sanitizeLoneSurrogates(bounded)
+      .replace(CATEGORY_CONTROL_CHAR_RE, '')
+      .trim();
     const trimmed = sanitizeLoneSurrogates(
-      sanitizeLoneSurrogates(candidate)
-        .replace(CATEGORY_CONTROL_CHAR_RE, '')
-        .trim()
-        .slice(0, MAX_BRAND_NAME_LEN)
-    );
+      truncateUtf16Safe(cleaned, MAX_BRAND_NAME_LEN)
+    ).trim();
     if (
       !trimmed ||
       !BRAND_ALNUM_RE.test(trimmed) ||
@@ -1914,7 +1989,7 @@ export function getCategoryFilterSchema(
   dynamicBrands: string[] = []
 ): CategoryFilterSchema {
   const safeSlug =
-    typeof categorySlug === 'string'
+    typeof categorySlug === 'string' && categorySlug.length <= MAX_SLUG_LEN
       ? sanitizeLoneSurrogates(categorySlug)
           .replace(CATEGORY_CONTROL_CHAR_RE, '')
           .trim()
@@ -1965,6 +2040,7 @@ export function localizeCategoryFilterSchema(
   const rawSlug = ownProp(safeSchema, 'categorySlug');
   const slug =
     typeof rawSlug === 'string' &&
+    rawSlug.length <= MAX_SLUG_LEN &&
     !UNSAFE_KEYS.has(rawSlug) &&
     Object.hasOwn(CATEGORY_FILTER_SCHEMAS, rawSlug)
       ? rawSlug
@@ -1991,30 +2067,37 @@ export function localizeCategoryFilterSchema(
   );
 
   const rawPriceRange = ownProp(safeSchema, 'priceRangeMillion');
-  const priceRangeMillion = isPlainRecord(rawPriceRange)
-    ? {
-        min: finiteNumberOrFallback(
-          ownProp(rawPriceRange, 'min'),
-          fallbackSchema.priceRangeMillion.min
-        ),
-        max: finiteNumberOrFallback(
-          ownProp(rawPriceRange, 'max'),
-          fallbackSchema.priceRangeMillion.max
-        ),
-        step: finiteNumberOrFallback(
-          ownProp(rawPriceRange, 'step'),
-          fallbackSchema.priceRangeMillion.step
-        ),
-      }
-    : { ...fallbackSchema.priceRangeMillion };
+  let priceRangeMillion: CategoryFilterSchema['priceRangeMillion'];
+  if (isPlainRecord(rawPriceRange)) {
+    const rangeMin = finiteNonNegativeOrFallback(
+      ownProp(rawPriceRange, 'min'),
+      fallbackSchema.priceRangeMillion.min
+    );
+    const rawMax = finiteNonNegativeOrFallback(
+      ownProp(rawPriceRange, 'max'),
+      fallbackSchema.priceRangeMillion.max
+    );
+    const rangeMax = rawMax < rangeMin ? rangeMin : rawMax;
+    const rangeStep = finitePositiveOrFallback(
+      ownProp(rawPriceRange, 'step'),
+      fallbackSchema.priceRangeMillion.step
+    );
+    priceRangeMillion = {
+      min: rangeMin,
+      max: rangeMax,
+      step: rangeStep,
+    };
+  } else {
+    priceRangeMillion = { ...fallbackSchema.priceRangeMillion };
+  }
 
   const rawPresets = ownProp(safeSchema, 'pricePresets');
   const rawFeatures = ownProp(safeSchema, 'featureCheckboxes');
   const presets: unknown[] = safeIsArray(rawPresets)
-    ? readOwnArrayItems(rawPresets)
+    ? readOwnArrayItems(rawPresets, MAX_SCHEMA_ARRAY_ITEMS)
     : fallbackSchema.pricePresets;
   const features: unknown[] = safeIsArray(rawFeatures)
-    ? readOwnArrayItems(rawFeatures)
+    ? readOwnArrayItems(rawFeatures, MAX_SCHEMA_ARRAY_ITEMS)
     : fallbackSchema.featureCheckboxes;
 
   const localizedPresets: PricePresetOption[] = [];
@@ -2023,7 +2106,11 @@ export function localizeCategoryFilterSchema(
     if (!isPlainRecord(preset)) continue;
     const rawId = ownProp(preset, 'id');
     const presetId =
-      typeof rawId === 'string' ? sanitizeLoneSurrogates(rawId) : '';
+      typeof rawId === 'string'
+        ? sanitizeLoneSurrogates(truncateUtf16Safe(rawId, MAX_SLUG_LEN))
+            .replace(CATEGORY_CONTROL_CHAR_RE, '')
+            .trim()
+        : '';
     const item = copyOwnRecord(preset);
     setOwnProperty(item, 'id', presetId);
     setOwnProperty(
@@ -2040,7 +2127,11 @@ export function localizeCategoryFilterSchema(
     if (!isPlainRecord(feat)) continue;
     const rawKey = ownProp(feat, 'key');
     const featKey =
-      typeof rawKey === 'string' ? sanitizeLoneSurrogates(rawKey) : '';
+      typeof rawKey === 'string'
+        ? sanitizeLoneSurrogates(truncateUtf16Safe(rawKey, MAX_SLUG_LEN))
+            .replace(CATEGORY_CONTROL_CHAR_RE, '')
+            .trim()
+        : '';
     const item = copyOwnRecord(feat);
     setOwnProperty(item, 'key', featKey);
     setOwnProperty(
@@ -2088,6 +2179,9 @@ export function formatStorageLabel(gb: number): string {
   }
   let n: number;
   if (typeof rawGb === 'string') {
+    if (rawGb.length > 64) {
+      return '0GB';
+    }
     const cleaned = sanitizeLoneSurrogates(rawGb)
       .replace(CATEGORY_CONTROL_CHAR_RE, '')
       .trim();

@@ -88,8 +88,15 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
+  'toString',
+  'valueOf',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_SHARED_CRITERIA_SCAN = 1_024;
+const MAX_SLUG_LEN = 256;
+const MAX_CATEGORY_SLUG_LEN = 64;
+const MAX_SCORE_STR_LEN = 64;
+const MAX_CRITERION_KEY_LEN = 64;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
@@ -177,9 +184,20 @@ function sanitizeFiniteNumber(value: unknown): number | null {
     : null;
 }
 
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  if (maxLen <= 0) return '';
+  let end = maxLen;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeText(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value.replace(LONE_SURROGATE_RE, '');
+  return truncateUtf16Safe(value, MAX_SLUG_LEN).replace(LONE_SURROGATE_RE, '');
 }
 
 function parseStrictScoreNumber(raw: unknown): number | null {
@@ -187,7 +205,9 @@ function parseStrictScoreNumber(raw: unknown): number | null {
     return Number.isFinite(raw) ? normalizeZero(raw) : null;
   }
   if (typeof raw === 'string') {
-    if (HAS_LONE_SURROGATE_RE.test(raw)) return null;
+    if (raw.length > MAX_SCORE_STR_LEN || HAS_LONE_SURROGATE_RE.test(raw)) {
+      return null;
+    }
     const trimmed = raw.trim();
     if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
       return null;
@@ -214,13 +234,18 @@ function readOwnStringSet(raw: unknown): Set<string> {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  const scanLimit = Math.min(keys.length, MAX_SHARED_CRITERIA_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       const item = raw[Number(key)];
-      if (typeof item === 'string' && !HAS_LONE_SURROGATE_RE.test(item)) {
+      if (
+        typeof item === 'string' &&
+        item.length <= MAX_CRITERION_KEY_LEN &&
+        !HAS_LONE_SURROGATE_RE.test(item)
+      ) {
         out.add(item);
       }
     } catch {
@@ -260,7 +285,7 @@ function readPositiveCriterion(
   key: keyof CriteriaWeights
 ): number | null {
   const val = sanitizeFiniteNumber(safeOwnProp(raw, key));
-  return val !== null && val > 0 ? val : null;
+  return val !== null && val > 0 ? Math.min(5, val) : null;
 }
 
 function sanitizeCriteriaBreakdown(raw: unknown): LeaderboardCriteriaBreakdown {
@@ -278,7 +303,10 @@ function sanitizeCategorySlug(
 ): ScoredVersusItem['categorySlug'] {
   const raw = safeOwnProp(scoreA, 'categorySlug');
   return (
-    typeof raw === 'string' && !HAS_LONE_SURROGATE_RE.test(raw)
+    typeof raw === 'string' &&
+    raw.length <= MAX_CATEGORY_SLUG_LEN &&
+    !UNSAFE_KEYS.has(raw) &&
+    !HAS_LONE_SURROGATE_RE.test(raw)
       ? raw
       : 'smartphones'
   ) as ScoredVersusItem['categorySlug'];
@@ -613,8 +641,20 @@ export function computeVersusWeightedResult(
   );
   const finalA = weightedA.score;
   const finalB = weightedB.score;
-  const minPriceA = sanitizeFiniteNumber(safeOwnProp(scoreA, 'minPrice')) ?? 0;
-  const minPriceB = sanitizeFiniteNumber(safeOwnProp(scoreB, 'minPrice')) ?? 0;
+  const rawMinPriceA = sanitizeFiniteNumber(safeOwnProp(scoreA, 'minPrice'));
+  const rawMinPriceB = sanitizeFiniteNumber(safeOwnProp(scoreB, 'minPrice'));
+  const minPriceA =
+    rawMinPriceA !== null &&
+    rawMinPriceA > 0 &&
+    rawMinPriceA <= Number.MAX_SAFE_INTEGER
+      ? rawMinPriceA
+      : 0;
+  const minPriceB =
+    rawMinPriceB !== null &&
+    rawMinPriceB > 0 &&
+    rawMinPriceB <= Number.MAX_SAFE_INTEGER
+      ? rawMinPriceB
+      : 0;
   const tiePriceSide = comparePositiveMinPrices(minPriceA, minPriceB);
   const slugA = sanitizeText(safeOwnProp(scoreA, 'slug'));
   const slugB = sanitizeText(safeOwnProp(scoreB, 'slug'));

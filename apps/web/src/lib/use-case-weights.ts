@@ -78,6 +78,12 @@ const PRESET_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const WEIGHT_TOKEN_DECIMAL_RE = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,4})?$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const MAX_QUERY_PARAM_LEN = 256;
+const MAX_SEARCH_LEN = 8_192;
+const MAX_LABEL_LEN = 128;
+const MAX_LOCALE_LEN = 64;
+const MAX_SNAPSHOT_TEXT_LEN = 256;
+const MAX_NUMERIC_INPUT_LEN = 64;
+const MAX_CRITERION_KEY_LEN = 64;
 const MAX_WEIGHT_TOKENS = 16;
 const MAX_CRITERIA_INPUT_SCAN = 1_024;
 const MAX_PRODUCTS_SCAN = 5_000;
@@ -148,6 +154,17 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  if (maxLen <= 0) return '';
+  let end = maxLen;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function isArrayIndexKey(key: string, length: number): boolean {
   if (!ARRAY_INDEX_RE.test(key)) return false;
   const index = Number(key);
@@ -188,6 +205,7 @@ function readOwnCriterionKeySet(
       const entry = raw[Number(key)];
       if (
         typeof entry === 'string' &&
+        entry.length <= MAX_CRITERION_KEY_LEN &&
         !HAS_LONE_SURROGATE_RE.test(entry) &&
         isRatingCriterionKey(entry) &&
         (!allowedKeys || allowedKeys.has(entry))
@@ -208,7 +226,9 @@ function readFirstOwnString(raw: readonly unknown[]): string | undefined {
   try {
     if (!Object.hasOwn(raw, '0')) return undefined;
     const first = raw[0];
-    return typeof first === 'string' && !HAS_LONE_SURROGATE_RE.test(first)
+    return typeof first === 'string' &&
+      first.length <= 2048 &&
+      !HAS_LONE_SURROGATE_RE.test(first)
       ? first
       : undefined;
   } catch {
@@ -291,22 +311,33 @@ function toSafeProductSnapshot(rawProduct: unknown): MasterProduct {
   setOwnProperty(
     out,
     'slug',
-    typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
+    typeof rawSlug === 'string' &&
+      rawSlug.length <= MAX_SNAPSHOT_TEXT_LEN &&
+      !HAS_LONE_SURROGATE_RE.test(rawSlug)
       ? rawSlug
       : ''
   );
 
   const rawName = ownValue(rawProduct, 'name');
-  if (typeof rawName === 'string' && !HAS_LONE_SURROGATE_RE.test(rawName)) {
+  if (
+    typeof rawName === 'string' &&
+    rawName.length <= MAX_SNAPSHOT_TEXT_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawName)
+  ) {
     setOwnProperty(out, 'name', rawName);
   }
   const rawModel = ownValue(rawProduct, 'model');
-  if (typeof rawModel === 'string' && !HAS_LONE_SURROGATE_RE.test(rawModel)) {
+  if (
+    typeof rawModel === 'string' &&
+    rawModel.length <= MAX_SNAPSHOT_TEXT_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawModel)
+  ) {
     setOwnProperty(out, 'model', rawModel);
   }
   const rawCategoryId = ownValue(rawProduct, 'category_id');
   if (
     typeof rawCategoryId === 'string' &&
+    rawCategoryId.length <= MAX_SNAPSHOT_TEXT_LEN &&
     !HAS_LONE_SURROGATE_RE.test(rawCategoryId)
   ) {
     setOwnProperty(out, 'category_id', rawCategoryId);
@@ -317,6 +348,7 @@ function toSafeProductSnapshot(rawProduct: unknown): MasterProduct {
     const metaCategorySlug = ownValue(rawMeta, 'category_slug');
     if (
       typeof metaCategorySlug === 'string' &&
+      metaCategorySlug.length <= MAX_SNAPSHOT_TEXT_LEN &&
       !HAS_LONE_SURROGATE_RE.test(metaCategorySlug)
     ) {
       const safeMeta: Record<string, unknown> = {};
@@ -330,6 +362,7 @@ function toSafeProductSnapshot(rawProduct: unknown): MasterProduct {
     const specsCategorySlug = ownValue(rawSpecs, 'category_slug');
     if (
       typeof specsCategorySlug === 'string' &&
+      specsCategorySlug.length <= MAX_SNAPSHOT_TEXT_LEN &&
       !HAS_LONE_SURROGATE_RE.test(specsCategorySlug)
     ) {
       const safeSpecs: Record<string, unknown> = {};
@@ -373,7 +406,11 @@ export function sanitizeSliderWeight(value: unknown, fallback = 0): number {
     return normalizeZero(Math.max(0, Math.min(100, Math.round(value))));
   }
   if (typeof value === 'string') {
-    if (HAS_CONTROL_CHAR_RE.test(value) || HAS_LONE_SURROGATE_RE.test(value)) {
+    if (
+      value.length > MAX_NUMERIC_INPUT_LEN ||
+      HAS_CONTROL_CHAR_RE.test(value) ||
+      HAS_LONE_SURROGATE_RE.test(value)
+    ) {
       return safeFallback;
     }
     const trimmed = value.trim();
@@ -393,7 +430,11 @@ export function sanitizeSliderWeight(value: unknown, fallback = 0): number {
  * rather than clamping huge or negative query input silently.
  */
 function parseStrictQueryWeight(raw: string): number | null {
-  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+  if (
+    raw.length > MAX_NUMERIC_INPUT_LEN ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
     return null;
   }
   const trimmed = raw.trim();
@@ -478,7 +519,7 @@ function largestRemainderPercent(
     const w = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
     if (w > 0) sum += w;
   }
-  if (sum <= 0) {
+  if (!Number.isFinite(sum) || sum <= 0) {
     for (let i = 0; i < orderedKeys.length; i += 1) {
       setSafeKey(out, orderedKeys[i]!, 0);
     }
@@ -492,8 +533,10 @@ function largestRemainderPercent(
     const w =
       typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : 0;
     const scaled = w * 100;
-    const floor = Math.floor(scaled / sum);
-    const rem = scaled % sum;
+    const floor = Number.isFinite(scaled)
+      ? Math.floor(scaled / sum)
+      : Math.floor((w / sum) * 100);
+    const rem = Number.isFinite(scaled) ? scaled % sum : 0;
     floorSum += floor;
     appendItem(entries, { key, index, w, floor, rem });
   }
@@ -926,17 +969,22 @@ function readFirstSearchParam(
 ): string | undefined {
   if (!input) return undefined;
   if (typeof input === 'string') {
-    if (HAS_LONE_SURROGATE_RE.test(input)) return undefined;
     const q = input.startsWith('?') ? input.slice(1) : input;
-    if (q.length > 2048) return undefined;
+    if (q.length > 2048 || HAS_LONE_SURROGATE_RE.test(q)) return undefined;
     const sp = new URLSearchParams(q);
     const val = sp.get(key);
-    return val !== null && !HAS_LONE_SURROGATE_RE.test(val) ? val : undefined;
+    return val !== null &&
+      val.length <= 2048 &&
+      !HAS_LONE_SURROGATE_RE.test(val)
+      ? val
+      : undefined;
   }
   if (isUrlSearchParams(input)) {
     try {
       const val = input.get(key);
-      return typeof val === 'string' && !HAS_LONE_SURROGATE_RE.test(val)
+      return typeof val === 'string' &&
+        val.length <= 2048 &&
+        !HAS_LONE_SURROGATE_RE.test(val)
         ? val
         : undefined;
     } catch {
@@ -946,7 +994,7 @@ function readFirstSearchParam(
   if (isPlainRecord(input)) {
     const v = ownValue(input, key);
     if (typeof v === 'string') {
-      return HAS_LONE_SURROGATE_RE.test(v) ? undefined : v;
+      return v.length <= 2048 && !HAS_LONE_SURROGATE_RE.test(v) ? v : undefined;
     }
     if (safeIsArray(v)) {
       return readFirstOwnString(v);
@@ -1057,7 +1105,10 @@ export function mergeUseCaseQueryIntoSearch(
 ): string {
   const safeSearch =
     typeof currentSearch === 'string'
-      ? currentSearch.replace(LONE_SURROGATE_RE, '')
+      ? truncateUtf16Safe(currentSearch, MAX_SEARCH_LEN).replace(
+          LONE_SURROGATE_RE,
+          ''
+        )
       : '';
   const cleanSearch = safeSearch.startsWith('?')
     ? safeSearch.slice(1)
@@ -1093,7 +1144,11 @@ function toSafePositiveNumber(raw: unknown): number {
     return Number.isFinite(raw) && raw > 0 ? normalizeZero(raw) : 0;
   }
   if (typeof raw === 'string') {
-    if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    if (
+      raw.length > MAX_NUMERIC_INPUT_LEN ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
       return 0;
     }
     const cleaned = raw.trim();
@@ -1206,6 +1261,7 @@ export function extractCategoryCriteriaScores(
   let resolvedCat: string;
   if (
     typeof categorySlug === 'string' &&
+    categorySlug.length <= 64 &&
     !HAS_LONE_SURROGATE_RE.test(categorySlug) &&
     categorySlug.trim()
   ) {
@@ -1545,7 +1601,9 @@ export function formatNormalizedWeightSummary(
 ): string {
   const cat = normalizeCategorySlugInput(categorySlug);
   const safeLocale =
-    typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
+    typeof locale === 'string' &&
+    locale.length <= MAX_LOCALE_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(locale)
       ? locale
       : undefined;
   const criteria = getRatingCriteria(cat);
@@ -1559,12 +1617,13 @@ export function formatNormalizedWeightSummary(
     const rawPct = ownValue(normalizedPercent, criterion.key);
     const pct =
       typeof rawPct === 'number' && Number.isFinite(rawPct)
-        ? normalizeZero(rawPct)
+        ? normalizeZero(Math.min(100, rawPct))
         : 0;
     if (pct <= 0) continue;
     const rawCustomLabel = ownValue(criterionLabels, criterion.key);
     const label =
       (typeof rawCustomLabel === 'string' &&
+      rawCustomLabel.length <= MAX_LABEL_LEN &&
       !HAS_LONE_SURROGATE_RE.test(rawCustomLabel) &&
       rawCustomLabel.trim()
         ? rawCustomLabel
@@ -1583,17 +1642,22 @@ export function resolveLocalizedPresetName(
 ): string {
   const safeCustomLabel =
     typeof customLabel === 'string'
-      ? customLabel.replace(LONE_SURROGATE_RE, '')
+      ? truncateUtf16Safe(customLabel, MAX_LABEL_LEN).replace(
+          LONE_SURROGATE_RE,
+          ''
+        )
       : 'Custom';
   if (mode === 'custom') return safeCustomLabel;
   if (
     typeof mode === 'string' &&
+    mode.length <= MAX_CRITERION_KEY_LEN &&
     !UNSAFE_OBJECT_KEYS.has(mode) &&
     !HAS_LONE_SURROGATE_RE.test(mode)
   ) {
     const fromCopy = ownValue(presetLabels, mode);
     if (
       typeof fromCopy === 'string' &&
+      fromCopy.length <= MAX_LABEL_LEN &&
       !HAS_LONE_SURROGATE_RE.test(fromCopy) &&
       fromCopy.trim()
     ) {
@@ -1601,7 +1665,9 @@ export function resolveLocalizedPresetName(
     }
   }
   const safeLocale =
-    typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
+    typeof locale === 'string' &&
+    locale.length <= MAX_LOCALE_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(locale)
       ? locale
       : undefined;
   const preset = resolveCategoryPreset(categorySlug, mode);
