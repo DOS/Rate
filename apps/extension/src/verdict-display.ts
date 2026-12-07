@@ -4,6 +4,7 @@ import {
   isValidExtensionPrice,
   normalizeExtensionPriceCurrency,
 } from './security-guards.js';
+import { sliceCodePoints, stripLoneSurrogates } from './surrogate-safe.js';
 import type { ExtensionLookupData, ExtensionPriceAssessment } from './types.js';
 
 type VerdictParamKind = 'price' | 'pct' | 'text';
@@ -107,13 +108,79 @@ export const VERDICT_MESSAGES: Readonly<Record<string, VerdictMessageSpec>> = {
 };
 
 const MAX_KEYWORD_LENGTH = 64;
+const MAX_VERDICT_TEXT_LENGTH = 500;
+const MAX_ARIA_EXTRA_DETAILS = 24;
+const MAX_VERDICT_PCT = 10_000;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    // Reject revoked Proxies (getPrototypeOf throws) and built-in non-record objects.
+    // Custom prototype records (`Object.create(proto)`) remain allowed so own-property
+    // fallback contracts (#2772) stay intact while ownProp() ignores inherited keys.
+    Object.getPrototypeOf(value);
+    if (
+      value instanceof Date ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof WeakMap ||
+      value instanceof WeakSet ||
+      value instanceof RegExp ||
+      value instanceof Error ||
+      value instanceof Promise ||
+      value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value) ||
+      value instanceof String ||
+      value instanceof Number ||
+      value instanceof Boolean
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_OBJECT_KEYS.has(key)) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? obj[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeVerdictFallbackText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return sliceCodePoints(
+    stripLoneSurrogates(raw).replace(/\p{Cc}+/gu, ''),
+    MAX_VERDICT_TEXT_LENGTH
+  );
+}
+
+function sanitizeAriaSegment(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return sliceCodePoints(
+    stripLoneSurrogates(raw)
+      .replace(/\p{Cc}+/gu, '')
+      .trim(),
+    MAX_VERDICT_TEXT_LENGTH
+  );
 }
 
 /**
@@ -144,18 +211,27 @@ function formatVerdictParam(
       });
       return formatted || null;
     }
-    case 'pct':
+    case 'pct': {
       // en prints the server's decimal point; Czech and Vietnamese write a comma,
       // as the site does (DOS/Rate#1326, #2376). The catalogue's own language decides,
       // so nothing is read from the browser.
-      return typeof value === 'number' && Number.isFinite(value)
-        ? t('langCode') === 'cs' || t('langCode') === 'vi'
-          ? String(value).replace('.', ',')
-          : String(value)
-        : null;
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        Math.abs(value) > MAX_VERDICT_PCT
+      ) {
+        return null;
+      }
+      const normalized = value === 0 ? 0 : value;
+      return t('langCode') === 'cs' || t('langCode') === 'vi'
+        ? String(normalized).replace('.', ',')
+        : String(normalized);
+    }
     case 'text': {
       if (typeof value !== 'string') return null;
-      const text = value.replace(/[\p{Cc}$]/gu, '').trim();
+      const text = stripLoneSurrogates(value)
+        .replace(/[\p{Cc}$]/gu, '')
+        .trim();
       return text && text.length <= MAX_KEYWORD_LENGTH ? text : null;
     }
     default:
@@ -194,12 +270,13 @@ export function verdictTexts(
   const rawBadgeLabel = ownProp(assessment, 'badgeLabel');
   const rawExplanation = ownProp(assessment, 'explanation');
   const fallback: VerdictTexts = {
-    label: typeof rawBadgeLabel === 'string' ? rawBadgeLabel : '',
-    explanation: typeof rawExplanation === 'string' ? rawExplanation : '',
+    label: sanitizeVerdictFallbackText(rawBadgeLabel),
+    explanation: sanitizeVerdictFallbackText(rawExplanation),
   };
   const key = ownProp(assessment, 'messageKey');
   if (
     typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key) ||
     !Object.prototype.hasOwnProperty.call(VERDICT_MESSAGES, key)
   ) {
     return fallback;
@@ -207,10 +284,11 @@ export function verdictTexts(
   const spec = VERDICT_MESSAGES[key]!;
   const rawCurrency = ownProp(assessment, 'currency');
   const currency = normalizeExtensionPriceCurrency(
-    currencyOverride ??
-      (typeof rawCurrency === 'string' || rawCurrency === null
+    typeof currencyOverride === 'string'
+      ? currencyOverride
+      : typeof rawCurrency === 'string' || rawCurrency === null
         ? rawCurrency
-        : undefined)
+        : undefined
   );
   const rawParams = ownProp(assessment, 'messageParams');
   const params = isPlainRecord(rawParams) ? rawParams : null;
@@ -347,15 +425,40 @@ export function buildPillAriaLabel(
   summary: string,
   extraDetails: ReadonlyArray<string | null | undefined> = []
 ): string {
-  const trimmedBadge = badgeLabel.trim();
+  const trimmedBadge = sanitizeAriaSegment(badgeLabel);
   const parts = [trimmedBadge ? `Rate.vn: ${trimmedBadge}` : 'Rate.vn'];
-  for (const detail of extraDetails) {
-    const trimmed = typeof detail === 'string' ? detail.trim() : '';
-    if (trimmed) parts.push(trimmed);
+  if (safeIsArray(extraDetails)) {
+    let keys: string[] = [];
+    let len = 0;
+    try {
+      len = Number.isSafeInteger(extraDetails.length) ? extraDetails.length : 0;
+      keys = Object.keys(extraDetails);
+    } catch {
+      keys = [];
+      len = 0;
+    }
+    let count = 0;
+    for (let i = 0; i < keys.length && count < MAX_ARIA_EXTRA_DETAILS; i += 1) {
+      const key = keys[i]!;
+      if (!ARRAY_INDEX_RE.test(key)) continue;
+      const idx = Number(key);
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+      let detail: unknown;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(extraDetails, key)) continue;
+        detail = extraDetails[idx];
+      } catch {
+        continue;
+      }
+      count += 1;
+      const trimmed = sanitizeAriaSegment(detail);
+      if (trimmed) parts.push(trimmed);
+    }
   }
-  if (summary.trim()) parts.push(summary.trim());
-  const details = t('pillDetails').trim();
+  const trimmedSummary = sanitizeAriaSegment(summary);
+  if (trimmedSummary) parts.push(trimmedSummary);
+  const details = sanitizeAriaSegment(t('pillDetails'));
   if (details) parts.push(details);
-  parts.push(t('pillOpenPanel'));
+  parts.push(sanitizeAriaSegment(t('pillOpenPanel')));
   return parts.join('. ');
 }

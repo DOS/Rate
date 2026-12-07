@@ -23,6 +23,7 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__lookupgetter__',
   '__lookupsetter__',
   'tojson',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
 function isUnsafeObjectKey(key: unknown): boolean {
@@ -30,8 +31,55 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i]! + value[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += value[i]!;
+  }
+  return out;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -54,12 +102,12 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
 }
 
 function definePlainProp(obj: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(obj, key, {
-    value,
-    configurable: true,
-    enumerable: true,
-    writable: true,
-  });
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(obj, key, desc);
 }
 
 function everyOwnPlainValue(
@@ -119,14 +167,15 @@ const BLUETOOTH_VERSION_WITH_LIST_RE = new RegExp(
 /** The version of "6.0, A2DP, LE"; a value that does not start with a version is returned as is. */
 export function bluetoothVersionOnly(value: string): string {
   if (typeof value !== 'string') return '';
-  const trimmedStart = value.trimStart();
+  const safeValue = stripLoneSurrogates(value);
+  const trimmedStart = safeValue.trimStart();
   if (trimmedStart.length === 0 || trimmedStart.length > MAX_BLUETOOTH_VALUE_LENGTH) {
-    return value;
+    return safeValue;
   }
   const match = BLUETOOTH_VERSION_WITH_LIST_RE.exec(trimmedStart);
-  if (!match || !Object.hasOwn(match, 1)) return value;
+  if (!match || !Object.hasOwn(match, 1)) return safeValue;
   const version = match[1];
-  return typeof version === 'string' ? version : value;
+  return typeof version === 'string' ? version : safeValue;
 }
 
 const hasNoValue = (group: Record<string, unknown>): boolean =>

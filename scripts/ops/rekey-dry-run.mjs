@@ -52,6 +52,157 @@ export const READ_TABLES = [
   'rate.price_history',
 ];
 
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_PAGE_SIZE = 100_000;
+const SAFE_TABLE_RE = /^[a-z_][a-z0-9_]*$/;
+const NON_NEG_INT_STR_RE = /^(?:0|[1-9]\d*)$/;
+const POS_INT_STR_RE = /^[1-9]\d*$/;
+
+function hasLoneSurrogate(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1];
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function hasControlOrLoneSurrogate(str) {
+  return CONTROL_CHAR_RE.test(str) || hasLoneSurrogate(str);
+}
+
+export function sanitizeText(value) {
+  if (typeof value !== 'string') return '';
+  return stripLoneSurrogates(value).replace(CONTROL_CHAR_GLOBAL_RE, '');
+}
+
+function isPlainObject(value) {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function parseSafeJson(text) {
+  if (
+    typeof text !== 'string' ||
+    text.includes('\u0000') ||
+    hasLoneSurrogate(text)
+  ) {
+    throw new Error('malformed JSON payload');
+  }
+  return JSON.parse(text, (key, value) =>
+    FORBIDDEN_JSON_KEYS.has(key) ? undefined : value
+  );
+}
+
+export function parseRowCount(value) {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0 || Object.is(value, -0)) {
+      return 0;
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    if (hasControlOrLoneSurrogate(value)) return 0;
+    const trimmed = value.trim();
+    if (!NON_NEG_INT_STR_RE.test(trimmed)) return 0;
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || String(n) !== trimmed) return 0;
+    return n;
+  }
+  return 0;
+}
+
+export function parsePageSize(value) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 1 ||
+    value > MAX_PAGE_SIZE
+  ) {
+    throw new RangeError(
+      `pageSize must be a safe integer in [1, ${MAX_PAGE_SIZE}]`
+    );
+  }
+  return value;
+}
+
+function parsePortString(value) {
+  if (
+    typeof value !== 'string' ||
+    hasControlOrLoneSurrogate(value) ||
+    !POS_INT_STR_RE.test(value)
+  ) {
+    return null;
+  }
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 1 || n > 65535 || String(n) !== value) {
+    return null;
+  }
+  return value;
+}
+
+function parseConnectTimeout(value) {
+  if (
+    typeof value !== 'string' ||
+    hasControlOrLoneSurrogate(value) ||
+    !NON_NEG_INT_STR_RE.test(value)
+  ) {
+    return null;
+  }
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 0 || String(n) !== value) {
+    return null;
+  }
+  return value;
+}
+
+function safeAddCount(a, b) {
+  const sum = a + b;
+  return Number.isSafeInteger(sum) ? sum : Number.MAX_SAFE_INTEGER;
+}
+
+function isValidRowId(value) {
+  if (typeof value === 'string') {
+    return value.length > 0 && !hasControlOrLoneSurrogate(value);
+  }
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && !Object.is(value, -0);
+  }
+  return false;
+}
+
 const tableList = READ_TABLES.map((t) => `'${t}'`).join(', ');
 
 const writableTables = `(SELECT coalesce(json_agg(t), '[]'::json) FROM unnest(ARRAY[${tableList}]) AS t
@@ -98,17 +249,65 @@ export const SESSION_SQL = `${GUARD_SQL}\n${DATA_SQL}`;
  * Throws unless the transaction is read-only and, without the override, the role
  * cannot write. Returns a one-line note about the role.
  */
-export function checkReadOnly(guard, { allowWriteCapableRole = false } = {}) {
-  if (!guard || guard.read_only !== 'on') {
+export function checkReadOnly(guard, rawOptions = {}) {
+  let readOnly;
+  let superuserFlag;
+  let rawWritable;
+  try {
+    if (!isPlainObject(guard)) {
+      throw new Error(
+        'refusing to run: the session is not read-only (transaction_read_only is not on)'
+      );
+    }
+    readOnly = Object.hasOwn(guard, 'read_only') ? guard.read_only : undefined;
+    superuserFlag = Object.hasOwn(guard, 'superuser')
+      ? guard.superuser
+      : undefined;
+    rawWritable = Object.hasOwn(guard, 'writable') ? guard.writable : undefined;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('refusing to run:')) {
+      throw err;
+    }
     throw new Error(
       'refusing to run: the session is not read-only (transaction_read_only is not on)'
     );
   }
-  const writable = Array.isArray(guard.writable) ? guard.writable : [];
-  const capable = guard.superuser === true || writable.length > 0;
+  if (readOnly !== 'on') {
+    throw new Error(
+      'refusing to run: the session is not read-only (transaction_read_only is not on)'
+    );
+  }
+  let allowWriteCapableRole = false;
+  if (rawOptions !== undefined && isPlainObject(rawOptions)) {
+    try {
+      allowWriteCapableRole = rawOptions.allowWriteCapableRole === true;
+    } catch {
+      allowWriteCapableRole = false;
+    }
+  }
+  if (!Array.isArray(rawWritable)) {
+    throw new Error(
+      'refusing to run: malformed read-only guard (writable is not an array)'
+    );
+  }
+  const writable = [];
+  for (let i = 0; i < rawWritable.length; i += 1) {
+    if (!(i in rawWritable) || typeof rawWritable[i] !== 'string') {
+      throw new Error(
+        'refusing to run: malformed read-only guard (writable entry is not a string)'
+      );
+    }
+    writable.push(sanitizeText(rawWritable[i]));
+  }
+  if (typeof superuserFlag !== 'boolean') {
+    throw new Error(
+      'refusing to run: malformed read-only guard (superuser is not a boolean)'
+    );
+  }
+  const capable = superuserFlag === true || writable.length > 0;
   if (capable && !allowWriteCapableRole) {
     throw new Error(
-      `refusing to run: the role can write (${guard.superuser ? 'superuser' : writable.join(', ')}). ` +
+      `refusing to run: the role can write (${superuserFlag ? 'superuser' : writable.join(', ')}). ` +
         'Use a SELECT-only role, or pass --allow-write-capable-role (the transaction stays read-only).'
     );
   }
@@ -118,29 +317,34 @@ export function checkReadOnly(guard, { allowWriteCapableRole = false } = {}) {
 }
 
 /** libpq URL query parameters and the environment variables that carry them. */
-export const URL_PARAMS = {
-  host: 'PGHOST',
-  hostaddr: 'PGHOSTADDR',
-  port: 'PGPORT',
-  user: 'PGUSER',
-  dbname: 'PGDATABASE',
-  sslmode: 'PGSSLMODE',
-  sslrootcert: 'PGSSLROOTCERT',
-  sslcert: 'PGSSLCERT',
-  sslkey: 'PGSSLKEY',
-  sslcrl: 'PGSSLCRL',
-  sslnegotiation: 'PGSSLNEGOTIATION',
-  channel_binding: 'PGCHANNELBINDING',
-  connect_timeout: 'PGCONNECT_TIMEOUT',
-  application_name: 'PGAPPNAME',
-  target_session_attrs: 'PGTARGETSESSIONATTRS',
-};
+export const URL_PARAMS = Object.freeze(
+  Object.assign(Object.create(null), {
+    host: 'PGHOST',
+    hostaddr: 'PGHOSTADDR',
+    port: 'PGPORT',
+    user: 'PGUSER',
+    dbname: 'PGDATABASE',
+    sslmode: 'PGSSLMODE',
+    sslrootcert: 'PGSSLROOTCERT',
+    sslcert: 'PGSSLCERT',
+    sslkey: 'PGSSLKEY',
+    sslcrl: 'PGSSLCRL',
+    sslnegotiation: 'PGSSLNEGOTIATION',
+    channel_binding: 'PGCHANNELBINDING',
+    connect_timeout: 'PGCONNECT_TIMEOUT',
+    application_name: 'PGAPPNAME',
+    target_session_attrs: 'PGTARGETSESSIONATTRS',
+  })
+);
 
 /**
  * The connection string as libpq environment variables, so it never sits on a
  * command line. Throws a message that names no part of it.
  */
 export function pgEnvFromUrl(url) {
+  if (typeof url !== 'string' || !url || hasControlOrLoneSurrogate(url)) {
+    throw new Error(`${ENV_URL} is not a valid postgresql:// URL`);
+  }
   let parsed;
   try {
     parsed = new URL(url);
@@ -151,16 +355,25 @@ export function pgEnvFromUrl(url) {
     throw new Error(`${ENV_URL} must start with postgresql://`);
   }
   const decode = (value) => {
+    let decoded;
     try {
-      return decodeURIComponent(value);
+      decoded = decodeURIComponent(value);
     } catch {
       throw new Error(`${ENV_URL} has a malformed percent-encoded part`);
     }
+    if (hasControlOrLoneSurrogate(decoded)) {
+      throw new Error(`${ENV_URL} contains disallowed control characters`);
+    }
+    return decoded;
   };
+  const port = parsed.port ? parsePortString(parsed.port) : '5432';
+  if (!port) {
+    throw new Error(`${ENV_URL} has an invalid port`);
+  }
   const env = {
     // An IPv6 host comes bracketed in a URL; libpq wants it bare.
     PGHOST: decode(parsed.hostname.replace(/^\[(.*)\]$/, '$1')),
-    PGPORT: parsed.port || '5432',
+    PGPORT: port,
     PGUSER: decode(parsed.username),
     PGPASSWORD: decode(parsed.password),
     PGDATABASE: decode(parsed.pathname.replace(/^\//, '')) || 'postgres',
@@ -171,10 +384,32 @@ export function pgEnvFromUrl(url) {
   for (const [name, value] of parsed.searchParams) {
     const variable = Object.hasOwn(URL_PARAMS, name) ? URL_PARAMS[name] : null;
     if (!variable) {
+      const safeName = sanitizeText(name) || '(invalid)';
       throw new Error(
-        `${ENV_URL} has a query parameter this script does not pass on: ${name}. ` +
+        `${ENV_URL} has a query parameter this script does not pass on: ${safeName}. ` +
           `Supported: ${Object.keys(URL_PARAMS).join(', ')} (for TLS use sslmode=require or verify-full).`
       );
+    }
+    if (hasControlOrLoneSurrogate(value)) {
+      throw new Error(
+        `${ENV_URL} has an invalid value for query parameter ${name}`
+      );
+    }
+    if (name === 'port') {
+      const validPort = parsePortString(value);
+      if (!validPort) {
+        throw new Error(`${ENV_URL} has an invalid port`);
+      }
+      env[variable] = validPort;
+      continue;
+    }
+    if (name === 'connect_timeout') {
+      const validTimeout = parseConnectTimeout(value);
+      if (!validTimeout) {
+        throw new Error(`${ENV_URL} has an invalid connect_timeout`);
+      }
+      env[variable] = validTimeout;
+      continue;
     }
     env[variable] = value;
   }
@@ -183,12 +418,14 @@ export function pgEnvFromUrl(url) {
 
 /** brand:model of a model_key, and its variant (the third part, or ''). */
 export function splitKey(key) {
-  const [brand = '', model = '', ...rest] = String(key).split(':');
+  if (typeof key !== 'string') return { item: ':', variant: '' };
+  const [brand = '', model = '', ...rest] = key.split(':');
   return { item: `${brand}:${model}`, variant: rest.join(':') };
 }
 
 /** Why a change is in scope, from the stored key's model part. */
 export function categoryOf(oldKey) {
+  if (typeof oldKey !== 'string') return 'other';
   const model = splitKey(oldKey).item.split(':')[1] ?? '';
   if (/(?:^|-)(?:tang|kem|qua)(?:-|$)/.test(model)) return 'gift-word (#1441)';
   if (/^watch-(?:se\d|series\d)/.test(model)) return 'watch-spelling (#1407)';
@@ -200,7 +437,8 @@ export function categoryOf(oldKey) {
  * or null. The normalizer change is not shipped, so this rule stands in for it.
  */
 export function watchRespelling(key) {
-  const m = /^apple:watch-(se|series)(\d+)(.*)$/.exec(String(key));
+  if (typeof key !== 'string') return null;
+  const m = /^apple:watch-(se|series)(\d+)(.*)$/.exec(key);
   return m ? `apple:watch-${m[1]}-${m[2]}${m[3]}` : null;
 }
 
@@ -214,17 +452,97 @@ export function watchRespelling(key) {
  * listings' keys before the vote, so the target keeps what the titles say (such as
  * the case size); with no listings or no majority, the stored key is respelled.
  */
-export function planRekeys({ masters, listings, priceRows }) {
-  const byMaster = new Map();
-  for (const l of listings) {
-    if (!l?.master_id) continue;
-    const list = byMaster.get(l.master_id) ?? [];
-    list.push(l);
-    byMaster.set(l.master_id, list);
+function readSafeArray(arr) {
+  try {
+    if (!Array.isArray(arr)) return [];
+    const len = arr.length;
+    if (!Number.isSafeInteger(len) || len <= 0) return [];
+    const out = [];
+    for (let i = 0; i < len; i += 1) {
+      try {
+        if (!(i in arr)) continue;
+        out.push(arr[i]);
+      } catch {
+        // skip hostile getter element
+      }
+    }
+    return out;
+  } catch {
+    return [];
   }
-  const rowsByProduct = new Map(
-    priceRows.map((r) => [r.product_id, Number(r.rows) || 0])
-  );
+}
+
+export function planRekeys(input) {
+  if (!isPlainObject(input)) {
+    return { changes: [], unclear: [], splits: [], unchanged: 0, noListings: 0 };
+  }
+  let rawMasters;
+  let rawListings;
+  let rawPriceRows;
+  try {
+    rawMasters = readSafeArray(input.masters);
+    rawListings = readSafeArray(input.listings);
+    rawPriceRows = readSafeArray(input.priceRows);
+  } catch {
+    return { changes: [], unclear: [], splits: [], unchanged: 0, noListings: 0 };
+  }
+
+  const masters = [];
+  for (const m of rawMasters) {
+    if (!isPlainObject(m)) continue;
+    try {
+      const id = Object.hasOwn(m, 'id') ? m.id : null;
+      const modelKey = Object.hasOwn(m, 'model_key') ? m.model_key : null;
+      const status = Object.hasOwn(m, 'status') ? m.status : '';
+      if (!isValidRowId(id) || typeof modelKey !== 'string' || !modelKey) {
+        continue;
+      }
+      masters.push({
+        id,
+        model_key: sanitizeText(modelKey),
+        status: typeof status === 'string' ? sanitizeText(status) : '',
+      });
+    } catch {
+      // skip hostile row
+    }
+  }
+
+  const byMaster = new Map();
+  for (const l of rawListings) {
+    if (!isPlainObject(l)) continue;
+    try {
+      const masterId = Object.hasOwn(l, 'master_id') ? l.master_id : null;
+      if (!isValidRowId(masterId)) continue;
+      const id = Object.hasOwn(l, 'id') ? l.id : null;
+      const rawKey = Object.hasOwn(l, 'key') ? l.key : null;
+      const key =
+        typeof rawKey === 'string' && rawKey.length > 0
+          ? sanitizeText(rawKey) || null
+          : null;
+      const list = byMaster.get(masterId) ?? [];
+      list.push({ id, master_id: masterId, key });
+      byMaster.set(masterId, list);
+    } catch {
+      // skip hostile row
+    }
+  }
+
+  const rowsByProduct = new Map();
+  for (const r of rawPriceRows) {
+    if (!isPlainObject(r)) continue;
+    try {
+      const productId = Object.hasOwn(r, 'product_id') ? r.product_id : null;
+      if (!isValidRowId(productId)) continue;
+      const count = parseRowCount(Object.hasOwn(r, 'rows') ? r.rows : 0);
+      rowsByProduct.set(
+        productId,
+        safeAddCount(rowsByProduct.get(productId) ?? 0, count)
+      );
+    } catch {
+      // skip hostile row
+    }
+  }
+
   const masterByKey = new Map(masters.map((m) => [m.model_key, m]));
   const changes = [];
   const unclear = [];
@@ -234,7 +552,7 @@ export function planRekeys({ masters, listings, priceRows }) {
   for (const m of masters) {
     const own = byMaster.get(m.id) ?? [];
     const priceRowCount = own.reduce(
-      (sum, l) => sum + (rowsByProduct.get(l.id) ?? 0),
+      (sum, l) => safeAddCount(sum, rowsByProduct.get(l.id) ?? 0),
       0
     );
     const respelled = watchRespelling(m.model_key);
@@ -294,7 +612,7 @@ export function planRekeys({ masters, listings, priceRows }) {
         const newKey = variant ? `${own_.item}:${variant}` : own_.item;
         const g = leaving.get(newKey) ?? { newKey, listings: 0, priceRows: 0 };
         g.listings += 1;
-        g.priceRows += rowsByProduct.get(l.id) ?? 0;
+        g.priceRows = safeAddCount(g.priceRows, rowsByProduct.get(l.id) ?? 0);
         leaving.set(newKey, g);
       }
       if (leaving.size > 0) {
@@ -317,14 +635,19 @@ export function planRekeys({ masters, listings, priceRows }) {
     }
     if (!majority) {
       if (top === null) unchanged += 1;
-      else
+      else {
+        const safeVotes = Object.create(null);
+        for (const [voteKey, voteCount] of votes) {
+          safeVotes[voteKey] = voteCount;
+        }
         unclear.push({
           masterId: m.id,
           oldKey: m.model_key,
           listings: own.length,
           keyed,
-          votes: Object.fromEntries(votes),
+          votes: safeVotes,
         });
+      }
       continue;
     }
     changes.push({
@@ -395,53 +718,61 @@ export function planRekeys({ masters, listings, priceRows }) {
 
 /** The report as text lines. */
 export function formatPlan(plan) {
+  const safePlan = isPlainObject(plan) ? plan : {};
+  const changes = readSafeArray(safePlan.changes).filter(isPlainObject);
+  const unclear = readSafeArray(safePlan.unclear).filter(isPlainObject);
+  const splits = readSafeArray(safePlan.splits).filter(isPlainObject);
+  const unchanged = parseRowCount(safePlan.unchanged);
+  const noListings = parseRowCount(safePlan.noListings);
   const lines = [];
-  const totals = plan.changes.reduce(
+  const totals = changes.reduce(
     (t, c) => ({
-      listings: t.listings + c.listings,
-      priceRows: t.priceRows + c.priceRows,
+      listings: safeAddCount(t.listings, parseRowCount(c.listings)),
+      priceRows: safeAddCount(t.priceRows, parseRowCount(c.priceRows)),
     }),
     { listings: 0, priceRows: 0 }
   );
-  const splits = plan.splits ?? [];
   const split = splits.reduce(
     (t, s) =>
-      s.groups.reduce(
-        (u, g) => ({
-          listings: u.listings + g.listings,
-          priceRows: u.priceRows + g.priceRows,
-        }),
-        t
-      ),
+      readSafeArray(s.groups)
+        .filter(isPlainObject)
+        .reduce(
+          (u, g) => ({
+            listings: safeAddCount(u.listings, parseRowCount(g.listings)),
+            priceRows: safeAddCount(u.priceRows, parseRowCount(g.priceRows)),
+          }),
+          t
+        ),
     { listings: 0, priceRows: 0 }
   );
   lines.push(
-    `Proposed re-keys: ${plan.changes.length} masters, ${totals.listings} listings, ${totals.priceRows} price rows ` +
-      `(unchanged ${plan.unchanged}, no listings ${plan.noListings}, unclear ${plan.unclear.length}). ` +
+    `Proposed re-keys: ${changes.length} masters, ${totals.listings} listings, ${totals.priceRows} price rows ` +
+      `(unchanged ${unchanged}, no listings ${noListings}, unclear ${unclear.length}). ` +
       `Minority leaving a kept-key master: ${splits.length} masters, ${split.listings} listings, ${split.priceRows} price rows. Nothing was written.`
   );
   let category = '';
-  for (const c of plan.changes) {
-    if (c.category !== category) {
-      category = c.category;
+  for (const c of changes) {
+    const cat = sanitizeText(String(c.category ?? ''));
+    if (cat !== category) {
+      category = cat;
       lines.push('', `## ${category}`);
     }
     const agree =
       c.keyed === null
-        ? c.source
-        : `${c.agreeing}/${c.keyed} keyed listings agree${c.lowCoverage ? ', LOW COVERAGE: under half the listings keyed' : ''}`;
+        ? sanitizeText(String(c.source ?? ''))
+        : `${parseRowCount(c.agreeing)}/${parseRowCount(c.keyed)} keyed listings agree${c.lowCoverage ? ', LOW COVERAGE: under half the listings keyed' : ''}`;
     lines.push(
-      `${c.oldKey} -> ${c.newKey}  [${c.action}; ${c.status}; listings ${c.listings} (${agree}); price rows ${c.priceRows}; master ${c.masterId}]`
+      `${sanitizeText(String(c.oldKey ?? ''))} -> ${sanitizeText(String(c.newKey ?? ''))}  [${sanitizeText(String(c.action ?? ''))}; ${sanitizeText(String(c.status ?? ''))}; listings ${parseRowCount(c.listings)} (${agree}); price rows ${parseRowCount(c.priceRows)}; master ${sanitizeText(String(c.masterId ?? ''))}]`
     );
   }
-  if (plan.unclear.length > 0) {
+  if (unclear.length > 0) {
     lines.push(
       '',
       '## unclear (no majority among the listings; review by hand)'
     );
-    for (const u of plan.unclear) {
+    for (const u of unclear) {
       lines.push(
-        `${u.oldKey}  [listings ${u.listings}, keyed ${u.keyed}; votes ${JSON.stringify(u.votes)}; master ${u.masterId}]`
+        `${sanitizeText(String(u.oldKey ?? ''))}  [listings ${parseRowCount(u.listings)}, keyed ${parseRowCount(u.keyed)}; votes ${sanitizeText(JSON.stringify(u.votes ?? {}))}; master ${sanitizeText(String(u.masterId ?? ''))}]`
       );
     }
   }
@@ -453,11 +784,11 @@ export function formatPlan(plan) {
     const n = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
     for (const s of splits) {
       lines.push(
-        `${s.oldKey}  [keeps its key; ${s.status}; listings ${s.listings}, keyed ${s.keyed}; master ${s.masterId}]`
+        `${sanitizeText(String(s.oldKey ?? ''))}  [keeps its key; ${sanitizeText(String(s.status ?? ''))}; listings ${parseRowCount(s.listings)}, keyed ${parseRowCount(s.keyed)}; master ${sanitizeText(String(s.masterId ?? ''))}]`
       );
-      for (const g of s.groups) {
+      for (const g of readSafeArray(s.groups).filter(isPlainObject)) {
         lines.push(
-          `  -> ${g.newKey}: ${n(g.listings, 'listing')}, ${n(g.priceRows, 'price row')} (${g.action})`
+          `  -> ${sanitizeText(String(g.newKey ?? ''))}: ${n(parseRowCount(g.listings), 'listing')}, ${n(parseRowCount(g.priceRows), 'price row')} (${sanitizeText(String(g.action ?? ''))})`
         );
       }
     }
@@ -470,16 +801,36 @@ export function formatPlan(plan) {
  * kept), masters, listings with their normalizer key, and price-row counts.
  * `onGuard` throws to stop the run.
  */
-export function createCollector({ keyOf, onGuard }) {
+export function createCollector(rawOptions) {
+  if (!isPlainObject(rawOptions)) {
+    throw new TypeError('createCollector requires an options object');
+  }
+  const { keyOf, onGuard } = rawOptions;
+  if (typeof keyOf !== 'function' || typeof onGuard !== 'function') {
+    throw new TypeError('createCollector requires keyOf and onGuard functions');
+  }
   const data = { masters: [], listings: [], priceRows: [] };
   let guarded = false;
   return {
     data,
     line(raw) {
-      const tab = raw.indexOf('\t');
+      if (typeof raw !== 'string') return;
+      const normalized = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      const tab = normalized.indexOf('\t');
       if (tab < 0) return;
-      const tag = raw.slice(0, tab);
-      const value = JSON.parse(raw.slice(tab + 1));
+      const tag = normalized.slice(0, tab);
+      if (hasControlOrLoneSurrogate(tag)) {
+        throw new Error('refusing to run: malformed tag in psql output');
+      }
+      let value;
+      try {
+        value = parseSafeJson(normalized.slice(tab + 1));
+      } catch {
+        throw new Error(`refusing to run: malformed ${tag} row in psql output`);
+      }
+      if (!isPlainObject(value)) {
+        throw new Error(`refusing to run: non-object ${tag} row in psql output`);
+      }
       if (tag === 'guard') {
         onGuard(value);
         guarded = true;
@@ -491,12 +842,18 @@ export function createCollector({ keyOf, onGuard }) {
         );
       if (tag === 'master') data.masters.push(value);
       else if (tag === 'listing') {
+        const title = typeof value.title === 'string' ? value.title : '';
         data.listings.push({
           id: value.id,
           master_id: value.master_id,
-          key: keyOf(value.title ?? ''),
+          key: keyOf(title),
         });
-      } else if (tag === 'price') data.priceRows.push(value);
+      } else if (tag === 'price') {
+        data.priceRows.push({
+          product_id: value.product_id,
+          rows: parseRowCount(value.rows),
+        });
+      }
     },
   };
 }
@@ -509,36 +866,95 @@ export function runSession(
   env,
   onLine,
   spawnFn = spawn,
-  { allowWriteCapableRole = false } = {}
+  rawOptions = {}
 ) {
+  if (!isPlainObject(env)) {
+    return Promise.reject(new TypeError('runSession env must be a plain object'));
+  }
+  if (typeof onLine !== 'function') {
+    return Promise.reject(new TypeError('runSession onLine must be a function'));
+  }
+  if (typeof spawnFn !== 'function') {
+    return Promise.reject(new TypeError('runSession spawnFn must be a function'));
+  }
+  const allowWriteCapableRole =
+    isPlainObject(rawOptions) && rawOptions.allowWriteCapableRole === true;
+
+  const cleanEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (
+      FORBIDDEN_JSON_KEYS.has(k) ||
+      hasControlOrLoneSurrogate(k) ||
+      typeof v !== 'string' ||
+      hasControlOrLoneSurrogate(v)
+    ) {
+      return Promise.reject(
+        new Error('runSession received invalid environment variable')
+      );
+    }
+    cleanEnv[k] = v;
+  }
+
   return new Promise((resolve, reject) => {
-    const child = spawnFn(
-      'psql',
-      [
-        '-X',
-        '-q',
-        '-A',
-        '-t',
-        '-v',
-        'ON_ERROR_STOP=1',
-        '-v',
-        `allow_write=${allowWriteCapableRole ? 'on' : 'off'}`,
-        '-f',
-        '-',
-      ],
-      {
-        env: {
-          ...process.env,
-          ...env,
-          PGOPTIONS: '-c default_transaction_read_only=on',
-        },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      }
-    );
+    let settled = false;
+    const done = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      fn(arg);
+    };
+    let child;
+    try {
+      child = spawnFn(
+        'psql',
+        [
+          '-X',
+          '-q',
+          '-A',
+          '-t',
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-v',
+          `allow_write=${allowWriteCapableRole ? 'on' : 'off'}`,
+          '-f',
+          '-',
+        ],
+        {
+          env: {
+            ...process.env,
+            ...cleanEnv,
+            PGOPTIONS: '-c default_transaction_read_only=on',
+          },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
+      );
+    } catch (err) {
+      done(
+        reject,
+        new Error(
+          `psql could not start: ${sanitizeText(err?.message ?? String(err))}`
+        )
+      );
+      return;
+    }
+    if (
+      !child ||
+      typeof child !== 'object' ||
+      !child.stdout ||
+      !child.stderr ||
+      !child.stdin
+    ) {
+      done(reject, new Error('psql could not start: invalid child process'));
+      return;
+    }
     let failed = null;
     let stderrLines = 0;
     child.on('error', (err) =>
-      reject(new Error(`psql could not start: ${err.message}`))
+      done(
+        reject,
+        new Error(
+          `psql could not start: ${sanitizeText(err?.message ?? String(err))}`
+        )
+      )
     );
     let guarded = false;
     createInterface({ input: child.stdout }).on('line', (line) => {
@@ -548,7 +964,11 @@ export function runSession(
         if (line.startsWith('guard\t')) guarded = true;
       } catch (err) {
         failed = err;
-        child.kill();
+        try {
+          child.kill();
+        } catch {
+          // already exited
+        }
       }
     });
     // psql may exit (a lost connection) before it has read all of stdin.
@@ -557,18 +977,23 @@ export function runSession(
     createInterface({ input: child.stderr }).on('line', () => {
       stderrLines += 1;
     });
-    child.on('close', (code) => {
-      if (failed) reject(failed);
+    child.on('close', (code, signal) => {
+      if (failed) done(reject, failed);
       else if (code === 0 && !guarded) {
-        reject(new Error('refusing to run: psql gave no read-only check'));
+        done(
+          reject,
+          new Error('refusing to run: psql gave no read-only check')
+        );
       } else if (code !== 0) {
-        reject(
+        const status = code ?? signal ?? 'unknown';
+        done(
+          reject,
           new Error(
-            `psql failed (exit ${code}, ${stderrLines} error line(s) withheld because they can quote the connection). ` +
+            `psql failed (exit ${status}, ${stderrLines} error line(s) withheld because they can quote the connection). ` +
               'Check the connection with psql by hand.'
           )
         );
-      } else resolve();
+      } else done(resolve);
     });
     child.stdin.end(`${SESSION_SQL}\n`);
   });
@@ -576,9 +1001,16 @@ export function runSession(
 
 /** The normalizer's keyOf, from the built @repo/crawlers package. */
 export async function loadKeyOf(normalizerPath) {
+  if (
+    typeof normalizerPath !== 'string' ||
+    !normalizerPath.trim() ||
+    hasControlOrLoneSurrogate(normalizerPath)
+  ) {
+    throw new Error('normalizer path must be a non-empty valid string');
+  }
   if (!existsSync(normalizerPath)) {
     throw new Error(
-      `no built normalizer at ${normalizerPath}: run pnpm --filter @repo/crawlers build`
+      `no built normalizer at ${sanitizeText(normalizerPath)}: run pnpm --filter @repo/crawlers build`
     );
   }
   const { ProductNormalizer } = await import(
@@ -589,7 +1021,7 @@ export async function loadKeyOf(normalizerPath) {
     const r = normalizer.normalize({
       itemId: 'dry-run',
       shopId: 'dry-run',
-      title,
+      title: typeof title === 'string' ? title : '',
       priceMin: 1,
       priceMax: 1,
     });
@@ -619,11 +1051,26 @@ export class ReadOnlyRefusal extends Error {}
 
 /** A fetch that can only read. Throws before any request that could write. */
 export function createGetOnlyFetch(fetchImpl = globalThis.fetch) {
-  return (url, init = {}) => {
-    const method = String(init.method ?? 'GET').toUpperCase();
+  if (typeof fetchImpl !== 'function') {
+    throw new TypeError('createGetOnlyFetch requires a fetch function');
+  }
+  return (url, rawInit = {}) => {
+    if (rawInit !== undefined && !isPlainObject(rawInit)) {
+      throw new ReadOnlyRefusal(
+        'refusing a request with invalid options: this dry run only reads'
+      );
+    }
+    const init = rawInit ?? {};
+    const rawMethod = Object.hasOwn(init, 'method') ? init.method : 'GET';
+    if (typeof rawMethod !== 'string' || hasControlOrLoneSurrogate(rawMethod)) {
+      throw new ReadOnlyRefusal(
+        'refusing a request with an invalid method: this dry run only reads'
+      );
+    }
+    const method = rawMethod.toUpperCase();
     if (method !== 'GET' && method !== 'HEAD') {
       throw new ReadOnlyRefusal(
-        `refusing a ${method} request: this dry run only reads`
+        `refusing a ${sanitizeText(method)} request: this dry run only reads`
       );
     }
     if (init.body !== undefined && init.body !== null) {
@@ -631,26 +1078,58 @@ export function createGetOnlyFetch(fetchImpl = globalThis.fetch) {
         'refusing a request with a body: this dry run only reads'
       );
     }
-    const headers = new Headers(init.headers ?? {});
+    let headers;
+    try {
+      headers = new Headers(init.headers ?? {});
+    } catch {
+      throw new ReadOnlyRefusal(
+        'refusing a request with invalid headers: this dry run only reads'
+      );
+    }
     if (headers.has('prefer')) {
       throw new ReadOnlyRefusal(
         'refusing a Prefer header: this dry run only reads'
       );
     }
-    if (/\/rpc\//i.test(new URL(url).pathname)) {
+    const urlStr = url instanceof URL ? url.href : url;
+    if (typeof urlStr !== 'string' || !urlStr || hasControlOrLoneSurrogate(urlStr)) {
+      throw new ReadOnlyRefusal(
+        'refusing an invalid URL: this dry run only reads'
+      );
+    }
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      throw new ReadOnlyRefusal(
+        'refusing an invalid URL: this dry run only reads'
+      );
+    }
+    if (parsed.username || parsed.password) {
+      throw new ReadOnlyRefusal(
+        'refusing a URL with credentials: this dry run only reads'
+      );
+    }
+    let decodedPath = parsed.pathname;
+    try {
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      // Keep raw pathname if percent-encoding is malformed; check both below.
+    }
+    if (/\/rpc(?:\/|$)/i.test(parsed.pathname) || /\/rpc(?:\/|$)/i.test(decodedPath)) {
       throw new ReadOnlyRefusal(
         'refusing an RPC call: this dry run only reads'
       );
     }
     // Only https, so the token never travels in clear text.
-    if (new URL(url).protocol !== 'https:') {
+    if (parsed.protocol !== 'https:') {
       throw new ReadOnlyRefusal(
         'refusing a non-https request: the token would be sent in clear'
       );
     }
     // A redirect is refused, not followed: no response can send the read
     // elsewhere. A request that hangs fails after a minute.
-    return fetchImpl(url, {
+    return fetchImpl(parsed.toString(), {
       method,
       headers,
       redirect: 'error',
@@ -661,13 +1140,22 @@ export function createGetOnlyFetch(fetchImpl = globalThis.fetch) {
 
 /** The JWT's role claim, without verifying it (PostgREST does that). */
 export function jwtRole(token) {
+  if (typeof token !== 'string' || !token || hasControlOrLoneSurrogate(token)) {
+    return null;
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return null;
+  }
   try {
-    const payload = String(token).split('.')[1] ?? '';
     const json = Buffer.from(
-      payload.replace(/-/g, '+').replace(/_/g, '/'),
+      parts[1].replace(/-/g, '+').replace(/_/g, '/'),
       'base64'
     ).toString('utf8');
-    return JSON.parse(json).role ?? null;
+    const parsed = parseSafeJson(json);
+    if (!isPlainObject(parsed)) return null;
+    const role = Object.hasOwn(parsed, 'role') ? parsed.role : null;
+    return typeof role === 'string' && role.length > 0 ? role : null;
   } catch {
     return null;
   }
@@ -680,8 +1168,12 @@ export function jwtRole(token) {
  */
 export function checkRestRole(role) {
   if (role !== 'rate_worker') {
+    const safeRole =
+      typeof role === 'string' && role.length > 0
+        ? sanitizeText(role) || '(invalid)'
+        : 'missing (not a JWT)';
     throw new Error(
-      `refusing to run: the access token's role is ${role ?? 'missing (not a JWT)'}, not rate_worker. Use the rate_worker session.`
+      `refusing to run: the access token's role is ${safeRole}, not rate_worker. Use the rate_worker session.`
     );
   }
   return 'PostgREST as rate_worker, GET requests only';
@@ -695,19 +1187,71 @@ export function checkRestRole(role) {
  */
 export async function readTable(
   getFetch,
-  { url, anonKey, accessToken },
+  rest,
   table,
   query,
   pageSize = 1000,
   onPage = null
 ) {
+  if (typeof getFetch !== 'function') {
+    throw new TypeError('readTable requires a fetch function');
+  }
+  if (!isPlainObject(rest)) {
+    throw new TypeError('readTable requires a PostgREST config object');
+  }
+  const { url, anonKey, accessToken } = rest;
+  if (
+    typeof url !== 'string' ||
+    !url ||
+    hasControlOrLoneSurrogate(url) ||
+    typeof anonKey !== 'string' ||
+    !anonKey ||
+    hasControlOrLoneSurrogate(anonKey) ||
+    typeof accessToken !== 'string' ||
+    !accessToken ||
+    hasControlOrLoneSurrogate(accessToken)
+  ) {
+    throw new Error('PostgREST config has invalid url, anonKey, or accessToken');
+  }
+  if (
+    typeof table !== 'string' ||
+    !SAFE_TABLE_RE.test(table) ||
+    hasControlOrLoneSurrogate(table)
+  ) {
+    throw new TypeError('readTable requires a valid table identifier');
+  }
+  if (!isPlainObject(query)) {
+    throw new TypeError('readTable requires a query object');
+  }
+  const safePageSize = parsePageSize(pageSize);
+  if (onPage !== null && onPage !== undefined && typeof onPage !== 'function') {
+    throw new TypeError('readTable onPage must be a function or null');
+  }
+  const queryEntries = [];
+  for (const [k, v] of Object.entries(query)) {
+    if (
+      FORBIDDEN_JSON_KEYS.has(k) ||
+      hasControlOrLoneSurrogate(k) ||
+      typeof v !== 'string' ||
+      hasControlOrLoneSurrogate(v)
+    ) {
+      throw new TypeError('readTable query entries must be valid strings');
+    }
+    queryEntries.push([k, v]);
+  }
+
   const rows = [];
   let after = null;
   for (;;) {
-    const target = new URL(`/rest/v1/${table}`, url);
-    for (const [k, v] of Object.entries(query)) target.searchParams.set(k, v);
+    let target;
+    try {
+      target = new URL(`/rest/v1/${table}`, url);
+    } catch {
+      throw new Error(`PostgREST read of rate.${table} has an invalid URL`);
+    }
+    for (const [k, v] of queryEntries) target.searchParams.set(k, v);
     target.searchParams.set('order', 'id.asc');
-    target.searchParams.set('limit', String(pageSize));
+    target.searchParams.set('limit', String(safePageSize));
     if (after !== null) target.searchParams.set('id', `gt.${after}`);
     let res;
     try {
@@ -726,15 +1270,24 @@ export async function readTable(
       if (err instanceof ReadOnlyRefusal) throw err;
       throw new Error(`PostgREST read of rate.${table} could not be sent`);
     }
+    if (!res || typeof res !== 'object' || typeof res.ok !== 'boolean') {
+      throw new Error(`PostgREST read of rate.${table} returned invalid response`);
+    }
     if (!res.ok) {
       // The response body is not echoed: it can quote the request.
+      const status =
+        typeof res.status === 'number' && Number.isFinite(res.status)
+          ? res.status
+          : 'unknown';
       throw new Error(
-        `PostgREST read of rate.${table} failed (HTTP ${res.status})`
+        `PostgREST read of rate.${table} failed (HTTP ${status})`
       );
     }
     let page;
     try {
-      page = await res.json();
+      const rawText =
+        typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+      page = parseSafeJson(rawText);
     } catch {
       throw new Error(`PostgREST read of rate.${table} returned no JSON`);
     }
@@ -745,8 +1298,12 @@ export async function readTable(
     // With onPage the caller folds each page, so a large table is never held.
     if (onPage) onPage(page);
     else rows.push(...page);
-    const last = page[page.length - 1]?.id;
-    if (last === undefined || last === null || String(last) === String(after)) {
+    const lastRow = page[page.length - 1];
+    const last =
+      isPlainObject(lastRow) && Object.hasOwn(lastRow, 'id')
+        ? lastRow.id
+        : undefined;
+    if (!isValidRowId(last) || String(last) === String(after)) {
       throw new Error(`PostgREST read of rate.${table} did not advance by id`);
     }
     after = last;
@@ -757,8 +1314,26 @@ export async function readTable(
 export async function readViaPostgrest(
   rest,
   keyOf,
-  { fetchImpl = globalThis.fetch, pageSize = 1000 } = {}
+  rawOptions = {}
 ) {
+  if (!isPlainObject(rest)) {
+    throw new TypeError('readViaPostgrest requires a PostgREST config object');
+  }
+  if (typeof keyOf !== 'function') {
+    throw new TypeError('readViaPostgrest requires a keyOf function');
+  }
+  if (rawOptions !== undefined && !isPlainObject(rawOptions)) {
+    throw new TypeError('readViaPostgrest options must be a plain object');
+  }
+  const fetchImpl =
+    Object.hasOwn(rawOptions, 'fetchImpl') && rawOptions.fetchImpl !== undefined
+      ? rawOptions.fetchImpl
+      : globalThis.fetch;
+  const pageSize = parsePageSize(
+    Object.hasOwn(rawOptions, 'pageSize') && rawOptions.pageSize !== undefined
+      ? rawOptions.pageSize
+      : 1000
+  );
   const role = checkRestRole(jwtRole(rest.accessToken));
   const getFetch = createGetOnlyFetch(fetchImpl);
   const masters = await readTable(
@@ -786,18 +1361,20 @@ export async function readViaPostgrest(
     { select: 'id,product_id' },
     pageSize,
     (page) => {
-      for (const h of page)
-        counts.set(h.product_id, (counts.get(h.product_id) ?? 0) + 1);
+      for (const h of page) {
+        if (!isPlainObject(h) || !isValidRowId(h.product_id)) continue;
+        counts.set(h.product_id, safeAddCount(counts.get(h.product_id) ?? 0, 1));
+      }
     }
   );
   return {
     role,
     data: {
-      masters,
-      listings: products.map((p) => ({
+      masters: masters.filter(isPlainObject),
+      listings: products.filter(isPlainObject).map((p) => ({
         id: p.id,
         master_id: p.cluster_id,
-        key: keyOf(p.title ?? ''),
+        key: keyOf(typeof p.title === 'string' ? p.title : ''),
       })),
       priceRows: [...counts].map(([product_id, rows]) => ({
         product_id,
@@ -807,8 +1384,48 @@ export async function readViaPostgrest(
   };
 }
 
+export function parseCliArgs(argv, defaultNormalizer) {
+  if (!Array.isArray(argv)) {
+    throw new TypeError('argv must be an array of strings');
+  }
+  const args = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (!(i in argv) || typeof argv[i] !== 'string') {
+      throw new TypeError('argv entries must be strings');
+    }
+    if (hasControlOrLoneSurrogate(argv[i])) {
+      throw new Error(
+        'CLI arguments must not contain control characters or lone surrogates'
+      );
+    }
+    args.push(argv[i]);
+  }
+  const { values } = parseArgs({
+    args,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      json: { type: 'boolean', default: false },
+      normalizer: {
+        type: 'string',
+        default: defaultNormalizer,
+      },
+      'allow-write-capable-role': { type: 'boolean', default: false },
+      'via-postgrest': { type: 'boolean', default: false },
+    },
+  });
+  if (
+    typeof values.normalizer !== 'string' ||
+    !values.normalizer.trim() ||
+    hasControlOrLoneSurrogate(values.normalizer)
+  ) {
+    throw new Error('--normalizer must be a non-empty valid path');
+  }
+  return values;
+}
+
 function usage(message) {
-  console.error(message);
+  console.error(sanitizeText(String(message)));
   console.error(
     `usage: ${ENV_URL}=postgresql://... node scripts/ops/rekey-dry-run.mjs [--json] [--normalizer <path>] [--allow-write-capable-role]\n` +
       `   or: ${ENV_REST.url}=... ${ENV_REST.anonKey}=... ${ENV_REST.accessToken}=... node scripts/ops/rekey-dry-run.mjs --via-postgrest [--json] [--normalizer <path>]`
@@ -822,22 +1439,13 @@ async function main() {
     '..',
     '..'
   );
+  const defaultNormalizer = path.join(
+    root,
+    'apps/importer/dist/shopee/product-normalizer.js'
+  );
   let values;
   try {
-    ({ values } = parseArgs({
-      options: {
-        json: { type: 'boolean', default: false },
-        normalizer: {
-          type: 'string',
-          default: path.join(
-            root,
-            'apps/importer/dist/shopee/product-normalizer.js'
-          ),
-        },
-        'allow-write-capable-role': { type: 'boolean', default: false },
-        'via-postgrest': { type: 'boolean', default: false },
-      },
-    }));
+    values = parseCliArgs(process.argv.slice(2), defaultNormalizer);
   } catch (err) {
     usage(err?.message ?? String(err));
   }
@@ -847,8 +1455,15 @@ async function main() {
       anonKey: process.env[ENV_REST.anonKey],
       accessToken: process.env[ENV_REST.accessToken],
     };
-    for (const [k, name] of Object.entries(ENV_REST))
-      if (!rest[k]) usage(`${name} is required with --via-postgrest`);
+    for (const [k, name] of Object.entries(ENV_REST)) {
+      if (
+        typeof rest[k] !== 'string' ||
+        !rest[k].trim() ||
+        hasControlOrLoneSurrogate(rest[k])
+      ) {
+        usage(`${name} is required with --via-postgrest`);
+      }
+    }
     try {
       const u = new URL(rest.url);
       // The project URL carries no credentials; a user or password there would
@@ -872,7 +1487,8 @@ async function main() {
     return;
   }
   const url = process.env[ENV_URL];
-  if (!url) usage(`${ENV_URL} is required (a read-only connection string)`);
+  if (typeof url !== 'string' || !url.trim() || hasControlOrLoneSurrogate(url))
+    usage(`${ENV_URL} is required (a read-only connection string)`);
   const env = pgEnvFromUrl(url);
   const keyOf = await loadKeyOf(values.normalizer);
   let role = '';
@@ -900,7 +1516,7 @@ if (isMain(import.meta.url)) {
   try {
     await main();
   } catch (err) {
-    console.error(err?.message ?? String(err));
+    console.error(sanitizeText(err?.message ?? String(err)));
     process.exitCode = 1;
   }
 }
