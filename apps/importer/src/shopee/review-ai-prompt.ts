@@ -36,6 +36,8 @@ import {
 
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_AI_TEXT_SCAN_CHARS = 16_384;
+const MAX_SLUG_LENGTH = 128;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -55,8 +57,16 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -68,13 +78,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (!isPlainRecord(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
@@ -103,8 +111,18 @@ function appendArrayElement<T>(arr: T[], value: T): void {
   defineOwnDataProperty(arr, arr.length, value);
 }
 
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
 function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -113,19 +131,29 @@ function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_AR
   } catch {
     return [];
   }
+  if (typeof rawLength !== 'number' || !Number.isSafeInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
   const safeMax =
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  let inspected = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, rawLength)) continue;
+    if (inspected >= safeMax) break;
+    inspected += 1;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        appendArrayElement(out, value[i] as T);
+      if (Object.hasOwn(value, key)) {
+        appendArrayElement(out, value[Number(key)] as T);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -157,6 +185,18 @@ function toWellFormedUtf16(value: string): string {
     }
   }
   return out;
+}
+
+function sliceCodePoints(value: string, maxUnits: number): string {
+  const wellFormed = toWellFormedUtf16(value);
+  if (maxUnits <= 0) return '';
+  if (wellFormed.length <= maxUnits) return wellFormed;
+  let end = maxUnits;
+  const lastCode = wellFormed.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return wellFormed.slice(0, end);
 }
 
 function toLookupMap<V>(entries: Readonly<Record<string, V>>): ReadonlyMap<string, V> {
@@ -283,7 +323,7 @@ const EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|\u{FE0F}|\u{200D}
 /** The text without emoji, a character repeated three times or more kept once. */
 export function substantiveText(text: string): string {
   if (typeof text !== 'string') return '';
-  return toWellFormedUtf16(text)
+  return sliceCodePoints(text, MAX_AI_TEXT_SCAN_CHARS)
     .normalize('NFC')
     .replace(EMOJI, ' ')
     .replace(/(.)\1{2,}/gu, '$1')
@@ -301,7 +341,7 @@ const EN_WORDS =
 /** 'vi', 'en' or null, without a model call (D3). */
 export function reviewLanguage(text: string): 'vi' | 'en' | null {
   if (typeof text !== 'string') return null;
-  const safeText = toWellFormedUtf16(text);
+  const safeText = sliceCodePoints(text, MAX_AI_TEXT_SCAN_CHARS);
   if (VI_LETTERS.test(safeText)) return 'vi';
   // Letters outside Latin (Chinese, Thai...): another language.
   if (/[^\p{Script=Latin}\p{N}\p{P}\p{S}\p{Z}\s]/u.test(safeText.replace(EMOJI, ''))) return null;
@@ -1201,7 +1241,9 @@ const ORGANIZATION_EXAMPLES_MAP = toLookupMap(ORGANIZATION_EXAMPLES_BY_CATEGORY)
 /** The cached instruction block of a category (design 2.1). */
 export function reviewAiInstructions(categorySlug: string): string {
   const safeSlug =
-    typeof categorySlug === 'string' && !isUnsafeObjectKey(categorySlug)
+    typeof categorySlug === 'string' &&
+    categorySlug.length <= MAX_SLUG_LENGTH &&
+    !isUnsafeObjectKey(categorySlug)
       ? toWellFormedUtf16(categorySlug)
       : '';
   const criteriaList = denseArrayElements(getRatingCriteria(safeSlug));
@@ -1323,13 +1365,16 @@ export function reviewAiUserMessage(reviews: readonly { ref: number; text: strin
     if (!isPlainRecord(r)) continue;
     const ref = ownProp(r, 'ref');
     const text = ownProp(r, 'text');
-    if (typeof ref !== 'number' || !Number.isInteger(ref) || typeof text !== 'string') {
+    if (typeof ref !== 'number' || !Number.isSafeInteger(ref) || typeof text !== 'string') {
       continue;
     }
-    const item = disablePrototypeToJson({
-      ref,
-      text: toWellFormedUtf16(text).normalize('NFC'),
-    });
+    const item = disablePrototypeToJson({} as { ref: number; text: string });
+    defineOwnDataProperty(item, 'ref', normalizeZero(ref));
+    defineOwnDataProperty(
+      item,
+      'text',
+      sliceCodePoints(text, MAX_AI_TEXT_SCAN_CHARS).normalize('NFC')
+    );
     appendArrayElement(payload, item);
   }
   return `Các review cần đọc (JSON):\n${JSON.stringify(payload)}`;
@@ -1338,7 +1383,9 @@ export function reviewAiUserMessage(reviews: readonly { ref: number; text: strin
 /** The structured output schema of a category: criterion_key limited to its keys. */
 export function reviewAiOutputSchema(categorySlug: string): Record<string, unknown> {
   const safeSlug =
-    typeof categorySlug === 'string' && !isUnsafeObjectKey(categorySlug)
+    typeof categorySlug === 'string' &&
+    categorySlug.length <= MAX_SLUG_LENGTH &&
+    !isUnsafeObjectKey(categorySlug)
       ? toWellFormedUtf16(categorySlug)
       : '';
   const keys: string[] = [];
@@ -1413,7 +1460,7 @@ export type AiRejectReason =
  */
 export function evidenceForm(text: string): string {
   if (typeof text !== 'string') return '';
-  return comparablePoint(storedPoint(toWellFormedUtf16(text)));
+  return comparablePoint(storedPoint(sliceCodePoints(text, MAX_AI_TEXT_SCAN_CHARS)));
 }
 
 /** The same without diacritics (đ as d): the fallback for unaccented reviews. */
@@ -1429,8 +1476,8 @@ export function unaccentedForm(text: string): string {
 /** Where an evidence quote is found in its own review, or null (design 7.2). */
 export function evidenceMatch(review: string, evidence: string): 'exact' | 'unaccented' | null {
   if (typeof review !== 'string' || typeof evidence !== 'string') return null;
-  const safeReview = toWellFormedUtf16(review);
-  const safeEvidence = toWellFormedUtf16(evidence);
+  const safeReview = sliceCodePoints(review, MAX_AI_TEXT_SCAN_CHARS);
+  const safeEvidence = sliceCodePoints(evidence, MAX_AI_TEXT_SCAN_CHARS);
   const quote = evidenceForm(safeEvidence);
   // Two words in the compared form, as the writer counts them ("đẹp :)" is one).
   if (!quote.includes(' ')) return null;
@@ -1468,9 +1515,12 @@ export function checkReviewPoints(
   criteriaVersion?: number | null
 ): CheckedReview {
   const rejected = emptyRejects();
-  const safeReviewText = typeof reviewText === 'string' ? toWellFormedUtf16(reviewText) : '';
+  const safeReviewText =
+    typeof reviewText === 'string' ? sliceCodePoints(reviewText, MAX_AI_TEXT_SCAN_CHARS) : '';
   const safeSlug =
-    typeof categorySlug === 'string' && !isUnsafeObjectKey(categorySlug)
+    typeof categorySlug === 'string' &&
+    categorySlug.length <= MAX_SLUG_LENGTH &&
+    !isUnsafeObjectKey(categorySlug)
       ? toWellFormedUtf16(categorySlug)
       : '';
   const safeCriteriaVersion =
@@ -1489,7 +1539,7 @@ export function checkReviewPoints(
   const seen = new Set<string>();
   let proCount = 0;
   let conCount = 0;
-  if (!Array.isArray(raw)) {
+  if (!safeIsArray(raw)) {
     return { points, rejected };
   }
   let rawLength = 0;
@@ -1498,14 +1548,24 @@ export function checkReviewPoints(
   } catch {
     return { points, rejected };
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, MAX_DENSE_ARRAY_ITEMS)
-      : 0;
-  for (let i = 0; i < limit; i += 1) {
+  if (typeof rawLength !== 'number' || !Number.isSafeInteger(rawLength) || rawLength <= 0) {
+    return { points, rejected };
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(raw);
+  } catch {
+    return { points, rejected };
+  }
+  let inspected = 0;
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const indexKey = rawKeys[i]!;
+    if (!isArrayIndexKey(indexKey, rawLength)) continue;
+    if (inspected >= MAX_DENSE_ARRAY_ITEMS) break;
+    inspected += 1;
     let hasOwn = false;
     try {
-      hasOwn = Object.prototype.hasOwnProperty.call(raw, i);
+      hasOwn = Object.hasOwn(raw, indexKey);
     } catch {
       rejected.shape += 1;
       continue;
@@ -1515,7 +1575,7 @@ export function checkReviewPoints(
     }
     let item: unknown;
     try {
-      item = raw[i];
+      item = raw[Number(indexKey)];
     } catch {
       rejected.shape += 1;
       continue;
@@ -1583,7 +1643,13 @@ export function checkReviewPoints(
     } else {
       conCount += 1;
     }
-    appendArrayElement(points, { kind, criterion_key: key, body, evidence, match });
+    const point = {} as AiPoint;
+    defineOwnDataProperty(point, 'kind', kind);
+    defineOwnDataProperty(point, 'criterion_key', key);
+    defineOwnDataProperty(point, 'body', body);
+    defineOwnDataProperty(point, 'evidence', evidence);
+    defineOwnDataProperty(point, 'match', match);
+    appendArrayElement(points, point);
   }
   return { points, rejected };
 }
@@ -1610,7 +1676,7 @@ export function batchCostUsd(
       mTokens(ownProp(usage, 'cache_creation_input_tokens')) * price.input * CACHE_WRITE_FACTOR +
       mTokens(ownProp(usage, 'output_tokens')) * price.output) *
     BATCH_DISCOUNT;
-  return Number.isFinite(usd) ? usd : Number.POSITIVE_INFINITY;
+  return Number.isFinite(usd) ? normalizeZero(usd) : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -1632,11 +1698,19 @@ export function reserveUsd(
     if (typeof instructions !== 'string' || typeof message !== 'string') continue;
     const instructionTokens = Math.ceil(instructions.length / 2);
     const messageTokens = Math.ceil(message.length / 2);
-    total += batchCostUsd(model, {
-      input_tokens: messageTokens,
-      cache_creation_input_tokens: instructionTokens,
-      output_tokens: REQUEST_MAX_TOKENS,
-    });
+    const usageObj = {} as {
+      input_tokens: number;
+      cache_creation_input_tokens: number;
+      output_tokens: number;
+    };
+    defineOwnDataProperty(usageObj, 'input_tokens', messageTokens);
+    defineOwnDataProperty(usageObj, 'cache_creation_input_tokens', instructionTokens);
+    defineOwnDataProperty(usageObj, 'output_tokens', REQUEST_MAX_TOKENS);
+    const reqCost = batchCostUsd(model, usageObj);
+    if (Number.isFinite(reqCost)) {
+      total += reqCost;
+    }
   }
-  return Math.ceil(total * 10_000) / 10_000;
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return normalizeZero(Math.ceil(total * 10_000) / 10_000);
 }
