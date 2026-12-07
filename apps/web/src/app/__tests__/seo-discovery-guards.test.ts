@@ -75,8 +75,8 @@ async function main(): Promise<void> {
     const llmsExports = Object.keys(llmsMod).sort();
     assert.deepEqual(
       llmsExports,
-      ['GET', 'dynamic'],
-      'llms.txt/route.ts must export only dynamic and GET'
+      ['GET', 'OPTIONS', 'dynamic'],
+      'llms.txt/route.ts must export only dynamic, GET, and OPTIONS'
     );
     assert.equal(llmsMod.dynamic, 'force-static');
   }
