@@ -36,10 +36,15 @@ export const coerceRevalidate = (v) => {
   if (v == null) return undefined
 
   if (typeof v === "number") {
-    if (!Number.isFinite(v) || v < 0 || v > Number.MAX_SAFE_INTEGER) {
+    if (
+      !Number.isFinite(v) ||
+      Object.is(v, -0) ||
+      v < 0 ||
+      v > Number.MAX_SAFE_INTEGER
+    ) {
       return false
     }
-    return v === 0 ? 0 : v
+    return v
   }
 
   if (typeof v !== "string") return false
@@ -51,10 +56,15 @@ export const coerceRevalidate = (v) => {
   }
 
   const n = Number(trimmed)
-  if (!Number.isFinite(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) {
+  if (
+    !Number.isFinite(n) ||
+    Object.is(n, -0) ||
+    n < 0 ||
+    n > Number.MAX_SAFE_INTEGER
+  ) {
     return false
   }
-  return n === 0 ? 0 : n
+  return n
 }
 
 /**

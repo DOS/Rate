@@ -63,7 +63,9 @@ export function sanitizeErrorText(
     .replace(CONTROL_OR_FORMAT_RE, ' ')
     .trim();
   if (!cleaned) return undefined;
-  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+  if (cleaned.length <= maxLength) return cleaned;
+  const truncated = stripLoneSurrogates(cleaned.slice(0, maxLength)).trim();
+  return truncated || undefined;
 }
 
 export function extractSafeErrorDigest(error: unknown): string | undefined {

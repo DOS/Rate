@@ -47,11 +47,6 @@ function main(): void {
     assert.equal(coerceRevalidate(null), undefined);
 
     assert.equal(coerceRevalidate(0), 0);
-    assert.ok(Object.is(coerceRevalidate(-0), 0), '-0 must normalize to +0');
-    assert.ok(
-      Object.is(coerceRevalidate('-0'), 0),
-      '"-0" must normalize to +0'
-    );
     assert.equal(coerceRevalidate(60), 60);
     assert.equal(coerceRevalidate(' 3600 '), 3600);
     assert.equal(coerceRevalidate('1.5'), 1.5);
@@ -89,6 +84,8 @@ function main(): void {
       Number.NEGATIVE_INFINITY,
       'Infinity',
       '-Infinity',
+      -0,
+      '-0',
       -1,
       '-1',
       -0.1,
@@ -245,6 +242,16 @@ function main(): void {
       'digest'
     );
     assert.equal(sanitizeErrorText('   \uD800\u0000  '), undefined);
+
+    // UTF-16 surrogate pair boundary truncation must not leave a trailing high surrogate
+    const emojiBoundary = `${'a'.repeat(9)}\u{1F525}tail`;
+    const truncated = sanitizeErrorText(emojiBoundary, 10);
+    assert.equal(truncated, 'a'.repeat(9));
+    assert.ok(
+      truncated !== undefined && !hasLoneSurrogate(truncated),
+      'boundary truncation must not produce a lone surrogate'
+    );
+    assert.equal(sanitizeErrorText('\u{1F525}', 1), undefined);
 
     // Non-Error objects
     assert.equal(extractSafeErrorDigest(null), undefined);
