@@ -29,11 +29,73 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const CTRL_RE = /\p{Cc}+/gu;
+const RADIX_RE = /^[+-]?0[xbo]/i;
+const NUM_BAD_CHAR_RE = /[\p{Cc}\uD800-\uDFFF]/u;
+
+export function sanitizePriceWatchText(raw: unknown, maxLen = 300): string {
+  if (typeof raw !== 'string') return '';
+  const limit =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.min(Math.floor(maxLen), 4_096)
+      : 300;
+  const cleaned = raw
+    .slice(0, 8_192)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CTRL_RE, '')
+    .trim();
+  if (cleaned.length <= limit) return cleaned;
+  let end = limit;
+  const code = cleaned.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return end > 0 ? cleaned.slice(0, end) : '';
+}
+
+function readSafeProp(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try {
+    return Object.hasOwn(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function parsePriceWatchErrorPayload(payload: unknown): string | null {
+  let obj: unknown = payload;
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    if (!trimmed || trimmed.length > 16_384) return null;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  try {
+    if (Array.isArray(obj)) return null;
+  } catch {
+    return null;
+  }
+  const msg = readSafeProp(obj, 'error') ?? readSafeProp(obj, 'message');
+  const clean = sanitizePriceWatchText(msg, 300);
+  return clean || null;
+}
+
+function safePriceCurrency(currency: unknown): 'VND' | 'PCT' {
+  if (typeof currency !== 'string') return 'VND';
+  return normalizePriceCurrency(sanitizePriceWatchText(currency, 16));
+}
+
 export function resolvePriceWatchStep(
   currentMinPrice: unknown,
   currency?: string | null
 ): number {
-  if (normalizePriceCurrency(currency) === 'PCT') {
+  if (safePriceCurrency(currency) === 'PCT') {
     return 0.05;
   }
   const safeCurrent = sanitizeWatchlistPrice(currentMinPrice);
@@ -45,19 +107,31 @@ export function sanitizePriceWatchInput(
   currentMinPrice: unknown,
   currency?: string | null
 ): number {
-  const resolvedCurrency = normalizePriceCurrency(currency);
-  const num = Number(rawValue);
-  if (!Number.isFinite(num) || num < 0) {
+  const resolvedCurrency = safePriceCurrency(currency);
+  let num = Number.NaN;
+  if (typeof rawValue === 'number') {
+    num = rawValue;
+  } else if (typeof rawValue === 'string' && rawValue.length <= 64) {
+    const cleaned = rawValue.trim();
+    if (cleaned && !RADIX_RE.test(cleaned) && !NUM_BAD_CHAR_RE.test(cleaned)) {
+      num = Number(cleaned);
+    }
+  }
+  const invalidVnd =
+    resolvedCurrency !== 'PCT' &&
+    (!Number.isFinite(num) || !Number.isSafeInteger(Math.round(num)));
+  if (!Number.isFinite(num) || Object.is(num, -0) || num < 0 || invalidVnd) {
     return computeWatchlistTargetPrice(
       sanitizeWatchlistPrice(currentMinPrice, resolvedCurrency),
       5,
       resolvedCurrency
     );
   }
-  return Math.min(
+  const sanitized = Math.min(
     MAX_VALID_VND_PRICE,
     sanitizeCurrencyPriceValue(num, resolvedCurrency)
   );
+  return Object.is(sanitized, -0) ? 0 : sanitized;
 }
 
 export interface PriceWatchKeyEventLike {
@@ -90,11 +164,22 @@ export function handlePriceWatchPopoverEscape(
     focusTrigger: () => void;
   }
 ): boolean {
-  if (event.key !== 'Escape' || event.defaultPrevented) return false;
-  event.preventDefault();
-  actions.closeEditor();
-  actions.focusTrigger();
-  return true;
+  try {
+    if (
+      !event ||
+      !actions ||
+      event.key !== 'Escape' ||
+      event.defaultPrevented
+    ) {
+      return false;
+    }
+    event.preventDefault();
+    actions.closeEditor();
+    actions.focusTrigger();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function handlePriceWatchInputKeyDown(
@@ -105,17 +190,21 @@ export function handlePriceWatchInputKeyDown(
     focusTrigger: () => void;
   }
 ): 'saved' | 'closed' | null {
-  if (event.defaultPrevented) return null;
-  if (event.key === 'Enter') {
-    if (isImeComposingKeyEvent(event)) return null;
-    event.preventDefault();
-    actions.saveTarget();
-    return 'saved';
+  try {
+    if (!event || !actions || event.defaultPrevented) return null;
+    if (event.key === 'Enter') {
+      if (isImeComposingKeyEvent(event)) return null;
+      event.preventDefault();
+      actions.saveTarget();
+      return 'saved';
+    }
+    if (handlePriceWatchPopoverEscape(event, actions)) {
+      return 'closed';
+    }
+    return null;
+  } catch {
+    return null;
   }
-  if (handlePriceWatchPopoverEscape(event, actions)) {
-    return 'closed';
-  }
-  return null;
 }
 
 export function shouldDismissPriceWatchOnOutsidePress(
@@ -125,15 +214,19 @@ export function shouldDismissPriceWatchOnOutsidePress(
     composedPath?: () => EventTarget[];
   }
 ): boolean {
-  if (!container) return false;
-  const path =
-    typeof event.composedPath === 'function' ? event.composedPath() : [];
-  if (path.length > 0) {
-    return !path.includes(container as unknown as EventTarget);
+  if (!container || !event) return false;
+  try {
+    const path =
+      typeof event.composedPath === 'function' ? event.composedPath() : [];
+    if (Array.isArray(path) && path.length > 0) {
+      return !path.includes(container as unknown as EventTarget);
+    }
+    const target = event.target as Node | null | undefined;
+    if (!target) return false;
+    return !container.contains(target);
+  } catch {
+    return false;
   }
-  const target = event.target as Node | null | undefined;
-  if (!target) return false;
-  return !container.contains(target);
 }
 
 export function handleScopedPriceWatchPopoverEscape(
@@ -159,25 +252,35 @@ export function computeClampedPriceWatchPopoverLeft(params: {
   readonly viewportWidth: number;
   readonly edgeGap?: number;
 }): number {
-  const edgeGap = params.edgeGap ?? PRICE_WATCH_POPOVER_EDGE_GAP;
-  const { containerLeft, containerRight, popoverWidth, viewportWidth } = params;
-  if (
-    !Number.isFinite(containerLeft) ||
-    !Number.isFinite(containerRight) ||
-    !Number.isFinite(popoverWidth) ||
-    !Number.isFinite(viewportWidth) ||
-    viewportWidth <= 0
-  ) {
+  try {
+    if (!params || typeof params !== 'object') return 0;
+    const edgeGap = params.edgeGap ?? PRICE_WATCH_POPOVER_EDGE_GAP;
+    const { containerLeft, containerRight, popoverWidth, viewportWidth } =
+      params;
+    if (
+      !Number.isFinite(containerLeft) ||
+      !Number.isFinite(containerRight) ||
+      !Number.isFinite(popoverWidth) ||
+      !Number.isFinite(viewportWidth) ||
+      !Number.isFinite(edgeGap) ||
+      popoverWidth < 0 ||
+      viewportWidth <= 0 ||
+      edgeGap < 0
+    ) {
+      return 0;
+    }
+    const maxViewportLeft = Math.max(0, viewportWidth - edgeGap - popoverWidth);
+    const minViewportLeft = Math.min(edgeGap, maxViewportLeft);
+    const preferredViewportLeft = containerRight - popoverWidth;
+    const clampedViewportLeft = Math.min(
+      Math.max(preferredViewportLeft, minViewportLeft),
+      maxViewportLeft
+    );
+    const result = Math.round(clampedViewportLeft - containerLeft);
+    return Object.is(result, -0) ? 0 : result;
+  } catch {
     return 0;
   }
-  const maxViewportLeft = Math.max(0, viewportWidth - edgeGap - popoverWidth);
-  const minViewportLeft = Math.min(edgeGap, maxViewportLeft);
-  const preferredViewportLeft = containerRight - popoverWidth;
-  const clampedViewportLeft = Math.min(
-    Math.max(preferredViewportLeft, minViewportLeft),
-    maxViewportLeft
-  );
-  return Math.round(clampedViewportLeft - containerLeft);
 }
 
 const useIsomorphicLayoutEffect =
@@ -217,10 +320,22 @@ export default function PriceWatchButton({
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const safeCategoryPath =
+    sanitizePriceWatchText(categoryPath, 256) || '/smartphones';
+  const safePriceUnit = sanitizePriceWatchText(priceUnit, 64) || null;
   const resolvedCurrency =
-    currency === 'PCT' || categoryPath === '/bank-savings' ? 'PCT' : 'VND';
+    safePriceCurrency(currency) === 'PCT' ||
+    safeCategoryPath === '/bank-savings'
+      ? 'PCT'
+      : 'VND';
   const isPercentCurrency = resolvedCurrency === 'PCT';
   const safeSlug = sanitizeWatchlistSlug(slug);
+  const safeName = sanitizePriceWatchText(name, 300);
+  const safeBrand = sanitizePriceWatchText(brand, 128);
+  const safeThumbnail =
+    typeof thumbnail === 'string'
+      ? sanitizePriceWatchText(thumbnail, 2_048) || null
+      : null;
   const safeCurrentMinPrice = sanitizeWatchlistPrice(
     currentMinPrice,
     resolvedCurrency
@@ -233,14 +348,27 @@ export default function PriceWatchButton({
 
   useEffect(() => {
     const sync = () => {
-      const found = getWatchlist().find((x) => x.slug === safeSlug) || null;
-      setWatchedItem(found);
-      if (found) {
-        setTargetInput(found.targetPrice);
-      } else if (safeCurrentMinPrice > 0) {
-        setTargetInput(
-          computeWatchlistTargetPrice(safeCurrentMinPrice, 5, resolvedCurrency)
-        );
+      try {
+        const list = getWatchlist();
+        const found = Array.isArray(list)
+          ? list.find((x) => x && x.slug === safeSlug) || null
+          : null;
+        setWatchedItem(found);
+        if (found) {
+          setTargetInput(
+            sanitizeWatchlistPrice(found.targetPrice, resolvedCurrency)
+          );
+        } else if (safeCurrentMinPrice > 0) {
+          setTargetInput(
+            computeWatchlistTargetPrice(
+              safeCurrentMinPrice,
+              5,
+              resolvedCurrency
+            )
+          );
+        }
+      } catch {
+        setWatchedItem(null);
       }
     };
     sync();
@@ -301,24 +429,32 @@ export default function PriceWatchButton({
       safeCurrentMinPrice,
       resolvedCurrency
     );
-    upsertWatchlistItem({
-      slug: safeSlug,
-      name,
-      brand,
-      categoryPath,
-      thumbnail,
-      priceWhenAdded: safeCurrentMinPrice,
-      targetPrice: cleanTarget,
-      currency: resolvedCurrency,
-      addedAt: new Date().toISOString(),
-    });
+    try {
+      upsertWatchlistItem({
+        slug: safeSlug,
+        name: safeName,
+        brand: safeBrand,
+        categoryPath: safeCategoryPath,
+        thumbnail: safeThumbnail,
+        priceWhenAdded: safeCurrentMinPrice,
+        targetPrice: cleanTarget,
+        currency: resolvedCurrency,
+        addedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Ignore storage errors
+    }
     setShowEditor(false);
     triggerBtnRef.current?.focus();
   };
 
   const handleRemove = () => {
     if (!safeSlug) return;
-    removeWatchlistItem(safeSlug);
+    try {
+      removeWatchlistItem(safeSlug);
+    } catch {
+      // Ignore storage errors
+    }
     setShowEditor(false);
     triggerBtnRef.current?.focus();
   };
@@ -348,7 +484,11 @@ export default function PriceWatchButton({
       >
         {watchedItem
           ? isPercentCurrency ||
-            hasListingUnitSuffix(resolvedCurrency, categoryPath, priceUnit)
+            hasListingUnitSuffix(
+              resolvedCurrency,
+              safeCategoryPath,
+              safePriceUnit
+            )
             ? t('btnWatchingCurrency', {
                 price: formatListingPrice(
                   sanitizeWatchlistPrice(
@@ -357,7 +497,7 @@ export default function PriceWatchButton({
                   ),
                   resolvedCurrency,
                   locale,
-                  { categorySlug: categoryPath, priceUnit }
+                  { categorySlug: safeCategoryPath, priceUnit: safePriceUnit }
                 ),
               })
             : t('btnWatching', {
@@ -397,12 +537,16 @@ export default function PriceWatchButton({
             {t('currentBestPrice')}{' '}
             <strong className="text-ink-danger">
               {isPercentCurrency ||
-              hasListingUnitSuffix(resolvedCurrency, categoryPath, priceUnit)
+              hasListingUnitSuffix(
+                resolvedCurrency,
+                safeCategoryPath,
+                safePriceUnit
+              )
                 ? formatListingPrice(
                     safeCurrentMinPrice,
                     resolvedCurrency,
                     locale,
-                    { categorySlug: categoryPath, priceUnit }
+                    { categorySlug: safeCategoryPath, priceUnit: safePriceUnit }
                   )
                 : formatPriceVnd(safeCurrentMinPrice, locale)}
             </strong>
