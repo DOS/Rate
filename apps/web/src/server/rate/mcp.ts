@@ -194,6 +194,210 @@ const FORBIDDEN_OBJECT_KEYS = new Set([
   'constructor',
   'prototype',
 ]);
+const UNSAFE_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const MAX_DEEP_SANITIZE_DEPTH = 32;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(target: unknown, key: string): unknown {
+  if (!isPlainRecord(target) || isUnsafeObjectKey(key)) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(target, key)
+      ? target[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems?: number
+): T[] {
+  if (!safeIsArray(value)) return [];
+  const length = safeArrayLength(value);
+  if (length === 0) return [];
+  const hasLimit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0;
+  const limit = hasLimit ? Math.floor(maxItems) : Number.POSITIVE_INFINITY;
+  if (limit === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      item = value[Number(key)];
+    } catch {
+      continue;
+    }
+    out.push(item as T);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function normalizeFiniteNumber(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function toSafeFiniteNumberOrNull(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return normalizeFiniteNumber(value);
+}
+
+function toSafeNonNegativeInt(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+  const truncated = Math.trunc(value);
+  return truncated === 0 ? 0 : truncated;
+}
+
+function safeMinNumber(values: readonly number[]): number | null {
+  let min: number | null = null;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i]!;
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const norm = normalizeFiniteNumber(v);
+    if (min === null || norm < min) min = norm;
+  }
+  return min;
+}
+
+function safeMaxNumber(values: readonly number[]): number | null {
+  let max: number | null = null;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i]!;
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const norm = normalizeFiniteNumber(v);
+    if (max === null || norm > max) max = norm;
+  }
+  return max;
+}
+
+function safeNowIso(readers?: McpDataReaders | null): string {
+  try {
+    const fn = readers?.nowIso ?? DEFAULT_MCP_READERS.nowIso;
+    if (typeof fn === 'function') {
+      const raw = fn();
+      const valid = resolveValidIsoTimestamp(raw);
+      if (valid) return valid;
+    }
+  } catch {
+    // Fall back to current clock below.
+  }
+  return new Date().toISOString();
+}
+
+function safeStringOrEmpty(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function safeStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function safeBoolean(value: unknown): boolean {
+  return Boolean(value);
+}
+
+function safePlainRecordOrEmpty(value: unknown): Record<string, unknown> {
+  return isPlainRecord(value) ? value : {};
+}
+
+function safeShallowCleanRecord(value: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!isPlainRecord(value)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key)) continue;
+    const val = safeGetOwn(value, key);
+    if (val === undefined) continue;
+    setOwnProperty(out, key, val);
+  }
+  return out;
+}
 const DISALLOWED_IDENTIFIER_TOKENS = new Set([
   'null',
   'undefined',
@@ -409,6 +613,7 @@ function isValidSlugToken(raw: string, maxLength = 120): boolean {
 }
 
 function isValidCompareSlugOrPin(token: string): boolean {
+  if (typeof token !== 'string') return false;
   const atIdx = token.indexOf('@');
   if (atIdx === -1) {
     return isValidSlugToken(token, 120);
@@ -427,6 +632,7 @@ function isValidCompareSlugOrPin(token: string): boolean {
 }
 
 function isValidBrandFilter(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   const lower = trimmed.toLowerCase();
   return (
@@ -1342,11 +1548,13 @@ function ownNumericWeight(
   record: Record<string, unknown> | undefined,
   key: string
 ): number | undefined {
-  if (!record || !Object.prototype.hasOwnProperty.call(record, key)) {
+  if (!isPlainRecord(record)) {
     return undefined;
   }
-  const val = record[key];
-  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+  const val = safeGetOwn(record, key);
+  return typeof val === 'number' && Number.isFinite(val)
+    ? normalizeFiniteNumber(val)
+    : undefined;
 }
 
 function legacyAliasWeight(
@@ -1397,27 +1605,50 @@ function resolveCategoryCompareWeights(
           }
         : resolveCategoryPreset(categorySlug, persona).weights;
 
-  const hasExplicitWeights =
-    rawWeights !== undefined &&
-    Object.keys(rawWeights).some(
-      (k) => ownNumericWeight(rawWeights, k) !== undefined
-    );
+  const safeRawWeights = isPlainRecord(rawWeights) ? rawWeights : undefined;
+  let hasExplicitWeights = false;
+  if (safeRawWeights !== undefined) {
+    try {
+      const keys = Object.keys(safeRawWeights);
+      for (let i = 0; i < keys.length; i += 1) {
+        if (ownNumericWeight(safeRawWeights, keys[i]!) !== undefined) {
+          hasExplicitWeights = true;
+          break;
+        }
+      }
+    } catch {
+      hasExplicitWeights = false;
+    }
+  }
 
   const requestedWeights: Partial<Record<RatingCriterionKey, number>> = {};
   if (!hasExplicitWeights) {
     for (const c of criteria) {
-      requestedWeights[c.key] = presetWeights[c.key] ?? c.weight;
+      const weight = presetWeights[c.key] ?? c.weight;
+      setOwnProperty(
+        requestedWeights,
+        c.key,
+        typeof weight === 'number' && Number.isFinite(weight)
+          ? normalizeFiniteNumber(weight)
+          : 0
+      );
     }
     return { defaultWeights: defaults, requestedWeights };
   }
 
   for (const c of criteria) {
-    const direct = ownNumericWeight(rawWeights, c.key);
+    const direct = ownNumericWeight(safeRawWeights, c.key);
     const resolved =
       direct !== undefined
         ? direct
-        : legacyAliasWeight(categorySlug, c.key, rawWeights);
-    requestedWeights[c.key] = resolved ?? 0;
+        : safeRawWeights !== undefined
+          ? legacyAliasWeight(categorySlug, c.key, safeRawWeights)
+          : undefined;
+    setOwnProperty(
+      requestedWeights,
+      c.key,
+      resolved !== undefined ? normalizeFiniteNumber(resolved) : 0
+    );
   }
   return { defaultWeights: defaults, requestedWeights };
 }
@@ -1448,27 +1679,91 @@ function toWellFormedString(raw: string): string {
   return out;
 }
 
-function deepSanitizeWellFormed<T>(value: T): T {
+function deepSanitizeWellFormed<T>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): T {
   if (typeof value === 'string') {
     return toWellFormedString(value) as T;
   }
-  if (Array.isArray(value)) {
-    return value.map((entry) => deepSanitizeWellFormed(entry)) as T;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null as T;
+    return normalizeFiniteNumber(value) as T;
   }
-  if (value && typeof value === 'object') {
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value !== 'object') {
+    return null as T;
+  }
+  if (depth >= MAX_DEEP_SANITIZE_DEPTH) {
+    return null as T;
+  }
+  let alreadySeen = false;
+  try {
+    alreadySeen = seen.has(value);
+  } catch {
+    return null as T;
+  }
+  if (alreadySeen) {
+    return null as T;
+  }
+
+  if (safeIsArray(value)) {
+    try {
+      seen.add(value);
+    } catch {
+      return [] as unknown as T;
+    }
+    try {
+      const dense = denseArrayElements(value);
+      const out: unknown[] = [];
+      for (let i = 0; i < dense.length; i += 1) {
+        out.push(deepSanitizeWellFormed(dense[i], depth + 1, seen));
+      }
+      return out as T;
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  if (!isPlainRecord(value)) {
+    return null as T;
+  }
+
+  try {
+    seen.add(value);
+  } catch {
+    return {} as T;
+  }
+  try {
     const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
-      if (!Object.hasOwn(value, key)) continue;
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return out as T;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (FORBIDDEN_OBJECT_KEYS.has(key) || isUnsafeObjectKey(key)) continue;
       const safeKey = toWellFormedString(key);
-      if (FORBIDDEN_OBJECT_KEYS.has(safeKey)) continue;
-      out[safeKey] = deepSanitizeWellFormed(
-        (value as Record<string, unknown>)[key]
+      if (FORBIDDEN_OBJECT_KEYS.has(safeKey) || isUnsafeObjectKey(safeKey)) {
+        continue;
+      }
+      const rawVal = safeGetOwn(value, key);
+      if (rawVal === undefined) continue;
+      setOwnProperty(
+        out,
+        safeKey,
+        deepSanitizeWellFormed(rawVal, depth + 1, seen)
       );
     }
     return out as T;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
 function sanitizeMcpPublicText(raw: unknown, maxLength = 320): string {
@@ -1559,8 +1854,24 @@ function buildCanonicalRateUrl(pathOrHref: string): string {
   }
   const pathPart = cleaned.split(/[?#]/)[0] ?? '';
   const segments = pathPart.split('/').filter(Boolean);
-  if (segments.some((seg) => seg === '.' || seg === '..')) {
-    return CANONICAL_RATE_ORIGIN;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (seg === '.' || seg === '..') {
+      return CANONICAL_RATE_ORIGIN;
+    }
+    try {
+      const decoded = decodeURIComponent(seg);
+      if (
+        decoded === '.' ||
+        decoded === '..' ||
+        decoded.includes('/') ||
+        decoded.includes('\\')
+      ) {
+        return CANONICAL_RATE_ORIGIN;
+      }
+    } catch {
+      return CANONICAL_RATE_ORIGIN;
+    }
   }
   return `${CANONICAL_RATE_ORIGIN}${cleaned}`;
 }
@@ -1591,7 +1902,9 @@ function resolveProductObservedAt(
   observedAt: string;
   freshnessSource: 'product_updated_at' | 'cache_snapshot';
 } {
-  const fromProduct = resolveValidIsoTimestamp(product?.updated_at);
+  const fromProduct = resolveValidIsoTimestamp(
+    safeGetOwn(product, 'updated_at')
+  );
   if (fromProduct) {
     return { observedAt: fromProduct, freshnessSource: 'product_updated_at' };
   }
@@ -1602,21 +1915,33 @@ function computeMedianPrice(
   prices: readonly number[],
   currency?: string | null
 ): number | null {
-  const valid = prices
-    .filter((v) => Number.isFinite(v) && v > 0 && v <= MAX_VALID_VND_PRICE)
-    .sort((a, b) => a - b);
+  const dense = denseArrayElements<unknown>(prices);
+  const valid: number[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const v = dense[i];
+    if (
+      typeof v === 'number' &&
+      Number.isFinite(v) &&
+      v > 0 &&
+      v <= MAX_VALID_VND_PRICE
+    ) {
+      valid.push(normalizeFiniteNumber(v));
+    }
+  }
+  valid.sort((a, b) => a - b);
   if (valid.length === 0) return null;
   const mid = Math.floor(valid.length / 2);
   if (valid.length % 2 === 1) {
     const val = sanitizeCurrencyPriceValue(valid[mid]!, currency);
-    return val > 0 ? val : null;
+    return val > 0 ? normalizeFiniteNumber(val) : null;
   }
   const avg = (valid[mid - 1]! + valid[mid]!) / 2;
   if (normalizePriceCurrency(currency) === 'PCT') {
     const roundedPct = Math.round(avg * 100) / 100;
-    return roundedPct > 0 ? roundedPct : null;
+    return roundedPct > 0 ? normalizeFiniteNumber(roundedPct) : null;
   }
-  return Math.round(avg);
+  const rounded = Math.round(avg);
+  return rounded > 0 ? normalizeFiniteNumber(rounded) : null;
 }
 
 function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
@@ -1625,17 +1950,33 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
   excludedUnavailableCount: number;
   excludedBaitCount: number;
 } {
-  const safeAll = Array.isArray(offers)
-    ? offers.filter((o): o is MerchantOffer =>
-        Boolean(o && typeof o === 'object' && !Array.isArray(o))
-      )
-    : [];
-  const inStockOffers = safeAll.filter((o) => {
-    if (!isOfferCurrent(o)) return false;
-    const price = parseFiniteDecimalInput(o.price_current);
-    return Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE;
-  });
-  const plausibleInStockOffers = plausibleOffers(inStockOffers);
+  const dense = denseArrayElements<unknown>(offers);
+  const safeAll: MerchantOffer[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const item = dense[i];
+    if (isPlainRecord(item)) {
+      safeAll.push(item as unknown as MerchantOffer);
+    }
+  }
+  const inStockOffers: MerchantOffer[] = [];
+  for (let i = 0; i < safeAll.length; i += 1) {
+    const o = safeAll[i]!;
+    try {
+      if (!isOfferCurrent(o)) continue;
+      const price = parseFiniteDecimalInput(safeGetOwn(o, 'price_current'));
+      if (Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE) {
+        inStockOffers.push(o);
+      }
+    } catch {
+      continue;
+    }
+  }
+  let plausibleInStockOffers: MerchantOffer[];
+  try {
+    plausibleInStockOffers = plausibleOffers(inStockOffers);
+  } catch {
+    plausibleInStockOffers = [];
+  }
   return {
     inStockOffers,
     plausibleInStockOffers,
@@ -1651,10 +1992,10 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
 }
 
 function resolveExpertRating10(product: MasterProduct): number | null {
-  const raw = parseFiniteDecimalInput(product.expert_rating);
+  const raw = parseFiniteDecimalInput(safeGetOwn(product, 'expert_rating'));
   if (!Number.isFinite(raw) || raw <= 0 || raw > 100) return null;
   const normalized10 = raw > 10 ? raw / 10 : raw <= 5 ? raw * 2 : raw;
-  return roundScore(Math.min(10, normalized10), 1);
+  return normalizeFiniteNumber(roundScore(Math.min(10, normalized10), 1));
 }
 
 function toBoundedPositiveVndOrNull(
@@ -1666,7 +2007,7 @@ function toBoundedPositiveVndOrNull(
     return null;
   }
   const normalized = sanitizeCurrencyPriceValue(parsed, currency);
-  return normalized > 0 ? normalized : null;
+  return normalized > 0 ? normalizeFiniteNumber(normalized) : null;
 }
 
 function sanitizeMcpErrorMessage(
@@ -1727,7 +2068,7 @@ async function executeSearchVerifiedCatalog(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const categoryUrl =
     rawArgs.category === 'all'
       ? CANONICAL_RATE_ORIGIN
@@ -1801,80 +2142,104 @@ async function executeSearchVerifiedCatalog(
     limit: candidateLimit,
   });
 
-  const boundedCandidates = products.slice(0, candidateLimit);
+  const boundedCandidates = denseArrayElements<unknown>(
+    products,
+    candidateLimit
+  ).filter((p): p is MasterProduct => isPlainRecord(p));
   const offersList = await Promise.all(
-    boundedCandidates.map((p) => readers.getCachedMasterProductOffers(p.id))
+    boundedCandidates.map(async (p) => {
+      const pid = safeStringOrEmpty(safeGetOwn(p, 'id'));
+      if (!pid) return [] as MerchantOffer[];
+      try {
+        const res = await readers.getCachedMasterProductOffers(pid);
+        return denseArrayElements<unknown>(res).filter(
+          (o): o is MerchantOffer => isPlainRecord(o)
+        );
+      } catch {
+        return [] as MerchantOffer[];
+      }
+    })
   );
 
-  const computedItems = boundedCandidates.map((stored, idx) => {
-    const category = getMasterProductCategorySlug(stored);
-    const scoped = applyCategorySpecTemplate(category, stored);
-    const rawOffers = offersList[idx] ?? [];
-    const currency = resolveListingPriceCurrency({
-      categorySlug: category,
-      master: scoped,
-      offers: rawOffers,
-    });
-    const {
-      inStockOffers,
-      plausibleInStockOffers,
-      excludedUnavailableCount,
-      excludedBaitCount,
-    } = getPlausibleInStockMerchantOffers(rawOffers);
-    const plausiblePrices = plausibleInStockOffers
-      .map((o) =>
-        sanitizeCurrencyPriceValue(
-          parseFiniteDecimalInput(o.price_current),
-          o.currency ?? currency
-        )
-      )
-      .filter((p) => p > 0 && p <= MAX_VALID_VND_PRICE);
-    const verifiedMinPrice =
-      plausiblePrices.length > 0 ? Math.min(...plausiblePrices) : null;
-    const verifiedMaxPrice =
-      plausiblePrices.length > 0 ? Math.max(...plausiblePrices) : null;
-    const verifiedMedianPrice = computeMedianPrice(plausiblePrices, currency);
-    const href = getMasterProductHref(scoped);
-    const { observedAt, freshnessSource } = resolveProductObservedAt(
-      scoped,
-      snapshotAt
-    );
+  const computedItems = boundedCandidates
+    .map((stored, idx) => {
+      try {
+        const category = getMasterProductCategorySlug(stored);
+        const scoped = applyCategorySpecTemplate(category, stored);
+        const rawOffers = offersList[idx] ?? [];
+        const currency = resolveListingPriceCurrency({
+          categorySlug: category,
+          master: scoped,
+          offers: rawOffers,
+        });
+        const {
+          inStockOffers,
+          plausibleInStockOffers,
+          excludedUnavailableCount,
+          excludedBaitCount,
+        } = getPlausibleInStockMerchantOffers(rawOffers);
+        const plausiblePrices: number[] = [];
+        for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+          const o = plausibleInStockOffers[i]!;
+          const offerCur =
+            safeStringOrNull(safeGetOwn(o, 'currency')) ?? currency;
+          const p = sanitizeCurrencyPriceValue(
+            parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
+            offerCur
+          );
+          if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
+            plausiblePrices.push(normalizeFiniteNumber(p));
+          }
+        }
+        const verifiedMinPrice = safeMinNumber(plausiblePrices);
+        const verifiedMaxPrice = safeMaxNumber(plausiblePrices);
+        const verifiedMedianPrice = computeMedianPrice(
+          plausiblePrices,
+          currency
+        );
+        const href = getMasterProductHref(scoped);
+        const { observedAt, freshnessSource } = resolveProductObservedAt(
+          scoped,
+          snapshotAt
+        );
 
-    return {
-      slug: sanitizeMcpPublicText(scoped.slug, 120),
-      name: sanitizeMcpPublicText(scoped.name, 240),
-      display_name: sanitizeMcpDisplayName(scoped, locale, category),
-      brand: sanitizeMcpPublicText(scoped.brand, 80),
-      category,
-      currency,
-      verified_min_price_vnd: verifiedMinPrice,
-      verified_median_price_vnd: verifiedMedianPrice,
-      verified_max_price_vnd: verifiedMaxPrice,
-      in_stock_offer_count: plausibleInStockOffers.length,
-      excluded_unavailable_offer_count: excludedUnavailableCount,
-      excluded_bait_offer_count: excludedBaitCount,
-      sale_state: saleStateOfMaster(
-        scoped,
-        listingCountForSaleState(rawOffers.length, inStockOffers.length)
-      ),
-      bayesian_rating_5: productRatingScore5(scoped),
-      expert_rating_10: resolveExpertRating10(scoped),
-      authentic_review_count:
-        typeof scoped.authentic_review_count === 'number' &&
-        Number.isFinite(scoped.authentic_review_count) &&
-        scoped.authentic_review_count >= 0
-          ? Math.trunc(scoped.authentic_review_count)
-          : 0,
-      key_specs: scoped.key_specs ?? {},
-      deal_radar: radarExportFields(
-        computeProductRadarSignal(scoped, plausibleInStockOffers)
-      ),
-      canonical_citation_url: buildCanonicalRateUrl(href),
-      observed_at: observedAt,
-      price_observed_at: observedAt,
-      freshness_source: freshnessSource,
-    };
-  });
+        return {
+          slug: sanitizeMcpPublicText(safeGetOwn(scoped, 'slug'), 120),
+          name: sanitizeMcpPublicText(safeGetOwn(scoped, 'name'), 240),
+          display_name: sanitizeMcpDisplayName(scoped, locale, category),
+          brand: sanitizeMcpPublicText(safeGetOwn(scoped, 'brand'), 80),
+          category,
+          currency,
+          verified_min_price_vnd: verifiedMinPrice,
+          verified_median_price_vnd: verifiedMedianPrice,
+          verified_max_price_vnd: verifiedMaxPrice,
+          in_stock_offer_count: plausibleInStockOffers.length,
+          excluded_unavailable_offer_count: excludedUnavailableCount,
+          excluded_bait_offer_count: excludedBaitCount,
+          sale_state: saleStateOfMaster(
+            scoped,
+            listingCountForSaleState(rawOffers.length, inStockOffers.length)
+          ),
+          bayesian_rating_5: productRatingScore5(scoped),
+          expert_rating_10: resolveExpertRating10(scoped),
+          authentic_review_count: toSafeNonNegativeInt(
+            safeGetOwn(scoped, 'authentic_review_count'),
+            0
+          ),
+          key_specs: safeShallowCleanRecord(safeGetOwn(scoped, 'key_specs')),
+          deal_radar: radarExportFields(
+            computeProductRadarSignal(scoped, plausibleInStockOffers)
+          ),
+          canonical_citation_url: buildCanonicalRateUrl(href),
+          observed_at: observedAt,
+          price_observed_at: observedAt,
+          freshness_source: freshnessSource,
+        };
+      } catch {
+        return null;
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
   const priceFiltered = computedItems.filter((item) => {
     if (
@@ -1934,17 +2299,21 @@ async function executeGetStoreOffersAndPriceTruth(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
 
   let resolvedSlug = rawArgs.slug;
   if (readers.resolveCompareTokenTarget) {
     const resolved = await readers.resolveCompareTokenTarget(rawArgs.slug);
-    if (resolved.variantSlug) resolvedSlug = resolved.variantSlug;
+    const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
+    if (variantSlug) resolvedSlug = variantSlug;
   }
 
-  const storedProduct =
+  const rawStoredProduct =
     await readers.getCachedMasterProductBySlug(resolvedSlug);
+  const storedProduct = isPlainRecord(rawStoredProduct)
+    ? (rawStoredProduct as unknown as MasterProduct)
+    : null;
   if (!storedProduct) {
     return buildToolCallResult(
       {
@@ -1960,14 +2329,27 @@ async function executeGetStoreOffersAndPriceTruth(
 
   const category = getMasterProductCategorySlug(storedProduct);
   const product = applyCategorySpecTemplate(category, storedProduct);
-  const [rawOffers, rawReviews] = await Promise.all([
-    readers.getCachedMasterProductOffers(product.id),
-    readers.getCachedMasterProductReviews(product.id),
+  const productId = safeStringOrEmpty(safeGetOwn(product, 'id'));
+  const [fetchedOffers, fetchedReviews] = await Promise.all([
+    readers.getCachedMasterProductOffers(productId),
+    readers.getCachedMasterProductReviews(productId),
   ]);
-  const [reviewSummary, priceHistory] = await Promise.all([
-    readers.getCachedMasterProductReviewSummary(product.id, rawReviews),
-    readers.getCachedMasterProductPriceHistory(product.id, rawOffers),
+  const rawOffers = denseArrayElements<unknown>(fetchedOffers).filter(
+    (o): o is MerchantOffer => isPlainRecord(o)
+  );
+  const rawReviews = denseArrayElements<unknown>(fetchedReviews).filter(
+    (r): r is ReviewItem => isPlainRecord(r)
+  );
+  const [rawReviewSummary, rawPriceHistory] = await Promise.all([
+    readers.getCachedMasterProductReviewSummary(productId, rawReviews),
+    readers.getCachedMasterProductPriceHistory(productId, rawOffers),
   ]);
+  const reviewSummary = isPlainRecord(rawReviewSummary)
+    ? (rawReviewSummary as unknown as ReviewAnalysisSummary)
+    : null;
+  const priceHistory = isPlainRecord(rawPriceHistory)
+    ? (rawPriceHistory as unknown as MasterProductPriceHistorySummary)
+    : null;
 
   const {
     inStockOffers,
@@ -1978,27 +2360,32 @@ async function executeGetStoreOffersAndPriceTruth(
 
   const plausibleOfferIdSet = new Set<string>();
   for (const offer of plausibleInStockOffers) {
-    if (offer.id) {
-      plausibleOfferIdSet.add(offer.id);
-      const normalized = normalizeOfferId(offer.id);
+    const offerId = safeStringOrEmpty(safeGetOwn(offer, 'id'));
+    if (offerId) {
+      plausibleOfferIdSet.add(offerId);
+      const normalized = normalizeOfferId(offerId);
       if (normalized) plausibleOfferIdSet.add(normalized);
     }
   }
 
   const latestPointIsoByOfferId = new Map<string, string>();
   let latestGlobalPriceIso: string | null = null;
-  for (const pt of priceHistory?.points ?? []) {
+  const historyPoints = denseArrayElements<unknown>(
+    safeGetOwn(priceHistory, 'points')
+  );
+  for (let i = 0; i < historyPoints.length; i += 1) {
+    const pt = historyPoints[i];
+    if (!isPlainRecord(pt)) continue;
     // Ignore synthetic live_listing fallback points (`id < 0`) so unrecorded offers
     // never overwrite real crawl timestamps with `new Date()`.
-    if (
-      pt.source === 'live_listing' ||
-      (typeof pt.id === 'number' && pt.id < 0)
-    ) {
+    const ptSource = safeGetOwn(pt, 'source');
+    const ptId = safeGetOwn(pt, 'id');
+    if (ptSource === 'live_listing' || (typeof ptId === 'number' && ptId < 0)) {
       continue;
     }
-    const iso = resolveValidIsoTimestamp(pt.recorded_at);
+    const iso = resolveValidIsoTimestamp(safeGetOwn(pt, 'recorded_at'));
     if (!iso) continue;
-    const rawPtOfferId = typeof pt.product_id === 'string' ? pt.product_id : '';
+    const rawPtOfferId = safeStringOrEmpty(safeGetOwn(pt, 'product_id'));
     const normPtOfferId = normalizeOfferId(rawPtOfferId);
     if (rawPtOfferId) {
       const existing = latestPointIsoByOfferId.get(rawPtOfferId);
@@ -2031,18 +2418,21 @@ async function executeGetStoreOffersAndPriceTruth(
     master: product,
     offers: plausibleInStockOffers,
   });
-  const allPlausiblePrices = plausibleInStockOffers
-    .map((o) =>
-      sanitizeCurrencyPriceValue(
-        parseFiniteDecimalInput(o.price_current),
-        o.currency ?? productCurrency
-      )
-    )
-    .filter((p) => p > 0 && p <= MAX_VALID_VND_PRICE);
-  const verifiedMinPrice =
-    allPlausiblePrices.length > 0 ? Math.min(...allPlausiblePrices) : null;
-  const verifiedMaxPrice =
-    allPlausiblePrices.length > 0 ? Math.max(...allPlausiblePrices) : null;
+  const allPlausiblePrices: number[] = [];
+  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+    const o = plausibleInStockOffers[i]!;
+    const offerCur =
+      safeStringOrNull(safeGetOwn(o, 'currency')) ?? productCurrency;
+    const p = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
+      offerCur
+    );
+    if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
+      allPlausiblePrices.push(normalizeFiniteNumber(p));
+    }
+  }
+  const verifiedMinPrice = safeMinNumber(allPlausiblePrices);
+  const verifiedMaxPrice = safeMaxNumber(allPlausiblePrices);
   const verifiedMedianPrice = computeMedianPrice(
     allPlausiblePrices,
     productCurrency
@@ -2050,11 +2440,15 @@ async function executeGetStoreOffersAndPriceTruth(
 
   const filteredOffers = plausibleInStockOffers
     .filter((o) => {
-      if (rawArgs.officialOnly && !o.merchant?.is_official) return false;
+      const merchant = safeGetOwn(o, 'merchant');
+      const isOfficial = safeBoolean(safeGetOwn(merchant, 'is_official'));
+      if (rawArgs.officialOnly && !isOfficial) return false;
+      const platformVal =
+        safeStringOrEmpty(safeGetOwn(merchant, 'platform')) ||
+        safeStringOrEmpty(safeGetOwn(o, 'platform'));
       if (
         rawArgs.platform !== 'all' &&
-        String(o.merchant?.platform || o.platform || '').toLowerCase() !==
-          rawArgs.platform
+        platformVal.toLowerCase() !== rawArgs.platform
       ) {
         return false;
       }
@@ -2062,76 +2456,103 @@ async function executeGetStoreOffersAndPriceTruth(
     })
     .sort((a, b) => {
       const priceDiff =
-        parseFiniteDecimalInput(a.price_current) -
-        parseFiniteDecimalInput(b.price_current);
+        parseFiniteDecimalInput(safeGetOwn(a, 'price_current')) -
+        parseFiniteDecimalInput(safeGetOwn(b, 'price_current'));
       if (priceDiff !== 0) return priceDiff;
-      return (
-        (b.merchant?.is_official ? 1 : 0) - (a.merchant?.is_official ? 1 : 0)
+      const aOfficial = safeBoolean(
+        safeGetOwn(safeGetOwn(a, 'merchant'), 'is_official')
       );
+      const bOfficial = safeBoolean(
+        safeGetOwn(safeGetOwn(b, 'merchant'), 'is_official')
+      );
+      return (bOfficial ? 1 : 0) - (aOfficial ? 1 : 0);
     })
     .slice(0, limit);
 
   const productHref = getMasterProductHref(product);
   const productCitationUrl = buildCanonicalRateUrl(productHref);
+  const byOfferRecord = safeGetOwn(priceHistory, 'byOffer');
 
   const offers = filteredOffers.map((rawOffer) => {
     const publicOffer = withPublicOfferReviewRisk(rawOffer);
+    const pubOfferId = safeStringOrEmpty(safeGetOwn(publicOffer, 'id'));
+    const pubMerchant = safeGetOwn(publicOffer, 'merchant');
     const offerCurrency = normalizePriceCurrency(
-      publicOffer.currency ?? productCurrency
+      safeStringOrNull(safeGetOwn(publicOffer, 'currency')) ?? productCurrency
     );
     const currentPrice = sanitizeCurrencyPriceValue(
-      parseFiniteDecimalInput(publicOffer.price_current),
+      parseFiniteDecimalInput(safeGetOwn(publicOffer, 'price_current')),
       offerCurrency
     );
-    const rawOrig = parseFiniteDecimalInput(publicOffer.price_original);
+    const rawOrig = parseFiniteDecimalInput(
+      safeGetOwn(publicOffer, 'price_original')
+    );
     const normalizedOrig = normalizeOfferOriginalPrice(
       currentPrice,
       Number.isFinite(rawOrig) ? rawOrig : 0,
       offerCurrency
     );
-    const normOfferId = normalizeOfferId(publicOffer.id);
-    const offerAnalysis =
-      priceHistory?.byOffer &&
-      Object.hasOwn(priceHistory.byOffer, publicOffer.id)
-        ? priceHistory.byOffer[publicOffer.id]
-        : normOfferId &&
-            priceHistory?.byOffer &&
-            Object.hasOwn(priceHistory.byOffer, normOfferId)
-          ? priceHistory.byOffer[normOfferId]
-          : null;
+    const normOfferId = normalizeOfferId(pubOfferId);
+    const rawOfferAnalysis =
+      (pubOfferId ? safeGetOwn(byOfferRecord, pubOfferId) : undefined) ??
+      (normOfferId ? safeGetOwn(byOfferRecord, normOfferId) : undefined);
+    const offerAnalysis = isPlainRecord(rawOfferAnalysis)
+      ? rawOfferAnalysis
+      : null;
     const offerObservedAt =
-      latestPointIsoByOfferId.get(publicOffer.id) ??
+      latestPointIsoByOfferId.get(pubOfferId) ??
       (normOfferId ? latestPointIsoByOfferId.get(normOfferId) : undefined) ??
       productPriceObservedAt;
     const platformSlug = sanitizeMcpPublicText(
-      publicOffer.merchant?.platform || publicOffer.platform || 'shopee',
+      safeStringOrEmpty(safeGetOwn(pubMerchant, 'platform')) ||
+        safeStringOrEmpty(safeGetOwn(publicOffer, 'platform')) ||
+        'shopee',
       32
     ).toLowerCase();
 
     return {
-      id: sanitizeMcpPublicText(publicOffer.id, 128),
+      id: sanitizeMcpPublicText(pubOfferId, 128),
       platform: platformSlug,
-      title: sanitizeMcpPublicText(publicOffer.title, 280),
+      title: sanitizeMcpPublicText(safeGetOwn(publicOffer, 'title'), 280),
       currency: offerCurrency,
-      price_current_vnd: currentPrice,
-      price_original_vnd: normalizedOrig,
-      discount_verdict: offerAnalysis?.verdict ?? null,
+      price_current_vnd: normalizeFiniteNumber(currentPrice),
+      price_original_vnd:
+        normalizedOrig !== null ? normalizeFiniteNumber(normalizedOrig) : null,
+      discount_verdict: safeGetOwn(offerAnalysis, 'verdict') ?? null,
       historical_median_price_vnd:
-        offerAnalysis?.historical_median_price ?? verifiedMedianPrice,
+        toSafeFiniteNumberOrNull(
+          safeGetOwn(offerAnalysis, 'historical_median_price')
+        ) ?? verifiedMedianPrice,
       merchant: {
-        id: sanitizeMcpPublicText(publicOffer.merchant?.id, 128),
-        name: sanitizeMcpPublicText(publicOffer.merchant?.name, 160),
-        is_official_mall: Boolean(publicOffer.merchant?.is_official),
-        risk_score: publicOffer.merchant?.risk_score ?? null,
-        dosafe_risk_score: publicOffer.merchant?.dosafe_risk_score ?? null,
-        review_risk_score: publicOffer.merchant?.review_risk_score ?? null,
+        id: sanitizeMcpPublicText(safeGetOwn(pubMerchant, 'id'), 128),
+        name: sanitizeMcpPublicText(safeGetOwn(pubMerchant, 'name'), 160),
+        is_official_mall: safeBoolean(safeGetOwn(pubMerchant, 'is_official')),
+        risk_score: toSafeFiniteNumberOrNull(
+          safeGetOwn(pubMerchant, 'risk_score')
+        ),
+        dosafe_risk_score: toSafeFiniteNumberOrNull(
+          safeGetOwn(pubMerchant, 'dosafe_risk_score')
+        ),
+        review_risk_score: toSafeFiniteNumberOrNull(
+          safeGetOwn(pubMerchant, 'review_risk_score')
+        ),
       },
-      offer_url: sanitizeExternalOfferUrl(publicOffer.url),
+      offer_url: sanitizeExternalOfferUrl(safeGetOwn(publicOffer, 'url')),
       canonical_citation_url: `${productCitationUrl}#offers-table`,
       price_observed_at: offerObservedAt,
       observed_at: offerObservedAt,
     };
   });
+
+  const prosList = denseArrayElements<unknown>(
+    safeGetOwn(reviewSummary, 'pros'),
+    6
+  ).map((s) => sanitizeMcpPublicText(s, 200));
+  const consList = denseArrayElements<unknown>(
+    safeGetOwn(reviewSummary, 'cons'),
+    6
+  ).map((s) => sanitizeMcpPublicText(s, 200));
+  const rawAiSummary = safeGetOwn(reviewSummary, 'ai_summary');
 
   return buildToolCallResult({
     ok: true,
@@ -2141,10 +2562,10 @@ async function executeGetStoreOffersAndPriceTruth(
     price_observed_at: productPriceObservedAt,
     freshness_source: latestGlobalPriceIso ? 'price_history' : freshnessSource,
     product: {
-      slug: sanitizeMcpPublicText(product.slug, 120),
-      name: sanitizeMcpPublicText(product.name, 240),
+      slug: sanitizeMcpPublicText(safeGetOwn(product, 'slug'), 120),
+      name: sanitizeMcpPublicText(safeGetOwn(product, 'name'), 240),
       display_name: sanitizeMcpDisplayName(product, locale, category),
-      brand: sanitizeMcpPublicText(product.brand, 80),
+      brand: sanitizeMcpPublicText(safeGetOwn(product, 'brand'), 80),
       category,
       sale_state: saleStateOfMaster(
         product,
@@ -2152,13 +2573,11 @@ async function executeGetStoreOffersAndPriceTruth(
       ),
       bayesian_rating_5: productRatingScore5(product),
       expert_rating_10: resolveExpertRating10(product),
-      authentic_review_count:
-        typeof product.authentic_review_count === 'number' &&
-        Number.isFinite(product.authentic_review_count) &&
-        product.authentic_review_count >= 0
-          ? Math.trunc(product.authentic_review_count)
-          : 0,
-      key_specs: product.key_specs ?? {},
+      authentic_review_count: toSafeNonNegativeInt(
+        safeGetOwn(product, 'authentic_review_count'),
+        0
+      ),
+      key_specs: safeShallowCleanRecord(safeGetOwn(product, 'key_specs')),
       canonical_citation_url: productCitationUrl,
       observed_at: productObservedAt,
     },
@@ -2167,11 +2586,23 @@ async function executeGetStoreOffersAndPriceTruth(
       verified_min_price_vnd: verifiedMinPrice,
       verified_median_price_vnd: verifiedMedianPrice,
       verified_max_price_vnd: verifiedMaxPrice,
-      lowest_ever_price_vnd: priceHistory?.lowestEverPrice ?? null,
-      lowest_ever_date: priceHistory?.lowestEverDate ?? null,
-      highest_ever_price_vnd: priceHistory?.highestEverPrice ?? null,
-      fake_discount_offer_count: priceHistory?.fakeDiscountCount ?? 0,
-      genuine_deal_offer_count: priceHistory?.genuineDealCount ?? 0,
+      lowest_ever_price_vnd: toSafeFiniteNumberOrNull(
+        safeGetOwn(priceHistory, 'lowestEverPrice')
+      ),
+      lowest_ever_date: safeStringOrNull(
+        safeGetOwn(priceHistory, 'lowestEverDate')
+      ),
+      highest_ever_price_vnd: toSafeFiniteNumberOrNull(
+        safeGetOwn(priceHistory, 'highestEverPrice')
+      ),
+      fake_discount_offer_count: toSafeNonNegativeInt(
+        safeGetOwn(priceHistory, 'fakeDiscountCount'),
+        0
+      ),
+      genuine_deal_offer_count: toSafeNonNegativeInt(
+        safeGetOwn(priceHistory, 'genuineDealCount'),
+        0
+      ),
       total_plausible_in_stock_offers: plausibleInStockOffers.length,
       excluded_unavailable_offer_count: excludedUnavailableCount,
       excluded_bait_offer_count: excludedBaitCount,
@@ -2181,18 +2612,22 @@ async function executeGetStoreOffersAndPriceTruth(
     },
     review_trust_summary: {
       trust_model: 'review_trust_v2_6_axis',
-      total_analyzed: reviewSummary?.total_analyzed ?? 0,
-      authentic_pct: reviewSummary?.authentic_pct ?? 0,
-      suspicious_pct: reviewSummary?.suspicious_pct ?? 0,
-      fake_pct: reviewSummary?.fake_pct ?? 0,
-      pros: (reviewSummary?.pros ?? [])
-        .slice(0, 6)
-        .map((s) => sanitizeMcpPublicText(s, 200)),
-      cons: (reviewSummary?.cons ?? [])
-        .slice(0, 6)
-        .map((s) => sanitizeMcpPublicText(s, 200)),
-      ai_summary: reviewSummary?.ai_summary
-        ? sanitizeMcpPublicText(reviewSummary.ai_summary, 500)
+      total_analyzed: toSafeNonNegativeInt(
+        safeGetOwn(reviewSummary, 'total_analyzed'),
+        0
+      ),
+      authentic_pct:
+        toSafeFiniteNumberOrNull(safeGetOwn(reviewSummary, 'authentic_pct')) ??
+        0,
+      suspicious_pct:
+        toSafeFiniteNumberOrNull(safeGetOwn(reviewSummary, 'suspicious_pct')) ??
+        0,
+      fake_pct:
+        toSafeFiniteNumberOrNull(safeGetOwn(reviewSummary, 'fake_pct')) ?? 0,
+      pros: prosList,
+      cons: consList,
+      ai_summary: rawAiSummary
+        ? sanitizeMcpPublicText(rawAiSummary, 500)
         : null,
     },
     returned_offer_count: offers.length,
@@ -2205,7 +2640,7 @@ async function executeCompareDevicesByUseCase(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const resolveToken =
     readers.resolveCompareTokenTarget ?? defaultResolveCompareTokenTarget;
 
@@ -2261,21 +2696,31 @@ async function executeCompareDevicesByUseCase(
     )
     .map((entry) => entry.variantSlug);
 
-  const [comparedProducts, filteredReviewCounts] = await Promise.all([
+  const [rawComparedProducts, rawFilteredReviewCounts] = await Promise.all([
     comparedSlugs.length >= 2
       ? readers.getCachedCompareMasterProducts(comparedSlugs.join(','))
       : comparedSlugs.length === 1
         ? readers
             .getCachedMasterProductBySlug(comparedSlugs[0]!)
-            .then((p) => (p ? [p] : []))
+            .then((p) => (isPlainRecord(p) ? [p] : []))
         : Promise.resolve([]),
     readers
       .getCachedFilteredReviewCountsByMaster()
       .catch(() => ({}) as FilteredReviewCountsByMaster),
   ]);
+  const comparedProducts = denseArrayElements<unknown>(
+    rawComparedProducts
+  ).filter((p): p is MasterProduct => isPlainRecord(p));
+  const filteredReviewCounts: FilteredReviewCountsByMaster = isPlainRecord(
+    rawFilteredReviewCounts
+  )
+    ? (rawFilteredReviewCounts as FilteredReviewCountsByMaster)
+    : {};
 
   const returnedSlugSet = new Set(
-    comparedProducts.map((p) => p.slug.toLowerCase())
+    comparedProducts
+      .map((p) => safeStringOrEmpty(safeGetOwn(p, 'slug')).toLowerCase())
+      .filter(Boolean)
   );
   const missingEntries = resolvedEntries.filter(
     (entry) =>
@@ -2326,7 +2771,18 @@ async function executeCompareDevicesByUseCase(
   );
 
   const offersList = await Promise.all(
-    comparedProducts.map((p) => readers.getCachedMasterProductOffers(p.id))
+    comparedProducts.map(async (p) => {
+      const pid = safeStringOrEmpty(safeGetOwn(p, 'id'));
+      if (!pid) return [] as MerchantOffer[];
+      try {
+        const res = await readers.getCachedMasterProductOffers(pid);
+        return denseArrayElements<unknown>(res).filter(
+          (o): o is MerchantOffer => isPlainRecord(o)
+        );
+      } catch {
+        return [] as MerchantOffer[];
+      }
+    })
   );
 
   const scoredEntries = comparedProducts.map((stored, idx) => {
@@ -2364,21 +2820,37 @@ async function executeCompareDevicesByUseCase(
   const appliedWeightsPct: Partial<Record<RatingCriterionKey, number>> = {};
   for (const key of categoryKeys) {
     if (!sharedCriteria.includes(key)) {
-      appliedWeightsPct[key] = 0;
+      setOwnProperty(appliedWeightsPct, key, 0);
       continue;
     }
     if (totalSharedWeight > 0) {
-      appliedWeightsPct[key] = roundScore(
-        ((requestedWeights[key] ?? 0) / totalSharedWeight) * 100,
-        1
+      setOwnProperty(
+        appliedWeightsPct,
+        key,
+        normalizeFiniteNumber(
+          roundScore(
+            ((requestedWeights[key] ?? 0) / totalSharedWeight) * 100,
+            1
+          )
+        )
       );
     } else if (fallbackSharedDefaultTotal > 0) {
-      appliedWeightsPct[key] = roundScore(
-        ((defaultWeights[key] ?? 0) / fallbackSharedDefaultTotal) * 100,
-        1
+      setOwnProperty(
+        appliedWeightsPct,
+        key,
+        normalizeFiniteNumber(
+          roundScore(
+            ((defaultWeights[key] ?? 0) / fallbackSharedDefaultTotal) * 100,
+            1
+          )
+        )
       );
     } else {
-      appliedWeightsPct[key] = roundScore(100 / sharedCriteria.length, 1);
+      setOwnProperty(
+        appliedWeightsPct,
+        key,
+        normalizeFiniteNumber(roundScore(100 / sharedCriteria.length, 1))
+      );
     }
   }
 
@@ -2394,18 +2866,21 @@ async function executeCompareDevicesByUseCase(
       master: scoped,
       offers: plausibleInStockOffers,
     });
-    const plausiblePrices = plausibleInStockOffers
-      .map((o) =>
-        sanitizeCurrencyPriceValue(
-          parseFiniteDecimalInput(o.price_current),
-          o.currency ?? deviceCurrency
-        )
-      )
-      .filter((p) => p > 0 && p <= MAX_VALID_VND_PRICE);
-    const verifiedMinPrice =
-      plausiblePrices.length > 0 ? Math.min(...plausiblePrices) : null;
-    const verifiedMaxPrice =
-      plausiblePrices.length > 0 ? Math.max(...plausiblePrices) : null;
+    const plausiblePrices: number[] = [];
+    for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+      const o = plausibleInStockOffers[i]!;
+      const offerCur =
+        safeStringOrNull(safeGetOwn(o, 'currency')) ?? deviceCurrency;
+      const p = sanitizeCurrencyPriceValue(
+        parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
+        offerCur
+      );
+      if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
+        plausiblePrices.push(normalizeFiniteNumber(p));
+      }
+    }
+    const verifiedMinPrice = safeMinNumber(plausiblePrices);
+    const verifiedMaxPrice = safeMaxNumber(plausiblePrices);
 
     // Blend unrounded userScore5 (or combinedScore5 when unrated by buyers) so rounding happens once (#1531 D3).
     const unroundedBaseOverall5 =
@@ -2517,13 +2992,60 @@ async function executeAuditListingUrl(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   // Canonicalize tracking query params / fragments BEFORE cache lookup so
   // affiliate parameters (?sp_atk=, ?utm_*, ?fbclid=) never bypass withRateDataCache.
   const canonicalListingUrl = canonicalizeProductUrl(rawArgs.url);
   const lookupTarget = canonicalListingUrl || rawArgs.url;
-  const inspection =
+  const rawInspection =
     await readers.getCachedInspectProductOrShopUrl(lookupTarget);
+  const inspectionRecord = safePlainRecordOrEmpty(rawInspection);
+  const rawMasterProduct = safeGetOwn(inspectionRecord, 'masterProduct');
+  const validMasterProduct = isPlainRecord(rawMasterProduct)
+    ? (rawMasterProduct as unknown as MasterProduct)
+    : null;
+  const rawMatchedOffer = safeGetOwn(inspectionRecord, 'matchedOffer');
+  const validMatchedOffer = isPlainRecord(rawMatchedOffer)
+    ? (rawMatchedOffer as unknown as MerchantOffer)
+    : null;
+  const rawMerchantProfile = safeGetOwn(inspectionRecord, 'merchantProfile');
+  const validMerchantProfile = isPlainRecord(rawMerchantProfile)
+    ? (rawMerchantProfile as unknown as UrlInspectionResult['merchantProfile'])
+    : null;
+  const safeAllOffers = denseArrayElements<unknown>(
+    safeGetOwn(inspectionRecord, 'allOffers')
+  ).filter((o): o is MerchantOffer => isPlainRecord(o));
+  const safeSuggestions = denseArrayElements<unknown>(
+    safeGetOwn(inspectionRecord, 'suggestions')
+  ).filter((s): s is MasterProduct => isPlainRecord(s));
+  const rawParsedUrl = safeGetOwn(inspectionRecord, 'parsedUrl');
+  const parsedUrlRecord = isPlainRecord(rawParsedUrl) ? rawParsedUrl : null;
+  const inspection: UrlInspectionResult = {
+    query:
+      safeStringOrEmpty(safeGetOwn(inspectionRecord, 'query')) || lookupTarget,
+    matchedType: (safeGetOwn(inspectionRecord, 'matchedType') ??
+      'unmatched') as UrlInspectionResult['matchedType'],
+    parsedUrl: (parsedUrlRecord ??
+      parseEcommerceUrlOrQuery(
+        lookupTarget
+      )) as UrlInspectionResult['parsedUrl'],
+    masterProduct: validMasterProduct,
+    matchedOffer: validMatchedOffer,
+    merchantProfile: validMerchantProfile,
+    allOffers: safeAllOffers,
+    discountAnalysis: (isPlainRecord(
+      safeGetOwn(inspectionRecord, 'discountAnalysis')
+    )
+      ? safeGetOwn(inspectionRecord, 'discountAnalysis')
+      : null) as UrlInspectionResult['discountAnalysis'],
+    priceHistory: (isPlainRecord(safeGetOwn(inspectionRecord, 'priceHistory'))
+      ? safeGetOwn(inspectionRecord, 'priceHistory')
+      : null) as UrlInspectionResult['priceHistory'],
+    reviewSummary: (isPlainRecord(safeGetOwn(inspectionRecord, 'reviewSummary'))
+      ? safeGetOwn(inspectionRecord, 'reviewSummary')
+      : null) as UrlInspectionResult['reviewSummary'],
+    suggestions: safeSuggestions,
+  };
 
   const masterCategory = inspection.masterProduct
     ? getMasterProductCategorySlug(inspection.masterProduct)
@@ -2533,7 +3055,9 @@ async function executeAuditListingUrl(
     : null;
   const auditCurrency = resolveListingPriceCurrency({
     categorySlug: masterCategory,
-    currency: inspection.matchedOffer?.currency,
+    currency:
+      safeStringOrNull(safeGetOwn(inspection.matchedOffer, 'currency')) ??
+      undefined,
     master: masterProduct ?? undefined,
     offers: inspection.allOffers,
   });
@@ -2655,7 +3179,7 @@ async function executeAuditListingUrl(
       };
     });
 
-  const suggestions = (inspection.suggestions ?? []).slice(0, 5).map((s) => {
+  const suggestions = safeSuggestions.slice(0, 5).map((s) => {
     const cat = getMasterProductCategorySlug(s);
     const scoped = applyCategorySpecTemplate(cat, s);
     const { observedAt } = resolveProductObservedAt(scoped, snapshotAt);
@@ -2777,24 +3301,37 @@ async function executeGetGenuineDeals(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
 
-  const radar = await readers.getCrossPlatformDealRadar({
+  const rawRadar = await readers.getCrossPlatformDealRadar({
     categorySlug: rawArgs.category,
     platform: rawArgs.platform,
     limit: 30,
   });
+  const radar = safePlainRecordOrEmpty(rawRadar);
 
   const radarObservedAt =
-    resolveValidIsoTimestamp(radar.generatedAt) ?? snapshotAt;
+    resolveValidIsoTimestamp(safeGetOwn(radar, 'generatedAt')) ?? snapshotAt;
 
-  const filteredDeals = (radar.genuineDeals ?? [])
+  const rawDeals = denseArrayElements<unknown>(
+    safeGetOwn(radar, 'genuineDeals')
+  ).filter((d): d is Record<string, unknown> => isPlainRecord(d));
+
+  const filteredDeals = rawDeals
     .filter((deal) => {
-      if (rawArgs.officialOnly && !deal.isOfficialMall) return false;
+      if (
+        rawArgs.officialOnly &&
+        !safeBoolean(safeGetOwn(deal, 'isOfficialMall'))
+      ) {
+        return false;
+      }
+      const dealPrice = toSafeFiniteNumberOrNull(
+        safeGetOwn(deal, 'priceCurrent')
+      );
       if (
         rawArgs.maxBudgetVnd !== undefined &&
-        deal.priceCurrent > rawArgs.maxBudgetVnd
+        (dealPrice === null || dealPrice > rawArgs.maxBudgetVnd)
       ) {
         return false;
       }
@@ -2802,42 +3339,77 @@ async function executeGetGenuineDeals(
     })
     .slice(0, limit)
     .map((deal) => {
+      const displayNames = safeGetOwn(deal, 'displayNames');
+      const localizedName = safeStringOrNull(safeGetOwn(displayNames, locale));
+      const productSlug = safeStringOrEmpty(safeGetOwn(deal, 'productSlug'));
+      const productName = safeStringOrEmpty(safeGetOwn(deal, 'productName'));
+      const brand = safeStringOrEmpty(safeGetOwn(deal, 'brand'));
+      const categorySlug = safeStringOrEmpty(safeGetOwn(deal, 'categorySlug'));
       const rawDisplayName =
-        deal.displayNames?.[locale] ||
+        localizedName ||
         formatProductDisplayTitle(
           {
-            slug: deal.productSlug,
-            name: deal.productName,
-            brand: deal.brand,
-            category_slug: deal.categorySlug,
+            slug: productSlug,
+            name: productName,
+            brand,
+            category_slug: categorySlug,
           },
           locale,
-          { categorySlug: deal.categorySlug }
+          { categorySlug }
         );
       return {
-        id: sanitizeMcpPublicText(deal.id, 128),
-        verdict: deal.verdict,
-        product_slug: sanitizeMcpPublicText(deal.productSlug, 120),
-        product_name: sanitizeMcpPublicText(deal.productName, 240),
+        id: sanitizeMcpPublicText(safeGetOwn(deal, 'id'), 128),
+        verdict: safeGetOwn(deal, 'verdict') ?? null,
+        product_slug: sanitizeMcpPublicText(productSlug, 120),
+        product_name: sanitizeMcpPublicText(productName, 240),
         display_name: sanitizeMcpPublicText(rawDisplayName, 240),
-        brand: sanitizeMcpPublicText(deal.brand, 80),
-        category: deal.categorySlug,
-        platform: sanitizeMcpPublicText(deal.platform, 32).toLowerCase(),
-        merchant_id: sanitizeMcpPublicText(deal.merchantId, 128),
-        merchant_name: sanitizeMcpPublicText(deal.merchantName, 160),
-        is_official_mall: Boolean(deal.isOfficialMall),
-        merchant_risk_score: deal.merchantRiskScore,
-        price_current_vnd: deal.priceCurrent,
-        price_original_vnd: deal.priceOriginal,
-        market_median_price_vnd: deal.marketMedianPrice,
-        market_min_price_vnd: deal.marketMinPrice,
-        market_max_price_vnd: deal.marketMaxPrice,
-        savings_vs_median_vnd: deal.savingsVsMedianVnd,
-        savings_vs_median_pct: deal.savingsVsMedianPct,
-        market_offer_count: deal.marketOfferCount,
-        jreviews_score_10: deal.jreviewsScore10,
-        offer_url: sanitizeExternalOfferUrl(deal.offerUrl),
-        canonical_citation_url: buildCanonicalRateUrl(deal.productHref),
+        brand: sanitizeMcpPublicText(brand, 80),
+        category: categorySlug,
+        platform: sanitizeMcpPublicText(
+          safeGetOwn(deal, 'platform'),
+          32
+        ).toLowerCase(),
+        merchant_id: sanitizeMcpPublicText(safeGetOwn(deal, 'merchantId'), 128),
+        merchant_name: sanitizeMcpPublicText(
+          safeGetOwn(deal, 'merchantName'),
+          160
+        ),
+        is_official_mall: safeBoolean(safeGetOwn(deal, 'isOfficialMall')),
+        merchant_risk_score: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'merchantRiskScore')
+        ),
+        price_current_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'priceCurrent')
+        ),
+        price_original_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'priceOriginal')
+        ),
+        market_median_price_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'marketMedianPrice')
+        ),
+        market_min_price_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'marketMinPrice')
+        ),
+        market_max_price_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'marketMaxPrice')
+        ),
+        savings_vs_median_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'savingsVsMedianVnd')
+        ),
+        savings_vs_median_pct: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'savingsVsMedianPct')
+        ),
+        market_offer_count: toSafeNonNegativeInt(
+          safeGetOwn(deal, 'marketOfferCount'),
+          0
+        ),
+        jreviews_score_10: toSafeFiniteNumberOrNull(
+          safeGetOwn(deal, 'jreviewsScore10')
+        ),
+        offer_url: sanitizeExternalOfferUrl(safeGetOwn(deal, 'offerUrl')),
+        canonical_citation_url: buildCanonicalRateUrl(
+          safeStringOrEmpty(safeGetOwn(deal, 'productHref'))
+        ),
         price_observed_at: radarObservedAt,
         observed_at: radarObservedAt,
       };
@@ -2848,9 +3420,18 @@ async function executeGetGenuineDeals(
     tool: 'get_genuine_deals',
     category_filter: rawArgs.category,
     platform_filter: rawArgs.platform,
-    total_clusters_analyzed: radar.totalClustersAnalyzed,
-    total_offers_analyzed: radar.totalOffersAnalyzed,
-    total_merchants_analyzed: radar.totalMerchantsAnalyzed,
+    total_clusters_analyzed: toSafeNonNegativeInt(
+      safeGetOwn(radar, 'totalClustersAnalyzed'),
+      0
+    ),
+    total_offers_analyzed: toSafeNonNegativeInt(
+      safeGetOwn(radar, 'totalOffersAnalyzed'),
+      0
+    ),
+    total_merchants_analyzed: toSafeNonNegativeInt(
+      safeGetOwn(radar, 'totalMerchantsAnalyzed'),
+      0
+    ),
     returned_count: filteredDeals.length,
     max_limit: MAX_MCP_RESULT_ITEMS,
     canonical_citation_url: buildCanonicalRateUrl('/deals'),
@@ -2889,29 +3470,50 @@ function formatMcpMerchantBadge(
   badge: ComboCartApiMerchantBadge,
   fallbackCitationUrl: string
 ) {
+  const rec = safePlainRecordOrEmpty(badge);
+  const sig = safePlainRecordOrEmpty(safeGetOwn(rec, 'signals'));
+  const merchantId = safeStringOrNull(safeGetOwn(rec, 'merchantId'));
   return {
-    store_key: sanitizeMcpPublicText(badge.storeKey, 160),
-    merchant_id: badge.merchantId
-      ? sanitizeMcpPublicText(badge.merchantId, 128)
-      : null,
-    merchant_name: sanitizeMcpPublicText(badge.merchantName, 160),
-    platform: sanitizeMcpPublicText(badge.platform, 32).toLowerCase(),
-    verified_safe: badge.verifiedSafe,
-    badge_code: badge.badgeCode,
-    audit_scope: badge.auditScope,
-    cart_offer_count: badge.cartOfferCount,
-    cart_fake_discount_count: badge.cartFakeDiscountCount,
-    failed_reasons: badge.failedReasons,
+    store_key: sanitizeMcpPublicText(safeGetOwn(rec, 'storeKey'), 160),
+    merchant_id: merchantId ? sanitizeMcpPublicText(merchantId, 128) : null,
+    merchant_name: sanitizeMcpPublicText(safeGetOwn(rec, 'merchantName'), 160),
+    platform: sanitizeMcpPublicText(
+      safeGetOwn(rec, 'platform'),
+      32
+    ).toLowerCase(),
+    verified_safe: safeBoolean(safeGetOwn(rec, 'verifiedSafe')),
+    badge_code: safeGetOwn(rec, 'badgeCode') ?? null,
+    audit_scope: safeGetOwn(rec, 'auditScope') ?? null,
+    cart_offer_count: toSafeNonNegativeInt(
+      safeGetOwn(rec, 'cartOfferCount'),
+      0
+    ),
+    cart_fake_discount_count: toSafeNonNegativeInt(
+      safeGetOwn(rec, 'cartFakeDiscountCount'),
+      0
+    ),
+    failed_reasons: denseArrayElements<unknown>(
+      safeGetOwn(rec, 'failedReasons')
+    ),
     signals: {
-      dosafe_risk_score: badge.signals.dosafeRiskScore,
-      review_risk_score: badge.signals.reviewRiskScore,
-      combined_trust_score: badge.signals.combinedTrustScore,
-      is_official: badge.signals.isOfficial,
-      offer_count: badge.signals.offerCount,
-      active_fake_discount_count: badge.signals.activeFakeDiscountCount,
+      dosafe_risk_score: toSafeFiniteNumberOrNull(
+        safeGetOwn(sig, 'dosafeRiskScore')
+      ),
+      review_risk_score: toSafeFiniteNumberOrNull(
+        safeGetOwn(sig, 'reviewRiskScore')
+      ),
+      combined_trust_score: toSafeFiniteNumberOrNull(
+        safeGetOwn(sig, 'combinedTrustScore')
+      ),
+      is_official: safeBoolean(safeGetOwn(sig, 'isOfficial')),
+      offer_count: toSafeNonNegativeInt(safeGetOwn(sig, 'offerCount'), 0),
+      active_fake_discount_count: toSafeNonNegativeInt(
+        safeGetOwn(sig, 'activeFakeDiscountCount'),
+        0
+      ),
     },
     canonical_citation_url: buildSafeMerchantCitationUrl(
-      badge.merchantId,
+      merchantId,
       fallbackCitationUrl
     ),
   };
@@ -2921,69 +3523,121 @@ function formatMcpComboPlan(
   plan: ComboCartApiPlan | null,
   fallbackCitationUrl: string
 ) {
-  if (!plan) return null;
+  if (!isPlainRecord(plan)) return null;
+  const allocations = denseArrayElements<unknown>(
+    safeGetOwn(plan, 'allocations')
+  ).filter((a): a is Record<string, unknown> => isPlainRecord(a));
+  const storeGroups = denseArrayElements<unknown>(
+    safeGetOwn(plan, 'storeGroups')
+  ).filter((g): g is Record<string, unknown> => isPlainRecord(g));
   return {
-    kind: plan.kind,
-    distinct_store_count: plan.distinctStoreCount,
-    items_subtotal_vnd: plan.itemsSubtotalVnd,
-    shipping_vnd: plan.shippingVnd,
-    total_vnd: plan.totalVnd,
-    all_official: plan.allOfficial,
-    avg_trust_score: plan.avgTrustScore,
-    allocations: plan.allocations.map((alloc) => ({
-      item_slug: sanitizeMcpPublicText(alloc.itemSlug, 160),
-      item_name: sanitizeMcpPublicText(alloc.itemName, 240),
-      display_name: sanitizeMcpPublicText(alloc.display_name, 240),
-      offer_id: sanitizeMcpPublicText(alloc.offerId, 128),
-      offer_title: sanitizeMcpPublicText(alloc.offerTitle, 280),
-      offer_url: sanitizeExternalOfferUrl(alloc.offerUrl),
-      platform: sanitizeMcpPublicText(alloc.platform, 32).toLowerCase(),
-      store_key: sanitizeMcpPublicText(alloc.storeKey, 160),
-      merchant_id: alloc.merchantId
-        ? sanitizeMcpPublicText(alloc.merchantId, 128)
-        : null,
-      merchant_name: sanitizeMcpPublicText(alloc.merchantName, 160),
-      is_official_mall: alloc.isOfficial,
-      risk_score: alloc.riskScore,
-      trust_score: alloc.trustScore,
-      price_vnd: alloc.priceVnd,
-      canonical_citation_url: buildSafeMerchantCitationUrl(
-        alloc.merchantId,
-        fallbackCitationUrl
-      ),
-    })),
-    store_groups: plan.storeGroups.map((group) => ({
-      store_key: sanitizeMcpPublicText(group.storeKey, 160),
-      merchant_id: group.merchantId
-        ? sanitizeMcpPublicText(group.merchantId, 128)
-        : null,
-      merchant_name: sanitizeMcpPublicText(group.merchantName, 160),
-      platform: sanitizeMcpPublicText(group.platform, 32).toLowerCase(),
-      is_official_mall: group.isOfficial,
-      risk_score: group.riskScore,
-      trust_score: group.trustScore,
-      item_count: group.itemCount,
-      items_subtotal_vnd: group.itemsSubtotalVnd,
-      shipping_vnd: group.shippingVnd,
-      store_total_vnd: group.storeTotalVnd,
-      canonical_citation_url: buildSafeMerchantCitationUrl(
-        group.merchantId,
-        fallbackCitationUrl
-      ),
-      trust_badge: formatMcpMerchantBadge(
-        group.trustBadge,
-        fallbackCitationUrl
-      ),
-      items: group.items.map((alloc) => ({
-        item_slug: sanitizeMcpPublicText(alloc.itemSlug, 160),
-        item_name: sanitizeMcpPublicText(alloc.itemName, 240),
-        display_name: sanitizeMcpPublicText(alloc.display_name, 240),
-        offer_id: sanitizeMcpPublicText(alloc.offerId, 128),
-        offer_title: sanitizeMcpPublicText(alloc.offerTitle, 280),
-        offer_url: sanitizeExternalOfferUrl(alloc.offerUrl),
-        price_vnd: alloc.priceVnd,
-      })),
-    })),
+    kind: safeGetOwn(plan, 'kind') ?? null,
+    distinct_store_count: toSafeNonNegativeInt(
+      safeGetOwn(plan, 'distinctStoreCount'),
+      0
+    ),
+    items_subtotal_vnd: toSafeFiniteNumberOrNull(
+      safeGetOwn(plan, 'itemsSubtotalVnd')
+    ),
+    shipping_vnd: toSafeFiniteNumberOrNull(safeGetOwn(plan, 'shippingVnd')),
+    total_vnd: toSafeFiniteNumberOrNull(safeGetOwn(plan, 'totalVnd')),
+    all_official: safeBoolean(safeGetOwn(plan, 'allOfficial')),
+    avg_trust_score: toSafeFiniteNumberOrNull(
+      safeGetOwn(plan, 'avgTrustScore')
+    ),
+    allocations: allocations.map((alloc) => {
+      const allocMerchantId = safeStringOrNull(safeGetOwn(alloc, 'merchantId'));
+      return {
+        item_slug: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemSlug'), 160),
+        item_name: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemName'), 240),
+        display_name: sanitizeMcpPublicText(
+          safeGetOwn(alloc, 'display_name'),
+          240
+        ),
+        offer_id: sanitizeMcpPublicText(safeGetOwn(alloc, 'offerId'), 128),
+        offer_title: sanitizeMcpPublicText(
+          safeGetOwn(alloc, 'offerTitle'),
+          280
+        ),
+        offer_url: sanitizeExternalOfferUrl(safeGetOwn(alloc, 'offerUrl')),
+        platform: sanitizeMcpPublicText(
+          safeGetOwn(alloc, 'platform'),
+          32
+        ).toLowerCase(),
+        store_key: sanitizeMcpPublicText(safeGetOwn(alloc, 'storeKey'), 160),
+        merchant_id: allocMerchantId
+          ? sanitizeMcpPublicText(allocMerchantId, 128)
+          : null,
+        merchant_name: sanitizeMcpPublicText(
+          safeGetOwn(alloc, 'merchantName'),
+          160
+        ),
+        is_official_mall: safeBoolean(safeGetOwn(alloc, 'isOfficial')),
+        risk_score: toSafeFiniteNumberOrNull(safeGetOwn(alloc, 'riskScore')),
+        trust_score: toSafeFiniteNumberOrNull(safeGetOwn(alloc, 'trustScore')),
+        price_vnd: toSafeFiniteNumberOrNull(safeGetOwn(alloc, 'priceVnd')),
+        canonical_citation_url: buildSafeMerchantCitationUrl(
+          allocMerchantId,
+          fallbackCitationUrl
+        ),
+      };
+    }),
+    store_groups: storeGroups.map((group) => {
+      const groupMerchantId = safeStringOrNull(safeGetOwn(group, 'merchantId'));
+      const groupItems = denseArrayElements<unknown>(
+        safeGetOwn(group, 'items')
+      ).filter((a): a is Record<string, unknown> => isPlainRecord(a));
+      return {
+        store_key: sanitizeMcpPublicText(safeGetOwn(group, 'storeKey'), 160),
+        merchant_id: groupMerchantId
+          ? sanitizeMcpPublicText(groupMerchantId, 128)
+          : null,
+        merchant_name: sanitizeMcpPublicText(
+          safeGetOwn(group, 'merchantName'),
+          160
+        ),
+        platform: sanitizeMcpPublicText(
+          safeGetOwn(group, 'platform'),
+          32
+        ).toLowerCase(),
+        is_official_mall: safeBoolean(safeGetOwn(group, 'isOfficial')),
+        risk_score: toSafeFiniteNumberOrNull(safeGetOwn(group, 'riskScore')),
+        trust_score: toSafeFiniteNumberOrNull(safeGetOwn(group, 'trustScore')),
+        item_count: toSafeNonNegativeInt(safeGetOwn(group, 'itemCount'), 0),
+        items_subtotal_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(group, 'itemsSubtotalVnd')
+        ),
+        shipping_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(group, 'shippingVnd')
+        ),
+        store_total_vnd: toSafeFiniteNumberOrNull(
+          safeGetOwn(group, 'storeTotalVnd')
+        ),
+        canonical_citation_url: buildSafeMerchantCitationUrl(
+          groupMerchantId,
+          fallbackCitationUrl
+        ),
+        trust_badge: formatMcpMerchantBadge(
+          safeGetOwn(group, 'trustBadge') as ComboCartApiMerchantBadge,
+          fallbackCitationUrl
+        ),
+        items: groupItems.map((alloc) => ({
+          item_slug: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemSlug'), 160),
+          item_name: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemName'), 240),
+          display_name: sanitizeMcpPublicText(
+            safeGetOwn(alloc, 'display_name'),
+            240
+          ),
+          offer_id: sanitizeMcpPublicText(safeGetOwn(alloc, 'offerId'), 128),
+          offer_title: sanitizeMcpPublicText(
+            safeGetOwn(alloc, 'offerTitle'),
+            280
+          ),
+          offer_url: sanitizeExternalOfferUrl(safeGetOwn(alloc, 'offerUrl')),
+          price_vnd: toSafeFiniteNumberOrNull(safeGetOwn(alloc, 'priceVnd')),
+        })),
+      };
+    }),
   };
 }
 
@@ -2992,7 +3646,7 @@ async function executeOptimizeComboCart(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const dedupedInputItems = deduplicateComboSlugs(rawArgs.items);
   const comboReaders: ComboCartDataReaders = {
     resolveWatchlistSlug: readers.resolveWatchlistSlug,
@@ -3056,12 +3710,13 @@ async function executeOptimizeComboCart(
     shippingVndPerOrder: data.query.shippingVnd,
   });
 
-  const items = data.items.map((item) => {
-    const rawUpdated =
-      item.masterProductId &&
-      Object.hasOwn(masterUpdatedAtById, item.masterProductId)
-        ? masterUpdatedAtById[item.masterProductId]
-        : null;
+  const safeDataItems = denseArrayElements<(typeof data.items)[number]>(
+    data.items
+  );
+  const items = safeDataItems.map((item) => {
+    const rawUpdated = item.masterProductId
+      ? safeGetOwn(masterUpdatedAtById, item.masterProductId)
+      : null;
     const { observedAt, freshnessSource } = resolveProductObservedAt(
       rawUpdated ? { updated_at: rawUpdated } : null,
       snapshotAt
@@ -3094,7 +3749,7 @@ async function executeOptimizeComboCart(
   });
 
   const displayNameBySlug = new Map(
-    data.items.map((item) => [item.requestedSlug, item.display_name])
+    safeDataItems.map((item) => [item.requestedSlug, item.display_name])
   );
 
   return buildToolCallResult({
@@ -3125,9 +3780,9 @@ async function executeOptimizeComboCart(
     savings_vs_single_store_vnd: data.savingsVsSingleStoreVnd,
     savings_vs_single_store_pct: data.savingsVsSingleStorePct,
     cheapest_per_item_subtotal_vnd: data.cheapestPerItemSubtotalVnd,
-    merchant_badges: data.merchantBadges.map((b) =>
-      formatMcpMerchantBadge(b, canonicalCitationUrl)
-    ),
+    merchant_badges: denseArrayElements<ComboCartApiMerchantBadge>(
+      data.merchantBadges
+    ).map((b) => formatMcpMerchantBadge(b, canonicalCitationUrl)),
     diagnostics: {
       item_count: data.diagnostics.itemCount,
       max_stores: data.diagnostics.maxStores,
@@ -3140,7 +3795,9 @@ async function executeOptimizeComboCart(
       candidate_cap_per_item: data.diagnostics.candidateCapPerItem,
       candidate_trimmed: data.diagnostics.candidateTrimmed,
       search_complete: data.diagnostics.searchComplete,
-      item_diagnostics: data.diagnostics.itemDiagnostics.map((diag) => ({
+      item_diagnostics: denseArrayElements<
+        (typeof data.diagnostics.itemDiagnostics)[number]
+      >(data.diagnostics.itemDiagnostics).map((diag) => ({
         slug: sanitizeMcpPublicText(diag.slug, 160),
         name: sanitizeMcpPublicText(diag.name, 240),
         display_name: sanitizeMcpPublicText(
@@ -3225,14 +3882,15 @@ async function executeCalculateEffectivePrice(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   let resolvedSlug = rawArgs.slug;
   let unresolvedVariantPin = false;
 
   if (readers.resolveCompareTokenTarget) {
     const resolved = await readers.resolveCompareTokenTarget(rawArgs.slug);
-    if (resolved.variantSlug) {
-      resolvedSlug = resolved.variantSlug;
+    const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
+    if (variantSlug) {
+      resolvedSlug = variantSlug;
     } else if (rawArgs.slug.includes('@')) {
       unresolvedVariantPin = true;
     }
@@ -3240,9 +3898,12 @@ async function executeCalculateEffectivePrice(
     unresolvedVariantPin = true;
   }
 
-  const storedProduct = unresolvedVariantPin
+  const rawStoredProduct = unresolvedVariantPin
     ? null
     : await readers.getCachedMasterProductBySlug(resolvedSlug);
+  const storedProduct = isPlainRecord(rawStoredProduct)
+    ? (rawStoredProduct as unknown as MasterProduct)
+    : null;
   if (!storedProduct) {
     return buildToolCallResult(
       {
@@ -3261,10 +3922,11 @@ async function executeCalculateEffectivePrice(
 
   const category = getMasterProductCategorySlug(storedProduct);
   const product = applyCategorySpecTemplate(category, storedProduct);
-  const rawOffers = await readers.getCachedMasterProductOffers(product.id);
-  const publicOffers = (Array.isArray(rawOffers) ? rawOffers : []).map(
-    withPublicOfferReviewRisk
-  );
+  const productId = safeStringOrEmpty(safeGetOwn(product, 'id'));
+  const rawOffers = await readers.getCachedMasterProductOffers(productId);
+  const publicOffers = denseArrayElements<unknown>(rawOffers)
+    .filter((o): o is MerchantOffer => isPlainRecord(o))
+    .map(withPublicOfferReviewRisk);
   const { excludedUnavailableCount, excludedBaitCount } =
     getPlausibleInStockMerchantOffers(publicOffers);
   const { observedAt: productObservedAt, freshnessSource } =
@@ -3431,7 +4093,7 @@ async function executeGetChainBranches(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const cleanSlug =
     sanitizeRelationSlug(rawArgs.slug) || rawArgs.slug.toLowerCase();
   const provinceCode = rawArgs.province
@@ -3445,7 +4107,8 @@ async function executeGetChainBranches(
   const resolveChain =
     readers.resolvePublishedChainItemBySlug ??
     DEFAULT_MCP_READERS.resolvePublishedChainItemBySlug!;
-  const chain = await resolveChain(cleanSlug);
+  const rawChain = await resolveChain(cleanSlug);
+  const chain = isPlainRecord(rawChain) ? rawChain : null;
   if (!chain) {
     return buildToolCallResult({
       ok: true,
@@ -3476,80 +4139,114 @@ async function executeGetChainBranches(
     });
   }
 
+  const chainId = safeStringOrEmpty(safeGetOwn(chain, 'id'));
+  const chainSlug = safeStringOrEmpty(safeGetOwn(chain, 'slug')) || cleanSlug;
+  const chainName = safeStringOrEmpty(safeGetOwn(chain, 'name'));
+  const rawChainCategorySlug = safeStringOrNull(
+    safeGetOwn(chain, 'categorySlug')
+  );
+  const chainCategorySlug =
+    rawChainCategorySlug && isCanonicalCategorySlug(rawChainCategorySlug)
+      ? rawChainCategorySlug
+      : 'chains';
+
   const readBranches =
     readers.getCachedChainBranches ??
     DEFAULT_MCP_READERS.getCachedChainBranches!;
-  const payload = await readBranches(chain.id, {
+  const rawPayload = await readBranches(chainId, {
     provinceCode,
     districtCode,
     sort: rawArgs.sort,
     limit: rawArgs.limit,
     offset: rawArgs.offset,
   });
+  const payload = safePlainRecordOrEmpty(rawPayload);
 
-  const chainCategorySlug = chain.categorySlug ?? 'chains';
   const chainCitationUrl = buildCanonicalRateUrl(
-    `/${chainCategorySlug}/${encodeURIComponent(chain.slug)}`
+    `/${chainCategorySlug}/${encodeURIComponent(chainSlug)}`
   );
-  const boundedBranches = payload.branches
-    .slice(0, rawArgs.limit)
-    .map((branch) => ({
-      item_id: branch.item_id,
-      slug: sanitizeMcpPublicText(branch.slug, 120),
-      name: sanitizeMcpPublicText(branch.name, 240),
+  const rawBranches = denseArrayElements<unknown>(
+    safeGetOwn(payload, 'branches'),
+    rawArgs.limit
+  ).filter((b): b is Record<string, unknown> => isPlainRecord(b));
+
+  const boundedBranches = rawBranches.map((branch) => {
+    const branchSlug = safeStringOrEmpty(safeGetOwn(branch, 'slug'));
+    const branchName = safeStringOrEmpty(safeGetOwn(branch, 'name'));
+    const branchCat = safeStringOrNull(safeGetOwn(branch, 'category_slug'));
+    const rawAddr = safeGetOwn(branch, 'address');
+    const rawHours = safeGetOwn(branch, 'opening_hours');
+    const rawPhone = safeGetOwn(branch, 'phone');
+    return {
+      item_id: safeGetOwn(branch, 'item_id') ?? null,
+      slug: sanitizeMcpPublicText(branchSlug, 120),
+      name: sanitizeMcpPublicText(branchName, 240),
       display_name: sanitizeMcpDisplayName(
         {
-          slug: branch.slug,
-          name: branch.name,
-          category_slug: branch.category_slug,
+          slug: branchSlug,
+          name: branchName,
+          category_slug: branchCat,
         },
         locale,
-        branch.category_slug
+        branchCat
       ),
-      category: branch.category_slug,
-      address: branch.address
-        ? sanitizeMcpPublicText(branch.address, 300)
-        : null,
-      province_code: branch.province_code,
-      district_code: branch.district_code,
+      category: branchCat,
+      address: rawAddr ? sanitizeMcpPublicText(rawAddr, 300) : null,
+      province_code: safeGetOwn(branch, 'province_code') ?? null,
+      district_code: safeGetOwn(branch, 'district_code') ?? null,
       bayesian_rating_5: resolveDisplayFiveStarRating(
-        branch.rating_score,
-        branch.user_rating_weighted
+        toSafeFiniteNumberOrNull(safeGetOwn(branch, 'rating_score')),
+        toSafeFiniteNumberOrNull(safeGetOwn(branch, 'user_rating_weighted'))
       ),
-      user_rating_5: resolveDisplayFiveStarRating(branch.user_rating_weighted),
+      user_rating_5: resolveDisplayFiveStarRating(
+        toSafeFiniteNumberOrNull(safeGetOwn(branch, 'user_rating_weighted'))
+      ),
       expert_rating_5: resolveCompareExpertRating5Shown({
-        expert_rating: branch.expert_rating,
+        expert_rating: toSafeFiniteNumberOrNull(
+          safeGetOwn(branch, 'expert_rating')
+        ),
       }),
-      expert_source_count: branch.expert_source_count,
-      authentic_review_count: branch.authentic_review_count,
-      price_min: branch.price_min,
-      price_max: branch.price_max,
-      price_tier: branch.price_tier,
-      price_unit: branch.price_unit,
-      opening_hours: branch.opening_hours
-        ? sanitizeMcpPublicText(branch.opening_hours, 120)
-        : null,
-      phone: branch.phone ? sanitizeMcpPublicText(branch.phone, 40) : null,
-      star_rating: branch.star_rating,
-      canonical_citation_url: buildCategoryItemCitationUrl(
-        branch.category_slug,
-        branch.slug
+      expert_source_count: toSafeNonNegativeInt(
+        safeGetOwn(branch, 'expert_source_count'),
+        0
       ),
-    }));
+      authentic_review_count: toSafeNonNegativeInt(
+        safeGetOwn(branch, 'authentic_review_count'),
+        0
+      ),
+      price_min: toSafeFiniteNumberOrNull(safeGetOwn(branch, 'price_min')),
+      price_max: toSafeFiniteNumberOrNull(safeGetOwn(branch, 'price_max')),
+      price_tier: safeGetOwn(branch, 'price_tier') ?? null,
+      price_unit: safeGetOwn(branch, 'price_unit') ?? null,
+      opening_hours: rawHours ? sanitizeMcpPublicText(rawHours, 120) : null,
+      phone: rawPhone ? sanitizeMcpPublicText(rawPhone, 40) : null,
+      star_rating: toSafeFiniteNumberOrNull(safeGetOwn(branch, 'star_rating')),
+      canonical_citation_url: buildCategoryItemCitationUrl(
+        branchCat,
+        branchSlug
+      ),
+    };
+  });
+
+  const payloadTotal = toSafeNonNegativeInt(safeGetOwn(payload, 'total'), 0);
+  const payloadFilteredTotal = toSafeNonNegativeInt(
+    safeGetOwn(payload, 'filtered_total'),
+    0
+  );
 
   return buildToolCallResult({
     ok: true,
     tool: 'get_chain_branches',
     found: true,
-    slug: chain.slug,
+    slug: chainSlug,
     chain: {
-      id: chain.id,
-      slug: sanitizeMcpPublicText(chain.slug, 120),
-      name: sanitizeMcpPublicText(chain.name, 240),
+      id: chainId,
+      slug: sanitizeMcpPublicText(chainSlug, 120),
+      name: sanitizeMcpPublicText(chainName, 240),
       display_name: sanitizeMcpDisplayName(
         {
-          slug: chain.slug,
-          name: chain.name,
+          slug: chainSlug,
+          name: chainName,
           category_slug: chainCategorySlug,
         },
         locale,
@@ -3560,17 +4257,16 @@ async function executeGetChainBranches(
     },
     branches: boundedBranches,
     facets: {
-      provinces: payload.provinces,
-      districts: payload.districts,
+      provinces: denseArrayElements<unknown>(safeGetOwn(payload, 'provinces')),
+      districts: denseArrayElements<unknown>(safeGetOwn(payload, 'districts')),
     },
     pagination: {
-      total: payload.total,
-      filtered_total: payload.filtered_total,
+      total: payloadTotal,
+      filtered_total: payloadFilteredTotal,
       limit: rawArgs.limit,
       offset: rawArgs.offset,
       returned_count: boundedBranches.length,
-      has_more:
-        rawArgs.offset + boundedBranches.length < payload.filtered_total,
+      has_more: rawArgs.offset + boundedBranches.length < payloadFilteredTotal,
     },
     filters: {
       province: provinceCode,
@@ -3586,24 +4282,31 @@ async function executeGetPlaceLocationFacets(
   rawArgs: z.infer<typeof GetPlaceLocationFacetsInputSchema>,
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const provinceCode = rawArgs.province
     ? sanitizePlaceAdminCode(rawArgs.province.toLowerCase())
     : null;
   const readFacets =
     readers.getPlaceLocationFacets ??
     DEFAULT_MCP_READERS.getPlaceLocationFacets!;
-  const facets = await readFacets(rawArgs.category, provinceCode);
+  const rawFacets = await readFacets(rawArgs.category, provinceCode);
+  const facets = safePlainRecordOrEmpty(rawFacets);
+  const provinces = denseArrayElements<unknown>(
+    safeGetOwn(facets, 'provinces')
+  );
+  const districts = denseArrayElements<unknown>(
+    safeGetOwn(facets, 'districts')
+  );
 
   return buildToolCallResult({
     ok: true,
     tool: 'get_place_location_facets',
     category: rawArgs.category,
     province: provinceCode,
-    provinces: facets.provinces,
-    districts: facets.districts,
-    province_count: facets.provinces.length,
-    district_count: facets.districts.length,
+    provinces,
+    districts,
+    province_count: provinces.length,
+    district_count: districts.length,
     canonical_citation_url: buildCanonicalRateUrl(`/${rawArgs.category}`),
     observed_at: snapshotAt,
   });
@@ -3612,17 +4315,29 @@ async function executeGetPlaceLocationFacets(
 async function executeGetBankTypeFacets(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const readFacets =
     readers.getCachedBankTypeFacets ??
     DEFAULT_MCP_READERS.getCachedBankTypeFacets!;
-  const rawFacets = await readFacets();
-  const bankTypes = rawFacets.map((facet) => ({
-    bank_type: facet.bank_type,
-    bank_count: facet.bank_count,
-    label_en: formatBankTypeLabel(facet.bank_type, 'en') ?? facet.bank_type,
-    label_vi: formatBankTypeLabel(facet.bank_type, 'vi') ?? facet.bank_type,
-  }));
+  const rawFacets = denseArrayElements<unknown>(await readFacets()).filter(
+    (f): f is Record<string, unknown> => isPlainRecord(f)
+  );
+  const bankTypes = rawFacets
+    .map((facet) => {
+      const bankType = safeStringOrEmpty(safeGetOwn(facet, 'bank_type'));
+      if (!bankType) return null;
+      const bankCount = toSafeNonNegativeInt(
+        safeGetOwn(facet, 'bank_count'),
+        0
+      );
+      return {
+        bank_type: bankType,
+        bank_count: bankCount,
+        label_en: formatBankTypeLabel(bankType, 'en') ?? bankType,
+        label_vi: formatBankTypeLabel(bankType, 'vi') ?? bankType,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
   const totalBanks = bankTypes.reduce((sum, item) => sum + item.bank_count, 0);
 
   return buildToolCallResult({
@@ -3642,44 +4357,59 @@ function formatRelatedItemParty(
   includePriceRange: boolean,
   locale: SupportedRateLocale
 ): Record<string, unknown> {
+  const rec = safePlainRecordOrEmpty(party);
+  const slug = safeStringOrEmpty(safeGetOwn(rec, 'slug'));
+  const name = safeStringOrEmpty(safeGetOwn(rec, 'name'));
+  const brand = safeStringOrNull(safeGetOwn(rec, 'brand'));
+  const categorySlug = safeStringOrNull(safeGetOwn(rec, 'category_slug'));
+  const categoryName = safeStringOrNull(safeGetOwn(rec, 'category_name'));
   const base: Record<string, unknown> = {
-    id: party.id,
-    slug: sanitizeMcpPublicText(party.slug, 120),
-    name: sanitizeMcpPublicText(party.name, 240),
+    id: safeGetOwn(rec, 'id') ?? null,
+    slug: sanitizeMcpPublicText(slug, 120),
+    name: sanitizeMcpPublicText(name, 240),
     display_name: sanitizeMcpDisplayName(
       {
-        slug: party.slug,
-        name: party.name,
-        brand: party.brand,
-        category_slug: party.category_slug,
+        slug,
+        name,
+        brand,
+        category_slug: categorySlug,
       },
       locale,
-      party.category_slug
+      categorySlug
     ),
-    brand: party.brand ? sanitizeMcpPublicText(party.brand, 80) : null,
-    category: party.category_slug,
-    category_name: party.category_name
-      ? sanitizeMcpPublicText(party.category_name, 120)
+    brand: brand ? sanitizeMcpPublicText(brand, 80) : null,
+    category: categorySlug,
+    category_name: categoryName
+      ? sanitizeMcpPublicText(categoryName, 120)
       : null,
-    entity_type: party.entity_type,
+    entity_type: safeGetOwn(rec, 'entity_type') ?? null,
     bayesian_rating_5: resolveDisplayFiveStarRating(
-      party.rating_score,
-      party.user_rating_weighted
+      toSafeFiniteNumberOrNull(safeGetOwn(rec, 'rating_score')),
+      toSafeFiniteNumberOrNull(safeGetOwn(rec, 'user_rating_weighted'))
     ),
-    user_rating_5: resolveDisplayFiveStarRating(party.user_rating_weighted),
+    user_rating_5: resolveDisplayFiveStarRating(
+      toSafeFiniteNumberOrNull(safeGetOwn(rec, 'user_rating_weighted'))
+    ),
     expert_rating_5: resolveCompareExpertRating5Shown({
-      expert_rating: party.expert_rating,
+      expert_rating: toSafeFiniteNumberOrNull(safeGetOwn(rec, 'expert_rating')),
     }),
-    authentic_review_count: party.authentic_review_count,
-    canonical_citation_url: buildCategoryItemCitationUrl(
-      party.category_slug,
-      party.slug
+    authentic_review_count: toSafeNonNegativeInt(
+      safeGetOwn(rec, 'authentic_review_count'),
+      0
     ),
+    canonical_citation_url: buildCategoryItemCitationUrl(categorySlug, slug),
   };
   if (includePriceRange) {
-    const src = party as RelatedItemSourceSummary;
-    base.min_price = src.min_price;
-    base.max_price = src.max_price;
+    setOwnProperty(
+      base,
+      'min_price',
+      toSafeFiniteNumberOrNull(safeGetOwn(rec, 'min_price'))
+    );
+    setOwnProperty(
+      base,
+      'max_price',
+      toSafeFiniteNumberOrNull(safeGetOwn(rec, 'max_price'))
+    );
   }
   return base;
 }
@@ -3706,14 +4436,20 @@ async function executeGetItemRelations(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
-  const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+  const snapshotAt = safeNowIso(readers);
   const readItemBySlug =
     readers.getCachedItemBySlug ?? DEFAULT_MCP_READERS.getCachedItemBySlug!;
 
-  let resolvedItem = await readItemBySlug(rawArgs.slug);
-  if (!resolvedItem && rawArgs.slug.toLowerCase() !== rawArgs.slug) {
-    resolvedItem = await readItemBySlug(rawArgs.slug.toLowerCase());
+  let rawResolvedItem = await readItemBySlug(rawArgs.slug);
+  if (
+    !isPlainRecord(rawResolvedItem) &&
+    rawArgs.slug.toLowerCase() !== rawArgs.slug
+  ) {
+    rawResolvedItem = await readItemBySlug(rawArgs.slug.toLowerCase());
   }
+  const resolvedItem = isPlainRecord(rawResolvedItem)
+    ? (rawResolvedItem as unknown as RateItem)
+    : null;
 
   let resolvedItemId: string | null = resolvedItem ? resolvedItem.id : null;
   let itemSummary: Record<string, unknown> | null = null;
@@ -3811,97 +4547,133 @@ async function executeGetItemRelations(
   const readRelations =
     readers.getCachedItemRelations ??
     DEFAULT_MCP_READERS.getCachedItemRelations!;
-  const relations = resolvedItemId
+  const rawRelations = resolvedItemId
     ? await readRelations(resolvedItemId)
     : EMPTY_ITEM_RELATIONS;
+  const relationsRecord = safePlainRecordOrEmpty(rawRelations);
 
-  const outgoingRelations = relations.forward.map((rel) => {
+  const forwardList = denseArrayElements<unknown>(
+    safeGetOwn(relationsRecord, 'forward')
+  ).filter((r): r is Record<string, unknown> => isPlainRecord(r));
+  const reverseList = denseArrayElements<unknown>(
+    safeGetOwn(relationsRecord, 'reverse')
+  ).filter((r): r is Record<string, unknown> => isPlainRecord(r));
+  const reverseStatsList = denseArrayElements<unknown>(
+    safeGetOwn(relationsRecord, 'reverse_stats')
+  ).filter((s): s is Record<string, unknown> => isPlainRecord(s));
+
+  const outgoingRelations = forwardList.map((rel) => {
+    const relType = safeStringOrEmpty(safeGetOwn(rel, 'relation_type'));
+    const fwdEn = safeStringOrNull(safeGetOwn(rel, 'forward_label_en'));
+    const fwdVi = safeStringOrNull(safeGetOwn(rel, 'forward_label_vi'));
     const labelEn = sanitizeMcpPublicText(
-      getRelationTypeLabel(rel.relation_type, 'forward', 'en', {
-        en: rel.forward_label_en,
-        vi: rel.forward_label_vi,
+      getRelationTypeLabel(relType, 'forward', 'en', {
+        en: fwdEn,
+        vi: fwdVi,
       }),
       120
     );
     const labelVi = sanitizeMcpPublicText(
-      getRelationTypeLabel(rel.relation_type, 'forward', 'vi', {
-        en: rel.forward_label_en,
-        vi: rel.forward_label_vi,
+      getRelationTypeLabel(relType, 'forward', 'vi', {
+        en: fwdEn,
+        vi: fwdVi,
       }),
       120
     );
+    const rawRole = safeGetOwn(rel, 'role_label');
+    const rawPhase = safeGetOwn(rel, 'phase_or_scope');
     return {
-      id: rel.id,
-      relation_type: rel.relation_type,
+      id: safeGetOwn(rel, 'id') ?? null,
+      relation_type: relType,
       relation_label: labelEn || labelVi,
       relation_label_en: labelEn,
       relation_label_vi: labelVi,
-      role_label: rel.role_label
-        ? sanitizeMcpPublicText(rel.role_label, 120)
-        : null,
-      phase_or_scope: rel.phase_or_scope
-        ? sanitizeMcpPublicText(rel.phase_or_scope, 120)
-        : null,
-      is_primary: rel.is_primary,
-      confidence: rel.confidence,
-      source_url: sanitizeExternalOfferUrl(rel.source_url),
-      target: formatRelatedItemParty(rel.item, false, locale),
+      role_label: rawRole ? sanitizeMcpPublicText(rawRole, 120) : null,
+      phase_or_scope: rawPhase ? sanitizeMcpPublicText(rawPhase, 120) : null,
+      is_primary: safeBoolean(safeGetOwn(rel, 'is_primary')),
+      confidence: toSafeFiniteNumberOrNull(safeGetOwn(rel, 'confidence')),
+      source_url: sanitizeExternalOfferUrl(safeGetOwn(rel, 'source_url')),
+      target: formatRelatedItemParty(
+        safeGetOwn(rel, 'item') as RelatedItemTargetSummary,
+        false,
+        locale
+      ),
     };
   });
 
-  const incomingRelations = relations.reverse.map((rel) => {
+  const incomingRelations = reverseList.map((rel) => {
+    const relType = safeStringOrEmpty(safeGetOwn(rel, 'relation_type'));
+    const revEn = safeStringOrNull(safeGetOwn(rel, 'reverse_label_en'));
+    const revVi = safeStringOrNull(safeGetOwn(rel, 'reverse_label_vi'));
     const labelEn = sanitizeMcpPublicText(
-      getRelationTypeLabel(rel.relation_type, 'reverse', 'en', {
-        en: rel.reverse_label_en,
-        vi: rel.reverse_label_vi,
+      getRelationTypeLabel(relType, 'reverse', 'en', {
+        en: revEn,
+        vi: revVi,
       }),
       120
     );
     const labelVi = sanitizeMcpPublicText(
-      getRelationTypeLabel(rel.relation_type, 'reverse', 'vi', {
-        en: rel.reverse_label_en,
-        vi: rel.reverse_label_vi,
+      getRelationTypeLabel(relType, 'reverse', 'vi', {
+        en: revEn,
+        vi: revVi,
       }),
       120
     );
+    const rawRole = safeGetOwn(rel, 'role_label');
+    const rawPhase = safeGetOwn(rel, 'phase_or_scope');
     return {
-      id: rel.id,
-      relation_type: rel.relation_type,
+      id: safeGetOwn(rel, 'id') ?? null,
+      relation_type: relType,
       relation_label: labelEn || labelVi,
       relation_label_en: labelEn,
       relation_label_vi: labelVi,
-      role_label: rel.role_label
-        ? sanitizeMcpPublicText(rel.role_label, 120)
-        : null,
-      phase_or_scope: rel.phase_or_scope
-        ? sanitizeMcpPublicText(rel.phase_or_scope, 120)
-        : null,
-      is_primary: rel.is_primary,
-      confidence: rel.confidence,
-      source_url: sanitizeExternalOfferUrl(rel.source_url),
-      source: formatRelatedItemParty(rel.item, true, locale),
+      role_label: rawRole ? sanitizeMcpPublicText(rawRole, 120) : null,
+      phase_or_scope: rawPhase ? sanitizeMcpPublicText(rawPhase, 120) : null,
+      is_primary: safeBoolean(safeGetOwn(rel, 'is_primary')),
+      confidence: toSafeFiniteNumberOrNull(safeGetOwn(rel, 'confidence')),
+      source_url: sanitizeExternalOfferUrl(safeGetOwn(rel, 'source_url')),
+      source: formatRelatedItemParty(
+        safeGetOwn(rel, 'item') as RelatedItemSourceSummary,
+        true,
+        locale
+      ),
     };
   });
 
-  const incomingStats = relations.reverse_stats.map((stat) => ({
-    relation_type: stat.relation_type,
-    relation_label: sanitizeMcpPublicText(
-      getRelationTypeLabel(stat.relation_type, 'reverse', 'en', {
-        en: stat.reverse_label_en,
-        vi: stat.reverse_label_vi,
+  const incomingStats = reverseStatsList.map((stat) => {
+    const relType = safeStringOrEmpty(safeGetOwn(stat, 'relation_type'));
+    const revEn = safeStringOrNull(safeGetOwn(stat, 'reverse_label_en'));
+    const revVi = safeStringOrNull(safeGetOwn(stat, 'reverse_label_vi'));
+    return {
+      relation_type: relType,
+      relation_label: sanitizeMcpPublicText(
+        getRelationTypeLabel(relType, 'reverse', 'en', {
+          en: revEn,
+          vi: revVi,
+        }),
+        120
+      ),
+      relation_label_en: sanitizeMcpPublicText(revEn, 120),
+      relation_label_vi: sanitizeMcpPublicText(revVi, 120),
+      item_count: toSafeNonNegativeInt(safeGetOwn(stat, 'item_count'), 0),
+      relation_count: toSafeNonNegativeInt(
+        safeGetOwn(stat, 'relation_count'),
+        0
+      ),
+      avg_user_rating_5: resolveDisplayFiveStarRating(
+        toSafeFiniteNumberOrNull(safeGetOwn(stat, 'avg_user_rating'))
+      ),
+      avg_expert_rating_5: resolveCompareExpertRating5Shown({
+        expert_rating: toSafeFiniteNumberOrNull(
+          safeGetOwn(stat, 'avg_expert_rating')
+        ),
       }),
-      120
-    ),
-    relation_label_en: sanitizeMcpPublicText(stat.reverse_label_en, 120),
-    relation_label_vi: sanitizeMcpPublicText(stat.reverse_label_vi, 120),
-    item_count: stat.item_count,
-    relation_count: stat.relation_count,
-    avg_user_rating_5: resolveDisplayFiveStarRating(stat.avg_user_rating),
-    avg_expert_rating_5: resolveCompareExpertRating5Shown({
-      expert_rating: stat.avg_expert_rating,
-    }),
-    total_authentic_reviews: stat.total_authentic_reviews,
-  }));
+      total_authentic_reviews: toSafeNonNegativeInt(
+        safeGetOwn(stat, 'total_authentic_reviews'),
+        0
+      ),
+    };
+  });
 
   return buildToolCallResult({
     ok: true,
@@ -3958,32 +4730,44 @@ function sanitizeJsonValueOrThrow(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') {
     return toWellFormedString(value);
   }
-  if (
-    value === null ||
-    typeof value === 'number' ||
-    typeof value === 'boolean'
-  ) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return normalizeFiniteNumber(value);
+  }
+  if (value === null || typeof value === 'boolean') {
     return value;
   }
-  if (Array.isArray(value)) {
-    if (value.length > MAX_JSON_ARRAY_ITEMS) {
+  if (safeIsArray(value)) {
+    const arrLen = safeArrayLength(value);
+    if (arrLen > MAX_JSON_ARRAY_ITEMS) {
       throw new JsonPayloadGuardError(
         -32600,
         `Invalid Request: JSON array exceeds ${MAX_JSON_ARRAY_ITEMS} elements`
       );
     }
-    return value.map((item) => sanitizeJsonValueOrThrow(item, depth + 1));
+    const dense = denseArrayElements(value, MAX_JSON_ARRAY_ITEMS);
+    const out: unknown[] = [];
+    for (let i = 0; i < dense.length; i += 1) {
+      out.push(sanitizeJsonValueOrThrow(dense[i], depth + 1));
+    }
+    return out;
   }
-  if (typeof value === 'object') {
-    const ownKeys = Object.getOwnPropertyNames(value);
+  if (isPlainRecord(value)) {
+    let ownKeys: string[];
+    try {
+      ownKeys = Object.getOwnPropertyNames(value);
+    } catch {
+      return null;
+    }
     if (ownKeys.length > MAX_JSON_OBJECT_KEYS) {
       throw new JsonPayloadGuardError(
         -32600,
         `Invalid Request: JSON object exceeds ${MAX_JSON_OBJECT_KEYS} keys`
       );
     }
-    const out: Record<string, unknown> = {};
-    for (const rawKey of ownKeys) {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const rawKey = ownKeys[i]!;
       if (FORBIDDEN_OBJECT_KEYS.has(rawKey)) {
         throw new JsonPayloadGuardError(
           -32600,
@@ -3997,12 +4781,45 @@ function sanitizeJsonValueOrThrow(value: unknown, depth = 0): unknown {
           `Invalid Request: forbidden prototype key "${cleanKey}"`
         );
       }
-      const rawVal = (value as Record<string, unknown>)[rawKey];
-      out[cleanKey] = sanitizeJsonValueOrThrow(rawVal, depth + 1);
+      if (isUnsafeObjectKey(rawKey) || isUnsafeObjectKey(cleanKey)) {
+        continue;
+      }
+      let rawVal: unknown;
+      try {
+        rawVal = value[rawKey];
+      } catch {
+        continue;
+      }
+      setOwnProperty(
+        out,
+        cleanKey,
+        sanitizeJsonValueOrThrow(rawVal, depth + 1)
+      );
     }
     return out;
   }
   return null;
+}
+
+function safeGetRequestHeader(request: unknown, name: string): string | null {
+  try {
+    if (!request || typeof request !== 'object') return null;
+    const headers = (request as { headers?: { get?: (k: string) => unknown } })
+      .headers;
+    if (!headers || typeof headers.get !== 'function') return null;
+    const val = headers.get(name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSanitizeHeaderValue(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = toWellFormedString(raw)
+    .replace(/[\r\n\p{Cc}]+/gu, ' ')
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 type ReadMcpBodyOutcome =
@@ -4016,7 +4833,13 @@ async function readBoundedMcpJsonBody(
   request: Request,
   maxBytes = MAX_MCP_BODY_BYTES
 ): Promise<ReadMcpBodyOutcome> {
-  const rawContentLength = request.headers.get('content-length');
+  const safeMaxBytes =
+    typeof maxBytes === 'number' &&
+    Number.isSafeInteger(maxBytes) &&
+    maxBytes > 0
+      ? maxBytes
+      : MAX_MCP_BODY_BYTES;
+  const rawContentLength = safeGetRequestHeader(request, 'content-length');
   if (rawContentLength !== null) {
     const trimmed = rawContentLength.trim();
     if (!/^\d+$/.test(trimmed)) {
@@ -4026,18 +4849,27 @@ async function readBoundedMcpJsonBody(
     if (!Number.isSafeInteger(declared)) {
       return { kind: 'invalid_content_length' };
     }
-    if (declared > maxBytes) {
+    if (declared > safeMaxBytes) {
       return { kind: 'too_large' };
     }
   }
 
-  if (!request.body) {
+  let requestBody: ReadableStream<Uint8Array> | null = null;
+  try {
+    requestBody = request.body;
+  } catch {
+    return {
+      kind: 'parse_error',
+      message: 'Parse error: unreadable request body stream',
+    };
+  }
+  if (!requestBody) {
     return { kind: 'parse_error', message: 'Parse error: empty request body' };
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    reader = request.body.getReader();
+    reader = requestBody.getReader();
   } catch {
     return {
       kind: 'parse_error',
@@ -4051,8 +4883,15 @@ async function readBoundedMcpJsonBody(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        await reader.cancel().catch(() => undefined);
+        return {
+          kind: 'parse_error',
+          message: 'Parse error: unreadable or aborted request body',
+        };
+      }
       size += value.byteLength;
-      if (size > maxBytes) {
+      if (size > safeMaxBytes) {
         await reader.cancel().catch(() => undefined);
         return { kind: 'too_large' };
       }
@@ -4132,12 +4971,35 @@ function mcpResponseHeaders(
   protocolVersion: string = MCP_LATEST_PROTOCOL_VERSION,
   extra?: Record<string, string>
 ): Record<string, string> {
-  return {
-    ...MCP_CORS_HEADERS,
-    'Cache-Control': 'no-store',
-    'MCP-Protocol-Version': protocolVersion,
-    ...extra,
-  };
+  const headers: Record<string, string> = {};
+  for (const key of Object.keys(MCP_CORS_HEADERS)) {
+    const val = MCP_CORS_HEADERS[key];
+    if (typeof val === 'string') {
+      setOwnProperty(headers, key, val);
+    }
+  }
+  setOwnProperty(headers, 'Cache-Control', 'no-store');
+  const safeVersion =
+    safeSanitizeHeaderValue(protocolVersion) ?? MCP_LATEST_PROTOCOL_VERSION;
+  setOwnProperty(headers, 'MCP-Protocol-Version', safeVersion);
+
+  if (isPlainRecord(extra)) {
+    let extraKeys: string[];
+    try {
+      extraKeys = Object.keys(extra);
+    } catch {
+      extraKeys = [];
+    }
+    for (let i = 0; i < extraKeys.length; i += 1) {
+      const key = extraKeys[i]!;
+      if (isUnsafeObjectKey(key) || !HTTP_HEADER_NAME_RE.test(key)) continue;
+      const val = safeSanitizeHeaderValue(safeGetOwn(extra, key));
+      if (val !== null) {
+        setOwnProperty(headers, key, val);
+      }
+    }
+  }
+  return headers;
 }
 
 function jsonRpcErrorResponse(
@@ -4233,10 +5095,6 @@ function acceptsJsonResponse(acceptHeader: string | null): boolean {
   return false;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
 function extractValidRpcId(
   rawId: unknown,
   unsafeNumericId = false
@@ -4302,18 +5160,220 @@ export function buildMcpCorsPreflightResponse(): NextResponse {
   });
 }
 
+function resolveMcpReaders(customReaders: unknown): McpDataReaders {
+  const readers: Record<string, unknown> = {};
+  const defaultKeys = Object.keys(DEFAULT_MCP_READERS) as Array<
+    keyof McpDataReaders
+  >;
+  for (let i = 0; i < defaultKeys.length; i += 1) {
+    const key = defaultKeys[i]!;
+    setOwnProperty(readers, key, DEFAULT_MCP_READERS[key]);
+  }
+  if (!isPlainRecord(customReaders)) {
+    return readers as unknown as McpDataReaders;
+  }
+
+  const knownReaderKeys: ReadonlyArray<keyof McpDataReaders> = [
+    'getCachedMasterProducts',
+    'getCachedMasterProductBySlug',
+    'getCachedMasterProductOffers',
+    'getCachedMasterProductReviews',
+    'getCachedMasterProductReviewSummary',
+    'getCachedMasterProductPriceHistory',
+    'getCachedCompareMasterProducts',
+    'getCachedFilteredReviewCountsByMaster',
+    'getCachedInspectProductOrShopUrl',
+    'getCrossPlatformDealRadar',
+    'resolveCompareTokenTarget',
+    'resolveWatchlistSlug',
+    'getMasterProductOffersBatch',
+    'getCachedMerchantProfileById',
+    'getCachedCategorySlugById',
+    'getCategorySlugByIdUncached',
+    'getPlaceItemIdsByLocation',
+    'getChainItemIdsBySector',
+    'getBankItemIdsByType',
+    'getCachedBankTypeFacets',
+    'resolvePublishedChainItemBySlug',
+    'getCachedChainBranches',
+    'getPlaceLocationFacets',
+    'getCachedItemBySlug',
+    'getCachedItemRelations',
+    'nowIso',
+  ];
+
+  let hasCustomReader = false;
+  for (let i = 0; i < knownReaderKeys.length; i += 1) {
+    const key = knownReaderKeys[i]!;
+    const fn = safeGetOwn(customReaders, key);
+    if (typeof fn === 'function') {
+      setOwnProperty(readers, key, fn);
+      hasCustomReader = true;
+    }
+  }
+
+  if (hasCustomReader) {
+    const customResolveWatchlist = safeGetOwn(
+      customReaders,
+      'resolveWatchlistSlug'
+    );
+    if (typeof customResolveWatchlist !== 'function') {
+      setOwnProperty(readers, 'resolveWatchlistSlug', async () => null);
+    }
+    const customBatchOffers = safeGetOwn(
+      customReaders,
+      'getMasterProductOffersBatch'
+    );
+    const customSingleOffers = safeGetOwn(
+      customReaders,
+      'getCachedMasterProductOffers'
+    );
+    if (
+      typeof customBatchOffers !== 'function' &&
+      typeof customSingleOffers === 'function'
+    ) {
+      const singleOfferReader =
+        customSingleOffers as McpDataReaders['getCachedMasterProductOffers'];
+      setOwnProperty(
+        readers,
+        'getMasterProductOffersBatch',
+        async (ids: readonly string[]) => {
+          const denseIds = denseArrayElements<string>(ids);
+          const entries = await Promise.all(
+            denseIds.map(
+              async (id) => [id, await singleOfferReader(id)] as const
+            )
+          );
+          return new Map(entries);
+        }
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedMerchantProfileById') !==
+      'function'
+    ) {
+      setOwnProperty(readers, 'getCachedMerchantProfileById', async () => null);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedCategorySlugById') !==
+      'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getCachedCategorySlugById',
+        async () => new Map()
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCategorySlugByIdUncached') !==
+      'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getCategorySlugByIdUncached',
+        async () => undefined
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'resolvePublishedChainItemBySlug') !==
+      'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'resolvePublishedChainItemBySlug',
+        async () => null
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedChainBranches') !== 'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getCachedChainBranches',
+        async () => EMPTY_CHAIN_BRANCHES_PAYLOAD
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getPlaceLocationFacets') !== 'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getPlaceLocationFacets',
+        async () => EMPTY_PLACE_LOCATION_FACETS
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedItemBySlug') !== 'function'
+    ) {
+      setOwnProperty(readers, 'getCachedItemBySlug', async () => null);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedItemRelations') !== 'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getCachedItemRelations',
+        async () => EMPTY_ITEM_RELATIONS
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getBankItemIdsByType') !== 'function'
+    ) {
+      setOwnProperty(readers, 'getBankItemIdsByType', async () => []);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedBankTypeFacets') !== 'function'
+    ) {
+      setOwnProperty(readers, 'getCachedBankTypeFacets', async () => []);
+    }
+  }
+
+  return readers as unknown as McpDataReaders;
+}
+
+function resolveLimiterCandidate(
+  candidate: unknown,
+  fallback: BoundedSlidingWindowRateLimiter
+): BoundedSlidingWindowRateLimiter {
+  if (!candidate || typeof candidate !== 'object') return fallback;
+  try {
+    const allowFn = (candidate as { allow?: unknown }).allow;
+    if (typeof allowFn === 'function') {
+      return candidate as BoundedSlidingWindowRateLimiter;
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
 export async function handleMcpHttpPost(
   request: Request,
   options?: HandleMcpRequestOptions
 ): Promise<NextResponse> {
   try {
-    const limiter = options?.rateLimiter ?? mcpRateLimiter;
-    const auditLimiter = options?.auditUrlRateLimiter ?? inspectRateLimiter;
-    const clientKey = extractClientRateLimitKey(request.headers);
+    const safeOptions = isPlainRecord(options) ? options : undefined;
+    const limiter = resolveLimiterCandidate(
+      safeGetOwn(safeOptions, 'rateLimiter'),
+      mcpRateLimiter
+    );
+    const auditLimiter = resolveLimiterCandidate(
+      safeGetOwn(safeOptions, 'auditUrlRateLimiter'),
+      inspectRateLimiter
+    );
+    let clientKey = 'anonymous';
+    try {
+      if (request && typeof request === 'object' && request.headers) {
+        clientKey = extractClientRateLimitKey(request.headers);
+      }
+    } catch {
+      clientKey = 'anonymous';
+    }
 
-    const rawHeaderVersion = request.headers
-      .get('mcp-protocol-version')
-      ?.trim();
+    const rawHeaderVersion = safeGetRequestHeader(
+      request,
+      'mcp-protocol-version'
+    )?.trim();
     if (
       rawHeaderVersion &&
       (rawHeaderVersion.length > 64 || /[\s\p{Cc}]/u.test(rawHeaderVersion))
@@ -4350,7 +5410,9 @@ export async function handleMcpHttpPost(
       );
     }
 
-    if (!isValidJsonContentType(request.headers.get('content-type'))) {
+    if (
+      !isValidJsonContentType(safeGetRequestHeader(request, 'content-type'))
+    ) {
       return jsonRpcErrorResponse(
         415,
         null,
@@ -4362,7 +5424,7 @@ export async function handleMcpHttpPost(
       );
     }
 
-    if (!acceptsJsonResponse(request.headers.get('accept'))) {
+    if (!acceptsJsonResponse(safeGetRequestHeader(request, 'accept'))) {
       return jsonRpcErrorResponse(
         406,
         null,
@@ -4544,60 +5606,7 @@ export async function handleMcpHttpPost(
       );
     }
 
-    const customReaders = options?.readers;
-    const readers: McpDataReaders = {
-      ...DEFAULT_MCP_READERS,
-      ...(customReaders ?? {}),
-    };
-    if (customReaders) {
-      if (!customReaders.resolveWatchlistSlug) {
-        readers.resolveWatchlistSlug = async () => null;
-      }
-      if (
-        !customReaders.getMasterProductOffersBatch &&
-        customReaders.getCachedMasterProductOffers
-      ) {
-        const singleOfferReader = customReaders.getCachedMasterProductOffers;
-        readers.getMasterProductOffersBatch = async (ids) => {
-          const entries = await Promise.all(
-            ids.map(async (id) => [id, await singleOfferReader(id)] as const)
-          );
-          return new Map(entries);
-        };
-      }
-      if (!customReaders.getCachedMerchantProfileById) {
-        readers.getCachedMerchantProfileById = async () => null;
-      }
-      if (!customReaders.getCachedCategorySlugById) {
-        readers.getCachedCategorySlugById = async () => new Map();
-      }
-      if (!customReaders.getCategorySlugByIdUncached) {
-        readers.getCategorySlugByIdUncached = async () => undefined;
-      }
-      if (!customReaders.resolvePublishedChainItemBySlug) {
-        readers.resolvePublishedChainItemBySlug = async () => null;
-      }
-      if (!customReaders.getCachedChainBranches) {
-        readers.getCachedChainBranches = async () =>
-          EMPTY_CHAIN_BRANCHES_PAYLOAD;
-      }
-      if (!customReaders.getPlaceLocationFacets) {
-        readers.getPlaceLocationFacets = async () =>
-          EMPTY_PLACE_LOCATION_FACETS;
-      }
-      if (!customReaders.getCachedItemBySlug) {
-        readers.getCachedItemBySlug = async () => null;
-      }
-      if (!customReaders.getCachedItemRelations) {
-        readers.getCachedItemRelations = async () => EMPTY_ITEM_RELATIONS;
-      }
-      if (!customReaders.getBankItemIdsByType) {
-        readers.getBankItemIdsByType = async () => [];
-      }
-      if (!customReaders.getCachedBankTypeFacets) {
-        readers.getCachedBankTypeFacets = async () => [];
-      }
-    }
+    const readers = resolveMcpReaders(safeGetOwn(safeOptions, 'readers'));
 
     if (method === 'initialize') {
       const parsedInit = InitializeParamsSchema.safeParse(rawParams ?? {});
@@ -4707,7 +5716,8 @@ export async function handleMcpHttpPost(
           activeProtocolVersion
         );
       }
-      const safeToolArgs = rawToolArgs ?? {};
+      const safeToolArgs =
+        rawToolArgs ?? (Object.create(null) as Record<string, unknown>);
 
       try {
         switch (toolName) {
@@ -4988,7 +5998,7 @@ export async function handleMcpHttpPost(
             );
         }
       } catch {
-        const snapshotAt = (readers.nowIso ?? DEFAULT_MCP_READERS.nowIso!)();
+        const snapshotAt = safeNowIso(readers);
         const safeErrorResult = buildToolCallResult(
           {
             ok: false,
@@ -5022,7 +6032,7 @@ export async function handleMcpHttpPost(
 }
 
 export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
-  return {
+  return deepSanitizeWellFormed({
     mcpVersion: MCP_LATEST_PROTOCOL_VERSION,
     supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
     name: 'io.github.dos/rate-vn',
@@ -5071,7 +6081,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
       description: tool.description,
       readOnly: true,
     })),
-  };
+  });
 }
 
 export function buildRateApiCatalogLinkset(): {
@@ -5083,7 +6093,7 @@ export function buildRateApiCatalogLinkset(): {
     describedby?: Array<{ href: string; type: string }>;
   }>;
 } {
-  return {
+  return deepSanitizeWellFormed({
     linkset: [
       {
         anchor: `${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
@@ -5132,79 +6142,81 @@ export function buildRateApiCatalogLinkset(): {
         ],
       },
     ],
-  };
+  });
 }
 
 export function buildRateLlmsTxt(): string {
-  return [
-    '# Rate.vn - Verified Price Truth & 6-Axis Review Trust Platform',
-    '',
-    '> Rate.vn is an open-core Vietnamese consumer comparison and anti-fake-discount platform covering 22 retail platforms across 38 categories (5 tech, 5 Wave E1 appliances, 2 Wave E2 services, 3 Wave E3 retail, 4 Wave E4 places, 4 Wave E5 places, 1 Wave E5 service, 2 Wave E6 hardware, 1 Wave E6 service, 1 Real Estate place, 3 Real Estate organizations, 1 chain organization, 1 bank organization, 1 bank branch place, 2 service provider organizations, 2 healthcare and education places), backed by category-scoped specification templates (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical price medians, DOSafe scam risk intelligence, and the 6-axis Review Trust Model v2.',
-    '',
-    '## Model Context Protocol (MCP) Server',
-    '',
-    `- Server Version: \`${MCP_SERVER_INFO.version}\``,
-    '- Endpoint (`POST` JSON-RPC 2.0, stateless Streamable HTTP): https://rate.vn/api/mcp',
-    '- Discovery Descriptor: https://rate.vn/.well-known/mcp.json',
-    '- Supported MCP Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05`',
-    '- Access & Limits: Public read-only, no API key required, `Content-Type: application/json`, body `<= 16384` bytes, up to `10` items per tool call, per-IP sliding-window rate limiting (`429` with `Retry-After`).',
-    '- Mandatory Citation Rule: Every tool item includes `canonical_citation_url` (`https://rate.vn/...`) and freshness timestamps (`observed_at` / `price_observed_at`). AI agents MUST link `canonical_citation_url` and state when the price was observed.',
-    '',
-    '### Read-Only MCP Tools (`POST /api/mcp`)',
-    '',
-    'The 9 product-bearing tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
-    '',
-    '1. `search_verified_catalog`: Search normalized products and items across all 38 category slugs (see "38 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
-    '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
-    '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
-    '4. `audit_listing_url`: Inspect a marketplace product URL across the 22 supported Vietnamese stores and return catalog match, 5-level fake-discount verdict, accessory gatekeeper status, and DOSafe + AI review seller risk scores.',
-    '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, `schools`) or any category with no published items yet.',
-    '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',
-    '7. `calculate_effective_price`: Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees on both the cheapest plausible offer (`origin`, `seller_channel`) and the Official VN/A offer (marked `is_reference_estimate: true`).',
-    '8. `get_chain_branches`: Resolve a published brand chain or bank organization by `slug` (`chains` or `banks`) and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
-    '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 12 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `bank-branches`, `hospitals-clinics`, `schools`), with optional `province` filtering.',
-    '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`, `provided_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
-    '11. `get_bank_type_facets`: Return canonical `bank_type` classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
-    '',
-    '## 22 Tracked Vietnamese Retail Platforms',
-    '',
-    '- Marketplaces: `shopee`, `lazada`, `tiki`, `tiktok`',
-    '- Authorized Tech & Electronics Chains: `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
-    '',
-    '## Methodology & Data Integrity',
-    '',
-    '- **38 Canonical Categories** (for category-filtered tools `search_verified_catalog` and `get_genuine_deals`, a category with no published items yet returns empty results; `compare_devices_by_use_case` returns its insufficient-products error `ok: false` / `isError: true` when fewer than two requested slugs resolve; Deal Radar / `get_genuine_deals` covers the 19 non-place, non-organization categories and always returns empty for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations):',
-    ...MCP_SUPPORTED_CATEGORY_GROUPS.map(
-      (group) =>
-        `  - ${group.label} (${group.slugs.length}): ${group.slugs
-          .map((slug) => `[\`${slug}\`](https://rate.vn/${slug})`)
-          .join(', ')}`
-    ),
-    '- **Category-Scoped Specification Schema (`specifications` JSON keys)**: Category-scoped spec groups (`availability`, `design`, `display`, `hardware`, `battery`, `camera` with per-lens split, `connectivity`, `cellular`, `multimedia`, `regulatory`) on `smartphones`, `tablets`, and `laptops`; fewer groups on `smartwatches`, `earbuds`, `tvs`, appliances, `monitors`, and `cameras`; `availability` + `regulatory` only on Wave E2/E3/E4/E5/E6 services (`vps-hosting`), Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`.',
-    '- **Price Truth & Anti-Fake-Sale Engine**: Compares live selling prices against recorded historical medians rather than seller-declared strikethrough prices; excludes sold-out/discontinued offers and implausibly low bait/accessory listings from market floors.',
-    '- **6-Axis Review Trust Model v2 & Bayesian Rating**: Evaluates `authenticity`, `independence`, `depth`, `reviewer`, `context`, and `community` axes to filter coin-farming spam, duplicate paid seeding, competitor sabotage, and review bombing (`weight = 0`), then computes helpfulness-weighted Bayesian ratings (`k = 3`, prior `4.2`) alongside DOSafe seller scam risk.',
-    '',
-    '## REST API v1 & Developer Documentation',
-    '',
-    '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) also return additive localized `product_display_name` while keeping raw `productTitle` and `product_title` unchanged.',
-    '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live REST API v1 playground, category-scoped spec schema docs, and MCP quick-connect snippets.',
-    '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), including optional `?locale=vi|en|cs` for additive canonical `display_name` on product and chain endpoints and `product_display_name` on `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) while keeping raw `name`, `productTitle`, and `product_title` unchanged.',
-    '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en|cs` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
-    '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
-    '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
-    '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',
-    '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
-    '- [Category Leaderboard](https://rate.vn/leaderboard): JReviews dual-rating rankings across all 38 categories (category filters with no published items yet show empty rankings).',
-    '- [Open-Core Source Repository](https://github.com/DOS/Rate): Public normalization, scoring, and API verification code.',
-    '',
-    '## AI Discovery & Markdown Content Negotiation',
-    '',
-    '- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all 11 MCP tools, 38 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.',
-    '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog): Machine-readable JSON linkset (`application/linkset+json`) linking OpenAPI, developer docs, health status, MCP descriptor, `/llms.txt`, and `/llms-full.txt`.',
-    '- [XML Sitemap](https://rate.vn/sitemap.xml): Canonical URLs and last-modified timestamps for published items, categories, and merchants.',
-    '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings.',
-    '',
-  ].join('\n');
+  return toWellFormedString(
+    [
+      '# Rate.vn - Verified Price Truth & 6-Axis Review Trust Platform',
+      '',
+      '> Rate.vn is an open-core Vietnamese consumer comparison and anti-fake-discount platform covering 22 retail platforms across 38 categories (5 tech, 5 Wave E1 appliances, 2 Wave E2 services, 3 Wave E3 retail, 4 Wave E4 places, 4 Wave E5 places, 1 Wave E5 service, 2 Wave E6 hardware, 1 Wave E6 service, 1 Real Estate place, 3 Real Estate organizations, 1 chain organization, 1 bank organization, 1 bank branch place, 2 service provider organizations, 2 healthcare and education places), backed by category-scoped specification templates (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical price medians, DOSafe scam risk intelligence, and the 6-axis Review Trust Model v2.',
+      '',
+      '## Model Context Protocol (MCP) Server',
+      '',
+      `- Server Version: \`${MCP_SERVER_INFO.version}\``,
+      '- Endpoint (`POST` JSON-RPC 2.0, stateless Streamable HTTP): https://rate.vn/api/mcp',
+      '- Discovery Descriptor: https://rate.vn/.well-known/mcp.json',
+      '- Supported MCP Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05`',
+      '- Access & Limits: Public read-only, no API key required, `Content-Type: application/json`, body `<= 16384` bytes, up to `10` items per tool call, per-IP sliding-window rate limiting (`429` with `Retry-After`).',
+      '- Mandatory Citation Rule: Every tool item includes `canonical_citation_url` (`https://rate.vn/...`) and freshness timestamps (`observed_at` / `price_observed_at`). AI agents MUST link `canonical_citation_url` and state when the price was observed.',
+      '',
+      '### Read-Only MCP Tools (`POST /api/mcp`)',
+      '',
+      'The 9 product-bearing tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
+      '',
+      '1. `search_verified_catalog`: Search normalized products and items across all 38 category slugs (see "38 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
+      '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
+      '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), verified floor prices, and category JReviews criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
+      '4. `audit_listing_url`: Inspect a marketplace product URL across the 22 supported Vietnamese stores and return catalog match, 5-level fake-discount verdict, accessory gatekeeper status, and DOSafe + AI review seller risk scores.',
+      '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, `schools`) or any category with no published items yet.',
+      '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',
+      '7. `calculate_effective_price`: Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees on both the cheapest plausible offer (`origin`, `seller_channel`) and the Official VN/A offer (marked `is_reference_estimate: true`).',
+      '8. `get_chain_branches`: Resolve a published brand chain or bank organization by `slug` (`chains` or `banks`) and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
+      '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 12 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `bank-branches`, `hospitals-clinics`, `schools`), with optional `province` filtering.',
+      '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`, `provided_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
+      '11. `get_bank_type_facets`: Return canonical `bank_type` classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
+      '',
+      '## 22 Tracked Vietnamese Retail Platforms',
+      '',
+      '- Marketplaces: `shopee`, `lazada`, `tiki`, `tiktok`',
+      '- Authorized Tech & Electronics Chains: `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
+      '',
+      '## Methodology & Data Integrity',
+      '',
+      '- **38 Canonical Categories** (for category-filtered tools `search_verified_catalog` and `get_genuine_deals`, a category with no published items yet returns empty results; `compare_devices_by_use_case` returns its insufficient-products error `ok: false` / `isError: true` when fewer than two requested slugs resolve; Deal Radar / `get_genuine_deals` covers the 19 non-place, non-organization categories and always returns empty for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations):',
+      ...MCP_SUPPORTED_CATEGORY_GROUPS.map(
+        (group) =>
+          `  - ${group.label} (${group.slugs.length}): ${group.slugs
+            .map((slug) => `[\`${slug}\`](https://rate.vn/${slug})`)
+            .join(', ')}`
+      ),
+      '- **Category-Scoped Specification Schema (`specifications` JSON keys)**: Category-scoped spec groups (`availability`, `design`, `display`, `hardware`, `battery`, `camera` with per-lens split, `connectivity`, `cellular`, `multimedia`, `regulatory`) on `smartphones`, `tablets`, and `laptops`; fewer groups on `smartwatches`, `earbuds`, `tvs`, appliances, `monitors`, and `cameras`; `availability` + `regulatory` only on Wave E2/E3/E4/E5/E6 services (`vps-hosting`), Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`.',
+      '- **Price Truth & Anti-Fake-Sale Engine**: Compares live selling prices against recorded historical medians rather than seller-declared strikethrough prices; excludes sold-out/discontinued offers and implausibly low bait/accessory listings from market floors.',
+      '- **6-Axis Review Trust Model v2 & Bayesian Rating**: Evaluates `authenticity`, `independence`, `depth`, `reviewer`, `context`, and `community` axes to filter coin-farming spam, duplicate paid seeding, competitor sabotage, and review bombing (`weight = 0`), then computes helpfulness-weighted Bayesian ratings (`k = 3`, prior `4.2`) alongside DOSafe seller scam risk.',
+      '',
+      '## REST API v1 & Developer Documentation',
+      '',
+      '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) also return additive localized `product_display_name` while keeping raw `productTitle` and `product_title` unchanged.',
+      '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live REST API v1 playground, category-scoped spec schema docs, and MCP quick-connect snippets.',
+      '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), including optional `?locale=vi|en|cs` for additive canonical `display_name` on product and chain endpoints and `product_display_name` on `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) while keeping raw `name`, `productTitle`, and `product_title` unchanged.',
+      '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en|cs` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
+      '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
+      '- [Truth Card OG Image API](https://rate.vn/api/v1/rate/og): Render verified PNG social/OG truth cards for products (`type=product`), head-to-head versus (`type=versus`), deal radar (`type=deals`), and Combo Cart Optimizer (`type=combo` with `items`), with optional `?locale=vi|en|cs`, via `GET /api/v1/rate/og`.',
+      '- [Deal Hub](https://rate.vn/deals): Cross-platform genuine deals and inflated list-price warnings.',
+      '- [URL & Fake-Discount Inspector](https://rate.vn/inspect): Verify any listing URL across the 22 supported Vietnamese stores.',
+      '- [Category Leaderboard](https://rate.vn/leaderboard): JReviews dual-rating rankings across all 38 categories (category filters with no published items yet show empty rankings).',
+      '- [Open-Core Source Repository](https://github.com/DOS/Rate): Public normalization, scoring, and API verification code.',
+      '',
+      '## AI Discovery & Markdown Content Negotiation',
+      '',
+      '- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all 11 MCP tools, 38 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.',
+      '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog): Machine-readable JSON linkset (`application/linkset+json`) linking OpenAPI, developer docs, health status, MCP descriptor, `/llms.txt`, and `/llms-full.txt`.',
+      '- [XML Sitemap](https://rate.vn/sitemap.xml): Canonical URLs and last-modified timestamps for published items, categories, and merchants.',
+      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings.',
+      '',
+    ].join('\n')
+  );
 }
 
 export function buildRateLlmsFullTxt(): string {
@@ -5220,107 +6232,109 @@ export function buildRateLlmsFullTxt(): string {
       `${index + 1}. \`${tool.name}\` - ${tool.title}: ${tool.description}`
   );
 
-  return [
-    '# Rate.vn - Complete AI Knowledge Digest (llms-full.txt)',
-    '',
-    `> Canonical Origin: ${CANONICAL_RATE_ORIGIN} | Repository: https://github.com/DOS/Rate | MCP Server: ${MCP_SERVER_INFO.name} v${MCP_SERVER_INFO.version}`,
-    '',
-    '## 1. Platform Overview',
-    '',
-    `Rate.vn is an open-core Vietnamese consumer intelligence, verified price comparison, and anti-fake-discount platform covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (tech hardware, home appliances, financial & telecom services, retail, local places, real estate, brand chains, banks, and service provider organizations).`,
-    '',
-    '## 2. Strict 5-Star Rating Scale Policy',
-    '',
-    '- Every user-facing, Markdown, OG truth card, and AI-cited score on Rate.vn MUST use the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
-    '- Expert and lab evaluations are normalized to the same 5-star scale when displayed to users (`★ 4.6/5`), clearly labeled as Expert Rating alongside the Buyer Rating.',
-    '- Never invent or display unscaled bare numbers for user-facing ratings; always preserve the `★ X.X/5` 5-star presentation.',
-    '',
-    '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
-    '',
-    '- Every buyer review is evaluated across 6 independent trust axes before entering product ratings:',
-    '  1. `authenticity`: Detects copy-paste seeding, fabricated praise, competitor sabotage, and review bombing.',
-    '  2. `independence`: Distinguishes organic purchases from affiliate, incentivized, sponsored, or undisclosed paid reviews.',
-    '  3. `depth`: Measures concrete product experience, specific hardware/service aspects, and usage duration.',
-    '  4. `reviewer`: Weighs account history, verified purchase signals, and cross-merchant behavior.',
-    '  5. `context`: Checks variant alignment, delivery vs product routing (seller shipping complaints route to merchant trust rather than product rating), and temporal bursts.',
-    '  6. `community`: Incorporates helpfulness votes and community report signals.',
-    '- Noise Filtering (`weight = 0`): Coin-farming filler spam, duplicate paid seeding, competitor sabotage, and review bombing receive zero weight and are excluded from product scores while counted transparently in `filtered_noise_review_count`.',
-    '- Bayesian Smoothing: Weighted authentic buyer reviews are smoothed using `k = 3` and prior mean `4.2` stars (`rating_score`), rounded once to 1 decimal place for display (`displayedScore5`).',
-    '- DOSafe Scam Risk: Storefronts are evaluated independently for scam/counterfeit risk (`dosafe_risk_score`) and AI review manipulation risk (`review_risk_score`); stores without analyzed evidence report `null` rather than guessing `0`.',
-    '',
-    '## 4. Price Truth & Fake-Discount Engine',
-    '',
-    '- Seller-declared strikethrough "original" prices are never trusted as ground truth.',
-    '- Live selling prices are audited against recorded historical medians (`historical_median_price`) and all-time lows (`lowestEverPrice`) across the 22 tracked Vietnamese platforms.',
-    '- Accessory Bait Gatekeeper & Stock Filtering: Sold-out/discontinued offers and implausibly low bait listings (e.g., phone cases or cables attached to flagship phone clusters) are automatically excluded from market floor calculations.',
-    '- Deal Radar classifies live offers into 5 transparent verdicts (`genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap`) across the 19 non-place, non-organization retail/service categories.',
-    '',
-    `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
-    '',
-    `- Endpoint: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\` (stateless Streamable HTTP, JSON-RPC 2.0)`,
-    `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-    `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
-    `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-    '- Localization: The 9 product-bearing tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
-    '',
-    ...toolDetails,
-    '',
-    '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en|cs`)',
-    '',
-    `- OpenAPI 3.1.0 Spec: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
-    `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
-    `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-    `- Health Status: ${CANONICAL_RATE_ORIGIN}/api/health`,
-    '- Core Read Endpoints (`GET`, public CORS `*`, `?locale=vi|en|cs` supported on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, and markdown endpoints):',
-    '  - `/api/v1/rate/products` and `/api/v1/rate/products/{slug}`',
-    '  - `/api/v1/rate/item-size/{slug}`',
-    '  - `/api/v1/rate/chains/{slug}/branches`',
-    '  - `/api/v1/rate/compare` and `/api/v1/rate/versus`',
-    '  - `/api/v1/rate/combo-cart`',
-    '  - `/api/v1/rate/deals`',
-    '  - `/api/v1/rate/leaderboard`',
-    '  - `/api/v1/rate/merchants`, `/api/v1/rate/merchants/directory`, and `/api/v1/rate/merchants/{id}`',
-    '  - `/api/v1/rate/inspect` and `/api/v1/rate/lookup`',
-    '  - `/api/v1/rate/stats`',
-    '  - `/api/v1/rate/og` (`type=product|versus|deals|combo`)',
-    '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en|cs`)',
-    '',
-    '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
-    '',
-    '- AI agents and HTTP clients can request clean, token-efficient Markdown directly from public Rate.vn URLs by sending `Accept: text/markdown` (with quality strictly higher than `text/html`).',
-    '- Supported negotiable routes:',
-    '  - `/` (platform summary, category counts, top genuine deals)',
-    '  - `/deals` (Cross-Platform Deal Radar genuine deals and fake-sale traps)',
-    '  - `/inspect` (URL & fake-discount inspection guide, REST `/api/v1/rate/inspect`, and MCP `audit_listing_url` entrypoints)',
-    '  - `/leaderboard` (5-star category rankings; optional `?cat=<category>&criterion=<criterion>`)',
-    '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
-    '  - `/compare` and `/compare/{versus}` (comparison hub with REST/MCP discovery and head-to-head 1v1 comparison with 5-star scores)',
-    '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, and reporting/contact)',
-    '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth + 6-axis review summary)',
-    `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
-    '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens` (direct `/api/v1/rate/markdown` requests also emit `X-Robots-Tag: noindex`).',
-    '',
-    `## 8. All ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,
-    '',
-    ...categoryLinks,
-    '',
-    '## 9. Tracked Platforms (22)',
-    '',
-    '- Marketplaces (4): `shopee`, `lazada`, `tiki`, `tiktok`',
-    '- Authorized Tech & Electronics Chains (18): `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
-    '',
-    '## 10. Discovery Index & Citation Rules',
-    '',
-    `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
-    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-    `- MCP Well-Known Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
-    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-    '- Mandatory Citation Rules:',
-    '  - Always link `canonical_citation_url` (`https://rate.vn/...`) when citing prices, ratings, comparisons, or store trust.',
-    '  - Always include the freshness timestamp (`observed_at` / `price_observed_at`) when quoting live prices or deal verdicts.',
-    '  - Format prices in VND (or `%/yr` / `%/năm` for `bank-savings`) and format every rating on the 5-star scale (`★ X.X/5`).',
-    '  - Mark `calculate_effective_price` figures as reference estimates (`is_reference_estimate: true`), not binding retailer quotes.',
-    '',
-  ].join('\n');
+  return toWellFormedString(
+    [
+      '# Rate.vn - Complete AI Knowledge Digest (llms-full.txt)',
+      '',
+      `> Canonical Origin: ${CANONICAL_RATE_ORIGIN} | Repository: https://github.com/DOS/Rate | MCP Server: ${MCP_SERVER_INFO.name} v${MCP_SERVER_INFO.version}`,
+      '',
+      '## 1. Platform Overview',
+      '',
+      `Rate.vn is an open-core Vietnamese consumer intelligence, verified price comparison, and anti-fake-discount platform covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (tech hardware, home appliances, financial & telecom services, retail, local places, real estate, brand chains, banks, and service provider organizations).`,
+      '',
+      '## 2. Strict 5-Star Rating Scale Policy',
+      '',
+      '- Every user-facing, Markdown, OG truth card, and AI-cited score on Rate.vn MUST use the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
+      '- Expert and lab evaluations are normalized to the same 5-star scale when displayed to users (`★ 4.6/5`), clearly labeled as Expert Rating alongside the Buyer Rating.',
+      '- Never invent or display unscaled bare numbers for user-facing ratings; always preserve the `★ X.X/5` 5-star presentation.',
+      '',
+      '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
+      '',
+      '- Every buyer review is evaluated across 6 independent trust axes before entering product ratings:',
+      '  1. `authenticity`: Detects copy-paste seeding, fabricated praise, competitor sabotage, and review bombing.',
+      '  2. `independence`: Distinguishes organic purchases from affiliate, incentivized, sponsored, or undisclosed paid reviews.',
+      '  3. `depth`: Measures concrete product experience, specific hardware/service aspects, and usage duration.',
+      '  4. `reviewer`: Weighs account history, verified purchase signals, and cross-merchant behavior.',
+      '  5. `context`: Checks variant alignment, delivery vs product routing (seller shipping complaints route to merchant trust rather than product rating), and temporal bursts.',
+      '  6. `community`: Incorporates helpfulness votes and community report signals.',
+      '- Noise Filtering (`weight = 0`): Coin-farming filler spam, duplicate paid seeding, competitor sabotage, and review bombing receive zero weight and are excluded from product scores while counted transparently in `filtered_noise_review_count`.',
+      '- Bayesian Smoothing: Weighted authentic buyer reviews are smoothed using `k = 3` and prior mean `4.2` stars (`rating_score`), rounded once to 1 decimal place for display (`displayedScore5`).',
+      '- DOSafe Scam Risk: Storefronts are evaluated independently for scam/counterfeit risk (`dosafe_risk_score`) and AI review manipulation risk (`review_risk_score`); stores without analyzed evidence report `null` rather than guessing `0`.',
+      '',
+      '## 4. Price Truth & Fake-Discount Engine',
+      '',
+      '- Seller-declared strikethrough "original" prices are never trusted as ground truth.',
+      '- Live selling prices are audited against recorded historical medians (`historical_median_price`) and all-time lows (`lowestEverPrice`) across the 22 tracked Vietnamese platforms.',
+      '- Accessory Bait Gatekeeper & Stock Filtering: Sold-out/discontinued offers and implausibly low bait listings (e.g., phone cases or cables attached to flagship phone clusters) are automatically excluded from market floor calculations.',
+      '- Deal Radar classifies live offers into 5 transparent verdicts (`genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap`) across the 19 non-place, non-organization retail/service categories.',
+      '',
+      `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
+      '',
+      `- Endpoint: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\` (stateless Streamable HTTP, JSON-RPC 2.0)`,
+      `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+      `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
+      `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
+      '- Localization: The 9 product-bearing tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
+      '',
+      ...toolDetails,
+      '',
+      '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en|cs`)',
+      '',
+      `- OpenAPI 3.1.0 Spec: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+      `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+      `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+      `- Health Status: ${CANONICAL_RATE_ORIGIN}/api/health`,
+      '- Core Read Endpoints (`GET`, public CORS `*`, `?locale=vi|en|cs` supported on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, and markdown endpoints):',
+      '  - `/api/v1/rate/products` and `/api/v1/rate/products/{slug}`',
+      '  - `/api/v1/rate/item-size/{slug}`',
+      '  - `/api/v1/rate/chains/{slug}/branches`',
+      '  - `/api/v1/rate/compare` and `/api/v1/rate/versus`',
+      '  - `/api/v1/rate/combo-cart`',
+      '  - `/api/v1/rate/deals`',
+      '  - `/api/v1/rate/leaderboard`',
+      '  - `/api/v1/rate/merchants`, `/api/v1/rate/merchants/directory`, and `/api/v1/rate/merchants/{id}`',
+      '  - `/api/v1/rate/inspect` and `/api/v1/rate/lookup`',
+      '  - `/api/v1/rate/stats`',
+      '  - `/api/v1/rate/og` (`type=product|versus|deals|combo`)',
+      '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en|cs`)',
+      '',
+      '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
+      '',
+      '- AI agents and HTTP clients can request clean, token-efficient Markdown directly from public Rate.vn URLs by sending `Accept: text/markdown` (with quality strictly higher than `text/html`).',
+      '- Supported negotiable routes:',
+      '  - `/` (platform summary, category counts, top genuine deals)',
+      '  - `/deals` (Cross-Platform Deal Radar genuine deals and fake-sale traps)',
+      '  - `/inspect` (URL & fake-discount inspection guide, REST `/api/v1/rate/inspect`, and MCP `audit_listing_url` entrypoints)',
+      '  - `/leaderboard` (5-star category rankings; optional `?cat=<category>&criterion=<criterion>`)',
+      '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
+      '  - `/compare` and `/compare/{versus}` (comparison hub with REST/MCP discovery and head-to-head 1v1 comparison with 5-star scores)',
+      '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, and reporting/contact)',
+      '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth + 6-axis review summary)',
+      `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
+      '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens` (direct `/api/v1/rate/markdown` requests also emit `X-Robots-Tag: noindex`).',
+      '',
+      `## 8. All ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,
+      '',
+      ...categoryLinks,
+      '',
+      '## 9. Tracked Platforms (22)',
+      '',
+      '- Marketplaces (4): `shopee`, `lazada`, `tiki`, `tiktok`',
+      '- Authorized Tech & Electronics Chains (18): `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
+      '',
+      '## 10. Discovery Index & Citation Rules',
+      '',
+      `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
+      `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+      `- MCP Well-Known Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+      `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+      `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+      '- Mandatory Citation Rules:',
+      '  - Always link `canonical_citation_url` (`https://rate.vn/...`) when citing prices, ratings, comparisons, or store trust.',
+      '  - Always include the freshness timestamp (`observed_at` / `price_observed_at`) when quoting live prices or deal verdicts.',
+      '  - Format prices in VND (or `%/yr` / `%/năm` for `bank-savings`) and format every rating on the 5-star scale (`★ X.X/5`).',
+      '  - Mark `calculate_effective_price` figures as reference estimates (`is_reference_estimate: true`), not binding retailer quotes.',
+      '',
+    ].join('\n')
+  );
 }

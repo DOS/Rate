@@ -1,0 +1,879 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { NextRequest } from 'next/server';
+import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
+import type {
+  MasterProduct,
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+  ReviewAnalysisSummary,
+  UrlInspectionResult,
+} from '@/lib/rate-api';
+import { BoundedSlidingWindowRateLimiter } from '../api-handler';
+import type { CrossPlatformDealRadarResponse } from '../deals';
+import {
+  CANONICAL_RATE_ORIGIN,
+  MCP_LATEST_PROTOCOL_VERSION,
+  buildMcpCorsPreflightResponse,
+  buildMcpMethodNotAllowedResponse,
+  buildRateApiCatalogLinkset,
+  buildRateLlmsFullTxt,
+  buildRateLlmsTxt,
+  buildRateWellKnownMcpDescriptor,
+  handleMcpHttpPost,
+  type McpDataReaders,
+} from '../mcp';
+
+const FIXED_NOW_ISO = '2026-12-07T02:00:00.000Z';
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function makeRevokedProxy<T extends object>(target: T): T {
+  const { proxy, revoke } = Proxy.revocable(target, {});
+  revoke();
+  return proxy;
+}
+
+function makeMcpPostRequest(
+  body: unknown,
+  headers: Record<string, string> = {}
+): NextRequest {
+  const rawBody = typeof body === 'string' ? body : JSON.stringify(body);
+  return new NextRequest('https://rate.vn/api/mcp', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      accept: 'application/json',
+      ...headers,
+    },
+    body: rawBody,
+  });
+}
+
+function makeFreshLimiter(): BoundedSlidingWindowRateLimiter {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+    maxBuckets: 100,
+  });
+}
+
+function makeMaster(overrides: Record<string, unknown> = {}): MasterProduct {
+  return {
+    id: '11111111-1111-4111-8111-000000000001',
+    slug: 'apple-iphone-16-pro-256gb',
+    name: 'Apple iPhone 16 Pro 256GB',
+    brand: 'Apple',
+    model: 'iPhone 16 Pro 256GB',
+    model_key: 'apple-iphone-16-pro-256gb',
+    has_5g: true,
+    specifications: {
+      display: { refresh_rate_hz: 120 },
+      hardware: { chipset: 'A18 Pro' },
+    },
+    key_specs: {
+      chipset: 'A18 Pro',
+      ram_gb: 8,
+    },
+    images: ['/img/devices/apple-iphone-16-pro-256gb.jpg'],
+    colors: ['Natural Titanium'],
+    min_price: 25_000_000,
+    max_price: 29_000_000,
+    merchant_count: 2,
+    total_reviews: 20,
+    average_rating: 4.7,
+    rating_score: 4.7,
+    user_rating_weighted: 4.7,
+    expert_rating: 8.8,
+    authentic_review_count: 18,
+    criteria_scores: {
+      screen: { score: 4.8, writers: 10 },
+      performance: { score: 4.9, writers: 10 },
+      camera: { score: 4.7, writers: 10 },
+      battery: { score: 4.5, writers: 10 },
+      value: { score: 4.3, writers: 10 },
+    },
+    status: 'published',
+    metadata: { category_slug: 'smartphones' },
+    updated_at: '2026-12-06T12:00:00.000Z',
+    ...overrides,
+  } as unknown as MasterProduct;
+}
+
+function makeOffer(overrides: Record<string, unknown> = {}): MerchantOffer {
+  return {
+    id: 'offer-1',
+    platform: 'shopee',
+    title: 'Apple iPhone 16 Pro 256GB VN/A',
+    price_current: 25_990_000,
+    price_original: 29_990_000,
+    stock: 10,
+    rating_star: 4.9,
+    rating_count: 50,
+    url: 'https://shopee.vn/product/iphone-16-pro',
+    availability: 'in_stock',
+    merchant: {
+      id: 'merchant-1',
+      name: 'Shopee Mall Official',
+      platform: 'shopee',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 10_000,
+      location: 'Ho Chi Minh City',
+      risk_score: 10,
+      dosafe_risk_score: 0,
+      review_risk_score: 10,
+      review_risk_breakdown: { total_reviews: 20 },
+    },
+    ...overrides,
+  } as unknown as MerchantOffer;
+}
+
+function makeBaseReaders(
+  overrides: Partial<McpDataReaders> = {}
+): Partial<McpDataReaders> {
+  return {
+    getCachedMasterProducts: async () => [makeMaster()],
+    getCachedMasterProductBySlug: async () => makeMaster(),
+    getCachedMasterProductOffers: async () => [makeOffer()],
+    getCachedMasterProductReviews: async () => [],
+    getCachedMasterProductReviewSummary: async () =>
+      ({
+        total_analyzed: 10,
+        authentic_pct: 90,
+        suspicious_pct: 5,
+        fake_pct: 5,
+        pros: ['Good screen'],
+        cons: ['High price'],
+        ai_summary: 'Solid flagship.',
+      }) as unknown as ReviewAnalysisSummary,
+    getCachedMasterProductPriceHistory: async () =>
+      ({
+        points: [],
+        byOffer: {},
+        lowestEverPrice: 25_000_000,
+        lowestEverDate: '2026-12-01',
+        highestEverPrice: 29_990_000,
+        fakeDiscountCount: 0,
+        genuineDealCount: 1,
+      }) as unknown as MasterProductPriceHistorySummary,
+    getCachedCompareMasterProducts: async () => [
+      makeMaster(),
+      makeMaster({
+        id: '11111111-1111-4111-8111-000000000002',
+        slug: 'samsung-galaxy-s25-ultra-256gb',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        brand: 'Samsung',
+      }),
+    ],
+    getCachedFilteredReviewCountsByMaster: async () => ({}),
+    getCachedInspectProductOrShopUrl: async () =>
+      ({
+        matchedType: 'product',
+        parsedUrl: { platform: 'shopee', url: 'https://shopee.vn/item-1' },
+        masterProduct: makeMaster(),
+        matchedOffer: makeOffer(),
+        merchantProfile: null,
+        allOffers: [makeOffer()],
+        suggestions: [],
+      }) as unknown as UrlInspectionResult,
+    getCrossPlatformDealRadar: async () =>
+      ({
+        generatedAt: FIXED_NOW_ISO,
+        categoryFilter: 'all',
+        totalClustersAnalyzed: 1,
+        totalOffersAnalyzed: 1,
+        totalMerchantsAnalyzed: 1,
+        genuineDeals: [],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      }) as CrossPlatformDealRadarResponse,
+    resolveCompareTokenTarget: async (token) => ({
+      variantSlug: token.toLowerCase(),
+      itemId: null,
+    }),
+    nowIso: () => FIXED_NOW_ISO,
+    ...overrides,
+  };
+}
+
+test('mcp.ts preserves import server-only, avoids Math.min/Math.max spread calls, and has no em-dashes', () => {
+  const src = readFileSync(new URL('../mcp.ts', import.meta.url), 'utf8');
+  assert.equal(src.startsWith("import 'server-only';"), true);
+  assert.equal(/Math\.min\(\s*\.\.\./.test(src), false);
+  assert.equal(/Math\.max\(\s*\.\.\./.test(src), false);
+  assert.equal(src.includes('\u2014'), false);
+  assert.equal(src.includes('\u2013'), false);
+});
+
+async function withPollutedObjectPrototype(
+  keys: readonly string[],
+  fn: () => Promise<void> | void
+): Promise<void> {
+  const proto = Object.prototype as Record<string, unknown>;
+  try {
+    for (const key of keys) {
+      const desc = Object.create(null) as PropertyDescriptor;
+      desc.configurable = true;
+      desc.enumerable = true;
+      desc.get = () => {
+        throw new Error(`Polluted Object.prototype.${key} accessed`);
+      };
+      desc.set = () => {
+        throw new Error(`Polluted Object.prototype.${key} setter invoked`);
+      };
+      Object.defineProperty(proto, key, desc);
+    }
+    await fn();
+  } finally {
+    for (const key of keys) {
+      delete proto[key];
+    }
+  }
+}
+
+test('MCP protocol, tools, and discovery builders remain immune to Object.prototype pollution', async () => {
+  // Pure discovery builders must survive full Object.prototype pollution including get/set descriptor keys.
+  await withPollutedObjectPrototype(
+    ['get', 'set', 'pollutedField', 'screen', 'value'],
+    () => {
+      const llmsTxt = buildRateLlmsTxt();
+      assert.equal(llmsTxt.includes('Rate.vn'), true);
+      assert.equal(HAS_LONE_SURROGATE_RE.test(llmsTxt), false);
+
+      const llmsFull = buildRateLlmsFullTxt();
+      assert.equal(llmsFull.includes('llms-full.txt'), true);
+      assert.equal(HAS_LONE_SURROGATE_RE.test(llmsFull), false);
+
+      const descriptor = buildRateWellKnownMcpDescriptor();
+      assert.equal(descriptor.mcpVersion, MCP_LATEST_PROTOCOL_VERSION);
+      assert.equal(Object.hasOwn(descriptor, 'pollutedField'), false);
+
+      const catalog = buildRateApiCatalogLinkset();
+      assert.equal(Array.isArray(catalog.linkset), true);
+      assert.equal(catalog.linkset.length, 2);
+    }
+  );
+
+  // HTTP / JSON-RPC handlers must survive domain/header/option Object.prototype pollution.
+  await withPollutedObjectPrototype(
+    [
+      'pollutedField',
+      'getCachedMasterProducts',
+      'screen',
+      'X-Polluted-Header',
+      'readers',
+      'rateLimiter',
+    ],
+    async () => {
+      const methodNotAllowed = buildMcpMethodNotAllowedResponse();
+      assert.equal(methodNotAllowed.status, 405);
+      assert.equal(methodNotAllowed.headers.get('x-polluted-header'), null);
+
+      const preflight = buildMcpCorsPreflightResponse();
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get('x-polluted-header'), null);
+
+      const searchRes = await handleMcpHttpPost(
+        makeMcpPostRequest({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'search_verified_catalog',
+            arguments: { category: 'smartphones', limit: 3 },
+          },
+        }),
+        {
+          readers: makeBaseReaders(),
+          rateLimiter: makeFreshLimiter(),
+        }
+      );
+      assert.equal(searchRes.status, 200);
+      const searchJson = (await searchRes.json()) as {
+        result?: { structuredContent?: Record<string, unknown> };
+      };
+      assert.equal(searchJson.result?.structuredContent?.ok, true);
+      assert.equal(
+        Object.hasOwn(
+          searchJson.result?.structuredContent ?? {},
+          'pollutedField'
+        ),
+        false
+      );
+    }
+  );
+});
+
+test('handleMcpHttpPost isolates revoked Proxies, non-plain objects, and throwing getters', async () => {
+  const revokedObj = makeRevokedProxy<Record<string, unknown>>({});
+  const revokedArr = makeRevokedProxy<unknown[]>([]);
+
+  // Revoked options and request objects must not throw uncaught exceptions
+  const revokedReqRes = await handleMcpHttpPost(
+    revokedObj as unknown as Request,
+    revokedObj as unknown as Parameters<typeof handleMcpHttpPost>[1]
+  );
+  assert.equal(revokedReqRes.status, 415);
+
+  const throwingOptions: Record<string, unknown> = {};
+  Object.defineProperty(throwingOptions, 'readers', {
+    enumerable: true,
+    get() {
+      throw new Error('throwing options.readers');
+    },
+  });
+  Object.defineProperty(throwingOptions, 'rateLimiter', {
+    enumerable: true,
+    get() {
+      throw new Error('throwing options.rateLimiter');
+    },
+  });
+  const pingWithThrowingOpts = await handleMcpHttpPost(
+    makeMcpPostRequest({ jsonrpc: '2.0', id: 'p-1', method: 'ping' }),
+    throwingOptions as Parameters<typeof handleMcpHttpPost>[1]
+  );
+  assert.equal(pingWithThrowingOpts.status, 200);
+
+  // Upstream throwing getters and revoked Proxies in search_verified_catalog
+  const throwingProduct: Record<string, unknown> = {
+    id: 'prod-throw',
+    slug: 'safe-slug',
+    name: 'Safe Phone',
+    brand: 'SafeBrand',
+    metadata: { category_slug: 'smartphones' },
+  };
+  Object.defineProperty(throwingProduct, 'updated_at', {
+    enumerable: true,
+    get() {
+      throw new Error('throwing updated_at');
+    },
+  });
+  Object.defineProperty(throwingProduct, 'expert_rating', {
+    enumerable: true,
+    get() {
+      throw new Error('throwing expert_rating');
+    },
+  });
+
+  const searchRes = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_catalog',
+        arguments: { category: 'smartphones', limit: 5 },
+      },
+    }),
+    {
+      readers: makeBaseReaders({
+        getCachedMasterProducts: async () =>
+          [
+            null,
+            42,
+            new Date(),
+            revokedObj,
+            throwingProduct,
+            makeMaster(),
+          ] as unknown as MasterProduct[],
+        getCachedMasterProductOffers: async () =>
+          revokedArr as unknown as MerchantOffer[],
+      }),
+      rateLimiter: makeFreshLimiter(),
+    }
+  );
+  assert.equal(searchRes.status, 200);
+  const searchBody = (await searchRes.json()) as {
+    result?: { structuredContent?: { ok: boolean; items: unknown[] } };
+  };
+  assert.equal(searchBody.result?.structuredContent?.ok, true);
+  assert.equal(
+    (searchBody.result?.structuredContent?.items.length ?? 0) >= 1,
+    true
+  );
+
+  // Upstream revoked Proxies inside payloads in get_22_store_offers_and_price_truth
+  const offersRes = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'get_22_store_offers_and_price_truth',
+        arguments: { slug: 'apple-iphone-16-pro-256gb' },
+      },
+    }),
+    {
+      readers: makeBaseReaders({
+        getCachedMasterProductOffers: async () =>
+          [revokedObj, new Map(), makeOffer()] as unknown as MerchantOffer[],
+        getCachedMasterProductReviewSummary: async () =>
+          ({
+            total_analyzed: 5,
+            authentic_pct: 80,
+            suspicious_pct: 10,
+            fake_pct: 10,
+            pros: revokedArr,
+            cons: revokedArr,
+            ai_summary: 'Summary',
+          }) as unknown as ReviewAnalysisSummary,
+        getCachedMasterProductPriceHistory: async () =>
+          ({
+            points: revokedArr,
+            byOffer: revokedObj,
+            lowestEverPrice: 25_000_000,
+            lowestEverDate: '2026-12-01',
+            highestEverPrice: 29_990_000,
+            fakeDiscountCount: 0,
+            genuineDealCount: 1,
+          }) as unknown as MasterProductPriceHistorySummary,
+      }),
+      rateLimiter: makeFreshLimiter(),
+    }
+  );
+  assert.equal(offersRes.status, 200);
+  const offersBody = (await offersRes.json()) as {
+    result?: {
+      structuredContent?: { ok: boolean; returned_offer_count: number };
+    };
+  };
+  assert.equal(offersBody.result?.structuredContent?.ok, true);
+  assert.equal(offersBody.result?.structuredContent?.returned_offer_count, 1);
+
+  // Upstream revoked Proxy fields for bank facets, place facets, chain branches, and item relations
+  for (const [toolName, args] of [
+    ['get_bank_type_facets', {}],
+    ['get_place_location_facets', { category: 'cafes' }],
+    ['get_chain_branches', { slug: 'highlands-coffee' }],
+    ['get_item_relations', { slug: 'highlands-coffee' }],
+  ] as const) {
+    const res = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: `revoked-${toolName}`,
+        method: 'tools/call',
+        params: { name: toolName, arguments: args },
+      }),
+      {
+        readers: makeBaseReaders({
+          getCachedBankTypeFacets: async () =>
+            [revokedObj, null, new Date()] as unknown as never[],
+          getPlaceLocationFacets: async () =>
+            ({
+              provinces: revokedArr,
+              districts: revokedArr,
+            }) as unknown as never,
+          resolvePublishedChainItemBySlug: async () =>
+            ({
+              id: 'chain-1',
+              slug: 'highlands-coffee',
+              name: 'Highlands Coffee',
+              categorySlug: 'chains',
+            }) as unknown as never,
+          getCachedChainBranches: async () =>
+            ({
+              branches: [revokedObj],
+              provinces: revokedArr,
+              districts: revokedArr,
+              total: 0,
+              filtered_total: 0,
+            }) as unknown as never,
+          getCachedItemBySlug: async () =>
+            ({
+              id: 'item-1',
+              slug: 'highlands-coffee',
+              name: 'Highlands Coffee',
+              category_id: null,
+              brand: null,
+            }) as unknown as never,
+          getCachedItemRelations: async () =>
+            ({
+              forward: [revokedObj],
+              reverse: revokedArr,
+              reverse_stats: revokedArr,
+            }) as unknown as never,
+        }),
+        rateLimiter: makeFreshLimiter(),
+      }
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      result?: { structuredContent?: { ok: boolean } };
+    };
+    assert.equal(json.result?.structuredContent?.ok, true);
+  }
+});
+
+test('MCP tools scan sparse upstream arrays by own index keys without scanning holes', async () => {
+  const holeWatch = createHoleWatch();
+
+  const sparseProducts = new Array<MasterProduct>(10_000_000);
+  sparseProducts[9_999_999] = makeMaster();
+
+  const sparseOffers = new Array<MerchantOffer>(10_000_000);
+  sparseOffers[0] = makeOffer({ id: 'sp-1', price_current: 25_000_000 });
+  sparseOffers[9_999_999] = makeOffer({
+    id: 'sp-2',
+    platform: 'tiki',
+    price_current: 26_500_000,
+  });
+
+  const sparsePoints = new Array<Record<string, unknown>>(10_000_000);
+  sparsePoints[5_000_000] = {
+    id: 1,
+    product_id: 'sp-1',
+    recorded_at: '2026-12-05T10:00:00.000Z',
+    source: 'crawler',
+  };
+
+  const sparsePros = new Array<string>(10_000_000);
+  sparsePros[0] = 'Sharp display';
+  const sparseCons = new Array<string>(10_000_000);
+  sparseCons[9_999_999] = 'Expensive';
+
+  const sparseDeals = new Array<Record<string, unknown>>(10_000_000);
+  sparseDeals[9_999_999] = {
+    id: 'deal-1',
+    verdict: 'genuine_all_time_low',
+    productSlug: 'apple-iphone-16-pro-256gb',
+    productName: 'Apple iPhone 16 Pro 256GB',
+    brand: 'Apple',
+    categorySlug: 'smartphones',
+    platform: 'shopee',
+    merchantId: 'm-1',
+    merchantName: 'Shopee Mall',
+    isOfficialMall: true,
+    merchantRiskScore: 5,
+    priceCurrent: 25_000_000,
+    priceOriginal: 29_990_000,
+    marketMedianPrice: 27_500_000,
+    marketMinPrice: 25_000_000,
+    marketMaxPrice: 29_990_000,
+    savingsVsMedianVnd: 2_500_000,
+    savingsVsMedianPct: 9.1,
+    marketOfferCount: 4,
+    jreviewsScore10: 9.0,
+    offerUrl: 'https://shopee.vn/deal-1',
+    productHref: '/smartphones/apple-iphone-16-pro-256gb',
+  };
+
+  const sparseBankFacets = new Array<Record<string, unknown>>(10_000_000);
+  sparseBankFacets[4_000_000] = { bank_type: 'state_owned', bank_count: 4 };
+
+  const readers = makeBaseReaders({
+    getCachedMasterProducts: async () => holeWatch.track(sparseProducts),
+    getCachedMasterProductOffers: async () => holeWatch.track(sparseOffers),
+    getCachedMasterProductReviewSummary: async () =>
+      ({
+        total_analyzed: 12,
+        authentic_pct: 92,
+        suspicious_pct: 4,
+        fake_pct: 4,
+        pros: holeWatch.track(sparsePros),
+        cons: holeWatch.track(sparseCons),
+        ai_summary: 'Verified review summary',
+      }) as unknown as ReviewAnalysisSummary,
+    getCachedMasterProductPriceHistory: async () =>
+      ({
+        points: holeWatch.track(sparsePoints),
+        byOffer: {},
+        lowestEverPrice: 25_000_000,
+        lowestEverDate: '2026-12-01',
+        highestEverPrice: 29_990_000,
+        fakeDiscountCount: 0,
+        genuineDealCount: 1,
+      }) as unknown as MasterProductPriceHistorySummary,
+    getCrossPlatformDealRadar: async () =>
+      ({
+        generatedAt: FIXED_NOW_ISO,
+        categoryFilter: 'all',
+        totalClustersAnalyzed: 1,
+        totalOffersAnalyzed: 2,
+        totalMerchantsAnalyzed: 2,
+        genuineDeals: holeWatch.track(sparseDeals),
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      }) as unknown as CrossPlatformDealRadarResponse,
+    getCachedBankTypeFacets: async () =>
+      holeWatch.track(sparseBankFacets) as unknown as never[],
+  });
+
+  const limiter = makeFreshLimiter();
+
+  const r1 = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_catalog',
+        arguments: { category: 'smartphones', limit: 5 },
+      },
+    }),
+    { readers, rateLimiter: limiter }
+  );
+  assert.equal(r1.status, 200);
+  const b1 = (await r1.json()) as {
+    result?: { structuredContent?: { returned_count: number } };
+  };
+  assert.equal(b1.result?.structuredContent?.returned_count, 1);
+
+  const r2 = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'get_22_store_offers_and_price_truth',
+        arguments: { slug: 'apple-iphone-16-pro-256gb' },
+      },
+    }),
+    { readers, rateLimiter: limiter }
+  );
+  assert.equal(r2.status, 200);
+  const b2 = (await r2.json()) as {
+    result?: { structuredContent?: { returned_offer_count: number } };
+  };
+  assert.equal(b2.result?.structuredContent?.returned_offer_count, 2);
+
+  const r3 = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'get_genuine_deals',
+        arguments: { category: 'smartphones', limit: 5 },
+      },
+    }),
+    { readers, rateLimiter: limiter }
+  );
+  assert.equal(r3.status, 200);
+  const b3 = (await r3.json()) as {
+    result?: { structuredContent?: { returned_count: number } };
+  };
+  assert.equal(b3.result?.structuredContent?.returned_count, 1);
+
+  const r4 = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 13,
+      method: 'tools/call',
+      params: {
+        name: 'get_bank_type_facets',
+        arguments: {},
+      },
+    }),
+    { readers, rateLimiter: limiter }
+  );
+  assert.equal(r4.status, 200);
+  const b4 = (await r4.json()) as {
+    result?: { structuredContent?: { total_banks: number } };
+  };
+  assert.equal(b4.result?.structuredContent?.total_banks, 4);
+
+  holeWatch.assertNoHoleScan();
+});
+
+test('MCP guards sanitize lone UTF-16 surrogates, normalize -0, guard NaN/Infinity, and reject unsafe URLs', async () => {
+  const dirtyProduct = makeMaster({
+    name: 'iPhone\uD800 16 Pro\uDC00',
+    brand: 'Apple\uD800',
+    authentic_review_count: -0,
+    key_specs: {
+      chipset: 'A18\uD800 Pro',
+      bad_nan: Number.NaN,
+      bad_inf: Number.POSITIVE_INFINITY,
+      neg_zero: -0,
+      toString: 'should-strip',
+    },
+  });
+
+  const dirtyOffer = makeOffer({
+    id: 'dirty-offer-1',
+    title: 'Listing\uD800 Title\uDC00',
+    url: 'javascript:alert(1)',
+    merchant: {
+      id: 'm-\uD800-1',
+      name: 'Shop\uD800 Mall\uDC00',
+      platform: 'shopee',
+      is_official: true,
+      risk_score: -0,
+      dosafe_risk_score: Number.NaN,
+      review_risk_score: Number.POSITIVE_INFINITY,
+      review_risk_breakdown: { total_reviews: 20 },
+    },
+  });
+
+  const res = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      '{"jsonrpc":"2.0","id":-0,"method":"tools/call","params":{"name":"get_22_store_offers_and_price_truth","arguments":{"slug":"apple-iphone-16-pro-256gb"}}}'
+    ),
+    {
+      readers: makeBaseReaders({
+        getCachedMasterProductBySlug: async () => dirtyProduct,
+        getCachedMasterProductOffers: async () => [dirtyOffer],
+        getCachedMasterProductReviewSummary: async () =>
+          ({
+            total_analyzed: -0,
+            authentic_pct: Number.NaN,
+            suspicious_pct: Number.POSITIVE_INFINITY,
+            fake_pct: -0,
+            pros: ['Good\uD800 battery'],
+            cons: ['Price\uDC00'],
+            ai_summary: 'Summary\uD800 text',
+          }) as unknown as ReviewAnalysisSummary,
+      }),
+      rateLimiter: makeFreshLimiter(),
+    }
+  );
+  assert.equal(res.status, 200);
+  const rawText = await res.text();
+  assert.equal(HAS_LONE_SURROGATE_RE.test(rawText), false);
+
+  const body = JSON.parse(rawText) as {
+    id: number;
+    result: {
+      structuredContent: {
+        product: {
+          authentic_review_count: number;
+          key_specs: Record<string, unknown>;
+        };
+        review_trust_summary: {
+          total_analyzed: number;
+          authentic_pct: number;
+          suspicious_pct: number;
+          fake_pct: number;
+        };
+        offers: Array<{
+          offer_url: string | null;
+          merchant: {
+            risk_score: number | null;
+            dosafe_risk_score: number | null;
+            review_risk_score: number | null;
+          };
+        }>;
+      };
+    };
+  };
+
+  assert.equal(Object.is(body.id, 0), true);
+  assert.equal(
+    Object.is(body.result.structuredContent.product.authentic_review_count, 0),
+    true
+  );
+  assert.equal(body.result.structuredContent.product.key_specs.bad_nan, null);
+  assert.equal(body.result.structuredContent.product.key_specs.bad_inf, null);
+  assert.equal(
+    Object.is(body.result.structuredContent.product.key_specs.neg_zero, 0),
+    true
+  );
+  assert.equal(
+    Object.hasOwn(body.result.structuredContent.product.key_specs, 'toString'),
+    false
+  );
+  assert.equal(
+    Object.is(
+      body.result.structuredContent.review_trust_summary.total_analyzed,
+      0
+    ),
+    true
+  );
+  assert.equal(
+    body.result.structuredContent.review_trust_summary.authentic_pct,
+    0
+  );
+  assert.equal(
+    body.result.structuredContent.review_trust_summary.suspicious_pct,
+    0
+  );
+  assert.equal(
+    Object.is(body.result.structuredContent.review_trust_summary.fake_pct, 0),
+    true
+  );
+  assert.equal(body.result.structuredContent.offers[0]?.offer_url, null);
+  assert.equal(
+    Object.is(body.result.structuredContent.offers[0]?.merchant.risk_score, 0),
+    true
+  );
+  assert.equal(
+    body.result.structuredContent.offers[0]?.merchant.dosafe_risk_score,
+    null
+  );
+  assert.equal(
+    body.result.structuredContent.offers[0]?.merchant.review_risk_score,
+    null
+  );
+
+  // Path traversal in productHref falls back to CANONICAL_RATE_ORIGIN
+  const dealRes = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: {
+        name: 'get_genuine_deals',
+        arguments: { category: 'smartphones', limit: 5 },
+      },
+    }),
+    {
+      readers: makeBaseReaders({
+        getCrossPlatformDealRadar: async () =>
+          ({
+            generatedAt: FIXED_NOW_ISO,
+            categoryFilter: 'smartphones',
+            totalClustersAnalyzed: 1,
+            totalOffersAnalyzed: 1,
+            totalMerchantsAnalyzed: 1,
+            genuineDeals: [
+              {
+                id: 'deal-traversal',
+                verdict: 'genuine_all_time_low',
+                productSlug: 'apple-iphone-16-pro-256gb',
+                productName: 'Apple iPhone 16 Pro 256GB',
+                brand: 'Apple',
+                categorySlug: 'smartphones',
+                platform: 'shopee',
+                merchantId: 'm-1',
+                merchantName: 'Shopee Mall',
+                isOfficialMall: true,
+                merchantRiskScore: -0,
+                priceCurrent: 25_000_000,
+                priceOriginal: 29_990_000,
+                marketMedianPrice: 27_500_000,
+                marketMinPrice: 25_000_000,
+                marketMaxPrice: 29_990_000,
+                savingsVsMedianVnd: 2_500_000,
+                savingsVsMedianPct: 9.1,
+                marketOfferCount: 3,
+                jreviewsScore10: 9.0,
+                offerUrl: 'http://127.0.0.1/internal-secret',
+                productHref: '/%2e%2e/secret',
+              },
+            ],
+            fakeSaleTraps: [],
+            priceSpreadLeaders: [],
+          }) as unknown as CrossPlatformDealRadarResponse,
+      }),
+      rateLimiter: makeFreshLimiter(),
+    }
+  );
+  assert.equal(dealRes.status, 200);
+  const dealBody = (await dealRes.json()) as {
+    result: {
+      structuredContent: {
+        deals: Array<{
+          offer_url: string | null;
+          canonical_citation_url: string;
+        }>;
+      };
+    };
+  };
+  assert.equal(dealBody.result.structuredContent.deals[0]?.offer_url, null);
+  assert.equal(
+    dealBody.result.structuredContent.deals[0]?.canonical_citation_url,
+    CANONICAL_RATE_ORIGIN
+  );
+});
