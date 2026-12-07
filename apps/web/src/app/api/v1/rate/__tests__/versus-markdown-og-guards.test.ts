@@ -1,0 +1,490 @@
+/**
+ * Adversarial guard tests for:
+ * - `apps/web/src/app/api/v1/rate/versus/route.ts`
+ * - `apps/web/src/app/api/v1/rate/markdown/route.ts`
+ * - `apps/web/src/app/api/v1/rate/og/route.ts`
+ *
+ * Verifies Next.js App Router export hygiene, prototype pollution immunity,
+ * revoked Proxy safety, sparse array dense own-index scanning (`createHoleWatch`),
+ * `-0`/non-finite number normalization, lone UTF-16 surrogate sanitization,
+ * and strict 5-star display compliance.
+ */
+import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
+import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
+import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+type Row = Record<string, unknown> & { id: string; slug: string };
+
+let masterRows: Row[] = [];
+const merchantRows: Array<Record<string, unknown>> = [];
+const reviewNoiseRows: Array<Record<string, unknown>> = [];
+
+const jsonResponse = (status: number, json: unknown) =>
+  new Response(JSON.stringify(json), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+const originalFetch = globalThis.fetch;
+
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+  const parsed = new URL(url);
+  if (parsed.origin !== 'https://stub.supabase.test') {
+    return originalFetch(input, init);
+  }
+
+  if (parsed.pathname === '/rest/v1/master_products') {
+    const slugFilter = parsed.searchParams.get('slug');
+    const wanted = slugFilter?.startsWith('eq.')
+      ? [slugFilter.slice(3)]
+      : slugFilter?.startsWith('in.(')
+        ? slugFilter
+            .slice(4, -1)
+            .split(',')
+            .map((s) => s.replace(/^"|"$/g, ''))
+        : null;
+    if (wanted) {
+      return jsonResponse(
+        200,
+        masterRows.filter((row) => wanted.includes(row.slug))
+      );
+    }
+    return jsonResponse(200, masterRows);
+  }
+
+  if (parsed.pathname === '/rest/v1/merchants') {
+    const idFilter = parsed.searchParams.get('id');
+    const slugFilter = parsed.searchParams.get('slug');
+    if (idFilter?.startsWith('eq.')) {
+      const target = idFilter.slice(3);
+      return jsonResponse(
+        200,
+        merchantRows.filter((m) => m.id === target)
+      );
+    }
+    if (slugFilter?.startsWith('eq.')) {
+      const target = slugFilter.slice(3);
+      return jsonResponse(
+        200,
+        merchantRows.filter((m) => m.slug === target)
+      );
+    }
+    return jsonResponse(200, merchantRows);
+  }
+
+  if (parsed.pathname === '/rest/v1/reviews') {
+    return jsonResponse(200, reviewNoiseRows);
+  }
+
+  return jsonResponse(200, []);
+}) as typeof fetch;
+
+let seq = 0;
+function makePhone(slug: string, overrides: Partial<Row> = {}): Row {
+  seq += 1;
+  return {
+    id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
+    slug,
+    name: `Phone ${slug}`,
+    brand: 'TestBrand',
+    model: slug,
+    status: 'published',
+    category_id: null,
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    average_rating: 4.5,
+    expert_rating: 8.4,
+    total_reviews: 42,
+    authentic_review_count: 42,
+    min_price: 15_000_000,
+    max_price: 18_000_000,
+    merchant_count: 3,
+    expert_criteria_scores: {
+      screen: 8.5,
+      performance: 9.0,
+      camera: 8.0,
+      battery: 8.2,
+      value: 7.8,
+    },
+    criteria_scores: {},
+    metadata: { category_slug: 'smartphones' },
+    specifications: { chip: 'Snapdragon 8' },
+    key_specs: { ram: '12GB' },
+    thumbnail: null,
+    images: [],
+    ...overrides,
+  };
+}
+
+function withPollutedObjectPrototype<T>(fn: () => Promise<T>): Promise<T> {
+  const proto = Object.prototype as Record<string, unknown>;
+  const keys = ['__polluted_guard__', 'screen', 'camera', 'get', 'set'];
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of keys) {
+    originals.set(key, Object.getOwnPropertyDescriptor(proto, key));
+  }
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = 'POLLUTED';
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(proto, '__polluted_guard__', desc);
+  Object.defineProperty(proto, 'screen', {
+    ...desc,
+    value: 999,
+  });
+  Object.defineProperty(proto, 'camera', {
+    ...desc,
+    value: 999,
+  });
+
+  return fn().finally(() => {
+    for (const [key, orig] of originals.entries()) {
+      if (orig) {
+        Object.defineProperty(proto, key, orig);
+      } else {
+        delete proto[key];
+      }
+    }
+  });
+}
+
+async function run() {
+  const [versusMod, markdownMod, ogMod] = await Promise.all([
+    import('../versus/route'),
+    import('../markdown/route'),
+    import('../og/route'),
+  ]);
+
+  // -------------------------------------------------------------------------
+  // 1. Next.js 16 App Router export hygiene (zero new non-route named exports)
+  // -------------------------------------------------------------------------
+  assert.deepEqual(
+    Object.keys(versusMod).sort(),
+    ['GET', 'OPTIONS', 'parseVersusQueryParams', 'revalidate'],
+    'versus/route.ts must not add new non-route named exports'
+  );
+  assert.equal(versusMod.revalidate, 60);
+
+  assert.deepEqual(
+    Object.keys(markdownMod).sort(),
+    ['GET', 'OPTIONS'],
+    'markdown/route.ts must export ONLY valid Next.js route handlers'
+  );
+
+  assert.deepEqual(
+    Object.keys(ogMod).sort(),
+    [
+      'GET',
+      'OPTIONS',
+      'defaultResolveComboTruthCard',
+      'defaultResolveProductTruthCard',
+      'defaultResolveVersusTruthCard',
+      'handleOgTruthCardRequest',
+      'ogTruthCardRateLimiter',
+      'runtime',
+    ],
+    'og/route.ts must not add new non-route named exports'
+  );
+  assert.equal(ogMod.runtime, 'nodejs');
+
+  // -------------------------------------------------------------------------
+  // 2. OPTIONS handlers preserve 204 + CORS headers
+  // -------------------------------------------------------------------------
+  for (const [label, handler] of [
+    ['versus', versusMod.OPTIONS],
+    ['markdown', markdownMod.OPTIONS],
+    ['og', ogMod.OPTIONS],
+  ] as const) {
+    const res = await handler();
+    assert.equal(res.status, 204, `${label} OPTIONS must return 204`);
+    assert.equal(
+      res.headers.get('access-control-allow-origin'),
+      '*',
+      `${label} OPTIONS must include CORS header`
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. versus/route.ts adversarial guard tests
+  // -------------------------------------------------------------------------
+  {
+    // Invalid / prototype-pollution / lone-surrogate pairs -> 400 + no-store
+    const badQueries = [
+      '',
+      '?pair=only-one-slug',
+      '?pair=__proto__-vs-constructor',
+      '?slugA=prototype&slugB=constructor',
+      '?pair=alpha-phone\uD800-vs-beta-phone',
+      '?slugA=alpha-phone&slugB=beta\uDC00',
+    ];
+    for (const q of badQueries) {
+      const req = new NextRequest(`https://rate.vn/api/v1/rate/versus${q}`);
+      const res = await versusMod.GET(req);
+      assert.equal(res.status, 400, `versus should reject ${q} with 400`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
+
+    // Valid pair with lone surrogates in catalog data, adversarial persona/weights,
+    // and Object.prototype pollution
+    masterRows = [
+      makePhone('guard-phone-a', {
+        name: 'Guard Phone A\uD800 Pro',
+        brand: 'Brand\uDC00A',
+        key_specs: {
+          ram: '16GB\uD800',
+          __proto__: { polluted: true },
+          constructor: 'bad',
+        },
+        specifications: {
+          display: 'OLED\uD83D 120Hz',
+          prototype: 'bad',
+        },
+        min_price: 20_000_000,
+      }),
+      makePhone('guard-phone-b', {
+        name: 'Guard Phone B\uD800 Lite',
+        brand: 'BrandB',
+        min_price: 20_000_000,
+        rating_score: 4.5,
+        user_rating_weighted: 4.5,
+      }),
+    ];
+
+    await withPollutedObjectPrototype(async () => {
+      const req = new NextRequest(
+        'https://rate.vn/api/v1/rate/versus?pair=guard-phone-a-vs-guard-phone-b&persona=__proto__&w_screen=-0&w_performance=NaN&w_camera=Infinity&w_battery=-10&w_value=500'
+      );
+      const res = await versusMod.GET(req);
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('cache-control'),
+        'public, s-maxage=60, stale-while-revalidate=300'
+      );
+      const text = await res.text();
+      assert.equal(
+        HAS_LONE_SURROGATE_RE.test(text),
+        false,
+        'versus JSON must not contain lone UTF-16 surrogates'
+      );
+      const body = JSON.parse(text) as Record<string, unknown>;
+      assert.equal(body.ok, true);
+      assert.equal(body.persona, 'balanced');
+      const weights = body.weights as Record<string, number>;
+      assert.equal(Object.is(weights.screen, -0), false);
+      assert.equal(Number.isFinite(weights.value), true);
+      const prodA = body.product_a as Record<string, unknown>;
+      assert.equal(prodA.name, 'Guard Phone A Pro');
+      assert.equal(prodA.brand, 'BrandA');
+      const keySpecs = prodA.key_specs as Record<string, unknown>;
+      assert.equal(keySpecs.ram, '16GB');
+      assert.equal(Object.hasOwn(keySpecs, 'constructor'), false);
+      const specs = prodA.specifications as Record<string, unknown>;
+      assert.equal(Object.hasOwn(specs, 'prototype'), false);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. markdown/route.ts adversarial guard tests
+  // -------------------------------------------------------------------------
+  {
+    const badMarkdownQueries = [
+      '',
+      '?path=/__proto__',
+      '?path=/constructor/prototype',
+      '?path=/smartphones/guard-phone-a\uD800',
+      '?path=/compare/guard-phone-a\uDC00-vs-guard-phone-b',
+      '?path=/api/v1/rate/versus',
+    ];
+    for (const q of badMarkdownQueries) {
+      const req = new NextRequest(`https://rate.vn/api/v1/rate/markdown${q}`);
+      const res = await markdownMod.GET(req);
+      assert.equal(res.status, 400, `markdown should reject ${q} with 400`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex');
+    }
+
+    // Static route with prototype-pollution locale and lone-surrogate locale
+    await withPollutedObjectPrototype(async () => {
+      for (const badLocale of ['__proto__', 'constructor', 'en\uD800']) {
+        const req = new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?path=/compare&locale=${badLocale}`
+        );
+        const res = await markdownMod.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        const tokens = Number(res.headers.get('x-markdown-tokens'));
+        assert.ok(Number.isFinite(tokens) && tokens >= 1);
+        const md = await res.text();
+        assert.equal(HAS_LONE_SURROGATE_RE.test(md), false);
+        assert.equal(
+          /\d+(?:[.,]\d+)?\s*\/\s*10\b/.test(md),
+          false,
+          'markdown output must adhere to 5-star policy (zero /10)'
+        );
+      }
+    });
+
+    // Leaderboard markdown with adversarial cat & criterion + 5-star policy
+    {
+      const req = new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/leaderboard&cat=__proto__&criterion=camera\uD800&locale=en'
+      );
+      const res = await markdownMod.GET(req);
+      assert.equal(res.status, 200);
+      const md = await res.text();
+      assert.equal(HAS_LONE_SURROGATE_RE.test(md), false);
+      assert.equal(
+        /\d+(?:[.,]\d+)?\s*\/\s*10\b/.test(md),
+        false,
+        'leaderboard markdown must not display /10 ratings'
+      );
+    }
+
+    // Versus markdown route preserves 5-star policy and strips lone surrogates
+    {
+      const req = new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/compare/guard-phone-a-vs-guard-phone-b&locale=en'
+      );
+      const res = await markdownMod.GET(req);
+      assert.equal(res.status, 200);
+      const md = await res.text();
+      assert.equal(HAS_LONE_SURROGATE_RE.test(md), false);
+      assert.equal(
+        /\d+(?:[.,]\d+)?\s*\/\s*10\b/.test(md),
+        false,
+        'versus markdown must not display /10 ratings'
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. og/route.ts adversarial guard tests
+  // -------------------------------------------------------------------------
+  {
+    const freshLimiter = () =>
+      new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 100,
+        maxBuckets: 100,
+      });
+
+    // Invalid queries, prototype-pollution slugs, lone surrogates -> 400
+    const badOgQueries = [
+      '',
+      '?type=product&slug=__proto__',
+      '?type=product&slug=constructor',
+      '?type=product&slug=guard-phone-a\uD800',
+      '?type=versus&versus=__proto__-vs-constructor',
+    ];
+    for (const q of badOgQueries) {
+      const req = new NextRequest(`https://rate.vn/api/v1/rate/og${q}`);
+      const res = await ogMod.handleOgTruthCardRequest(req, {
+        resolveProduct: async () => null,
+        resolveVersus: async () => null,
+        resolveDeals: async () => ({
+          type: 'deals',
+          genuineDealCount: 0,
+          fakeSaleTrapCount: 0,
+          totalOffersAnalyzed: 0,
+          totalClustersAnalyzed: 0,
+          topDeals: [],
+        }),
+        rateLimiter: freshLimiter(),
+      });
+      assert.equal(res.status, 400, `og should reject ${q} with 400`);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+    }
+
+    // Revoked Proxy passed as resolvers falls back cleanly (no uncaught TypeError)
+    {
+      type ResolversArg = NonNullable<
+        Parameters<typeof ogMod.handleOgTruthCardRequest>[1]
+      >;
+      const revoked = Proxy.revocable({} as unknown as ResolversArg, {});
+      revoked.revoke();
+      const req = new NextRequest(
+        'https://rate.vn/api/v1/rate/og?type=product&slug=guard-phone-a&locale=en'
+      );
+      const res = await ogMod.handleOgTruthCardRequest(req, revoked.proxy);
+      assert.equal(res.status, 200);
+      const contentType = res.headers.get('content-type') ?? '';
+      assert.ok(
+        contentType.startsWith('image/'),
+        `expected image/* response, got ${contentType}`
+      );
+      const bodyBytes = await res.arrayBuffer();
+      assert.ok(bodyBytes.byteLength > 0);
+      if (contentType.includes('svg')) {
+        const svg = new TextDecoder().decode(bodyBytes);
+        assert.equal(HAS_LONE_SURROGATE_RE.test(svg), false);
+        assert.equal(
+          /\d+(?:[.,]\d+)?\s*\/\s*10\b/.test(svg),
+          false,
+          'OG SVG must adhere to 5-star policy (zero /10)'
+        );
+      }
+    }
+
+    // defaultResolveProductTruthCard sanitizes lone surrogates & handles polluted prototype
+    await withPollutedObjectPrototype(async () => {
+      const card = await ogMod.defaultResolveProductTruthCard(
+        'guard-phone-a\uD800',
+        null,
+        'en\uDC00'
+      );
+      assert.ok(card, 'product truth card should resolve');
+      assert.equal(card.name, 'Guard Phone A Pro');
+      assert.equal(card.brand, 'BrandA');
+      assert.equal(HAS_LONE_SURROGATE_RE.test(card.name), false);
+      assert.equal(Object.is(card.minPriceVnd, -0), false);
+      assert.equal(Object.is(card.savingsPct, -0), false);
+    });
+
+    // defaultResolveVersusTruthCard with sparse pair wrapped in createHoleWatch
+    {
+      const watch = createHoleWatch();
+      const sparsePair = new Array<string>(10_000_000);
+      sparsePair[0] = 'guard-phone-a';
+      sparsePair[5_000_000] = 'guard-phone-b';
+      const trackedPair = watch.track(sparsePair) as unknown as readonly [
+        string,
+        string,
+      ];
+      const card = await ogMod.defaultResolveVersusTruthCard(trackedPair, 'en');
+      watch.assertNoHoleScan();
+      assert.ok(card, 'versus truth card should resolve from sparse pair');
+      assert.equal(card.type, 'versus');
+      assert.equal(HAS_LONE_SURROGATE_RE.test(card.itemA.name), false);
+      assert.equal(HAS_LONE_SURROGATE_RE.test(card.itemB.name), false);
+      assert.equal(
+        card.scoreDelta === null ||
+          !HAS_LONE_SURROGATE_RE.test(card.scoreDelta),
+        true
+      );
+    }
+  }
+
+  console.warn('versus-markdown-og-guards.test.ts passed');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

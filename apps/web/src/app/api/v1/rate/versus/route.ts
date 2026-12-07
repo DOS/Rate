@@ -56,6 +56,218 @@ import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import { parseApiDisplayLocale } from '../display-name';
 
 const ITEM_RESOLVER_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsMap(value: unknown): value is Map<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(value)) return out;
+  const len = safeArrayLength(value);
+  if (len === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+      appendItem(indices, idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit =
+    typeof maxItems === 'number' &&
+    Number.isSafeInteger(maxItems) &&
+    maxItems >= 0
+      ? maxItems
+      : indices.length;
+  for (let i = 0; i < indices.length && out.length < limit; i += 1) {
+    try {
+      appendItem(out, value[indices[i]!] as T);
+    } catch {
+      // Skip throwing element getters.
+    }
+  }
+  return out;
+}
+
+function readOwnProperty(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    if (!Object.hasOwn(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function readOwnFiniteNullableNumber(
+  record: unknown,
+  key: string
+): number | null {
+  const val = readOwnProperty(record, key);
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  return normalizeZero(val);
+}
+
+function sanitizeFilteredReviewCounts(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!isPlainRecord(raw)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const val = raw[key];
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        setOwnProperty(out, key, normalizeZero(Math.floor(val)));
+      }
+    } catch {
+      // Skip throwing getters.
+    }
+  }
+  return out;
+}
+
+function sanitizeSpecRecord(raw: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!isPlainRecord(raw)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      const val = raw[key];
+      const safeVal =
+        typeof val === 'string'
+          ? sanitizeLoneSurrogates(val)
+          : typeof val === 'number'
+            ? Number.isFinite(val)
+              ? normalizeZero(val)
+              : null
+            : val;
+      setOwnProperty(out, sanitizeLoneSurrogates(key), safeVal);
+    } catch {
+      // Skip throwing getters.
+    }
+  }
+  return out;
+}
+
+function safeErrorForApi(err: unknown): unknown {
+  if (safeIsError(err)) return err;
+  if (typeof err === 'string') return sanitizeLoneSurrogates(err);
+  return 'Unexpected error';
+}
+
+function sanitizePairSlugs(pair: readonly [string, string]): [string, string] {
+  return [sanitizeLoneSurrogates(pair[0]), sanitizeLoneSurrogates(pair[1])];
+}
+
+function safeSearchParams(rawUrl: string): URLSearchParams {
+  const parsedUrl = new URL(sanitizeLoneSurrogates(rawUrl));
+  return parsedUrl.searchParams;
+}
 
 async function resolveExtendedVersusTargets(
   rawSides: readonly [string, string]
@@ -63,8 +275,9 @@ async function resolveExtendedVersusTargets(
   return whenItemModel('versus route tokens', async () => {
     const targets = await Promise.all(
       rawSides.map(async (raw) => {
-        const typed = splitComparePinToken(raw, true);
-        const lower = splitComparePinToken(raw, false);
+        const cleanRaw = sanitizeLoneSurrogates(raw);
+        const typed = splitComparePinToken(cleanRaw, true);
+        const lower = splitComparePinToken(cleanRaw, false);
         if (!ITEM_RESOLVER_SLUG_REGEX.test(typed.slug)) {
           return typed.variantKey === null
             ? { variantSlug: lower.slug, itemId: null, itemSlug: null }
@@ -94,7 +307,17 @@ async function resolveExtendedVersusTargets(
         return compareTarget(cmpRes, lower);
       })
     );
-    return dedupeCompareTargets(targets).map((t) => t.variantSlug);
+    const deduped = collectDenseArrayItems<{ variantSlug: string }>(
+      dedupeCompareTargets(targets)
+    );
+    const slugs: string[] = [];
+    for (let i = 0; i < deduped.length; i += 1) {
+      const slug = deduped[i]?.variantSlug;
+      if (typeof slug === 'string' && slug.length > 0) {
+        appendItem(slugs, sanitizeLoneSurrogates(slug));
+      }
+    }
+    return slugs;
   });
 }
 
@@ -249,9 +472,132 @@ const VERSUS_PERSONAS: VersusPersonaConfig[] = [
   },
 ];
 
+const VERSUS_PERSONA_BY_ID: ReadonlyMap<string, VersusPersonaConfig> = new Map(
+  VERSUS_PERSONAS.map((persona) => [persona.id, persona])
+);
+
+const WEIGHT_PARAMS = {
+  screen: 'w_screen',
+  performance: 'w_performance',
+  camera: 'w_camera',
+  battery: 'w_battery',
+  value: 'w_value',
+} as const;
+
+type WeightKey = keyof typeof WEIGHT_PARAMS;
+
+const WEIGHT_KEYS: readonly WeightKey[] = [
+  'screen',
+  'performance',
+  'camera',
+  'battery',
+  'value',
+];
+
+const DEFAULT_EQUAL_WEIGHTS: LeaderboardCriteriaWeights = {
+  screen: 20,
+  performance: 20,
+  camera: 20,
+  battery: 20,
+  value: 20,
+};
+
+function readWeightParam(
+  searchParams: URLSearchParams,
+  key: WeightKey
+): number | null {
+  const raw = searchParams.get(WEIGHT_PARAMS[key]);
+  if (raw === null) return null;
+  const num = parseFiniteDecimalInput(sanitizeLoneSurrogates(raw));
+  return Number.isFinite(num)
+    ? normalizeZero(Math.max(0, Math.min(100, num)))
+    : null;
+}
+
+// Weights as percentages of their total; equal when all are 0.
+function toPercentWeights(
+  w: LeaderboardCriteriaWeights
+): LeaderboardCriteriaWeights {
+  let total = 0;
+  for (let i = 0; i < WEIGHT_KEYS.length; i += 1) {
+    const key = WEIGHT_KEYS[i]!;
+    const val = readOwnFiniteNullableNumber(w, key);
+    if (val !== null && val > 0) {
+      total += val;
+    }
+  }
+  if (!(total > 0) || !Number.isFinite(total)) {
+    return { ...DEFAULT_EQUAL_WEIGHTS };
+  }
+  const out = {} as LeaderboardCriteriaWeights;
+  for (let i = 0; i < WEIGHT_KEYS.length; i += 1) {
+    const key = WEIGHT_KEYS[i]!;
+    const val = readOwnFiniteNullableNumber(w, key);
+    const safeVal = val !== null && val > 0 ? val : 0;
+    setOwnProperty(
+      out,
+      key,
+      normalizeZero(roundScore((safeVal / total) * 100, 1))
+    );
+  }
+  return out;
+}
+
+// Rounded once, as the page rounds (D3), then put on 10.
+function shown10(score5: number): number {
+  if (!Number.isFinite(score5)) return 0;
+  return normalizeZero(displayedScore5(score5) * 2);
+}
+
+// A criterion without a real score on both sides has no winner: its
+// scores, delta and winner are null (DOS/Rate#1143).
+function formatHeadToHeadRow<TKey extends string>(
+  key: TKey,
+  a5: number | null,
+  b5: number | null,
+  winner: 'A' | 'B' | 'tie' | null,
+  weightPct: number,
+  slugA: string,
+  slugB: string
+) {
+  const safeA5 =
+    typeof a5 === 'number' && Number.isFinite(a5) ? normalizeZero(a5) : null;
+  const safeB5 =
+    typeof b5 === 'number' && Number.isFinite(b5) ? normalizeZero(b5) : null;
+  // On 10 from the criterion stars as shown (one decimal on 5), with
+  // the versus page's criterion winner (DOS/Rate#1647).
+  const a10 = safeA5 != null ? shown10(safeA5) : null;
+  const b10 = safeB5 != null ? shown10(safeB5) : null;
+  const gap10 =
+    winner != null && a10 != null && b10 != null
+      ? normalizeZero(roundScore(Math.abs(a10 - b10), 1))
+      : null;
+  const safeWeightPct = Number.isFinite(weightPct)
+    ? normalizeZero(weightPct)
+    : 0;
+  return {
+    criterion: key,
+    weight_pct: safeWeightPct,
+    score_a_5: safeA5,
+    score_a_10: a10,
+    score_b_5: safeB5,
+    score_b_10: b10,
+    delta_10:
+      gap10 == null ? null : normalizeZero(winner === 'B' ? -gap10 : gap10),
+    winner_slug:
+      winner == null
+        ? null
+        : winner === 'A'
+          ? slugA
+          : winner === 'B'
+            ? slugB
+            : 'tie',
+  };
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
+    const searchParams = safeSearchParams(req.url);
     const locale = parseApiDisplayLocale(req);
     const parsedSlugs = parseVersusQueryParams(searchParams);
 
@@ -266,10 +612,12 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const safeParsedSlugs = sanitizePairSlugs(parsedSlugs);
     const asTyped =
-      parseVersusQueryParams(searchParams, 120, true) ?? parsedSlugs;
-    const typedA = splitComparePinToken(asTyped[0], true);
-    const typedB = splitComparePinToken(asTyped[1], true);
+      parseVersusQueryParams(searchParams, 120, true) ?? safeParsedSlugs;
+    const safeAsTyped = sanitizePairSlugs(asTyped);
+    const typedA = splitComparePinToken(safeAsTyped[0], true);
+    const typedB = splitComparePinToken(safeAsTyped[1], true);
     const aInItemGrammar = ITEM_RESOLVER_SLUG_REGEX.test(typedA.slug);
     const bInItemGrammar = ITEM_RESOLVER_SLUG_REGEX.test(typedB.slug);
     if (
@@ -281,7 +629,7 @@ export async function GET(req: NextRequest) {
           ok: false,
           error:
             'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
-          requested_pair: parsedSlugs,
+          requested_pair: safeParsedSlugs,
         },
         { status: 404, headers: ERROR_HEADERS }
       );
@@ -298,39 +646,48 @@ export async function GET(req: NextRequest) {
             ok: false,
             error:
               'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
-            requested_pair: parsedSlugs,
+            requested_pair: safeParsedSlugs,
           },
           { status: 404, headers: ERROR_HEADERS }
         );
       }
     }
 
-    let effectivePair: [string, string] = parsedSlugs;
+    let effectivePair: [string, string] = safeParsedSlugs;
     if (plan?.kind === 'render' && !hasPinnedVariant) {
-      effectivePair = [plan.slugA, plan.slugB];
+      effectivePair = sanitizePairSlugs([plan.slugA, plan.slugB]);
     } else if (plan || hasPinnedVariant || aInItemGrammar !== bInItemGrammar) {
       const resolved =
         (await resolveCompareSlugs([])) === null
           ? null
-          : await resolveExtendedVersusTargets(asTyped);
+          : await resolveExtendedVersusTargets(safeAsTyped);
       if (resolved) {
-        if (resolved.length < 2 || !resolved[0] || !resolved[1]) {
+        const denseResolved = collectDenseArrayItems<string>(resolved, 2);
+        if (
+          denseResolved.length < 2 ||
+          !denseResolved[0] ||
+          !denseResolved[1]
+        ) {
           return NextResponse.json(
             {
               ok: false,
               error:
                 'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
-              requested_pair: parsedSlugs,
+              requested_pair: safeParsedSlugs,
             },
             { status: 404, headers: ERROR_HEADERS }
           );
         }
-        effectivePair = [resolved[0], resolved[1]];
+        effectivePair = sanitizePairSlugs([denseResolved[0], denseResolved[1]]);
       }
     }
 
-    const compared = await getCachedCompareMasterProducts(
+    const rawCompared = await getCachedCompareMasterProducts(
       effectivePair.join(',')
+    );
+    const compared = collectDenseArrayItems<(typeof rawCompared)[number]>(
+      rawCompared,
+      2
     );
 
     if (compared.length < 2 || !compared[0] || !compared[1]) {
@@ -339,7 +696,7 @@ export async function GET(req: NextRequest) {
           ok: false,
           error:
             'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
-          requested_pair: parsedSlugs,
+          requested_pair: safeParsedSlugs,
         },
         { status: 404, headers: ERROR_HEADERS }
       );
@@ -354,10 +711,13 @@ export async function GET(req: NextRequest) {
 
     // filtered_noise_review_count counts stored reviews only (DOS/Rate#1139).
     // On a read failure no product claims a blocked count, which is still true.
-    const filteredReviewCounts =
+    const rawFilteredReviewCounts =
       await getCachedFilteredReviewCountsByMaster().catch(
         () => ({}) as Record<string, number>
       );
+    const filteredReviewCounts = sanitizeFilteredReviewCounts(
+      rawFilteredReviewCounts
+    );
     const rawScoreA = scoreMasterProductForLeaderboard(
       prodA,
       'combined',
@@ -375,66 +735,30 @@ export async function GET(req: NextRequest) {
       ? rawScoreB
       : { ...rawScoreB, slug: prodB.slug };
 
-    const requestedPersonaId = (
+    const requestedPersonaId = sanitizeLoneSurrogates(
       parseBoundedStringParam(searchParams.get('persona'), 32) || 'balanced'
     )
       .toLowerCase()
       .trim();
     const matchedPersona =
-      VERSUS_PERSONAS.find((p) => p.id === requestedPersonaId) ||
-      VERSUS_PERSONAS[0]!;
+      VERSUS_PERSONA_BY_ID.get(requestedPersonaId) ?? VERSUS_PERSONAS[0]!;
 
-    const WEIGHT_PARAMS = {
-      screen: 'w_screen',
-      performance: 'w_performance',
-      camera: 'w_camera',
-      battery: 'w_battery',
-      value: 'w_value',
-    } as const;
-    const weightParam = (key: keyof typeof WEIGHT_PARAMS): number | null => {
-      const raw = searchParams.get(WEIGHT_PARAMS[key]);
-      if (raw === null) return null;
-      const num = parseFiniteDecimalInput(raw);
-      return Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : null;
-    };
-    const weightKeys = Object.keys(WEIGHT_PARAMS) as Array<
-      keyof typeof WEIGHT_PARAMS
-    >;
-    const explicitWeights = Object.fromEntries(
-      weightKeys.map((key) => [key, weightParam(key)])
-    ) as Record<keyof typeof WEIGHT_PARAMS, number | null>;
-    // A weight given in the query is the page's custom sliders: the
-    // preset's weights with that one changed (DOS/Rate#1647).
-    const hasCustomWeights = weightKeys.some(
-      (key) => explicitWeights[key] != null
-    );
-    const sanitizedWeights = Object.fromEntries(
-      weightKeys.map((key) => [
+    const explicitWeights = {} as Record<WeightKey, number | null>;
+    let hasCustomWeights = false;
+    const sanitizedWeights = {} as LeaderboardCriteriaWeights;
+    for (let i = 0; i < WEIGHT_KEYS.length; i += 1) {
+      const key = WEIGHT_KEYS[i]!;
+      const parsedWeight = readWeightParam(searchParams, key);
+      setOwnProperty(explicitWeights, key, parsedWeight);
+      if (parsedWeight !== null) {
+        hasCustomWeights = true;
+      }
+      setOwnProperty(
+        sanitizedWeights,
         key,
-        explicitWeights[key] ?? matchedPersona.weights[key],
-      ])
-    ) as unknown as LeaderboardCriteriaWeights;
-
-    // Weights as percentages of their total; equal when all are 0.
-    const toPercentWeights = (
-      w: LeaderboardCriteriaWeights
-    ): LeaderboardCriteriaWeights => {
-      const total = weightKeys.reduce((sum, key) => sum + w[key], 0);
-      return total > 0
-        ? (Object.fromEntries(
-            weightKeys.map((key) => [
-              key,
-              roundScore((w[key] / total) * 100, 1),
-            ])
-          ) as unknown as LeaderboardCriteriaWeights)
-        : {
-            screen: 20,
-            performance: 20,
-            camera: 20,
-            battery: 20,
-            value: 20,
-          };
-    };
+        parsedWeight ?? matchedPersona.weights[key]
+      );
+    }
     const normalizedWeights = toPercentWeights(sanitizedWeights);
 
     // The criteria both products have a score for past the ranking
@@ -464,12 +788,14 @@ export async function GET(req: NextRequest) {
     // The weights the pair is scored with, after the preset fallback.
     const appliedWeights = toPercentWeights(versus.appliedWeights);
     const byWeights = versus.persona ?? overall;
-    // Rounded once, as the page rounds (D3), then put on 10.
-    const shown10 = (score5: number) => displayedScore5(score5) * 2;
-    const overallA5 = displayedScore5(overall.finalA) || null;
-    const overallB5 = displayedScore5(overall.finalB) || null;
-    const customScoreA5 = byWeights.finalA;
-    const customScoreB5 = byWeights.finalB;
+    const overallA5 = normalizeZero(displayedScore5(overall.finalA)) || null;
+    const overallB5 = normalizeZero(displayedScore5(overall.finalB)) || null;
+    const customScoreA5 = Number.isFinite(byWeights.finalA)
+      ? normalizeZero(byWeights.finalA)
+      : 0;
+    const customScoreB5 = Number.isFinite(byWeights.finalB)
+      ? normalizeZero(byWeights.finalB)
+      : 0;
     const customScoreA10 = shown10(customScoreA5);
     const customScoreB10 = shown10(customScoreB5);
     const priceSide = comparePositiveMinPrices(
@@ -484,7 +810,7 @@ export async function GET(req: NextRequest) {
     // has no score, as the page shows no gap then.
     const margin10 =
       overallA5 != null && overallB5 != null
-        ? roundScore(Math.abs(overallA5 - overallB5) * 2, 1)
+        ? normalizeZero(roundScore(Math.abs(overallA5 - overallB5) * 2, 1))
         : overallA5 == null && overallB5 == null
           ? 0
           : null;
@@ -494,66 +820,66 @@ export async function GET(req: NextRequest) {
           basis: versus.persona.basis,
           is_tie: versus.persona.tie,
           winner_slug: versus.persona.winner.slug,
-          score_a_5: versus.persona.finalA,
+          score_a_5: Number.isFinite(versus.persona.finalA)
+            ? normalizeZero(versus.persona.finalA)
+            : 0,
           score_a_10: shown10(versus.persona.finalA),
-          score_b_5: versus.persona.finalB,
+          score_b_5: Number.isFinite(versus.persona.finalB)
+            ? normalizeZero(versus.persona.finalB)
+            : 0,
           score_b_10: shown10(versus.persona.finalB),
         }
       : null;
 
-    // A criterion without a real score on both sides has no winner: its
-    // scores, delta and winner are null (DOS/Rate#1143).
-    const formatHeadToHeadRow = <TKey extends string>(
-      key: TKey,
-      a5: number | null,
-      b5: number | null,
-      winner: 'A' | 'B' | 'tie' | null,
-      weightPct: number
-    ) => {
-      // On 10 from the criterion stars as shown (one decimal on 5), with
-      // the versus page's criterion winner (DOS/Rate#1647).
-      const a10 = a5 != null ? displayedScore5(a5) * 2 : null;
-      const b10 = b5 != null ? displayedScore5(b5) * 2 : null;
-      const gap10 =
-        winner != null && a10 != null && b10 != null
-          ? roundScore(Math.abs(a10 - b10), 1)
-          : null;
-      return {
-        criterion: key,
-        weight_pct: weightPct,
-        score_a_5: a5,
-        score_a_10: a10,
-        score_b_5: b5,
-        score_b_10: b10,
-        delta_10: gap10 == null ? null : winner === 'B' ? -gap10 : gap10,
-        winner_slug:
-          winner == null
-            ? null
-            : winner === 'A'
-              ? scoreA.slug
-              : winner === 'B'
-                ? scoreB.slug
-                : 'tie',
-      };
-    };
-
-    const criteriaHeadToHead = versusCriteriaHeadToHead(scoreA, scoreB).map(
-      ({ key, winner }) =>
+    const rawCriteriaH2H = collectDenseArrayItems<
+      ReturnType<typeof versusCriteriaHeadToHead>[number]
+    >(versusCriteriaHeadToHead(scoreA, scoreB));
+    const criteriaHeadToHead: ReturnType<typeof formatHeadToHeadRow>[] = [];
+    for (let i = 0; i < rawCriteriaH2H.length; i += 1) {
+      const row = rawCriteriaH2H[i];
+      if (!row) continue;
+      appendItem(
+        criteriaHeadToHead,
         formatHeadToHeadRow(
-          key,
-          scoreA.criteria[key],
-          scoreB.criteria[key],
-          winner,
-          appliedWeights[key]
+          row.key,
+          readOwnFiniteNullableNumber(scoreA.criteria, row.key),
+          readOwnFiniteNullableNumber(scoreB.criteria, row.key),
+          row.winner,
+          readOwnFiniteNullableNumber(appliedWeights, row.key) ?? 0,
+          scoreA.slug,
+          scoreB.slug
         )
-    );
-    const categoryCriteriaHeadToHead = versusCategoryCriteriaHeadToHead(
-      scoreA,
-      scoreB
-    ).map(({ key, criterion, aVal, bVal, winner }) => ({
-      ...formatHeadToHeadRow(key, aVal, bVal, winner, criterion.weight),
-      label: criterion.label,
-    }));
+      );
+    }
+
+    const rawCategoryH2H = collectDenseArrayItems<
+      ReturnType<typeof versusCategoryCriteriaHeadToHead>[number]
+    >(versusCategoryCriteriaHeadToHead(scoreA, scoreB));
+    const categoryCriteriaHeadToHead: Array<
+      ReturnType<typeof formatHeadToHeadRow> & {
+        label: { vi: string; en: string; cs: string };
+      }
+    > = [];
+    for (let i = 0; i < rawCategoryH2H.length; i += 1) {
+      const row = rawCategoryH2H[i];
+      if (!row) continue;
+      appendItem(categoryCriteriaHeadToHead, {
+        ...formatHeadToHeadRow(
+          row.key,
+          row.aVal,
+          row.bVal,
+          row.winner,
+          row.criterion.weight,
+          scoreA.slug,
+          scoreB.slug
+        ),
+        label: {
+          vi: sanitizeLoneSurrogates(row.criterion.label.vi),
+          en: sanitizeLoneSurrogates(row.criterion.label.en),
+          cs: sanitizeLoneSurrogates(row.criterion.label.cs),
+        },
+      });
+    }
 
     const bothPriced =
       Number.isFinite(scoreA.minPrice) &&
@@ -561,15 +887,18 @@ export async function GET(req: NextRequest) {
       Number.isFinite(scoreB.minPrice) &&
       scoreB.minPrice > 0;
     const priceDeltaVnd = bothPriced
-      ? Math.abs(scoreA.minPrice - scoreB.minPrice)
+      ? normalizeZero(Math.abs(scoreA.minPrice - scoreB.minPrice))
       : 0;
     const minOfTwoPrices = bothPriced
-      ? Math.min(scoreA.minPrice, scoreB.minPrice)
+      ? normalizeZero(Math.min(scoreA.minPrice, scoreB.minPrice))
       : 0;
-    const priceDeltaPercent =
+    const rawPriceDeltaPercent =
       minOfTwoPrices > 0
         ? Number(((priceDeltaVnd / minOfTwoPrices) * 100).toFixed(1))
         : 0;
+    const priceDeltaPercent = Number.isFinite(rawPriceDeltaPercent)
+      ? normalizeZero(rawPriceDeltaPercent)
+      : 0;
     const cheaperSlug =
       priceSide === 'A'
         ? scoreA.slug
@@ -591,10 +920,9 @@ export async function GET(req: NextRequest) {
       getMasterProductCategorySlug(prodB),
       prodB.entity_type
     );
-    const retailMasterIds = [
-      ...(isNonRetailA ? [] : [prodA.id]),
-      ...(isNonRetailB ? [] : [prodB.id]),
-    ];
+    const retailMasterIds: string[] = [];
+    if (!isNonRetailA) appendItem(retailMasterIds, prodA.id);
+    if (!isNonRetailB) appendItem(retailMasterIds, prodB.id);
     const [offersByMaster, itemSlugBySlug] = await Promise.all([
       retailMasterIds.length > 0
         ? getMasterProductOffersBatch(retailMasterIds)
@@ -603,25 +931,40 @@ export async function GET(req: NextRequest) {
         ? Promise.resolve(null)
         : getItemSlugsFor([scoreA.slug, scoreB.slug]),
     ]);
-    const resolvedVersusUrl =
-      planCanonicalUrl ?? versusHref(scoreA.slug, scoreB.slug, itemSlugBySlug);
+    const resolvedVersusUrl = sanitizeLoneSurrogates(
+      planCanonicalUrl ?? versusHref(scoreA.slug, scoreB.slug, itemSlugBySlug)
+    );
+    const offersA = safeIsMap(offersByMaster)
+      ? collectDenseArrayItems<MerchantOffer>(offersByMaster.get(prodA.id))
+      : [];
+    const offersB = safeIsMap(offersByMaster)
+      ? collectDenseArrayItems<MerchantOffer>(offersByMaster.get(prodB.id))
+      : [];
     const rawSignalA = isNonRetailA
       ? EMPTY_RADAR_SIGNAL
-      : computeProductRadarSignal(prodA, offersByMaster.get(prodA.id) ?? []);
+      : computeProductRadarSignal(prodA, offersA);
     const rawSignalB = isNonRetailB
       ? EMPTY_RADAR_SIGNAL
-      : computeProductRadarSignal(prodB, offersByMaster.get(prodB.id) ?? []);
+      : computeProductRadarSignal(prodB, offersB);
     const radarSignalA = radarExportFields(rawSignalA);
     const radarSignalB = radarExportFields(rawSignalB);
 
     const directory = getCategoryFilterSchema(category).directorySlug;
     const categoryCriteriaKeys = [...categoryCriteriaForSlug(category)];
-    const displayNameA = formatProductDisplayTitle(prodA, locale, {
-      categorySlug: scoreA.categorySlug,
-    });
-    const displayNameB = formatProductDisplayTitle(prodB, locale, {
-      categorySlug: scoreB.categorySlug,
-    });
+    const displayNameA = sanitizeLoneSurrogates(
+      formatProductDisplayTitle(prodA, locale, {
+        categorySlug: scoreA.categorySlug,
+      })
+    );
+    const displayNameB = sanitizeLoneSurrogates(
+      formatProductDisplayTitle(prodB, locale, {
+        categorySlug: scoreB.categorySlug,
+      })
+    );
+    const safeKeySpecsA = sanitizeSpecRecord(prodA.key_specs);
+    const safeSpecsA = sanitizeSpecRecord(prodA.specifications);
+    const safeKeySpecsB = sanitizeSpecRecord(prodB.key_specs);
+    const safeSpecsB = sanitizeSpecRecord(prodB.specifications);
 
     return NextResponse.json(
       {
@@ -663,11 +1006,13 @@ export async function GET(req: NextRequest) {
         overall_winner: {
           side: winnerSide,
           slug: winnerScore.slug,
-          name: winnerScore.name,
+          name: sanitizeLoneSurrogates(winnerScore.name),
           display_name: winnerSide === 'A' ? displayNameA : displayNameB,
-          brand: winnerScore.brand,
-          combined_score_5: winnerScore.combinedScore5,
-          combined_score_10: roundScore(winnerScore.combinedScore5 * 2, 1),
+          brand: sanitizeLoneSurrogates(winnerScore.brand),
+          combined_score_5: normalizeZero(winnerScore.combinedScore5),
+          combined_score_10: normalizeZero(
+            roundScore(winnerScore.combinedScore5 * 2, 1)
+          ),
           // The deciding score; the weighted ones are in `persona_result`.
           overall_score_5: winnerSide === 'A' ? overallA5 : overallB5,
           overall_score_source:
@@ -677,11 +1022,11 @@ export async function GET(req: NextRequest) {
               ? shown10(winnerSide === 'A' ? overall.finalA : overall.finalB)
               : null,
           margin_10: margin10,
-          min_price: winnerScore.minPrice,
+          min_price: normalizeZero(winnerScore.minPrice),
         },
         price_comparison: {
-          min_price_a: scoreA.minPrice,
-          min_price_b: scoreB.minPrice,
+          min_price_a: normalizeZero(scoreA.minPrice),
+          min_price_b: normalizeZero(scoreB.minPrice),
           cheaper_slug: cheaperSlug,
           price_delta_vnd: priceDeltaVnd,
           price_delta_percent: priceDeltaPercent,
@@ -690,19 +1035,22 @@ export async function GET(req: NextRequest) {
         category_criteria_head_to_head: categoryCriteriaHeadToHead,
         product_a: {
           slug: scoreA.slug,
-          name: scoreA.name,
+          name: sanitizeLoneSurrogates(scoreA.name),
           display_name: displayNameA,
-          brand: scoreA.brand,
-          model: scoreA.model,
+          brand: sanitizeLoneSurrogates(scoreA.brand),
+          model: sanitizeLoneSurrogates(scoreA.model),
           category: scoreA.categorySlug,
           product_url: scoreA.productHref,
           thumbnail: scoreA.thumbnail,
-          combined_score_5: scoreA.combinedScore5,
-          combined_score_10: roundScore(scoreA.combinedScore5 * 2, 1),
+          combined_score_5: normalizeZero(scoreA.combinedScore5),
+          combined_score_10: normalizeZero(
+            roundScore(scoreA.combinedScore5 * 2, 1)
+          ),
           custom_weighted_score_5: customScoreA5,
           custom_weighted_score_10: customScoreA10,
-          user_score_5: scoreA.userScore5,
-          rating_score_5: displayedScore5(scoreA.userScore5) || null,
+          user_score_5: normalizeZero(scoreA.userScore5),
+          rating_score_5:
+            normalizeZero(displayedScore5(scoreA.userScore5)) || null,
           overall_score_5: overallA5,
           // `buyers`, or `expert_criteria` for a model with no buyer rating
           // yet (its composite), as the page labels it (DOS/Rate#1663).
@@ -712,29 +1060,32 @@ export async function GET(req: NextRequest) {
           filtered_noise_review_count: scoreA.filteredNoiseReviewCount,
           criteria_scores: scoreA.criteria,
           category_criteria_scores: scoreA.categoryCriteria,
-          min_price: scoreA.minPrice,
-          max_price: scoreA.maxPrice,
+          min_price: normalizeZero(scoreA.minPrice),
+          max_price: normalizeZero(scoreA.maxPrice),
           merchant_count: scoreA.merchantCount,
-          key_specs: prodA.key_specs || {},
-          specifications: prodA.specifications || {},
+          key_specs: safeKeySpecsA,
+          specifications: safeSpecsA,
           deal_radar: radarExportFields(rawSignalA),
           radar_signal: radarSignalA,
         },
         product_b: {
           slug: scoreB.slug,
-          name: scoreB.name,
+          name: sanitizeLoneSurrogates(scoreB.name),
           display_name: displayNameB,
-          brand: scoreB.brand,
-          model: scoreB.model,
+          brand: sanitizeLoneSurrogates(scoreB.brand),
+          model: sanitizeLoneSurrogates(scoreB.model),
           category: scoreB.categorySlug,
           product_url: scoreB.productHref,
           thumbnail: scoreB.thumbnail,
-          combined_score_5: scoreB.combinedScore5,
-          combined_score_10: roundScore(scoreB.combinedScore5 * 2, 1),
+          combined_score_5: normalizeZero(scoreB.combinedScore5),
+          combined_score_10: normalizeZero(
+            roundScore(scoreB.combinedScore5 * 2, 1)
+          ),
           custom_weighted_score_5: customScoreB5,
           custom_weighted_score_10: customScoreB10,
-          user_score_5: scoreB.userScore5,
-          rating_score_5: displayedScore5(scoreB.userScore5) || null,
+          user_score_5: normalizeZero(scoreB.userScore5),
+          rating_score_5:
+            normalizeZero(displayedScore5(scoreB.userScore5)) || null,
           overall_score_5: overallB5,
           overall_score_source: overall.sourceB,
           expert_score_10: scoreB.expertScore10,
@@ -742,11 +1093,11 @@ export async function GET(req: NextRequest) {
           filtered_noise_review_count: scoreB.filteredNoiseReviewCount,
           criteria_scores: scoreB.criteria,
           category_criteria_scores: scoreB.categoryCriteria,
-          min_price: scoreB.minPrice,
-          max_price: scoreB.maxPrice,
+          min_price: normalizeZero(scoreB.minPrice),
+          max_price: normalizeZero(scoreB.maxPrice),
           merchant_count: scoreB.merchantCount,
-          key_specs: prodB.key_specs || {},
-          specifications: prodB.specifications || {},
+          key_specs: safeKeySpecsB,
+          specifications: safeSpecsB,
           deal_radar: radarExportFields(rawSignalB),
           radar_signal: radarSignalB,
         },
@@ -763,7 +1114,7 @@ export async function GET(req: NextRequest) {
     return jsonApiError(
       500,
       'Failed to compute 1v1 Head-to-Head JReviews versus verdict',
-      err,
+      safeErrorForApi(err),
       ERROR_HEADERS
     );
   }

@@ -34,7 +34,144 @@ import {
 import { staticPageLastModified } from '@/lib/static-page-lastmod';
 
 const log = createLogger('sitemap');
-const baseUrl = (env.APP_PUBLIC_URL || 'https://rate.vn').replace(/\/$/, '');
+const DEFAULT_SITEMAP_BASE_URL = 'https://rate.vn';
+const MAX_SITEMAP_URL_LENGTH = 2048;
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function normalizeSitemapBaseUrl(
+  rawUrl: unknown,
+  fallback: string = DEFAULT_SITEMAP_BASE_URL
+): string {
+  if (typeof rawUrl !== 'string') return fallback;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_SITEMAP_URL_LENGTH ||
+    /[\s\p{Cc}\p{Cf}]/u.test(trimmed)
+  ) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return fallback;
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return fallback;
+    }
+    const normalized = stripTrailingSlashes(
+      `${parsed.origin}${parsed.pathname}`
+    );
+    return normalized || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsMap<K = unknown, V = unknown>(
+  value: unknown
+): value is ReadonlyMap<K, V> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function safeMapGet<K, V>(
+  map: ReadonlyMap<K, V> | null | undefined,
+  key: K
+): V | undefined {
+  if (!safeIsMap<K, V>(map)) return undefined;
+  try {
+    return Map.prototype.get.call(map, key) as V | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_KEY_RE.test(key)) return false;
+  const idx = Number.parseInt(key, 10);
+  return Number.isSafeInteger(idx) && idx >= 0 && idx < length;
+}
+
+function denseArrayItems<T>(input: unknown, maxItems?: number): T[] {
+  const out: T[] = [];
+  if (maxItems !== undefined && maxItems <= 0) return out;
+  if (!safeIsArray(input)) return out;
+  const len = safeArrayLength(input);
+  if (len === 0) return out;
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(input);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i];
+    if (typeof key === 'string' && isArrayIndexKey(key, len)) {
+      indices.push(Number.parseInt(key, 10));
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit =
+    maxItems !== undefined
+      ? Math.min(indices.length, maxItems)
+      : indices.length;
+  for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) continue;
+    let hasOwn = false;
+    try {
+      hasOwn = Object.prototype.hasOwnProperty.call(input, idx);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) continue;
+    let entry: unknown;
+    try {
+      entry = input[idx];
+    } catch {
+      continue;
+    }
+    if (entry !== undefined) {
+      out.push(entry as T);
+    }
+  }
+  return out;
+}
+
+const baseUrl = normalizeSitemapBaseUrl(env.APP_PUBLIC_URL);
 
 export const revalidate = 3600;
 export const SITEMAP_MAX_TOTAL_URLS = 50_000;
@@ -136,6 +273,21 @@ export function staticEntries(
   dates: SitemapLastModified | null,
   latestMerchant?: Date
 ): MetadataRoute.Sitemap {
+  const safeDates = isPlainRecord(dates) ? dates : null;
+  const rawByCategory = safeDates ? safeGetOwn(safeDates, 'byCategory') : null;
+  const byCategory = safeIsMap<string, Date>(rawByCategory)
+    ? rawByCategory
+    : null;
+  const rawLatest = safeDates ? safeGetOwn(safeDates, 'latest') : undefined;
+  const latest =
+    rawLatest instanceof Date && Number.isFinite(rawLatest.getTime())
+      ? rawLatest
+      : undefined;
+  const safeLatestMerchant =
+    latestMerchant instanceof Date && Number.isFinite(latestMerchant.getTime())
+      ? latestMerchant
+      : undefined;
+
   const populatedWavePages = VALID_LEADERBOARD_CATEGORIES.filter(
     (cat) =>
       cat !== 'smartphones' &&
@@ -143,7 +295,7 @@ export function staticEntries(
       cat !== 'tablets' &&
       cat !== 'smartwatches' &&
       cat !== 'earbuds' &&
-      Boolean(dates?.byCategory.get(cat))
+      Boolean(safeMapGet(byCategory, cat))
   ).map((cat) => ({
     path: `/${cat}`,
     date: cat as StaticDate,
@@ -156,13 +308,13 @@ export function staticEntries(
       const lastModified =
         date === null
           ? staticPageLastModified(path)
-          : !dates
+          : !safeDates
             ? undefined
             : date === 'catalog'
-              ? dates.latest
+              ? latest
               : date === 'merchants'
-                ? newestOf(dates.latest, latestMerchant)
-                : dates.byCategory.get(date);
+                ? newestOf(latest, safeLatestMerchant)
+                : safeMapGet(byCategory, date);
       return {
         url: `${baseUrl}${path}`,
         ...(lastModified ? { lastModified } : {}),
@@ -209,11 +361,25 @@ interface CandidateVersusPair {
 function buildItemSlugLookup(
   itemSlugs: ReadonlyMap<string, string> | null
 ): Record<string, string> | null {
-  if (!itemSlugs) return null;
+  if (!safeIsMap<string, string>(itemSlugs)) return null;
   const itemSlugBySlug = Object.create(null) as Record<string, string>;
-  for (const [variantSlug, itemSlug] of itemSlugs) {
-    if (!variantSlug || !itemSlug || variantSlug === '__proto__') continue;
-    itemSlugBySlug[variantSlug] = itemSlug;
+  try {
+    for (const [variantSlug, itemSlug] of Map.prototype.entries.call(
+      itemSlugs
+    ) as IterableIterator<[unknown, unknown]>) {
+      if (
+        typeof variantSlug !== 'string' ||
+        typeof itemSlug !== 'string' ||
+        !variantSlug ||
+        !itemSlug ||
+        UNSAFE_RECORD_KEYS.has(variantSlug)
+      ) {
+        continue;
+      }
+      itemSlugBySlug[variantSlug] = itemSlug;
+    }
+  } catch {
+    return itemSlugBySlug;
   }
   return itemSlugBySlug;
 }
@@ -222,16 +388,12 @@ function stampProductCategory(
   product: MasterProduct,
   categorySlugById?: ReadonlyMap<string, string> | null
 ): { product: MasterProduct; categorySlug: CanonicalCategorySlug } {
-  const categorySlug = getMasterProductCategorySlug(
-    product,
-    categorySlugById ?? undefined
-  );
-  const existingMeta =
-    product.metadata &&
-    typeof product.metadata === 'object' &&
-    !Array.isArray(product.metadata)
-      ? product.metadata
-      : {};
+  const safeCategoryMap = safeIsMap<string, string>(categorySlugById)
+    ? categorySlugById
+    : undefined;
+  const categorySlug = getMasterProductCategorySlug(product, safeCategoryMap);
+  const rawMeta = safeGetOwn(product, 'metadata');
+  const existingMeta = isPlainRecord(rawMeta) ? rawMeta : {};
   return {
     categorySlug,
     product: {
@@ -248,34 +410,44 @@ function collectFallbackCategoryProducts(
   categoryProducts: readonly MasterProduct[],
   alreadyEvaluatedSlugs: ReadonlySet<string>
 ): MasterProduct[] {
-  return categoryProducts
-    .filter((p) => p.slug && !alreadyEvaluatedSlugs.has(p.slug))
-    .slice()
-    .sort((a, b) => {
-      const aReviews =
-        typeof a.authentic_review_count === 'number' &&
-        Number.isFinite(a.authentic_review_count)
-          ? a.authentic_review_count
-          : 0;
-      const bReviews =
-        typeof b.authentic_review_count === 'number' &&
-        Number.isFinite(b.authentic_review_count)
-          ? b.authentic_review_count
-          : 0;
-      if (bReviews !== aReviews) return bReviews - aReviews;
-      const aMerchants =
-        typeof a.merchant_count === 'number' &&
-        Number.isFinite(a.merchant_count)
-          ? a.merchant_count
-          : 0;
-      const bMerchants =
-        typeof b.merchant_count === 'number' &&
-        Number.isFinite(b.merchant_count)
-          ? b.merchant_count
-          : 0;
-      if (bMerchants !== aMerchants) return bMerchants - aMerchants;
-      return a.slug.localeCompare(b.slug);
-    });
+  const validProducts: MasterProduct[] = [];
+  for (const product of denseArrayItems<unknown>(categoryProducts)) {
+    if (!isPlainRecord(product)) continue;
+    const slug = safeGetOwn(product, 'slug');
+    if (typeof slug !== 'string' || !slug || alreadyEvaluatedSlugs.has(slug)) {
+      continue;
+    }
+    validProducts.push(product as unknown as MasterProduct);
+  }
+  return validProducts.sort((a, b) => {
+    const rawAReviews = safeGetOwn(a, 'authentic_review_count');
+    const aReviews =
+      typeof rawAReviews === 'number' && Number.isFinite(rawAReviews)
+        ? rawAReviews
+        : 0;
+    const rawBReviews = safeGetOwn(b, 'authentic_review_count');
+    const bReviews =
+      typeof rawBReviews === 'number' && Number.isFinite(rawBReviews)
+        ? rawBReviews
+        : 0;
+    if (bReviews !== aReviews) return bReviews - aReviews;
+    const rawAMerchants = safeGetOwn(a, 'merchant_count');
+    const aMerchants =
+      typeof rawAMerchants === 'number' && Number.isFinite(rawAMerchants)
+        ? rawAMerchants
+        : 0;
+    const rawBMerchants = safeGetOwn(b, 'merchant_count');
+    const bMerchants =
+      typeof rawBMerchants === 'number' && Number.isFinite(rawBMerchants)
+        ? rawBMerchants
+        : 0;
+    if (bMerchants !== aMerchants) return bMerchants - aMerchants;
+    const aSlug = safeGetOwn(a, 'slug');
+    const bSlug = safeGetOwn(b, 'slug');
+    return (typeof aSlug === 'string' ? aSlug : '').localeCompare(
+      typeof bSlug === 'string' ? bSlug : ''
+    );
+  });
 }
 
 function collectOrderedIndexPairs(
@@ -335,42 +507,83 @@ function collectOrderedIndexPairs(
 export function buildSitemapVersusEntries(
   options: BuildSitemapVersusEntriesOptions
 ): MetadataRoute.Sitemap {
-  const cleanBaseUrl = (options.baseUrl || baseUrl).replace(/\/$/, '');
-  const categories = options.categories ?? VALID_LEADERBOARD_CATEGORIES;
+  if (!isPlainRecord(options)) {
+    return [];
+  }
+  const rawBaseUrl = safeGetOwn(options, 'baseUrl');
+  const cleanBaseUrl =
+    rawBaseUrl === undefined ? baseUrl : normalizeSitemapBaseUrl(rawBaseUrl);
+  const rawCategories = safeGetOwn(options, 'categories');
+  const validCategorySet = new Set<string>(VALID_LEADERBOARD_CATEGORIES);
+  const categories: readonly CanonicalCategorySlug[] =
+    rawCategories === undefined
+      ? VALID_LEADERBOARD_CATEGORIES
+      : denseArrayItems<unknown>(rawCategories).filter(
+          (cat): cat is CanonicalCategorySlug =>
+            typeof cat === 'string' && validCategorySet.has(cat)
+        );
+  const rawMaxPairsPerCategory = safeGetOwn(options, 'maxPairsPerCategory');
   const maxPairsPerCategory =
-    typeof options.maxPairsPerCategory === 'number' &&
-    Number.isFinite(options.maxPairsPerCategory)
-      ? Math.max(0, Math.min(Math.floor(options.maxPairsPerCategory), 50))
+    typeof rawMaxPairsPerCategory === 'number' &&
+    Number.isFinite(rawMaxPairsPerCategory)
+      ? Math.max(0, Math.min(Math.floor(rawMaxPairsPerCategory), 50))
       : SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY;
+  const rawMaxTotalVersusUrls = safeGetOwn(options, 'maxTotalVersusUrls');
   const maxTotalVersusUrls =
-    typeof options.maxTotalVersusUrls === 'number' &&
-    Number.isFinite(options.maxTotalVersusUrls)
-      ? Math.max(0, Math.floor(options.maxTotalVersusUrls))
+    typeof rawMaxTotalVersusUrls === 'number' &&
+    Number.isFinite(rawMaxTotalVersusUrls)
+      ? Math.max(0, Math.floor(rawMaxTotalVersusUrls))
       : SITEMAP_MAX_VERSUS_URLS;
 
+  const rawProducts = safeGetOwn(options, 'products');
   if (
     maxPairsPerCategory === 0 ||
     maxTotalVersusUrls === 0 ||
-    !Array.isArray(options.products) ||
-    options.products.length < 2
+    categories.length === 0 ||
+    !safeIsArray(rawProducts)
   ) {
     return [];
   }
 
-  const itemSlugs = options.itemSlugs ?? null;
+  const denseProducts = denseArrayItems<unknown>(rawProducts);
+  if (denseProducts.length < 2) {
+    return [];
+  }
+
+  const rawItemSlugs = safeGetOwn(options, 'itemSlugs');
+  const itemSlugs = safeIsMap<string, string>(rawItemSlugs)
+    ? rawItemSlugs
+    : null;
+  const rawCategorySlugById = safeGetOwn(options, 'categorySlugById');
+  const categorySlugById = safeIsMap<string, string>(rawCategorySlugById)
+    ? rawCategorySlugById
+    : null;
   const itemSlugBySlug = buildItemSlugLookup(itemSlugs);
-  const dates = options.dates ?? null;
+  const rawDates = safeGetOwn(options, 'dates');
+  const dates = isPlainRecord(rawDates)
+    ? (rawDates as unknown as SitemapLastModified)
+    : null;
 
   const productsByCategory = new Map<CanonicalCategorySlug, MasterProduct[]>();
-  for (const rawProduct of options.products) {
-    if (!rawProduct || typeof rawProduct !== 'object') continue;
-    const { categorySlug, product } = stampProductCategory(
-      rawProduct,
-      options.categorySlugById
-    );
-    const list = productsByCategory.get(categorySlug);
-    if (list) list.push(product);
-    else productsByCategory.set(categorySlug, [product]);
+  for (const rawProduct of denseProducts) {
+    if (!isPlainRecord(rawProduct)) continue;
+    const rawSlug = safeGetOwn(rawProduct, 'slug');
+    if (typeof rawSlug !== 'string' || !rawSlug) continue;
+    let stamped: {
+      product: MasterProduct;
+      categorySlug: CanonicalCategorySlug;
+    };
+    try {
+      stamped = stampProductCategory(
+        rawProduct as unknown as MasterProduct,
+        categorySlugById
+      );
+    } catch {
+      continue;
+    }
+    const list = productsByCategory.get(stamped.categorySlug);
+    if (list) list.push(stamped.product);
+    else productsByCategory.set(stamped.categorySlug, [stamped.product]);
   }
 
   const perCategoryPools = new Map<
@@ -385,16 +598,27 @@ export function buildSitemapVersusEntries(
     // Deduplicate category candidates per Item (when RATE_ITEM_MODEL is
     // active) and per case-insensitive side slug before pairing, so
     // multi-size Items do not pair with themselves (DOS/Rate#1822).
-    const ranked = rankMasterProductsForLeaderboard(catProducts, {
-      category,
-      criterion: 'combined',
-    });
+    const ranked = denseArrayItems<unknown>(
+      rankMasterProductsForLeaderboard(catProducts, {
+        category,
+        criterion: 'combined',
+      })
+    );
     const evaluatedRankedSlugs = new Set<string>();
+    const rankedProducts: MasterProduct[] = [];
     for (const entry of ranked) {
-      if (entry.slug) evaluatedRankedSlugs.add(entry.slug);
+      if (!isPlainRecord(entry)) continue;
+      const entrySlug = safeGetOwn(entry, 'slug');
+      const entryProduct = safeGetOwn(entry, 'product');
+      if (typeof entrySlug === 'string' && entrySlug) {
+        evaluatedRankedSlugs.add(entrySlug);
+      }
+      if (isPlainRecord(entryProduct)) {
+        rankedProducts.push(entryProduct as unknown as MasterProduct);
+      }
     }
     const orderedSourceSlugs = [
-      ...ranked.map((entry) => entry.product),
+      ...rankedProducts,
       ...collectFallbackCategoryProducts(catProducts, evaluatedRankedSlugs),
     ];
 
@@ -407,9 +631,10 @@ export function buildSitemapVersusEntries(
     const categoryCandidates: MasterProduct[] = [];
 
     for (const candidate of orderedSourceSlugs) {
-      const variantSlug = candidate.slug;
-      if (!variantSlug) continue;
-      const mappedItemSlug = itemSlugs ? itemSlugs.get(variantSlug) : undefined;
+      if (!isPlainRecord(candidate)) continue;
+      const variantSlug = safeGetOwn(candidate, 'slug');
+      if (typeof variantSlug !== 'string' || !variantSlug) continue;
+      const mappedItemSlug = safeMapGet(itemSlugs, variantSlug);
       // An Item whose stored slug holds "-vs-" has no versus route (#1275),
       // even when versusHref would fall back to the variant slug.
       if (
@@ -441,7 +666,11 @@ export function buildSitemapVersusEntries(
       }
       if (itemKey) seenItemKeys.add(itemKey);
       seenSideKeys.add(sideKey);
-      if (itemSlugBySlug && mappedItemSlug && variantSlug !== '__proto__') {
+      if (
+        itemSlugBySlug &&
+        mappedItemSlug &&
+        !UNSAFE_RECORD_KEYS.has(variantSlug)
+      ) {
         itemSlugBySlug[variantSlug] = mappedItemSlug;
       }
       sideByVariantSlug.set(variantSlug, {
@@ -455,18 +684,29 @@ export function buildSitemapVersusEntries(
 
     // Preserve flagship 1v1 ordering via buildPopular1v1BattlesForCategory for
     // top pairs, then extend deterministically within the category window.
-    const popularPairs = buildPopular1v1BattlesForCategory(
-      categoryCandidates,
-      category,
-      20
+    const popularPairs = denseArrayItems<unknown>(
+      buildPopular1v1BattlesForCategory(categoryCandidates, category, 20)
     );
     const candidatePairs: Array<{
       variantSlugA: string;
       variantSlugB: string;
-    }> = popularPairs.map((pair) => ({
-      variantSlugA: pair.productA.slug,
-      variantSlugB: pair.productB.slug,
-    }));
+    }> = [];
+    for (const pair of popularPairs) {
+      if (!isPlainRecord(pair)) continue;
+      const productA = safeGetOwn(pair, 'productA');
+      const productB = safeGetOwn(pair, 'productB');
+      if (!isPlainRecord(productA) || !isPlainRecord(productB)) continue;
+      const slugA = safeGetOwn(productA, 'slug');
+      const slugB = safeGetOwn(productB, 'slug');
+      if (
+        typeof slugA === 'string' &&
+        slugA &&
+        typeof slugB === 'string' &&
+        slugB
+      ) {
+        candidatePairs.push({ variantSlugA: slugA, variantSlugB: slugB });
+      }
+    }
 
     const seenSlugPairs = new Set<string>(
       candidatePairs.map((p) => `${p.variantSlugA}|${p.variantSlugB}`)
@@ -595,7 +835,7 @@ export function capSitemapEntries<T>(
     typeof maxTotal === 'number' && Number.isFinite(maxTotal)
       ? Math.max(0, Math.floor(maxTotal))
       : SITEMAP_MAX_TOTAL_URLS;
-  return entries.slice(0, limit);
+  return denseArrayItems<T>(entries, limit);
 }
 
 export interface SitemapProductRowInput {
@@ -636,20 +876,25 @@ const UNSAFE_SITEMAP_SLUG_TOKENS = new Set([
 ]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!value || typeof value !== 'object' || safeIsArray(value)) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
   return proto === Object.prototype || proto === null;
 }
 
-function safeOwnProp<T = unknown>(
-  obj: Record<string, unknown>,
-  key: string
-): T | undefined {
-  if (!Object.hasOwn(obj, key)) return undefined;
+function safeGetOwn<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (UNSAFE_RECORD_KEYS.has(key) || !obj || typeof obj !== 'object') {
+    return undefined;
+  }
   try {
-    return obj[key] as T;
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+    return (obj as Record<string, unknown>)[key] as T;
   } catch {
     return undefined;
   }
@@ -675,7 +920,7 @@ function cleanCategoryHintObject(
   rawHintContainer: unknown
 ): { category_slug: string } | null {
   if (!isPlainRecord(rawHintContainer)) return null;
-  const rawSlug = safeOwnProp(rawHintContainer, 'category_slug');
+  const rawSlug = safeGetOwn(rawHintContainer, 'category_slug');
   if (typeof rawSlug !== 'string') return null;
   return { category_slug: rawSlug };
 }
@@ -686,22 +931,15 @@ function sanitizeCandidateProduct(rawCandidate: unknown): {
   images: string[] | null;
 } | null {
   if (!isPlainRecord(rawCandidate)) return null;
-  const slug = safeOwnProp(rawCandidate, 'slug');
+  const slug = safeGetOwn(rawCandidate, 'slug');
   if (!isValidSitemapProductSlug(slug)) return null;
-  const rawThumbnail = safeOwnProp(rawCandidate, 'thumbnail');
+  const rawThumbnail = safeGetOwn(rawCandidate, 'thumbnail');
   const thumbnail = typeof rawThumbnail === 'string' ? rawThumbnail : null;
-  const rawImages = safeOwnProp(rawCandidate, 'images');
+  const rawImages = safeGetOwn(rawCandidate, 'images');
   let images: string[] | null = null;
-  if (Array.isArray(rawImages)) {
+  if (safeIsArray(rawImages)) {
     const cleanImages: string[] = [];
-    for (let i = 0; i < rawImages.length; i += 1) {
-      if (!Object.hasOwn(rawImages, i)) continue;
-      let entry: unknown;
-      try {
-        entry = rawImages[i];
-      } catch {
-        continue;
-      }
+    for (const entry of denseArrayItems<unknown>(rawImages)) {
       if (typeof entry === 'string') {
         cleanImages.push(entry);
       }
@@ -720,12 +958,14 @@ export function sanitizeSitemapImageUrl(
   rawBaseUrl: string = baseUrl
 ): string | null {
   if (typeof rawUrl !== 'string' || typeof rawBaseUrl !== 'string') return null;
-  const cleanedBase = rawBaseUrl.trim().replace(/\/+$/, '');
+  const cleanedBase = stripTrailingSlashes(rawBaseUrl.trim());
   const cleaned = rawUrl.trim();
   if (
     !cleanedBase ||
+    cleanedBase.length > MAX_SITEMAP_URL_LENGTH ||
+    /[\s\p{Cc}\p{Cf}]/u.test(cleanedBase) ||
     !cleaned ||
-    cleaned.length > 2048 ||
+    cleaned.length > MAX_SITEMAP_URL_LENGTH ||
     /[\s\p{Cc}\p{Cf}<>'"\\]/u.test(cleaned) ||
     cleaned.startsWith('//') ||
     cleaned.includes('..')
@@ -734,7 +974,13 @@ export function sanitizeSitemapImageUrl(
   }
   try {
     const baseParsed = new URL(cleanedBase);
-    if (baseParsed.protocol !== 'https:') return null;
+    if (
+      baseParsed.protocol !== 'https:' ||
+      baseParsed.username ||
+      baseParsed.password
+    ) {
+      return null;
+    }
     const normalizedInput = cleaned.replace(/&amp;/g, '&');
     const parsed = normalizedInput.startsWith('/')
       ? new URL(normalizedInput, baseParsed.origin)
@@ -776,12 +1022,8 @@ function resolveCandidateLocalImage(
   if (fromThumbnail) return fromThumbnail;
 
   if (candidate.images) {
-    for (let i = 0; i < candidate.images.length; i += 1) {
-      if (!Object.hasOwn(candidate.images, i)) continue;
-      const fromImage = sanitizeSitemapImageUrl(
-        candidate.images[i],
-        cleanBaseUrl
-      );
+    for (const img of denseArrayItems<unknown>(candidate.images)) {
+      const fromImage = sanitizeSitemapImageUrl(img, cleanBaseUrl);
       if (fromImage) return fromImage;
     }
   }
@@ -794,16 +1036,9 @@ function buildLocalCandidateImageLookup(
   cleanBaseUrl: string
 ): Map<string, string> {
   const imageBySlug = new Map<string, string>();
-  if (!Array.isArray(candidateProducts)) return imageBySlug;
-  const safeItemSlugs = itemSlugs instanceof Map ? itemSlugs : null;
-  for (let i = 0; i < candidateProducts.length; i += 1) {
-    if (!Object.hasOwn(candidateProducts, i)) continue;
-    let rawCandidate: unknown;
-    try {
-      rawCandidate = candidateProducts[i];
-    } catch {
-      continue;
-    }
+  if (!safeIsArray(candidateProducts)) return imageBySlug;
+  const safeItemSlugs = safeIsMap<string, string>(itemSlugs) ? itemSlugs : null;
+  for (const rawCandidate of denseArrayItems<unknown>(candidateProducts)) {
     const candidate = sanitizeCandidateProduct(rawCandidate);
     if (!candidate) continue;
     const resolved = resolveCandidateLocalImage(candidate, cleanBaseUrl);
@@ -812,9 +1047,7 @@ function buildLocalCandidateImageLookup(
     if (!imageBySlug.has(variantKey)) {
       imageBySlug.set(variantKey, resolved);
     }
-    const mappedItemSlug = safeItemSlugs
-      ? Map.prototype.get.call(safeItemSlugs, candidate.slug)
-      : undefined;
+    const mappedItemSlug = safeMapGet(safeItemSlugs, candidate.slug);
     if (typeof mappedItemSlug === 'string' && mappedItemSlug) {
       const itemKey = mappedItemSlug.toLowerCase();
       if (!imageBySlug.has(itemKey)) {
@@ -837,19 +1070,9 @@ function resolveSitemapProductImage(
   );
   if (directLocal) return directLocal;
 
-  const variantSlugs =
-    variantsByItemSlug instanceof Map
-      ? Map.prototype.get.call(variantsByItemSlug, slug)
-      : undefined;
-  if (Array.isArray(variantSlugs)) {
-    for (let i = 0; i < variantSlugs.length; i += 1) {
-      if (!Object.hasOwn(variantSlugs, i)) continue;
-      let variantSlug: unknown;
-      try {
-        variantSlug = variantSlugs[i];
-      } catch {
-        continue;
-      }
+  const variantSlugs = safeMapGet(variantsByItemSlug, slug);
+  if (safeIsArray(variantSlugs)) {
+    for (const variantSlug of denseArrayItems<unknown>(variantSlugs)) {
       if (typeof variantSlug !== 'string' || !variantSlug) continue;
       const variantLocal = sanitizeSitemapImageUrl(
         resolveProductImageUrl(variantSlug),
@@ -878,28 +1101,35 @@ export function buildSitemapProductEntries(
   if (!isPlainRecord(options)) {
     return [];
   }
-  const rawProducts = safeOwnProp(options, 'products');
-  if (!Array.isArray(rawProducts) || rawProducts.length === 0) {
+  const rawProducts = safeGetOwn(options, 'products');
+  if (!safeIsArray(rawProducts)) {
     return [];
   }
-  const rawBaseUrl = safeOwnProp(options, 'baseUrl');
-  const cleanBaseUrl = (
-    typeof rawBaseUrl === 'string' && rawBaseUrl.trim()
-      ? rawBaseUrl.trim()
-      : baseUrl
-  ).replace(/\/+$/, '');
-  const rawCategorySlugById = safeOwnProp(options, 'categorySlugById');
-  const categorySlugById =
-    rawCategorySlugById instanceof Map ? rawCategorySlugById : undefined;
-  const rawVariantsByItemSlug = safeOwnProp(options, 'variantsByItemSlug');
-  const variantsByItemSlug =
-    rawVariantsByItemSlug instanceof Map ? rawVariantsByItemSlug : null;
-  const rawCandidateProducts = safeOwnProp(options, 'candidateProducts');
-  const candidateProducts = Array.isArray(rawCandidateProducts)
-    ? rawCandidateProducts
+  const denseProducts = denseArrayItems<unknown>(rawProducts);
+  if (denseProducts.length === 0) {
+    return [];
+  }
+  const rawBaseUrl = safeGetOwn(options, 'baseUrl');
+  const cleanBaseUrl =
+    rawBaseUrl === undefined ? baseUrl : normalizeSitemapBaseUrl(rawBaseUrl);
+  const rawCategorySlugById = safeGetOwn(options, 'categorySlugById');
+  const categorySlugById = safeIsMap<string, string>(rawCategorySlugById)
+    ? rawCategorySlugById
+    : undefined;
+  const rawVariantsByItemSlug = safeGetOwn(options, 'variantsByItemSlug');
+  const variantsByItemSlug = safeIsMap<string, readonly string[]>(
+    rawVariantsByItemSlug
+  )
+    ? rawVariantsByItemSlug
     : null;
-  const rawItemSlugs = safeOwnProp(options, 'itemSlugs');
-  const itemSlugs = rawItemSlugs instanceof Map ? rawItemSlugs : null;
+  const rawCandidateProducts = safeGetOwn(options, 'candidateProducts');
+  const candidateProducts = safeIsArray(rawCandidateProducts)
+    ? (rawCandidateProducts as readonly MasterProduct[])
+    : null;
+  const rawItemSlugs = safeGetOwn(options, 'itemSlugs');
+  const itemSlugs = safeIsMap<string, string>(rawItemSlugs)
+    ? rawItemSlugs
+    : null;
 
   const localImageBySlug = buildLocalCandidateImageLookup(
     candidateProducts,
@@ -908,30 +1138,23 @@ export function buildSitemapProductEntries(
   );
 
   const out: MetadataRoute.Sitemap = [];
-  for (let i = 0; i < rawProducts.length; i += 1) {
-    if (!Object.hasOwn(rawProducts, i)) continue;
-    let rawProduct: unknown;
-    try {
-      rawProduct = rawProducts[i];
-    } catch {
-      continue;
-    }
+  for (const rawProduct of denseProducts) {
     if (!isPlainRecord(rawProduct)) continue;
-    const slug = safeOwnProp(rawProduct, 'slug');
+    const slug = safeGetOwn(rawProduct, 'slug');
     if (!isValidSitemapProductSlug(slug)) continue;
 
-    const rawName = safeOwnProp(rawProduct, 'name');
-    const rawModel = safeOwnProp(rawProduct, 'model');
-    const rawCategoryId = safeOwnProp(rawProduct, 'category_id');
-    const rawUpdatedAt = safeOwnProp(rawProduct, 'updated_at');
+    const rawName = safeGetOwn(rawProduct, 'name');
+    const rawModel = safeGetOwn(rawProduct, 'model');
+    const rawCategoryId = safeGetOwn(rawProduct, 'category_id');
+    const rawUpdatedAt = safeGetOwn(rawProduct, 'updated_at');
     const cleanProduct: SitemapProductRowInput = {
       slug,
       name: typeof rawName === 'string' ? rawName : null,
       model: typeof rawModel === 'string' ? rawModel : null,
       category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
-      metadata: cleanCategoryHintObject(safeOwnProp(rawProduct, 'metadata')),
+      metadata: cleanCategoryHintObject(safeGetOwn(rawProduct, 'metadata')),
       specifications: cleanCategoryHintObject(
-        safeOwnProp(rawProduct, 'specifications')
+        safeGetOwn(rawProduct, 'specifications')
       ),
       updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
     };
@@ -959,32 +1182,101 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     // Product and merchant URLs come from the whole catalogue; the curated
     // 1v1 battles seed from the global top batch and backfill any populated
     // category truncated by the 500-row cap.
-    const [rows, globalProducts] = await Promise.all([
+    const [rawRows, rawGlobalProducts] = await Promise.all([
       getCachedSitemapRows(),
       getCachedMasterProducts({ categorySlug: 'all', limit: 500 }),
     ]);
+    if (!isPlainRecord(rawRows)) {
+      return capSitemapEntries(staticEntries(null), SITEMAP_MAX_TOTAL_URLS);
+    }
+
+    const rawRowProducts = denseArrayItems<unknown>(
+      safeGetOwn(rawRows, 'products')
+    );
+    const rowProducts: SitemapProductRowInput[] = [];
+    for (const rawProduct of rawRowProducts) {
+      if (!isPlainRecord(rawProduct)) continue;
+      const slug = safeGetOwn(rawProduct, 'slug');
+      if (!isValidSitemapProductSlug(slug)) continue;
+      const rawName = safeGetOwn(rawProduct, 'name');
+      const rawModel = safeGetOwn(rawProduct, 'model');
+      const rawCategoryId = safeGetOwn(rawProduct, 'category_id');
+      const rawUpdatedAt = safeGetOwn(rawProduct, 'updated_at');
+      rowProducts.push({
+        slug,
+        name: typeof rawName === 'string' ? rawName : null,
+        model: typeof rawModel === 'string' ? rawModel : null,
+        category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
+        metadata: cleanCategoryHintObject(safeGetOwn(rawProduct, 'metadata')),
+        specifications: cleanCategoryHintObject(
+          safeGetOwn(rawProduct, 'specifications')
+        ),
+        updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
+      });
+    }
+
+    const rawRowMerchants = denseArrayItems<unknown>(
+      safeGetOwn(rawRows, 'merchants')
+    );
+    const rowMerchants: Array<{ id: string; updated_at: string | null }> = [];
+    for (const rawMerchant of rawRowMerchants) {
+      if (!isPlainRecord(rawMerchant)) continue;
+      const id = safeGetOwn(rawMerchant, 'id');
+      if (!isValidSitemapProductSlug(id)) continue;
+      const rawUpdatedAt = safeGetOwn(rawMerchant, 'updated_at');
+      rowMerchants.push({
+        id,
+        updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
+      });
+    }
+
     // RATE_ITEM_MODEL on: versus pairs name Items with the map the product
     // URLs were built from (DOS/Rate#1156, #1275); off: null.
-    const itemSlugs = rows.itemSlugByVariantSlug ?? null;
-    const catSlugById = rows.categorySlugById;
+    const rawItemSlugs = safeGetOwn(rawRows, 'itemSlugByVariantSlug');
+    const itemSlugs = safeIsMap<string, string>(rawItemSlugs)
+      ? rawItemSlugs
+      : null;
+    const rawCatSlugById = safeGetOwn(rawRows, 'categorySlugById');
+    const catSlugById = safeIsMap<string, string>(rawCatSlugById)
+      ? rawCatSlugById
+      : new Map<string, string>();
 
     const variantsByItemSlug = new Map<string, string[]>();
     if (itemSlugs) {
-      for (const [variantSlug, itemSlug] of itemSlugs) {
-        if (!variantSlug || !itemSlug) continue;
-        const list = variantsByItemSlug.get(itemSlug);
-        if (list) list.push(variantSlug);
-        else variantsByItemSlug.set(itemSlug, [variantSlug]);
+      try {
+        for (const [variantSlug, itemSlug] of Map.prototype.entries.call(
+          itemSlugs
+        ) as IterableIterator<[unknown, unknown]>) {
+          if (
+            typeof variantSlug !== 'string' ||
+            typeof itemSlug !== 'string' ||
+            !variantSlug ||
+            !itemSlug
+          ) {
+            continue;
+          }
+          const list = variantsByItemSlug.get(itemSlug);
+          if (list) list.push(variantSlug);
+          else variantsByItemSlug.set(itemSlug, [variantSlug]);
+        }
+      } catch {
+        // Ignore malformed map iterator.
       }
     }
 
     const sitemapCountByCategory = new Map<CanonicalCategorySlug, number>();
-    for (const product of rows.products) {
+    for (const product of rowProducts) {
       const catSlug = getMasterProductCategorySlug(product, catSlugById);
       sitemapCountByCategory.set(
         catSlug,
         (sitemapCountByCategory.get(catSlug) ?? 0) + 1
       );
+    }
+
+    const globalProducts: MasterProduct[] = [];
+    for (const rawProduct of denseArrayItems<unknown>(rawGlobalProducts)) {
+      if (!isPlainRecord(rawProduct)) continue;
+      globalProducts.push(rawProduct as unknown as MasterProduct);
     }
 
     const fetchedCountByCategory = new Map<CanonicalCategorySlug, number>();
@@ -1015,26 +1307,45 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         starvedCategories.map((cat, index) => ({ cat, index })),
         SITEMAP_BACKFILL_CONCURRENCY,
         async ({ cat, index }) => {
-          extraCategoryBatches[index] = await getCachedMasterProducts({
+          const fetched = await getCachedMasterProducts({
             categorySlug: cat,
             sort: 'rating_desc',
             limit: SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT,
           }).catch(() => []);
+          const cleanBatch: MasterProduct[] = [];
+          for (const item of denseArrayItems<unknown>(fetched)) {
+            if (isPlainRecord(item)) {
+              cleanBatch.push(item as unknown as MasterProduct);
+            }
+          }
+          extraCategoryBatches[index] = cleanBatch;
         }
       );
     }
 
     const candidateProducts: MasterProduct[] = [];
     const seenCandidateKeys = new Set<string>();
-    for (const product of [...globalProducts, ...extraCategoryBatches.flat()]) {
-      const dedupeKey = product.id || product.slug;
-      if (!dedupeKey || seenCandidateKeys.has(dedupeKey)) continue;
-      seenCandidateKeys.add(dedupeKey);
-      candidateProducts.push(product);
+    const allCandidateBatches: readonly MasterProduct[][] = [
+      globalProducts,
+      ...extraCategoryBatches,
+    ];
+    for (const batch of allCandidateBatches) {
+      for (const product of batch) {
+        if (!isPlainRecord(product)) continue;
+        const rawId = safeGetOwn(product, 'id');
+        const rawSlug = safeGetOwn(product, 'slug');
+        const dedupeKey =
+          (typeof rawId === 'string' && rawId) ||
+          (typeof rawSlug === 'string' && rawSlug) ||
+          '';
+        if (!dedupeKey || seenCandidateKeys.has(dedupeKey)) continue;
+        seenCandidateKeys.add(dedupeKey);
+        candidateProducts.push(product);
+      }
     }
 
     const dates = buildSitemapLastModified(
-      rows.products.map((product) => ({
+      rowProducts.map((product) => ({
         slug: product.slug,
         fallbackSlugs: variantsByItemSlug.get(product.slug),
         categorySlug: getMasterProductCategorySlug(product, catSlugById),
@@ -1043,7 +1354,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     );
 
     const productEntries = buildSitemapProductEntries({
-      products: rows.products,
+      products: rowProducts,
       categorySlugById: catSlugById,
       variantsByItemSlug,
       candidateProducts,
@@ -1051,7 +1362,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       baseUrl,
     });
 
-    const merchantEntries: MetadataRoute.Sitemap = rows.merchants.map(
+    const merchantEntries: MetadataRoute.Sitemap = rowMerchants.map(
       (merchant) => {
         const lastModified = rowLastModified(merchant.updated_at);
         return {
@@ -1064,7 +1375,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     );
 
     // A reduce, not a spread: one argument per merchant could overflow the stack.
-    const latestMerchant = rows.merchants.reduce<Date | undefined>(
+    const latestMerchant = rowMerchants.reduce<Date | undefined>(
       (acc, merchant) => newestOf(acc, rowLastModified(merchant.updated_at)),
       undefined
     );

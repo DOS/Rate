@@ -10,66 +10,295 @@ const log = createLogger('csp');
 const MAX_REPORT_BYTES = 16 * 1024;
 // The body types a browser sends a violation report as; any other type is not one, and the
 // endpoint answers before it reads the body. No type at all is read as before.
-const REPORT_CONTENT_TYPES = [
+const REPORT_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'application/csp-report',
   'application/reports+json',
   'application/json',
-];
+]);
 // One log line per distinct violation per window and instance, at most this many
 // distinct ones: an endpoint anyone can post to must not flood the logs.
 const DEDUPE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_DISTINCT = 200;
+const MAX_JSON_DEPTH = 6;
+const MAX_JSON_KEYS = 64;
+const MAX_JSON_ARRAY_ITEMS = 64;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTENT_LENGTH_RE = /^\d+$/;
+const DIRECTIVE_RE = /^[a-z-]+$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const seen = new Map<string, number>();
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number.parseInt(key, 10);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function denseArrayItems<T>(
+  input: unknown,
+  maxItems: number = MAX_JSON_ARRAY_ITEMS
+): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(input)) return out;
+  const len = safeArrayLength(input);
+  if (len === 0) return out;
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(input);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const k = ownKeys[i];
+    if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+      appendItem(indices, Number.parseInt(k, 10));
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
+  for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) continue;
+    let entry: unknown;
+    try {
+      entry = input[idx];
+    } catch {
+      continue;
+    }
+    if (entry !== undefined) {
+      appendItem(out, entry as T);
+    }
+  }
+  return out;
+}
+
+function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
+}
+
+function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_JSON_DEPTH) return undefined;
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return sanitizeLoneSurrogates(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : undefined;
+  }
+  if (typeof value === 'boolean') return value;
+
+  if (safeIsArray(value)) {
+    const dense = denseArrayItems<unknown>(value, MAX_JSON_ARRAY_ITEMS);
+    const out: unknown[] = [];
+    for (let i = 0; i < dense.length; i += 1) {
+      appendItem(out, sanitizeJsonValue(dense[i], depth + 1));
+    }
+    return out;
+  }
+
+  if (isPlainRecord(value)) {
+    const keys = safeOwnRecordKeys(value);
+    const out: Record<string, unknown> = {};
+    const limit = Math.min(keys.length, MAX_JSON_KEYS);
+    for (let i = 0; i < limit; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      let prop: unknown;
+      try {
+        if (!Object.hasOwn(value, key)) continue;
+        prop = value[key];
+      } catch {
+        continue;
+      }
+      if (prop === undefined) continue;
+      setOwnProperty(out, cleanKey, sanitizeJsonValue(prop, depth + 1));
+    }
+    return out;
+  }
+
+  return undefined;
+}
+
+function safeRequestHeaders(request: Request): Headers {
+  try {
+    const headers = request.headers;
+    if (headers && typeof headers.get === 'function') {
+      return headers;
+    }
+  } catch {
+    // Fall back to empty headers for malformed/revoked request objects.
+  }
+  return new Headers();
+}
 
 /** The body as text, or null once it passes `limit` bytes (stops reading there). */
 async function readCapped(
   request: Request,
   limit: number
 ): Promise<string | null> {
-  const declared = Number(request.headers.get('content-length') ?? 0);
-  if (Number.isFinite(declared) && declared > limit) return null;
-  if (!request.body) return '';
-  const reader = request.body.getReader();
+  const headers = safeRequestHeaders(request);
+  let rawLength: string | null = null;
+  try {
+    rawLength = headers.get('content-length');
+  } catch {
+    rawLength = null;
+  }
+  if (typeof rawLength === 'string') {
+    const cleanLen = sanitizeLoneSurrogates(rawLength).trim();
+    if (CONTENT_LENGTH_RE.test(cleanLen)) {
+      const declared = Number.parseInt(cleanLen, 10);
+      if (Number.isSafeInteger(declared) && declared > limit) return null;
+    }
+  }
+  let body: ReadableStream<Uint8Array> | null = null;
+  try {
+    body = request.body;
+  } catch {
+    return null;
+  }
+  if (!body || typeof body.getReader !== 'function') return '';
+  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || typeof value.byteLength !== 'number') continue;
+      const chunkLen = value.byteLength;
+      if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      size += chunkLen;
+      if (size > limit) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      appendItem(chunks, value);
     }
-    chunks.push(value);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released.
+    }
   }
   const all = new Uint8Array(size);
   let at = 0;
-  for (const c of chunks) {
+  for (let i = 0; i < chunks.length; i += 1) {
+    const c = chunks[i];
+    if (!c) continue;
     all.set(c, at);
     at += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return sanitizeLoneSurrogates(new TextDecoder().decode(all));
 }
 
 /** True the first time a key is seen in the window, while the table has room. */
 function firstInWindow(key: string, now: number): boolean {
+  const safeNow = Number.isFinite(now) ? normalizeZero(now) : Date.now();
   const last = seen.get(key);
-  if (last !== undefined && now - last < DEDUPE_WINDOW_MS) return false;
+  if (last !== undefined && safeNow - last < DEDUPE_WINDOW_MS) return false;
   if (last === undefined && seen.size >= MAX_DISTINCT) {
     for (const [k, t] of seen) {
-      if (now - t >= DEDUPE_WINDOW_MS) seen.delete(k);
+      if (safeNow - t >= DEDUPE_WINDOW_MS) seen.delete(k);
     }
     if (seen.size >= MAX_DISTINCT) return false;
   }
-  seen.set(key, now);
+  seen.set(key, safeNow);
   return true;
 }
 
 /** True for a body type a browser reports violations with, or none at all. */
 function isReportContentType(header: string | null): boolean {
   if (!header) return true;
-  const type = header.split(';')[0]!.trim().toLowerCase();
-  return REPORT_CONTENT_TYPES.includes(type);
+  const clean = sanitizeLoneSurrogates(header);
+  const semi = clean.indexOf(';');
+  const type = (semi === -1 ? clean : clean.slice(0, semi))
+    .trim()
+    .toLowerCase();
+  return REPORT_CONTENT_TYPES.has(type);
 }
 
 const NO_STORE_HEADERS: Record<string, string> = {
@@ -91,7 +320,8 @@ function noContentResponse(): NextResponse {
  */
 export async function POST(request: Request) {
   try {
-    if (!isReportContentType(request.headers.get('content-type'))) {
+    const headers = safeRequestHeaders(request);
+    if (!isReportContentType(headers.get('content-type'))) {
       return noContentResponse();
     }
     const text = await readCapped(request, MAX_REPORT_BYTES);
@@ -102,26 +332,44 @@ export async function POST(request: Request) {
     } catch {
       return noContentResponse();
     }
-    const violations = parseCspViolations(parsed);
+    const sanitized = sanitizeJsonValue(parsed);
+    const violations = denseArrayItems(
+      parseCspViolations(sanitized),
+      MAX_JSON_ARRAY_ITEMS
+    );
     if (violations.length === 0) return noContentResponse();
-    const url = new URL(request.url);
+    const url = new URL(sanitizeLoneSurrogates(request.url));
     const origin = url.origin;
     // Which report-only policy sent it: the measured inline-script one and the cached-page one
     // tag their report endpoints; any other value, or none, is the strict nonce policy
     // (DOS/Rate#1323, #1348).
-    const tag = url.searchParams.get('policy');
+    const rawTag = url.searchParams.get('policy');
+    const tag =
+      typeof rawTag === 'string' ? sanitizeLoneSurrogates(rawTag) : '';
     const policy =
       tag === CSP_INLINE_POLICY_TAG || tag === CSP_CACHED_POLICY_TAG
         ? tag
         : 'strict';
     const now = Date.now();
-    for (const { directive, page, blocked, source, line } of violations) {
-      if (!/^[a-z-]+$/.test(directive) || !page?.startsWith(`${origin}/`)) {
+    for (let i = 0; i < violations.length; i += 1) {
+      const violation = violations[i];
+      if (!isPlainRecord(violation)) continue;
+      const directive = violation.directive;
+      const page = violation.page;
+      const blocked = violation.blocked;
+      const source = violation.source;
+      const line = violation.line;
+      if (
+        typeof directive !== 'string' ||
+        !DIRECTIVE_RE.test(directive) ||
+        typeof page !== 'string' ||
+        !page.startsWith(`${origin}/`)
+      ) {
         continue;
       }
       if (
         firstInWindow(
-          `${policy}|${directive}|${blocked}|${page}|${source}`,
+          `${policy}|${directive}|${typeof blocked === 'string' ? blocked : ''}|${page}|${typeof source === 'string' ? source : ''}`,
           now
         )
       ) {

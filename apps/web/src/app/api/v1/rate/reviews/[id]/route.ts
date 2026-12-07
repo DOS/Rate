@@ -36,6 +36,218 @@ const log = createLogger('api.reviews.item');
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const MAX_BODY_DEPTH = 8;
+const MAX_BODY_KEYS = 200;
+const MAX_BODY_ARRAY_ITEMS = 500;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeHasOwn(obj: Record<string, unknown>, key: string): boolean {
+  if (UNSAFE_KEYS.has(key)) return false;
+  try {
+    return Object.hasOwn(obj, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number.parseInt(key, 10);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_BODY_DEPTH) return undefined;
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return sanitizeLoneSurrogates(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : value;
+  }
+  if (typeof value === 'boolean') return value;
+
+  if (safeIsArray(value)) {
+    const len = safeArrayLength(value);
+    const out: unknown[] = [];
+    if (len === 0) return out;
+    let ownKeys: string[];
+    try {
+      ownKeys = Object.getOwnPropertyNames(value);
+    } catch {
+      return out;
+    }
+    const indices: number[] = [];
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const k = ownKeys[i];
+      if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+        appendItem(indices, Number.parseInt(k, 10));
+      }
+    }
+    indices.sort((a, b) => a - b);
+    const limit = Math.min(indices.length, MAX_BODY_ARRAY_ITEMS);
+    for (let i = 0; i < limit; i += 1) {
+      const idx = indices[i];
+      if (idx === undefined) continue;
+      let entry: unknown;
+      try {
+        entry = value[idx];
+      } catch {
+        continue;
+      }
+      appendItem(out, sanitizeJsonValue(entry, depth + 1));
+    }
+    return out;
+  }
+
+  if (isPlainRecord(value)) {
+    const keys = safeOwnRecordKeys(value);
+    const out: Record<string, unknown> = {};
+    const limit = Math.min(keys.length, MAX_BODY_KEYS);
+    for (let i = 0; i < limit; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (UNSAFE_KEYS.has(cleanKey)) continue;
+      let prop: unknown;
+      try {
+        prop = value[key];
+      } catch {
+        continue;
+      }
+      if (prop === undefined) continue;
+      setOwnProperty(out, cleanKey, sanitizeJsonValue(prop, depth + 1));
+    }
+    return out;
+  }
+
+  return undefined;
+}
+
+function safeErrorField(err: unknown, key: string): string | undefined {
+  if (err === null || typeof err !== 'object') return undefined;
+  try {
+    if (!Object.hasOwn(err, key)) return undefined;
+    const val = (err as Record<string, unknown>)[key];
+    return typeof val === 'string' ? sanitizeLoneSurrogates(val) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveRouteIdParam(
+  paramsPromise: Promise<{ id: string }> | undefined | null
+): Promise<string | null> {
+  if (!paramsPromise) return null;
+  let resolved: unknown;
+  try {
+    resolved = await paramsPromise;
+  } catch {
+    return null;
+  }
+  if (!isPlainRecord(resolved)) return null;
+  return parseUuidParam(safeGetOwn(resolved, 'id'));
+}
 
 const REVIEW_ITEM_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -75,14 +287,17 @@ const PatchReviewV2Schema = z.object({
   variation: z.string().max(200).nullable().optional(),
   comment: z
     .string()
-    .transform(stripControls)
+    .transform((s) => sanitizeLoneSurrogates(stripControls(s)))
     .pipe(z.string().max(3000, 'Nội dung đánh giá dài tối đa 3.000 ký tự.'))
     .nullable()
     .optional(),
   criteriaRatings: z
     .record(z.string().max(40), z.number().finite().nullable())
-    .refine((r) => Object.keys(r).length <= 32),
-  verdict: z.string().max(1200).transform(oneLine),
+    .refine((r) => isPlainRecord(r) && safeOwnRecordKeys(r).length <= 32),
+  verdict: z
+    .string()
+    .max(1200)
+    .transform((s) => sanitizeLoneSurrogates(oneLine(s))),
   pros: V2Lines,
   cons: V2Lines,
   criterionPoints: z
@@ -90,7 +305,7 @@ const PatchReviewV2Schema = z.object({
       z.string().max(40),
       z.object({ pros: V2Lines.optional(), cons: V2Lines.optional() })
     )
-    .refine((r) => Object.keys(r).length <= 32)
+    .refine((r) => isPlainRecord(r) && safeOwnRecordKeys(r).length <= 32)
     .nullable()
     .optional(),
 });
@@ -104,7 +319,7 @@ const PatchReviewV1Schema = z.object({
   ratingStar: z.coerce.number().int().min(1).max(5),
   comment: z
     .string()
-    .transform(stripControls)
+    .transform((s) => sanitizeLoneSurrogates(stripControls(s)))
     .pipe(
       z.string().max(3000, 'Nội dung đánh giá có độ dài tối đa 3.000 ký tự.')
     )
@@ -113,15 +328,15 @@ const PatchReviewV1Schema = z.object({
   variation: z.string().max(200).nullable().optional(),
   criteriaRatings: z
     .record(z.string().max(40), z.unknown())
-    .refine((r) => Object.keys(r).length <= 32)
+    .refine((r) => isPlainRecord(r) && safeOwnRecordKeys(r).length <= 32)
     .optional(),
 });
 
 function parseUuidParam(rawId: unknown): string | null {
   const cleaned =
     typeof rawId === 'string'
-      ? rawId
-          .replace(/\p{Cc}+/gu, '')
+      ? sanitizeLoneSurrogates(rawId)
+          .replace(CONTROL_CHARS_GLOBAL_RE, '')
           .trim()
           .toLowerCase()
       : '';
@@ -129,16 +344,15 @@ function parseUuidParam(rawId: unknown): string | null {
 }
 
 function isV2EditPayload(rawBody: unknown): boolean {
-  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+  if (!isPlainRecord(rawBody)) {
     return false;
   }
-  const obj = rawBody as Record<string, unknown>;
   return (
-    obj.formVersion === REVIEW_FORM_VERSION ||
-    'verdict' in obj ||
-    'pros' in obj ||
-    'cons' in obj ||
-    'criterionPoints' in obj
+    safeGetOwn(rawBody, 'formVersion') === REVIEW_FORM_VERSION ||
+    safeHasOwn(rawBody, 'verdict') ||
+    safeHasOwn(rawBody, 'pros') ||
+    safeHasOwn(rawBody, 'cons') ||
+    safeHasOwn(rawBody, 'criterionPoints')
   );
 }
 
@@ -156,10 +370,9 @@ export async function OPTIONS() {
  */
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  context: { params: Promise<{ id: string }> }
 ) {
-  const { id: rawReviewId } = await params;
-  const reviewId = parseUuidParam(rawReviewId);
+  const reviewId = await resolveRouteIdParam(context?.params);
   if (!reviewId) {
     return NextResponse.json(
       {
@@ -176,8 +389,8 @@ export async function PATCH(
     if (bodyRead.tooLarge) {
       return payloadTooLargeResponse(REVIEW_ITEM_CORS_HEADERS);
     }
-    const rawBody = bodyRead.value;
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    const rawBody = sanitizeJsonValue(bodyRead.value);
+    if (!isPlainRecord(rawBody)) {
       return NextResponse.json(
         {
           ok: false,
@@ -213,8 +426,9 @@ export async function PATCH(
       >;
     } | null = null;
     let legacyCriteria: Record<string, number> = {};
+    const isV2Payload = isV2EditPayload(rawBody);
 
-    if (isV2EditPayload(rawBody)) {
+    if (isV2Payload) {
       const parsed = PatchReviewV2Schema.safeParse(rawBody);
       if (!parsed.success) {
         return NextResponse.json(
@@ -229,6 +443,10 @@ export async function PATCH(
         );
       }
       const body = parsed.data;
+      const hasCriterionPoints =
+        body.criterionPoints != null &&
+        isPlainRecord(body.criterionPoints) &&
+        safeOwnRecordKeys(body.criterionPoints).length > 0;
       if (body.masterProductId) {
         const { published, category: categorySlug } =
           await getCachedPublishedMasterProductCategory(body.masterProductId);
@@ -245,11 +463,9 @@ export async function PATCH(
             verdict: body.verdict,
             pros: body.pros,
             cons: body.cons,
-            criterionPoints:
-              body.criterionPoints &&
-              Object.keys(body.criterionPoints).length > 0
-                ? body.criterionPoints
-                : undefined,
+            criterionPoints: hasCriterionPoints
+              ? (body.criterionPoints ?? undefined)
+              : undefined,
             comment: body.comment ?? undefined,
             variation: body.variation ?? undefined,
           });
@@ -283,7 +499,7 @@ export async function PATCH(
         pros: body.pros,
         cons: body.cons,
         hasExplicitCriterionPoints: body.criterionPoints !== undefined,
-        ...(body.criterionPoints && Object.keys(body.criterionPoints).length > 0
+        ...(hasCriterionPoints && body.criterionPoints
           ? { criterionPoints: body.criterionPoints }
           : {}),
       };
@@ -318,7 +534,7 @@ export async function PATCH(
       legacyCriteria = sanitizeLegacyCriteria(body.criteriaRatings);
       editInput = {
         mode: 'v1',
-        ratingStar: body.ratingStar,
+        ratingStar: normalizeZero(body.ratingStar),
         ...(body.criteriaRatings !== undefined
           ? { criteriaRatings: legacyCriteria }
           : {}),
@@ -346,10 +562,10 @@ export async function PATCH(
         );
       }
       const field =
-        rpcError.code === '22023'
-          ? reviewV2FieldFromRpcDetail(rpcError.details)
+        safeErrorField(rpcError, 'code') === '22023'
+          ? reviewV2FieldFromRpcDetail(safeErrorField(rpcError, 'details'))
           : null;
-      if (field && isV2EditPayload(rawBody)) {
+      if (field && isV2Payload) {
         log.warn('edit_community_review rejected a field', { field });
         return NextResponse.json(
           {
@@ -376,8 +592,8 @@ export async function PATCH(
         );
       }
       log.error('edit_community_review failed', {
-        code: rpcError.code,
-        message: rpcError.message,
+        code: safeErrorField(rpcError, 'code'),
+        message: safeErrorField(rpcError, 'message'),
       });
       return NextResponse.json(
         {
@@ -389,12 +605,7 @@ export async function PATCH(
       );
     }
 
-    if (
-      !rpcData ||
-      typeof rpcData !== 'object' ||
-      Array.isArray(rpcData) ||
-      !('id' in rpcData)
-    ) {
+    if (!isPlainRecord(rpcData) || !safeHasOwn(rpcData, 'id')) {
       log.error('edit_community_review returned invalid payload');
       return NextResponse.json(
         {
@@ -406,9 +617,8 @@ export async function PATCH(
       );
     }
 
-    const record = rpcData as Record<string, unknown>;
-    const masterId = parseUuidParam(record.master_product_id);
-    const itemId = parseUuidParam(record.item_id);
+    const masterId = parseUuidParam(safeGetOwn(rpcData, 'master_product_id'));
+    const itemId = parseUuidParam(safeGetOwn(rpcData, 'item_id'));
     if (masterId || itemId) {
       await revalidateSubmittedReview(
         auth.rateClient,
@@ -419,7 +629,7 @@ export async function PATCH(
       );
     }
 
-    const review = buildReviewItemFromMutationRecord(record, {
+    const review = buildReviewItemFromMutationRecord(rpcData, {
       ...(v2Context
         ? {
             isV2: true,
@@ -444,7 +654,7 @@ export async function PATCH(
     return jsonApiError(
       500,
       'Failed to edit review',
-      err,
+      safeIsError(err) ? err : undefined,
       REVIEW_ITEM_CORS_HEADERS
     );
   }
@@ -457,10 +667,9 @@ export async function PATCH(
  */
 export async function DELETE(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  context: { params: Promise<{ id: string }> }
 ) {
-  const { id: rawReviewId } = await params;
-  const reviewId = parseUuidParam(rawReviewId);
+  const reviewId = await resolveRouteIdParam(context?.params);
   if (!reviewId) {
     return NextResponse.json(
       {
@@ -519,8 +728,8 @@ export async function DELETE(
         );
       }
       log.error('delete_community_review failed', {
-        code: rpcError.code,
-        message: rpcError.message,
+        code: safeErrorField(rpcError, 'code'),
+        message: safeErrorField(rpcError, 'message'),
       });
       return NextResponse.json(
         {
@@ -532,12 +741,13 @@ export async function DELETE(
       );
     }
 
-    const record =
-      rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)
-        ? (rpcData as Record<string, unknown>)
-        : {};
-    const masterId = parseUuidParam(record.master_product_id);
-    const itemId = parseUuidParam(record.item_id);
+    const record = isPlainRecord(rpcData) ? rpcData : null;
+    const masterId = record
+      ? parseUuidParam(safeGetOwn(record, 'master_product_id'))
+      : null;
+    const itemId = record
+      ? parseUuidParam(safeGetOwn(record, 'item_id'))
+      : null;
     if (masterId || itemId) {
       await revalidateSubmittedReview(
         auth.rateClient,
@@ -562,7 +772,7 @@ export async function DELETE(
     return jsonApiError(
       500,
       'Failed to delete review',
-      err,
+      safeIsError(err) ? err : undefined,
       REVIEW_ITEM_CORS_HEADERS
     );
   }

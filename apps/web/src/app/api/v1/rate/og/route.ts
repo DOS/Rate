@@ -75,6 +75,191 @@ import {
 
 export const runtime = 'nodejs';
 
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LEADING_SLASHES_RE = /^\/+/;
+const COMPARE_PREFIX_RE = /^\/compare\//;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsMap(value: unknown): value is Map<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsItemModelUnavailableError(value: unknown): boolean {
+  try {
+    return value instanceof ItemModelUnavailableError;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsRateLimiter(
+  value: unknown
+): value is BoundedSlidingWindowRateLimiter {
+  try {
+    return value instanceof BoundedSlidingWindowRateLimiter;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(value)) return out;
+  const len = safeArrayLength(value);
+  if (len === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+      appendItem(indices, idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit =
+    typeof maxItems === 'number' &&
+    Number.isSafeInteger(maxItems) &&
+    maxItems >= 0
+      ? maxItems
+      : indices.length;
+  for (let i = 0; i < indices.length && out.length < limit; i += 1) {
+    try {
+      appendItem(out, value[indices[i]!] as T);
+    } catch {
+      // Skip throwing element getters.
+    }
+  }
+  return out;
+}
+
+function readOwnProperty(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    if (!Object.hasOwn(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeFiniteNumber(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return normalizeZero(value);
+}
+
+function safeNonNegativeInt(value: unknown): number {
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim().length > 0
+        ? Number(value)
+        : 0;
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return normalizeZero(Math.floor(num));
+}
+
+function sanitizePlainRecord(raw: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!isPlainRecord(raw)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      setOwnProperty(out, key, raw[key]);
+    } catch {
+      // Skip throwing getters.
+    }
+  }
+  return out;
+}
+
 export const ogTruthCardRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
   maxRequests: 60,
@@ -104,12 +289,28 @@ function pickDefaultItemVariant(
   variants: readonly RateItemVariant[],
   defaultId: string | null | undefined
 ): RateItemVariant | undefined {
-  return (
-    variants.find((v) => v.id === defaultId && v.min_price > 0) ??
-    variants.find((v) => v.min_price > 0) ??
-    variants.find((v) => v.id === defaultId) ??
-    variants[0]
-  );
+  const dense = collectDenseArrayItems<RateItemVariant>(variants);
+  let defaultWithPrice: RateItemVariant | undefined;
+  let firstWithPrice: RateItemVariant | undefined;
+  let defaultAny: RateItemVariant | undefined;
+  for (let i = 0; i < dense.length; i += 1) {
+    const v = dense[i];
+    if (!v || !isPlainRecord(v)) continue;
+    const minPrice = safeFiniteNumber(readOwnProperty(v, 'min_price'), 0);
+    const id = readOwnProperty(v, 'id');
+    const isDefault =
+      defaultId !== null && defaultId !== undefined && id === defaultId;
+    if (isDefault && minPrice > 0 && !defaultWithPrice) {
+      defaultWithPrice = v;
+    }
+    if (minPrice > 0 && !firstWithPrice) {
+      firstWithPrice = v;
+    }
+    if (isDefault && !defaultAny) {
+      defaultAny = v;
+    }
+  }
+  return defaultWithPrice ?? firstWithPrice ?? defaultAny ?? dense[0];
 }
 
 /** Each size's product and offers from the 180 s caches the Item page shares. */
@@ -124,7 +325,17 @@ export async function defaultResolveProductTruthCard(
   variantKey?: string | null,
   locale?: string | null
 ): Promise<ProductTruthCardData | null> {
-  const lowerSlug = slug.toLowerCase();
+  const cleanSlug =
+    typeof slug === 'string' ? sanitizeLoneSurrogates(slug) : '';
+  if (!cleanSlug) return null;
+  const cleanVariantKey =
+    typeof variantKey === 'string'
+      ? sanitizeLoneSurrogates(variantKey)
+      : variantKey;
+  const cleanLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : locale;
+
+  const lowerSlug = cleanSlug.toLowerCase();
   let displaySlug = lowerSlug;
   let displayNameOverride: string | null = null;
   let itemGroupStats: {
@@ -136,23 +347,32 @@ export async function defaultResolveProductTruthCard(
   let resolvedViaItemModel = false;
 
   try {
-    const exactRes = await getCachedCatalogSlugResolution(slug);
+    const exactRes = await getCachedCatalogSlugResolution(cleanSlug);
     const resolution =
       exactRes ??
-      (slug !== lowerSlug
+      (cleanSlug !== lowerSlug
         ? await getCachedCatalogSlugResolution(lowerSlug)
         : null);
     if (resolution?.kind === 'item') {
       resolvedViaItemModel = true;
-      const variants = await getCachedItemVariants(resolution.item);
-      if (variantKey) {
-        const explicitVar = variants.find((v) => v.variant_key === variantKey);
+      const variants = collectDenseArrayItems<RateItemVariant>(
+        await getCachedItemVariants(resolution.item)
+      );
+      if (cleanVariantKey) {
+        let explicitVar: RateItemVariant | undefined;
+        for (let i = 0; i < variants.length; i += 1) {
+          const v = variants[i];
+          if (v && readOwnProperty(v, 'variant_key') === cleanVariantKey) {
+            explicitVar = v;
+            break;
+          }
+        }
         if (!explicitVar) {
           return null;
         }
         product = await getCachedMasterProductBySlug(explicitVar.slug);
         if (product) {
-          displaySlug = product.slug;
+          displaySlug = sanitizeLoneSurrogates(product.slug);
         }
       } else {
         const picked = pickDefaultItemVariant(
@@ -162,8 +382,10 @@ export async function defaultResolveProductTruthCard(
         if (picked) {
           product = await getCachedMasterProductBySlug(picked.slug);
           if (product) {
-            displaySlug = resolution.item.slug;
-            displayNameOverride = resolution.item.name || null;
+            displaySlug = sanitizeLoneSurrogates(resolution.item.slug);
+            displayNameOverride = resolution.item.name
+              ? sanitizeLoneSurrogates(resolution.item.name)
+              : null;
             if (variants.length > 1) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
@@ -177,9 +399,11 @@ export async function defaultResolveProductTruthCard(
       resolvedViaItemModel = true;
       product = await getCachedMasterProductBySlug(resolution.variant.slug);
       if (product) {
-        displaySlug = resolution.variant.slug;
+        displaySlug = sanitizeLoneSurrogates(resolution.variant.slug);
       } else {
-        const variants = await getCachedItemVariants(resolution.item);
+        const variants = collectDenseArrayItems<RateItemVariant>(
+          await getCachedItemVariants(resolution.item)
+        );
         const fallbackVar = pickDefaultItemVariant(
           variants,
           resolution.item.default_variant_id
@@ -187,8 +411,12 @@ export async function defaultResolveProductTruthCard(
         if (fallbackVar) {
           product = await getCachedMasterProductBySlug(fallbackVar.slug);
           if (product) {
-            displaySlug = resolution.item.slug || product.slug;
-            displayNameOverride = resolution.item.name || null;
+            displaySlug = sanitizeLoneSurrogates(
+              resolution.item.slug || product.slug
+            );
+            displayNameOverride = resolution.item.name
+              ? sanitizeLoneSurrogates(resolution.item.name)
+              : null;
             if (variants.length > 1) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
@@ -200,18 +428,18 @@ export async function defaultResolveProductTruthCard(
       }
     }
   } catch (err) {
-    if (!(err instanceof ItemModelUnavailableError)) {
+    if (!safeIsItemModelUnavailableError(err)) {
       throw err;
     }
   }
 
   if (!resolvedViaItemModel) {
-    if (variantKey) {
+    if (cleanVariantKey) {
       return null;
     }
-    product = await getCachedMasterProductBySlug(slug);
+    product = await getCachedMasterProductBySlug(cleanSlug);
     if (product) {
-      displaySlug = product.slug;
+      displaySlug = sanitizeLoneSurrogates(product.slug);
     }
   }
 
@@ -228,7 +456,7 @@ export async function defaultResolveProductTruthCard(
 
   const href = getMasterProductHref(product, categorySlugById);
   const categoryPath = href.split('/').slice(0, 2).join('/') || '/smartphones';
-  const productCategorySlug = categoryPath.replace(/^\/+/, '');
+  const productCategorySlug = categoryPath.replace(LEADING_SLASHES_RE, '');
   const entityType = resolveOgEntityType(
     product.entity_type,
     productCategorySlug
@@ -237,16 +465,23 @@ export async function defaultResolveProductTruthCard(
     productCategorySlug,
     entityType
   );
-  const offers = isNonRetail
+  const rawOffers = isNonRetail
     ? []
     : await getCachedMasterProductOffers(product.id);
+  const offers = collectDenseArrayItems<(typeof rawOffers)[number]>(rawOffers);
 
   // Without offers last observed longer ago than their platform's threshold
   // (DOS/Rate#2531), for a single product and for each size of an Item group
   // (#2599).
   const marketStats =
     itemGroupStats ?? freshMarketStats(productMarketStats(product), offers);
-  const inStockOffers = offers.filter((o) => isOfferCurrent(o));
+  const inStockOffers: typeof offers = [];
+  for (let i = 0; i < offers.length; i += 1) {
+    const offer = offers[i];
+    if (offer && isOfferCurrent(offer)) {
+      appendItem(inStockOffers, offer);
+    }
+  }
   const radarSignal = isNonRetail
     ? EMPTY_RADAR_SIGNAL
     : computeProductRadarSignal(product, inStockOffers);
@@ -254,18 +489,10 @@ export async function defaultResolveProductTruthCard(
   const userScore5 = resolveCompareEffectiveUserRating(product);
   const expertScore10 = resolveCompareExpertRating10(product);
   const authenticReviews = resolveMasterAuthenticReviewsCount(product);
-  const rawFilteredCount =
-    filteredCounts instanceof Map
-      ? filteredCounts.get(product.id)
-      : filteredCounts &&
-          typeof filteredCounts === 'object' &&
-          Object.hasOwn(filteredCounts, product.id)
-        ? (filteredCounts as Record<string, number>)[product.id]
-        : 0;
-  const filteredReviews = Math.max(
-    0,
-    Math.floor(Number(rawFilteredCount ?? 0) || 0)
-  );
+  const rawFilteredCount = safeIsMap(filteredCounts)
+    ? filteredCounts.get(product.id)
+    : readOwnProperty(filteredCounts, product.id);
+  const filteredReviews = safeNonNegativeInt(rawFilteredCount);
 
   const radarKind =
     radarSignal.verdict === 'genuine_deal'
@@ -282,36 +509,47 @@ export async function defaultResolveProductTruthCard(
     offers,
   });
 
-  const cardName = formatProductDisplayTitle(
-    { ...product, name: displayNameOverride || product.name },
-    locale,
-    { categorySlug: productCategorySlug }
+  const cardName = sanitizeLoneSurrogates(
+    formatProductDisplayTitle(
+      { ...product, name: displayNameOverride || product.name },
+      cleanLocale,
+      { categorySlug: productCategorySlug }
+    )
   );
+  const safeBrand =
+    typeof product.brand === 'string'
+      ? sanitizeLoneSurrogates(product.brand)
+      : product.brand;
 
   return {
     type: 'product',
     slug: displaySlug,
-    categoryPath,
+    categoryPath: sanitizeLoneSurrogates(categoryPath),
     entityType,
     currency,
     name: cardName,
-    brand: product.brand,
+    brand: safeBrand,
     locationLabel: await lazyPlaceLocationLabel(
       product,
       entityType,
       cardName,
-      locale
+      cleanLocale
     ),
-    minPriceVnd: isNonRetail ? 0 : marketStats.minPrice,
-    maxPriceVnd: isNonRetail ? 0 : marketStats.maxPrice,
-    sellerCount: isNonRetail ? 0 : marketStats.sellerCount,
-    userScore5,
+    minPriceVnd: isNonRetail ? 0 : safeFiniteNumber(marketStats.minPrice, 0),
+    maxPriceVnd: isNonRetail ? 0 : safeFiniteNumber(marketStats.maxPrice, 0),
+    sellerCount: isNonRetail ? 0 : safeNonNegativeInt(marketStats.sellerCount),
+    userScore5:
+      typeof userScore5 === 'number' && Number.isFinite(userScore5)
+        ? normalizeZero(userScore5)
+        : userScore5,
     expertScore10,
     authenticReviews,
     filteredReviews,
     radarKind: isNonRetail ? 'verified' : radarKind,
-    savingsPct: isNonRetail ? 0 : radarSignal.savingsPct,
-    fakeMarkupPct: isNonRetail ? 0 : radarSignal.fakeMarkupPct,
+    savingsPct: isNonRetail ? 0 : safeFiniteNumber(radarSignal.savingsPct, 0),
+    fakeMarkupPct: isNonRetail
+      ? 0
+      : safeFiniteNumber(radarSignal.fakeMarkupPct, 0),
     hasFakeSaleTrap: isNonRetail ? false : radarSignal.fakeSaleTrap !== null,
   };
 }
@@ -320,23 +558,34 @@ function resolveMasterAuthenticReviewsCount(product: {
   authentic_review_count?: number | null;
   total_reviews?: number | null;
 }): number {
-  return Math.max(
-    0,
-    Math.floor(
-      Number(product.authentic_review_count ?? product.total_reviews ?? 0) || 0
-    )
-  );
+  const authentic = readOwnProperty(product, 'authentic_review_count');
+  const total = readOwnProperty(product, 'total_reviews');
+  return safeNonNegativeInt(authentic ?? total ?? 0);
 }
 
 export async function defaultResolveVersusTruthCard(
   pair: readonly [string, string],
   locale?: string | null
 ): Promise<VersusTruthCardData | null> {
-  let effectivePlan = await resolveVersusPlan(pair[0], pair[1]);
+  const densePair = collectDenseArrayItems<string>(pair, 2);
+  if (
+    densePair.length < 2 ||
+    typeof densePair[0] !== 'string' ||
+    typeof densePair[1] !== 'string'
+  ) {
+    return null;
+  }
+  const cleanPairA = sanitizeLoneSurrogates(densePair[0]);
+  const cleanPairB = sanitizeLoneSurrogates(densePair[1]);
+  if (!cleanPairA || !cleanPairB) return null;
+  const cleanLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : locale;
+
+  let effectivePlan = await resolveVersusPlan(cleanPairA, cleanPairB);
   if (effectivePlan?.kind === 'redirect') {
-    const redirectedVersus = effectivePlan.to
+    const redirectedVersus = sanitizeLoneSurrogates(effectivePlan.to)
       .split('?')[0]!
-      .replace(/^\/compare\//, '');
+      .replace(COMPARE_PREFIX_RE, '');
     const redirectPair = parseOgVersusPair(redirectedVersus, 120, true);
     if (!redirectPair) {
       return null;
@@ -351,20 +600,27 @@ export async function defaultResolveVersusTruthCard(
   let canonicalVersusSlug: string;
 
   if (effectivePlan?.kind === 'render') {
-    resolvedPair = [effectivePlan.slugA, effectivePlan.slugB];
-    canonicalVersusSlug = effectivePlan.canonical.replace(/^\/compare\//, '');
+    resolvedPair = [
+      sanitizeLoneSurrogates(effectivePlan.slugA),
+      sanitizeLoneSurrogates(effectivePlan.slugB),
+    ];
+    canonicalVersusSlug = sanitizeLoneSurrogates(
+      effectivePlan.canonical
+    ).replace(COMPARE_PREFIX_RE, '');
   } else {
     resolvedPair = canonicalVersusOrder(
-      pair[0].toLowerCase(),
-      pair[1].toLowerCase()
+      cleanPairA.toLowerCase(),
+      cleanPairB.toLowerCase()
     );
     canonicalVersusSlug = `${resolvedPair[0]}-vs-${resolvedPair[1]}`;
   }
 
-  const [compared, categorySlugById] = await Promise.all([
+  const [rawCompared, categorySlugById] = await Promise.all([
     getCachedCompareMasterProducts(resolvedPair.join(',')),
     getCachedCategorySlugById().catch(() => new Map<string, string>()),
   ]);
+  const compared =
+    collectDenseArrayItems<(typeof rawCompared)[number]>(rawCompared);
   const [prodA, prodB] = inPairOrder(compared, resolvedPair);
   if (!prodA || !prodB) {
     return null;
@@ -374,17 +630,21 @@ export async function defaultResolveVersusTruthCard(
   const catB = getMasterProductCategorySlug(prodB, categorySlugById);
   const scoredInputA = withScoringSpecs(prodA);
   const scoredInputB = withScoringSpecs(prodB);
+  const metadataA = sanitizePlainRecord(scoredInputA.metadata);
+  setOwnProperty(metadataA, 'category_slug', catA);
+  const metadataB = sanitizePlainRecord(scoredInputB.metadata);
+  setOwnProperty(metadataB, 'category_slug', catB);
   const scoreA = scoreMasterProductForLeaderboard(
     {
       ...scoredInputA,
-      metadata: { ...scoredInputA.metadata, category_slug: catA },
+      metadata: metadataA,
     },
     'combined'
   );
   const scoreB = scoreMasterProductForLeaderboard(
     {
       ...scoredInputB,
-      metadata: { ...scoredInputB.metadata, category_slug: catB },
+      metadata: metadataB,
     },
     'combined'
   );
@@ -394,26 +654,37 @@ export async function defaultResolveVersusTruthCard(
     PERSONA_WEIGHTS.default,
     'default'
   );
-  const criteriaRows = versusCategoryCriteriaHeadToHead(scoreA, scoreB);
-  const winsA = criteriaRows.filter((r) => r.winner === 'A').length;
-  const winsB = criteriaRows.filter((r) => r.winner === 'B').length;
+  const criteriaRows = collectDenseArrayItems<
+    ReturnType<typeof versusCategoryCriteriaHeadToHead>[number]
+  >(versusCategoryCriteriaHeadToHead(scoreA, scoreB));
+  let winsA = 0;
+  let winsB = 0;
+  for (let i = 0; i < criteriaRows.length; i += 1) {
+    const row = criteriaRows[i];
+    if (row?.winner === 'A') winsA += 1;
+    else if (row?.winner === 'B') winsB += 1;
+  }
   const statsA = productMarketStats(prodA);
   const statsB = productMarketStats(prodB);
   const entityTypeA = resolveOgEntityType(prodA.entity_type, catA);
   const entityTypeB = resolveOgEntityType(prodB.entity_type, catB);
 
-  const nameA = formatProductDisplayTitle(prodA, locale, {
-    categorySlug: catA,
-  });
-  const nameB = formatProductDisplayTitle(prodB, locale, {
-    categorySlug: catB,
-  });
+  const nameA = sanitizeLoneSurrogates(
+    formatProductDisplayTitle(prodA, cleanLocale, {
+      categorySlug: catA,
+    })
+  );
+  const nameB = sanitizeLoneSurrogates(
+    formatProductDisplayTitle(prodB, cleanLocale, {
+      categorySlug: catB,
+    })
+  );
 
   return {
     type: 'versus',
     versusSlug: canonicalVersusSlug,
     itemA: {
-      slug: prodA.slug,
+      slug: sanitizeLoneSurrogates(prodA.slug),
       categoryPath: `/${catA}`,
       entityType: entityTypeA,
       currency: resolveListingPriceCurrency({
@@ -421,22 +692,31 @@ export async function defaultResolveVersusTruthCard(
         master: prodA,
       }),
       name: nameA,
-      brand: prodA.brand,
+      brand:
+        typeof prodA.brand === 'string'
+          ? sanitizeLoneSurrogates(prodA.brand)
+          : prodA.brand,
       locationLabel: await lazyPlaceLocationLabel(
         prodA,
         entityTypeA,
         nameA,
-        locale
+        cleanLocale
       ),
-      score5: overall.finalA,
-      minPriceVnd: entityTypeA === 'organization' ? 0 : statsA.minPrice,
-      sellerCount: entityTypeA === 'organization' ? 0 : statsA.sellerCount,
+      score5: safeFiniteNumber(overall.finalA, 0),
+      minPriceVnd:
+        entityTypeA === 'organization'
+          ? 0
+          : safeFiniteNumber(statsA.minPrice, 0),
+      sellerCount:
+        entityTypeA === 'organization'
+          ? 0
+          : safeNonNegativeInt(statsA.sellerCount),
       criterionWins: winsA,
       authenticReviews: resolveMasterAuthenticReviewsCount(prodA),
       expertScore10: resolveCompareExpertRating10(prodA),
     },
     itemB: {
-      slug: prodB.slug,
+      slug: sanitizeLoneSurrogates(prodB.slug),
       categoryPath: `/${catB}`,
       entityType: entityTypeB,
       currency: resolveListingPriceCurrency({
@@ -444,22 +724,34 @@ export async function defaultResolveVersusTruthCard(
         master: prodB,
       }),
       name: nameB,
-      brand: prodB.brand,
+      brand:
+        typeof prodB.brand === 'string'
+          ? sanitizeLoneSurrogates(prodB.brand)
+          : prodB.brand,
       locationLabel: await lazyPlaceLocationLabel(
         prodB,
         entityTypeB,
         nameB,
-        locale
+        cleanLocale
       ),
-      score5: overall.finalB,
-      minPriceVnd: entityTypeB === 'organization' ? 0 : statsB.minPrice,
-      sellerCount: entityTypeB === 'organization' ? 0 : statsB.sellerCount,
+      score5: safeFiniteNumber(overall.finalB, 0),
+      minPriceVnd:
+        entityTypeB === 'organization'
+          ? 0
+          : safeFiniteNumber(statsB.minPrice, 0),
+      sellerCount:
+        entityTypeB === 'organization'
+          ? 0
+          : safeNonNegativeInt(statsB.sellerCount),
       criterionWins: winsB,
       authenticReviews: resolveMasterAuthenticReviewsCount(prodB),
       expertScore10: resolveCompareExpertRating10(prodB),
     },
     winnerSide: overall.tie ? 'tie' : overall.winnerSide,
-    scoreDelta: overall.delta,
+    scoreDelta:
+      typeof overall.delta === 'string'
+        ? sanitizeLoneSurrogates(overall.delta)
+        : overall.delta,
   };
 }
 
@@ -477,13 +769,14 @@ async function lazyPlaceLocationLabel(
   if (entityType !== 'place' || hasDrawableOgName(name)) return undefined;
   try {
     const detail = await getCachedMasterPlaceDetail(product.id);
-    return (
-      formatPlaceLocationDisplay(
-        detail?.district_code,
-        detail?.province_code,
-        locale
-      ) ?? undefined
+    const formatted = formatPlaceLocationDisplay(
+      detail?.district_code,
+      detail?.province_code,
+      locale
     );
+    return typeof formatted === 'string'
+      ? sanitizeLoneSurrogates(formatted)
+      : undefined;
   } catch {
     return undefined;
   }
@@ -492,54 +785,92 @@ async function lazyPlaceLocationLabel(
 async function defaultResolveDealsTruthCard(
   locale?: string | null
 ): Promise<DealsTruthCardData> {
+  const cleanLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : locale;
   const radar = await getCrossPlatformDealRadar({
     categorySlug: 'all',
     limit: 50,
   });
 
+  const genuineDeals = collectDenseArrayItems<
+    (typeof radar.genuineDeals)[number]
+  >(radar.genuineDeals);
+  const fakeSaleTraps = collectDenseArrayItems<
+    (typeof radar.fakeSaleTraps)[number]
+  >(radar.fakeSaleTraps);
+  const topDeals: Array<DealsTruthCardData['topDeals'][number]> = [];
+  for (let i = 0; i < genuineDeals.length && topDeals.length < 4; i += 1) {
+    const deal = genuineDeals[i];
+    if (!deal) continue;
+    const categorySlug = sanitizeLoneSurrogates(deal.categorySlug);
+    appendItem(topDeals, {
+      name: sanitizeLoneSurrogates(localizedDealProductName(deal, cleanLocale)),
+      categorySlug,
+      categoryPath: `/${categorySlug}`,
+      currency: deal.currency ?? resolveListingPriceCurrency({ categorySlug }),
+      minPriceVnd: safeFiniteNumber(deal.priceCurrent, 0),
+      savingsPct: safeFiniteNumber(deal.savingsVsMedianPct, 0),
+      offerCount: safeNonNegativeInt(deal.marketOfferCount),
+    });
+  }
+
   return {
     type: 'deals',
-    genuineDealCount: radar.genuineDeals.length,
-    fakeSaleTrapCount: radar.fakeSaleTraps.length,
-    totalOffersAnalyzed: radar.totalOffersAnalyzed,
-    totalClustersAnalyzed: radar.totalClustersAnalyzed,
-    topDeals: radar.genuineDeals.slice(0, 4).map((deal) => ({
-      name: localizedDealProductName(deal, locale),
-      categorySlug: deal.categorySlug,
-      categoryPath: `/${deal.categorySlug}`,
-      currency:
-        deal.currency ??
-        resolveListingPriceCurrency({ categorySlug: deal.categorySlug }),
-      minPriceVnd: deal.priceCurrent,
-      savingsPct: deal.savingsVsMedianPct,
-      offerCount: deal.marketOfferCount,
-    })),
+    genuineDealCount: genuineDeals.length,
+    fakeSaleTrapCount: fakeSaleTraps.length,
+    totalOffersAnalyzed: safeNonNegativeInt(radar.totalOffersAnalyzed),
+    totalClustersAnalyzed: safeNonNegativeInt(radar.totalClustersAnalyzed),
+    topDeals,
   };
 }
 
 function toComboPlanSummary(
   plan: ComboCartApiPlan | null
 ): ComboTruthCardPlanSummary | null {
-  if (!plan) return null;
+  if (!plan || !isPlainRecord(plan)) return null;
+  const groups = collectDenseArrayItems<
+    ComboCartApiPlan['storeGroups'][number]
+  >(readOwnProperty(plan, 'storeGroups'));
+  let verifiedSafeStoreCount = 0;
+  const storeNames: string[] = [];
+  for (let i = 0; i < groups.length; i += 1) {
+    const g = groups[i];
+    if (!g || !isPlainRecord(g)) continue;
+    const trustBadge = readOwnProperty(g, 'trustBadge');
+    if (readOwnProperty(trustBadge, 'verifiedSafe') === true) {
+      verifiedSafeStoreCount += 1;
+    }
+    const merchantName = readOwnProperty(g, 'merchantName');
+    if (typeof merchantName === 'string' && merchantName.length > 0) {
+      const cleanName = sanitizeLoneSurrogates(merchantName);
+      if (cleanName.length > 0) {
+        appendItem(storeNames, cleanName);
+      }
+    }
+  }
   return {
-    distinctStoreCount: plan.distinctStoreCount,
-    itemsSubtotalVnd: plan.itemsSubtotalVnd,
-    shippingVnd: plan.shippingVnd,
-    totalVnd: plan.totalVnd,
-    allOfficial: plan.allOfficial,
-    avgTrustScore: plan.avgTrustScore,
-    verifiedSafeStoreCount: plan.storeGroups.filter(
-      (g) => g.trustBadge?.verifiedSafe === true
-    ).length,
-    storeNames: plan.storeGroups.map((g) => g.merchantName).filter(Boolean),
+    distinctStoreCount: safeNonNegativeInt(
+      readOwnProperty(plan, 'distinctStoreCount')
+    ),
+    itemsSubtotalVnd: safeFiniteNumber(
+      readOwnProperty(plan, 'itemsSubtotalVnd'),
+      0
+    ),
+    shippingVnd: safeFiniteNumber(readOwnProperty(plan, 'shippingVnd'), 0),
+    totalVnd: safeFiniteNumber(readOwnProperty(plan, 'totalVnd'), 0),
+    allOfficial: readOwnProperty(plan, 'allOfficial') === true,
+    avgTrustScore: safeFiniteNumber(readOwnProperty(plan, 'avgTrustScore'), 0),
+    verifiedSafeStoreCount,
+    storeNames,
   };
 }
 
 export async function defaultResolveComboTruthCard(
   query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
 ): Promise<ComboTruthCardData | null> {
+  const queryItems = collectDenseArrayItems<string>(query.items);
   const res = await executeComboCartOptimization({
-    items: [...query.items],
+    items: queryItems,
     officialOnly: query.officialOnly,
     minTrust: query.minTrust,
     maxStores: query.maxStores,
@@ -549,26 +880,42 @@ export async function defaultResolveComboTruthCard(
   if (!res.ok) {
     return null;
   }
-  const foundItems = res.data.items.filter((item) => item.found);
-  if (foundItems.length < 2 || res.data.missingSlugs.length > 0) {
+  const allItems = collectDenseArrayItems<(typeof res.data.items)[number]>(
+    res.data.items
+  );
+  const foundItems: Array<{ slug: string; name: string }> = [];
+  for (let i = 0; i < allItems.length; i += 1) {
+    const item = allItems[i];
+    if (item && item.found) {
+      appendItem(foundItems, {
+        slug: sanitizeLoneSurrogates(item.requestedSlug),
+        name: sanitizeLoneSurrogates(item.display_name || item.name),
+      });
+    }
+  }
+  const missingSlugs = collectDenseArrayItems<string>(res.data.missingSlugs);
+  if (foundItems.length < 2 || missingSlugs.length > 0) {
     return null;
   }
   return {
     type: 'combo',
-    items: foundItems.map((item) => ({
-      slug: item.requestedSlug,
-      name: item.display_name || item.name,
-    })),
+    items: foundItems,
     query: {
       officialOnly: res.data.query.officialOnly,
-      minTrust: res.data.query.minTrust,
-      maxStores: res.data.query.maxStores,
-      shippingVnd: res.data.query.shippingVnd,
+      minTrust: safeFiniteNumber(res.data.query.minTrust, 0),
+      maxStores: safeNonNegativeInt(res.data.query.maxStores),
+      shippingVnd: safeFiniteNumber(res.data.query.shippingVnd, 0),
     },
     singleStoreBest: toComboPlanSummary(res.data.singleStoreBest),
     multiStoreOptimal: toComboPlanSummary(res.data.multiStoreOptimal),
-    savingsVsSingleStoreVnd: res.data.savingsVsSingleStoreVnd,
-    savingsVsSingleStorePct: res.data.savingsVsSingleStorePct,
+    savingsVsSingleStoreVnd: safeFiniteNumber(
+      res.data.savingsVsSingleStoreVnd,
+      0
+    ),
+    savingsVsSingleStorePct: safeFiniteNumber(
+      res.data.savingsVsSingleStorePct,
+      0
+    ),
     snapshotTimestampIso: new Date().toISOString(),
   };
 }
@@ -591,8 +938,16 @@ export async function handleOgTruthCardRequest(
   request: NextRequest,
   resolvers: OgTruthCardResolvers = DEFAULT_RESOLVERS
 ): Promise<Response> {
-  const limiter = resolvers.rateLimiter ?? ogTruthCardRateLimiter;
-  const clientKey = extractClientRateLimitKey(request.headers);
+  const safeResolvers = isPlainRecord(resolvers)
+    ? resolvers
+    : DEFAULT_RESOLVERS;
+  const customLimiter = readOwnProperty(safeResolvers, 'rateLimiter');
+  const limiter = safeIsRateLimiter(customLimiter)
+    ? customLimiter
+    : ogTruthCardRateLimiter;
+  const clientKey = sanitizeLoneSurrogates(
+    extractClientRateLimitKey(request.headers)
+  );
   if (!limiter.allow(clientKey)) {
     return rateLimitExceededResponse(
       'Rate limit exceeded. Maximum 60 OG card renders per minute.',
@@ -604,10 +959,15 @@ export async function handleOgTruthCardRequest(
     );
   }
 
-  const parsed = parseOgTruthCardQuery(
-    request.nextUrl.searchParams,
-    request.nextUrl.search
-  );
+  let parsed: ParsedOgTruthCardQuery | null = null;
+  try {
+    const rawSearch = request.nextUrl.search;
+    if (!HAS_LONE_SURROGATE_RE.test(rawSearch)) {
+      parsed = parseOgTruthCardQuery(request.nextUrl.searchParams, rawSearch);
+    }
+  } catch {
+    parsed = null;
+  }
   if (!parsed) {
     return jsonApiError(
       400,
@@ -620,19 +980,41 @@ export async function handleOgTruthCardRequest(
   try {
     let cardData: OgTruthCardData | null = null;
     if (parsed.type === 'product') {
-      cardData = await resolvers.resolveProduct(
+      const resolveProduct =
+        (readOwnProperty(
+          safeResolvers,
+          'resolveProduct'
+        ) as OgTruthCardResolvers['resolveProduct']) ??
+        defaultResolveProductTruthCard;
+      cardData = await resolveProduct(
         parsed.slug,
         parsed.variant,
         parsed.locale
       );
     } else if (parsed.type === 'versus') {
-      cardData = await resolvers.resolveVersus(parsed.pair, parsed.locale);
+      const resolveVersus =
+        (readOwnProperty(
+          safeResolvers,
+          'resolveVersus'
+        ) as OgTruthCardResolvers['resolveVersus']) ??
+        defaultResolveVersusTruthCard;
+      cardData = await resolveVersus(parsed.pair, parsed.locale);
     } else if (parsed.type === 'combo') {
       const resolveCombo =
-        resolvers.resolveCombo ?? defaultResolveComboTruthCard;
+        (readOwnProperty(
+          safeResolvers,
+          'resolveCombo'
+        ) as OgTruthCardResolvers['resolveCombo']) ??
+        defaultResolveComboTruthCard;
       cardData = await resolveCombo(parsed);
     } else {
-      cardData = await resolvers.resolveDeals(parsed.locale);
+      const resolveDeals =
+        (readOwnProperty(
+          safeResolvers,
+          'resolveDeals'
+        ) as OgTruthCardResolvers['resolveDeals']) ??
+        defaultResolveDealsTruthCard;
+      cardData = await resolveDeals(parsed.locale);
     }
 
     if (!cardData) {

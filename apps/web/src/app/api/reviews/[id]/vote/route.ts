@@ -40,6 +40,210 @@ const REVIEW_VOTE_CORS_HEADERS: Record<string, string> = {
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const MAX_BODY_DEPTH = 6;
+const MAX_BODY_KEYS = 100;
+const MAX_BODY_ARRAY_ITEMS = 200;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  return proto === Object.prototype || proto === null;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadOwnField(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object' || UNSAFE_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    if (!Object.hasOwn(obj, key)) return undefined;
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number.parseInt(key, 10);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_BODY_DEPTH) return undefined;
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return sanitizeLoneSurrogates(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : value;
+  }
+  if (typeof value === 'boolean') return value;
+
+  if (safeIsArray(value)) {
+    const len = safeArrayLength(value);
+    const out: unknown[] = [];
+    if (len === 0) return out;
+    let ownKeys: string[];
+    try {
+      ownKeys = Object.getOwnPropertyNames(value);
+    } catch {
+      return out;
+    }
+    const indices: number[] = [];
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const k = ownKeys[i];
+      if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+        appendItem(indices, Number.parseInt(k, 10));
+      }
+    }
+    indices.sort((a, b) => a - b);
+    const limit = Math.min(indices.length, MAX_BODY_ARRAY_ITEMS);
+    for (let i = 0; i < limit; i += 1) {
+      const idx = indices[i];
+      if (idx === undefined) continue;
+      let entry: unknown;
+      try {
+        entry = value[idx];
+      } catch {
+        continue;
+      }
+      appendItem(out, sanitizeJsonValue(entry, depth + 1));
+    }
+    return out;
+  }
+
+  if (isPlainRecord(value)) {
+    const keys = safeOwnRecordKeys(value);
+    const out: Record<string, unknown> = {};
+    const limit = Math.min(keys.length, MAX_BODY_KEYS);
+    for (let i = 0; i < limit; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (UNSAFE_KEYS.has(cleanKey)) continue;
+      let prop: unknown;
+      try {
+        prop = value[key];
+      } catch {
+        continue;
+      }
+      if (prop === undefined) continue;
+      setOwnProperty(out, cleanKey, sanitizeJsonValue(prop, depth + 1));
+    }
+    return out;
+  }
+
+  return undefined;
+}
+
+function safeNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = sanitizeLoneSurrogates(value).trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+async function resolveReviewIdParam(
+  paramsPromise: Promise<{ id: string }> | undefined | null
+): Promise<string> {
+  if (!paramsPromise) return '';
+  let resolved: unknown;
+  try {
+    resolved = await paramsPromise;
+  } catch {
+    return '';
+  }
+  const rawId = safeReadOwnField(resolved, 'id');
+  return typeof rawId === 'string'
+    ? sanitizeLoneSurrogates(rawId).replace(CONTROL_CHARS_GLOBAL_RE, '').trim()
+    : '';
+}
 
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -53,7 +257,9 @@ const NOT_ELIGIBLE_AGE_REASON =
 
 function isValidConfirmedTimestamp(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
-  const trimmed = raw.replace(/\p{Cc}+/gu, '').trim();
+  const trimmed = sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .trim();
   if (!trimmed || trimmed.length > 64) return false;
   const ms = Date.parse(trimmed);
   return Number.isFinite(ms) && ms > 0;
@@ -79,18 +285,42 @@ export function evaluateVoterEligibility(
     | null
     | undefined
 ): { eligible: boolean; reason?: string } {
-  if (!user || typeof user !== 'object') {
+  if (user === null || typeof user !== 'object' || safeIsArray(user)) {
     return { eligible: false, reason: NOT_ELIGIBLE_AGE_REASON };
   }
-  if (user.is_anonymous === true) {
+  try {
+    // Reject revoked Proxies and objects with throwing prototype traps.
+    Object.getPrototypeOf(user);
+  } catch {
+    return { eligible: false, reason: NOT_ELIGIBLE_AGE_REASON };
+  }
+  let isAnonymous: unknown;
+  let emailConfirmedAt: unknown;
+  let phoneConfirmedAt: unknown;
+  let createdAt: unknown;
+  try {
+    isAnonymous = Object.hasOwn(user, 'is_anonymous')
+      ? user.is_anonymous
+      : undefined;
+    emailConfirmedAt = Object.hasOwn(user, 'email_confirmed_at')
+      ? user.email_confirmed_at
+      : undefined;
+    phoneConfirmedAt = Object.hasOwn(user, 'phone_confirmed_at')
+      ? user.phone_confirmed_at
+      : undefined;
+    createdAt = Object.hasOwn(user, 'created_at') ? user.created_at : undefined;
+  } catch {
+    return { eligible: false, reason: NOT_ELIGIBLE_AGE_REASON };
+  }
+  if (isAnonymous === true) {
     return {
       eligible: false,
       reason: 'Anonymous accounts cannot vote on reviews.',
     };
   }
   if (
-    !isValidConfirmedTimestamp(user.email_confirmed_at) &&
-    !isValidConfirmedTimestamp(user.phone_confirmed_at)
+    !isValidConfirmedTimestamp(emailConfirmedAt) &&
+    !isValidConfirmedTimestamp(phoneConfirmedAt)
   ) {
     return {
       eligible: false,
@@ -98,8 +328,10 @@ export function evaluateVoterEligibility(
     };
   }
   const cleanedCreatedAt =
-    typeof user.created_at === 'string'
-      ? user.created_at.replace(/\p{Cc}+/gu, '').trim()
+    typeof createdAt === 'string'
+      ? sanitizeLoneSurrogates(createdAt)
+          .replace(CONTROL_CHARS_GLOBAL_RE, '')
+          .trim()
       : '';
   const createdMs =
     cleanedCreatedAt && cleanedCreatedAt.length <= 64
@@ -116,35 +348,52 @@ export function evaluateVoterEligibility(
 }
 
 function toSafeVoteCount(value: unknown): number {
-  if (typeof value === 'boolean' || value === null || value === undefined) {
+  if (
+    typeof value === 'boolean' ||
+    typeof value === 'symbol' ||
+    value === null ||
+    value === undefined
+  ) {
     return 0;
   }
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? Math.min(100_000_000, Math.floor(n)) : 0;
+  let n: number;
+  try {
+    n = Number(value);
+  } catch {
+    return 0;
+  }
+  return Number.isFinite(n) && n > 0
+    ? normalizeZero(Math.min(100_000_000, Math.floor(n)))
+    : 0;
 }
 
 function toSafeHelpfulnessWeight(value: unknown, fallback = 1): number {
+  const safeFallback = Number.isFinite(fallback) ? normalizeZero(fallback) : 1;
   if (
     typeof value === 'boolean' ||
+    typeof value === 'symbol' ||
     value === null ||
     value === undefined ||
     (typeof value === 'string' && !value.trim())
   ) {
-    return fallback;
+    return safeFallback;
   }
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : fallback;
+  let n: number;
+  try {
+    n = Number(value);
+  } catch {
+    return safeFallback;
+  }
+  return Number.isFinite(n)
+    ? normalizeZero(Math.max(0, Math.min(10, n)))
+    : safeFallback;
 }
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  context: { params: Promise<{ id: string }> }
 ) {
-  const { id: rawReviewId } = await params;
-  const reviewId =
-    typeof rawReviewId === 'string'
-      ? rawReviewId.replace(/\p{Cc}+/gu, '').trim()
-      : '';
+  const reviewId = await resolveReviewIdParam(context?.params);
 
   if (!reviewId || !UUID_REGEX.test(reviewId)) {
     return NextResponse.json(
@@ -157,7 +406,7 @@ export async function POST(
     const bodyRead = await readBoundedJsonBody(request);
     if (bodyRead.tooLarge)
       return payloadTooLargeResponse(REVIEW_VOTE_CORS_HEADERS);
-    const rawBody = bodyRead.value;
+    const rawBody = sanitizeJsonValue(bodyRead.value);
 
     const auth = await authenticateRateRequest(
       request,
@@ -244,14 +493,23 @@ export async function POST(
         .eq('review_id', reviewId)
         .eq('voter_id', voterId)
         .maybeSingle();
+      const currentRecord = isPlainRecord(current) ? current : null;
+      const currentVote = currentRecord
+        ? (safeGetOwn(currentRecord, 'vote') ?? null)
+        : null;
+      const currentReported = currentRecord
+        ? safeGetOwn(currentRecord, 'reported') === true
+        : false;
+      const currentReportReason = currentRecord
+        ? (safeGetOwn(currentRecord, 'report_reason') ?? null)
+        : null;
       const sameVote =
-        current !== null &&
-        current !== undefined &&
+        currentRecord !== null &&
         (voteType === 'report'
-          ? current.reported === true &&
-            (current.vote ?? null) === null &&
-            (current.report_reason ?? null) === reportReason
-          : current.vote === voteType && current.reported !== true);
+          ? currentReported &&
+            currentVote === null &&
+            currentReportReason === reportReason
+          : currentVote === voteType && !currentReported);
       if (sameVote) votesChanged = false;
     }
     if (voteType !== 'clear' && votesChanged) {
@@ -286,9 +544,12 @@ export async function POST(
         // The database guard rejects ineligible voters with 42501 and this
         // message (DOS/Rate#613). Other 42501s (a missing grant) are not the
         // voter's fault: they fall through to the logged generic answer.
+        const upsertCode = safeReadOwnField(upsertErr, 'code');
+        const upsertMessage = safeReadOwnField(upsertErr, 'message');
         if (
-          upsertErr.code === '42501' &&
-          upsertErr.message?.startsWith('review_votes: account is not eligible')
+          upsertCode === '42501' &&
+          typeof upsertMessage === 'string' &&
+          upsertMessage.startsWith('review_votes: account is not eligible')
         ) {
           return NextResponse.json(
             {
@@ -299,11 +560,14 @@ export async function POST(
             { status: 403, headers: REVIEW_VOTE_CORS_HEADERS }
           );
         }
-        const isRateLimit = upsertErr.code === '54000';
+        const isRateLimit = upsertCode === '54000';
         if (!isRateLimit) {
           log.warn('vote upsert rejected', {
-            code: upsertErr.code,
-            message: upsertErr.message,
+            code: typeof upsertCode === 'string' ? upsertCode : undefined,
+            message:
+              typeof upsertMessage === 'string'
+                ? sanitizeLoneSurrogates(upsertMessage)
+                : undefined,
           });
         }
         // The database counts 60 vote actions per rolling hour (#1400).
@@ -334,7 +598,7 @@ export async function POST(
       .eq('id', reviewId)
       .maybeSingle();
 
-    if (selectErr || !updatedReview) {
+    if (selectErr || !isPlainRecord(updatedReview)) {
       return NextResponse.json(
         { ok: false, error: 'Review not found after vote update' },
         { status: 404, headers: REVIEW_VOTE_CORS_HEADERS }
@@ -348,7 +612,9 @@ export async function POST(
       votesChanged && voteRevalidationLimiter.allow(voterId)
         ? await reviewProductTags(rateClient, reviewId)
         : [];
-    for (const tag of revalidate) {
+    for (let i = 0; i < revalidate.length; i += 1) {
+      const tag = revalidate[i];
+      if (typeof tag !== 'string') continue;
       try {
         revalidateTag(tag, 'max');
       } catch {
@@ -362,11 +628,11 @@ export async function POST(
         mode: 'authenticated',
         reviewId,
         voteType,
-        upvotes: toSafeVoteCount(updatedReview.upvotes),
-        downvotes: toSafeVoteCount(updatedReview.downvotes),
-        reports: toSafeVoteCount(updatedReview.report_count),
+        upvotes: toSafeVoteCount(safeGetOwn(updatedReview, 'upvotes')),
+        downvotes: toSafeVoteCount(safeGetOwn(updatedReview, 'downvotes')),
+        reports: toSafeVoteCount(safeGetOwn(updatedReview, 'report_count')),
         helpfulnessWeight: toSafeHelpfulnessWeight(
-          updatedReview.helpfulness_weight,
+          safeGetOwn(updatedReview, 'helpfulness_weight'),
           1
         ),
       },
@@ -421,14 +687,14 @@ async function reviewProductTags(
         .select('product_id')
         .eq('id', reviewId)
         .maybeSingle();
-      productId = reviewFallback?.product_id ?? null;
-    } else if (reviewWithItemRaw && !reviewWithItemErr) {
-      const reviewWithItem = reviewWithItemRaw as unknown as {
-        product_id?: string | null;
-        item_id?: string | null;
-      };
-      productId = reviewWithItem.product_id ?? null;
-      itemId = reviewWithItem.item_id ?? null;
+      productId = isPlainRecord(reviewFallback)
+        ? safeNonEmptyString(safeGetOwn(reviewFallback, 'product_id'))
+        : null;
+    } else if (isPlainRecord(reviewWithItemRaw) && !reviewWithItemErr) {
+      productId = safeNonEmptyString(
+        safeGetOwn(reviewWithItemRaw, 'product_id')
+      );
+      itemId = safeNonEmptyString(safeGetOwn(reviewWithItemRaw, 'item_id'));
     }
 
     const tags = new Set<string>();
@@ -440,25 +706,34 @@ async function reviewProductTags(
         .select('cluster_id')
         .eq('id', productId)
         .maybeSingle();
-      if (listing?.cluster_id) {
-        tags.add(masterReviewsCacheTag(listing.cluster_id));
+      const clusterId = isPlainRecord(listing)
+        ? safeNonEmptyString(safeGetOwn(listing, 'cluster_id'))
+        : null;
+      if (clusterId) {
+        tags.add(masterReviewsCacheTag(clusterId));
         const { data: master, error: masterErr } = await rateClient
           .from('master_products')
           .select('slug, item_id')
-          .eq('id', listing.cluster_id)
+          .eq('id', clusterId)
           .maybeSingle();
         if (masterErr && isItemRelationsMissingSchemaError(masterErr)) {
           const { data: masterFallback } = await rateClient
             .from('master_products')
             .select('slug')
-            .eq('id', listing.cluster_id)
+            .eq('id', clusterId)
             .maybeSingle();
-          if (masterFallback?.slug)
-            tags.add(productCacheTag(masterFallback.slug));
-        } else if (master) {
-          if (master.slug) tags.add(productCacheTag(master.slug));
-          if (!resolvedItemId && master.item_id) {
-            resolvedItemId = master.item_id;
+          const fallbackSlug = isPlainRecord(masterFallback)
+            ? safeNonEmptyString(safeGetOwn(masterFallback, 'slug'))
+            : null;
+          if (fallbackSlug) tags.add(productCacheTag(fallbackSlug));
+        } else if (isPlainRecord(master)) {
+          const masterSlug = safeNonEmptyString(safeGetOwn(master, 'slug'));
+          if (masterSlug) tags.add(productCacheTag(masterSlug));
+          const masterItemId = safeNonEmptyString(
+            safeGetOwn(master, 'item_id')
+          );
+          if (!resolvedItemId && masterItemId) {
+            resolvedItemId = masterItemId;
           }
         }
       }
@@ -499,18 +774,53 @@ async function reviewProductTags(
           .eq('item_id', resolvedItemId)
           .limit(50),
       ]);
-      if (itemRow?.slug) {
-        tags.add(productCacheTag(itemRow.slug));
+      const itemSlug = isPlainRecord(itemRow)
+        ? safeNonEmptyString(safeGetOwn(itemRow, 'slug'))
+        : null;
+      if (itemSlug) {
+        tags.add(productCacheTag(itemSlug));
       }
-      if (Array.isArray(linkedMasters)) {
-        for (const m of linkedMasters) {
-          if (m?.id) tags.add(masterReviewsCacheTag(m.id));
-          if (m?.slug) tags.add(productCacheTag(m.slug));
+      if (safeIsArray(linkedMasters)) {
+        const len = safeArrayLength(linkedMasters);
+        if (len > 0) {
+          let ownKeys: string[] = [];
+          try {
+            ownKeys = Object.getOwnPropertyNames(linkedMasters);
+          } catch {
+            ownKeys = [];
+          }
+          const indices: number[] = [];
+          for (let i = 0; i < ownKeys.length; i += 1) {
+            const k = ownKeys[i];
+            if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+              appendItem(indices, Number.parseInt(k, 10));
+            }
+          }
+          indices.sort((a, b) => a - b);
+          for (let i = 0; i < indices.length; i += 1) {
+            const idx = indices[i];
+            if (idx === undefined) continue;
+            let entry: unknown;
+            try {
+              entry = linkedMasters[idx];
+            } catch {
+              continue;
+            }
+            if (!isPlainRecord(entry)) continue;
+            const mId = safeNonEmptyString(safeGetOwn(entry, 'id'));
+            if (mId) tags.add(masterReviewsCacheTag(mId));
+            const mSlug = safeNonEmptyString(safeGetOwn(entry, 'slug'));
+            if (mSlug) tags.add(productCacheTag(mSlug));
+          }
         }
       }
     }
 
-    return [...tags];
+    const out: string[] = [];
+    for (const tag of tags) {
+      appendItem(out, tag);
+    }
+    return out;
   } catch {
     return [];
   }
