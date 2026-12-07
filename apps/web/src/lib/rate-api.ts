@@ -356,12 +356,19 @@ function sanitizeBoundedText(raw: unknown, maxLen: number): string {
       ? Math.floor(maxLen)
       : 512;
   const scanCap = Math.max(safeMax * 4, 4096);
-  return raw
+  const sliced = raw
     .slice(0, scanCap)
     .replace(LONE_SURROGATE_RE, '')
     .replace(CONTROL_CHARS_RE, '')
     .trim()
     .slice(0, safeMax);
+  if (sliced.length > 0) {
+    const lastCode = sliced.charCodeAt(sliced.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      return sliced.slice(0, -1);
+    }
+  }
+  return sliced;
 }
 
 function safeFiniteNumber(raw: unknown): number | null {
@@ -4874,8 +4881,8 @@ export async function attachMerchantDiscountAnalysis(
 const MERCHANT_IDENTIFIER_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 
 function sanitizeMerchantLookupIdentifier(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const cleaned = sanitizeBoundedText(raw, 120);
+  if (typeof raw !== 'string' || raw.length > 256) return '';
+  const cleaned = raw.trim();
   const lower = cleaned.toLowerCase();
   if (
     cleaned.length === 0 ||

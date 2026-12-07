@@ -7,6 +7,7 @@ import {
   computeDynamicReviewRisk,
   fetchAllRows,
   forEachWithConcurrency,
+  getMerchantProfileBase,
   hasStoredReviewRisk,
   mapOfferRowToMerchantOffer,
   mapTrustViewRowToMerchantOffer,
@@ -431,6 +432,21 @@ describe('rate-api guards', () => {
       'Recent Title'
     );
 
+    // Slicing across a UTF-16 surrogate pair at the maxLen boundary (512) must
+    // drop the split high surrogate instead of leaving an invalid trailing code unit.
+    const emojiBoundaryTitle = `${'a'.repeat(511)}🚀`;
+    const boundedTitle = resolveMerchantReviewProductTitle(
+      { product_title: emojiBoundaryTitle },
+      'en'
+    );
+    assert.equal(boundedTitle.length, 511);
+    assert.equal(boundedTitle, 'a'.repeat(511));
+    assert.equal(
+      /[\uD800-\uDFFF]/.test(boundedTitle),
+      false,
+      'must not leave a lone surrogate after slicing'
+    );
+
     const throwingOffer: Record<string, unknown> = { id: 'bad-offer' };
     defineRaw(throwingOffer, 'merchant', {
       configurable: true,
@@ -470,6 +486,27 @@ describe('rate-api guards', () => {
     ]);
     assert.equal(sorted[0]?.id, 'v2');
     assert.equal(sorted[1]?.id, 'v1');
+  });
+
+  it('strictly rejects control characters, overlong strings, and unsafe keys in merchant lookup identifiers', async () => {
+    for (const invalid of [
+      'anker\tvn',
+      'anker\nvn',
+      'anker\u0000vn',
+      'a'.repeat(121),
+      'a'.repeat(300),
+      '__proto__',
+      'constructor',
+      'prototype',
+      'anker..vn',
+      'anker.',
+    ]) {
+      assert.equal(
+        await getMerchantProfileBase(invalid),
+        null,
+        `expected null for invalid merchant identifier: ${JSON.stringify(invalid)}`
+      );
+    }
   });
 
   it('avoids scanning holes in huge sparse arrays (deterministic HoleWatch)', async () => {
