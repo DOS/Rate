@@ -38,6 +38,76 @@ const DEFAULT_SITEMAP_BASE_URL = 'https://rate.vn';
 const MAX_SITEMAP_URL_LENGTH = 2048;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function safeValidDate(value: unknown): Date | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  try {
+    if (!(value instanceof Date)) return undefined;
+    const ms = Date.prototype.getTime.call(value);
+    return typeof ms === 'number' && Number.isFinite(ms) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeRowLastModified(rawUpdatedAt: unknown): Date | undefined {
+  if (typeof rawUpdatedAt !== 'string' || rawUpdatedAt.length > 64) {
+    return undefined;
+  }
+  if (hasLoneSurrogate(rawUpdatedAt) || CONTROL_CHAR_RE.test(rawUpdatedAt)) {
+    return undefined;
+  }
+  const trimmed = rawUpdatedAt.trim();
+  if (!trimmed) return undefined;
+  try {
+    return safeValidDate(rowLastModified(trimmed));
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeBoundedCount(
+  rawValue: unknown,
+  fallback: number,
+  maxAllowed: number
+): number {
+  if (rawValue === undefined) return fallback;
+  if (typeof rawValue !== 'number' || Number.isNaN(rawValue)) {
+    return fallback;
+  }
+  if (Object.is(rawValue, -0) || rawValue <= 0) {
+    return 0;
+  }
+  if (!Number.isFinite(rawValue)) {
+    return fallback;
+  }
+  const floored = Math.floor(rawValue);
+  if (!Number.isSafeInteger(floored) || floored > maxAllowed) {
+    return maxAllowed;
+  }
+  return floored;
+}
+
+function isSafeSitemapUrl(url: string): boolean {
+  return (
+    url.length > 0 &&
+    url.length <= MAX_SITEMAP_URL_LENGTH &&
+    !hasLoneSurrogate(url) &&
+    !CONTROL_CHAR_RE.test(url)
+  );
+}
 
 function stripTrailingSlashes(value: string): string {
   let end = value.length;
@@ -56,7 +126,8 @@ function normalizeSitemapBaseUrl(
   if (
     !trimmed ||
     trimmed.length > MAX_SITEMAP_URL_LENGTH ||
-    /[\s\p{Cc}\p{Cf}]/u.test(trimmed)
+    /[\s\p{Cc}\p{Cf}]/u.test(trimmed) ||
+    hasLoneSurrogate(trimmed)
   ) {
     return fallback;
   }
@@ -126,7 +197,16 @@ function isArrayIndexKey(key: string, length: number): boolean {
 
 function denseArrayItems<T>(input: unknown, maxItems?: number): T[] {
   const out: T[] = [];
-  if (maxItems !== undefined && maxItems <= 0) return out;
+  if (
+    maxItems !== undefined &&
+    (typeof maxItems !== 'number' ||
+      Number.isNaN(maxItems) ||
+      Object.is(maxItems, -0) ||
+      !Number.isSafeInteger(maxItems) ||
+      maxItems <= 0)
+  ) {
+    return out;
+  }
   if (!safeIsArray(input)) return out;
   const len = safeArrayLength(input);
   if (len === 0) return out;
@@ -144,11 +224,8 @@ function denseArrayItems<T>(input: unknown, maxItems?: number): T[] {
     }
   }
   indices.sort((a, b) => a - b);
-  const limit =
-    maxItems !== undefined
-      ? Math.min(indices.length, maxItems)
-      : indices.length;
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < indices.length; i += 1) {
+    if (maxItems !== undefined && out.length >= maxItems) break;
     const idx = indices[i];
     if (idx === undefined) continue;
     let hasOwn = false;
@@ -279,14 +356,8 @@ export function staticEntries(
     ? rawByCategory
     : null;
   const rawLatest = safeDates ? safeGetOwn(safeDates, 'latest') : undefined;
-  const latest =
-    rawLatest instanceof Date && Number.isFinite(rawLatest.getTime())
-      ? rawLatest
-      : undefined;
-  const safeLatestMerchant =
-    latestMerchant instanceof Date && Number.isFinite(latestMerchant.getTime())
-      ? latestMerchant
-      : undefined;
+  const latest = safeValidDate(rawLatest);
+  const safeLatestMerchant = safeValidDate(latestMerchant);
 
   const populatedWavePages = VALID_LEADERBOARD_CATEGORIES.filter(
     (cat) =>
@@ -295,7 +366,7 @@ export function staticEntries(
       cat !== 'tablets' &&
       cat !== 'smartwatches' &&
       cat !== 'earbuds' &&
-      Boolean(safeMapGet(byCategory, cat))
+      Boolean(safeValidDate(safeMapGet(byCategory, cat)))
   ).map((cat) => ({
     path: `/${cat}`,
     date: cat as StaticDate,
@@ -303,26 +374,41 @@ export function staticEntries(
     priority: 0.85,
   }));
 
-  return [...STATIC_PAGES, ...populatedWavePages].map(
-    ({ path, date, changeFrequency, priority }) => {
-      const lastModified =
-        date === null
-          ? staticPageLastModified(path)
-          : !safeDates
-            ? undefined
-            : date === 'catalog'
-              ? latest
-              : date === 'merchants'
-                ? newestOf(latest, safeLatestMerchant)
-                : safeMapGet(byCategory, date);
-      return {
-        url: `${baseUrl}${path}`,
-        ...(lastModified ? { lastModified } : {}),
-        changeFrequency,
-        priority,
-      };
+  const entries: MetadataRoute.Sitemap = [];
+  for (const { path, date, changeFrequency, priority } of [
+    ...STATIC_PAGES,
+    ...populatedWavePages,
+  ]) {
+    const entryUrl = `${baseUrl}${path}`;
+    if (!isSafeSitemapUrl(entryUrl)) continue;
+    let lastModified: Date | undefined;
+    if (date === null) {
+      try {
+        lastModified = safeValidDate(staticPageLastModified(path));
+      } catch {
+        lastModified = undefined;
+      }
+    } else if (safeDates) {
+      if (date === 'catalog') {
+        lastModified = latest;
+      } else if (date === 'merchants') {
+        try {
+          lastModified = safeValidDate(newestOf(latest, safeLatestMerchant));
+        } catch {
+          lastModified = undefined;
+        }
+      } else {
+        lastModified = safeValidDate(safeMapGet(byCategory, date));
+      }
     }
-  );
+    entries.push({
+      url: entryUrl,
+      ...(lastModified ? { lastModified } : {}),
+      changeFrequency,
+      priority,
+    });
+  }
+  return entries;
 }
 
 function isSafeVersusSlug(slug: string): boolean {
@@ -372,7 +458,11 @@ function buildItemSlugLookup(
         typeof itemSlug !== 'string' ||
         !variantSlug ||
         !itemSlug ||
-        UNSAFE_RECORD_KEYS.has(variantSlug)
+        UNSAFE_RECORD_KEYS.has(variantSlug) ||
+        hasLoneSurrogate(variantSlug) ||
+        hasLoneSurrogate(itemSlug) ||
+        CONTROL_CHAR_RE.test(variantSlug) ||
+        CONTROL_CHAR_RE.test(itemSlug)
       ) {
         continue;
       }
@@ -523,17 +613,17 @@ export function buildSitemapVersusEntries(
             typeof cat === 'string' && validCategorySet.has(cat)
         );
   const rawMaxPairsPerCategory = safeGetOwn(options, 'maxPairsPerCategory');
-  const maxPairsPerCategory =
-    typeof rawMaxPairsPerCategory === 'number' &&
-    Number.isFinite(rawMaxPairsPerCategory)
-      ? Math.max(0, Math.min(Math.floor(rawMaxPairsPerCategory), 50))
-      : SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY;
+  const maxPairsPerCategory = normalizeBoundedCount(
+    rawMaxPairsPerCategory,
+    SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY,
+    50
+  );
   const rawMaxTotalVersusUrls = safeGetOwn(options, 'maxTotalVersusUrls');
-  const maxTotalVersusUrls =
-    typeof rawMaxTotalVersusUrls === 'number' &&
-    Number.isFinite(rawMaxTotalVersusUrls)
-      ? Math.max(0, Math.floor(rawMaxTotalVersusUrls))
-      : SITEMAP_MAX_VERSUS_URLS;
+  const maxTotalVersusUrls = normalizeBoundedCount(
+    rawMaxTotalVersusUrls,
+    SITEMAP_MAX_VERSUS_URLS,
+    SITEMAP_MAX_TOTAL_URLS
+  );
 
   const rawProducts = safeGetOwn(options, 'products');
   if (
@@ -568,7 +658,14 @@ export function buildSitemapVersusEntries(
   for (const rawProduct of denseProducts) {
     if (!isPlainRecord(rawProduct)) continue;
     const rawSlug = safeGetOwn(rawProduct, 'slug');
-    if (typeof rawSlug !== 'string' || !rawSlug) continue;
+    if (
+      typeof rawSlug !== 'string' ||
+      !rawSlug ||
+      hasLoneSurrogate(rawSlug) ||
+      CONTROL_CHAR_RE.test(rawSlug)
+    ) {
+      continue;
+    }
     let stamped: {
       product: MasterProduct;
       categorySlug: CanonicalCategorySlug;
@@ -598,12 +695,16 @@ export function buildSitemapVersusEntries(
     // Deduplicate category candidates per Item (when RATE_ITEM_MODEL is
     // active) and per case-insensitive side slug before pairing, so
     // multi-size Items do not pair with themselves (DOS/Rate#1822).
-    const ranked = denseArrayItems<unknown>(
-      rankMasterProductsForLeaderboard(catProducts, {
+    let rawRanked: unknown = [];
+    try {
+      rawRanked = rankMasterProductsForLeaderboard(catProducts, {
         category,
         criterion: 'combined',
-      })
-    );
+      });
+    } catch {
+      rawRanked = [];
+    }
+    const ranked = denseArrayItems<unknown>(rawRanked);
     const evaluatedRankedSlugs = new Set<string>();
     const rankedProducts: MasterProduct[] = [];
     for (const entry of ranked) {
@@ -633,8 +734,21 @@ export function buildSitemapVersusEntries(
     for (const candidate of orderedSourceSlugs) {
       if (!isPlainRecord(candidate)) continue;
       const variantSlug = safeGetOwn(candidate, 'slug');
-      if (typeof variantSlug !== 'string' || !variantSlug) continue;
-      const mappedItemSlug = safeMapGet(itemSlugs, variantSlug);
+      if (
+        typeof variantSlug !== 'string' ||
+        !variantSlug ||
+        hasLoneSurrogate(variantSlug) ||
+        CONTROL_CHAR_RE.test(variantSlug)
+      ) {
+        continue;
+      }
+      const rawMappedItemSlug = safeMapGet(itemSlugs, variantSlug);
+      const mappedItemSlug =
+        typeof rawMappedItemSlug === 'string' &&
+        !hasLoneSurrogate(rawMappedItemSlug) &&
+        !CONTROL_CHAR_RE.test(rawMappedItemSlug)
+          ? rawMappedItemSlug
+          : undefined;
       // An Item whose stored slug holds "-vs-" has no versus route (#1275),
       // even when versusHref would fall back to the variant slug.
       if (
@@ -684,9 +798,17 @@ export function buildSitemapVersusEntries(
 
     // Preserve flagship 1v1 ordering via buildPopular1v1BattlesForCategory for
     // top pairs, then extend deterministically within the category window.
-    const popularPairs = denseArrayItems<unknown>(
-      buildPopular1v1BattlesForCategory(categoryCandidates, category, 20)
-    );
+    let rawPopularPairs: unknown = [];
+    try {
+      rawPopularPairs = buildPopular1v1BattlesForCategory(
+        categoryCandidates,
+        category,
+        20
+      );
+    } catch {
+      rawPopularPairs = [];
+    }
+    const popularPairs = denseArrayItems<unknown>(rawPopularPairs);
     const candidatePairs: Array<{
       variantSlugA: string;
       variantSlugB: string;
@@ -738,46 +860,54 @@ export function buildSitemapVersusEntries(
       const resolvedB = sideByVariantSlug.get(variantSlugB);
       if (!resolvedA || !resolvedB) continue;
 
-      // Build canonical 1v1 URL via versusHref and enforce parseable /
-      // case-insensitive duplicate guards in both Item and variant modes
-      // (DOS/Rate#1367, #1768, #1822).
-      const href = versusHref(variantSlugA, variantSlugB, itemSlugBySlug);
-      const [firstSlug, secondSlug] = canonicalVersusOrder(
-        resolvedA.side,
-        resolvedB.side
-      );
-      const pairKey = [firstSlug.toLowerCase(), secondSlug.toLowerCase()]
-        .sort()
-        .join('|');
-      if (
-        href !== `/compare/${firstSlug}-vs-${secondSlug}` ||
-        firstSlug.toLowerCase() === secondSlug.toLowerCase() ||
-        seenInCategory.has(pairKey) ||
-        !isSafeVersusSlug(firstSlug) ||
-        !isSafeVersusSlug(secondSlug) ||
-        firstSlug.toLowerCase().includes('-vs-') ||
-        secondSlug.toLowerCase().includes('-vs-') ||
-        !isParseableVersusPair(firstSlug, secondSlug)
-      ) {
+      try {
+        // Build canonical 1v1 URL via versusHref and enforce parseable /
+        // case-insensitive duplicate guards in both Item and variant modes
+        // (DOS/Rate#1367, #1768, #1822).
+        const href = versusHref(variantSlugA, variantSlugB, itemSlugBySlug);
+        const [firstSlug, secondSlug] = canonicalVersusOrder(
+          resolvedA.side,
+          resolvedB.side
+        );
+        const pairKey = [firstSlug.toLowerCase(), secondSlug.toLowerCase()]
+          .sort()
+          .join('|');
+        const entryUrl = `${cleanBaseUrl}${href}`;
+        if (
+          href !== `/compare/${firstSlug}-vs-${secondSlug}` ||
+          !isSafeSitemapUrl(entryUrl) ||
+          firstSlug.toLowerCase() === secondSlug.toLowerCase() ||
+          seenInCategory.has(pairKey) ||
+          !isSafeVersusSlug(firstSlug) ||
+          !isSafeVersusSlug(secondSlug) ||
+          firstSlug.toLowerCase().includes('-vs-') ||
+          secondSlug.toLowerCase().includes('-vs-') ||
+          !isParseableVersusPair(firstSlug, secondSlug)
+        ) {
+          continue;
+        }
+        seenInCategory.add(pairKey);
+        const lastModified = dates
+          ? safeValidDate(
+              versusLastModified(
+                dates,
+                [resolvedA.side, resolvedA.mappedItemSlug, variantSlugA],
+                [resolvedB.side, resolvedB.mappedItemSlug, variantSlugB]
+              )
+            )
+          : undefined;
+        categoryPool.push({
+          pairKey,
+          entry: {
+            url: entryUrl,
+            ...(lastModified ? { lastModified } : {}),
+            changeFrequency: 'daily',
+            priority: 0.83,
+          },
+        });
+      } catch {
         continue;
       }
-      seenInCategory.add(pairKey);
-      const lastModified = dates
-        ? versusLastModified(
-            dates,
-            [resolvedA.side, resolvedA.mappedItemSlug, variantSlugA],
-            [resolvedB.side, resolvedB.mappedItemSlug, variantSlugB]
-          )
-        : undefined;
-      categoryPool.push({
-        pairKey,
-        entry: {
-          url: `${cleanBaseUrl}${href}`,
-          ...(lastModified ? { lastModified } : {}),
-          changeFrequency: 'daily',
-          priority: 0.83,
-        },
-      });
     }
 
     if (categoryPool.length > 0) {
@@ -831,10 +961,11 @@ export function capSitemapEntries<T>(
   entries: readonly T[],
   maxTotal: number = SITEMAP_MAX_TOTAL_URLS
 ): T[] {
-  const limit =
-    typeof maxTotal === 'number' && Number.isFinite(maxTotal)
-      ? Math.max(0, Math.floor(maxTotal))
-      : SITEMAP_MAX_TOTAL_URLS;
+  const limit = normalizeBoundedCount(
+    maxTotal,
+    SITEMAP_MAX_TOTAL_URLS,
+    SITEMAP_MAX_TOTAL_URLS
+  );
   return denseArrayItems<T>(entries, limit);
 }
 
@@ -902,7 +1033,12 @@ function safeGetOwn<T = unknown>(obj: unknown, key: string): T | undefined {
 
 function isValidSitemapProductSlug(rawSlug: unknown): rawSlug is string {
   if (typeof rawSlug !== 'string') return false;
-  if (!rawSlug || rawSlug.length > 256 || /[\s\p{Cc}\p{Cf}]/u.test(rawSlug)) {
+  if (
+    !rawSlug ||
+    rawSlug.length > 256 ||
+    /[\s\p{Cc}\p{Cf}]/u.test(rawSlug) ||
+    hasLoneSurrogate(rawSlug)
+  ) {
     return false;
   }
   if (
@@ -921,7 +1057,13 @@ function cleanCategoryHintObject(
 ): { category_slug: string } | null {
   if (!isPlainRecord(rawHintContainer)) return null;
   const rawSlug = safeGetOwn(rawHintContainer, 'category_slug');
-  if (typeof rawSlug !== 'string') return null;
+  if (
+    typeof rawSlug !== 'string' ||
+    hasLoneSurrogate(rawSlug) ||
+    CONTROL_CHAR_RE.test(rawSlug)
+  ) {
+    return null;
+  }
   return { category_slug: rawSlug };
 }
 
@@ -964,9 +1106,11 @@ export function sanitizeSitemapImageUrl(
     !cleanedBase ||
     cleanedBase.length > MAX_SITEMAP_URL_LENGTH ||
     /[\s\p{Cc}\p{Cf}]/u.test(cleanedBase) ||
+    hasLoneSurrogate(cleanedBase) ||
     !cleaned ||
     cleaned.length > MAX_SITEMAP_URL_LENGTH ||
     /[\s\p{Cc}\p{Cf}<>'"\\]/u.test(cleaned) ||
+    hasLoneSurrogate(cleaned) ||
     cleaned.startsWith('//') ||
     cleaned.includes('..')
   ) {
@@ -1048,7 +1192,12 @@ function buildLocalCandidateImageLookup(
       imageBySlug.set(variantKey, resolved);
     }
     const mappedItemSlug = safeMapGet(safeItemSlugs, candidate.slug);
-    if (typeof mappedItemSlug === 'string' && mappedItemSlug) {
+    if (
+      typeof mappedItemSlug === 'string' &&
+      mappedItemSlug &&
+      !hasLoneSurrogate(mappedItemSlug) &&
+      !CONTROL_CHAR_RE.test(mappedItemSlug)
+    ) {
       const itemKey = mappedItemSlug.toLowerCase();
       if (!imageBySlug.has(itemKey)) {
         imageBySlug.set(itemKey, resolved);
@@ -1073,7 +1222,14 @@ function resolveSitemapProductImage(
   const variantSlugs = safeMapGet(variantsByItemSlug, slug);
   if (safeIsArray(variantSlugs)) {
     for (const variantSlug of denseArrayItems<unknown>(variantSlugs)) {
-      if (typeof variantSlug !== 'string' || !variantSlug) continue;
+      if (
+        typeof variantSlug !== 'string' ||
+        !variantSlug ||
+        hasLoneSurrogate(variantSlug) ||
+        CONTROL_CHAR_RE.test(variantSlug)
+      ) {
+        continue;
+      }
       const variantLocal = sanitizeSitemapImageUrl(
         resolveProductImageUrl(variantSlug),
         cleanBaseUrl
@@ -1140,39 +1296,61 @@ export function buildSitemapProductEntries(
   const out: MetadataRoute.Sitemap = [];
   for (const rawProduct of denseProducts) {
     if (!isPlainRecord(rawProduct)) continue;
-    const slug = safeGetOwn(rawProduct, 'slug');
-    if (!isValidSitemapProductSlug(slug)) continue;
+    try {
+      const slug = safeGetOwn(rawProduct, 'slug');
+      if (!isValidSitemapProductSlug(slug)) continue;
 
-    const rawName = safeGetOwn(rawProduct, 'name');
-    const rawModel = safeGetOwn(rawProduct, 'model');
-    const rawCategoryId = safeGetOwn(rawProduct, 'category_id');
-    const rawUpdatedAt = safeGetOwn(rawProduct, 'updated_at');
-    const cleanProduct: SitemapProductRowInput = {
-      slug,
-      name: typeof rawName === 'string' ? rawName : null,
-      model: typeof rawModel === 'string' ? rawModel : null,
-      category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
-      metadata: cleanCategoryHintObject(safeGetOwn(rawProduct, 'metadata')),
-      specifications: cleanCategoryHintObject(
-        safeGetOwn(rawProduct, 'specifications')
-      ),
-      updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
-    };
+      const rawName = safeGetOwn(rawProduct, 'name');
+      const rawModel = safeGetOwn(rawProduct, 'model');
+      const rawCategoryId = safeGetOwn(rawProduct, 'category_id');
+      const rawUpdatedAt = safeGetOwn(rawProduct, 'updated_at');
+      const lastModified = safeRowLastModified(rawUpdatedAt);
+      const cleanCategoryId =
+        typeof rawCategoryId === 'string' &&
+        !hasLoneSurrogate(rawCategoryId) &&
+        !CONTROL_CHAR_RE.test(rawCategoryId)
+          ? rawCategoryId
+          : null;
+      const cleanProduct: SitemapProductRowInput = {
+        slug,
+        name: typeof rawName === 'string' ? stripLoneSurrogates(rawName) : null,
+        model:
+          typeof rawModel === 'string' ? stripLoneSurrogates(rawModel) : null,
+        category_id: cleanCategoryId,
+        metadata: cleanCategoryHintObject(safeGetOwn(rawProduct, 'metadata')),
+        specifications: cleanCategoryHintObject(
+          safeGetOwn(rawProduct, 'specifications')
+        ),
+        updated_at: lastModified ? lastModified.toISOString() : null,
+      };
 
-    const lastModified = rowLastModified(cleanProduct.updated_at);
-    const imageUrl = resolveSitemapProductImage(
-      slug,
-      variantsByItemSlug,
-      localImageBySlug,
-      cleanBaseUrl
-    );
-    out.push({
-      url: `${cleanBaseUrl}${getMasterProductHref(cleanProduct, categorySlugById)}`,
-      ...(lastModified ? { lastModified } : {}),
-      ...(imageUrl ? { images: [imageUrl] } : {}),
-      changeFrequency: 'daily',
-      priority: 0.85,
-    });
+      const href = getMasterProductHref(cleanProduct, categorySlugById);
+      if (
+        typeof href !== 'string' ||
+        !href.startsWith('/') ||
+        hasLoneSurrogate(href) ||
+        CONTROL_CHAR_RE.test(href)
+      ) {
+        continue;
+      }
+      const entryUrl = `${cleanBaseUrl}${href}`;
+      if (!isSafeSitemapUrl(entryUrl)) continue;
+      const imageUrl = resolveSitemapProductImage(
+        slug,
+        variantsByItemSlug,
+        localImageBySlug,
+        cleanBaseUrl
+      );
+      out.push({
+        url: entryUrl,
+        ...(lastModified ? { lastModified } : {}),
+        ...(imageUrl ? { images: [imageUrl] } : {}),
+        changeFrequency: 'daily',
+        priority: 0.85,
+      });
+    } catch {
+      continue;
+    }
   }
   return out;
 }
@@ -1202,16 +1380,24 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       const rawModel = safeGetOwn(rawProduct, 'model');
       const rawCategoryId = safeGetOwn(rawProduct, 'category_id');
       const rawUpdatedAt = safeGetOwn(rawProduct, 'updated_at');
+      const parsedUpdatedAt = safeRowLastModified(rawUpdatedAt);
+      const cleanCategoryId =
+        typeof rawCategoryId === 'string' &&
+        !hasLoneSurrogate(rawCategoryId) &&
+        !CONTROL_CHAR_RE.test(rawCategoryId)
+          ? rawCategoryId
+          : null;
       rowProducts.push({
         slug,
-        name: typeof rawName === 'string' ? rawName : null,
-        model: typeof rawModel === 'string' ? rawModel : null,
-        category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
+        name: typeof rawName === 'string' ? stripLoneSurrogates(rawName) : null,
+        model:
+          typeof rawModel === 'string' ? stripLoneSurrogates(rawModel) : null,
+        category_id: cleanCategoryId,
         metadata: cleanCategoryHintObject(safeGetOwn(rawProduct, 'metadata')),
         specifications: cleanCategoryHintObject(
           safeGetOwn(rawProduct, 'specifications')
         ),
-        updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
+        updated_at: parsedUpdatedAt ? parsedUpdatedAt.toISOString() : null,
       });
     }
 
@@ -1224,9 +1410,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       const id = safeGetOwn(rawMerchant, 'id');
       if (!isValidSitemapProductSlug(id)) continue;
       const rawUpdatedAt = safeGetOwn(rawMerchant, 'updated_at');
+      const parsedUpdatedAt = safeRowLastModified(rawUpdatedAt);
       rowMerchants.push({
         id,
-        updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : null,
+        updated_at: parsedUpdatedAt ? parsedUpdatedAt.toISOString() : null,
       });
     }
 
@@ -1251,7 +1438,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
             typeof variantSlug !== 'string' ||
             typeof itemSlug !== 'string' ||
             !variantSlug ||
-            !itemSlug
+            !itemSlug ||
+            hasLoneSurrogate(variantSlug) ||
+            hasLoneSurrogate(itemSlug) ||
+            CONTROL_CHAR_RE.test(variantSlug) ||
+            CONTROL_CHAR_RE.test(itemSlug)
           ) {
             continue;
           }
@@ -1362,21 +1553,23 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       baseUrl,
     });
 
-    const merchantEntries: MetadataRoute.Sitemap = rowMerchants.map(
-      (merchant) => {
-        const lastModified = rowLastModified(merchant.updated_at);
-        return {
-          url: `${baseUrl}/merchants/${merchant.id}`,
-          ...(lastModified ? { lastModified } : {}),
-          changeFrequency: 'daily',
-          priority: 0.82,
-        };
-      }
-    );
+    const merchantEntries: MetadataRoute.Sitemap = [];
+    for (const merchant of rowMerchants) {
+      const entryUrl = `${baseUrl}/merchants/${merchant.id}`;
+      if (!isSafeSitemapUrl(entryUrl)) continue;
+      const lastModified = safeRowLastModified(merchant.updated_at);
+      merchantEntries.push({
+        url: entryUrl,
+        ...(lastModified ? { lastModified } : {}),
+        changeFrequency: 'daily',
+        priority: 0.82,
+      });
+    }
 
     // A reduce, not a spread: one argument per merchant could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
-      (acc, merchant) => newestOf(acc, rowLastModified(merchant.updated_at)),
+      (acc, merchant) =>
+        newestOf(acc, safeRowLastModified(merchant.updated_at)),
       undefined
     );
     const staticList = staticEntries(dates, latestMerchant);
