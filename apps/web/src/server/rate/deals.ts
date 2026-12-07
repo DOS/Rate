@@ -191,39 +191,109 @@ interface ResolvedDealRadarDeps {
 
 type AnyFn = (...args: never[]) => unknown;
 
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function stripLoneSurrogates(value: string): string {
+  return HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : value;
+}
+
+function normalizeFiniteNumber(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  if (isUnsafeObjectKey(key)) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key)
+      ? record[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+  try {
+    return Object.prototype.hasOwnProperty.call(arr, index);
+  } catch {
+    return false;
+  }
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
 }
 
 function denseArrayElements(value: unknown, maxItems?: number): unknown[] {
-  if (!Array.isArray(value)) return [];
-  const limit =
-    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
-      ? Math.min(value.length, maxItems)
-      : value.length;
+  if (!safeIsArray(value)) return [];
+  const length = safeArrayLength(value);
+  if (length === 0) return [];
+  const hasLimit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0;
+  const limit = hasLimit ? Math.floor(maxItems) : Number.POSITIVE_INFINITY;
+  if (limit === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      item = value[Number(key)];
+    } catch {
+      continue;
     }
+    out.push(item);
+    if (out.length >= limit) break;
   }
   return out;
 }
@@ -235,33 +305,37 @@ function resolveObjectMethod<T extends AnyFn>(
   if (
     typeof target !== 'object' ||
     target === null ||
-    Array.isArray(target) ||
+    safeIsArray(target) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
   }
-  if (Object.prototype.hasOwnProperty.call(target, methodName)) {
-    const candidate = (target as Record<string, unknown>)[methodName];
-    return typeof candidate === 'function'
-      ? (candidate.bind(target) as T)
-      : null;
-  }
-  let cur: object | null = Object.getPrototypeOf(target);
-  while (cur && cur !== Object.prototype) {
-    const hasClassConstructor =
-      Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
-      typeof (cur as Record<string, unknown>).constructor === 'function' &&
-      (cur as Record<string, unknown>).constructor !== Object;
-    if (
-      hasClassConstructor &&
-      Object.prototype.hasOwnProperty.call(cur, methodName)
-    ) {
-      const candidate = (cur as Record<string, unknown>)[methodName];
+  try {
+    if (Object.prototype.hasOwnProperty.call(target, methodName)) {
+      const candidate = (target as Record<string, unknown>)[methodName];
       return typeof candidate === 'function'
         ? (candidate.bind(target) as T)
         : null;
     }
-    cur = Object.getPrototypeOf(cur);
+    let cur: object | null = Object.getPrototypeOf(target);
+    while (cur && cur !== Object.prototype) {
+      const hasClassConstructor =
+        Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
+        typeof (cur as Record<string, unknown>).constructor === 'function' &&
+        (cur as Record<string, unknown>).constructor !== Object;
+      if (
+        hasClassConstructor &&
+        Object.prototype.hasOwnProperty.call(cur, methodName)
+      ) {
+        const candidate = (cur as Record<string, unknown>)[methodName];
+        return typeof candidate === 'function'
+          ? (candidate.bind(target) as T)
+          : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -287,48 +361,78 @@ function readErrorDetails(error: unknown): {
   code?: string;
   message: string;
 } {
-  if (error instanceof Error) {
-    const ownCode = Object.prototype.hasOwnProperty.call(error, 'code')
-      ? (error as unknown as Record<string, unknown>).code
-      : undefined;
+  let isErr = false;
+  try {
+    isErr = error instanceof Error;
+  } catch {
+    return { message: 'Unknown error' };
+  }
+  if (isErr) {
+    let ownCode: unknown;
+    let errMsg = '';
+    let errName = '';
+    try {
+      ownCode = Object.prototype.hasOwnProperty.call(error, 'code')
+        ? (error as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      ownCode = undefined;
+    }
+    try {
+      errMsg =
+        typeof (error as Error).message === 'string'
+          ? stripLoneSurrogates((error as Error).message)
+          : '';
+    } catch {
+      errMsg = '';
+    }
+    try {
+      errName =
+        typeof (error as Error).name === 'string'
+          ? stripLoneSurrogates((error as Error).name)
+          : '';
+    } catch {
+      errName = '';
+    }
+    const cleanCode =
+      typeof ownCode === 'string' ? stripLoneSurrogates(ownCode) : '';
     return {
-      ...(typeof ownCode === 'string' && ownCode.length > 0
-        ? { code: ownCode }
-        : {}),
-      message: error.message || error.name || 'Error',
+      ...(cleanCode.length > 0 ? { code: cleanCode } : {}),
+      message: errMsg || errName || 'Error',
     };
   }
   if (isPlainRecord(error)) {
     const rawCode = ownProp(error, 'code');
     const rawMessage = ownProp(error, 'message');
-    const code =
-      typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : undefined;
+    const cleanCode =
+      typeof rawCode === 'string' ? stripLoneSurrogates(rawCode) : '';
+    const cleanMessage =
+      typeof rawMessage === 'string' ? stripLoneSurrogates(rawMessage) : '';
+    const code = cleanCode.length > 0 ? cleanCode : undefined;
     const message =
-      typeof rawMessage === 'string' && rawMessage.length > 0
-        ? rawMessage
-        : (code ?? 'Unknown error');
+      cleanMessage.length > 0 ? cleanMessage : (code ?? 'Unknown error');
     return {
       ...(code ? { code } : {}),
       message,
     };
   }
+  const cleanStr = typeof error === 'string' ? stripLoneSurrogates(error) : '';
   return {
-    message:
-      typeof error === 'string' && error.length > 0 ? error : 'Unknown error',
+    message: cleanStr.length > 0 ? cleanStr : 'Unknown error',
   };
 }
 
 function readStringOrEmpty(value: unknown): string {
-  return typeof value === 'string' ? value : '';
+  return typeof value === 'string' ? stripLoneSurrogates(value) : '';
 }
 
 function readNullableString(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' ? stripLoneSurrogates(value) : null;
 }
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
+  const trimmed = stripLoneSurrogates(value).trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
@@ -339,18 +443,20 @@ function readSafeEntityKey(value: unknown): string | null {
 }
 
 function readFiniteNumberOrNull(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  return typeof value === 'number' && Number.isFinite(value)
+    ? normalizeFiniteNumber(value)
+    : null;
 }
 
 function readNonNegativeNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
+    ? normalizeFiniteNumber(value)
     : 0;
 }
 
 function copySafeOwnValue(value: unknown, depth = 0): unknown {
   if (depth > MAX_SAFE_COPY_DEPTH) return undefined;
-  if (Array.isArray(value)) {
+  if (safeIsArray(value)) {
     const out: unknown[] = [];
     for (const item of denseArrayElements(value)) {
       const copied = copySafeOwnValue(item, depth + 1);
@@ -360,7 +466,13 @@ function copySafeOwnValue(value: unknown, depth = 0): unknown {
   }
   if (isPlainRecord(value)) {
     const entries = new Map<string, unknown>();
-    for (const key of Object.keys(value)) {
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return {};
+    }
+    for (const key of keys) {
       if (isUnsafeObjectKey(key)) continue;
       const copied = copySafeOwnValue(ownProp(value, key), depth + 1);
       if (copied !== undefined) {
@@ -369,12 +481,13 @@ function copySafeOwnValue(value: unknown, depth = 0): unknown {
     }
     return Object.fromEntries(entries);
   }
-  if (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'boolean' ||
-    (typeof value === 'number' && Number.isFinite(value))
-  ) {
+  if (typeof value === 'string') {
+    return stripLoneSurrogates(value);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeFiniteNumber(value) : undefined;
+  }
+  if (value === null || typeof value === 'boolean') {
     return value;
   }
   return undefined;
@@ -386,7 +499,13 @@ function normalizeMetadataOrSpecsRecord(
 ): Record<string, unknown> | null {
   if (!isPlainRecord(value)) return null;
   const entries = new Map<string, unknown>();
-  for (const key of Object.keys(value)) {
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return null;
+  }
+  for (const key of keys) {
     if (isUnsafeObjectKey(key)) continue;
     const copied = copySafeOwnValue(ownProp(value, key), 1);
     if (copied !== undefined) {
@@ -417,11 +536,10 @@ function computeMedian(values: number[], currency?: string | null): number {
   if (valid.length === 0) return 0;
   const mid = Math.floor(valid.length / 2);
   if (valid.length % 2 === 1) {
-    return valid[mid]!;
+    return normalizeFiniteNumber(valid[mid]!);
   }
-  return sanitizeCurrencyPriceValue(
-    (valid[mid - 1]! + valid[mid]!) / 2,
-    currency
+  return normalizeFiniteNumber(
+    sanitizeCurrencyPriceValue((valid[mid - 1]! + valid[mid]!) / 2, currency)
   );
 }
 
@@ -445,7 +563,7 @@ function resolveEffectiveMerchantRisk(
   const review =
     typeof rawReview === 'number' && Number.isFinite(rawReview) ? rawReview : 0;
   const rawMax = Math.max(risk, dosafe, review);
-  return Math.min(100, Math.max(0, rawMax));
+  return normalizeFiniteNumber(Math.min(100, Math.max(0, rawMax)));
 }
 
 /**
@@ -465,7 +583,7 @@ export const MAX_DEAL_RADAR_CLUSTERS = 500;
 
 function sanitizeDealEntityId(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length > 512) return '';
-  const id = normalizeOfferId(raw);
+  const id = normalizeOfferId(stripLoneSurrogates(raw));
   if (!id || id.length > MAX_DEAL_ENTITY_ID_LEN || isUnsafeObjectKey(id)) {
     return '';
   }
@@ -475,7 +593,7 @@ function sanitizeDealEntityId(raw: unknown): string {
 function sanitizeSafeMasterSlug(raw: unknown): string {
   const rawMasterSlug =
     typeof raw === 'string'
-      ? raw
+      ? stripLoneSurrogates(raw)
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .slice(0, 200)
@@ -494,7 +612,7 @@ function sanitizeSafeMasterSlug(raw: unknown): string {
 function sanitizePlatformToken(raw: unknown, fallback: string): string {
   const cleaned =
     typeof raw === 'string'
-      ? raw
+      ? stripLoneSurrogates(raw)
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .toLowerCase()
@@ -517,9 +635,17 @@ function computeFakeMarkupPct(
   validOrig: number,
   marketMedianPrice: number
 ): number {
-  return Number(
+  if (
+    !Number.isFinite(validOrig) ||
+    !Number.isFinite(marketMedianPrice) ||
+    marketMedianPrice <= 0
+  ) {
+    return 0;
+  }
+  const pct = Number(
     (((validOrig - marketMedianPrice) / marketMedianPrice) * 100).toFixed(1)
   );
+  return Number.isFinite(pct) ? normalizeFiniteNumber(pct) : 0;
 }
 
 function hasInflatedFakeMarkup(
@@ -534,7 +660,7 @@ function hasInflatedFakeMarkup(
 
 function sanitizeDealOfferHttpUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '';
-  if (/\p{Cc}/u.test(rawUrl)) return '';
+  if (/\p{Cc}/u.test(rawUrl) || HAS_LONE_SURROGATE_RE.test(rawUrl)) return '';
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return '';
   try {
@@ -643,7 +769,7 @@ function normalizeMasterProductRecord(
     ),
     item_slug: readNullableString(ownProp(raw, 'item_slug')),
     variant_key: readNullableString(ownProp(raw, 'variant_key')),
-    item_variants: Array.isArray(rawItemVariants)
+    item_variants: safeIsArray(rawItemVariants)
       ? denseArrayElements(rawItemVariants)
       : null,
   } as unknown as NormalizedMasterProduct;
@@ -671,7 +797,7 @@ function normalizeMerchantRecord(
   const rawName = ownProp(rawMerchant, 'name');
   const safeMerchantName =
     typeof rawName === 'string'
-      ? rawName
+      ? stripLoneSurrogates(rawName)
           .replace(/\p{Cc}+/gu, ' ')
           .trim()
           .slice(0, 160) || safePlatform.toUpperCase()
@@ -688,7 +814,7 @@ function normalizeMerchantRecord(
     rating_star: readFiniteNumberOrNull(ownProp(rawMerchant, 'rating_star')),
     follower_count:
       typeof followerCount === 'number' && Number.isFinite(followerCount)
-        ? followerCount
+        ? normalizeFiniteNumber(followerCount)
         : 0,
     location: readNullableString(ownProp(rawMerchant, 'location')),
     risk_score: readFiniteNumberOrNull(ownProp(rawMerchant, 'risk_score')),
@@ -751,12 +877,16 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
 
 function normalizeCategorySlugMap(raw: unknown): Map<string, string> {
   const out = new Map<string, string>();
-  if (!(raw instanceof Map)) return out;
-  for (const [rawId, rawSlug] of raw.entries()) {
-    const id = readSafeEntityKey(rawId);
-    const slug = readSafeEntityKey(rawSlug);
-    if (!id || !slug) continue;
-    out.set(id, slug);
+  try {
+    if (!(raw instanceof Map)) return out;
+    for (const [rawId, rawSlug] of raw.entries()) {
+      const id = readSafeEntityKey(rawId);
+      const slug = readSafeEntityKey(rawSlug);
+      if (!id || !slug) continue;
+      out.set(id, slug);
+    }
+  } catch {
+    return out;
   }
   return out;
 }
@@ -816,18 +946,24 @@ function normalizeRateItemVariantRecord(
 
 function normalizeItemLinksMap(raw: unknown): Map<string, MasterItemLink> {
   const out = new Map<string, MasterItemLink>();
-  if (!(raw instanceof Map)) return out;
-  for (const [rawMasterId, rawLink] of raw.entries()) {
-    const masterId = readSafeEntityKey(rawMasterId);
-    if (!masterId || !isPlainRecord(rawLink)) continue;
-    const item = normalizeRateItemRecord(ownProp(rawLink, 'item'));
-    if (!item) continue;
-    const variants: RateItemVariant[] = [];
-    for (const rawVariant of denseArrayElements(ownProp(rawLink, 'variants'))) {
-      const variant = normalizeRateItemVariantRecord(rawVariant, item.id);
-      if (variant) variants.push(variant);
+  try {
+    if (!(raw instanceof Map)) return out;
+    for (const [rawMasterId, rawLink] of raw.entries()) {
+      const masterId = readSafeEntityKey(rawMasterId);
+      if (!masterId || !isPlainRecord(rawLink)) continue;
+      const item = normalizeRateItemRecord(ownProp(rawLink, 'item'));
+      if (!item) continue;
+      const variants: RateItemVariant[] = [];
+      for (const rawVariant of denseArrayElements(
+        ownProp(rawLink, 'variants')
+      )) {
+        const variant = normalizeRateItemVariantRecord(rawVariant, item.id);
+        if (variant) variants.push(variant);
+      }
+      out.set(masterId, { item, variants });
     }
-    out.set(masterId, { item, variants });
+  } catch {
+    return out;
   }
   return out;
 }
@@ -836,17 +972,21 @@ function normalizeOffersByMasterMap(
   raw: unknown
 ): Map<string, MerchantOffer[]> {
   const out = new Map<string, MerchantOffer[]>();
-  if (!(raw instanceof Map)) return out;
-  for (const [rawMasterId, rawOffers] of raw.entries()) {
-    const masterId = readSafeEntityKey(rawMasterId);
-    if (!masterId) continue;
-    const list: MerchantOffer[] = [];
-    for (const candidate of denseArrayElements(rawOffers)) {
-      if (isPlainRecord(candidate)) {
-        list.push(candidate as unknown as MerchantOffer);
+  try {
+    if (!(raw instanceof Map)) return out;
+    for (const [rawMasterId, rawOffers] of raw.entries()) {
+      const masterId = readSafeEntityKey(rawMasterId);
+      if (!masterId) continue;
+      const list: MerchantOffer[] = [];
+      for (const candidate of denseArrayElements(rawOffers)) {
+        if (isPlainRecord(candidate)) {
+          list.push(candidate as unknown as MerchantOffer);
+        }
       }
+      out.set(masterId, list);
     }
-    out.set(masterId, list);
+  } catch {
+    return out;
   }
   return out;
 }
@@ -989,9 +1129,31 @@ export function computeCrossPlatformDealRadarFromData(
     });
     const fmtOfferPrice = (amount: number) =>
       formatListingPrice(amount, offerCurrency, 'vi');
-    const prices = validOffers.map((o) => o.price_current);
-    const marketMinPrice = Math.min(...prices);
-    const marketMaxPrice = Math.max(...prices);
+    const prices: number[] = [];
+    let marketMinPrice = Number.POSITIVE_INFINITY;
+    let marketMaxPrice = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < validOffers.length; i += 1) {
+      const p = validOffers[i]!.price_current;
+      if (
+        typeof p !== 'number' ||
+        !Number.isFinite(p) ||
+        p <= 0 ||
+        p > MAX_VALID_VND_PRICE
+      ) {
+        continue;
+      }
+      const cleanPrice = normalizeFiniteNumber(p);
+      prices.push(cleanPrice);
+      if (cleanPrice < marketMinPrice) marketMinPrice = cleanPrice;
+      if (cleanPrice > marketMaxPrice) marketMaxPrice = cleanPrice;
+    }
+    if (
+      prices.length < 2 ||
+      !Number.isFinite(marketMinPrice) ||
+      !Number.isFinite(marketMaxPrice)
+    ) {
+      continue;
+    }
     const marketMedianPrice = computeMedian(prices, offerCurrency);
     if (marketMedianPrice <= 0) continue;
 
@@ -1027,11 +1189,11 @@ export function computeCrossPlatformDealRadarFromData(
         (typeof master.variant_key === 'string' ? master.variant_key : null),
       variantCount: itemLink
         ? itemLink.variants.length
-        : Array.isArray(master.item_variants)
+        : safeIsArray(master.item_variants)
           ? master.item_variants.length
           : null,
     });
-    const productHref = canonicalTarget.href;
+    const productHref = stripLoneSurrogates(canonicalTarget.href);
     const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
     const canonicalItemFields = {
       ...(canonicalTarget.itemSlug
@@ -1049,13 +1211,17 @@ export function computeCrossPlatformDealRadarFromData(
     );
     const cheapestOffer = sortedByPrice[0]!;
     const priciestOffer = sortedByPrice[sortedByPrice.length - 1]!;
-    const spreadVnd = sanitizeCurrencyPriceValue(
-      Math.max(0, marketMaxPrice - marketMinPrice),
-      offerCurrency
+    const spreadVnd = normalizeFiniteNumber(
+      sanitizeCurrencyPriceValue(
+        Math.max(0, marketMaxPrice - marketMinPrice),
+        offerCurrency
+      )
     );
     const spreadPct =
       marketMinPrice > 0
-        ? Math.round((spreadVnd / marketMinPrice) * 1000) / 10
+        ? normalizeFiniteNumber(
+            Math.round((spreadVnd / marketMinPrice) * 1000) / 10
+          )
         : 0;
     const platformCount = new Set(
       validOffers.map((o) => o.platform.toLowerCase())
@@ -1101,13 +1267,14 @@ export function computeCrossPlatformDealRadarFromData(
     );
 
     if (bestOffer && bestOffer.price_current < marketMedianPrice) {
-      const savingsVsMedianVnd =
+      const savingsVsMedianVnd = normalizeFiniteNumber(
         offerCurrency === 'PCT'
           ? Math.round((marketMedianPrice - bestOffer.price_current) * 100) /
-            100
-          : marketMedianPrice - bestOffer.price_current;
-      const savingsVsMedianPct = Number(
-        ((savingsVsMedianVnd / marketMedianPrice) * 100).toFixed(1)
+              100
+          : marketMedianPrice - bestOffer.price_current
+      );
+      const savingsVsMedianPct = normalizeFiniteNumber(
+        Number(((savingsVsMedianVnd / marketMedianPrice) * 100).toFixed(1))
       );
       const rawBestOrig = normalizeOfferOriginalPrice(
         bestOffer.price_current,
@@ -1199,14 +1366,24 @@ export function computeCrossPlatformDealRadarFromData(
         fakeMarkupPct >= FAKE_MARKUP_THRESHOLD_PCT &&
         off.price_current >= marketMedianPrice
       ) {
-        const trapSavingsDelta =
+        const trapSavingsDelta = normalizeFiniteNumber(
           offerCurrency === 'PCT'
             ? Math.round((marketMedianPrice - off.price_current) * 100) / 100
-            : marketMedianPrice - off.price_current;
-        const trapOverFloor =
+            : marketMedianPrice - off.price_current
+        );
+        const trapOverFloor = normalizeFiniteNumber(
           offerCurrency === 'PCT'
             ? Math.round((off.price_current - marketMinPrice) * 100) / 100
-            : off.price_current - marketMinPrice;
+            : off.price_current - marketMinPrice
+        );
+        const trapSavingsPct = normalizeFiniteNumber(
+          Number(
+            (
+              ((marketMedianPrice - off.price_current) / marketMedianPrice) *
+              100
+            ).toFixed(1)
+          )
+        );
         const candidateTrap: CrossPlatformDealRadarItem = {
           id: `trap-${safeMasterSlug}-${off.platform}-${off.id}`,
           verdict: 'inflated_fake_sale',
@@ -1231,12 +1408,7 @@ export function computeCrossPlatformDealRadarFromData(
           marketMinPrice,
           marketMaxPrice,
           savingsVsMedianVnd: trapSavingsDelta,
-          savingsVsMedianPct: Number(
-            (
-              ((marketMedianPrice - off.price_current) / marketMedianPrice) *
-              100
-            ).toFixed(1)
-          ),
+          savingsVsMedianPct: trapSavingsPct,
           marketOfferCount: validOffers.length,
           claimedDiscountPct,
           fakeMarkupPct,
@@ -1331,8 +1503,14 @@ function readDepFn<T extends AnyFn>(
 
 function resolveDealRadarDeps(deps: unknown): ResolvedDealRadarDeps | null {
   if (!isPlainRecord(deps)) return null;
-  const hasOwnClient = Object.prototype.hasOwnProperty.call(deps, 'client');
-  const hasOwnSupabase = Object.prototype.hasOwnProperty.call(deps, 'supabase');
+  let hasOwnClient = false;
+  let hasOwnSupabase = false;
+  try {
+    hasOwnClient = Object.prototype.hasOwnProperty.call(deps, 'client');
+    hasOwnSupabase = Object.prototype.hasOwnProperty.call(deps, 'supabase');
+  } catch {
+    return null;
+  }
   const hasCustomClient = hasOwnClient || hasOwnSupabase;
   const customGetMasterProducts = readDepFn<
     NonNullable<DealRadarDeps['getMasterProducts']>
