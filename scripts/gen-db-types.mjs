@@ -468,7 +468,20 @@ export async function fetchTextWithTimeout(
   }
 }
 
-export function cleanupResources({ metaName, dbName, network }) {
+export function cleanupResources(resources) {
+  if (!isPlainObject(resources)) {
+    throw new TypeError('cleanupResources requires a plain object');
+  }
+  assertNoForbiddenOwnKeys(resources, 'cleanupResources');
+  const metaName = validateContainerName(
+    readOwnProp(resources, 'metaName', 'cleanupResources')
+  );
+  const dbName = validateContainerName(
+    readOwnProp(resources, 'dbName', 'cleanupResources')
+  );
+  const network = validateContainerName(
+    readOwnProp(resources, 'network', 'cleanupResources')
+  );
   try {
     spawnSync('docker', ['rm', '--force', metaName, dbName], {
       timeout: DEFAULT_CLEANUP_TIMEOUT_MS,
@@ -584,7 +597,6 @@ export async function runGenDbTypes(options = {}) {
   }
 
   const keepAliveTimer = setInterval(() => {}, 10_000);
-  keepAliveTimer.unref?.();
   let exitCode = 1;
   try {
     const raw = await generateFn();

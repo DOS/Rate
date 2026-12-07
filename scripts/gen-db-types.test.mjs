@@ -10,6 +10,7 @@ import {
   buildGeneratorUrl,
   buildHeaderedSource,
   buildResourceNames,
+  cleanupResources,
   compareGeneratedTypes,
   fetchTextWithTimeout,
   GENERATED_HEADER,
@@ -365,11 +366,35 @@ describe('gen-db-types guards and helpers', () => {
     }
   });
 
-  it('runGenDbTypes rejects non-plain options, revoked proxy, and forbidden keys', async () => {
+  it('runGenDbTypes and cleanupResources reject non-plain options, revoked proxy, and forbidden keys', async () => {
     await assert.rejects(() => runGenDbTypes(null), TypeError);
     await assert.rejects(() => runGenDbTypes(makeRevokedProxy()), TypeError);
     await assert.rejects(
       () => runGenDbTypes(JSON.parse('{"__proto__":{"a":1}}')),
+      TypeError
+    );
+
+    assert.throws(() => cleanupResources(null), TypeError);
+    assert.throws(() => cleanupResources(makeRevokedProxy()), TypeError);
+    assert.throws(
+      () => cleanupResources(JSON.parse('{"__proto__":{"a":1}}')),
+      TypeError
+    );
+    const throwingCleanup = {};
+    Object.defineProperty(throwingCleanup, 'metaName', {
+      enumerable: true,
+      get() {
+        throw new Error('boom');
+      },
+    });
+    assert.throws(() => cleanupResources(throwingCleanup), TypeError);
+    assert.throws(
+      () =>
+        cleanupResources({
+          metaName: 'bad\0name',
+          dbName: 'rate-db-types-1-db',
+          network: 'rate-db-types-1',
+        }),
       TypeError
     );
   });

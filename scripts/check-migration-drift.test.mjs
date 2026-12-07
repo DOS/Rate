@@ -311,6 +311,21 @@ describe('check-migration-drift guards and helpers', () => {
       missing: ['20260103_rate_c.sql'],
       onlyInLedger: ['20260104_rate_d.sql'],
     });
+
+    assert.throws(() => compareMigrations(null), TypeError);
+    assert.throws(() => compareMigrations(makeRevokedProxy()), TypeError);
+    assert.throws(
+      () => compareMigrations(JSON.parse('{"__proto__":{"a":1}}')),
+      TypeError
+    );
+    const throwingOpts = {};
+    Object.defineProperty(throwingOpts, 'localNames', {
+      enumerable: true,
+      get() {
+        throw new Error('boom');
+      },
+    });
+    assert.throws(() => compareMigrations(throwingOpts), TypeError);
   });
 
   it('runDriftCheck returns deterministic exit codes for local ledger, gh mock, and errors', () => {

@@ -412,12 +412,33 @@ export function parseLedgerListing(raw) {
   return names;
 }
 
-export function compareMigrations({
-  localNames,
-  ledgerNames: remoteNames,
-  readLocal,
-  readLedger,
-}) {
+export function compareMigrations(options) {
+  if (!isPlainObject(options)) {
+    throw new TypeError('compareMigrations options must be a plain object');
+  }
+  assertNoForbiddenOwnKeys(options, 'compareMigrations options');
+
+  const localNames = readOwnProp(
+    options,
+    'localNames',
+    'compareMigrations options'
+  );
+  const remoteNames = readOwnProp(
+    options,
+    'ledgerNames',
+    'compareMigrations options'
+  );
+  const readLocal = readOwnProp(
+    options,
+    'readLocal',
+    'compareMigrations options'
+  );
+  const readLedger = readOwnProp(
+    options,
+    'readLedger',
+    'compareMigrations options'
+  );
+
   if (!Array.isArray(localNames)) {
     throw new TypeError('localNames must be an array');
   }
