@@ -61,6 +61,21 @@ const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_SLUG_LENGTH = 128;
+const MAX_KEY_LENGTH = 128;
+const MAX_LIST_ITEMS = 256;
+const MAX_RECORD_KEYS = 256;
+const MAX_CELLULAR_TEXT_LENGTH = 100_000;
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -100,7 +115,7 @@ function safeOwnKeys(record: Record<string, unknown>): string[] | null {
   }
 }
 
-function safeOwnProp(
+function safeGetOwn(
   record: Record<string, unknown>,
   key: string
 ): { ok: true; present: boolean; value: unknown } | { ok: false } {
@@ -116,9 +131,9 @@ function safeOwnProp(
   }
 }
 
-function safeDefineProp(
-  target: Record<string, unknown>,
-  key: string,
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
   value: unknown
 ): void {
   const desc = Object.create(null) as PropertyDescriptor;
@@ -130,12 +145,7 @@ function safeDefineProp(
 }
 
 function appendItem<T>(list: T[], item: T): void {
-  const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
-  desc.writable = true;
-  desc.enumerable = true;
-  desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
+  setOwnProperty(list, list.length, item);
 }
 
 function isArrayIndexKey(key: string, length: number): boolean {
@@ -152,7 +162,13 @@ function denseOwnStringList(value: unknown): string[] | null {
   } catch {
     return null;
   }
-  if (!Number.isSafeInteger(length) || length < 0) return null;
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 0
+  ) {
+    return null;
+  }
   if (length === 0) return [];
   let keys: string[];
   try {
@@ -161,9 +177,12 @@ function denseOwnStringList(value: unknown): string[] | null {
     return null;
   }
   const result: string[] = [];
+  let inspected = 0;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    if (inspected >= MAX_LIST_ITEMS) break;
+    inspected += 1;
     let item: unknown;
     try {
       if (!Object.hasOwn(value, key)) continue;
@@ -173,6 +192,7 @@ function denseOwnStringList(value: unknown): string[] | null {
     }
     if (
       typeof item === 'string' &&
+      item.length <= MAX_KEY_LENGTH &&
       !UNSAFE_KEYS.has(item) &&
       !LONE_SURROGATE_RE.test(item)
     ) {
@@ -188,12 +208,13 @@ function safeClonePlainRecord(
   const out: Record<string, unknown> = {};
   const keys = safeOwnKeys(record);
   if (keys === null) return out;
-  for (let i = 0; i < keys.length; i += 1) {
+  const limit = Math.min(keys.length, MAX_RECORD_KEYS);
+  for (let i = 0; i < limit; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
-    const prop = safeOwnProp(record, key);
+    const prop = safeGetOwn(record, key);
     if (!prop.ok || !prop.present) continue;
-    safeDefineProp(out, key, prop.value);
+    setOwnProperty(out, key, prop.value);
   }
   return out;
 }
@@ -443,6 +464,7 @@ Object.freeze(SPEC_TEMPLATES);
 const normalizeSlug = (categorySlug: unknown): string => {
   if (
     typeof categorySlug !== 'string' ||
+    categorySlug.length > MAX_SLUG_LENGTH ||
     LONE_SURROGATE_RE.test(categorySlug)
   ) {
     return '';
@@ -472,7 +494,7 @@ function readHiddenFieldList(
   if (!isPlainRecord(record)) {
     return { ok: false };
   }
-  const listProp = safeOwnProp(record, group);
+  const listProp = safeGetOwn(record, group);
   if (!listProp.ok) return { ok: false };
   if (
     !listProp.present ||
@@ -491,7 +513,7 @@ function hiddenInSafe(
   group: string,
   forStorage: boolean
 ): { ok: true; fields: string[] } | { ok: false } {
-  const hiddenProp = safeOwnProp(template, 'hiddenFields');
+  const hiddenProp = safeGetOwn(template, 'hiddenFields');
   if (!hiddenProp.ok) return { ok: false };
   const hiddenRes = readHiddenFieldList(hiddenProp.value, group);
   if (!hiddenRes.ok) return { ok: false };
@@ -502,7 +524,7 @@ function hiddenInSafe(
   }
 
   if (!forStorage) {
-    const displayProp = safeOwnProp(template, 'displayHiddenFields');
+    const displayProp = safeGetOwn(template, 'displayHiddenFields');
     if (!displayProp.ok) return { ok: false };
     const displayRes = readHiddenFieldList(displayProp.value, group);
     if (!displayRes.ok) return { ok: false };
@@ -523,6 +545,7 @@ export function specFieldApplies(
   if (
     typeof group !== 'string' ||
     group.length === 0 ||
+    group.length > MAX_KEY_LENGTH ||
     UNSAFE_KEYS.has(group) ||
     LONE_SURROGATE_RE.test(group)
   ) {
@@ -531,12 +554,13 @@ export function specFieldApplies(
   if (
     typeof field !== 'string' ||
     field.length === 0 ||
+    field.length > MAX_KEY_LENGTH ||
     UNSAFE_KEYS.has(field) ||
     LONE_SURROGATE_RE.test(field)
   ) {
     return false;
   }
-  const groupsProp = safeOwnProp(template, 'groups');
+  const groupsProp = safeGetOwn(template, 'groups');
   if (!groupsProp.ok || !groupsProp.present) return false;
   const groups = denseOwnStringList(groupsProp.value);
   if (groups === null || !groups.includes(group)) return false;
@@ -592,7 +616,8 @@ const trimCellularEdges = (value: string): string => {
 
 /** The text without its 5G parts, or null when nothing else is left. */
 const withoutFiveG = (text: string): string | null => {
-  const sanitized = text.replace(LONE_SURROGATE_GLOBAL_RE, '');
+  const bounded = clipCodePoints(text, MAX_CELLULAR_TEXT_LENGTH);
+  const sanitized = bounded.replace(LONE_SURROGATE_GLOBAL_RE, '');
   const stripped = sanitized
     .replace(PAREN_GROUP_RE, (group) =>
       FIVE_G_WORD_RE.test(group) ? '' : group
@@ -618,7 +643,7 @@ const withoutFiveGText = (
     if (typeof value !== 'string' || !FIVE_G_WORD_RE.test(value)) continue;
     const cleaned = withoutFiveG(value);
     if (cleaned === null) delete out[field];
-    else safeDefineProp(out, field, cleaned);
+    else setOwnProperty(out, field, cleaned);
   }
   return out;
 };
@@ -631,9 +656,9 @@ function normalizeNumericColumn(
   const value = target[key];
   if (typeof value !== 'number') return;
   if (!Number.isFinite(value)) {
-    safeDefineProp(target, key, null);
+    setOwnProperty(target, key, null);
   } else if (Object.is(value, -0)) {
-    safeDefineProp(target, key, 0);
+    setOwnProperty(target, key, 0);
   }
 }
 
@@ -658,7 +683,7 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
   if (!isPlainRecord(product)) return product;
   let forStorage = false;
   if (isPlainRecord(options)) {
-    const forStorageProp = safeOwnProp(options, 'forStorage');
+    const forStorageProp = safeGetOwn(options, 'forStorage');
     if (forStorageProp.ok && forStorageProp.value === true) {
       forStorage = true;
     }
@@ -667,20 +692,21 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
   if (template === PHONE_TEMPLATE) return product;
   const out = safeClonePlainRecord(product);
 
-  const specsProp = safeOwnProp(product, 'specifications');
+  const specsProp = safeGetOwn(product, 'specifications');
   if (specsProp.ok && specsProp.present && isPlainRecord(specsProp.value)) {
     const rawSpecs = specsProp.value;
     const specs: Record<string, unknown> = {};
     const specKeys = safeOwnKeys(rawSpecs);
     if (specKeys !== null) {
-      for (let i = 0; i < specKeys.length; i += 1) {
+      const specLimit = Math.min(specKeys.length, MAX_RECORD_KEYS);
+      for (let i = 0; i < specLimit; i += 1) {
         const group = specKeys[i]!;
         if (UNSAFE_KEYS.has(group)) continue;
-        const groupProp = safeOwnProp(rawSpecs, group);
+        const groupProp = safeGetOwn(rawSpecs, group);
         if (!groupProp.ok || !groupProp.present) continue;
         const value = groupProp.value;
         if (!ALL_GROUPS_SET.has(group)) {
-          safeDefineProp(specs, group, value);
+          setOwnProperty(specs, group, value);
           continue;
         }
         if (!template.groups.includes(group as SpecGroupKey)) continue;
@@ -695,24 +721,25 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
           const filteredGroup: Record<string, unknown> = {};
           const fieldKeys = safeOwnKeys(value);
           if (fieldKeys !== null) {
-            for (let j = 0; j < fieldKeys.length; j += 1) {
+            const fieldLimit = Math.min(fieldKeys.length, MAX_RECORD_KEYS);
+            for (let j = 0; j < fieldLimit; j += 1) {
               const field = fieldKeys[j]!;
               if (UNSAFE_KEYS.has(field)) continue;
               if (hiddenSet !== null && hiddenSet.has(field)) continue;
-              const fieldProp = safeOwnProp(value, field);
+              const fieldProp = safeGetOwn(value, field);
               if (!fieldProp.ok || !fieldProp.present) continue;
-              safeDefineProp(filteredGroup, field, fieldProp.value);
+              setOwnProperty(filteredGroup, field, fieldProp.value);
             }
           }
-          safeDefineProp(specs, group, filteredGroup);
+          setOwnProperty(specs, group, filteredGroup);
         } else {
-          safeDefineProp(specs, group, value);
+          setOwnProperty(specs, group, value);
         }
       }
     }
     // The page hides 5G for the category, so it also leaves it out of the
     // free-text network fields.
-    const shownCellularProp = safeOwnProp(specs, 'cellular');
+    const shownCellularProp = safeGetOwn(specs, 'cellular');
     if (
       !forStorage &&
       !template.has5g &&
@@ -720,16 +747,16 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
       shownCellularProp.present &&
       isPlainRecord(shownCellularProp.value)
     ) {
-      safeDefineProp(
+      setOwnProperty(
         specs,
         'cellular',
         withoutFiveGText(shownCellularProp.value)
       );
     }
-    safeDefineProp(out, 'specifications', specs);
+    setOwnProperty(out, 'specifications', specs);
   }
 
-  const keySpecsProp = safeOwnProp(product, 'key_specs');
+  const keySpecsProp = safeGetOwn(product, 'key_specs');
   if (
     keySpecsProp.ok &&
     keySpecsProp.present &&
@@ -739,7 +766,8 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
     const keySpecs: Record<string, unknown> = {};
     const ksKeys = safeOwnKeys(rawKeySpecs);
     if (ksKeys !== null) {
-      for (let i = 0; i < ksKeys.length; i += 1) {
+      const ksLimit = Math.min(ksKeys.length, MAX_RECORD_KEYS);
+      for (let i = 0; i < ksLimit; i += 1) {
         const key = ksKeys[i]!;
         if (UNSAFE_KEYS.has(key)) continue;
         if (
@@ -748,31 +776,31 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
         ) {
           continue;
         }
-        const prop = safeOwnProp(rawKeySpecs, key);
+        const prop = safeGetOwn(rawKeySpecs, key);
         if (!prop.ok || !prop.present) continue;
-        safeDefineProp(keySpecs, key, prop.value);
+        setOwnProperty(keySpecs, key, prop.value);
       }
     }
-    safeDefineProp(out, 'key_specs', keySpecs);
+    setOwnProperty(out, 'key_specs', keySpecs);
   }
 
   if (safeHasOwn(product, 'ram_gb')) {
     if (!template.ram) {
-      safeDefineProp(out, 'ram_gb', null);
+      setOwnProperty(out, 'ram_gb', null);
     } else {
       normalizeNumericColumn(out, 'ram_gb');
     }
   }
   if (safeHasOwn(product, 'storage_gb')) {
     if (!template.storage) {
-      safeDefineProp(out, 'storage_gb', null);
+      setOwnProperty(out, 'storage_gb', null);
     } else {
       normalizeNumericColumn(out, 'storage_gb');
     }
   }
   if (safeHasOwn(product, 'screen_size_inch')) {
     if (!template.screen) {
-      safeDefineProp(out, 'screen_size_inch', null);
+      setOwnProperty(out, 'screen_size_inch', null);
     } else {
       normalizeNumericColumn(out, 'screen_size_inch');
     }
@@ -781,7 +809,7 @@ export function applyCategorySpecTemplate<T extends CategoryScopedSpecs>(
     ? template.groups.includes('cellular')
     : template.has5g;
   if (!shows5g && safeHasOwn(product, 'has_5g')) {
-    safeDefineProp(out, 'has_5g', false);
+    setOwnProperty(out, 'has_5g', false);
   }
   return out as T;
 }

@@ -445,6 +445,21 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const MAX_CATEGORY_SLUG_LENGTH = 128;
+const MAX_KEY_LENGTH = 128;
+const MAX_LOCALE_INPUT_LENGTH = 128;
+const MAX_LABEL_LENGTH = 512;
+const MAX_CRITERIA_RATING_KEYS = 512;
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -467,10 +482,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function safeOwnProp(record: unknown, key: unknown): unknown {
+function safeGetOwn(record: unknown, key: unknown): unknown {
   if (
     typeof key !== 'string' ||
     key.length === 0 ||
+    key.length > MAX_KEY_LENGTH ||
     UNSAFE_KEYS.has(key) ||
     !isPlainRecord(record)
   ) {
@@ -487,7 +503,12 @@ function ownCatalogValue<T>(
   record: Readonly<Record<string, T>>,
   key: unknown
 ): T | undefined {
-  if (typeof key !== 'string' || key.length === 0 || UNSAFE_KEYS.has(key)) {
+  if (
+    typeof key !== 'string' ||
+    key.length === 0 ||
+    key.length > MAX_CATEGORY_SLUG_LENGTH ||
+    UNSAFE_KEYS.has(key)
+  ) {
     return undefined;
   }
   return Object.hasOwn(record, key) ? record[key] : undefined;
@@ -532,7 +553,10 @@ function deepFreeze<T>(value: T): T {
 export function isRatingCriterionKey(key: unknown): key is RatingCriterionKey {
   const candidate = key;
   return (
-    typeof candidate === 'string' && KNOWN_CRITERION_KEY_SET.has(candidate)
+    typeof candidate === 'string' &&
+    candidate.length <= MAX_KEY_LENGTH &&
+    !UNSAFE_KEYS.has(candidate) &&
+    KNOWN_CRITERION_KEY_SET.has(candidate)
   );
 }
 
@@ -558,22 +582,30 @@ export function getRatingCriterionLabel(
   criterion: Pick<RatingCriterion, 'label'>,
   locale: string | null | undefined
 ): string {
-  const label = safeOwnProp(criterion, LABEL_KEY);
+  const label = safeGetOwn(criterion, LABEL_KEY);
   if (!isPlainRecord(label)) return '';
   const raw = locale;
   const cleaned =
     typeof raw === 'string'
-      ? raw
+      ? clipCodePoints(raw, MAX_LOCALE_INPUT_LENGTH)
           .replace(LONE_SURROGATE_RE, '')
           .replace(LOCALE_CONTROL_CHARS_RE, '')
           .trim()
       : '';
   const primary = cleaned
-    ? cleaned.slice(0, 32).toLowerCase().split(/[-_]/)[0]
+    ? clipCodePoints(cleaned, 32).toLowerCase().split(/[-_]/)[0]
     : 'vi';
   const lang = primary === 'vi' ? 'vi' : primary === 'cs' ? 'cs' : 'en';
-  const text = safeOwnProp(label, lang);
-  return typeof text === 'string' ? text.replace(LONE_SURROGATE_RE, '') : '';
+  const text = safeGetOwn(label, lang);
+  return typeof text === 'string'
+    ? clipCodePoints(
+        clipCodePoints(text, MAX_LABEL_LENGTH * 2).replace(
+          LONE_SURROGATE_RE,
+          ''
+        ),
+        MAX_LABEL_LENGTH
+      )
+    : '';
 }
 
 /** The most criteria a review may leave unrated ("Chưa dùng tới", D5). */
@@ -3012,7 +3044,12 @@ const RATING_CRITERIA_HISTORY: Readonly<
 function normalizeCategorySlug(
   categorySlug: string | null | undefined
 ): string {
-  if (typeof categorySlug !== 'string') return '';
+  if (
+    typeof categorySlug !== 'string' ||
+    categorySlug.length > MAX_CATEGORY_SLUG_LENGTH
+  ) {
+    return '';
+  }
   const normalized = categorySlug
     .replace(LONE_SURROGATE_RE, '')
     .replace(LOCALE_CONTROL_CHARS_RE, '')
@@ -3215,19 +3252,28 @@ export function validateCriteriaRatings(
     } catch {
       keys = [];
     }
-    for (let i = 0; i < keys.length; i += 1) {
+    const keyLimit = Math.min(keys.length, MAX_CRITERIA_RATING_KEYS);
+    for (let i = 0; i < keyLimit; i += 1) {
       const key = keys[i]!;
+      let hasOwnKey = false;
+      try {
+        hasOwnKey = Object.hasOwn(given, key);
+      } catch {
+        hasOwnKey = false;
+      }
+      if (!hasOwnKey) continue;
+      if (!known.has(key)) {
+        appendItem(issues, { kind: 'unknown_key', key });
+        continue;
+      }
       let star: unknown;
       let readable = true;
       try {
-        if (!Object.hasOwn(given, key)) continue;
         star = given[key];
       } catch {
         readable = false;
       }
-      if (!known.has(key)) {
-        appendItem(issues, { kind: 'unknown_key', key });
-      } else if (readable) {
+      if (readable) {
         ownValues.set(key, star);
         if (star != null && !isStar(star)) {
           appendItem(issues, { kind: 'bad_star', key });
@@ -3269,7 +3315,7 @@ export function weightedReviewStar(
   const criteria = getRatingCriteria(categorySlug, version);
   for (let i = 0; i < criteria.length; i += 1) {
     const criterion = criteria[i]!;
-    const star = safeOwnProp(ratings, criterion.key);
+    const star = safeGetOwn(ratings, criterion.key);
     if (!isStoredStar(star)) continue;
     if (!Number.isFinite(criterion.weight) || criterion.weight <= 0) continue;
     sum += star * criterion.weight;
@@ -3376,7 +3422,7 @@ export function mapLegacyCriteriaRatings(
     const legacyKey = legacyKeys[i]!;
     const key = ownCatalogValue(map, legacyKey);
     if (!key) continue;
-    const star = safeOwnProp(legacy, legacyKey);
+    const star = safeGetOwn(legacy, legacyKey);
     if (isStoredStar(star)) {
       setOwnProperty(out, key, star);
     }
@@ -3426,7 +3472,10 @@ const KNOWN_USE_CASE_PRESET_ID_SET = new Set<string>(
 export function isUseCasePresetId(key: unknown): key is UseCasePresetId {
   const candidate = key;
   return (
-    typeof candidate === 'string' && KNOWN_USE_CASE_PRESET_ID_SET.has(candidate)
+    typeof candidate === 'string' &&
+    candidate.length <= MAX_KEY_LENGTH &&
+    !UNSAFE_KEYS.has(candidate) &&
+    KNOWN_USE_CASE_PRESET_ID_SET.has(candidate)
   );
 }
 
