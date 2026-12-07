@@ -15,6 +15,11 @@ import { BsInfoCircle } from 'react-icons/bs';
  * The bubble is positioned against the nearest positioned ancestor, so the
  * caller decides how wide it may grow (the scoreboard uses the score label).
  */
+const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cs}]+/gu;
+
+export const sanitizeInfoTipText = (value: unknown): string =>
+  typeof value === 'string' ? value.replace(UNSAFE_TEXT_RE, '').trim() : '';
+
 export default function InfoTip({
   label,
   text,
@@ -79,12 +84,18 @@ export default function InfoTip({
     .filter(Boolean)
     .join(' ');
 
+  const safeLabel = sanitizeInfoTipText(label);
+  const safeText = sanitizeInfoTipText(text);
+  const safeTestId = testId
+    ? sanitizeInfoTipText(testId) || undefined
+    : undefined;
+
   return (
-    <span ref={rootRef} className={classes} data-testid={testId}>
+    <span ref={rootRef} className={classes} data-testid={safeTestId}>
       <button
         type="button"
         className="rate-infotip-btn"
-        aria-label={label}
+        aria-label={safeLabel}
         aria-describedby={tipId}
         onKeyDown={(e) => {
           if (e.key !== 'Escape' || dismissed) return;
@@ -103,7 +114,7 @@ export default function InfoTip({
         <BsInfoCircle aria-hidden="true" />
       </button>
       <span id={tipId} role="tooltip" className="rate-infotip-bubble">
-        {text}
+        {safeText}
       </span>
     </span>
   );

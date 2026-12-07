@@ -27,6 +27,12 @@ const OPTIONS: {
   { choice: 'system', labelKey: 'themeSystem', Icon: BsCircleHalf },
 ];
 
+export function sanitizeThemeChoice(value: unknown): ThemeChoice {
+  return value === 'light' || value === 'dark' || value === 'system'
+    ? value
+    : 'system';
+}
+
 /**
  * The stored choice, read after mount: the server HTML knows no choice, so
  * the first client render must match it (DOS/Rate#1435). Also follows an OS
@@ -37,22 +43,29 @@ function useThemeChoice() {
   // The choice as this page knows it, also when storage is blocked.
   const current = useRef<ThemeChoice>('system');
   useEffect(() => {
-    current.current = readThemeChoice();
+    current.current = sanitizeThemeChoice(readThemeChoice());
     setChoice(current.current);
     // A 404 is served as Next's error shell and its <head> script, inserted
     // by React, never runs: set the theme here, after the first paint.
-    const root = document.documentElement;
-    if (!root.hasAttribute(THEME_ATTRIBUTE)) {
-      root.setAttribute(THEME_ATTRIBUTE, resolveTheme(current.current));
+    try {
+      const root = document.documentElement;
+      if (root && !root.hasAttribute(THEME_ATTRIBUTE)) {
+        root.setAttribute(THEME_ATTRIBUTE, resolveTheme(current.current));
+      }
+    } catch {
+      // Ignore detached DOM or throwing DOM access.
     }
     // The desktop and phone controls are both mounted, and another tab may
     // choose too: each control follows every change.
     const onChange = (event: Event) => {
-      current.current = (event as CustomEvent<ThemeChoice>).detail;
-      setChoice(current.current);
+      const next = sanitizeThemeChoice((event as CustomEvent<unknown>).detail);
+      current.current = next;
+      setChoice(next);
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === THEME_STORAGE_KEY) applyThemeChoice(readThemeChoice());
+      if (event.key === THEME_STORAGE_KEY) {
+        applyThemeChoice(sanitizeThemeChoice(readThemeChoice()));
+      }
     };
     window.addEventListener(THEME_CHANGE_EVENT, onChange);
     window.addEventListener('storage', onStorage);
@@ -63,7 +76,8 @@ function useThemeChoice() {
       stopFollowing();
     };
   }, []);
-  const choose = (next: ThemeChoice) => applyThemeChoice(next);
+  const choose = (next: ThemeChoice) =>
+    applyThemeChoice(sanitizeThemeChoice(next));
   return [choice, choose] as const;
 }
 
@@ -111,17 +125,19 @@ export default function ThemeToggle({
 export function ThemeCycleButton({ className = '' }: { className?: string }) {
   const t = useTranslations('rate.nav');
   const [choice, choose] = useThemeChoice();
-  const index = OPTIONS.findIndex((o) => o.choice === (choice ?? 'system'));
-  const current = OPTIONS[index]!;
+  const safeChoice = choice ? sanitizeThemeChoice(choice) : 'system';
+  const current = OPTIONS.find((o) => o.choice === safeChoice) ?? OPTIONS[2]!;
   // Worked out on click: the server has no window to resolve "system".
-  const nextChoice = (): ThemeChoice =>
-    current.choice === 'system'
-      ? resolveTheme('system') === 'dark'
-        ? 'light'
-        : 'dark'
-      : current.choice === 'light'
-        ? 'dark'
-        : 'system';
+  const nextChoice = (): ThemeChoice => {
+    if (current.choice === 'system') {
+      try {
+        return resolveTheme('system') === 'dark' ? 'light' : 'dark';
+      } catch {
+        return 'dark';
+      }
+    }
+    return current.choice === 'light' ? 'dark' : 'system';
+  };
   const Icon = current.Icon;
 
   return (
