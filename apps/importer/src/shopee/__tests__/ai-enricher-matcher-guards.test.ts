@@ -405,6 +405,21 @@ test('ai-spec-enricher isolates non-plain objects, throwing getters, revoked Pro
       assert.equal(Object.hasOwn(cleaned, 'constructor'), false);
       assert.equal(Object.hasOwn(cleaned, 'toString'), false);
 
+      // Literal __proto__ shifts the prototype to a plain object; own extra groups still survive while inherited keys are ignored.
+      const literalProtoPayload = {
+        category_slug: 'air-conditioners',
+        cooling: { capacity_btu: 9000, refrigerant: 'R32' },
+        __proto__: { polluted: true, leaked_group: { x: 1 } },
+      } as unknown;
+      const fromLiteralProto = sanitizeSpecifications(literalProtoPayload) as Record<
+        string,
+        unknown
+      >;
+      assert.equal(fromLiteralProto.category_slug, 'air-conditioners');
+      assert.deepEqual(fromLiteralProto.cooling, { capacity_btu: 9000, refrigerant: 'R32' });
+      assert.equal(Object.hasOwn(fromLiteralProto, 'polluted'), false);
+      assert.equal(Object.hasOwn(fromLiteralProto, 'leaked_group'), false);
+
       // Sparse choices array must not read Array.prototype[0].
       const sparseChoices: unknown[] = [];
       sparseChoices[1] = { message: { content: '{"ram_gb":8}' } };

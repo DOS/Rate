@@ -190,6 +190,28 @@ function safeOwnKeys(obj: unknown): string[] {
   }
 }
 
+function isPlainPayloadObject(value: unknown): value is Record<string, unknown> {
+  if (isPlainRecord(value)) return true;
+  if (typeof value !== 'object' || value === null || isSafeArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto !== null && isPlainRecord(proto) && !Object.hasOwn(proto, 'constructor');
+  } catch {
+    return false;
+  }
+}
+
+function safePayloadOwnKeys(obj: unknown): string[] {
+  if (!isPlainPayloadObject(obj)) return [];
+  try {
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+  } catch {
+    return [];
+  }
+}
+
 function isCanonicalArrayIndexKey(key: string): boolean {
   if (!CANONICAL_ARRAY_INDEX_RE.test(key)) return false;
   const idx = Number(key);
@@ -447,19 +469,6 @@ export interface ExtractedEnrichPayloadFields {
  * Extracts and sanitizes top-level enrichment payload fields using own-property
  * lookups so inherited prototype keys cannot leak into specification outputs.
  */
-function isPlainPayloadObject(value: unknown): value is Record<string, unknown> {
-  if (isPlainRecord(value)) return true;
-  if (typeof value !== 'object' || value === null || isSafeArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto !== null && isPlainRecord(proto) && !Object.hasOwn(proto, 'constructor');
-  } catch {
-    return false;
-  }
-}
-
 export function extractEnrichPayloadFields(
   rawParsed: unknown
 ): ExtractedEnrichPayloadFields | null {
@@ -512,7 +521,7 @@ export function extractJsonObjectString(rawContent: string): string {
  * never discards the remaining valid specification groups.
  */
 export function sanitizeSpecifications(raw: unknown): ProductSpecifications {
-  const root = asRecord(raw);
+  const root = isPlainPayloadObject(raw) ? raw : undefined;
   if (!root) return {};
 
   const rawAvailability = asRecord(getOwnProp(root, 'availability'));
@@ -663,7 +672,7 @@ export function sanitizeSpecifications(raw: unknown): ProductSpecifications {
     regulatory: regulatoryParsed?.success ? regulatoryParsed.data : undefined,
   };
 
-  for (const extraKey of safeOwnKeys(root)) {
+  for (const extraKey of safePayloadOwnKeys(root)) {
     if (
       extraKey === 'category_slug' ||
       extraKey === 'custom_fields' ||
