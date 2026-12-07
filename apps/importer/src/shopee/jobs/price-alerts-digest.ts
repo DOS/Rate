@@ -90,13 +90,96 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d{0,9})$/;
+
 function isUnsafeObjectKey(key: unknown): boolean {
   if (typeof key !== 'string') return true;
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function isWellFormedUtf16(value: string): boolean {
+  const maybe = value as string & { isWellFormed?: () => boolean };
+  if (typeof maybe.isWellFormed === 'function') {
+    return maybe.isWellFormed();
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return false;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsMap(value: unknown): value is Map<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsSet(value: unknown): value is Set<unknown> {
+  try {
+    return value instanceof Set;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error) {
+      return stripHeaderCrLf(err.message, 500) || 'unknown error';
+    }
+  } catch {
+    return 'unknown error';
+  }
+  if (typeof err === 'string') {
+    return stripHeaderCrLf(err, 500) || 'unknown error';
+  }
+  return readSupabaseErrorMessage(err);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  Object.defineProperty(arr, arr.length, {
+    value,
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -108,7 +191,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -126,7 +209,7 @@ function ownStringProp(obj: unknown, key: string): string {
 }
 
 function isProcessEnvOrPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   if (typeof process !== 'undefined' && value === process.env) {
@@ -136,7 +219,7 @@ function isProcessEnvOrPlainRecord(value: unknown): value is Record<string, unkn
 }
 
 function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -149,16 +232,28 @@ function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): u
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (
+    safeMax === 0 ||
+    typeof rawLength !== 'number' ||
+    !Number.isInteger(rawLength) ||
+    rawLength <= 0
+  ) {
+    return [];
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(value);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < ownNames.length && out.length < safeMax; i += 1) {
+    const key = ownNames[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= rawLength) continue;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i]);
-      }
+      appendArrayElement(out, value[idx]);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -173,7 +268,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -233,7 +328,7 @@ function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
 }
 
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (safeIsPromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
@@ -255,7 +350,7 @@ function readSupabaseErrorMessage(rawError: unknown): string {
       .slice(0, 500);
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || rawError === null || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || rawError === null || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
@@ -437,7 +532,7 @@ function validateStrictLimit(raw: unknown): number {
  * Rejects `--dry-run` + `--apply` in either order, repeated flags, unknown flags, and malformed `--limit`.
  */
 export function parsePriceAlertsDigestArgs(argv: readonly string[]): PriceAlertsDigestArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI argv must be an array.');
   }
   let rawLength = 0;
@@ -450,28 +545,40 @@ export function parsePriceAlertsDigestArgs(argv: readonly string[]): PriceAlerts
     throw new Error('CLI argv must be a valid bounded array.');
   }
 
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(argv);
+  } catch {
+    throw new Error('CLI argv could not be inspected.');
+  }
+  let ownIndexCount = 0;
+  for (let i = 0; i < ownNames.length; i += 1) {
+    const key = ownNames[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < rawLength) {
+      ownIndexCount += 1;
+    }
+  }
+  if (ownIndexCount !== rawLength) {
+    throw new Error('CLI argv must not contain sparse holes.');
+  }
+
   const args: string[] = [];
   for (let i = 0; i < rawLength; i += 1) {
-    let hasOwnIndex = false;
     let rawArg: unknown;
     try {
-      hasOwnIndex = Object.prototype.hasOwnProperty.call(argv, i);
-      if (hasOwnIndex) {
-        rawArg = argv[i];
-      }
+      rawArg = argv[i];
     } catch {
       throw new Error(`CLI argument at index ${i} could not be read.`);
-    }
-    if (!hasOwnIndex) {
-      throw new Error(`CLI argv must not contain sparse holes (missing index ${i}).`);
     }
     if (typeof rawArg !== 'string') {
       throw new Error(`CLI argument at index ${i} must be a string.`);
     }
-    if (/\p{Cc}/u.test(rawArg)) {
+    if (/\p{Cc}/u.test(rawArg) || !isWellFormedUtf16(rawArg)) {
       throw new Error(`CLI argument at index ${i} contains control characters.`);
     }
-    args.push(rawArg);
+    appendArrayElement(args, rawArg);
   }
 
   let applySeen = false;
@@ -568,12 +675,12 @@ export async function getWorkerRateClient(
       detectSessionInUrl: false,
     },
   });
-  if (typeof client !== 'object' || client === null || Array.isArray(client)) {
+  if (typeof client !== 'object' || client === null || safeIsArray(client)) {
     throw new Error('Supabase client factory returned an invalid client.');
   }
 
   const authClient = ownProp(client, 'auth');
-  if (typeof authClient !== 'object' || authClient === null || Array.isArray(authClient)) {
+  if (typeof authClient !== 'object' || authClient === null || safeIsArray(authClient)) {
     throw new Error('Supabase client auth module is missing.');
   }
 
@@ -611,7 +718,7 @@ export async function getWorkerRateClient(
   try {
     const authUser = ownProp(authData, 'user');
     const rawRole =
-      typeof authUser === 'object' && authUser !== null && !Array.isArray(authUser)
+      typeof authUser === 'object' && authUser !== null && !safeIsArray(authUser)
         ? ownProp(authUser, 'role')
         : undefined;
     const role = typeof rawRole === 'string' ? rawRole.trim() : '';
@@ -631,7 +738,7 @@ export async function getWorkerRateClient(
       );
     }
     const scoped = scopeSupabaseToRate(client);
-    if (typeof scoped !== 'object' || scoped === null || Array.isArray(scoped)) {
+    if (typeof scoped !== 'object' || scoped === null || safeIsArray(scoped)) {
       throw new Error('scopeSupabaseToRate returned an invalid scoped client.');
     }
     Object.defineProperties(scoped, {
@@ -668,7 +775,7 @@ function parseSafeVndNumber(raw: unknown): number {
 }
 
 function parsedToSafe(value: number): number {
-  return value;
+  return Object.is(value, -0) ? 0 : value;
 }
 
 /**
@@ -679,7 +786,7 @@ export function isAlertPastCooldown(
   lastTriggeredAt: string | null | undefined,
   now: Date
 ): boolean {
-  if (!(now instanceof Date)) return false;
+  if (!safeIsDate(now)) return false;
   let nowMs: number;
   try {
     nowMs = Date.prototype.getTime.call(now);
@@ -718,7 +825,7 @@ function resolveMasterCategorySlug(
     rawCategoryId.length > 0 &&
     !/\p{Cc}/u.test(rawCategoryId) &&
     !isUnsafeObjectKey(rawCategoryId) &&
-    categorySlugById instanceof Map
+    safeIsMap(categorySlugById)
       ? Map.prototype.get.call(categorySlugById, rawCategoryId)
       : undefined;
   if (typeof fromCategoryTable === 'string' && !/\p{Cc}/u.test(fromCategoryTable)) {
@@ -792,7 +899,7 @@ export function buildCanonicalAlertProductUrl(
 function chunkArray<T>(items: readonly T[], size = IN_QUERY_CHUNK_SIZE): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size));
+    appendArrayElement(chunks, items.slice(i, i + size));
   }
   return chunks;
 }
@@ -806,14 +913,25 @@ async function selectInByKey<T>(
   keyColumn = 'id',
   extraFilter: KeysetFilter = q => q
 ): Promise<T[]> {
-  const unique = [...new Set(values.filter(Boolean))];
+  const uniqueSet = new Set<string>();
+  const denseValues = denseArrayElements(values);
+  for (let i = 0; i < denseValues.length; i += 1) {
+    const val = denseValues[i];
+    if (typeof val === 'string' && val.length > 0) {
+      uniqueSet.add(val);
+    }
+  }
+  const unique = [...uniqueSet];
   if (unique.length === 0) return [];
   const out: T[] = [];
   for (const part of chunkArray(unique)) {
     const pageRows = await fetchByKey<T>(supabase, table, columns, keyColumn, query =>
       extraFilter(query.in(filterColumn, part))
     );
-    out.push(...pageRows);
+    const densePage = denseArrayElements(pageRows);
+    for (let i = 0; i < densePage.length; i += 1) {
+      appendArrayElement(out, densePage[i] as T);
+    }
   }
   return out;
 }
@@ -1009,16 +1127,17 @@ function collectUnsubscribedEmails(
   target: Set<string>,
   errorMessage: string
 ): void {
-  if (rawSource instanceof Set) {
+  if (safeIsSet(rawSource)) {
     for (const addr of Set.prototype.values.call(rawSource)) {
       const normalized = normalizeAlertSubscriberEmail(addr);
       if (normalized) target.add(normalized);
     }
     return;
   }
-  if (Array.isArray(rawSource)) {
-    for (const addr of denseArrayElements(rawSource)) {
-      const normalized = normalizeAlertSubscriberEmail(addr);
+  if (safeIsArray(rawSource)) {
+    const dense = denseArrayElements(rawSource);
+    for (let i = 0; i < dense.length; i += 1) {
+      const normalized = normalizeAlertSubscriberEmail(dense[i]);
       if (normalized) target.add(normalized);
     }
     return;
@@ -1034,7 +1153,7 @@ export async function runPriceAlertsDigest(
   supabase: RateSupabaseClient,
   options: PriceAlertsDigestOptions = {}
 ): Promise<PriceAlertsDigestSummary> {
-  if (typeof supabase !== 'object' || supabase === null || Array.isArray(supabase)) {
+  if (typeof supabase !== 'object' || supabase === null || safeIsArray(supabase)) {
     throw new Error('Supabase client must be an object.');
   }
   if (!resolveObjectMethod(supabase, 'from')) {
@@ -1064,14 +1183,14 @@ export async function runPriceAlertsDigest(
   const rawNow = ownProp(options, 'now');
   const now = rawNow === undefined ? new Date() : rawNow;
   let nowMs = NaN;
-  if (now instanceof Date) {
+  if (safeIsDate(now)) {
     try {
       nowMs = Date.prototype.getTime.call(now);
     } catch {
       nowMs = NaN;
     }
   }
-  if (!(now instanceof Date) || !Number.isFinite(nowMs)) {
+  if (!safeIsDate(now) || !Number.isFinite(nowMs)) {
     throw new Error('options.now must be a valid Date.');
   }
   const rawSiteOrigin = ownProp(options, 'siteOrigin');
@@ -1153,7 +1272,7 @@ export async function runPriceAlertsDigest(
       } catch (err) {
         logger.warn(
           'alerts_digest.suppression_dry_run_warn',
-          `Dry-run could not fetch Resend suppression list: ${err instanceof Error ? err.message : String(err)}`
+          `Dry-run could not fetch Resend suppression list: ${safeErrorMessage(err)}`
         );
       }
     }
@@ -1518,7 +1637,7 @@ export async function runPriceAlertsDigest(
         emailsFailed += 1;
         logger.error(
           'alerts_digest.send_failed',
-          `Failed to send price-alert email for alert ${candidate.alertId}: ${err instanceof Error ? err.message : String(err)}`,
+          `Failed to send price-alert email for alert ${candidate.alertId}: ${safeErrorMessage(err)}`,
           {
             alertId: candidate.alertId,
             masterProductId: candidate.masterProductId,
@@ -1704,7 +1823,7 @@ export async function runPriceAlertsDigestCli(
     ) ?? runPriceAlertsDigest;
 
   const workerClient = await getClient(env);
-  if (typeof workerClient !== 'object' || workerClient === null || Array.isArray(workerClient)) {
+  if (typeof workerClient !== 'object' || workerClient === null || safeIsArray(workerClient)) {
     throw new Error('getClient returned an invalid worker client.');
   }
   const signOutFn = resolveObjectMethod<() => Promise<void>>(workerClient, 'signOut');
@@ -1775,10 +1894,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   runPriceAlertsDigestCli(process.argv.slice(2)).catch((err: unknown) => {
-    logger.error(
-      'alerts_digest.fatal',
-      `Price alerts digest failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    logger.error('alerts_digest.fatal', `Price alerts digest failed: ${safeErrorMessage(err)}`);
     process.exit(1);
   });
 }

@@ -20,25 +20,35 @@ const DOMAIN_LABEL_RE = /^[a-z0-9-]+$/;
 const TLD_ALPHA_RE = /^[a-z]{2,63}$/;
 const TLD_PUNYCODE_RE = /^xn--[a-z0-9-]{2,59}$/;
 const EXPECTED_PAYLOAD_KEYS = new Set(['v', 'aid', 'email', 'mid', 'iat', 'exp']);
-const UNSAFE_OBJECT_KEYS = new Set([
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-  'toLocaleString',
-  'isPrototypeOf',
-  'propertyIsEnumerable',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function isUnsafeObjectKey(key: string): boolean {
-  return UNSAFE_OBJECT_KEYS.has(key);
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -50,7 +60,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -267,10 +277,11 @@ export function verifyAlertUnsubscribeToken(
     throw new Error('Verify options must be a plain object.');
   }
   const rawNowUnixSec = ownProp(options, 'nowUnixSec');
-  const nowUnixSec = rawNowUnixSec === undefined ? Math.floor(Date.now() / 1000) : rawNowUnixSec;
-  if (typeof nowUnixSec !== 'number' || !Number.isFinite(nowUnixSec)) {
+  const nowUnixSecRaw = rawNowUnixSec === undefined ? Math.floor(Date.now() / 1000) : rawNowUnixSec;
+  if (typeof nowUnixSecRaw !== 'number' || !Number.isFinite(nowUnixSecRaw)) {
     throw new Error('nowUnixSec must be a finite number.');
   }
+  const nowUnixSec = Object.is(nowUnixSecRaw, -0) ? 0 : nowUnixSecRaw;
 
   if (
     typeof token !== 'string' ||

@@ -139,7 +139,15 @@ export function stripHeaderCrLf(raw: unknown, maxUnits = 512): string {
  */
 export function escapeHtml(raw: unknown): string {
   if (typeof raw !== 'string' || !raw) return '';
-  const wellFormed = toWellFormedUtf16(raw.length > 32_768 ? raw.slice(0, 32_768) : raw).replace(
+  let preEnd = Math.min(raw.length, 32_768);
+  if (raw.length > 32_768 && preEnd > 0) {
+    const prev = raw.charCodeAt(preEnd - 1);
+    const next = raw.charCodeAt(preEnd);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      preEnd -= 1;
+    }
+  }
+  const wellFormed = toWellFormedUtf16(preEnd < raw.length ? raw.slice(0, preEnd) : raw).replace(
     /(?:(?![\t\n])\p{Cc})/gu,
     ''
   );
@@ -261,34 +269,35 @@ export function validateHttpsSiteOrigin(rawOrigin: unknown = DEFAULT_RATE_SITE_O
  * Enforces a strict `https://` public URL without credentials or control characters.
  */
 export function validateHttpsUrl(rawUrl: unknown, label = 'URL'): string {
+  const safeLabel = stripHeaderCrLf(label, 64) || 'URL';
   if (typeof rawUrl !== 'string' || rawUrl.length > 2048) {
-    throw new Error(`${label} must be an https:// URL.`);
+    throw new Error(`${safeLabel} must be an https:// URL.`);
   }
   const wellFormed = toWellFormedUtf16(rawUrl);
   if (wellFormed !== rawUrl) {
-    throw new Error(`${label} contains invalid UTF-16 surrogates.`);
+    throw new Error(`${safeLabel} contains invalid UTF-16 surrogates.`);
   }
   const trimmed = wellFormed.trim();
   if (!trimmed || /[\s\p{Cc}\p{Cf}<>"'\\]/u.test(trimmed)) {
-    throw new Error(`${label} is missing or contains disallowed characters.`);
+    throw new Error(`${safeLabel} is missing or contains disallowed characters.`);
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`${label} must be a valid https:// URL.`);
+    throw new Error(`${safeLabel} must be a valid https:// URL.`);
   }
   if (parsed.protocol !== 'https:') {
-    throw new Error(`${label} must use https://.`);
+    throw new Error(`${safeLabel} must use https://.`);
   }
   if (parsed.username || parsed.password) {
-    throw new Error(`${label} must not contain embedded credentials.`);
+    throw new Error(`${safeLabel} must not contain embedded credentials.`);
   }
   if (parsed.port !== '' && parsed.port !== '443') {
-    throw new Error(`${label} must not specify a non-443 port.`);
+    throw new Error(`${safeLabel} must not specify a non-443 port.`);
   }
   if (isDisallowedHostname(parsed.hostname)) {
-    throw new Error(`${label} must use a valid public domain name.`);
+    throw new Error(`${safeLabel} must use a valid public domain name.`);
   }
   return parsed.toString();
 }
@@ -394,11 +403,16 @@ function validatePositiveVndAmount(raw: unknown, fieldName: string): number {
  * Formats integer VND deterministically across locales without ICU non-breaking space drift.
  */
 export function formatAlertVndPrice(amountVnd: number, locale: AlertLocale): string {
-  const rounded = Math.max(0, Math.round(Number.isFinite(amountVnd) ? amountVnd : 0));
+  const safeLocale = normalizeAlertLocale(locale);
+  const clamped =
+    typeof amountVnd === 'number' && Number.isFinite(amountVnd) && amountVnd > 0
+      ? Math.min(Math.round(amountVnd), Number.MAX_SAFE_INTEGER)
+      : 0;
+  const rounded = Object.is(clamped, -0) ? 0 : clamped;
   const digits = String(rounded);
-  const sep = locale === 'en' ? ',' : locale === 'cs' ? ' ' : '.';
+  const sep = safeLocale === 'en' ? ',' : safeLocale === 'cs' ? ' ' : '.';
   const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
-  return locale === 'vi' ? `${grouped} ₫` : `${grouped} VND`;
+  return safeLocale === 'vi' ? `${grouped} ₫` : `${grouped} VND`;
 }
 
 interface LocalizedCopy {
@@ -646,8 +660,26 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d{0,9})$/;
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -659,7 +691,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -681,7 +713,7 @@ function appendArrayElement<T>(arr: T[], value: T): void {
 }
 
 function denseArrayElements(value: unknown, maxItems = MAX_RESEND_CONTACTS_ITEMS): unknown[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -694,16 +726,28 @@ function denseArrayElements(value: unknown, maxItems = MAX_RESEND_CONTACTS_ITEMS
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? Math.min(maxItems, MAX_RESEND_CONTACTS_ITEMS)
       : MAX_RESEND_CONTACTS_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (
+    safeMax === 0 ||
+    typeof rawLength !== 'number' ||
+    !Number.isInteger(rawLength) ||
+    rawLength <= 0
+  ) {
+    return [];
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(value);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < ownNames.length && out.length < safeMax; i += 1) {
+    const key = ownNames[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= rawLength) continue;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        appendArrayElement(out, value[i]);
-      }
+      appendArrayElement(out, value[idx]);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -718,7 +762,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -781,12 +825,7 @@ function readProtoChainProp(
   obj: unknown,
   propName: string
 ): { readonly found: boolean; readonly value: unknown; readonly threw: boolean } {
-  if (
-    typeof obj !== 'object' ||
-    obj === null ||
-    Array.isArray(obj) ||
-    isUnsafeObjectKey(propName)
-  ) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(propName)) {
     return { found: false, value: undefined, threw: false };
   }
   try {
@@ -843,7 +882,7 @@ function releaseResponseBody(response: unknown): void {
 }
 
 function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error {
-  if (err instanceof Error) {
+  if (safeIsError(err)) {
     try {
       const desc = Object.getOwnPropertyDescriptor(err, 'message');
       if (!desc || 'value' in desc) {
@@ -858,7 +897,7 @@ function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error
     const clean = stripHeaderCrLf(err, 240);
     return new Error(clean || fallbackMessage);
   }
-  if (typeof err === 'object' && err !== null && !Array.isArray(err)) {
+  if (typeof err === 'object' && err !== null && !safeIsArray(err)) {
     const msg = ownProp(err, 'message');
     if (typeof msg === 'string') {
       const clean = stripHeaderCrLf(msg, 240);
@@ -872,7 +911,7 @@ async function readResendResponseBody(
   response: unknown,
   endpointLabel: string
 ): Promise<{ readonly status: number; readonly rawBody: string }> {
-  if (typeof response !== 'object' || response === null || Array.isArray(response)) {
+  if (typeof response !== 'object' || response === null || safeIsArray(response)) {
     throw new Error(`Resend ${endpointLabel} returned non-object HTTP response.`);
   }
 
@@ -996,7 +1035,7 @@ export function parseResendContactsPage(rawBody: string): ParsedResendContactsPa
   }
 
   const data = ownProp(parsed, 'data');
-  if (!Array.isArray(data)) {
+  if (!safeIsArray(data)) {
     throw new Error('Resend GET /audiences/contacts payload is missing data array.');
   }
 
