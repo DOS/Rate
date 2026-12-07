@@ -54,11 +54,16 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const WHITESPACE_RE = /\s+/g;
+const MAX_ARRAY_SCAN = 10_000;
+const MAX_CLONE_KEYS = 256;
+const MAX_TEXT_LEN = 2_048;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -124,7 +129,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems<T>(raw: unknown): T[] {
+function readOwnArrayItems<T>(raw: unknown, maxItems = MAX_ARRAY_SCAN): T[] {
   const out: T[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -135,7 +140,7 @@ function readOwnArrayItems<T>(raw: unknown): T[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -152,52 +157,53 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_RE, '');
 }
 
-function ownString(obj: unknown, key: string): string {
+function ownString(obj: unknown, key: string, maxLen = MAX_TEXT_LEN): string {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+  return typeof value === 'string'
+    ? truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen)
+    : '';
 }
 
-function ownOptionalString(obj: unknown, key: string): string | null {
+function ownOptionalString(
+  obj: unknown,
+  key: string,
+  maxLen = MAX_TEXT_LEN
+): string | null {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : null;
-}
-
-function isSafeMap<K, V>(value: unknown): value is ReadonlyMap<K, V> {
-  if (value === null || typeof value !== 'object') return false;
-  try {
-    return value instanceof Map && typeof value.get === 'function';
-  } catch {
-    return false;
-  }
+  return typeof value === 'string'
+    ? truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen)
+    : null;
 }
 
 function safeMapGet<K, V>(map: unknown, key: K): V | undefined {
-  if (!isSafeMap<K, V>(map)) return undefined;
+  if (map === null || typeof map !== 'object') return undefined;
   try {
-    return map.get(key);
+    return Map.prototype.get.call(map, key) as V | undefined;
   } catch {
     return undefined;
   }
 }
 
-function isSafeSet<V>(value: unknown): value is ReadonlySet<V> {
-  if (value === null || typeof value !== 'object') return false;
-  try {
-    return value instanceof Set && typeof value.has === 'function';
-  } catch {
-    return false;
-  }
-}
-
 function safeSetHas<V>(set: unknown, value: V): boolean {
-  if (!isSafeSet<V>(set)) return false;
+  if (set === null || typeof set !== 'object') return false;
   try {
-    return set.has(value);
+    return Set.prototype.has.call(set, value);
   } catch {
     return false;
   }
@@ -211,12 +217,14 @@ function copyOwnPlainProps<T extends Record<string, unknown>>(source: T): T {
   } catch {
     return out as T;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let copied = 0;
+  for (let i = 0; i < keys.length && copied < MAX_CLONE_KEYS; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
     try {
       if (!Object.hasOwn(source, key)) continue;
       setOwnProperty(out, key, source[key]);
+      copied += 1;
     } catch {
       // Ignore throwing getters on individual row fields.
     }
@@ -226,26 +234,50 @@ function copyOwnPlainProps<T extends Record<string, unknown>>(source: T): T {
 
 const positivePrice = (raw: unknown): number => {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? normalizeZero(raw) : 0;
+    return Number.isFinite(raw) && raw > 0 && raw <= Number.MAX_SAFE_INTEGER
+      ? normalizeZero(raw)
+      : 0;
   }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return 0;
     const trimmed = raw.trim();
-    if (!trimmed) return 0;
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      CONTROL_CHAR_RE.test(trimmed) ||
+      NON_DECIMAL_PREFIX_RE.test(trimmed)
+    ) {
+      return 0;
+    }
     const n = Number(trimmed);
-    return Number.isFinite(n) && n > 0 ? normalizeZero(n) : 0;
+    return Number.isFinite(n) && n > 0 && n <= Number.MAX_SAFE_INTEGER
+      ? normalizeZero(n)
+      : 0;
   }
   return 0;
 };
 
 const nonNegativeCount = (raw: unknown): number => {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw >= 0 ? normalizeZero(raw) : 0;
+    return Number.isFinite(raw) && raw >= 0
+      ? normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, raw))
+      : 0;
   }
   if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) return 0;
     const trimmed = raw.trim();
-    if (!trimmed) return 0;
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      CONTROL_CHAR_RE.test(trimmed) ||
+      NON_DECIMAL_PREFIX_RE.test(trimmed)
+    ) {
+      return 0;
+    }
     const n = Number(trimmed);
-    return Number.isFinite(n) && n >= 0 ? normalizeZero(n) : 0;
+    return Number.isFinite(n) && n >= 0
+      ? normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, n))
+      : 0;
   }
   return 0;
 };
@@ -636,7 +668,7 @@ const MAX_NON_STORAGE_CHIP_LABEL_LEN = 22;
 function compactNonStorageChipLabel(raw: string): string {
   const clean = sanitizeLoneSurrogates(raw).replace(WHITESPACE_RE, ' ').trim();
   if (clean.length <= MAX_NON_STORAGE_CHIP_LABEL_LEN) return clean;
-  return `${clean.slice(0, MAX_NON_STORAGE_CHIP_LABEL_LEN - 1).trimEnd()}…`;
+  return `${truncateUtf16Safe(clean, MAX_NON_STORAGE_CHIP_LABEL_LEN - 1).trimEnd()}…`;
 }
 
 function makeSizeChip(label: string, href: string): ItemSizeChip {
@@ -838,12 +870,14 @@ export function sumCountsByItemRow(
     } catch {
       keys = [];
     }
-    for (let i = 0; i < keys.length; i += 1) {
+    let copied = 0;
+    for (let i = 0; i < keys.length && copied < MAX_ARRAY_SCAN; i += 1) {
       const key = keys[i]!;
       if (UNSAFE_KEYS.has(key)) continue;
       const val = ownProp(countsByMaster, key);
       if (typeof val === 'number' && Number.isFinite(val)) {
         setOwnProperty(out, key, normalizeZero(val));
+        copied += 1;
       }
     }
   }

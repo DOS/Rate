@@ -59,6 +59,9 @@ const BRANCH_COUNT_CHUNK_SIZE = 20;
 const BRANCH_SOURCE_CHUNK_SIZE = 100;
 const BRANCH_REL_PAGE_SIZE = 1000;
 const BRANCH_REL_MAX_PAGES = 20;
+const MAX_ARRAY_SCAN = 5_000;
+const MAX_TEXT_INPUT_LEN = 4_096;
+const MAX_ERROR_MESSAGE_LEN = 512;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -138,7 +141,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems(raw: unknown): unknown[] {
+function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -149,7 +152,7 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -166,40 +169,116 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function safeErrorMessage(err: unknown): string {
   try {
     if (err instanceof Error && typeof err.message === 'string') {
-      return err.message;
+      return truncateUtf16Safe(
+        err.message.replace(LONE_SURROGATE_RE, ''),
+        MAX_ERROR_MESSAGE_LEN
+      );
     }
-    return typeof err === 'string' ? err : String(err);
+    const raw = typeof err === 'string' ? err : String(err);
+    return truncateUtf16Safe(
+      raw.replace(LONE_SURROGATE_RE, ''),
+      MAX_ERROR_MESSAGE_LEN
+    );
   } catch {
     return '';
   }
+}
+
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  hasError: boolean;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null, hasError: false };
+  }
+  const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
+  return {
+    data: ownProp(raw, 'data'),
+    error: hasError ? rawError : null,
+    hasError,
+  };
 }
 
 function readErrorDetails(error: unknown): {
   code: unknown;
   message: string | undefined;
 } {
-  if (!isPlainRecord(error)) {
-    return { code: undefined, message: undefined };
+  if (isPlainRecord(error)) {
+    const rawMessage = ownProp(error, 'message');
+    return {
+      code: ownProp(error, 'code'),
+      message:
+        typeof rawMessage === 'string'
+          ? truncateUtf16Safe(
+              rawMessage.replace(LONE_SURROGATE_RE, ''),
+              MAX_ERROR_MESSAGE_LEN
+            )
+          : undefined,
+    };
   }
-  const rawMessage = ownProp(error, 'message');
-  return {
-    code: ownProp(error, 'code'),
-    message:
-      typeof rawMessage === 'string'
-        ? rawMessage.replace(LONE_SURROGATE_RE, '')
-        : undefined,
-  };
+  if (typeof error === 'string') {
+    const clean = truncateUtf16Safe(
+      error.replace(LONE_SURROGATE_RE, ''),
+      MAX_ERROR_MESSAGE_LEN
+    );
+    return {
+      code: undefined,
+      message: clean.length > 0 ? clean : undefined,
+    };
+  }
+  let isErrorInstance = false;
+  try {
+    isErrorInstance = error instanceof Error;
+  } catch {
+    isErrorInstance = false;
+  }
+  if (isErrorInstance) {
+    const errObj = error as Error;
+    let code: unknown;
+    try {
+      code = Object.hasOwn(errObj, 'code')
+        ? (errObj as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      code = undefined;
+    }
+    const msg = safeErrorMessage(errObj);
+    return {
+      code,
+      message: msg.length > 0 ? msg : undefined,
+    };
+  }
+  return { code: undefined, message: undefined };
 }
 
 function cleanPlaceText(raw: unknown, maxLen: number): string | null {
   if (typeof raw !== 'string') return null;
-  const stripped = raw.replace(LONE_SURROGATE_RE, '');
-  const cleaned = sanitizePlaceText(stripped, maxLen);
+  const bounded = truncateUtf16Safe(
+    raw.replace(LONE_SURROGATE_RE, ''),
+    MAX_TEXT_INPUT_LEN
+  );
+  const cleaned = sanitizePlaceText(bounded, maxLen);
   if (!cleaned) return null;
-  const safe = cleaned.replace(LONE_SURROGATE_RE, '').trim();
+  const safe = truncateUtf16Safe(
+    cleaned.replace(LONE_SURROGATE_RE, ''),
+    maxLen
+  ).trim();
   return safe || null;
 }
 
@@ -264,18 +343,67 @@ export interface ChainBranchesClient {
   from: (table: string) => ChainBranchesQuery;
 }
 
+function resolveClientMethod<T extends (...args: never[]) => unknown>(
+  target: object,
+  methodName: 'rpc' | 'from'
+): T | null {
+  try {
+    let cur: object | null = target;
+    let depth = 0;
+    while (cur && cur !== Object.prototype && depth < 16) {
+      if (Object.hasOwn(cur, methodName)) {
+        const fn = (cur as Record<string, unknown>)[methodName];
+        return typeof fn === 'function' ? (fn as T) : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function wrapChainBranchesClient(
+  candidate: unknown
+): ChainBranchesClient | null {
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    safeIsArray(candidate)
+  ) {
+    return null;
+  }
+  const rpc = resolveClientMethod<ChainBranchesClient['rpc']>(candidate, 'rpc');
+  const from = resolveClientMethod<ChainBranchesClient['from']>(
+    candidate,
+    'from'
+  );
+  if (!rpc && !from) {
+    return null;
+  }
+  return {
+    rpc: rpc
+      ? (...args) => rpc.apply(candidate, args)
+      : () => {
+          throw new Error('ChainBranchesClient.rpc is not a function');
+        },
+    from: from
+      ? (...args) => from.apply(candidate, args)
+      : () => {
+          throw new Error('ChainBranchesClient.from is not a function');
+        },
+  };
+}
+
 function resolveClient(deps?: {
   readonly client?: ChainBranchesClient;
 }): ChainBranchesClient {
-  const customClient = isPlainRecord(deps)
-    ? ownProp(deps, 'client')
-    : undefined;
-  if (
-    customClient !== null &&
-    customClient !== undefined &&
-    typeof customClient === 'object'
-  ) {
-    return customClient as ChainBranchesClient;
+  if (isPlainRecord(deps)) {
+    const wrapped = wrapChainBranchesClient(ownProp(deps, 'client'));
+    if (wrapped) {
+      return wrapped;
+    }
   }
   return getRateClient() as unknown as ChainBranchesClient;
 }
@@ -304,11 +432,11 @@ function parseNullableNumber(raw: unknown): number | null {
 function parseNonNegativeInt(raw: unknown, fallback = 0): number {
   const safeFallback =
     typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0
-      ? normalizeZero(Math.floor(fallback))
+      ? normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, Math.floor(fallback)))
       : 0;
   const n = parseNullableNumber(raw);
   if (n === null || n < 0) return safeFallback;
-  return normalizeZero(Math.floor(n));
+  return normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, Math.floor(n)));
 }
 
 function parseNormalizedFiveStarRating(raw: unknown): number | null {
@@ -331,7 +459,7 @@ function parseNormalizedExpertRating(raw: unknown): number | null {
 
 function parsePositiveNumber(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
-  if (n === null || n <= 0) return null;
+  if (n === null || n <= 0 || n > Number.MAX_SAFE_INTEGER) return null;
   return normalizeZero(n);
 }
 
@@ -566,16 +694,18 @@ export async function getChainBranches(
   const limit = clampBranchLimit(ownProp(safeOptions, 'limit'));
   const offset = parseNonNegativeInt(ownProp(safeOptions, 'offset'), 0);
 
-  const { data, error } = await resolveClient(deps).rpc('get_chain_branches', {
-    p_chain_item_id: cleanItemId,
-    ...(provinceCode ? { p_province_code: provinceCode } : {}),
-    ...(districtCode ? { p_district_code: districtCode } : {}),
-    p_sort: sort,
-    p_limit: limit,
-    p_offset: offset,
-  });
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_chain_branches', {
+      p_chain_item_id: cleanItemId,
+      ...(provinceCode ? { p_province_code: provinceCode } : {}),
+      ...(districtCode ? { p_district_code: districtCode } : {}),
+      p_sort: sort,
+      p_limit: limit,
+      p_offset: offset,
+    })
+  );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return EMPTY_CHAIN_BRANCHES_PAYLOAD;
     }
@@ -603,15 +733,14 @@ export async function getPlaceLocationFacets(
   if (!cleanCategory) return EMPTY_PLACE_LOCATION_FACETS;
   const cleanProvince = cleanAdminCode(provinceCode);
 
-  const { data, error } = await resolveClient(deps).rpc(
-    'get_place_location_facets',
-    {
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_place_location_facets', {
       p_category_slug: cleanCategory,
       ...(cleanProvince ? { p_province_code: cleanProvince } : {}),
-    }
+    })
   );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return EMPTY_PLACE_LOCATION_FACETS;
     }
@@ -641,16 +770,15 @@ export async function getPlaceItemIdsByLocation(
   if (!cleanCategory || !cleanProvince) return [];
   const cleanDistrict = cleanAdminCode(districtCode);
 
-  const { data, error } = await resolveClient(deps).rpc(
-    'get_place_item_ids_by_location',
-    {
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_place_item_ids_by_location', {
       p_category_slug: cleanCategory,
       p_province_code: cleanProvince,
       ...(cleanDistrict ? { p_district_code: cleanDistrict } : {}),
-    }
+    })
   );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
@@ -673,12 +801,11 @@ export async function getPlaceItemIdsByLocation(
 export async function getChainSectorFacets(deps?: {
   readonly client?: ChainBranchesClient;
 }): Promise<ChainSectorFacet[]> {
-  const { data, error } = await resolveClient(deps).rpc(
-    'get_chain_sector_facets',
-    {}
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_chain_sector_facets', {})
   );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
@@ -703,12 +830,13 @@ export async function getChainItemIdsBySector(
   const cleanSector = sanitizeRelationCategorySlug(sectorSlug);
   if (!cleanSector) return [];
 
-  const { data, error } = await resolveClient(deps).rpc(
-    'get_chain_item_ids_by_sector',
-    { p_sector_slug: cleanSector }
+  const { data, error, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_chain_item_ids_by_sector', {
+      p_sector_slug: cleanSector,
+    })
   );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
@@ -743,13 +871,11 @@ async function resolveChainsCategoryId(
   db: ChainBranchesClient,
   context: string
 ): Promise<string | null> {
-  const { data, error } = await db
-    .from('categories')
-    .select('id')
-    .eq('slug', 'chains')
-    .maybeSingle();
+  const { data, error, hasError } = readDbResponse(
+    await db.from('categories').select('id').eq('slug', 'chains').maybeSingle()
+  );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return null;
     }
@@ -774,12 +900,14 @@ async function resolveChainParentCategories(
   db: ChainBranchesClient,
   context: string
 ): Promise<Map<string, ChainBranchParentCategorySlug>> {
-  const { data, error } = await db
-    .from('categories')
-    .select('id, slug')
-    .in('slug', CHAIN_BRANCH_PARENT_CATEGORY_SLUGS);
+  const { data, error, hasError } = readDbResponse(
+    await db
+      .from('categories')
+      .select('id, slug')
+      .in('slug', CHAIN_BRANCH_PARENT_CATEGORY_SLUGS)
+  );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return new Map();
     }
@@ -825,7 +953,7 @@ export async function resolvePublishedChainItemBySlug(
   if (!cleanSlug) return null;
 
   const db = resolveClient(deps);
-  const [itemRes, categorySlugById] = await Promise.all([
+  const [rawItemRes, categorySlugById] = await Promise.all([
     db
       .from('items')
       .select('id, slug, name, category_id')
@@ -834,8 +962,9 @@ export async function resolvePublishedChainItemBySlug(
       .maybeSingle(),
     resolveChainParentCategories(db, 'chains/banks category lookup'),
   ]);
+  const itemRes = readDbResponse(rawItemRes);
 
-  if (itemRes.error) {
+  if (itemRes.hasError) {
     if (isItemRelationsMissingSchemaError(itemRes.error)) {
       return null;
     }
@@ -904,14 +1033,16 @@ export async function getChainBranchCountsBatch(
 
   for (let i = 0; i < cleanSlugs.length; i += BRANCH_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + BRANCH_COUNT_CHUNK_SIZE);
-    const { data, error } = await db
-      .from('items')
-      .select('id, slug')
-      .eq('status', 'published')
-      .eq('category_id', chainsCategoryId)
-      .in('slug', chunk);
+    const { data, error, hasError } = readDbResponse(
+      await db
+        .from('items')
+        .select('id, slug')
+        .eq('status', 'published')
+        .eq('category_id', chainsCategoryId)
+        .in('slug', chunk)
+    );
 
-    if (error) {
+    if (hasError) {
       if (isItemRelationsMissingSchemaError(error)) {
         return emptyNullProtoRecord();
       }
@@ -948,17 +1079,19 @@ export async function getChainBranchCountsBatch(
     for (let page = 0; page < BRANCH_REL_MAX_PAGES; page++) {
       const from = page * BRANCH_REL_PAGE_SIZE;
       const to = from + BRANCH_REL_PAGE_SIZE - 1;
-      const { data, error } = await db
-        .from('item_relations')
-        .select('target_item_id, source_item_id')
-        .eq('relation_type', 'part_of_chain')
-        .eq('status', 'published')
-        .in('target_item_id', chunk)
-        .order('target_item_id', { ascending: true })
-        .order('source_item_id', { ascending: true })
-        .range(from, to);
+      const { data, error, hasError } = readDbResponse(
+        await db
+          .from('item_relations')
+          .select('target_item_id, source_item_id')
+          .eq('relation_type', 'part_of_chain')
+          .eq('status', 'published')
+          .in('target_item_id', chunk)
+          .order('target_item_id', { ascending: true })
+          .order('source_item_id', { ascending: true })
+          .range(from, to)
+      );
 
-      if (error) {
+      if (hasError) {
         if (isItemRelationsMissingSchemaError(error)) {
           return emptyNullProtoRecord();
         }
@@ -999,13 +1132,15 @@ export async function getChainBranchCountsBatch(
   const candidateSources = Array.from(allSourceIds);
   for (let i = 0; i < candidateSources.length; i += BRANCH_SOURCE_CHUNK_SIZE) {
     const sourceChunk = candidateSources.slice(i, i + BRANCH_SOURCE_CHUNK_SIZE);
-    const { data, error } = await db
-      .from('items')
-      .select('id')
-      .eq('status', 'published')
-      .in('id', sourceChunk);
+    const { data, error, hasError } = readDbResponse(
+      await db
+        .from('items')
+        .select('id')
+        .eq('status', 'published')
+        .in('id', sourceChunk)
+    );
 
-    if (error) {
+    if (hasError) {
       if (isItemRelationsMissingSchemaError(error)) {
         return emptyNullProtoRecord();
       }
