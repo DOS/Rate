@@ -626,9 +626,10 @@ export function buildLeaderboardCategoryPayload(
       );
     }
   }
+  const mappedRows = formatted.map(withLeaderboardRow) as MasterProduct[];
   const slimRows: MasterProduct[] = [];
-  for (let i = 0; i < formatted.length; i += 1) {
-    const slim = withLeaderboardRow(formatted[i]!) as MasterProduct;
+  for (let i = 0; i < mappedRows.length; i += 1) {
+    const slim = mappedRows[i]!;
     if (isPlainRecord(slim)) {
       shadowPollutedProductKeys(slim);
     }
