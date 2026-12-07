@@ -6,6 +6,8 @@ const MAX_MERCHANT_EMBED_ROWS = 1_000;
 const DISALLOWED_CLUSTER_PEER_ID_REGEX =
   /^(?:null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype)$/i;
 
+const MAX_PEER_ID_INPUT_LENGTH = 4096;
+
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -16,6 +18,8 @@ const UNSAFE_OBJECT_KEYS = new Set([
   'hasownproperty',
   'isprototypeof',
   'propertyisenumerable',
+  'tojson',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
 function isUnsafeObjectKey(key: string): boolean {
@@ -23,8 +27,62 @@ function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isCanonicalArrayIndex(key: string): boolean {
+  if (key.length === 0 || key.length > 10) return false;
+  if (key.length > 1 && key.charCodeAt(0) === 48) return false;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n < 0xffffffff;
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -47,7 +105,7 @@ function ownProp(obj: unknown, key: string): unknown {
 }
 
 function denseArrayElements(value: unknown, maxItems: number): unknown[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -60,11 +118,31 @@ function denseArrayElements(value: unknown, maxItems: number): unknown[] {
     typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
       ? Math.min(rawLength, maxItems)
       : 0;
+  if (limit === 0) {
+    return [];
+  }
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i]!;
+    if (!isCanonicalArrayIndex(key)) continue;
+    const idx = Number(key);
+    if (idx < limit) {
+      appendArrayElement(indices, idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i++) {
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i]);
+      if (Object.prototype.hasOwnProperty.call(value, idx)) {
+        appendArrayElement(out, value[idx]);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -77,7 +155,7 @@ function resolveMerchantRecord(value: unknown): Record<string, unknown> | null {
   if (isPlainRecord(value)) {
     return value;
   }
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return null;
   }
   for (const item of denseArrayElements(value, MAX_MERCHANT_EMBED_ROWS)) {
@@ -93,10 +171,10 @@ function sanitizeClusterPeerId(value: unknown): string {
     return Number.isSafeInteger(value) && value > 0 ? String(value) : '';
   }
   if (typeof value !== 'string') return '';
-  const cleaned = value
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, 128);
+  if (value.length === 0 || value.length > MAX_PEER_ID_INPUT_LENGTH || hasLoneSurrogate(value)) {
+    return '';
+  }
+  const cleaned = truncateUtf16Safe(value.replace(/\p{Cc}+/gu, '').trim(), 128);
   if (
     !cleaned ||
     /\s/.test(cleaned) ||

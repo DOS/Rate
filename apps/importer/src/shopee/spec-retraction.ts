@@ -19,6 +19,7 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__lookupgetter__',
   '__lookupsetter__',
   'tojson',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
 function isUnsafeObjectKey(key: unknown): boolean {
@@ -26,8 +27,42 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isCanonicalArrayIndex(key: string): boolean {
+  if (key.length === 0 || key.length > 10) return false;
+  if (key.length > 1 && key.charCodeAt(0) === 48) return false;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n < 0xffffffff;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -50,25 +85,25 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
 }
 
 function definePlainProp(obj: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(obj, key, {
-    value,
-    configurable: true,
-    enumerable: true,
-    writable: true,
-  });
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(obj, key, desc);
 }
 
 function appendArrayElement<T>(arr: T[], value: T): void {
-  Object.defineProperty(arr, arr.length, {
-    value,
-    configurable: true,
-    enumerable: true,
-    writable: true,
-  });
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
 }
 
 function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_SPEC_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -81,11 +116,31 @@ function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_SPEC_ARR
     typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
       ? Math.min(rawLength, maxItems)
       : 0;
+  if (limit === 0) {
+    return [];
+  }
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i]!;
+    if (!isCanonicalArrayIndex(key)) continue;
+    const idx = Number(key);
+    if (idx < limit) {
+      appendArrayElement(indices, idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        appendArrayElement(out, value[i] as T);
+      if (Object.prototype.hasOwnProperty.call(value, idx)) {
+        appendArrayElement(out, value[idx] as T);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -108,7 +163,7 @@ function cloneOwnPlainTree(
   if (seen.has(value)) return undefined;
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
+    if (safeIsArray(value)) {
       const items = denseArrayElements(value, MAX_SPEC_ARRAY_ITEMS);
       const out: unknown[] = [];
       for (let i = 0; i < items.length; i += 1) {
@@ -162,7 +217,8 @@ export function withoutRetractedSpecs<T>(
       typeof path !== 'string' ||
       path.length === 0 ||
       path.length > MAX_SPEC_PATH_LENGTH ||
-      /\p{Cc}/u.test(path)
+      /\p{Cc}/u.test(path) ||
+      hasLoneSurrogate(path)
     ) {
       continue;
     }
@@ -210,7 +266,14 @@ export function specPageMatchesItem(modelName: unknown, itemKey: string): boolea
   ) {
     return false;
   }
-  if (/\p{Cc}/u.test(modelName) || /\p{Cc}/u.test(itemKey)) return false;
+  if (
+    /\p{Cc}/u.test(modelName) ||
+    /\p{Cc}/u.test(itemKey) ||
+    hasLoneSurrogate(modelName) ||
+    hasLoneSurrogate(itemKey)
+  ) {
+    return false;
+  }
   const colonIdx = itemKey.indexOf(':');
   if (colonIdx === -1) return false;
   const nextColonIdx = itemKey.indexOf(':', colonIdx + 1);
