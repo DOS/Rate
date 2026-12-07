@@ -30,6 +30,10 @@ import type { RateSupabaseClient } from './types.js';
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const PRIVATE_OR_IP_HOST_RE =
+  /^(?:localhost|.*\.localhost|.*\.local|.*\.internal|(?:\d{1,3}\.){3}\d{1,3}|\[.*\])$/i;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -61,8 +65,56 @@ function isForbiddenHtmlSpecKey(key: string): boolean {
   return FORBIDDEN_HTML_SPEC_KEYS.has(key.toLowerCase());
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function clipUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function maxOfNumbers(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  let best = values[0]!;
+  for (let i = 1; i < values.length; i += 1) {
+    const v = values[i]!;
+    if (v > best) best = v;
+  }
+  return normalizeZero(best);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -74,13 +126,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
   } catch {
     return OWN_PROP_THREW;
   }
@@ -98,9 +148,9 @@ function readOwnString(obj: unknown, key: string): string | null {
 
 function readOwnNonEmptyId(obj: unknown, key: string): string | null {
   const value = ownProp(obj, key);
-  if (typeof value !== 'string') return null;
+  if (typeof value !== 'string' || value.length > 512) return null;
   const trimmed = value.trim();
-  if (!trimmed || /\p{Cc}/u.test(value) || isUnsafeObjectKey(trimmed)) {
+  if (!trimmed || /\p{Cc}/u.test(value) || hasLoneSurrogate(value) || isUnsafeObjectKey(trimmed)) {
     return null;
   }
   return trimmed;
@@ -109,28 +159,28 @@ function readOwnNonEmptyId(obj: unknown, key: string): string | null {
 function ownSafeKeys(obj: unknown): string[] {
   if (!isPlainRecord(obj)) return [];
   try {
-    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key) && !hasLoneSurrogate(key));
   } catch {
     return [];
   }
 }
 
 function definePlainProp(obj: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(obj, key, {
-    value,
-    configurable: true,
-    enumerable: true,
-    writable: true,
-  });
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(obj, key, desc);
 }
 
 function appendArrayElement<T>(arr: T[], value: T): void {
-  Object.defineProperty(arr, arr.length, {
-    value,
-    configurable: true,
-    enumerable: true,
-    writable: true,
-  });
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
 }
 
 function denseArrayElements<T = unknown>(
@@ -138,7 +188,7 @@ function denseArrayElements<T = unknown>(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -154,15 +204,24 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  const limit = Math.min(rawLength, safeMax);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, limit)) continue;
+    if (out.length >= safeMax) break;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        appendArrayElement(out, value[i] as T);
+      if (Object.hasOwn(value, key)) {
+        appendArrayElement(out, value[Number(key)] as T);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -184,7 +243,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -192,7 +251,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   try {
     let cur: object | null = obj;
     while (cur && cur !== Object.prototype) {
-      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+      if (Object.hasOwn(cur, methodName)) {
         const desc = Object.getOwnPropertyDescriptor(cur, methodName);
         if (desc && 'value' in desc && typeof desc.value === 'function') {
           return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
@@ -234,21 +293,25 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (rawError === undefined || rawError === null || rawError === false) return null;
   if (rawError === OWN_PROP_THREW) return 'unknown error';
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = clipUtf16Safe(
+      stripLoneSurrogates(clipUtf16Safe(rawError, 2000))
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = readOwnPropStrict(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = clipUtf16Safe(
+      stripLoneSurrogates(clipUtf16Safe(msg, 2000))
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -258,7 +321,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -281,7 +344,7 @@ function copyOwnPlainTree(
   if (seen.has(value)) return undefined;
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
+    if (safeIsArray(value)) {
       return denseArrayElements(value, MAX_DENSE_ARRAY_ITEMS).map(item =>
         copyOwnPlainTree(item, depth + 1, seen)
       );
@@ -308,7 +371,7 @@ function toNullProtoTree(value: unknown, depth = 0): unknown {
   if (depth > 8 || value === null || value === undefined || typeof value !== 'object') {
     return value;
   }
-  if (Array.isArray(value)) {
+  if (safeIsArray(value)) {
     return denseArrayElements(value, MAX_DENSE_ARRAY_ITEMS).map(item =>
       toNullProtoTree(item, depth + 1)
     );
@@ -326,35 +389,41 @@ function toNullProtoTree(value: unknown, depth = 0): unknown {
   return out;
 }
 
+function defineHiddenToJson(target: object): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = undefined;
+  desc.configurable = true;
+  desc.writable = true;
+  desc.enumerable = false;
+  Object.defineProperty(target, 'toJSON', desc);
+}
+
 function toJsonSafeValue(value: unknown, depth = 0): unknown {
   if (depth > 16) return null;
-  if (value === null || value === undefined || typeof value !== 'object') {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : null;
+  }
+  if (typeof value === 'string') {
+    return hasLoneSurrogate(value) ? stripLoneSurrogates(value) : value;
+  }
+  if (typeof value !== 'object') {
     return value;
   }
-  if (Array.isArray(value)) {
+  if (safeIsArray(value)) {
     const items = denseArrayElements(value, MAX_CATALOG_ARRAY_ITEMS, true);
     const out: unknown[] = [];
     for (let i = 0; i < items.length; i += 1) {
       appendArrayElement(out, toJsonSafeValue(items[i], depth + 1));
     }
-    Object.defineProperty(out, 'toJSON', {
-      value: undefined,
-      configurable: true,
-      writable: true,
-      enumerable: false,
-    });
+    defineHiddenToJson(out);
     return out;
   }
   if (!isPlainRecord(value)) {
     return null;
   }
   const out: Record<string, unknown> = {};
-  Object.defineProperty(out, 'toJSON', {
-    value: undefined,
-    configurable: true,
-    writable: true,
-    enumerable: false,
-  });
+  defineHiddenToJson(out);
   for (const key of ownSafeKeys(value)) {
     const prop = readOwnPropStrict(value, key);
     if (prop === OWN_PROP_THREW || prop === undefined) continue;
@@ -539,8 +608,9 @@ function extractAndStripRamGroups(segment: string): { rams: number[]; storageTex
  */
 export function parseArenaMemoryVariants(memRaw: string): ArenaMemoryVariant[] {
   if (typeof memRaw !== 'string' || !memRaw.trim()) return [];
+  const safeMemRaw = clipUtf16Safe(stripLoneSurrogates(clipUtf16Safe(memRaw, 4000)), 2000);
   const ramsByStorage = new Map<number, Set<number | null>>();
-  for (const segment of memRaw.slice(0, 2000).split(/[,;\n]/)) {
+  for (const segment of safeMemRaw.split(/[,;\n]/)) {
     // Every RAM figure of the segment; its numbers are never read as storage.
     const { rams: extractedRams, storageText } = extractAndStripRamGroups(segment);
     const rams = new Set<number>(extractedRams);
@@ -613,7 +683,7 @@ export function biometricsFromSensors(sensors: string | undefined): string | und
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
-  const text = sensors.slice(0, 2000);
+  const text = clipUtf16Safe(stripLoneSurrogates(clipUtf16Safe(sensors, 4000)), 2000);
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '(') depth++;
@@ -643,7 +713,7 @@ function toBoundedNumber(
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
   const val = integer ? Math.round(raw) : raw;
   if (val < min || val > max) return undefined;
-  return val;
+  return normalizeZero(val);
 }
 
 export const MAX_ARENA_HTML_LENGTH = 2_000_000;
@@ -655,20 +725,27 @@ function normalizeArenaUrl(
   baseOrigin?: string
 ): string | undefined {
   const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!trimmed || trimmed.length > 2048 || /\p{Cc}/u.test(trimmed) || /\s/.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.length > 2048 ||
+    /\p{Cc}/u.test(trimmed) ||
+    /\s/.test(trimmed) ||
+    hasLoneSurrogate(trimmed)
+  ) {
     return undefined;
   }
   try {
     const parsed = baseOrigin ? new URL(trimmed, baseOrigin) : new URL(trimmed);
     const hostname = parsed.hostname.toLowerCase();
     if (
-      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.protocol !== 'https:' ||
       Boolean(parsed.username || parsed.password) ||
-      (parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443') ||
+      (parsed.port !== '' && parsed.port !== '443') ||
       !hostname ||
       hostname.startsWith('.') ||
       hostname.endsWith('.') ||
       hostname.includes('..') ||
+      PRIVATE_OR_IP_HOST_RE.test(hostname) ||
       !hostPattern.test(hostname)
     ) {
       return undefined;
@@ -680,7 +757,9 @@ function normalizeArenaUrl(
 }
 
 function stripHtmlTags(raw: string): string {
-  return decodeArenaHtmlEntities(raw.replace(/<br\s*\/?>/gi, '\n').replace(/<[^<>]+>/g, ' '))
+  return stripLoneSurrogates(
+    decodeArenaHtmlEntities(raw.replace(/<br\s*\/?>/gi, '\n').replace(/<[^<>]+>/g, ' '))
+  )
     .replace(/(?:(?!\n)\p{Cc})+/gu, ' ')
     .replace(/[ \t]+/g, ' ')
     .trim();
@@ -692,7 +771,7 @@ function stripHtmlTags(raw: string): string {
 export function extractGsmArenaDataSpecs(html: string): Record<string, string> {
   if (typeof html !== 'string' || !html) return {};
   const safeHtml =
-    html.length > MAX_ARENA_HTML_LENGTH ? html.slice(0, MAX_ARENA_HTML_LENGTH) : html;
+    html.length > MAX_ARENA_HTML_LENGTH ? clipUtf16Safe(html, MAX_ARENA_HTML_LENGTH) : html;
   const specs: Record<string, string> = {};
   // Scan opening tags, then search for the matching close from there. A single
   // regex with `[^>]*\bdata-spec=` and a lazy body backtracks polynomially on
@@ -724,11 +803,13 @@ export function extractGsmArenaDataSpecs(html: string): Record<string, string> {
     cursors.set(tag, cursor);
     const close = list[cursor];
     if (!close) continue;
-    const key = keyMatch[1]
-      ?.replace(/\p{Cc}+/gu, '')
-      .trim()
-      .slice(0, 120);
-    const val = stripHtmlTags(safeHtml.slice(openTag.lastIndex, close.at)).slice(0, 4000);
+    const key = clipUtf16Safe(
+      stripLoneSurrogates(keyMatch[1] ?? '')
+        .replace(/\p{Cc}+/gu, '')
+        .trim(),
+      120
+    );
+    const val = clipUtf16Safe(stripHtmlTags(safeHtml.slice(openTag.lastIndex, close.at)), 4000);
     if (
       key &&
       val &&
@@ -757,14 +838,17 @@ export function splitCameraModulesToPhoneArenaFormat(rawModules: string): {
   if (typeof rawModules !== 'string' || !rawModules) {
     return {};
   }
-  const lines = rawModules
+  const bounded = clipUtf16Safe(rawModules, 16_000);
+  const lines = bounded
     .split(/\r?\n|;\s*(?=\d+\s*MP)/i)
     .map(l =>
-      l
-        .replace(/\p{Cc}+/gu, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 500)
+      clipUtf16Safe(
+        stripLoneSurrogates(l)
+          .replace(/\p{Cc}+/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        500
+      )
     )
     .filter(l => l.length > 0);
 
@@ -793,16 +877,17 @@ export function parseGsmArenaHtmlToSpecs(
   const dProp = (key: string): string | undefined => readOwnString(d, key) ?? undefined;
   const paProp = (key: string): string | undefined => readOwnString(pa, key) ?? undefined;
 
-  const rawModelName = (dProp('modelname') || paProp('device name') || 'Unknown Device')
+  const rawModelName = stripLoneSurrogates(
+    dProp('modelname') || paProp('device name') || 'Unknown Device'
+  )
     .replace(/\s+/g, ' ')
     .trim();
-  const modelName = (rawModelName || 'Unknown Device').slice(0, 200).trim();
-  const brand = (modelName.split(/\s+/)[0] || 'Generic').slice(0, 80);
-  const model = (
-    modelName.replace(new RegExp(`^${escapeRegExp(brand)}\\s+`, 'i'), '').trim() || modelName
-  )
-    .slice(0, 160)
-    .trim();
+  const modelName = clipUtf16Safe(rawModelName || 'Unknown Device', 200).trim();
+  const brand = clipUtf16Safe(modelName.split(/\s+/)[0] || 'Generic', 80);
+  const model = clipUtf16Safe(
+    modelName.replace(new RegExp(`^${escapeRegExp(brand)}\\s+`, 'i'), '').trim() || modelName,
+    160
+  ).trim();
 
   // Display parsing
   const sizeMatch = (dProp('displaysize') || paProp('screen size') || '').match(
@@ -824,8 +909,10 @@ export function parseGsmArenaHtmlToSpecs(
   const ppi = toBoundedNumber(ppiMatch ? Number(ppiMatch[1]) : null, 10, 2000, true);
 
   // Hardware & memory parsing (`256GB 12GB RAM, 512GB 16GB RAM`)
-  const memRaw =
-    dProp('internalmemory') || `${paProp('internal storage') || ''} ${paProp('ram') || ''}`.trim();
+  const memRaw = clipUtf16Safe(
+    dProp('internalmemory') || `${paProp('internal storage') || ''} ${paProp('ram') || ''}`.trim(),
+    4000
+  );
   const ramMatches = Array.from(memRaw.matchAll(/(?<!\d)(\d+(?:\.\d+)?)\s*GB\s*RAM/gi))
     .map(m => {
       const val = Number(m[1]);
@@ -839,8 +926,8 @@ export function parseGsmArenaHtmlToSpecs(
     })
     .filter((v): v is number => v !== undefined);
 
-  const ramGb = ramMatches.length > 0 ? Math.max(...ramMatches) : null;
-  const storageGb = storageMatches.length > 0 ? Math.max(...storageMatches) : null;
+  const ramGb = maxOfNumbers(ramMatches);
+  const storageGb = maxOfNumbers(storageMatches);
 
   // Camera parsing (PhoneArena split format + PhoneArena table overrides)
   const camSplitRaw = splitCameraModulesToPhoneArenaFormat(dProp('cam1modules') || '');
@@ -894,7 +981,7 @@ export function parseGsmArenaHtmlToSpecs(
         new Set(
           colorsRaw
             .split(',')
-            .map(c => c.trim().slice(0, 80))
+            .map(c => clipUtf16Safe(stripLoneSurrogates(c).trim(), 80))
             .filter(Boolean)
         )
       ).slice(0, 50)
@@ -902,12 +989,12 @@ export function parseGsmArenaHtmlToSpecs(
   const nfcRaw = dProp('nfc') || paProp('nfc') || '';
   const capSpec = (val: string | undefined): string | undefined => {
     if (!val) return undefined;
-    const trimmed = val.trim().slice(0, 500);
+    const trimmed = clipUtf16Safe(stripLoneSurrogates(val).trim(), 500);
     return trimmed || undefined;
   };
   const capKeySpec = (val: string | undefined): string | undefined => {
     if (!val) return undefined;
-    const trimmed = val.trim().slice(0, 200);
+    const trimmed = clipUtf16Safe(stripLoneSurrogates(val).trim(), 200);
     return trimmed || undefined;
   };
 
@@ -1077,7 +1164,7 @@ export function parseGsmArenaHtmlToSpecs(
 export function extractPhoneArenaTableSpecs(html: string): Record<string, string> {
   if (typeof html !== 'string' || !html) return {};
   const safeHtml =
-    html.length > MAX_ARENA_HTML_LENGTH ? html.slice(0, MAX_ARENA_HTML_LENGTH) : html;
+    html.length > MAX_ARENA_HTML_LENGTH ? clipUtf16Safe(html, MAX_ARENA_HTML_LENGTH) : html;
   const out: Record<string, string> = {};
   // Cell bodies cannot contain another tr/th/td tag, so each attempt stops at
   // the next cell instead of rescanning the rest of the page (polynomial-redos).
@@ -1086,13 +1173,15 @@ export function extractPhoneArenaTableSpecs(html: string): Record<string, string
   let rowCount = 0;
   let match: RegExpExecArray | null;
   while (rowCount < 500 && (match = rowRegex.exec(safeHtml)) !== null) {
-    const label = stripHtmlTags(match[1] || '')
-      .replace(/\s+/g, ' ')
-      .replace(/:$/, '')
-      .trim()
-      .toLowerCase()
-      .slice(0, 120);
-    const val = stripHtmlTags(match[2] || '').slice(0, 4000);
+    const label = clipUtf16Safe(
+      stripHtmlTags(match[1] || '')
+        .replace(/\s+/g, ' ')
+        .replace(/:$/, '')
+        .trim()
+        .toLowerCase(),
+      120
+    );
+    const val = clipUtf16Safe(stripHtmlTags(match[2] || ''), 4000);
     if (label && val && !isForbiddenHtmlSpecKey(label) && !Object.hasOwn(out, label)) {
       definePlainProp(out, label, val);
       rowCount += 1;
@@ -1118,15 +1207,17 @@ export function parseGsmArenaBrandCatalogHtml(
 ): DiscoveredArenaCatalogItem[] {
   if (typeof html !== 'string' || !html) return [];
   const safeHtml =
-    html.length > MAX_ARENA_HTML_LENGTH ? html.slice(0, MAX_ARENA_HTML_LENGTH) : html;
+    html.length > MAX_ARENA_HTML_LENGTH ? clipUtf16Safe(html, MAX_ARENA_HTML_LENGTH) : html;
   const results: DiscoveredArenaCatalogItem[] = [];
   const trimmedBrand =
     typeof brandHint === 'string'
-      ? brandHint
-          .replace(/\p{Cc}+/gu, ' ')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 80)
+      ? clipUtf16Safe(
+          stripLoneSurrogates(clipUtf16Safe(brandHint, 256))
+            .replace(/\p{Cc}+/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim(),
+          80
+        )
       : '';
   const brandPrefixRe = trimmedBrand
     ? new RegExp(`^${escapeRegExp(trimmedBrand)}(?:\\s|$)`, 'i')
@@ -1140,10 +1231,12 @@ export function parseGsmArenaBrandCatalogHtml(
     const href = match[1]?.trim() || '';
     const inner = match[2] || '';
     const nameMatch = inner.match(/<span[^<>]*>((?:(?!<\/?span\b)[\s\S])*)<\/span>/i);
-    const rawName = stripHtmlTags(nameMatch ? nameMatch[1] || '' : inner)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 200);
+    const rawName = clipUtf16Safe(
+      stripHtmlTags(nameMatch ? nameMatch[1] || '' : inner)
+        .replace(/\s+/g, ' ')
+        .trim(),
+      200
+    );
     if (!rawName || !href) continue;
     const url = normalizeArenaUrl(
       decodeArenaHtmlEntities(href),
@@ -1151,11 +1244,10 @@ export function parseGsmArenaBrandCatalogHtml(
       'https://www.gsmarena.com/'
     );
     if (!url) continue;
-    const fullName = (
-      brandPrefixRe && !brandPrefixRe.test(rawName) ? `${trimmedBrand} ${rawName}` : rawName
-    )
-      .slice(0, 200)
-      .trim();
+    const fullName = clipUtf16Safe(
+      brandPrefixRe && !brandPrefixRe.test(rawName) ? `${trimmedBrand} ${rawName}` : rawName,
+      200
+    ).trim();
     const rawImgSrc = [...inner.matchAll(/<img\b([^<>]*)>/gi)]
       // `(?:^|\s)` so `data-src` lazy-load placeholders are not taken for src.
       .map(img => /(?:^|\s)src=["']([^"']+)["']/i.exec(img[1] || '')?.[1])
@@ -1181,7 +1273,7 @@ export function parseGsmArenaBrandCatalogHtml(
 export function parsePhoneArenaCatalogHtml(html: string): DiscoveredArenaCatalogItem[] {
   if (typeof html !== 'string' || !html) return [];
   const safeHtml =
-    html.length > MAX_ARENA_HTML_LENGTH ? html.slice(0, MAX_ARENA_HTML_LENGTH) : html;
+    html.length > MAX_ARENA_HTML_LENGTH ? clipUtf16Safe(html, MAX_ARENA_HTML_LENGTH) : html;
   const results: DiscoveredArenaCatalogItem[] = [];
   // Match the whole <a> first (attributes cannot span tags, the body cannot
   // contain another <a>), then read href from the attributes. One regex with
@@ -1193,10 +1285,12 @@ export function parsePhoneArenaCatalogHtml(html: string): DiscoveredArenaCatalog
   let match: RegExpExecArray | null;
   while (results.length < MAX_ARENA_CATALOG_ITEMS && (match = linkRegex.exec(safeHtml)) !== null) {
     const rawHref = hrefRegex.exec(match[1] || '')?.[1]?.trim() || '';
-    const text = stripHtmlTags(match[2] || '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 200);
+    const text = clipUtf16Safe(
+      stripHtmlTags(match[2] || '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      200
+    );
     if (!rawHref || !text || text.length < 4) continue;
     if (/compare|benchmarks|size-compare|reviews/i.test(rawHref)) continue;
     const url = normalizeArenaUrl(
@@ -1236,13 +1330,19 @@ function isPopulatedSpecFieldValue(
 ): boolean {
   if (v === null || v === undefined || depth > 8) return false;
   if (typeof v === 'number') return Number.isFinite(v);
-  if (typeof v === 'string') return v.replace(/\p{Cc}+/gu, '').trim().length > 0;
+  if (typeof v === 'string') {
+    return (
+      stripLoneSurrogates(v)
+        .replace(/\p{Cc}+/gu, '')
+        .trim().length > 0
+    );
+  }
   if (typeof v === 'boolean') return true;
   if (typeof v === 'object') {
     if (seen.has(v)) return false;
     seen.add(v);
     try {
-      if (Array.isArray(v)) {
+      if (safeIsArray(v)) {
         return denseArrayElements(v, 100).some(item =>
           isPopulatedSpecFieldValue(item, depth + 1, seen)
         );
@@ -1392,29 +1492,32 @@ export class ArenaSpecSyncer {
           const ordered = callClientMethod(selected, 'order', 'id', { ascending: true });
           const ranged = callClientMethod(ordered, 'range', from, to);
           const pageRes = await awaitQueryResult(ranged);
-          if (typeof pageRes === 'object' && pageRes !== null && !Array.isArray(pageRes)) {
-            const rawData = readOwnPropStrict(pageRes, 'data');
-            if (Array.isArray(rawData)) {
-              let rawLength = 0;
-              try {
-                rawLength = rawData.length;
-              } catch {
-                rawLength = 0;
-              }
-              if (typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0) {
-                if (
-                  rawLength > MAX_CATALOG_ARRAY_ITEMS ||
-                  seenRawRows + rawLength > MAX_CATALOG_ARRAY_ITEMS
-                ) {
-                  throw new Error(
-                    `Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`
-                  );
-                }
-                seenRawRows += rawLength;
-              }
-            }
+          const { data: rawData, errorMessage } = readSupabaseResponse(pageRes);
+          if (errorMessage !== null) {
+            return { data: null, error: { message: errorMessage } };
           }
-          return pageRes as { data: TRow[] | null; error: { message: string } | null };
+          if (safeIsArray(rawData)) {
+            let rawLength = 0;
+            try {
+              rawLength = rawData.length;
+            } catch {
+              rawLength = 0;
+            }
+            if (typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0) {
+              if (
+                rawLength > MAX_CATALOG_ARRAY_ITEMS ||
+                seenRawRows + rawLength > MAX_CATALOG_ARRAY_ITEMS
+              ) {
+                throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+              }
+              seenRawRows += rawLength;
+            }
+            return {
+              data: denseArrayElements<TRow>(rawData, MAX_CATALOG_ARRAY_ITEMS, true),
+              error: null,
+            };
+          }
+          return { data: null, error: null };
         },
         pageSize,
         MAX_FETCH_ALL_PAGES_CEILING
@@ -1439,7 +1542,7 @@ export class ArenaSpecSyncer {
           : typeof raw === 'string'
             ? raw
             : '';
-      if (!str) return '';
+      if (!str || str.length > 512 || hasLoneSurrogate(str)) return '';
       const trimmed = str.replace(/\p{Cc}+/gu, '').trim();
       if (
         !trimmed ||
@@ -1472,10 +1575,12 @@ export class ArenaSpecSyncer {
           id: sanitizeAuditToken(ownProp(r, 'id'), 128),
           name:
             rawName !== null
-              ? rawName
-                  .replace(/\p{Cc}+/gu, '')
-                  .trim()
-                  .slice(0, 300)
+              ? clipUtf16Safe(
+                  stripLoneSurrogates(clipUtf16Safe(rawName, 1000))
+                    .replace(/\p{Cc}+/gu, '')
+                    .trim(),
+                  300
+                )
               : '',
           model_key: safeModelKey,
           populatedGroups,
@@ -1503,11 +1608,15 @@ export class ArenaSpecSyncer {
         const safeItemKey = sanitizeAuditToken(rawItemKey, 200).toLowerCase();
         const reportedItemKey =
           safeItemKey ||
-          (typeof rawItemKey === 'string' && !isUnsafeObjectKey(rawItemKey.trim())
-            ? rawItemKey
-                .replace(/\p{Cc}+/gu, '')
-                .trim()
-                .slice(0, 200)
+          (typeof rawItemKey === 'string' &&
+          !hasLoneSurrogate(rawItemKey) &&
+          !isUnsafeObjectKey(rawItemKey.trim())
+            ? clipUtf16Safe(
+                stripLoneSurrogates(clipUtf16Safe(rawItemKey, 512))
+                  .replace(/\p{Cc}+/gu, '')
+                  .trim(),
+                200
+              )
             : '');
         if (safeItemKey && isItemKey(safeItemKey)) existingItemKeys.add(safeItemKey);
         const rawSpecs = ownProp(item, 'specifications') as
@@ -1519,10 +1628,12 @@ export class ArenaSpecSyncer {
             id: sanitizeAuditToken(ownProp(item, 'id'), 128),
             name:
               rawName !== null
-                ? rawName
-                    .replace(/\p{Cc}+/gu, '')
-                    .trim()
-                    .slice(0, 300)
+                ? clipUtf16Safe(
+                    stripLoneSurrogates(clipUtf16Safe(rawName, 1000))
+                      .replace(/\p{Cc}+/gu, '')
+                      .trim(),
+                    300
+                  )
                 : '',
             item_key: reportedItemKey,
             populatedGroups,
@@ -1587,10 +1698,17 @@ async function updateIfUnchanged(
   const tableBuilder = callClientMethod(supabase, 'from', table);
   let query = callClientMethod(tableBuilder, 'update', safePayload);
   query = callClientMethod(query, 'eq', 'id', id);
-  query =
-    typeof readUpdatedAt === 'string' && readUpdatedAt
-      ? callClientMethod(query, 'eq', 'updated_at', readUpdatedAt)
-      : callClientMethod(query, 'is', 'updated_at', null);
+  const safeUpdatedAt =
+    typeof readUpdatedAt === 'string' &&
+    readUpdatedAt.length > 0 &&
+    readUpdatedAt.length <= 128 &&
+    !/\p{Cc}/u.test(readUpdatedAt) &&
+    !hasLoneSurrogate(readUpdatedAt)
+      ? readUpdatedAt
+      : null;
+  query = safeUpdatedAt
+    ? callClientMethod(query, 'eq', 'updated_at', safeUpdatedAt)
+    : callClientMethod(query, 'is', 'updated_at', null);
   if (table === 'master_products') {
     query = callClientMethod(query, 'neq', 'status', 'archived');
   }
@@ -1609,8 +1727,21 @@ const gbOfLabel = (raw: unknown): number | null => {
 };
 
 const toPositiveInt = (raw: unknown, max: number): number | null => {
-  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
-  return Number.isInteger(n) && n > 0 && n <= max ? n : null;
+  let n = Number.NaN;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (
+    typeof raw === 'string' &&
+    raw.length <= 32 &&
+    !/\p{Cc}/u.test(raw) &&
+    !hasLoneSurrogate(raw)
+  ) {
+    const trimmed = raw.trim();
+    if (trimmed && !/^[+-]?0[xbo]/i.test(trimmed)) {
+      n = Number(trimmed);
+    }
+  }
+  return Number.isInteger(n) && n > 0 && n <= max ? normalizeZero(n) : null;
 };
 
 /** `256gb` → 256, `1tb` → 1024; null for `unknown`, `standard` and suffixed keys. */
@@ -1655,7 +1786,10 @@ export async function syncArenaSpecsToItem(
   if (!isPlainRecord(spec)) return result;
   const rawOptionKey = ownProp(safeOptions, 'key');
   const rawKey =
-    typeof rawOptionKey === 'string' && !/\p{Cc}/u.test(rawOptionKey)
+    typeof rawOptionKey === 'string' &&
+    rawOptionKey.length <= 512 &&
+    !/\p{Cc}/u.test(rawOptionKey) &&
+    !hasLoneSurrogate(rawOptionKey)
       ? rawOptionKey.trim().toLowerCase()
       : '';
   const itemKey = isItemKey(rawKey) ? rawKey : (splitModelKey(rawKey)?.itemKey ?? null);
