@@ -266,7 +266,7 @@ function readBoundedOwnPlainRecords(
   if (length === 0) return out;
   let keys: string[];
   try {
-    keys = Object.keys(raw);
+    keys = Object.getOwnPropertyNames(raw);
   } catch {
     return out;
   }
@@ -293,7 +293,7 @@ function readBoundedOwnStrings(raw: unknown, limit: number): string[] {
   if (length === 0) return out;
   let keys: string[];
   try {
-    keys = Object.keys(raw);
+    keys = Object.getOwnPropertyNames(raw);
   } catch {
     return out;
   }
@@ -563,11 +563,19 @@ const CRITERION_SCORE_KEYS: Record<LeaderboardScoreCriterion, string[]> = {
 export function categoryCriteriaForSlug(
   categorySlug: CanonicalCategorySlug | string | null | undefined
 ): readonly RatingCriterionKey[] {
-  const safeSlug =
+  let safeSlug: string | undefined;
+  if (
     typeof categorySlug === 'string' &&
     !HAS_LONE_SURROGATE_RE.test(categorySlug)
-      ? categorySlug
-      : undefined;
+  ) {
+    const cleaned = categorySlug
+      .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
+      .trim()
+      .toLowerCase();
+    if (cleaned && !UNSAFE_OBJECT_KEYS.has(cleaned)) {
+      safeSlug = cleaned;
+    }
+  }
   const criteria = getRatingCriteria(safeSlug);
   const out: RatingCriterionKey[] = [];
   for (let i = 0; i < criteria.length; i += 1) {
@@ -754,11 +762,15 @@ export function computeCategoryCriteriaScores(
   const rawOverride =
     typeof categorySlugOverride === 'string' &&
     !HAS_LONE_SURROGATE_RE.test(categorySlugOverride)
-      ? categorySlugOverride.replace(LEADERBOARD_CONTROL_CHAR_RE, '').trim()
+      ? categorySlugOverride
+          .replace(LEADERBOARD_CONTROL_CHAR_RE, '')
+          .trim()
+          .toLowerCase()
       : '';
-  const categorySlug = rawOverride
-    ? rawOverride.toLowerCase()
-    : getMasterProductCategorySlug(toSafeProductSnapshot(safeItem));
+  const categorySlug =
+    rawOverride && !UNSAFE_OBJECT_KEYS.has(rawOverride)
+      ? rawOverride
+      : getMasterProductCategorySlug(toSafeProductSnapshot(safeItem));
 
   const out: CategoryCriteriaBreakdown = {};
   const criteriaList = getRatingCriteria(categorySlug);

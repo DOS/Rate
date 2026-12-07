@@ -1,3 +1,4 @@
+import 'server-only';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   getCachedFilteredReviewCountsByMaster,
@@ -80,6 +81,26 @@ const PRODUCT_POLLUTION_GUARD_KEYS = [
 ] as const;
 
 const MAX_CLONE_DEPTH = 8;
+const MAX_ARRAY_ELEMENTS = 5_000;
+const MAX_RECORD_KEYS = 500;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+const NON_NEGATIVE_PRODUCT_NUMBER_KEYS: ReadonlySet<string> = new Set([
+  'min_price',
+  'max_price',
+  'merchant_count',
+  'rating_score',
+  'user_rating_weighted',
+  'average_rating',
+  'total_reviews',
+  'authentic_review_count',
+  'expert_rating',
+  'storage_gb',
+  'screen_size_inch',
+]);
 
 function isUnsafeObjectKey(key: string): boolean {
   return (
@@ -88,31 +109,124 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
   return proto === Object.prototype || proto === null;
 }
 
-function ownProp(record: Record<string, unknown>, key: string): unknown {
-  if (isUnsafeObjectKey(key)) return undefined;
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+function safeHasOwn(record: unknown, key: PropertyKey): boolean {
+  if (record === null || typeof record !== 'object') return false;
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return false;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function safeGetOwn(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || isUnsafeObjectKey(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function safeOwnKeys(
+  record: Record<string, unknown>,
+  limit = MAX_RECORD_KEYS
+): string[] {
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    return [];
+  }
+  if (keys.length <= limit) return keys;
+  const out: string[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    appendItem(out, keys[i]!);
+  }
+  return out;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown,
+  enumerable = true
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = enumerable;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function denseArrayElements(
+  value: unknown,
+  limit = MAX_ARRAY_ELEMENTS
+): unknown[] {
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  if (!safeIsArray(value) || limit <= 0) return out;
+  const length = safeArrayLength(value);
+  if (length === 0) return out;
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(value);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length && out.length < limit; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    try {
+      if (!Object.hasOwn(value, key)) continue;
+      appendItem(out, value[Number(key)]);
+    } catch {
+      // Ignore throwing getters on individual array slots.
     }
   }
   return out;
@@ -132,7 +246,9 @@ for (const category of denseArrayElements(VALID_LEADERBOARD_CATEGORIES)) {
 }
 
 function readNonEmptySafeString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
+  if (typeof value !== 'string' || HAS_LONE_SURROGATE_RE.test(value)) {
+    return null;
+  }
   const trimmed = value.trim();
   if (!trimmed || isUnsafeObjectKey(value) || isUnsafeObjectKey(trimmed)) {
     return null;
@@ -142,10 +258,16 @@ function readNonEmptySafeString(value: unknown): string | null {
 
 function cloneSafeValue(value: unknown, depth: number): unknown {
   if (depth >= MAX_CLONE_DEPTH) return undefined;
-  if (Array.isArray(value)) {
-    return denseArrayElements(value).map((entry) =>
-      cloneSafeValue(entry, depth + 1)
-    );
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : undefined;
+  }
+  if (safeIsArray(value)) {
+    const elements = denseArrayElements(value);
+    const out: unknown[] = [];
+    for (let i = 0; i < elements.length; i += 1) {
+      appendItem(out, cloneSafeValue(elements[i], depth + 1));
+    }
+    return out;
   }
   if (isPlainRecord(value)) {
     return cloneSafePlainRecord(value, depth + 1);
@@ -157,46 +279,44 @@ function cloneSafePlainRecord(
   raw: Record<string, unknown>,
   depth = 0
 ): Record<string, unknown> {
-  const entries = new Map<string, unknown>();
-  for (const key of Object.keys(raw)) {
+  const out: Record<string, unknown> = {};
+  const keys = safeOwnKeys(raw);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
     if (isUnsafeObjectKey(key)) continue;
-    entries.set(key, cloneSafeValue(ownProp(raw, key), depth));
+    setOwnProperty(out, key, cloneSafeValue(safeGetOwn(raw, key), depth));
   }
-  return Object.fromEntries(entries);
+  return out;
 }
 
 function sanitizeVariantRecord(raw: unknown): Record<string, unknown> | null {
   if (!isPlainRecord(raw)) return null;
-  const id = readNonEmptySafeString(ownProp(raw, 'id'));
+  const id = readNonEmptySafeString(safeGetOwn(raw, 'id'));
   if (!id) return null;
-  const rawVariantKey = ownProp(raw, 'variant_key');
+  const rawVariantKey = safeGetOwn(raw, 'variant_key');
   if (
     typeof rawVariantKey === 'string' &&
-    isUnsafeObjectKey(rawVariantKey.trim())
+    (HAS_LONE_SURROGATE_RE.test(rawVariantKey) ||
+      isUnsafeObjectKey(rawVariantKey.trim()))
   ) {
     return null;
   }
-  const entries = new Map<string, unknown>();
-  for (const key of Object.keys(raw)) {
+  const out: Record<string, unknown> = {};
+  const keys = safeOwnKeys(raw);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
     if (isUnsafeObjectKey(key)) continue;
-    entries.set(key, cloneSafeValue(ownProp(raw, key), 1));
+    setOwnProperty(out, key, cloneSafeValue(safeGetOwn(raw, key), 1));
   }
-  entries.set('id', id);
-  return Object.fromEntries(entries);
+  setOwnProperty(out, 'id', id);
+  return out;
 }
 
 function shadowPollutedProductKeys(record: Record<string, unknown>): void {
-  for (const guardKey of PRODUCT_POLLUTION_GUARD_KEYS) {
-    if (
-      !Object.prototype.hasOwnProperty.call(record, guardKey) &&
-      guardKey in Object.prototype
-    ) {
-      Object.defineProperty(record, guardKey, {
-        value: undefined,
-        enumerable: false,
-        configurable: true,
-        writable: true,
-      });
+  for (let i = 0; i < PRODUCT_POLLUTION_GUARD_KEYS.length; i += 1) {
+    const guardKey = PRODUCT_POLLUTION_GUARD_KEYS[i]!;
+    if (!safeHasOwn(record, guardKey) && guardKey in Object.prototype) {
+      setOwnProperty(record, guardKey, undefined, false);
     }
   }
 }
@@ -206,64 +326,76 @@ function cloneSafeProductRecord(
   requireId: boolean
 ): MasterProduct | null {
   if (!isPlainRecord(raw)) return null;
-  const hasOwnId = Object.prototype.hasOwnProperty.call(raw, 'id');
-  const id = readNonEmptySafeString(ownProp(raw, 'id'));
+  const hasOwnId = safeHasOwn(raw, 'id');
+  const id = readNonEmptySafeString(safeGetOwn(raw, 'id'));
   if (requireId && !id) return null;
   if (hasOwnId && !id) return null;
 
-  const hasOwnSlug = Object.prototype.hasOwnProperty.call(raw, 'slug');
-  const rawSlug = hasOwnSlug ? ownProp(raw, 'slug') : undefined;
+  const hasOwnSlug = safeHasOwn(raw, 'slug');
+  const rawSlug = hasOwnSlug ? safeGetOwn(raw, 'slug') : undefined;
   if (
     hasOwnSlug &&
     typeof rawSlug === 'string' &&
-    isUnsafeObjectKey(rawSlug.trim())
+    (HAS_LONE_SURROGATE_RE.test(rawSlug) || isUnsafeObjectKey(rawSlug.trim()))
   ) {
     return null;
   }
 
-  const entries = new Map<string, unknown>();
-  for (const key of Object.keys(raw)) {
+  const out: Record<string, unknown> = {};
+  const keys = safeOwnKeys(raw);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
     if (isUnsafeObjectKey(key)) continue;
     if (key === 'id') {
-      if (id) entries.set('id', id);
+      if (id) setOwnProperty(out, 'id', id);
       continue;
     }
     if (key === 'item_variants') {
-      const rawVariants = ownProp(raw, 'item_variants');
-      if (Array.isArray(rawVariants)) {
+      const rawVariants = safeGetOwn(raw, 'item_variants');
+      if (safeIsArray(rawVariants)) {
         const safeVariants: Record<string, unknown>[] = [];
-        for (const candidate of denseArrayElements(rawVariants)) {
-          const safeVariant = sanitizeVariantRecord(candidate);
-          if (safeVariant) safeVariants.push(safeVariant);
+        const variantElements = denseArrayElements(rawVariants);
+        for (let j = 0; j < variantElements.length; j += 1) {
+          const safeVariant = sanitizeVariantRecord(variantElements[j]);
+          if (safeVariant) appendItem(safeVariants, safeVariant);
         }
-        entries.set('item_variants', safeVariants);
+        setOwnProperty(out, 'item_variants', safeVariants);
       }
       continue;
     }
     if (key === 'images') {
-      const rawImages = ownProp(raw, 'images');
-      if (Array.isArray(rawImages)) {
-        entries.set(
-          'images',
-          denseArrayElements(rawImages).filter(
-            (item): item is string => typeof item === 'string'
-          )
-        );
+      const rawImages = safeGetOwn(raw, 'images');
+      if (safeIsArray(rawImages)) {
+        const safeImages: string[] = [];
+        const imageElements = denseArrayElements(rawImages);
+        for (let j = 0; j < imageElements.length; j += 1) {
+          const item = imageElements[j];
+          if (typeof item === 'string' && !HAS_LONE_SURROGATE_RE.test(item)) {
+            appendItem(safeImages, item);
+          }
+        }
+        setOwnProperty(out, 'images', safeImages);
       }
       continue;
     }
-    entries.set(key, cloneSafeValue(ownProp(raw, key), 0));
-  }
-
-  for (const guardKey of PRODUCT_POLLUTION_GUARD_KEYS) {
-    if (!entries.has(guardKey) && guardKey in Object.prototype) {
-      entries.set(guardKey, undefined);
+    const rawValue = safeGetOwn(raw, key);
+    if (NON_NEGATIVE_PRODUCT_NUMBER_KEYS.has(key)) {
+      if (typeof rawValue === 'number') {
+        if (Number.isFinite(rawValue) && rawValue >= 0) {
+          setOwnProperty(out, key, normalizeZero(rawValue));
+        }
+        continue;
+      }
+      if (rawValue === null) {
+        setOwnProperty(out, key, null);
+        continue;
+      }
     }
+    setOwnProperty(out, key, cloneSafeValue(rawValue, 0));
   }
 
-  const cloned = Object.fromEntries(entries) as Record<string, unknown>;
-  shadowPollutedProductKeys(cloned);
-  return cloned as unknown as MasterProduct;
+  shadowPollutedProductKeys(out);
+  return out as unknown as MasterProduct;
 }
 
 function sanitizeMasterProductRows(
@@ -271,9 +403,10 @@ function sanitizeMasterProductRows(
   requireId: boolean
 ): MasterProduct[] {
   const out: MasterProduct[] = [];
-  for (const candidate of denseArrayElements(value)) {
-    const safeRow = cloneSafeProductRecord(candidate, requireId);
-    if (safeRow) out.push(safeRow);
+  const elements = denseArrayElements(value);
+  for (let i = 0; i < elements.length; i += 1) {
+    const safeRow = cloneSafeProductRecord(elements[i], requireId);
+    if (safeRow) appendItem(out, safeRow);
   }
   return out;
 }
@@ -281,13 +414,20 @@ function sanitizeMasterProductRows(
 function sanitizeCountsMap(raw: unknown): Map<string, number> {
   const out = new Map<string, number>();
   if (!isPlainRecord(raw)) return out;
-  for (const key of Object.keys(raw)) {
-    if (!key || isUnsafeObjectKey(key) || isUnsafeObjectKey(key.trim())) {
+  const keys = safeOwnKeys(raw, MAX_ARRAY_ELEMENTS);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      !key ||
+      HAS_LONE_SURROGATE_RE.test(key) ||
+      isUnsafeObjectKey(key) ||
+      isUnsafeObjectKey(key.trim())
+    ) {
       continue;
     }
-    const value = ownProp(raw, key);
+    const value = safeGetOwn(raw, key);
     if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-      out.set(key, value);
+      out.set(key, normalizeZero(value));
     }
   }
   return out;
@@ -299,18 +439,19 @@ function mapToNullProtoCountsRecord(
   const out = Object.create(null) as Record<string, number>;
   for (const [key, value] of countsMap.entries()) {
     if (!key || isUnsafeObjectKey(key)) continue;
-    Object.defineProperty(out, key, {
-      value,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    setOwnProperty(out, key, normalizeZero(value), true);
   }
   return out;
 }
 
 function sanitizeCountsRecord(raw: unknown): Record<string, number> {
-  return Object.fromEntries(sanitizeCountsMap(raw));
+  const countsMap = sanitizeCountsMap(raw);
+  const out: Record<string, number> = {};
+  for (const [key, value] of countsMap.entries()) {
+    if (!key || isUnsafeObjectKey(key)) continue;
+    setOwnProperty(out, key, normalizeZero(value), true);
+  }
+  return out;
 }
 
 function resolveLeaderboardDeps(deps?: LeaderboardRowsDeps): {
@@ -320,13 +461,13 @@ function resolveLeaderboardDeps(deps?: LeaderboardRowsDeps): {
 } {
   const safeDeps = isPlainRecord(deps) ? deps : null;
   const rawCatalogPage = safeDeps
-    ? ownProp(safeDeps, 'getItemCatalogPage')
+    ? safeGetOwn(safeDeps, 'getItemCatalogPage')
     : undefined;
   const rawMasterProducts = safeDeps
-    ? ownProp(safeDeps, 'getCachedMasterProducts')
+    ? safeGetOwn(safeDeps, 'getCachedMasterProducts')
     : undefined;
   const rawFilteredCounts = safeDeps
-    ? ownProp(safeDeps, 'getCachedFilteredReviewCountsByMaster')
+    ? safeGetOwn(safeDeps, 'getCachedFilteredReviewCountsByMaster')
     : undefined;
   return {
     readCatalogPage:
@@ -412,27 +553,30 @@ export function filteredCountsForRows(
   const countsMap = sanitizeCountsMap(countsByMaster);
   const nullProtoCounts = mapToNullProtoCountsRecord(countsMap);
   const summed = sumCountsByItemRow(safeRows as never, nullProtoCounts);
-  const outMap = new Map<string, number>();
-  for (const row of safeRows) {
+  const out: Record<string, number> = {};
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i]!;
     const ids = new Set<string>([row.id]);
-    const variants = ownProp(
+    const variants = safeGetOwn(
       row as unknown as Record<string, unknown>,
       'item_variants'
     );
-    for (const variant of denseArrayElements(variants)) {
+    const variantElements = denseArrayElements(variants);
+    for (let j = 0; j < variantElements.length; j += 1) {
+      const variant = variantElements[j];
       if (!isPlainRecord(variant)) continue;
-      const variantId = readNonEmptySafeString(ownProp(variant, 'id'));
+      const variantId = readNonEmptySafeString(safeGetOwn(variant, 'id'));
       if (variantId) ids.add(variantId);
     }
     for (const id of ids) {
       if (isUnsafeObjectKey(id)) continue;
-      const value = ownProp(summed as Record<string, unknown>, id);
+      const value = safeGetOwn(summed as Record<string, unknown>, id);
       if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-        outMap.set(id, value);
+        setOwnProperty(out, id, normalizeZero(value), true);
       }
     }
   }
-  return Object.fromEntries(outMap);
+  return out;
 }
 
 /** What the explorer receives for a category: slim rows and their counts. */
@@ -457,23 +601,38 @@ export function buildLeaderboardCategoryPayload(
       filteredReviewCounts: {},
     };
   }
-  const safeLocale =
-    typeof locale === 'string' && locale.trim() ? locale : 'vi';
+  const cleanedLocale =
+    typeof locale === 'string' && !HAS_LONE_SURROGATE_RE.test(locale)
+      ? locale.replace(CONTROL_CHAR_RE, '').trim()
+      : '';
+  const safeLocale = cleanedLocale || 'vi';
   const safeOptions = isPlainRecord(options) ? options : null;
   const namesFormatted = safeOptions
-    ? ownProp(safeOptions, 'namesFormatted') === true
+    ? safeGetOwn(safeOptions, 'namesFormatted') === true
     : false;
   const safeProducts = sanitizeMasterProductRows(products, false);
-  const formatted = namesFormatted
-    ? safeProducts
-    : safeProducts.map((p) =>
-        withFormattedDisplayName(p, safeLocale, { categorySlug: safeCategory })
-      );
-  const slimRows = formatted.map(withLeaderboardRow) as MasterProduct[];
-  for (const row of slimRows) {
-    if (isPlainRecord(row)) {
-      shadowPollutedProductKeys(row);
+  const formatted: MasterProduct[] = [];
+  if (namesFormatted) {
+    for (let i = 0; i < safeProducts.length; i += 1) {
+      appendItem(formatted, safeProducts[i]!);
     }
+  } else {
+    for (let i = 0; i < safeProducts.length; i += 1) {
+      appendItem(
+        formatted,
+        withFormattedDisplayName(safeProducts[i]!, safeLocale, {
+          categorySlug: safeCategory,
+        })
+      );
+    }
+  }
+  const slimRows: MasterProduct[] = [];
+  for (let i = 0; i < formatted.length; i += 1) {
+    const slim = withLeaderboardRow(formatted[i]!) as MasterProduct;
+    if (isPlainRecord(slim)) {
+      shadowPollutedProductKeys(slim);
+    }
+    appendItem(slimRows, slim);
   }
   return {
     category: safeCategory,
@@ -486,11 +645,8 @@ export function buildLeaderboardCategoryPayload(
 export function parseLeaderboardCategory(
   raw: string | null
 ): CanonicalCategorySlug | null {
-  if (typeof raw !== 'string') return null;
-  const slug = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase();
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
+  const slug = raw.replace(CONTROL_CHAR_RE, '').trim().toLowerCase();
   if (!slug || isUnsafeObjectKey(slug)) return null;
   return VALID_LEADERBOARD_CATEGORY_BY_SLUG.get(slug) ?? null;
 }
