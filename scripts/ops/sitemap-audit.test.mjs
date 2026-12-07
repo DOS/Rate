@@ -331,4 +331,23 @@ test('auditPage, findings, failing, and report resist revoked proxies, throwing 
   );
   assert.equal(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uD800-\uDFFF]/.test(out), false);
   assert.match(out, /^0 URLs audited/);
+
+  const fWithRevokedNow = findings(
+    [page({ url: `${U}/ok`, lastmod: '2026-12-01T00:00:00Z' })],
+    revoked
+  );
+  assert.equal(failing(fWithRevokedNow), false);
+});
+
+test('sanitizeText truncation does not split UTF-16 surrogate pairs at maxLen', () => {
+  const head = readHead(
+    `<head><title>${'a'.repeat(999)}\uD83D\uDE00</title><meta name="robots" content="${'b'.repeat(499)}\uD83D\uDE00"/></head>`
+  );
+  assert.equal(head.title, 'a'.repeat(999));
+  assert.equal(head.robots, 'b'.repeat(499));
+  assert.equal(head.title.isWellFormed(), true);
+  assert.equal(head.robots.isWellFormed(), true);
+
+  const out = report({ notOk: [`${'c'.repeat(511)}\uD83D\uDE00`] }, 1);
+  assert.equal(out.isWellFormed(), true);
 });

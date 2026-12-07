@@ -591,3 +591,24 @@ test('findings, failing, report, and crawl resist revoked proxies, throwing gett
   const badCap = await crawl({ seeds: [`${O}/`], locales: ['vi'], cap: -0, depth: 0, concurrency: 1 });
   assert.equal(badCap.results.size, 0);
 });
+
+test('sanitizeText truncation does not split UTF-16 surrogate pairs at maxLen', () => {
+  const boundaryRobots = robotsMeta(
+    `<meta name="robots" content="${'a'.repeat(499)}\uD83D\uDE00">`
+  );
+  assert.equal(boundaryRobots, 'a'.repeat(499));
+  const boundaryReport = report(
+    {
+      http: [
+        {
+          source: `${O}/`,
+          raw: '/x',
+          locale: 'vi',
+          detail: `${'b'.repeat(511)}\uD83D\uDE00`,
+        },
+      ],
+    },
+    { pages: 1, links: 1, targets: 1 }
+  );
+  assert.equal(boundaryReport.isWellFormed(), true);
+});

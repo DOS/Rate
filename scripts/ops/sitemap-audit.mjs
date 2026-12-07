@@ -78,10 +78,16 @@ function hasControlOrLoneSurrogate(str) {
 }
 
 function sanitizeText(value, maxLen = MAX_LOG_CHARS) {
-  if (typeof value !== 'string') return '';
-  return stripLoneSurrogates(value)
-    .replace(CONTROL_CHAR_GLOBAL_RE, '')
-    .slice(0, maxLen);
+  if (typeof value !== 'string' || maxLen <= 0) return '';
+  const cleaned = stripLoneSurrogates(value).replace(
+    CONTROL_CHAR_GLOBAL_RE,
+    ''
+  );
+  if (cleaned.length <= maxLen) return cleaned;
+  let end = maxLen;
+  const last = cleaned.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return cleaned.slice(0, end);
 }
 
 function isObjectLike(value) {
@@ -375,10 +381,15 @@ export function findings(pages, now = new Date()) {
     futureLastmod: [],
     sharedTitle: [],
   };
-  const nowMs =
-    now instanceof Date && Number.isFinite(now.getTime())
-      ? now.getTime()
-      : Date.now();
+  let nowMs = Date.now();
+  if (now !== undefined) {
+    try {
+      const ms = Date.prototype.getTime.call(now);
+      if (Number.isFinite(ms)) nowMs = ms;
+    } catch {
+      // fall back to Date.now()
+    }
+  }
   const seen = new Set();
   const titles = new Map();
   const len = safeArrayLength(pages);
