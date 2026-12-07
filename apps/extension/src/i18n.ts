@@ -5,6 +5,7 @@
  * translated here.
  */
 import viMessages from './_locales/vi/messages.json';
+import { stripLoneSurrogates } from './surrogate-safe.js';
 
 export type MessageKey = keyof typeof viMessages;
 
@@ -27,12 +28,24 @@ const UNSAFE_OBJECT_KEYS = new Set([
 
 const MAX_I18N_SUBSTITUTIONS = 128;
 
+function sanitizeI18nText(raw: string): string {
+  return stripLoneSurrogates(raw).replace(/\p{Cc}+/gu, '');
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -47,7 +60,7 @@ function ownProp(obj: unknown, key: string): unknown {
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(key)
   ) {
     return undefined;
@@ -66,7 +79,7 @@ function resolveObjectProp(obj: unknown, propName: string): unknown {
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(propName)
   ) {
     return undefined;
@@ -105,27 +118,23 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
 
 function safeStringifySubstitution(val: unknown): string {
   if (val === null || val === undefined) return '';
-  if (typeof val === 'string') return val;
-  if (
-    typeof val === 'number' ||
-    typeof val === 'boolean' ||
-    typeof val === 'bigint'
-  ) {
+  if (typeof val === 'string') return sanitizeI18nText(val);
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '';
+    return Object.is(val, -0) || val === 0 ? '0' : String(val);
+  }
+  if (typeof val === 'boolean' || typeof val === 'bigint') {
     return String(val);
   }
-  if (typeof val === 'symbol') return '';
-  try {
-    return String(val);
-  } catch {
-    return '';
-  }
+  return '';
 }
 
 function safeArrayAt(arr: readonly unknown[], index: number): unknown {
-  if (index < 0 || !Object.prototype.hasOwnProperty.call(arr, index)) {
-    return undefined;
-  }
+  if (index < 0) return undefined;
   try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return undefined;
+    }
     return arr[index];
   } catch {
     return undefined;
@@ -133,8 +142,15 @@ function safeArrayAt(arr: readonly unknown[], index: number): unknown {
 }
 
 function sanitizeSubstitutions(substitutions: unknown): string[] {
-  if (!Array.isArray(substitutions)) return [];
-  const len = Math.min(substitutions.length, MAX_I18N_SUBSTITUTIONS);
+  if (!safeIsArray(substitutions)) return [];
+  let rawLen = 0;
+  try {
+    rawLen = substitutions.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(rawLen) || rawLen <= 0) return [];
+  const len = Math.min(rawLen, MAX_I18N_SUBSTITUTIONS);
   const out: string[] = [];
   for (let i = 0; i < len; i += 1) {
     out.push(safeStringifySubstitution(safeArrayAt(substitutions, i)));
@@ -144,7 +160,7 @@ function sanitizeSubstitutions(substitutions: unknown): string[] {
 
 export function escapeHtml(raw: string): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  return sanitizeI18nText(raw)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -158,15 +174,16 @@ export function formatCatalogueEntry(
   substitutions: readonly string[] = []
 ): string {
   if (!isPlainRecord(entry)) return '';
-  const message = ownProp(entry, 'message');
-  if (typeof message !== 'string') return '';
+  const rawMessage = ownProp(entry, 'message');
+  if (typeof rawMessage !== 'string') return '';
+  const message = sanitizeI18nText(rawMessage);
 
   const safeSubs = sanitizeSubstitutions(substitutions);
   const rawPlaceholders = ownProp(entry, 'placeholders');
   const placeholders = isPlainRecord(rawPlaceholders) ? rawPlaceholders : null;
 
   const fill = (text: string) =>
-    text.replace(/\$(\d)/g, (_, digit: string) => {
+    sanitizeI18nText(text).replace(/\$(\d)/g, (_, digit: string) => {
       const idx = Number(digit) - 1;
       return idx >= 0 && Object.prototype.hasOwnProperty.call(safeSubs, idx)
         ? safeSubs[idx]!
@@ -191,7 +208,14 @@ export function t(
   key: MessageKey,
   substitutions: ReadonlyArray<string | number> = []
 ): string {
-  if (typeof key !== 'string' || key.length === 0) return '';
+  if (
+    typeof key !== 'string' ||
+    key.length === 0 ||
+    isUnsafeObjectKey(key) ||
+    sanitizeI18nText(key) !== key
+  ) {
+    return '';
+  }
   const subs = sanitizeSubstitutions(substitutions);
   try {
     if (typeof chrome !== 'undefined') {
@@ -202,17 +226,15 @@ export function t(
       if (getMessage) {
         const translated = getMessage(key, subs.length > 0 ? subs : undefined);
         if (typeof translated === 'string' && translated.length > 0) {
-          return translated;
+          const cleaned = sanitizeI18nText(translated);
+          if (cleaned.length > 0) return cleaned;
         }
       }
     }
   } catch {
     // Fall through to the bundled Vietnamese text.
   }
-  if (
-    isUnsafeObjectKey(key) ||
-    !Object.prototype.hasOwnProperty.call(viMessages, key)
-  ) {
+  if (!Object.prototype.hasOwnProperty.call(viMessages, key)) {
     return '';
   }
   const entry = (viMessages as Record<string, unknown>)[key];
@@ -230,12 +252,12 @@ export function resolveExtensionMasterDisplayName(
   if (!isPlainRecord(master)) return '';
   const rawDisplayName = ownProp(master, 'display_name');
   if (typeof rawDisplayName === 'string') {
-    const trimmed = rawDisplayName.trim();
+    const trimmed = sanitizeI18nText(rawDisplayName).trim();
     if (trimmed.length > 0) return trimmed;
   }
   const rawName = ownProp(master, 'name');
   if (typeof rawName === 'string') {
-    const trimmed = rawName.trim();
+    const trimmed = sanitizeI18nText(rawName).trim();
     if (trimmed.length > 0) return trimmed;
   }
   return '';
@@ -246,7 +268,14 @@ export function resolveExtensionMasterDisplayName(
  * HTML the caller built and escaped already.
  */
 export function tHtml(key: MessageKey, htmlParts: readonly string[]): string {
-  if (typeof key !== 'string' || key.length === 0) return '';
+  if (
+    typeof key !== 'string' ||
+    key.length === 0 ||
+    isUnsafeObjectKey(key) ||
+    sanitizeI18nText(key) !== key
+  ) {
+    return '';
+  }
   const safeParts = sanitizeSubstitutions(htmlParts);
   // Private-use marks survive escaping and never occur in a message.
   const tokens = safeParts.map((_, i) => `\uE000${i}\uE001`);
@@ -299,7 +328,9 @@ function vietnameseEvidence(text: string): { marks: number; word: boolean } {
  */
 export function isVietnameseText(text: string): boolean {
   if (typeof text !== 'string' || text.length === 0) return false;
-  const { marks, word } = vietnameseEvidence(text);
+  const safe = sanitizeI18nText(text);
+  if (safe.length === 0) return false;
+  const { marks, word } = vietnameseEvidence(safe);
   return marks > 0 || word;
 }
 
@@ -320,8 +351,9 @@ export function isForeignVietnamese(text: string): boolean {
 /** Server text as escaped HTML, in a `lang="vi"` span when it needs one. */
 export function contentTextHtml(text: string): string {
   if (typeof text !== 'string') return '';
-  const html = escapeHtml(text);
-  return isForeignVietnamese(text) ? `<span lang="vi">${html}</span>` : html;
+  const safe = sanitizeI18nText(text);
+  const html = escapeHtml(safe);
+  return isForeignVietnamese(safe) ? `<span lang="vi">${html}</span>` : html;
 }
 
 /** Fills `data-i18n*` attributes of a static page (DOS/Rate#1304). */
@@ -385,8 +417,8 @@ export function applyDocumentMessages(root: Document): void {
     if (!nodes || typeof nodes !== 'object') continue;
     let list: unknown[];
     try {
-      list = Array.isArray(nodes)
-        ? nodes
+      list = safeIsArray(nodes)
+        ? [...nodes]
         : typeof (nodes as Iterable<unknown>)[Symbol.iterator] === 'function'
           ? Array.from(nodes as Iterable<unknown>)
           : [];
