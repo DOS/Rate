@@ -1374,7 +1374,7 @@ export async function getMasterProductSiblings(
       'id, slug, name, model, category_id, meta_category_slug:metadata->>category_slug, spec_category_slug:specifications->>category_slug, variant_name, model_key, storage_gb, min_price, max_price, merchant_count'
     )
     // The prefix holds only [a-z0-9.:-], so it has no LIKE wildcard to escape.
-    .like('model_key', `${cleanPrefix}%`)
+    .like('model_key', cleanPrefix + '%')
     .eq('status', 'published')
     .order('storage_gb', { ascending: true, nullsFirst: false })
     .order('slug', { ascending: true })
@@ -3968,17 +3968,32 @@ export function normalizeMasterProductRow(
   ) {
     return row;
   }
-  const cloned = cloneSafePlainRecord(row);
-  if (!cloned) return row;
+  let changed = false;
+  const ensureCloned = (() => {
+    let copy: Record<string, unknown> | null = null;
+    return (): Record<string, unknown> | null => {
+      if (!copy) {
+        copy = cloneSafePlainRecord(row);
+      }
+      return copy;
+    };
+  })();
+
   if (cleanSlug !== rawSlug) {
-    setOwnProperty(cloned, 'slug', cleanSlug);
+    const copy = ensureCloned();
+    if (!copy) return row;
+    setOwnProperty(copy, 'slug', cleanSlug);
+    changed = true;
   }
   if (KNOWN_LOCAL_DEVICE_IMAGES.has(cleanSlug)) {
+    const copy = ensureCloned();
+    if (!copy) return row;
     const localImg = `/img/devices/${cleanSlug}.jpg`;
-    setOwnProperty(cloned, 'thumbnail', localImg);
-    setOwnProperty(cloned, 'images', [localImg]);
+    setOwnProperty(copy, 'thumbnail', localImg);
+    setOwnProperty(copy, 'images', [localImg]);
+    changed = true;
   }
-  const specsObj = safeGetOwnRecord(cloned, 'specifications');
+  const specsObj = safeGetOwnRecord(row, 'specifications');
   const specCatSlug = specsObj
     ? safeGetOwn(specsObj, 'category_slug')
     : undefined;
@@ -3995,14 +4010,15 @@ export function normalizeMasterProductRow(
     validHint ??
     (isCanonicalCategorySlug(cleanSpecCatSlug) ? cleanSpecCatSlug : null);
 
-  const existingMetaObj = cloneSafePlainRecord(safeGetOwn(cloned, 'metadata'));
-  if (existingMetaObj) {
-    setOwnProperty(cloned, 'metadata', existingMetaObj);
-  }
+  const rawMeta = safeGetOwn(row, 'metadata');
+  const existingMetaObj = isPlainRecord(rawMeta) ? rawMeta : null;
+  const currentMetaSlug = existingMetaObj
+    ? safeGetOwn(existingMetaObj, 'category_slug')
+    : undefined;
 
   // The category row wins: links built without the category map then name
   // the category the sitemap and the category-path redirect use (#1380).
-  const rawCategoryId = safeGetOwn(cloned, 'category_id');
+  const rawCategoryId = safeGetOwn(row, 'category_id');
   const rawIdCatSlug =
     typeof rawCategoryId === 'string'
       ? safeMapGet(categorySlugById, rawCategoryId)
@@ -4012,26 +4028,26 @@ export function normalizeMasterProductRow(
       ? sanitizeBoundedText(rawIdCatSlug, 64).toLowerCase()
       : undefined;
   if (isCanonicalCategorySlug(idCatSlug)) {
-    const currentMetaSlug = existingMetaObj
-      ? safeGetOwn(existingMetaObj, 'category_slug')
-      : undefined;
     if (currentMetaSlug !== idCatSlug) {
-      const nextMeta = existingMetaObj ? { ...existingMetaObj } : {};
+      const copy = ensureCloned();
+      if (!copy) return row;
+      const nextMeta = cloneSafePlainRecord(existingMetaObj) ?? {};
       setOwnProperty(nextMeta, 'category_slug', idCatSlug);
-      setOwnProperty(cloned, 'metadata', nextMeta);
+      setOwnProperty(copy, 'metadata', nextMeta);
+      changed = true;
     }
-    return cloned as unknown as MasterProduct;
+    return changed ? (ensureCloned() as unknown as MasterProduct) : row;
   }
 
-  const currentMetaSlug = existingMetaObj
-    ? safeGetOwn(existingMetaObj, 'category_slug')
-    : undefined;
   if (effectiveCatHint && typeof currentMetaSlug !== 'string') {
-    const nextMeta = existingMetaObj ? { ...existingMetaObj } : {};
+    const copy = ensureCloned();
+    if (!copy) return row;
+    const nextMeta = cloneSafePlainRecord(existingMetaObj) ?? {};
     setOwnProperty(nextMeta, 'category_slug', effectiveCatHint);
-    setOwnProperty(cloned, 'metadata', nextMeta);
+    setOwnProperty(copy, 'metadata', nextMeta);
+    changed = true;
   }
-  return cloned as unknown as MasterProduct;
+  return changed ? (ensureCloned() as unknown as MasterProduct) : row;
 }
 
 export interface SitemapRows {
