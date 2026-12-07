@@ -159,11 +159,12 @@ export function resolveSidebarBrandHeaderKey(
 export function sanitizeSidebarRelationValues(
   raw: string | null | undefined
 ): string[] {
-  if (typeof raw !== 'string' || !raw.trim()) return [];
+  if (typeof raw !== 'string' || raw.length === 0) return [];
   const boundedRaw =
     raw.length > MAX_RELATION_RAW_LEN
       ? raw.slice(0, MAX_RELATION_RAW_LEN)
       : raw;
+  if (!boundedRaw.trim()) return [];
   const parts = boundedRaw.split(',');
   const out: string[] = [];
   const seen = new Set<string>();

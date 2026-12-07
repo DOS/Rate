@@ -14,6 +14,15 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, '');
 }
 
+const MAX_LOCALE_INPUT_LEN = 128;
+const MAX_UNIT_SUFFIX_LEN = 128;
+
+function sanitizeBoundedText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  const bounded = value.length > maxLen ? value.slice(0, maxLen) : value;
+  return sanitizeLoneSurrogates(bounded);
+}
+
 /**
  * A slider value for a visitor: whole numbers as they are, a fraction with the
  * locale's decimal sign (`0,5` vi and cs, `0.5` en; DOS/Rate#2431).
@@ -30,7 +39,9 @@ export function formatSliderNumber(
   const dot = text.indexOf('.');
   const fractionLength = dot === -1 ? 0 : text.length - dot - 1;
   const safeLocale =
-    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : null;
+    typeof locale === 'string'
+      ? sanitizeBoundedText(locale, MAX_LOCALE_INPUT_LEN)
+      : null;
   return formatDecimal(
     safeValue,
     safeLocale,
@@ -48,7 +59,6 @@ export function sliderValueText(
   locale?: string | null
 ): string {
   const text = formatSliderNumber(value, locale);
-  const cleanUnit =
-    typeof unitSuffix === 'string' ? sanitizeLoneSurrogates(unitSuffix) : '';
+  const cleanUnit = sanitizeBoundedText(unitSuffix, MAX_UNIT_SUFFIX_LEN);
   return cleanUnit.length > 0 ? `${text} ${cleanUnit}` : text;
 }

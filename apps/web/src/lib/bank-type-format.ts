@@ -56,10 +56,16 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
+const MAX_TOKEN_RAW_LEN = 128;
+const MAX_LOCALE_INPUT_LEN = 128;
+
 function safeFormatLocale(locale: unknown): FormatLocale {
-  return toFormatLocale(
-    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined
-  );
+  if (typeof locale !== 'string') return toFormatLocale(undefined);
+  const bounded =
+    locale.length > MAX_LOCALE_INPUT_LEN
+      ? locale.slice(0, MAX_LOCALE_INPUT_LEN)
+      : locale;
+  return toFormatLocale(sanitizeLoneSurrogates(bounded));
 }
 
 /**
@@ -67,7 +73,7 @@ function safeFormatLocale(locale: unknown): FormatLocale {
  * 4-value taxonomy (`state_owned | joint_stock | foreign | digital_bank`).
  */
 export function sanitizeBankType(raw: unknown): BankTypeCode | null {
-  if (typeof raw !== 'string') return null;
+  if (typeof raw !== 'string' || raw.length > MAX_TOKEN_RAW_LEN) return null;
   if (CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) return null;
   const cleaned = raw.trim().toLowerCase();
   if (!cleaned || UNSAFE_KEYS.has(cleaned)) return null;

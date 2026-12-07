@@ -3,8 +3,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const MAX_CATEGORY_PARAM_LEN = 256;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -52,6 +54,9 @@ function readFirstParamString(value: unknown): string | undefined {
   if (
     typeof candidate !== 'string' ||
     candidate.length === 0 ||
+    candidate.length > MAX_CATEGORY_PARAM_LEN ||
+    UNSAFE_KEYS.has(candidate) ||
+    CONTROL_CHAR_RE.test(candidate) ||
     HAS_LONE_SURROGATE_RE.test(candidate)
   ) {
     return undefined;

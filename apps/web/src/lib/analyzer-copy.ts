@@ -269,7 +269,11 @@ export function listingReviewSummary(
   text: string | null | undefined
 ): string | null {
   if (typeof text !== 'string') return null;
-  const cleanInput = sanitizeLoneSurrogates(text);
+  const bounded =
+    text.length > MAX_ANALYZER_COPY_LEN
+      ? text.slice(0, MAX_ANALYZER_COPY_LEN)
+      : text;
+  const cleanInput = sanitizeLoneSurrogates(bounded);
   if (!cleanInput.trim()) return null;
   const copy = analyzerCopy(cleanInput);
   const template = 'key' in copy ? VI_SUMMARY.get(copy.key) : undefined;
