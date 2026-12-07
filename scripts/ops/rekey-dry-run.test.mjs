@@ -9,18 +9,24 @@ import { fileURLToPath } from 'node:url';
 import {
   GUARD_SQL,
   SESSION_SQL,
+  URL_PARAMS,
   categoryOf,
   checkReadOnly,
   checkRestRole,
   createCollector,
   createGetOnlyFetch,
   jwtRole,
+  readTable,
   readViaPostgrest,
   formatPlan,
   loadKeyOf,
+  parseCliArgs,
+  parsePageSize,
+  parseRowCount,
   pgEnvFromUrl,
   planRekeys,
   runSession,
+  sanitizeText,
   splitKey,
   watchRespelling,
 } from './rekey-dry-run.mjs';
@@ -864,5 +870,315 @@ test('only the wrapper refusals pass through, whatever the host is called', asyn
       /could not be sent/.test(err.message) &&
       !err.message.includes('non-https') &&
       !err.message.includes('secret-token')
+  );
+});
+
+test('parseRowCount and parsePageSize reject -0, negatives, NaN, Infinity, overflow, and control chars', () => {
+  assert.equal(parseRowCount(0), 0);
+  assert.equal(parseRowCount(42), 42);
+  assert.equal(parseRowCount('12'), 12);
+  assert.equal(parseRowCount('0'), 0);
+  for (const bad of [
+    -0,
+    -1,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    '-0',
+    '-5',
+    '01',
+    '1e3',
+    '99999999999999999999',
+    '5\u0000',
+    '5\uD800',
+    null,
+    undefined,
+    {},
+    [],
+  ]) {
+    assert.equal(parseRowCount(bad), 0);
+  }
+
+  assert.equal(parsePageSize(1), 1);
+  assert.equal(parsePageSize(1000), 1000);
+  for (const bad of [
+    0,
+    -0,
+    -1,
+    NaN,
+    Infinity,
+    -Infinity,
+    1.5,
+    100_001,
+    Number.MAX_SAFE_INTEGER + 1,
+    '100',
+    null,
+  ]) {
+    assert.throws(() => parsePageSize(bad), RangeError);
+  }
+});
+
+test('parseCliArgs validates flags and rejects unknown args, control chars, and lone surrogates', () => {
+  const parsed = parseCliArgs(
+    ['--json', '--via-postgrest', '--normalizer', '/tmp/norm.js'],
+    '/default/norm.js'
+  );
+  assert.equal(parsed.json, true);
+  assert.equal(parsed['via-postgrest'], true);
+  assert.equal(parsed['allow-write-capable-role'], false);
+  assert.equal(parsed.normalizer, '/tmp/norm.js');
+
+  assert.throws(() => parseCliArgs(null, '/default/norm.js'), TypeError);
+  const sparse = [];
+  sparse[1] = '--json';
+  assert.throws(() => parseCliArgs(sparse, '/default/norm.js'), TypeError);
+  assert.throws(
+    () => parseCliArgs(['--unknown'], '/default/norm.js'),
+    /Unknown option/i
+  );
+  assert.throws(
+    () => parseCliArgs(['positional'], '/default/norm.js'),
+    /Unexpected argument/i
+  );
+  assert.throws(
+    () => parseCliArgs(['--normalizer', '   '], '/default/norm.js'),
+    /--normalizer/
+  );
+  assert.throws(
+    () => parseCliArgs(['--normalizer', '/tmp/a\u0000b'], '/default/norm.js'),
+    /control characters or lone surrogates/
+  );
+  assert.throws(
+    () => parseCliArgs(['--normalizer', '/tmp/a\uD800b'], '/default/norm.js'),
+    /control characters or lone surrogates/
+  );
+});
+
+test('pgEnvFromUrl rejects prototype keys, bad port/timeout, and control chars without leaking secrets', () => {
+  assert.equal(Object.getPrototypeOf(URL_PARAMS), null);
+  assert.equal(Object.isFrozen(URL_PARAMS), true);
+
+  for (const bad of [
+    null,
+    123,
+    '',
+    'postgresql://ro:secret@db.example/postgres\u0000',
+    'postgresql://ro:secret@db.example/postgres\uD800',
+    'postgresql://ro:secret%00@db.example/postgres',
+    'postgresql://ro:secret%0a@db.example/postgres',
+    'postgresql://ro:secret@db.example:0/postgres',
+    'postgresql://ro:secret@db.example/postgres?port=0',
+    'postgresql://ro:secret@db.example/postgres?port=-1',
+    'postgresql://ro:secret@db.example/postgres?port=65536',
+    'postgresql://ro:secret@db.example/postgres?port=05432',
+    'postgresql://ro:secret@db.example/postgres?connect_timeout=-1',
+    'postgresql://ro:secret@db.example/postgres?connect_timeout=NaN',
+    'postgresql://ro:secret@db.example/postgres?__proto__=x',
+    'postgresql://ro:secret@db.example/postgres?constructor=x',
+    'postgresql://ro:secret@db.example/postgres?toString=x',
+  ]) {
+    assert.throws(
+      () => pgEnvFromUrl(bad),
+      (err) => !err.message.includes('secret')
+    );
+  }
+  assert.equal(
+    pgEnvFromUrl(
+      'postgresql://ro:pw@db.example/postgres?connect_timeout=10&port=6543'
+    ).PGCONNECT_TIMEOUT,
+    '10'
+  );
+});
+
+test('checkReadOnly fails closed on malformed guards, throwing getters, and non-boolean override', () => {
+  assert.throws(
+    () =>
+      checkReadOnly({
+        read_only: 'on',
+        superuser: 'false',
+        writable: [],
+      }),
+    /superuser is not a boolean/
+  );
+  assert.throws(
+    () =>
+      checkReadOnly({
+        read_only: 'on',
+        superuser: false,
+        writable: 'rate.products',
+      }),
+    /writable is not an array/
+  );
+  assert.throws(
+    () =>
+      checkReadOnly(
+        { read_only: 'on', superuser: true, writable: [] },
+        { allowWriteCapableRole: 'true' }
+      ),
+    /superuser/,
+    'truthy non-boolean override must not bypass guard'
+  );
+  const hostile = {
+    get read_only() {
+      throw new Error('boom');
+    },
+  };
+  assert.throws(() => checkReadOnly(hostile), /not read-only/);
+  assert.throws(
+    () =>
+      checkReadOnly({
+        read_only: 'on',
+        superuser: false,
+        writable: ['rate.\u001b[31mproducts\uD800'],
+      }),
+    (err) =>
+      err.message.includes('rate.[31mproducts') &&
+      !err.message.includes('\u001b') &&
+      !err.message.includes('\uD800')
+  );
+});
+
+test('planRekeys and formatPlan handle hostile rows, prototype keys, and control chars safely', () => {
+  assert.deepEqual(planRekeys(null), {
+    changes: [],
+    unclear: [],
+    splits: [],
+    unchanged: 0,
+    noListings: 0,
+  });
+
+  const hostileRow = {
+    get id() {
+      throw new Error('hostile');
+    },
+  };
+  const sparseMasters = [
+    { id: 'm1', model_key: 'oppo:reno-12-x:256gb', status: 'draft\u001b[31m' },
+    null,
+    hostileRow,
+  ];
+  sparseMasters[5] = { id: '', model_key: 'bad:key', status: 'draft' };
+
+  const plan = planRekeys({
+    masters: sparseMasters,
+    listings: [
+      { id: 'p1', master_id: 'm1', key: '__proto__:a:256gb' },
+      { id: 'p2', master_id: 'm1', key: 'constructor:b:256gb' },
+      null,
+      hostileRow,
+    ],
+    priceRows: [
+      { product_id: 'p1', rows: -5 },
+      { product_id: 'p2', rows: Infinity },
+      { product_id: 'p2', rows: '99999999999999999999' },
+      hostileRow,
+    ],
+  });
+  assert.equal(plan.unclear.length, 1);
+  assert.equal(Object.getPrototypeOf(plan.unclear[0].votes), null);
+  assert.equal(plan.unclear[0].votes['__proto__:a'], 1);
+  assert.equal(plan.unclear[0].votes['constructor:b'], 1);
+  assert.equal(({}).polluted, undefined);
+
+  const lines = formatPlan(plan);
+  assert.ok(lines.every((l) => !/[\u0000-\u001F\u007F-\u009F]/.test(l)));
+  assert.equal(sanitizeText('ok\u0007\uD800text'), 'oktext');
+  assert.deepEqual(splitKey(Symbol('x')), { item: ':', variant: '' });
+  assert.equal(categoryOf(null), 'other');
+  assert.equal(watchRespelling(123), null);
+});
+
+test('createCollector and runSession guard against malformed JSON, prototype keys, and hostile subprocesses', async () => {
+  const collector = createCollector({
+    keyOf: () => 'samsung:galaxy-s25:unknown',
+    onGuard: (g) => checkReadOnly(g),
+  });
+  collector.line(
+    'guard\t{"read_only":"on","superuser":false,"writable":[],"__proto__":{"polluted":true}}\r'
+  );
+  assert.equal(({}).polluted, undefined);
+  assert.throws(
+    () => collector.line('master\t{not-json-secret}'),
+    (err) =>
+      /malformed master row/.test(err.message) &&
+      !err.message.includes('secret')
+  );
+  assert.throws(
+    () => collector.line('master\t[1,2,3]'),
+    /non-object master row/
+  );
+  collector.line('price\t{"product_id":"p1","rows":-99}');
+  assert.deepEqual(collector.data.priceRows, [{ product_id: 'p1', rows: 0 }]);
+
+  await assert.rejects(
+    runSession({ PGHOST: 'db\u0000bad' }, () => {}, () => {}),
+    /invalid environment variable/
+  );
+  await assert.rejects(
+    runSession({}, () => {}, () => {
+      throw new Error('spawn\u001b[31m failed');
+    }),
+    (err) =>
+      err.message.includes('psql could not start: spawn[31m failed') &&
+      !err.message.includes('\u001b')
+  );
+  await assert.rejects(
+    runSession({}, () => {}, () => null),
+    /invalid child process/
+  );
+});
+
+test('PostgREST guards reject encoded RPC paths, URL credentials, bad pageSize, and unsafe JWTs', async () => {
+  const getFetch = createGetOnlyFetch(async () => new Response('[]'));
+  assert.throws(
+    () => getFetch('https://user:pass@db.example/rest/v1/products'),
+    /credentials/
+  );
+  assert.throws(
+    () => getFetch('https://db.example/rest/v1/%72pc/my_fn'),
+    /RPC/
+  );
+  assert.throws(
+    () => getFetch('https://db.example/rest/v1/rpc'),
+    /RPC/
+  );
+  assert.throws(
+    () => getFetch('https://db.example/rest/v1/products\u0000'),
+    /invalid URL/
+  );
+  assert.throws(
+    () => getFetch('https://db.example/rest/v1/products', { method: 'GET\n' }),
+    /invalid method/
+  );
+
+  assert.equal(jwtRole(null), null);
+  assert.equal(jwtRole('a.b'), null);
+  assert.equal(jwtRole(`${jwt('rate_worker')}\u0000`), null);
+  assert.throws(
+    () => checkRestRole('bad\u001b[31mrole\uD800'),
+    (err) =>
+      err.message.includes('bad[31mrole') &&
+      !err.message.includes('\u001b') &&
+      !err.message.includes('\uD800')
+  );
+
+  const rest = {
+    url: 'https://db.example',
+    anonKey: 'anon-key',
+    accessToken: jwt('rate_worker'),
+  };
+  await assert.rejects(
+    readTable(getFetch, rest, '../rpc/evil', { select: 'id' }, 10),
+    /valid table identifier/
+  );
+  await assert.rejects(
+    readViaPostgrest(rest, () => null, { fetchImpl: async () => new Response('[]'), pageSize: -0 }),
+    RangeError
+  );
+  await assert.rejects(
+    readViaPostgrest(rest, () => null, { fetchImpl: async () => new Response('[]'), pageSize: Infinity }),
+    RangeError
   );
 });
