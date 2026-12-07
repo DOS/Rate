@@ -874,7 +874,7 @@ export function getItemBrandFacets(
   const safeCategoryId = readNonEmptyString(categoryId);
   const safeCategorySlug =
     typeof categorySlug === 'string' && !hasLoneSurrogate(categorySlug)
-      ? categorySlug.trim().slice(0, MAX_ID_LENGTH)
+      ? truncateUtf16Safe(categorySlug.trim(), MAX_ID_LENGTH)
       : '';
   const resolvedDeps = resolveDeps(deps);
   return whenItemModel('brand facets', async () => {

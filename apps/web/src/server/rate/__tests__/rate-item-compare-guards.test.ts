@@ -746,6 +746,23 @@ test('UTF-16 surrogate safety, lone-surrogate healing/rejection, and bounded var
   assert.equal(sanitized.brand.length, 2047);
   assert.equal(sanitized.brand.charCodeAt(sanitized.brand.length - 1), 97);
 
+  // item-directory.ts: getItemBrandFacets truncates categorySlug without splitting a UTF-16 surrogate pair
+  const boundaryCategorySlug = `${'a'.repeat(255)}\uD83D\uDE00`;
+  const boundaryFacets = await getItemBrandFacets(
+    'cat-1',
+    boundaryCategorySlug,
+    {
+      getCategoryItemBrandFacets: async () => [],
+    }
+  );
+  assert.equal(boundaryFacets?.categorySlug.length, 255);
+  assert.equal(
+    boundaryFacets?.categorySlug.charCodeAt(
+      boundaryFacets.categorySlug.length - 1
+    ),
+    97
+  );
+
   // item-model.ts: rejects lone surrogates without throwing URIError in redirects
   assert.equal(sanitizeVariantParam(loneHigh), null);
   assert.equal(itemSlugFromVariantSlug(loneHigh), '');
