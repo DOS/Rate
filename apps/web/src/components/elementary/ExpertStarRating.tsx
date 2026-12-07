@@ -19,6 +19,37 @@ export interface ExpertStarRatingProps {
  * stars filled to score / 2, so it reads on the same 5-star scale as the
  * buyer rating and is still told apart from it. Never prints the 0-10 number.
  */
+const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '');
+}
+
+function sanitizeOptionalText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = sanitizeText(value);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function normalizeExpertScoreToStars(score10: unknown): number | null {
+  if (typeof score10 === 'number') {
+    if (!Number.isFinite(score10) || Object.is(score10, -0) || score10 <= 0) {
+      return null;
+    }
+    return expertScore10ToStars5(Math.min(10, score10));
+  }
+  return expertScore10ToStars5(score10);
+}
+
+function normalizeExpertSize(size: unknown): 'sm' | 'md' | 'lg' {
+  return size === 'sm' || size === 'md' || size === 'lg' ? size : 'sm';
+}
+
 export default function ExpertStarRating({
   score10,
   size = 'sm',
@@ -28,22 +59,33 @@ export default function ExpertStarRating({
   testId,
 }: ExpertStarRatingProps) {
   const t = useTranslations('starRating');
-  const stars5 = expertScore10ToStars5(score10);
-  const classes = ['rate-score-badge-expert', 'rate-expert-stars', className]
+  const stars5 = normalizeExpertScoreToStars(score10);
+  const safeSize = normalizeExpertSize(size);
+  const safeEmptyLabel = sanitizeOptionalText(emptyLabel);
+  const safeTitle = sanitizeOptionalText(title);
+  const safeClassName = sanitizeOptionalText(className);
+  const safeTestId = sanitizeOptionalText(testId);
+  const classes = [
+    'rate-score-badge-expert',
+    'rate-expert-stars',
+    safeClassName,
+  ]
     .filter(Boolean)
     .join(' ');
 
   if (stars5 == null) {
-    return emptyLabel ? (
-      <span className={classes} title={title} data-testid={testId}>
-        {emptyLabel}
+    return safeEmptyLabel ? (
+      <span className={classes} title={safeTitle} data-testid={safeTestId}>
+        {safeEmptyLabel}
       </span>
     ) : null;
   }
   return (
-    <span className={classes} title={title} data-testid={testId}>
-      <span className="rate-expert-stars-label">{t('expertLabel')}</span>
-      <StarRating value={stars5} size={size} />
+    <span className={classes} title={safeTitle} data-testid={safeTestId}>
+      <span className="rate-expert-stars-label">
+        {sanitizeText(t('expertLabel'))}
+      </span>
+      <StarRating value={stars5} size={safeSize} />
     </span>
   );
 }
