@@ -8,7 +8,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-const SUPPORTED_LOCALE_SET: ReadonlySet<string> = new Set(routing.locales);
+const SUPPORTED_LOCALE_SET: ReadonlySet<string> = new Set(['vi', 'en', 'cs']);
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
