@@ -128,16 +128,23 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
   try {
     // Reject revoked Proxies (getPrototypeOf throws) and built-in non-record objects.
+    // Custom prototype records (`Object.create(proto)`) remain allowed so own-property
+    // fallback contracts (#2772) stay intact while ownProp() ignores inherited keys.
     Object.getPrototypeOf(value);
     if (
       value instanceof Date ||
       value instanceof Map ||
       value instanceof Set ||
+      value instanceof WeakMap ||
+      value instanceof WeakSet ||
       value instanceof RegExp ||
       value instanceof Error ||
       value instanceof Promise ||
       value instanceof ArrayBuffer ||
-      ArrayBuffer.isView(value)
+      ArrayBuffer.isView(value) ||
+      value instanceof String ||
+      value instanceof Number ||
+      value instanceof Boolean
     ) {
       return false;
     }

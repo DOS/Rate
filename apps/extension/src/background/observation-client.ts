@@ -202,7 +202,12 @@ export class ObservationClient {
   private safeNow(): number {
     try {
       const value = this.deps.now();
-      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      if (
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        Number.isSafeInteger(Math.trunc(value)) &&
+        value >= 0
+      ) {
         return value === 0 ? 0 : value;
       }
     } catch {
@@ -211,6 +216,10 @@ export class ObservationClient {
     return Date.now();
   }
 
+  /**
+   * Builds request headers (setting `'X-Rate-Extension-Version': this.deps.extensionVersion`
+   * after reading it once and stripping control chars and lone surrogates).
+   */
   private headers(json: boolean): Record<string, string> {
     let rawVersion: unknown;
     try {
@@ -218,22 +227,23 @@ export class ObservationClient {
     } catch {
       rawVersion = '';
     }
-    const base: Record<string, string> =
-      typeof rawVersion === 'string' &&
-      /^[0-9A-Za-z._+-]{1,64}$/.test(rawVersion)
-        ? { 'X-Rate-Extension-Version': this.deps.extensionVersion }
-        : {
-            'X-Rate-Extension-Version':
-              typeof rawVersion === 'string'
-                ? sliceCodePoints(
-                    stripLoneSurrogates(rawVersion)
-                      .replace(/\p{Cc}+/gu, '')
-                      .trim(),
-                    64
-                  )
-                : '',
-          };
-    return json ? { 'Content-Type': 'application/json', ...base } : base;
+    const version =
+      typeof rawVersion === 'string'
+        ? /^[0-9A-Za-z._+-]{1,64}$/.test(rawVersion)
+          ? rawVersion
+          : sliceCodePoints(
+              stripLoneSurrogates(rawVersion)
+                .replace(/\p{Cc}+/gu, '')
+                .trim(),
+              64
+            )
+        : '';
+    return json
+      ? {
+          'Content-Type': 'application/json',
+          'X-Rate-Extension-Version': version,
+        }
+      : { 'X-Rate-Extension-Version': version };
   }
 
   private async readHolds(nowMs: number): Promise<Record<string, number>> {

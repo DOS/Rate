@@ -655,6 +655,44 @@ async function testObservationClientGuards(): Promise<void> {
   });
   await badPathClient.send('https://rate.vn', dummyObs);
   assert.equal(badPathFetchCount, 0);
+
+  // Single-read extensionVersion getter (returns valid version on 1st read, throws on 2nd)
+  // and non-safe-integer clock fallback in safeNow()
+  let versionReads = 0;
+  const singleReadHeaders: Array<Record<string, string>> = [];
+  const singleReadDeps = {
+    storage: {
+      get: async () => ({}),
+      set: async () => {},
+      remove: async () => {},
+    },
+    fetch: async (_url: string, init: RequestInit) => {
+      singleReadHeaders.push((init.headers as Record<string, string>) ?? {});
+      return new Response(
+        JSON.stringify({
+          submitterId: '22222222-2222-4222-8222-222222222222',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    },
+    now: () => Number.MAX_SAFE_INTEGER + 100,
+    get extensionVersion(): string {
+      versionReads += 1;
+      if (versionReads === 1) return '2.0.0';
+      throw new Error(
+        'second read should not happen within one headers() call'
+      );
+    },
+    optedIn: async () => true,
+    submitterPath: '/api/v1/rate/extension/submitter',
+    observationPath: '/api/v1/rate/extension/observations',
+  };
+  const singleReadClient = new ObservationClient(singleReadDeps);
+  await singleReadClient.send('https://rate.vn', dummyObs);
+  assert.equal(singleReadHeaders.length, 2);
+  assert.equal(singleReadHeaders[0]?.['X-Rate-Extension-Version'], '2.0.0');
+  assert.equal(singleReadHeaders[1]?.['X-Rate-Extension-Version'], '');
+  assert.equal(versionReads, 2);
 }
 
 function testVerdictDisplayGuards(): void {
