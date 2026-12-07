@@ -249,7 +249,8 @@ const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/u;
 function normalizeTitleText(value: string, locale?: string | null): string {
   if (typeof value !== 'string') return '';
   const safeLocale = typeof locale === 'string' ? locale : undefined;
-  return sanitizeLoneSurrogates(value)
+  const bounded = value.length > 4000 ? value.slice(0, 4000) : value;
+  return sanitizeLoneSurrogates(bounded)
     .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
     .replace(WHITESPACE_GLOBAL_RE, (run) => collapseRun(run, safeLocale))
     .trim();
@@ -1224,7 +1225,7 @@ export function productJsonLdImagesOrCard<T>(
   images: readonly T[],
   cardImageUrl: string
 ): (T | string)[] {
-  const ownImages = readOwnArrayItems(images) as T[];
+  const ownImages = readOwnArrayItems(images, 100) as T[];
   if (ownImages.length > 0) return ownImages;
   const safeCard =
     typeof cardImageUrl === 'string'
@@ -1242,6 +1243,7 @@ export function defaultTwitterCard(
         readonly width?: number;
         readonly height?: number;
         readonly alt?: string;
+        readonly type?: string;
       }
     | string = SHARE_IMAGE
 ) {
@@ -1251,17 +1253,54 @@ export function defaultTwitterCard(
         readonly width?: number;
         readonly height?: number;
         readonly alt?: string;
+        readonly type?: string;
       }
     | string = SHARE_IMAGE;
-  if (typeof image === 'string') {
-    safeImage = sanitizeLoneSurrogates(image);
+  if (image === SHARE_IMAGE) {
+    safeImage = SHARE_IMAGE;
+  } else if (typeof image === 'string') {
+    const cleaned = sanitizeLoneSurrogates(image);
+    safeImage = cleaned || SHARE_IMAGE;
   } else if (isPlainRecord(image)) {
-    safeImage = image as {
-      readonly url: string;
-      readonly width?: number;
-      readonly height?: number;
-      readonly alt?: string;
-    };
+    const rawUrl = ownProp(image, 'url');
+    if (typeof rawUrl === 'string') {
+      const cleanUrl = sanitizeLoneSurrogates(rawUrl).trim();
+      if (cleanUrl) {
+        const cloned: {
+          url: string;
+          width?: number;
+          height?: number;
+          alt?: string;
+          type?: string;
+        } = { url: cleanUrl };
+        const rawWidth = ownProp(image, 'width');
+        if (
+          typeof rawWidth === 'number' &&
+          Number.isFinite(rawWidth) &&
+          rawWidth > 0
+        ) {
+          setOwnProperty(cloned, 'width', normalizeZero(rawWidth));
+        }
+        const rawHeight = ownProp(image, 'height');
+        if (
+          typeof rawHeight === 'number' &&
+          Number.isFinite(rawHeight) &&
+          rawHeight > 0
+        ) {
+          setOwnProperty(cloned, 'height', normalizeZero(rawHeight));
+        }
+        const rawType = ownProp(image, 'type');
+        if (typeof rawType === 'string') {
+          const cleanType = sanitizeLoneSurrogates(rawType).trim();
+          if (cleanType) setOwnProperty(cloned, 'type', cleanType);
+        }
+        const rawAlt = ownProp(image, 'alt');
+        if (typeof rawAlt === 'string') {
+          setOwnProperty(cloned, 'alt', sanitizeLoneSurrogates(rawAlt));
+        }
+        safeImage = cloned;
+      }
+    }
   }
   return {
     card: 'summary_large_image' as const,
@@ -1443,6 +1482,7 @@ export function sanitizeProductNotesItemList(
     const name = ownProp(entry, 'name');
     if (typeof name === 'string') {
       appendItem(names, name);
+      if (names.length >= 100) return false;
     }
   });
   return buildProductNotesItemList(names, limit);
@@ -1833,6 +1873,7 @@ export function staticPageJsonLd(input: {
       name: question,
       acceptedAnswer: { '@type': 'Answer' as const, text: answer },
     });
+    if (mainEntity.length >= 100) return false;
   });
   const rawType = record ? ownProp(record, 'type') : undefined;
   const baseType: StaticPageType =
@@ -1931,6 +1972,7 @@ export function buildBreadcrumbListNode(
       name,
       item,
     });
+    if (itemListElement.length >= 50) return false;
   });
   if (itemListElement.length === 0) return undefined;
   return {
@@ -2127,9 +2169,12 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const rawIdVal = record ? ownProp(record, 'id') : undefined;
   const rawId =
     typeof rawIdVal === 'string'
-      ? sanitizeLoneSurrogates(rawIdVal)
-          .replace(CONTROL_CHARS_GLOBAL_RE, '')
-          .trim()
+      ? truncateCodePoints(
+          sanitizeLoneSurrogates(rawIdVal)
+            .replace(CONTROL_CHARS_GLOBAL_RE, '')
+            .trim(),
+          256
+        )
       : '';
   const canonicalUrl = rawId
     ? absoluteUrl(`/merchants/${encodeURIComponent(rawId)}`)

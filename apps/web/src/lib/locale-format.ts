@@ -90,6 +90,16 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, '');
 }
 
+function truncateCodePoints(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out;
+}
+
 function clampDigits(digits: number): number {
   if (typeof digits !== 'number' || !Number.isFinite(digits)) return 0;
   const truncated = Math.trunc(normalizeZero(digits));
@@ -187,9 +197,13 @@ function formatCs(
   const exact =
     safeDigits == null ? String(safeValue) : safeValue.toFixed(safeDigits);
   // Intl accepts a decimal string and keeps all of its digits.
-  return csNumberFormat(safeDigits, useGrouping).format(
-    exact as unknown as number
-  );
+  try {
+    return csNumberFormat(safeDigits, useGrouping).format(
+      exact as unknown as number
+    );
+  } catch {
+    return exact;
+  }
 }
 
 /**
@@ -226,7 +240,9 @@ export function formatPriceVnd(
 ): string {
   const rawSymbol = ownProp(options, 'symbol');
   const symbol =
-    typeof rawSymbol === 'string' ? sanitizeLoneSurrogates(rawSymbol) : '₫';
+    typeof rawSymbol === 'string'
+      ? truncateCodePoints(sanitizeLoneSurrogates(rawSymbol), 32)
+      : '₫';
   const space = isCs(locale) ? NBSP : ' ';
   return `${formatNumber(value, locale)}${space}${symbol}`;
 }
@@ -245,9 +261,11 @@ export function sanitizeCurrencyPriceValue(
   currency?: string | null
 ): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
-  return normalizePriceCurrency(currency) === 'PCT'
-    ? normalizeZero(Math.round(raw * 100) / 100)
-    : normalizeZero(Math.round(raw));
+  if (normalizePriceCurrency(currency) === 'PCT') {
+    const scaled = Math.round(raw * 100) / 100;
+    return Number.isFinite(scaled) ? normalizeZero(scaled) : 0;
+  }
+  return normalizeZero(Math.round(raw));
 }
 
 export type PlacePriceUnit = 'vnd_per_person' | 'vnd_per_night_ref';
@@ -385,9 +403,11 @@ export function formatListingPrice(
         : value
       : Number.NaN;
   if (normalizedCurrency === 'PCT') {
-    const safePct = Number.isFinite(safeValue)
-      ? normalizeZero(Math.round(safeValue * 100) / 100)
-      : safeValue;
+    let safePct = safeValue;
+    if (Number.isFinite(safeValue)) {
+      const rounded = Math.round(safeValue * 100) / 100;
+      safePct = Number.isFinite(rounded) ? normalizeZero(rounded) : safeValue;
+    }
     return `${formatPercent(safePct, locale)}${suffix}`;
   }
   const safeVnd = Number.isFinite(safeValue)
@@ -634,9 +654,11 @@ export function formatDate(
   } else {
     return 'Invalid Date';
   }
-  if (Number.isNaN(safeDateTime(date))) {
+  const ms = safeDateTime(date);
+  if (!Number.isFinite(ms)) {
     return 'Invalid Date';
   }
+  const safeDate = new Date(ms);
   if (isEn(locale)) {
     const opts = englishDateOptions(options);
     let hasTime = false;
@@ -648,18 +670,18 @@ export function formatDate(
     }
     try {
       return hasTime
-        ? date.toLocaleString('en-US', opts)
-        : date.toLocaleDateString('en-US', opts);
+        ? safeDate.toLocaleString('en-US', opts)
+        : safeDate.toLocaleDateString('en-US', opts);
     } catch {
-      return date.toLocaleDateString('en-US');
+      return safeDate.toLocaleDateString('en-US');
     }
   }
   const targetLocale = isCs(locale) ? 'cs-CZ' : 'vi-VN';
   const safeOpts = sanitizeDateOptions(options);
   try {
-    return date.toLocaleDateString(targetLocale, safeOpts);
+    return safeDate.toLocaleDateString(targetLocale, safeOpts);
   } catch {
-    return date.toLocaleDateString(targetLocale);
+    return safeDate.toLocaleDateString(targetLocale);
   }
 }
 

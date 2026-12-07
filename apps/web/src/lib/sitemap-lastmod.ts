@@ -43,6 +43,11 @@ const SLUG_LOOKUP_CACHE = new WeakMap<
 
 const MIN_SITEMAP_TIMESTAMP_MS = Date.UTC(2020, 0, 1);
 const MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 const RESERVED_SITEMAP_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -53,11 +58,113 @@ const RESERVED_SITEMAP_KEYS = new Set([
   'true',
   'false',
 ]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void,
+  maxItems?: number
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.floor(maxItems)
+      : Number.POSITIVE_INFINITY;
+  let visited = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (visited >= cap) break;
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    visited += 1;
+    if (visitor(item) === false) break;
+  }
+}
 
 function cleanSitemapSlug(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
-  if (raw.length > maxLen + 64) return '';
-  const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
+  if (raw.length > maxLen + 64 || HAS_LONE_SURROGATE_RE.test(raw)) return '';
+  const cleaned = raw.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
   if (
     !cleaned ||
     cleaned.length > maxLen ||
@@ -71,27 +178,26 @@ function cleanSitemapSlug(raw: unknown, maxLen: number): string {
   return cleaned;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
+function safeDateTime(value: unknown): number {
+  if (value === null || typeof value !== 'object') return Number.NaN;
+  try {
+    if (!(value instanceof Date)) return Number.NaN;
+    const ms = value.getTime();
+    return typeof ms === 'number' && Number.isFinite(ms) ? ms : Number.NaN;
+  } catch {
+    return Number.NaN;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
 }
 
 function isValidDate(value: unknown): value is Date {
-  return value instanceof Date && Number.isFinite(value.getTime());
+  return Number.isFinite(safeDateTime(value));
 }
 
 function parseDate(value: unknown): Date | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.replace(/\p{Cc}+/gu, '').trim();
+  if (typeof value !== 'string' || HAS_LONE_SURROGATE_RE.test(value)) {
+    return undefined;
+  }
+  const trimmed = value.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
   if (!trimmed || trimmed.length > 64) return undefined;
   const ms = Date.parse(trimmed);
   if (
@@ -105,9 +211,36 @@ function parseDate(value: unknown): Date | undefined {
 }
 
 function newer(a: Date | undefined, b: Date | undefined): Date | undefined {
-  if (!isValidDate(a)) return isValidDate(b) ? b : undefined;
-  if (!isValidDate(b)) return a;
-  return a.getTime() >= b.getTime() ? a : b;
+  const msA = safeDateTime(a);
+  const msB = safeDateTime(b);
+  if (!Number.isFinite(msA)) return Number.isFinite(msB) ? b : undefined;
+  if (!Number.isFinite(msB)) return a;
+  return msA >= msB ? a : b;
+}
+
+function isSafeMap(value: unknown): value is Map<string, Date> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function safeMapEntries(
+  map: Map<string, Date>,
+  maxEntries = 10_000
+): Array<[string, Date]> {
+  const out: Array<[string, Date]> = [];
+  try {
+    for (const entry of map.entries()) {
+      appendItem(out, entry);
+      if (out.length >= maxEntries) break;
+    }
+  } catch {
+    return [];
+  }
+  return out;
 }
 
 export function buildSitemapLastModified(
@@ -118,7 +251,7 @@ export function buildSitemapLastModified(
   const bySlug = new Map<string, Date>();
   const fallbackByLower = new Map<string, Date>();
   const byLowerSlug = new Map<string, Date>();
-  if (!Array.isArray(rows)) {
+  if (!safeIsArray(rows)) {
     const empty: SitemapLastModified = { latest, byCategory, bySlug };
     SLUG_LOOKUP_CACHE.set(empty, {
       fallbackByLower,
@@ -127,55 +260,54 @@ export function buildSitemapLastModified(
     });
     return empty;
   }
-  const limit = Math.min(rows.length, 10_000);
-  for (let i = 0; i < limit; i++) {
-    if (!Object.prototype.hasOwnProperty.call(rows, i)) continue;
-    const row: unknown = rows[i];
-    if (!isPlainRecord(row)) continue;
-    const primarySlug = cleanSitemapSlug(ownProp(row, 'slug'), 256);
-    const rawFallbackSlugs = ownProp(row, 'fallbackSlugs');
-    const fallbackSlugs: string[] = [];
-    if (Array.isArray(rawFallbackSlugs)) {
-      const fallbackLimit = Math.min(rawFallbackSlugs.length, 64);
-      for (let j = 0; j < fallbackLimit; j++) {
-        if (!Object.prototype.hasOwnProperty.call(rawFallbackSlugs, j)) {
-          continue;
-        }
-        const cleaned = cleanSitemapSlug(rawFallbackSlugs[j], 256);
-        if (cleaned) fallbackSlugs.push(cleaned);
-      }
-    }
-    const effectiveSlug = primarySlug || fallbackSlugs[0] || '';
-    const categorySlug = cleanSitemapSlug(ownProp(row, 'categorySlug'), 64);
-    if (!effectiveSlug || !categorySlug) continue;
-    const date = parseDate(ownProp(row, 'updatedAt'));
-    if (!date) continue;
-    bySlug.set(effectiveSlug, newer(bySlug.get(effectiveSlug), date)!);
-    const lowerEffective = effectiveSlug.toLowerCase();
-    byLowerSlug.set(
-      lowerEffective,
-      newer(byLowerSlug.get(lowerEffective), date)!
-    );
-    const extraFallbacks = primarySlug ? fallbackSlugs : fallbackSlugs.slice(1);
-    for (const fallbackSlug of extraFallbacks) {
-      const lowerFallback = fallbackSlug.toLowerCase();
-      fallbackByLower.set(
-        lowerFallback,
-        newer(fallbackByLower.get(lowerFallback), date)!
+  forEachOwnArrayItem(
+    rows,
+    (row) => {
+      if (!isPlainRecord(row)) return;
+      const primarySlug = cleanSitemapSlug(ownProp(row, 'slug'), 256);
+      const rawFallbackSlugs = ownProp(row, 'fallbackSlugs');
+      const fallbackSlugs: string[] = [];
+      forEachOwnArrayItem(
+        rawFallbackSlugs,
+        (entry) => {
+          const cleaned = cleanSitemapSlug(entry, 256);
+          if (cleaned) appendItem(fallbackSlugs, cleaned);
+        },
+        64
       );
+      const effectiveSlug = primarySlug || fallbackSlugs[0] || '';
+      const categorySlug = cleanSitemapSlug(ownProp(row, 'categorySlug'), 64);
+      if (!effectiveSlug || !categorySlug) return;
+      const date = parseDate(ownProp(row, 'updatedAt'));
+      if (!date) return;
+      bySlug.set(effectiveSlug, newer(bySlug.get(effectiveSlug), date)!);
+      const lowerEffective = effectiveSlug.toLowerCase();
       byLowerSlug.set(
-        lowerFallback,
-        newer(byLowerSlug.get(lowerFallback), date)!
+        lowerEffective,
+        newer(byLowerSlug.get(lowerEffective), date)!
       );
-    }
-    latest = newer(latest, date);
-    const current = byCategory.get(categorySlug);
-    byCategory.set(categorySlug, newer(current, date)!);
-  }
+      const startIndex = primarySlug ? 0 : 1;
+      for (let i = startIndex; i < fallbackSlugs.length; i += 1) {
+        const lowerFallback = fallbackSlugs[i]!.toLowerCase();
+        fallbackByLower.set(
+          lowerFallback,
+          newer(fallbackByLower.get(lowerFallback), date)!
+        );
+        byLowerSlug.set(
+          lowerFallback,
+          newer(byLowerSlug.get(lowerFallback), date)!
+        );
+      }
+      latest = newer(latest, date);
+      const current = byCategory.get(categorySlug);
+      byCategory.set(categorySlug, newer(current, date)!);
+    },
+    10_000
+  );
   const result: SitemapLastModified = { latest, byCategory, bySlug };
   SLUG_LOOKUP_CACHE.set(result, {
     fallbackByLower,
-    snapshot: [...bySlug.entries()],
+    snapshot: safeMapEntries(bySlug),
     byLowerSlug,
   });
   return result;
@@ -185,24 +317,36 @@ function isBySlugSnapshotFresh(
   bySlug: Map<string, Date>,
   snapshot: ReadonlyArray<[string, Date]>
 ): boolean {
-  if (bySlug.size !== snapshot.length) return false;
-  for (const [key, date] of snapshot) {
-    if (bySlug.get(key) !== date) return false;
+  try {
+    if (bySlug.size !== snapshot.length) return false;
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const pair = snapshot[i]!;
+      if (bySlug.get(pair[0]) !== pair[1]) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 function getLowerSlugIndex(
   dates: SitemapLastModified,
   bySlug: Map<string, Date>
 ): Map<string, Date> {
-  const cached = SLUG_LOOKUP_CACHE.get(dates);
+  let cached: SitemapSlugLookupCache | undefined;
+  try {
+    cached = SLUG_LOOKUP_CACHE.get(dates);
+  } catch {
+    cached = undefined;
+  }
   if (cached && isBySlugSnapshotFresh(bySlug, cached.snapshot)) {
     return cached.byLowerSlug;
   }
   const fallbackByLower = cached?.fallbackByLower ?? new Map<string, Date>();
   const rebuilt = new Map<string, Date>(fallbackByLower);
-  for (const [rawSlug, date] of bySlug) {
+  const entries = safeMapEntries(bySlug);
+  for (let i = 0; i < entries.length; i += 1) {
+    const [rawSlug, date] = entries[i]!;
     const clean = cleanSitemapSlug(rawSlug, 256);
     if (!clean || !isValidDate(date)) {
       continue;
@@ -210,11 +354,15 @@ function getLowerSlugIndex(
     const lower = clean.toLowerCase();
     rebuilt.set(lower, newer(rebuilt.get(lower), date)!);
   }
-  SLUG_LOOKUP_CACHE.set(dates, {
-    fallbackByLower,
-    snapshot: [...bySlug.entries()],
-    byLowerSlug: rebuilt,
-  });
+  try {
+    SLUG_LOOKUP_CACHE.set(dates, {
+      fallbackByLower,
+      snapshot: entries,
+      byLowerSlug: rebuilt,
+    });
+  } catch {
+    // Ignore WeakMap key failures for non-extensible or proxy targets.
+  }
   return rebuilt;
 }
 
@@ -226,17 +374,17 @@ function collectCandidateSlugs(
   const push = (input: SitemapSlugInput) => {
     if (typeof input === 'string') {
       const cleaned = cleanSitemapSlug(input, 256);
-      if (cleaned) out.push(cleaned);
+      if (cleaned) appendItem(out, cleaned);
       return;
     }
-    if (Array.isArray(input)) {
-      const limit = Math.min(input.length, 16);
-      for (let i = 0; i < limit; i++) {
-        if (!Object.prototype.hasOwnProperty.call(input, i)) continue;
-        const cleaned = cleanSitemapSlug(input[i], 256);
-        if (cleaned) out.push(cleaned);
-      }
-    }
+    forEachOwnArrayItem(
+      input,
+      (entry) => {
+        const cleaned = cleanSitemapSlug(entry, 256);
+        if (cleaned) appendItem(out, cleaned);
+      },
+      16
+    );
   };
   push(primary);
   push(fallback);
@@ -253,8 +401,14 @@ function resolveSideLastModified(
   if (candidates.length === 0) return undefined;
   const byLower = getLowerSlugIndex(dates, bySlug);
   let resolved: Date | undefined;
-  for (const slug of candidates) {
-    const exact = bySlug.get(slug);
+  for (let i = 0; i < candidates.length; i += 1) {
+    const slug = candidates[i]!;
+    let exact: Date | undefined;
+    try {
+      exact = bySlug.get(slug);
+    } catch {
+      exact = undefined;
+    }
     if (isValidDate(exact)) {
       resolved = newer(resolved, exact);
     }
@@ -280,7 +434,7 @@ export function versusLastModified(
 ): Date | undefined {
   if (!isPlainRecord(dates)) return undefined;
   const bySlug = ownProp(dates, 'bySlug');
-  if (!(bySlug instanceof Map)) return undefined;
+  if (!isSafeMap(bySlug)) return undefined;
   return newer(
     resolveSideLastModified(dates, bySlug, slugA, fallbackSlugA),
     resolveSideLastModified(dates, bySlug, slugB, fallbackSlugB)
@@ -292,16 +446,17 @@ export function versusLastModified(
  * with its stores (risk rescoring) as well as with the catalogue.
  */
 export function newestOf(...dates: Array<Date | undefined>): Date | undefined {
-  if (!Array.isArray(dates)) return undefined;
-  const limit = Math.min(dates.length, 1000);
+  if (!safeIsArray(dates)) return undefined;
   let acc: Date | undefined;
-  for (let i = 0; i < limit; i++) {
-    if (!Object.prototype.hasOwnProperty.call(dates, i)) continue;
-    const d = dates[i];
-    if (isValidDate(d)) {
-      acc = newer(acc, d);
-    }
-  }
+  forEachOwnArrayItem(
+    dates,
+    (d) => {
+      if (isValidDate(d)) {
+        acc = newer(acc, d);
+      }
+    },
+    1000
+  );
   return acc;
 }
 
