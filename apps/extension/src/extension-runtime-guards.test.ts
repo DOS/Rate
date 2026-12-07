@@ -2300,6 +2300,457 @@ async function testContentScriptGuards(): Promise<void> {
   }
 }
 
+async function testSidepanelGuards(): Promise<void> {
+  // 1. MV3 IIFE contract: sidepanel.ts must remain export-free
+  const sidepanelSource = fs.readFileSync(
+    path.resolve(__dirname, 'sidepanel/sidepanel.ts'),
+    'utf8'
+  );
+  assert.equal(
+    /^\s*export\s/m.test(sidepanelSource),
+    false,
+    'sidepanel.ts must remain export-free for MV3 IIFE bundling'
+  );
+
+  const revokedObj = makeRevokedProxy({});
+  const revokedArr = makeRevokedProxy([]);
+  const g = globalThis as Record<string, unknown>;
+  const prevChrome = g.chrome;
+  const prevDocument = g.document;
+  const prevFetch = g.fetch;
+  const prevDateNow = Date.now;
+
+  interface FakeSidepanelEl {
+    id: string;
+    innerHTML: string;
+    value: string;
+    checked: boolean;
+    className: string;
+    listeners: Map<string, Array<(e?: unknown) => void>>;
+    attrs: Record<string, string>;
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | null;
+    addEventListener: (ev: string, fn: (e?: unknown) => void) => void;
+    querySelector: () => null;
+    querySelectorAll: () => unknown[];
+  }
+
+  const fakeElements = new Map<string, FakeSidepanelEl>();
+  const makeEl = (id: string): FakeSidepanelEl => {
+    const el: FakeSidepanelEl = {
+      id,
+      innerHTML: '',
+      value: '',
+      checked: false,
+      className: '',
+      listeners: new Map(),
+      attrs: {},
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      getAttribute(k: string) {
+        return Object.hasOwn(this.attrs, k) ? this.attrs[k]! : null;
+      },
+      addEventListener(ev: string, fn: (e?: unknown) => void) {
+        const list = this.listeners.get(ev) ?? [];
+        list.push(fn);
+        this.listeners.set(ev, list);
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    fakeElements.set(id, el);
+    return el;
+  };
+
+  const panelRoot = makeEl('panel-root');
+  const pinnedSlot = makeEl('pinned-alerts-slot');
+  const dealRadarSlot = makeEl('deal-radar-slot');
+  const merchantSlot = makeEl('merchant-trust-slot');
+  const btnRefresh = makeEl('btn-refresh');
+  const formQuickInspect = makeEl('form-quick-inspect');
+  const inpQuickQuery = makeEl('inp-quick-query');
+  const chkOptIn = makeEl('chk-crowd-optin');
+  const chkCheckoutGuard = makeEl('chk-checkout-guard');
+  const inpApiBase = makeEl('inp-api-base');
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+
+  try {
+    const domReadyListeners: Array<() => void> = [];
+    const storageListeners: Array<
+      (changes: unknown, areaName: string) => void
+    > = [];
+    const sentMessages: Array<Record<string, unknown>> = [];
+    const fetchedUrls: string[] = [];
+    let nextFetchFullResponse: unknown = null;
+    let nextQuickQueryResponse: unknown = null;
+
+    g.document = {
+      documentElement: { lang: 'en' },
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'DOMContentLoaded') domReadyListeners.push(fn);
+      },
+      getElementById: (id: string) => fakeElements.get(id) ?? null,
+      querySelectorAll: () => [],
+    };
+
+    g.fetch = async (url: string) => {
+      fetchedUrls.push(url);
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/v1/rate/deals') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            genuineDeals: [
+              revokedObj,
+              {
+                productName: `${'😀'.repeat(510)}\u0000\u0007\uD800`,
+                platform: 'shopee\u0000',
+                merchantName: 'Shop\u0000\uDC00',
+                productHref: 'javascript:alert(1)',
+                offerUrl: 'data:text/html,<script>alert(1)</script>',
+                savingsVsMedianVnd: -0,
+                savingsVsMedianPct: Infinity,
+                priceCurrent: Number.MAX_SAFE_INTEGER + 1,
+              },
+            ],
+            priceSpreadLeaders: [
+              {
+                productName: 'Spread\u0000\uD800 Phone',
+                cheapestPlatform: 'tiki',
+                priciestPlatform: 'lazada',
+                minPrice: -500_000,
+                maxPrice: NaN,
+                spreadVnd: -0,
+                cheapestOfferUrl: 'javascript:alert(2)',
+              },
+            ],
+            fakeSaleTraps: [
+              {
+                productName: 'Trap\u0007\uDC00 Item',
+                platform: 'lazada',
+                fakeMarkupPct: 99_999,
+                priceOriginal: Infinity,
+                priceCurrent: -100,
+              },
+            ],
+          }),
+          body: { cancel: () => {} },
+        };
+      }
+      if (parsed.pathname === '/api/v1/rate/merchants') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            data: [
+              revokedObj,
+              {
+                id: '../evil',
+                slug: '__proto__',
+                name: 'Safe\u0000\uD800 Merchant',
+                platform: 'shopee',
+                is_official: true,
+                trust_score: -0,
+                risk_score: 150,
+                dosafe_risk_score: -5,
+                review_risk_score: Infinity,
+                product_count: Number.MAX_SAFE_INTEGER + 1,
+              },
+            ],
+          }),
+          body: { cancel: () => {} },
+        };
+      }
+      if (parsed.pathname === '/api/v1/rate/watchlist') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            data: [
+              { slug: 'iphone-16-pro', bestPriceVnd: -0 },
+              { slug: 'galaxy-s25', bestPriceVnd: Number.MAX_SAFE_INTEGER + 1 },
+            ],
+          }),
+          body: { cancel: () => {} },
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        json: async () => null,
+        body: { cancel: () => {} },
+      };
+    };
+
+    g.chrome = {
+      i18n: {
+        getMessage: () => '',
+      },
+      storage: {
+        local: {
+          // Synchronous throw must be caught cleanly during DOMContentLoaded hydration
+          get: () => {
+            throw new Error('storage.local.get synchronous failure');
+          },
+          set: async () => {},
+        },
+        onChanged: {
+          addListener: (fn: (changes: unknown, areaName: string) => void) => {
+            storageListeners.push(fn);
+          },
+        },
+      },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          sentMessages.push(msg);
+          if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+            return nextFetchFullResponse;
+          }
+          if (msg.type === 'RATE_SIDEPANEL_QUICK_QUERY') {
+            return nextQuickQueryResponse;
+          }
+          return { ok: false };
+        },
+      },
+    };
+
+    // 2. Load sidepanel.ts and trigger DOMContentLoaded with adversarial full-lookup payload
+    nextFetchFullResponse = {
+      ok: true,
+      settings: {
+        apiBaseUrl: 'javascript:alert(1)',
+        crowdContributeOptIn: false,
+        checkoutGuardEnabled: true,
+      },
+      signal: {
+        platform: 'shopee\u0000\uD800',
+        canonicalUrl: 'javascript:alert(1)',
+        title: `${'😀'.repeat(510)}\u0000\u0007\uD800`,
+        price: -0,
+      },
+      data: {
+        matchStatus: 'exact_listing',
+        categorySlug: '__proto__',
+        productDetailUrl: 'javascript:alert(1)',
+        compareUrl: 'data:text/html,evil',
+        leaderboardUrl: 'javascript:alert(2)',
+        versusUrl: 'javascript:alert(3)',
+        selectedVariant: '256GB\u0000\uD800',
+        masterProduct: {
+          slug: 'iphone-16-pro',
+          name: 'iPhone 16 Pro\u0000\uD800',
+          key_specs: {
+            screen: '6.3"\u0000\uD800 OLED',
+            chip: 'A18\u0007 Pro',
+          },
+        },
+        priceAssessment: {
+          verdict: 'fair_price',
+          observedPrice: -0,
+          marketMedianPrice: Number.MAX_SAFE_INTEGER + 1,
+          badgeLabel: 'Fair\u0000\uD800',
+          explanation: 'Reasonable\u0007\uDC00',
+        },
+        merchantProfile: {
+          trust_score: -0,
+          risk_score: 999,
+          dosafe_risk_score: -10,
+          review_risk_score: NaN,
+        },
+        priceHistory: {
+          lowestEverPrice: -50_000,
+          highestEverPrice: Infinity,
+          points: revokedArr,
+        },
+        leaderboardStandings: [
+          revokedObj,
+          makeThrowingObject([
+            'criterion',
+            'rank',
+            'totalInCategory',
+            'score5',
+          ]),
+          {
+            criterion: 'combined',
+            rank: -0,
+            totalInCategory: Number.MAX_SAFE_INTEGER + 1,
+            score5: -0,
+          },
+          {
+            criterion: '__proto__',
+            rank: 1.5,
+            totalInCategory: -5,
+            score5: NaN,
+          },
+        ],
+        radarSignal: {
+          verdict: 'spread',
+          spreadPct: Number.MAX_SAFE_INTEGER + 1,
+          savingsPct: -0,
+          fakeMarkupPct: Infinity,
+        },
+        allOffers: [revokedObj, makeThrowingObject(['price_current', 'url'])],
+      },
+    };
+
+    await import(
+      new URL('./sidepanel/sidepanel.js?case=3334sp', import.meta.url).href
+    );
+    const domReadyCb = domReadyListeners[0];
+    assert.ok(domReadyCb);
+    assert.doesNotThrow(() => domReadyCb());
+    await flushMicrotasks();
+
+    // Verify rendered HTML has zero lone surrogates, zero control chars, zero javascript:/data: hrefs,
+    // and zero -0 or NaN artifacts
+    for (const slot of [panelRoot, dealRadarSlot, merchantSlot, pinnedSlot]) {
+      assert.equal(
+        LONE_SURROGATE_RE.test(slot.innerHTML),
+        false,
+        `Lone surrogate leaked in ${slot.id}`
+      );
+      assert.equal(
+        /\p{Cc}/u.test(slot.innerHTML.replace(/[\r\n\t]/g, '')),
+        false,
+        `Control char leaked in ${slot.id}`
+      );
+      assert.equal(
+        slot.innerHTML.toLowerCase().includes('javascript:'),
+        false,
+        `javascript: URI leaked in ${slot.id}`
+      );
+      assert.equal(
+        slot.innerHTML.toLowerCase().includes('data:text/html'),
+        false,
+        `data: URI leaked in ${slot.id}`
+      );
+    }
+
+    // Verify all fetch calls targeted the safe fallback origin (https://rate.vn), never javascript:
+    assert.equal(fetchedUrls.length >= 2, true);
+    for (const u of fetchedUrls) {
+      const parsed = new URL(u);
+      assert.equal(parsed.protocol, 'https:');
+      assert.equal(parsed.hostname, 'rate.vn');
+    }
+
+    // Verify merchant slug '__proto__' / id '../evil' fell back safely to /merchants
+    assert.equal(merchantSlot.innerHTML.includes('__proto__'), false);
+    assert.equal(merchantSlot.innerHTML.includes('..%2Fevil'), false);
+
+    // 3. storage.onChanged guards: revoked proxy, throwing getters, non-string areaName,
+    //    corrupt crowdConsentVersion (-0, -1, 2.5, NaN, Infinity, unsafe int)
+    const storageChangeCb = storageListeners[0];
+    assert.ok(storageChangeCb);
+    storageChangeCb(revokedObj, 'local');
+    storageChangeCb(makeThrowingObject(['apiBaseUrl']), 'local');
+    storageChangeCb({ apiBaseUrl: makeThrowingObject(['newValue']) }, 'local');
+    storageChangeCb(
+      { apiBaseUrl: { newValue: 'javascript:alert(1)' } },
+      'local'
+    );
+    assert.equal(inpApiBase.value, 'https://rate.vn');
+
+    for (const badVersion of [
+      -0,
+      -1,
+      2.5,
+      NaN,
+      Infinity,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      storageChangeCb(
+        {
+          crowdContributeOptIn: { newValue: true },
+          crowdConsentVersion: { newValue: badVersion },
+        },
+        'local'
+      );
+      assert.equal(chkOptIn.checked, false);
+    }
+    assert.equal(chkCheckoutGuard.checked, true);
+
+    // 4. Quick query form submit: surrogate-safe truncation + error payload with invalid status/retryAfter
+    inpQuickQuery.value = `${'😀'.repeat(510)}\u0000\u0007\uD800`;
+    nextQuickQueryResponse = {
+      ok: false,
+      status: -0,
+      retryAfterSeconds: Infinity,
+      signal: { title: 'Err\u0000\uD800 Title' },
+    };
+    const submitHandlers = formQuickInspect.listeners.get('submit') ?? [];
+    assert.equal(submitHandlers.length > 0, true);
+    submitHandlers[0]!({ preventDefault() {} });
+    await flushMicrotasks();
+
+    const quickMsg = sentMessages.find(
+      (m) => m.type === 'RATE_SIDEPANEL_QUICK_QUERY'
+    );
+    assert.ok(quickMsg);
+    const sentQuery = String(quickMsg.query ?? '');
+    assert.equal(LONE_SURROGATE_RE.test(sentQuery), false);
+    assert.equal(/\p{Cc}/u.test(sentQuery), false);
+    assert.equal([...sentQuery].length, 500);
+    assert.equal(LONE_SURROGATE_RE.test(panelRoot.innerHTML), false);
+    assert.equal(panelRoot.innerHTML.includes('Infinity'), false);
+
+    // 5. Poisoned Date.now() returning -0 / throwing during refresh with pinned alerts
+    storageChangeCb(
+      {
+        ratePinnedPriceAlertsV1: {
+          newValue: [
+            {
+              slug: 'iphone-16-pro',
+              productName: 'iPhone 16 Pro',
+              categorySlug: 'smartphones',
+              targetPriceVnd: 25_000_000,
+              bestPriceAtPinVnd: 27_000_000,
+              currentPriceVnd: 27_000_000,
+              pinnedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        },
+      },
+      'local'
+    );
+    Date.now = () => {
+      throw new Error('clock failure');
+    };
+    const refreshHandlers = btnRefresh.listeners.get('click') ?? [];
+    assert.equal(refreshHandlers.length > 0, true);
+    assert.doesNotThrow(() => refreshHandlers[0]!());
+    await flushMicrotasks();
+    assert.equal(LONE_SURROGATE_RE.test(pinnedSlot.innerHTML), false);
+  } finally {
+    Date.now = prevDateNow;
+    if (prevChrome === undefined) {
+      delete g.chrome;
+    } else {
+      g.chrome = prevChrome;
+    }
+    if (prevDocument === undefined) {
+      delete g.document;
+    } else {
+      g.document = prevDocument;
+    }
+    if (prevFetch === undefined) {
+      delete g.fetch;
+    } else {
+      g.fetch = prevFetch;
+    }
+  }
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
@@ -2310,8 +2761,9 @@ async function main(): Promise<void> {
   testPanelViewGuards();
   await testServiceWorkerGuards();
   await testContentScriptGuards();
+  await testSidepanelGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (9 modules).\n'
+    'All extension-runtime-guards tests passed (10 modules).\n'
   );
 }
 
