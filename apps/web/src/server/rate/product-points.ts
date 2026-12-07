@@ -56,40 +56,184 @@ export interface ProductPointsDeps {
   readonly client?: ReturnType<typeof getRateClient>;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+const UNSAFE_OBJECT_KEYS_LOWER = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+]);
+const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d*)$/;
+const MAX_ARRAY_ELEMENTS = 50_000;
+const MAX_REVIEW_POINTS_PER_REVIEW = 500;
+const MAX_SAFE_COUNT = 100_000_000;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return (
+    typeof key !== 'string' || UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
+  );
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function safeObjectKeys(value: object): string[] {
+  try {
+    return Object.keys(value);
+  } catch {
+    return [];
+  }
+}
+
+function isArrayIndexKey(key: string): boolean {
+  if (!ARRAY_INDEX_REGEX.test(key)) return false;
+  const idx = Number(key);
+  return Number.isSafeInteger(idx) && idx >= 0 && idx < 4_294_967_295;
+}
+
+function stripLoneSurrogates(value: string): string {
+  if (value.length === 0) return '';
+  let out = '';
+  let chunkStart = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      out += value.slice(chunkStart, i);
+      chunkStart = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += value.slice(chunkStart, i);
+      chunkStart = i + 1;
+    }
+  }
+  if (chunkStart === 0) return value;
+  return out + value.slice(chunkStart);
+}
+
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (maxLen <= 0 || value.length === 0) return '';
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function sanitizeTextField(value: unknown, maxLen: number): string | null {
+  if (typeof value !== 'string') return null;
+  const bounded = truncateUtf16Safe(value, maxLen * 2);
+  return truncateUtf16Safe(stripLoneSurrogates(bounded), maxLen);
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function sanitizeNonNegativeMetric(value: unknown): number | string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) return 0;
+    return normalizeZero(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = truncateUtf16Safe(stripLoneSurrogates(value), 64).trim();
+    if (!trimmed) return 0;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return parsed === 0 ? 0 : trimmed;
+  }
+  return 0;
+}
+
+function sanitizeNonNegativeIntegerMetric(value: unknown): number | string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) return 0;
+    return Math.min(MAX_SAFE_COUNT, Math.trunc(normalizeZero(value)));
+  }
+  if (typeof value === 'string') {
+    const trimmed = truncateUtf16Safe(stripLoneSurrogates(value), 64).trim();
+    if (!trimmed) return 0;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return parsed === 0 ? 0 : trimmed;
+  }
+  return 0;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  if (typeof record !== 'object' || record === null || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      return undefined;
+    }
+    return record[key];
+  } catch {
+    return undefined;
+  }
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_ARRAY_ELEMENTS
+): unknown[] {
+  if (!safeIsArray(value) || maxItems <= 0) return [];
+  const keys = safeObjectKeys(value);
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (Object.prototype.hasOwnProperty.call(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
+    const key = keys[i];
+    if (key === undefined || !isArrayIndexKey(key)) continue;
+    try {
+      out.push(value[Number(key)]);
+    } catch {
+      // Ignore throwing index getters or revoked proxies.
     }
   }
   return out;
 }
 
 function hasClientFromMethod(value: object): boolean {
-  let cur: object | null = value;
-  while (cur && cur !== Object.prototype) {
-    if (Object.prototype.hasOwnProperty.call(cur, 'from')) {
-      return typeof (cur as Record<string, unknown>).from === 'function';
+  try {
+    let cur: object | null = value;
+    let depth = 0;
+    while (cur && cur !== Object.prototype && depth < 16) {
+      depth += 1;
+      if (Object.prototype.hasOwnProperty.call(cur, 'from')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'from');
+        return Boolean(
+          desc && 'value' in desc && typeof desc.value === 'function'
+        );
+      }
+      cur = Object.getPrototypeOf(cur);
     }
-    cur = Object.getPrototypeOf(cur);
+    return false;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 function resolveClient(
@@ -100,7 +244,7 @@ function resolveClient(
     if (
       typeof candidate === 'object' &&
       candidate !== null &&
-      !Array.isArray(candidate) &&
+      !safeIsArray(candidate) &&
       hasClientFromMethod(candidate)
     ) {
       return candidate as ReturnType<typeof getRateClient>;
@@ -144,7 +288,7 @@ function readDbResponse(raw: unknown): {
   const rawCount = ownProp(raw, 'count');
   const count =
     typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
-      ? Math.trunc(rawCount)
+      ? Math.min(MAX_SAFE_COUNT, Math.trunc(normalizeZero(rawCount)))
       : null;
   return {
     data: ownProp(raw, 'data'),
@@ -205,28 +349,31 @@ function parseStoredProductPointRow(
   const rawFirstSeen = ownProp(raw, 'first_seen');
   const rawLastSeen = ownProp(raw, 'last_seen');
 
+  const cleanId = sanitizeTextField(rawId, 128) ?? '';
+  const cleanCriterionKey = sanitizeTextField(rawCriterionKey, 64);
+  const cleanKind = sanitizeTextField(rawKind, 32) ?? '';
+  const cleanLabel = sanitizeTextField(rawLabel, 500) ?? '';
+  const cleanFirstSeen = sanitizeTextField(rawFirstSeen, 64) ?? undefined;
+  const cleanLastSeen = sanitizeTextField(rawLastSeen, 64) ?? undefined;
+  const cleanMethod = sanitizeTextField(rawMethod, 32) ?? '';
+  const cleanUpdatedAt = sanitizeTextField(rawUpdatedAt, 64) ?? '';
+  const cleanMasterId = sanitizeTextField(rawMasterId, 128);
+
   return {
-    id: typeof rawId === 'string' ? rawId : '',
-    criterion_key: typeof rawCriterionKey === 'string' ? rawCriterionKey : null,
-    kind: typeof rawKind === 'string' ? rawKind : '',
-    label: typeof rawLabel === 'string' ? rawLabel : '',
-    support:
-      typeof rawSupport === 'number' || typeof rawSupport === 'string'
-        ? rawSupport
-        : 0,
-    reviewer_count:
-      typeof rawReviewerCount === 'number' ||
-      typeof rawReviewerCount === 'string'
-        ? rawReviewerCount
-        : 0,
+    id: cleanId,
+    criterion_key: cleanCriterionKey,
+    kind: cleanKind,
+    label: cleanLabel,
+    support: sanitizeNonNegativeMetric(rawSupport),
+    reviewer_count: sanitizeNonNegativeIntegerMetric(rawReviewerCount),
     has_expert: rawHasExpert === true,
     has_own_words:
       typeof rawHasOwnWords === 'boolean' ? rawHasOwnWords : undefined,
-    first_seen: typeof rawFirstSeen === 'string' ? rawFirstSeen : undefined,
-    last_seen: typeof rawLastSeen === 'string' ? rawLastSeen : undefined,
-    method: typeof rawMethod === 'string' ? rawMethod : '',
-    updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : '',
-    ...(typeof rawMasterId === 'string' ? { master_id: rawMasterId } : {}),
+    first_seen: cleanFirstSeen,
+    last_seen: cleanLastSeen,
+    method: cleanMethod,
+    updated_at: cleanUpdatedAt,
+    ...(cleanMasterId !== null ? { master_id: cleanMasterId } : {}),
   };
 }
 
@@ -251,12 +398,12 @@ function parseReviewPointLine(raw: unknown): PointReviewLineCandidate | null {
   const rawMethod = ownProp(raw, 'method');
   const rawCreatedAt = ownProp(raw, 'created_at');
   return {
-    id: typeof rawId === 'string' ? rawId : null,
-    kind: typeof rawKind === 'string' ? rawKind : null,
-    criterion_key: typeof rawCriterionKey === 'string' ? rawCriterionKey : null,
-    body: typeof rawBody === 'string' ? rawBody : null,
-    method: typeof rawMethod === 'string' ? rawMethod : null,
-    created_at: typeof rawCreatedAt === 'string' ? rawCreatedAt : null,
+    id: sanitizeTextField(rawId, 128),
+    kind: sanitizeTextField(rawKind, 32),
+    criterion_key: sanitizeTextField(rawCriterionKey, 64),
+    body: sanitizeTextField(rawBody, 1000),
+    method: sanitizeTextField(rawMethod, 32),
+    created_at: sanitizeTextField(rawCreatedAt, 64),
   };
 }
 
@@ -265,7 +412,7 @@ function parseEligibleReviewRow(
 ): PointEligibleReviewCandidate | null {
   if (!isPlainRecord(raw)) return null;
   const rawId = ownProp(raw, 'id');
-  const id = typeof rawId === 'string' ? rawId.trim() : '';
+  const id = (sanitizeTextField(rawId, 128) ?? '').trim();
   if (!id) return null;
 
   const rawReviewerType = ownProp(raw, 'reviewer_type');
@@ -277,9 +424,12 @@ function parseEligibleReviewRow(
   const rawReviewFlags = ownProp(raw, 'review_flags');
 
   let reviewPoints: PointReviewLineCandidate[] | null = null;
-  if (Array.isArray(rawReviewPoints)) {
+  if (safeIsArray(rawReviewPoints)) {
     reviewPoints = [];
-    for (const item of denseArrayElements(rawReviewPoints)) {
+    for (const item of denseArrayElements(
+      rawReviewPoints,
+      MAX_REVIEW_POINTS_PER_REVIEW
+    )) {
       const parsedPoint = parseReviewPointLine(item);
       if (parsedPoint) {
         reviewPoints.push(parsedPoint);
@@ -291,8 +441,8 @@ function parseEligibleReviewRow(
     include_in_rating: boolean | null;
     verdict: string | null;
   } | null = null;
-  if (Array.isArray(rawReviewFlags)) {
-    for (const entry of denseArrayElements(rawReviewFlags)) {
+  if (safeIsArray(rawReviewFlags)) {
+    for (const entry of denseArrayElements(rawReviewFlags, 32)) {
       const parsedFlag = parseReviewFlagRecord(entry);
       if (parsedFlag) {
         reviewFlags = parsedFlag;
@@ -303,20 +453,35 @@ function parseEligibleReviewRow(
     reviewFlags = parseReviewFlagRecord(rawReviewFlags);
   }
 
+  let helpfulnessWeight: number | string | null = null;
+  if (
+    typeof rawHelpfulness === 'number' &&
+    Number.isFinite(rawHelpfulness) &&
+    rawHelpfulness >= 0
+  ) {
+    helpfulnessWeight = normalizeZero(rawHelpfulness);
+  } else if (typeof rawHelpfulness === 'string') {
+    const trimmed = truncateUtf16Safe(
+      stripLoneSurrogates(rawHelpfulness),
+      64
+    ).trim();
+    const parsed = trimmed ? Number(trimmed) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      helpfulnessWeight = parsed === 0 ? 0 : trimmed;
+    }
+  }
+
   return {
     id,
-    reviewer_type: typeof rawReviewerType === 'string' ? rawReviewerType : null,
-    helpfulness_weight:
-      typeof rawHelpfulness === 'number' || typeof rawHelpfulness === 'string'
-        ? rawHelpfulness
-        : null,
-    created_at: typeof rawCreatedAt === 'string' ? rawCreatedAt : null,
-    platform_created_at:
-      typeof rawPlatformCreatedAt === 'string' ? rawPlatformCreatedAt : null,
+    reviewer_type: sanitizeTextField(rawReviewerType, 32),
+    helpfulness_weight: helpfulnessWeight,
+    created_at: sanitizeTextField(rawCreatedAt, 64),
+    platform_created_at: sanitizeTextField(rawPlatformCreatedAt, 64),
     criteria_version:
       typeof rawCriteriaVersion === 'number' &&
-      Number.isFinite(rawCriteriaVersion)
-        ? rawCriteriaVersion
+      Number.isFinite(rawCriteriaVersion) &&
+      rawCriteriaVersion >= 0
+        ? normalizeZero(rawCriteriaVersion)
         : null,
     review_points: reviewPoints,
     review_flags: reviewFlags,
@@ -325,7 +490,7 @@ function parseEligibleReviewRow(
 
 function sanitizeMasterUuid(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const cleaned = value
+  const cleaned = stripLoneSurrogates(truncateUtf16Safe(value, 128))
     .replace(/\p{Cc}+/gu, '')
     .trim()
     .toLowerCase();
@@ -337,11 +502,13 @@ function sanitizeMasterUuid(value: unknown): string {
 
 function sanitizeSlugTag(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const cleaned = value
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 120);
+  const cleaned = truncateUtf16Safe(
+    stripLoneSurrogates(truncateUtf16Safe(value, 2048))
+      .replace(/\p{Cc}+/gu, '')
+      .trim()
+      .toLowerCase(),
+    120
+  );
   if (
     !SAFE_PRODUCT_SLUG_REGEX.test(cleaned) ||
     !/[a-z0-9]/.test(cleaned) ||
@@ -358,7 +525,7 @@ function sanitizeSlugTag(value: unknown): string {
 
 function sanitizeCategorySlug(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const cleaned = value
+  const cleaned = stripLoneSurrogates(truncateUtf16Safe(value, 256))
     .replace(/\p{Cc}+/gu, '')
     .trim()
     .toLowerCase();
@@ -397,9 +564,9 @@ function latestPointUpdate(rows: readonly StoredProductPointRow[]): {
 }
 
 function parseMs(raw: string | undefined): number {
-  if (!raw) return 0;
+  if (typeof raw !== 'string' || !raw || raw.length > 64) return 0;
   const ms = Date.parse(raw);
-  return Number.isFinite(ms) ? ms : 0;
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
 const NEGATED_PREFIX = 'không_';
@@ -490,7 +657,9 @@ interface PreparedRowCandidate {
 }
 
 function extractDigitSet(text: string): Set<string> {
-  return new Set(text.normalize('NFKC').match(DIGITS_RE) ?? []);
+  if (typeof text !== 'string' || !text) return new Set();
+  const bounded = truncateUtf16Safe(stripLoneSurrogates(text), 1000);
+  return new Set(bounded.normalize('NFKC').match(DIGITS_RE) ?? []);
 }
 
 function sameStringSet(
@@ -643,8 +812,14 @@ function isProvablyOwnWordsRow(row: StoredProductPointRow): boolean {
   const rawReviewerCount = ownProp(row, 'reviewer_count');
   const rawSupport = ownProp(row, 'support');
   const rawHasExpert = ownProp(row, 'has_expert');
-  const reviewerCount = Math.max(0, Math.trunc(Number(rawReviewerCount) || 0));
-  const support = Number(rawSupport) || 0;
+  const parsedReviewers = Number(rawReviewerCount);
+  const reviewerCount =
+    Number.isFinite(parsedReviewers) && parsedReviewers > 0
+      ? Math.min(MAX_SAFE_COUNT, Math.trunc(parsedReviewers))
+      : 0;
+  const parsedSupport = Number(rawSupport);
+  const support =
+    Number.isFinite(parsedSupport) && parsedSupport > 0 ? parsedSupport : 0;
   const aiCeiling =
     POINT_AI_WEIGHT_SHARE * POINT_WRITER_SHARE_CAP * reviewerCount + 1e-6;
   return Boolean(rawHasExpert) || support > aiCeiling;
@@ -655,8 +830,8 @@ function parseCountedPointTokens(
   rawBody: unknown
 ): { body: string; tokens: string[] } | null {
   if (kind !== 'pro' && kind !== 'con') return null;
-  if (typeof rawBody !== 'string') return null;
-  const body = rawBody.trim();
+  if (typeof rawBody !== 'string' || rawBody.length > 2000) return null;
+  const body = stripLoneSurrogates(rawBody).trim();
   const length = [...body.normalize('NFKC')].length;
   if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX) return null;
   if (!hasContent(body)) return null;
@@ -696,6 +871,7 @@ function annotateOwnWordsFromWriterLines(
     );
     const bucketKey = `${criterionKey ?? ''}:${kind}`;
     const tokens = pointTokens(label);
+    const parsedSupport = Number(rawSupport);
     const cand: PreparedRowCandidate = {
       index: idx,
       method: rawMethod === 'ai' ? 'ai' : 'code',
@@ -703,7 +879,8 @@ function annotateOwnWordsFromWriterLines(
       tokens,
       tokenSet: new Set(tokens),
       digits: extractDigitSet(label),
-      support: Number(rawSupport) || 0,
+      support:
+        Number.isFinite(parsedSupport) && parsedSupport > 0 ? parsedSupport : 0,
       firstMs: parseMs(
         typeof rawFirstSeen === 'string' ? rawFirstSeen : undefined
       ),
@@ -873,15 +1050,16 @@ export async function getMasterProductPoints(
 
   const seenReviewIds = new Set<string>();
   const reviewRows: PointEligibleReviewCandidate[] = [];
-  for (const rawRev of [
-    ...denseArrayElements(productReviewRows),
-    ...denseArrayElements(itemDirectReviewRows),
-  ]) {
-    const rev = parseEligibleReviewRow(rawRev);
-    if (!rev || seenReviewIds.has(rev.id)) continue;
-    seenReviewIds.add(rev.id);
-    reviewRows.push(rev);
-  }
+  const collectReviewRows = (source: unknown): void => {
+    for (const rawRev of denseArrayElements(source)) {
+      const rev = parseEligibleReviewRow(rawRev);
+      if (!rev || seenReviewIds.has(rev.id)) continue;
+      seenReviewIds.add(rev.id);
+      reviewRows.push(rev);
+    }
+  };
+  collectReviewRows(productReviewRows);
+  collectReviewRows(itemDirectReviewRows);
 
   const nowMs = latestUpdatedMs > 0 ? latestUpdatedMs : Date.now();
   const nowDate = new Date(nowMs);
@@ -894,17 +1072,22 @@ export async function getMasterProductPoints(
 
   for (const rev of reviewRows) {
     const weight = eligiblePointReviewWeight(rev, latestUpdatedMs);
-    if (weight <= 0) continue;
+    if (!Number.isFinite(weight) || weight <= 0) continue;
     fallbackReviewIds.add(rev.id);
-    if (!Array.isArray(rev.review_points)) continue;
+    if (!safeIsArray(rev.review_points)) continue;
     sawReviewPointsArray = true;
     const rawWritten = rev.platform_created_at ?? rev.created_at ?? '';
     const parsedWrittenMs = Date.parse(rawWritten);
     if (!Number.isFinite(parsedWrittenMs)) continue;
     const writtenAtMs = parsedWrittenMs > nowMs ? nowMs : parsedWrittenMs;
 
-    for (const [idx, pt] of rev.review_points.entries()) {
-      if (!isPointLineBeforeCutoff(pt, latestUpdatedMs)) continue;
+    const densePoints = denseArrayElements(
+      rev.review_points,
+      MAX_REVIEW_POINTS_PER_REVIEW
+    ) as PointReviewLineCandidate[];
+    for (let idx = 0; idx < densePoints.length; idx += 1) {
+      const pt = densePoints[idx];
+      if (!pt || !isPointLineBeforeCutoff(pt, latestUpdatedMs)) continue;
       const lineId =
         typeof pt.id === 'string' && pt.id.trim()
           ? pt.id.trim()
