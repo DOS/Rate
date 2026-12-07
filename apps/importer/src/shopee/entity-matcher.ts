@@ -53,6 +53,7 @@ const MAX_EXPLICIT_SORT_ORDER = 9999;
 export const MAX_ENTITY_IMAGES = 50;
 const MAX_SAFE_LIST_ITEMS = 20_000;
 const MAX_SAFE_COPY_DEPTH = 10;
+const CANONICAL_ARRAY_INDEX_RE = /^(?:0|[1-9]\d{0,9})$/;
 
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
@@ -72,8 +73,16 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function isSafeArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || isSafeArray(value)) {
     return false;
   }
   try {
@@ -85,35 +94,130 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(record: unknown, key: string): unknown {
-  if (typeof record !== 'object' || record === null || isUnsafeObjectKey(key)) {
+  if (
+    typeof record !== 'object' ||
+    record === null ||
+    isSafeArray(record) ||
+    isUnsafeObjectKey(key)
+  ) {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(record, key)
-      ? (record as Record<string, unknown>)[key]
-      : undefined;
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
   } catch {
     return undefined;
   }
 }
 
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (isUnsafeObjectKey(key)) return;
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeOwnKeys(obj: unknown): string[] {
+  if (!isPlainRecord(obj)) return [];
+  try {
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+  } catch {
+    return [];
+  }
+}
+
+function isCanonicalArrayIndexKey(key: string): boolean {
+  if (!CANONICAL_ARRAY_INDEX_RE.test(key)) return false;
+  const idx = Number(key);
+  return Number.isSafeInteger(idx) && idx >= 0 && idx < 0xffffffff;
+}
+
 function denseArrayElements(value: unknown, maxItems = MAX_SAFE_LIST_ITEMS): unknown[] {
-  if (!Array.isArray(value)) return [];
-  const limit =
+  if (!isSafeArray(value)) return [];
+  const safeMax =
     typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
-      ? Math.min(value.length, maxItems)
-      : value.length;
+      ? Math.min(Math.floor(maxItems), MAX_SAFE_LIST_ITEMS)
+      : MAX_SAFE_LIST_ITEMS;
+  if (safeMax === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < keys.length && out.length < safeMax; i += 1) {
+    const key = keys[i]!;
+    if (!isCanonicalArrayIndexKey(key)) continue;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i]);
+      if (Object.hasOwn(value, key)) {
+        out.push((value as unknown as Record<string, unknown>)[key]);
       }
     } catch {
       // Ignore throwing Proxy / element getters.
     }
   }
   return out;
+}
+
+function normalizeZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function toFiniteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? normalizeZero(value) : null;
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function isWellFormedUtf16(value: string): boolean {
+  const maybe = value as string & { isWellFormed?: () => boolean };
+  if (typeof maybe.isWellFormed === 'function') {
+    return maybe.isWellFormed();
+  }
+  return toWellFormedUtf16(value) === value;
+}
+
+function sliceWellFormedUtf16(value: string, maxUnits: number): string {
+  if (!value) return '';
+  const safeMax =
+    typeof maxUnits === 'number' && Number.isFinite(maxUnits) && maxUnits >= 1
+      ? Math.trunc(maxUnits)
+      : 500;
+  let end = Math.min(value.length, safeMax);
+  if (value.length > safeMax && end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(end < value.length ? value.slice(0, end) : value);
 }
 
 function resolveObjectMethod<T extends (...args: never[]) => unknown>(
@@ -123,7 +227,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    isSafeArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -151,13 +255,14 @@ function copySafePlainValue(
   depth = 0,
   seen: WeakSet<object> = new WeakSet<object>()
 ): unknown {
-  if (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'boolean'
-  ) {
+  if (value === null || typeof value === 'boolean') {
     return value;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : undefined;
+  }
+  if (typeof value === 'string') {
+    return toWellFormedUtf16(value);
   }
   if (depth > MAX_SAFE_COPY_DEPTH || typeof value !== 'object') {
     return undefined;
@@ -165,7 +270,7 @@ function copySafePlainValue(
   if (seen.has(value)) {
     return undefined;
   }
-  if (Array.isArray(value)) {
+  if (isSafeArray(value)) {
     seen.add(value);
     try {
       const out: unknown[] = [];
@@ -184,19 +289,12 @@ function copySafePlainValue(
     seen.add(value);
     try {
       const out: Record<string, unknown> = {};
-      let keys: string[];
-      try {
-        keys = Object.keys(value);
-      } catch {
-        return out;
-      }
-      for (const key of keys) {
-        if (isUnsafeObjectKey(key)) continue;
+      for (const key of safeOwnKeys(value)) {
         const propVal = ownProp(value, key);
         if (propVal === undefined) continue;
         const copied = copySafePlainValue(propVal, depth + 1, seen);
         if (copied !== undefined) {
-          out[key] = copied;
+          setOwnProperty(out, key, copied);
         }
       }
       return out;
@@ -214,39 +312,64 @@ function copySafePlainRecord(value: unknown): Record<string, unknown> {
 }
 
 function readErrorInfo(raw: unknown): { message?: string; code?: string } | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || isSafeArray(raw)) {
     return null;
   }
-  if (!(raw instanceof Error) && !isPlainRecord(raw)) {
+  let isErr = false;
+  try {
+    isErr = raw instanceof Error;
+  } catch {
+    return null;
+  }
+  if (!isErr && !isPlainRecord(raw)) {
     return null;
   }
   const rawMessage = ownProp(raw, 'message');
   const rawCode = ownProp(raw, 'code');
-  const message =
-    typeof rawMessage === 'string'
-      ? rawMessage
-      : raw instanceof Error && typeof raw.message === 'string'
-        ? raw.message
-        : undefined;
+  let errMessage: string | undefined;
+  if (typeof rawMessage === 'string') {
+    errMessage = rawMessage;
+  } else if (isErr) {
+    try {
+      if (typeof (raw as Error).message === 'string') {
+        errMessage = (raw as Error).message;
+      }
+    } catch {
+      errMessage = undefined;
+    }
+  }
   const code = typeof rawCode === 'string' ? rawCode : undefined;
   return {
-    ...(message !== undefined ? { message } : {}),
+    ...(errMessage !== undefined ? { message: errMessage } : {}),
     ...(code !== undefined ? { code } : {}),
   };
 }
 
 function sanitizeStringList(value: unknown, maxItemLen: number, maxItems: number): string[] {
+  const safeMaxItems =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.min(Math.floor(maxItems), MAX_SAFE_LIST_ITEMS)
+      : 0;
+  const safeMaxItemLen =
+    typeof maxItemLen === 'number' && Number.isFinite(maxItemLen) && maxItemLen >= 1
+      ? Math.trunc(maxItemLen)
+      : 0;
+  if (safeMaxItems === 0 || safeMaxItemLen === 0) return [];
   return denseArrayElements(value)
     .filter((item): item is string => typeof item === 'string')
     .map(item =>
-      item
-        .replace(/\p{Cc}+/gu, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, maxItemLen)
+      sliceWellFormedUtf16(
+        toWellFormedUtf16(
+          item.length > safeMaxItemLen * 4 ? sliceWellFormedUtf16(item, safeMaxItemLen * 4) : item
+        )
+          .replace(/\p{Cc}+/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        safeMaxItemLen
+      ).trim()
     )
     .filter(Boolean)
-    .slice(0, maxItems);
+    .slice(0, safeMaxItems);
 }
 
 function toValidExplicitSortOrder(value: unknown): number | null {
@@ -254,14 +377,16 @@ function toValidExplicitSortOrder(value: unknown): number | null {
     Number.isInteger(value) &&
     value >= 0 &&
     value <= MAX_EXPLICIT_SORT_ORDER
-    ? value
+    ? normalizeZero(value)
     : null;
 }
 
 function cleanExplicitText(value: unknown, maxLen: number): string | null {
   if (typeof value !== 'string') return null;
   if (typeof maxLen !== 'number' || !Number.isFinite(maxLen) || maxLen <= 0) return null;
-  const cleaned = value
+  const bounded =
+    value.length > maxLen * 4 ? sliceWellFormedUtf16(value, maxLen * 4) : toWellFormedUtf16(value);
+  const cleaned = bounded
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -282,7 +407,7 @@ function trimOuterDashes(value: string): string {
 
 export function itemSlugFromExplicitItemKey(itemKey: string): string {
   if (typeof itemKey !== 'string') return '';
-  const cleaned = itemKey.replace(/\p{Cc}+/gu, '');
+  const cleaned = toWellFormedUtf16(itemKey).replace(/\p{Cc}+/gu, '');
   if (!cleaned || isUnsafeObjectKey(cleaned.trim())) return '';
   const slug = trimOuterDashes(
     cleaned
@@ -359,6 +484,7 @@ export function sanitizeMatcherEntityId(raw: unknown, maxLen = 128): string {
   if (
     !trimmed ||
     trimmed.length > maxLen ||
+    !isWellFormedUtf16(trimmed) ||
     hasControlOrSpaceChar(trimmed) ||
     !/[a-zA-Z0-9]/.test(trimmed) ||
     SENTINEL_MATCHER_ID_RE.test(trimmed) ||
@@ -383,7 +509,7 @@ function toBooleanOrNull(val: unknown): boolean | null {
 
 export function sanitizeHttpUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  if (/[\p{Cc}]/u.test(raw)) return null;
+  if (!isWellFormedUtf16(raw) || /[\p{Cc}]/u.test(raw)) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048 || hasControlOrSpaceChar(trimmed)) return null;
   try {
@@ -543,30 +669,42 @@ function inheritItemProfile(
   const candScreen = ownProp(candidate, 'screen_size_inch');
   const candBattery = ownProp(candidate, 'battery_mah');
   const candHas5g = ownProp(candidate, 'has_5g');
-  return {
-    ...candidate,
-    description: profile.description ?? (typeof candDesc === 'string' ? candDesc : undefined),
-    screen_size_inch:
-      typeof displaySize === 'number' || displaySize === null
-        ? displaySize
-        : typeof candScreen === 'number' || candScreen === null
-          ? candScreen
-          : null,
-    battery_mah:
-      typeof batteryCap === 'number' || batteryCap === null
-        ? batteryCap
-        : typeof candBattery === 'number' || candBattery === null
-          ? candBattery
-          : null,
-    has_5g: typeof cellularHas5g === 'boolean' ? cellularHas5g : toBooleanOrNull(candHas5g),
-    specifications: specifications as NormalizedProductCandidate['specifications'],
-    key_specs: {
-      ...itemKeySpecs,
-      ...(ownStorageSpec !== undefined ? { storage: ownStorageSpec } : {}),
-      ...(ownRamSpec !== undefined ? { ram: ownRamSpec } : {}),
-    } as NormalizedProductCandidate['key_specs'],
-    images: profile.images.length > 0 ? profile.images : safeCandImages,
-  };
+  const safeBaseCandidate = copySafePlainRecord(candidate);
+  const mergedKeySpecs: Record<string, unknown> = copySafePlainRecord(itemKeySpecs);
+  if (ownStorageSpec !== undefined) {
+    setOwnProperty(mergedKeySpecs, 'storage', ownStorageSpec);
+  }
+  if (ownRamSpec !== undefined) {
+    setOwnProperty(mergedKeySpecs, 'ram', ownRamSpec);
+  }
+  setOwnProperty(
+    safeBaseCandidate,
+    'description',
+    profile.description ?? (typeof candDesc === 'string' ? toWellFormedUtf16(candDesc) : undefined)
+  );
+  setOwnProperty(
+    safeBaseCandidate,
+    'screen_size_inch',
+    toFiniteNumberOrNull(displaySize) ?? toFiniteNumberOrNull(candScreen)
+  );
+  setOwnProperty(
+    safeBaseCandidate,
+    'battery_mah',
+    toFiniteNumberOrNull(batteryCap) ?? toFiniteNumberOrNull(candBattery)
+  );
+  setOwnProperty(
+    safeBaseCandidate,
+    'has_5g',
+    typeof cellularHas5g === 'boolean' ? cellularHas5g : toBooleanOrNull(candHas5g)
+  );
+  setOwnProperty(safeBaseCandidate, 'specifications', specifications);
+  setOwnProperty(safeBaseCandidate, 'key_specs', mergedKeySpecs);
+  setOwnProperty(
+    safeBaseCandidate,
+    'images',
+    profile.images.length > 0 ? profile.images : safeCandImages
+  );
+  return safeBaseCandidate as unknown as NormalizedProductCandidate;
 }
 
 /** Item-level specs a new variant inherits (design doc 4.1, DOS/Rate#1152). */
@@ -628,7 +766,7 @@ export class EntityMatcher {
     data: unknown;
     error: { message?: string; code?: string } | null;
   } {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    if (typeof raw !== 'object' || raw === null || isSafeArray(raw)) {
       return { data: null, error: null };
     }
     const data = ownProp(raw, 'data');
@@ -1043,18 +1181,15 @@ export class EntityMatcher {
     const rawSpecs = row ? ownProp(row, 'specifications') : undefined;
     const safeSpecsInput = isPlainRecord(rawSpecs) ? copySafePlainRecord(rawSpecs) : undefined;
     const specifications = mergeProductSpecifications(undefined, safeSpecsInput);
-    const hasSpecs = Object.entries(specifications).some(
-      ([group, fields]) =>
-        !isUnsafeObjectKey(group) &&
-        group !== 'category_slug' &&
-        group !== 'custom_fields' &&
-        isPlainRecord(fields) &&
-        Object.keys(fields).some(k => {
-          if (isUnsafeObjectKey(k)) return false;
-          const v = ownProp(fields, k);
-          return v !== undefined && v !== null;
-        })
-    );
+    const hasSpecs = safeOwnKeys(specifications).some(group => {
+      if (group === 'category_slug' || group === 'custom_fields') return false;
+      const fields = ownProp(specifications, group);
+      if (!isPlainRecord(fields)) return false;
+      return safeOwnKeys(fields).some(k => {
+        const v = ownProp(fields, k);
+        return v !== undefined && v !== null;
+      });
+    });
     const rawDescription = row ? ownProp(row, 'description') : undefined;
     const rawKeySpecs = row ? ownProp(row, 'key_specs') : undefined;
     const rawImages = row ? ownProp(row, 'images') : undefined;
@@ -1112,7 +1247,9 @@ export class EntityMatcher {
           variant_key: variantKey,
           variant_name: typeof rawVariantName === 'string' ? rawVariantName : null,
           sort_order:
-            rawSortOrder != null && Number.isInteger(parsedSortOrder) ? parsedSortOrder : null,
+            rawSortOrder != null && Number.isSafeInteger(parsedSortOrder)
+              ? normalizeZero(parsedSortOrder)
+              : null,
           status: typeof rawStatus === 'string' ? rawStatus : null,
         },
       ];
@@ -1237,11 +1374,20 @@ export class EntityMatcher {
     }
     const topSim = Number(ownProp(rows[0]!, 'similarity'));
     if (!Number.isFinite(topSim)) return rows;
-    const tied = rows.filter(r => topSim - Number(ownProp(r, 'similarity')) <= 0.02);
+    const tied = rows.filter(r => {
+      const sim = Number(ownProp(r, 'similarity'));
+      return (
+        Number.isFinite(sim) &&
+        sim >= ENTITY_MATCH_CANDIDATE_FLOOR &&
+        sim <= 1 &&
+        topSim - sim <= 0.02
+      );
+    });
     if (tied.length < 2) return rows;
     const counts = new Map<string, number>();
     for (const row of tied) {
       const id = sanitizeMatcherEntityId(ownProp(row, idKey), 128);
+      if (!id) return rows;
       const selectBuilder = this.callChainMethod(
         this.callSupabaseFrom('products'),
         'select',
@@ -1254,7 +1400,7 @@ export class EntityMatcher {
       const raw = await this.callChainMethod(selectBuilder, 'eq', listingColumn, id);
       const { error } = this.readSupabaseResponse(raw);
       const count = isPlainRecord(raw) ? ownProp(raw, 'count') : undefined;
-      if (error || typeof count !== 'number' || !Number.isFinite(count)) {
+      if (error || typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
         logger.warn(
           'entity_match.tier2_listing_count_unavailable',
           `Could not count the listings of ${idKey} ${id}${errorDetail(error)}: the trigram rank decides.`,
@@ -1262,7 +1408,7 @@ export class EntityMatcher {
         );
         return rows;
       }
-      counts.set(id, count);
+      counts.set(id, normalizeZero(count));
     }
     const countOf = (row: Record<string, unknown>) =>
       counts.get(sanitizeMatcherEntityId(ownProp(row, idKey), 128)) ?? 0;
@@ -1526,10 +1672,7 @@ export class EntityMatcher {
     const rawModelKey = ownProp(candidate, 'model_key');
     const safeModelKey =
       typeof rawModelKey === 'string'
-        ? rawModelKey
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .slice(0, 200)
+        ? sliceWellFormedUtf16(rawModelKey.replace(/\p{Cc}+/gu, '').trim(), 200).trim()
         : '';
     if (!safeModelKey) {
       throw new Error('[EntityMatcher] candidate.model_key must be a non-empty string');
@@ -1544,11 +1687,15 @@ export class EntityMatcher {
     const safeCategoryId = sanitizeMatcherEntityId(categoryId, 128) || undefined;
     const safeRawTitle =
       typeof rawTitle === 'string'
-        ? rawTitle
-            .replace(/\p{Cc}+/gu, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 500)
+        ? sliceWellFormedUtf16(
+            toWellFormedUtf16(
+              rawTitle.length > 2000 ? sliceWellFormedUtf16(rawTitle, 2000) : rawTitle
+            )
+              .replace(/\p{Cc}+/gu, ' ')
+              .replace(/\s+/g, ' ')
+              .trim(),
+            500
+          ).trim()
         : undefined;
     const safeCandidate = copySafePlainRecord(candidate) as unknown as NormalizedProductCandidate;
     safeCandidate.model_key = safeModelKey;
@@ -1653,10 +1800,7 @@ export class EntityMatcher {
     const rawSlug = ownProp(candidate, 'slug');
     const safeSlug =
       (typeof rawSlug === 'string'
-        ? rawSlug
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .slice(0, 300)
+        ? sliceWellFormedUtf16(rawSlug.replace(/\p{Cc}+/gu, '').trim(), 300).trim()
         : '') ||
       safeModelKey
         .replace(/[^a-z0-9-]+/gi, '-')
@@ -1673,10 +1817,7 @@ export class EntityMatcher {
     const rawMetadata = ownProp(candidate, 'metadata');
     const safeCandidateModelKey =
       (typeof rawCandidateModelKey === 'string'
-        ? rawCandidateModelKey
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .slice(0, 200)
+        ? sliceWellFormedUtf16(rawCandidateModelKey.replace(/\p{Cc}+/gu, '').trim(), 200).trim()
         : '') || safeModelKey;
     // Only the spec fields the category has: no screen or RAM on earbuds, no
     // 5G on a watch (DOS/Rate#1142).
@@ -1686,24 +1827,16 @@ export class EntityMatcher {
         category_id: safeCategoryId || null,
         brand:
           (typeof rawBrand === 'string'
-            ? rawBrand
-                .replace(/\p{Cc}+/gu, ' ')
-                .trim()
-                .slice(0, 100)
+            ? sliceWellFormedUtf16(rawBrand.replace(/\p{Cc}+/gu, ' ').trim(), 100).trim()
             : '') || 'Unknown',
         model:
           (typeof rawModel === 'string'
-            ? rawModel
-                .replace(/\p{Cc}+/gu, ' ')
-                .trim()
-                .slice(0, 200)
+            ? sliceWellFormedUtf16(rawModel.replace(/\p{Cc}+/gu, ' ').trim(), 200).trim()
             : '') || 'Unknown',
         variant_name:
           typeof rawVariantName === 'string'
-            ? rawVariantName
-                .replace(/\p{Cc}+/gu, ' ')
-                .trim()
-                .slice(0, 200) || null
+            ? sliceWellFormedUtf16(rawVariantName.replace(/\p{Cc}+/gu, ' ').trim(), 200).trim() ||
+              null
             : null,
         ...(toValidExplicitSortOrder(ownProp(candidate, 'sort_order')) !== null
           ? { sort_order: toValidExplicitSortOrder(ownProp(candidate, 'sort_order')) }
@@ -1711,18 +1844,12 @@ export class EntityMatcher {
         model_key: safeCandidateModelKey,
         name:
           (typeof rawName === 'string'
-            ? rawName
-                .replace(/\p{Cc}+/gu, ' ')
-                .trim()
-                .slice(0, 300)
+            ? sliceWellFormedUtf16(rawName.replace(/\p{Cc}+/gu, ' ').trim(), 300).trim()
             : '') || safeModelKey,
         slug: safeSlug,
         description:
           typeof rawDescription === 'string'
-            ? rawDescription
-                .replace(/\p{Cc}+/gu, ' ')
-                .trim()
-                .slice(0, 10_000)
+            ? sliceWellFormedUtf16(rawDescription.replace(/\p{Cc}+/gu, ' ').trim(), 10_000).trim()
             : '',
         ram_gb: toBoundedPositiveInt(ownProp(candidate, 'ram_gb'), MAX_RAM_GB),
         storage_gb: toBoundedPositiveInt(ownProp(candidate, 'storage_gb'), MAX_STORAGE_GB),
@@ -1774,7 +1901,7 @@ export class EntityMatcher {
         .update(safeCandidateModelKey)
         .digest('hex')
         .slice(0, 8);
-      const fallbackSlug = `${safeSlug.slice(0, 170)}-${slugSuffix}`;
+      const fallbackSlug = `${sliceWellFormedUtf16(safeSlug, 170)}-${slugSuffix}`;
       const retryFrom = this.callSupabaseFrom('master_products');
       const retryUpsert = this.callChainMethod(
         retryFrom,
@@ -1924,31 +2051,21 @@ export class EntityMatcher {
 
     const safeRowBrand =
       typeof rawRowBrandVal === 'string'
-        ? rawRowBrandVal
-            .replace(/\p{Cc}+/gu, ' ')
-            .trim()
-            .slice(0, 100) || 'Unknown'
+        ? sliceWellFormedUtf16(rawRowBrandVal.replace(/\p{Cc}+/gu, ' ').trim(), 100).trim() ||
+          'Unknown'
         : 'Unknown';
     const safeRowModel =
       typeof rawRowModelVal === 'string'
-        ? rawRowModelVal
-            .replace(/\p{Cc}+/gu, ' ')
-            .trim()
-            .slice(0, 200) || 'Unknown'
+        ? sliceWellFormedUtf16(rawRowModelVal.replace(/\p{Cc}+/gu, ' ').trim(), 200).trim() ||
+          'Unknown'
         : 'Unknown';
     const safeRowName =
       typeof rawRowNameVal === 'string'
-        ? rawRowNameVal
-            .replace(/\p{Cc}+/gu, ' ')
-            .trim()
-            .slice(0, 300)
+        ? sliceWellFormedUtf16(rawRowNameVal.replace(/\p{Cc}+/gu, ' ').trim(), 300).trim()
         : undefined;
     const safeRowDescription =
       typeof rawRowDescVal === 'string'
-        ? rawRowDescVal
-            .replace(/\p{Cc}+/gu, ' ')
-            .trim()
-            .slice(0, 4_000)
+        ? sliceWellFormedUtf16(rawRowDescVal.replace(/\p{Cc}+/gu, ' ').trim(), 4_000).trim()
         : undefined;
 
     const inferredCategorySlug =
