@@ -72,6 +72,9 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
+const MAX_NUMERIC_RAW_LEN = 64;
+const MAX_WATCHLIST_VARIANTS = 500;
+
 function parsePositiveNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) return null;
@@ -79,6 +82,7 @@ function parsePositiveNumber(raw: unknown): number | null {
     return normalized > 0 ? normalized : null;
   }
   if (typeof raw === 'string') {
+    if (raw.length > MAX_NUMERIC_RAW_LEN) return null;
     const trimmed = sanitizeLoneSurrogates(raw).trim();
     if (!DECIMAL_NUMBER_RE.test(trimmed)) return null;
     const parsed = Number(trimmed);
@@ -108,7 +112,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
 
 function forEachOwnArrayItem(
   raw: unknown,
-  visitor: (item: unknown) => void
+  visitor: (item: unknown) => boolean | void
 ): void {
   if (!safeIsArray(raw)) return;
   const length = safeArrayLength(raw);
@@ -129,7 +133,7 @@ function forEachOwnArrayItem(
     } catch {
       continue;
     }
-    visitor(item);
+    if (visitor(item) === false) break;
   }
 }
 
@@ -196,6 +200,7 @@ export function watchlistSizeChoices(
       typeof rawName === 'string' ? sanitizeLoneSurrogates(rawName) : '';
     const price = parsePositiveNumber(ownProp(raw, 'min_price'));
     appendItem(out, createChoice(slug, cleanName || slug, label, price ?? 0));
+    if (out.length >= MAX_WATCHLIST_VARIANTS) return false;
   });
 
   return out;

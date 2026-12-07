@@ -30,6 +30,8 @@ const WHITESPACE_RUN_GLOBAL_RE = /\s+/g;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 
 const GENERIC_VARIANT_NAME_RE = /^(?:standard|default|tiêu chuẩn|mặc định)$/i;
+const MAX_VARIANT_NAME_RAW_LEN = 512;
+const MAX_LOCALE_INPUT_LEN = 128;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -74,7 +76,12 @@ function sanitizeLoneSurrogates(value: string): string {
 }
 
 function safeLocaleInput(locale: unknown): string | undefined {
-  return typeof locale === 'string' ? locale : undefined;
+  if (typeof locale !== 'string') return undefined;
+  const bounded =
+    locale.length > MAX_LOCALE_INPUT_LEN
+      ? locale.slice(0, MAX_LOCALE_INPUT_LEN)
+      : locale;
+  return sanitizeLoneSurrogates(bounded);
 }
 
 /**
@@ -86,7 +93,11 @@ export function resolveDisplayVariantName(
   variantName: string | null | undefined
 ): string | null {
   if (typeof variantName !== 'string') return null;
-  const trimmed = sanitizeLoneSurrogates(variantName)
+  const bounded =
+    variantName.length > MAX_VARIANT_NAME_RAW_LEN
+      ? variantName.slice(0, MAX_VARIANT_NAME_RAW_LEN)
+      : variantName;
+  const trimmed = sanitizeLoneSurrogates(bounded)
     .normalize('NFC')
     .replace(WHITESPACE_CONTROL_CHAR_RE, ' ')
     .replace(COPY_CONTROL_CHAR_RE, '')
@@ -184,10 +195,12 @@ function offerCountString(value: unknown): string | null {
 
 function safeLabelText(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
-  const cleaned = sanitizeLoneSurrogates(value)
+  const rawLimit = maxLen * 4;
+  const bounded = value.length > rawLimit ? value.slice(0, rawLimit) : value;
+  const cleaned = sanitizeLoneSurrogates(bounded)
     .replace(COPY_CONTROL_CHAR_RE, '')
     .trim();
-  const sliced = cleaned.slice(0, maxLen);
+  const sliced = cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
   return sanitizeLoneSurrogates(sliced);
 }
 

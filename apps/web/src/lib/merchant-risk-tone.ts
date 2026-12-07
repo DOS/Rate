@@ -9,6 +9,7 @@ const MERCHANT_RISK_CLEAN_BELOW = 20;
 const MERCHANT_RISK_ALERT_FROM = 50;
 
 const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const MAX_SCORE_RAW_LEN = 128;
 
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
@@ -18,7 +19,7 @@ function parseRiskScore(score: unknown): number | null {
   if (typeof score === 'number') {
     return Number.isFinite(score) ? normalizeZero(score) : null;
   }
-  if (typeof score !== 'string') {
+  if (typeof score !== 'string' || score.length > MAX_SCORE_RAW_LEN) {
     return null;
   }
   const trimmed = score.trim();

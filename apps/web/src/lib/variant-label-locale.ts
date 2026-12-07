@@ -25,6 +25,8 @@ const FIXED: ReadonlyMap<string, readonly [string, string]> = new Map([
 
 const BEDROOMS_RE = /^căn hộ (\d{1,2}) phòng ngủ$/i;
 
+const MAX_LOCALE_INPUT_LEN = 128;
+
 export function localizeVariantLabel(
   label: string,
   locale?: string | null
@@ -32,10 +34,19 @@ export function localizeVariantLabel(
   if (typeof label !== 'string') return '';
   const cleanLabel = sanitizeLoneSurrogates(label);
   const safeLocale =
-    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : undefined;
+    typeof locale === 'string'
+      ? sanitizeLoneSurrogates(
+          locale.length > MAX_LOCALE_INPUT_LEN
+            ? locale.slice(0, MAX_LOCALE_INPUT_LEN)
+            : locale
+        )
+      : undefined;
   const loc = toFormatLocale(safeLocale);
   if (loc === 'vi') return cleanLabel;
-  const text = cleanLabel.trim().replace(WHITESPACE_RUN_RE, ' ');
+  const text = cleanLabel
+    .normalize('NFC')
+    .trim()
+    .replace(WHITESPACE_RUN_RE, ' ');
   const tenor = localizeBankTenorLabel(text, loc);
   if (tenor) return tenor;
   const fixed = FIXED.get(text.toLowerCase());

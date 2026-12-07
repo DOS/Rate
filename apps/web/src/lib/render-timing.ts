@@ -27,11 +27,26 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
+function truncateUtf16Safe(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  const cut =
+    maxLength > 0 &&
+    value.charCodeAt(maxLength - 1) >= 0xd800 &&
+    value.charCodeAt(maxLength - 1) <= 0xdbff
+      ? maxLength - 1
+      : maxLength;
+  return value.slice(0, cut);
+}
+
 function sanitizeLabel(value: unknown, maxLength = MAX_LABEL_LENGTH): string {
   if (typeof value !== 'string') return '';
-  return sanitizeLoneSurrogates(value.replace(CONTROL_CHARS_GLOBAL_RE, ''))
-    .trim()
-    .slice(0, maxLength);
+  const rawLimit = maxLength * 4;
+  const bounded =
+    value.length > rawLimit ? truncateUtf16Safe(value, rawLimit) : value;
+  const cleaned = sanitizeLoneSurrogates(
+    bounded.replace(CONTROL_CHARS_GLOBAL_RE, '')
+  ).trim();
+  return truncateUtf16Safe(cleaned, maxLength);
 }
 
 function sanitizeStepName(name: unknown): string | null {
