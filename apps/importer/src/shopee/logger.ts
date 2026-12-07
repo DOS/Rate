@@ -21,13 +21,53 @@ const UNSAFE_OBJECT_KEYS = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
+const toWellFormedUtf16 = (value: string): string =>
+  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (value as string & { toWellFormed(): string }).toWellFormed()
+    : value;
+
+function sliceUtf16WellFormed(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function normalizeFiniteNumber(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function defineSafeProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.enumerable = true;
+  desc.writable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
 function isUnsafeObjectKey(key: unknown): boolean {
   if (typeof key !== 'string') return true;
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -39,7 +79,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function hasOwnSafe(obj: unknown, key: string): boolean {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return false;
   }
   try {
@@ -50,7 +90,7 @@ function hasOwnSafe(obj: unknown, key: string): boolean {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -63,27 +103,40 @@ function ownProp(obj: unknown, key: string): unknown {
 }
 
 function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
-  if (!Array.isArray(value)) return [];
-  let rawLength = 0;
-  try {
-    rawLength = value.length;
-  } catch {
-    return [];
-  }
+  if (!safeIsArray(value)) return [];
   const safeMax =
     typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
       ? Math.min(Math.floor(maxItems), MAX_DENSE_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isFinite(rawLength) && rawLength > 0
-      ? Math.min(Math.floor(rawLength), safeMax)
-      : 0;
+  if (safeMax === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  let isSorted = true;
+  let prevIdx = -1;
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!;
+    if (!/^(?:0|[1-9]\d{0,9})$/.test(k)) continue;
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= 0xffffffff) continue;
+    if (idx < prevIdx) isSorted = false;
+    prevIdx = idx;
+    indices.push(idx);
+    if (isSorted && indices.length >= safeMax) break;
+  }
+  if (!isSorted) {
+    indices.sort((a, b) => a - b);
+  }
+  const limit = Math.min(indices.length, safeMax);
   const out: unknown[] = [];
   for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i]!;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i]);
-      }
+      out.push(value[idx]);
     } catch {
       // Skip elements whose index getter or Proxy trap throws.
     }
@@ -130,10 +183,7 @@ export function sanitizeImporterIdentifier(value: unknown, maxLen = 128): string
     typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen >= 1
       ? Math.min(Math.floor(maxLen), 256)
       : 128;
-  const cleaned = value
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, safeMaxLen);
+  const cleaned = sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, '').trim(), safeMaxLen).trimEnd();
   if (
     !cleaned ||
     /^0+$/.test(cleaned) ||
@@ -148,10 +198,7 @@ export function sanitizeImporterIdentifier(value: unknown, maxLen = 128): string
 
 function sanitizeImporterMetaKey(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, maxLen);
+  return sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, '').trim(), maxLen).trimEnd();
 }
 
 function canonicalizeParamValue(
@@ -160,12 +207,12 @@ function canonicalizeParamValue(
   seen: WeakSet<object> = new WeakSet<object>()
 ): unknown {
   if (value === null || value === undefined || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'number') return normalizeFiniteNumber(value);
   if (typeof value === 'bigint') return value.toString();
-  if (typeof value === 'string') return value.slice(0, 1000);
+  if (typeof value === 'string') return sliceUtf16WellFormed(value, 1000);
   if (typeof value !== 'object') {
     try {
-      return String(value).slice(0, 200);
+      return sliceUtf16WellFormed(String(value), 200);
     } catch {
       return '';
     }
@@ -174,7 +221,7 @@ function canonicalizeParamValue(
   if (depth > 8) return '[MaxDepth]';
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
+    if (safeIsArray(value)) {
       return denseArrayElements(value, 100).map(item =>
         canonicalizeParamValue(item, depth + 1, seen)
       );
@@ -198,10 +245,13 @@ function canonicalizeParamValue(
       return [];
     }
     return keys
-      .filter(k => !isUnsafeObjectKey(k) && !isUnsafeObjectKey(k.slice(0, 128)))
+      .filter(k => !isUnsafeObjectKey(k) && !isUnsafeObjectKey(sliceUtf16WellFormed(k, 128)))
       .sort()
       .slice(0, 100)
-      .map(k => [k.slice(0, 128), canonicalizeParamValue(ownProp(value, k), depth + 1, seen)]);
+      .map(k => [
+        sliceUtf16WellFormed(k, 128),
+        canonicalizeParamValue(ownProp(value, k), depth + 1, seen),
+      ]);
   } finally {
     seen.delete(value);
   }
@@ -242,18 +292,21 @@ export const MAX_LOG_META_KEYS = 60;
  */
 export function errorDetail(err: unknown): string {
   if (!err) return ': no row returned';
-  if (typeof err !== 'object' || Array.isArray(err)) return ': unknown error';
+  if (typeof err !== 'object' || safeIsArray(err)) return ': unknown error';
   const isErr = isInstanceOf(err, Error);
   const rawMessage =
     ownProp(err, 'message') ?? (isErr ? safeErrorProtoProp(err as Error, 'message') : undefined);
   const rawCode =
     ownProp(err, 'code') ?? (isErr ? safeErrorProtoProp(err as Error, 'code') : undefined);
-  const message = typeof rawMessage === 'string' ? rawMessage : 'unknown error';
+  const message =
+    typeof rawMessage === 'string'
+      ? sliceUtf16WellFormed(rawMessage, MAX_LOG_STRING_LENGTH)
+      : 'unknown error';
   const code =
     typeof rawCode === 'string' && rawCode.length > 0
-      ? rawCode
+      ? sliceUtf16WellFormed(rawCode, 128)
       : typeof rawCode === 'number' && Number.isFinite(rawCode)
-        ? String(rawCode)
+        ? String(Object.is(rawCode, -0) ? 0 : rawCode)
         : '';
   return `: ${message}${code ? ` (code ${code})` : ''}`;
 }
@@ -294,23 +347,8 @@ export function computeRetryDelayMs(
       ? Math.max(0, Math.min(0.999999999, rawRand))
       : 0.5;
   const jitter = Math.floor(clampedRand * (exp - half + 1));
-  return Math.min(safeMaxDelayMs, half + jitter);
-}
-
-const toWellFormedUtf16 = (value: string): string =>
-  (value as string & { toWellFormed(): string }).toWellFormed();
-
-function sliceUtf16WellFormed(value: string, maxUnits: number): string {
-  if (value.length <= maxUnits) return toWellFormedUtf16(value);
-  let end = maxUnits;
-  if (end > 0) {
-    const prev = value.charCodeAt(end - 1);
-    const next = value.charCodeAt(end);
-    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-      end -= 1;
-    }
-  }
-  return toWellFormedUtf16(value.slice(0, end));
+  const delay = Math.min(safeMaxDelayMs, half + jitter);
+  return Object.is(delay, -0) ? 0 : delay;
 }
 
 /**
@@ -351,17 +389,21 @@ export function sanitizeAiGeneratedText(raw: unknown, maxLen = 400): string {
 export function redactSensitiveString(raw: unknown): string {
   if (typeof raw !== 'string' || !raw) return '';
   const maxScanLen = MAX_LOG_STRING_LENGTH + 512;
-  const bounded = raw.length > maxScanLen ? raw.slice(0, maxScanLen) : raw;
+  const bounded = sliceUtf16WellFormed(raw, maxScanLen);
   const redacted = bounded
-    // Proxy credentials in URLs: http://user:pass@host -> http://u***:p***@host
-    .replace(/(\bhttps?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1u***:p***@')
+    // Proxy / connection credentials in URLs: http://user:pass@host -> http://u***:p***@host
+    .replace(
+      /(\b(?:https?|wss?|socks[45]h?|postgres(?:ql)?|redis|amqps?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+      '$1u***:p***@'
+    )
     // Query-parameter secrets: ?api_key=... / &token=... -> ?api_key=[REDACTED]
     .replace(
-      /([?&](?:api_?key|token|secret|password|access_token|service_role_key)=)[^&\s#]+/gi,
+      /([?&](?:api_?key|token|secret|password|access_token|refresh_token|client_secret|auth_token|private_key|service_role_key)=)[^&\s#]+/gi,
       '$1[REDACTED]'
     )
-    // Bearer / eyJ JWT tokens
+    // Bearer / Basic / eyJ JWT tokens
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}/gi, 'Basic [REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
     // API keys (sk-..., sbp_..., sb_secret_..., AIza..., ghp_..., github_pat_...)
     .replace(
@@ -370,9 +412,7 @@ export function redactSensitiveString(raw: unknown): string {
     )
     // Email addresses: alice@example.com -> a***@example.com
     .replace(/\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, '$1***@$2');
-  return redacted.length > MAX_LOG_STRING_LENGTH
-    ? sliceUtf16WellFormed(redacted, MAX_LOG_STRING_LENGTH)
-    : redacted;
+  return sliceUtf16WellFormed(redacted, MAX_LOG_STRING_LENGTH);
 }
 
 const SENSITIVE_META_KEY_RE =
@@ -383,10 +423,12 @@ export function sanitizeLogMeta(
   depth = 0,
   seen: WeakSet<object> = new WeakSet<object>()
 ): unknown {
+  const safeDepth =
+    typeof depth === 'number' && Number.isFinite(depth) && depth >= 0 ? Math.floor(depth) : 0;
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') return redactSensitiveString(value);
   if (typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'number') return normalizeFiniteNumber(value);
   if (typeof value === 'bigint') return value.toString().slice(0, MAX_LOG_STRING_LENGTH);
   if (typeof value === 'symbol') {
     try {
@@ -398,7 +440,7 @@ export function sanitizeLogMeta(
   if (typeof value === 'function') return '[Function]';
   if (typeof value === 'object') {
     if (seen.has(value)) return '[Circular]';
-    if (depth > 4) return '[MaxDepth]';
+    if (safeDepth > 4) return '[MaxDepth]';
     seen.add(value);
     try {
       if (isInstanceOf(value, Error)) {
@@ -410,8 +452,10 @@ export function sanitizeLogMeta(
           message: redactSensitiveString(typeof rawMessage === 'string' ? rawMessage : ''),
         };
       }
-      if (Array.isArray(value)) {
-        return denseArrayElements(value, 50).map(item => sanitizeLogMeta(item, depth + 1, seen));
+      if (safeIsArray(value)) {
+        return denseArrayElements(value, 50).map(item =>
+          sanitizeLogMeta(item, safeDepth + 1, seen)
+        );
       }
       if (isInstanceOf(value, Date)) {
         try {
@@ -446,9 +490,9 @@ export function sanitizeLogMeta(
         if (count >= MAX_LOG_META_KEYS) break;
         count += 1;
         if (SENSITIVE_META_KEY_RE.test(safeKey)) {
-          out[safeKey] = '[REDACTED]';
+          defineSafeProp(out, safeKey, '[REDACTED]');
         } else {
-          out[safeKey] = sanitizeLogMeta(ownProp(value, k), depth + 1, seen);
+          defineSafeProp(out, safeKey, sanitizeLogMeta(ownProp(value, k), safeDepth + 1, seen));
         }
       }
       return out;
@@ -483,11 +527,13 @@ export interface ImporterLogEntry {
 
 function cleanLogField(val: unknown, fallback = ''): string {
   if (typeof val !== 'string') return fallback;
-  const cleaned = val
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 120);
+  const cleaned = sliceUtf16WellFormed(
+    val
+      .replace(/\p{Cc}+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    120
+  ).trimEnd();
   if (
     !cleaned ||
     /^0+$/.test(cleaned) ||

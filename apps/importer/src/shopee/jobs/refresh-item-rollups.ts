@@ -40,13 +40,51 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
+const toWellFormedUtf16 = (value: string): string =>
+  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (value as string & { toWellFormed(): string }).toWellFormed()
+    : value;
+
+function sliceUtf16WellFormed(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  return value !== toWellFormedUtf16(value);
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
 function isUnsafeObjectKey(key: unknown): boolean {
   if (typeof key !== 'string') return true;
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -65,7 +103,7 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -90,7 +128,7 @@ function readOwnString(obj: unknown, key: string): string | null {
 function readOwnNonEmptyId(obj: unknown, key: string): string | null {
   const value = ownProp(obj, key);
   if (typeof value !== 'string') return null;
-  if (!value || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+  if (!value || /\p{Cc}/u.test(value) || hasLoneSurrogate(value) || isUnsafeObjectKey(value)) {
     return null;
   }
   return value;
@@ -107,7 +145,7 @@ function denseArrayElements<T = unknown>(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -123,18 +161,37 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (safeMax === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  let isSorted = true;
+  let prevIdx = -1;
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!;
+    if (!/^(?:0|[1-9]\d{0,9})$/.test(k)) continue;
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= 0xffffffff) continue;
+    if (idx < prevIdx) isSorted = false;
+    prevIdx = idx;
+    indices.push(idx);
+    if (isSorted && indices.length >= safeMax) break;
+  }
+  if (!isSorted) {
+    indices.sort((a, b) => a - b);
+  }
+  const limit = Math.min(indices.length, safeMax);
   const out: T[] = [];
   for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i]!;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
-      }
+      out.push(value[idx] as T);
     } catch {
-      // Skip elements whose index getter throws.
+      // Skip elements whose index getter or Proxy trap throws.
     }
   }
   return out;
@@ -147,7 +204,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -179,13 +236,20 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
 }
 
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (safeInstanceOfPromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
   if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        Object.getPrototypeOf(value);
+      } catch {
+        return null;
+      }
+    }
     return value;
   }
   return await new Promise<unknown>((resolve, reject) => {
@@ -197,21 +261,15 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (rawError === undefined || rawError === null || rawError === false) return null;
   if (rawError === OWN_PROP_THREW) return 'unknown error';
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = sliceUtf16WellFormed(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500).trimEnd();
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = sliceUtf16WellFormed(msg.replace(/\p{Cc}+/gu, ' ').trim(), 500).trimEnd();
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -221,7 +279,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -253,7 +311,8 @@ export interface ItemRollupRepairResult {
 
 const num = (v: unknown): number => {
   if (typeof v === 'number') {
-    return Number.isFinite(v) ? v : 0;
+    if (!Number.isFinite(v)) return 0;
+    return Object.is(v, -0) ? 0 : v;
   }
   if (typeof v === 'string') {
     if (/\p{Cc}/u.test(v)) return 0;
@@ -262,13 +321,14 @@ const num = (v: unknown): number => {
       return 0;
     }
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : 0;
+    if (!Number.isFinite(parsed)) return 0;
+    return Object.is(parsed, -0) ? 0 : parsed;
   }
   return 0;
 };
 
 export function parseItemRollupArgs(argv: readonly string[]): ItemRollupRepairArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -281,21 +341,44 @@ export function parseItemRollupArgs(argv: readonly string[]): ItemRollupRepairAr
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
 
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(argv);
+  } catch {
+    throw new Error('CLI argument could not be read.');
+  }
+  const indices: number[] = [];
+  let isSorted = true;
+  let prevIdx = -1;
+  for (let i = 0; i < ownNames.length; i += 1) {
+    const name = ownNames[i]!;
+    if (!/^(?:0|[1-9]\d{0,9})$/.test(name)) continue;
+    const idx = Number(name);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= rawLength) continue;
+    if (idx < prevIdx) isSorted = false;
+    prevIdx = idx;
+    indices.push(idx);
+  }
+  if (indices.length !== rawLength) {
+    throw new Error('CLI arguments must not contain sparse holes.');
+  }
+  if (!isSorted) {
+    indices.sort((a, b) => a - b);
+  }
+
   const args: string[] = [];
-  for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
-      throw new Error('CLI arguments must not contain sparse holes.');
-    }
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
     let item: unknown;
     try {
-      item = argv[i];
+      item = argv[idx];
     } catch {
       throw new Error('CLI argument could not be read.');
     }
     if (typeof item !== 'string') {
       throw new Error('CLI argument must be a string.');
     }
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
     args.push(item);
@@ -433,7 +516,8 @@ export async function findStaleItemRollups(
       stored.variants !== expected.variants
     ) {
       const rawSlug = readOwnString(item, 'slug');
-      const slug = rawSlug !== null ? rawSlug.replace(/\p{Cc}+/gu, ' ') : '';
+      const slug =
+        rawSlug !== null ? sliceUtf16WellFormed(rawSlug.replace(/\p{Cc}+/gu, ' '), 500) : '';
       stale.push({ id, slug, stored, expected });
     }
   }
@@ -460,7 +544,7 @@ export async function repairItemRollupsWith(
     if (typeof rawExpect !== 'number' || !Number.isSafeInteger(rawExpect) || rawExpect < 0) {
       throw new Error('repairItemRollupsWith requires args.expect to be a whole number');
     }
-    expectVal = rawExpect;
+    expectVal = Object.is(rawExpect, -0) ? 0 : rawExpect;
   }
 
   const { scanned, stale } = await findStaleItemRollups(supabase);
@@ -518,7 +602,7 @@ async function createRateSupabaseClientFromEnv(
 
 const entryArg =
   typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
+  safeIsArray(process.argv) &&
   Object.prototype.hasOwnProperty.call(process.argv, 1)
     ? process.argv[1]
     : undefined;
@@ -531,7 +615,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const rawArgv = Array.isArray(process.argv) ? process.argv : [];
+    const rawArgv = safeIsArray(process.argv) ? process.argv : [];
     const args = parseItemRollupArgs(rawArgv.slice(2));
     await repairItemRollupsWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {

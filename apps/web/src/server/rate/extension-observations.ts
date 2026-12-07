@@ -29,24 +29,68 @@ const BASE_HEADERS: Record<string, string> = {
   Vary: 'Origin',
 };
 
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+]);
 const SAFE_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 const MAX_SAFE_COPY_DEPTH = 6;
 const MAX_SAFE_ARRAY_LENGTH = 10_000;
+const MAX_SAFE_OBJECT_KEYS = 500;
+const MAX_HEADER_VALUE_LENGTH = 2_048;
+const MAX_PROTO_CHAIN_HOPS = 16;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
-function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+function safeIsInstanceOf<T>(
+  value: unknown,
+  ctor: abstract new (...args: never[]) => T
+): value is T {
+  try {
+    return value instanceof ctor;
+  } catch {
+    return false;
+  }
+}
+
+function safeHasOwn(target: object, key: PropertyKey): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(target, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeObjectKeys(target: object): string[] {
+  try {
+    return Object.keys(target);
+  } catch {
+    return [];
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function isUnsafeObjectKey(key: string): boolean {
@@ -55,17 +99,91 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function tryReadOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) return { ok: false };
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      return { ok: false };
+    }
+    return { ok: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function ownProp(record: Record<string, unknown>, key: string): unknown {
+  const read = tryReadOwnProp(record, key);
+  return read.ok ? read.value : undefined;
+}
+
+function hasLoneSurrogate(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeLoneSurrogates(str: string): string {
+  if (!hasLoneSurrogate(str)) return str;
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop lone low surrogate.
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function truncateUtf16Safe(str: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const lastCode = str.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
 }
 
 function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
-  const limit = Math.min(value.length, MAX_SAFE_ARRAY_LENGTH);
+  if (!safeIsArray(value)) return [];
+  const keys = safeObjectKeys(value);
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (
+    let i = 0;
+    i < keys.length && out.length < MAX_SAFE_ARRAY_LENGTH;
+    i += 1
+  ) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 0xffff_fffe) continue;
+    try {
+      out.push(value[idx]);
+    } catch {
+      // Skip throwing element getters or revoked proxies.
     }
   }
   return out;
@@ -78,9 +196,11 @@ function copySafeOwnValue(
 ): unknown {
   if (depth > MAX_SAFE_COPY_DEPTH) return undefined;
   if (value === null || value === undefined) return value;
-  if (typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return sanitizeLoneSurrogates(value);
+  if (typeof value === 'boolean') return value;
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
+    if (!Number.isFinite(value)) return null;
+    return value === 0 ? 0 : value;
   }
   if (typeof value !== 'object') {
     return undefined;
@@ -90,7 +210,7 @@ function copySafeOwnValue(
   }
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
+    if (safeIsArray(value)) {
       const out: unknown[] = [];
       for (const item of denseArrayElements(value)) {
         const copied = copySafeOwnValue(item, depth + 1, seen);
@@ -102,9 +222,17 @@ function copySafeOwnValue(
     }
     if (isPlainRecord(value)) {
       const entries = new Map<string, unknown>();
-      for (const key of Object.keys(value)) {
+      const keys = safeObjectKeys(value);
+      for (
+        let i = 0;
+        i < keys.length && entries.size < MAX_SAFE_OBJECT_KEYS;
+        i += 1
+      ) {
+        const key = keys[i]!;
         if (isUnsafeObjectKey(key)) continue;
-        const copied = copySafeOwnValue(ownProp(value, key), depth + 1, seen);
+        const read = tryReadOwnProp(value, key);
+        if (!read.ok) continue;
+        const copied = copySafeOwnValue(read.value, depth + 1, seen);
         if (copied !== undefined) {
           entries.set(key, copied);
         }
@@ -128,23 +256,33 @@ function readEnvString(key: string): string | undefined {
   if (typeof process === 'undefined' || process === null) {
     return undefined;
   }
-  const env: unknown = process.env;
-  if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+  try {
+    const env: unknown = process.env;
+    if (typeof env !== 'object' || env === null || safeIsArray(env)) {
+      return undefined;
+    }
+    if (!safeHasOwn(env, key)) {
+      return undefined;
+    }
+    const value = (env as Record<string, unknown>)[key];
+    return typeof value === 'string' ? value : undefined;
+  } catch {
     return undefined;
   }
-  if (!Object.prototype.hasOwnProperty.call(env, key)) {
-    return undefined;
-  }
-  const value = (env as Record<string, unknown>)[key];
-  return typeof value === 'string' ? value : undefined;
 }
 
 function readRequestHeader(request: unknown, headerName: string): string {
-  if (request instanceof Request) {
-    const headers: unknown = request.headers;
-    if (headers instanceof Headers) {
-      const value = headers.get(headerName);
-      return typeof value === 'string' ? value : '';
+  if (safeIsInstanceOf(request, Request)) {
+    try {
+      const headers: unknown = request.headers;
+      if (safeIsInstanceOf(headers, Headers)) {
+        const value = headers.get(headerName);
+        return typeof value === 'string'
+          ? truncateUtf16Safe(value, MAX_HEADER_VALUE_LENGTH)
+          : '';
+      }
+    } catch {
+      return '';
     }
     return '';
   }
@@ -152,9 +290,15 @@ function readRequestHeader(request: unknown, headerName: string): string {
     return '';
   }
   const headers = ownProp(request, 'headers');
-  if (headers instanceof Headers) {
-    const value = headers.get(headerName);
-    return typeof value === 'string' ? value : '';
+  if (safeIsInstanceOf(headers, Headers)) {
+    try {
+      const value = headers.get(headerName);
+      return typeof value === 'string'
+        ? truncateUtf16Safe(value, MAX_HEADER_VALUE_LENGTH)
+        : '';
+    } catch {
+      return '';
+    }
   }
   if (!isPlainRecord(headers)) {
     return '';
@@ -163,18 +307,20 @@ function readRequestHeader(request: unknown, headerName: string): string {
   if (typeof getter === 'function') {
     try {
       const value: unknown = getter.call(headers, headerName);
-      return typeof value === 'string' ? value : '';
+      return typeof value === 'string'
+        ? truncateUtf16Safe(value, MAX_HEADER_VALUE_LENGTH)
+        : '';
     } catch {
       return '';
     }
   }
   const targetLower = headerName.toLowerCase();
-  for (const key of Object.keys(headers)) {
+  for (const key of safeObjectKeys(headers)) {
     if (isUnsafeObjectKey(key)) continue;
     if (key.toLowerCase() !== targetLower) continue;
     const value = ownProp(headers, key);
     if (typeof value === 'string') {
-      return value;
+      return truncateUtf16Safe(value, MAX_HEADER_VALUE_LENGTH);
     }
   }
   return '';
@@ -197,18 +343,25 @@ export function observationHeaders(
   const origin = readRequestHeader(request, 'origin').trim();
   if (
     origin &&
+    !hasLoneSurrogate(origin) &&
     !/[\s\p{Cc}]/u.test(origin) &&
     EXTENSION_ORIGIN_RE.test(origin)
   ) {
     entries.set('Access-Control-Allow-Origin', origin);
   }
   if (isPlainRecord(extra)) {
-    for (const key of Object.keys(extra)) {
+    for (const key of safeObjectKeys(extra)) {
       if (isUnsafeObjectKey(key) || !SAFE_HEADER_NAME_RE.test(key)) {
         continue;
       }
       const value = ownProp(extra, key);
-      if (typeof value !== 'string') continue;
+      if (
+        typeof value !== 'string' ||
+        value.length > MAX_HEADER_VALUE_LENGTH ||
+        hasLoneSurrogate(value)
+      ) {
+        continue;
+      }
       if (
         /[\r\n\0]/u.test(value) ||
         /[\p{Cc}]/u.test(value.replaceAll('\t', ''))
@@ -407,29 +560,12 @@ function resolveClientRpcMethod(
 ):
   | ((fn: string, args?: Record<string, unknown>) => PromiseLike<unknown>)
   | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return null;
   }
-  if (Object.prototype.hasOwnProperty.call(value, 'rpc')) {
-    const candidate = (value as Record<string, unknown>).rpc;
-    return typeof candidate === 'function'
-      ? (candidate as (
-          fn: string,
-          args?: Record<string, unknown>
-        ) => PromiseLike<unknown>)
-      : null;
-  }
-  let cur: object | null = Object.getPrototypeOf(value);
-  while (cur && cur !== Object.prototype) {
-    const hasClassConstructor =
-      Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
-      typeof (cur as Record<string, unknown>).constructor === 'function' &&
-      (cur as Record<string, unknown>).constructor !== Object;
-    if (
-      hasClassConstructor &&
-      Object.prototype.hasOwnProperty.call(cur, 'rpc')
-    ) {
-      const candidate = (cur as Record<string, unknown>).rpc;
+  try {
+    if (safeHasOwn(value, 'rpc')) {
+      const candidate = (value as Record<string, unknown>).rpc;
       return typeof candidate === 'function'
         ? (candidate as (
             fn: string,
@@ -437,48 +573,71 @@ function resolveClientRpcMethod(
           ) => PromiseLike<unknown>)
         : null;
     }
-    cur = Object.getPrototypeOf(cur);
+    let cur: object | null = Object.getPrototypeOf(value);
+    let hops = 0;
+    while (cur && cur !== Object.prototype && hops < MAX_PROTO_CHAIN_HOPS) {
+      hops += 1;
+      const hasClassConstructor =
+        safeHasOwn(cur, 'constructor') &&
+        typeof (cur as Record<string, unknown>).constructor === 'function' &&
+        (cur as Record<string, unknown>).constructor !== Object;
+      if (hasClassConstructor && safeHasOwn(cur, 'rpc')) {
+        const candidate = (cur as Record<string, unknown>).rpc;
+        return typeof candidate === 'function'
+          ? (candidate as (
+              fn: string,
+              args?: Record<string, unknown>
+            ) => PromiseLike<unknown>)
+          : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return null;
   }
   return null;
 }
 
 function extractSafeRpcError(rawError: unknown): ObservationRpcError | null {
-  if (!isPlainRecord(rawError) && !(rawError instanceof Error)) {
+  if (!isPlainRecord(rawError) && !safeIsInstanceOf(rawError, Error)) {
     return null;
   }
   const source = rawError as unknown as Record<string, unknown>;
   const out: ObservationRpcError = {};
   const rawCode = ownProp(source, 'code');
   if (typeof rawCode === 'string') {
-    const cleanCode = rawCode
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .slice(0, 64);
+    const cleanCode = truncateUtf16Safe(
+      sanitizeLoneSurrogates(rawCode.replace(/\p{Cc}+/gu, '')).trim(),
+      64
+    );
     if (cleanCode) out.code = cleanCode;
   }
   const rawMessage = ownProp(source, 'message');
   if (typeof rawMessage === 'string') {
-    const cleanMessage = rawMessage
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleanMessage = truncateUtf16Safe(
+      sanitizeLoneSurrogates(rawMessage.replace(/\p{Cc}+/gu, ' ')).trim(),
+      500
+    );
     if (cleanMessage) out.message = cleanMessage;
   }
   const rawDetails = ownProp(source, 'details');
   if (typeof rawDetails === 'string') {
-    out.details = rawDetails.slice(0, 256);
+    out.details = truncateUtf16Safe(sanitizeLoneSurrogates(rawDetails), 256);
   }
   const rawHint = ownProp(source, 'hint');
   if (typeof rawHint === 'string') {
-    const cleanHint = rawHint
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 256);
+    const cleanHint = truncateUtf16Safe(
+      sanitizeLoneSurrogates(rawHint.replace(/\p{Cc}+/gu, ' ')).trim(),
+      256
+    );
     if (cleanHint) out.hint = cleanHint;
   }
   const rawStatus = ownProp(source, 'status');
   if (typeof rawStatus === 'number' && Number.isFinite(rawStatus)) {
-    out.status = Math.trunc(rawStatus);
+    const truncated = Math.trunc(rawStatus);
+    if (Number.isSafeInteger(truncated)) {
+      out.status = truncated === 0 ? 0 : truncated;
+    }
   }
   return out;
 }
@@ -603,7 +762,7 @@ export function rpcFailureResponse(
   const code = typeof rawCode === 'string' ? rawCode : null;
   const details = typeof rawDetails === 'string' ? rawDetails : null;
   log.warn('extension observation rpc refused', {
-    code: code ? code.slice(0, 16) : null,
+    code: code ? truncateUtf16Safe(code, 16) : null,
   });
   if (isMissingRpcError(safeError)) return unavailableResponse(request);
   if (code === '54000') {

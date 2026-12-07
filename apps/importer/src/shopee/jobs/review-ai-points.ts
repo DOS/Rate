@@ -133,8 +133,63 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    Map.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeSet(value: unknown): value is ReadonlySet<unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    Set.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeDate(value: unknown): value is Date {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return Number.isFinite(Date.prototype.getTime.call(value));
+  } catch {
+    return false;
+  }
+}
+
+function isSafeError(value: unknown): value is Error {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isSafePromise(value: unknown): value is Promise<unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -153,7 +208,7 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -190,21 +245,32 @@ function readEnvString(env: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-function appendArrayElement<T>(arr: T[], value: T): void {
-  Object.defineProperty(arr, arr.length, {
-    value,
-    configurable: true,
-    enumerable: true,
-    writable: true,
-  });
+function defineOwnDataProp(
+  target: object,
+  key: string | number,
+  value: unknown,
+  enumerable = true
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = enumerable;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
 }
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProp(arr, arr.length, value, true);
+}
+
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
 function denseArrayElements<T = unknown>(
   value: unknown,
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -220,16 +286,24 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let k = 0; k < ownNames.length; k += 1) {
+    if (out.length >= safeMax) break;
+    const key = ownNames[k]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= rawLength) continue;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        appendArrayElement(out, value[i] as T);
-      }
+      appendArrayElement(out, (value as Record<number, T>)[idx] as T);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -250,7 +324,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -282,7 +356,7 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
 }
 
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (isSafePromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
@@ -300,12 +374,7 @@ function readProtoChainProp(
   obj: unknown,
   propName: string
 ): { readonly found: boolean; readonly value: unknown; readonly threw: boolean } {
-  if (
-    typeof obj !== 'object' ||
-    obj === null ||
-    Array.isArray(obj) ||
-    isUnsafeObjectKey(propName)
-  ) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(propName)) {
     return { found: false, value: undefined, threw: false };
   }
   try {
@@ -343,7 +412,7 @@ function releaseResponseBody(response: unknown): void {
     const cancelFn = resolveObjectMethod<() => unknown>(body, 'cancel');
     if (!cancelFn) return;
     const result = cancelFn();
-    if (result instanceof Promise) {
+    if (isSafePromise(result)) {
       void result.catch(() => {});
       return;
     }
@@ -373,7 +442,7 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
       .slice(0, 500);
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
@@ -392,7 +461,7 @@ function readSupabaseErrorCode(rawError: unknown): string | null {
     rawError === OWN_PROP_THREW ||
     typeof rawError !== 'object' ||
     rawError === null ||
-    Array.isArray(rawError)
+    safeIsArray(rawError)
   ) {
     return null;
   }
@@ -408,7 +477,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -425,7 +494,7 @@ function readSupabaseRpcResponse(raw: unknown): {
   errorCode: string | null;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorCode: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -441,7 +510,8 @@ function readSupabaseRpcResponse(raw: unknown): {
 
 function parseFiniteNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : null;
+    if (!Number.isFinite(raw)) return null;
+    return raw === 0 ? 0 : raw;
   }
   if (typeof raw === 'string') {
     if (/\p{Cc}/u.test(raw)) return null;
@@ -450,14 +520,23 @@ function parseFiniteNumber(raw: unknown): number | null {
       return null;
     }
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : null;
+    if (!Number.isFinite(parsed)) return null;
+    return parsed === 0 ? 0 : parsed;
   }
   return null;
 }
 
 function parseFiniteNonNegativeNumber(raw: unknown): number {
   const n = parseFiniteNumber(raw);
-  return n !== null && n > 0 ? n : 0;
+  if (n === null || n <= 0) return 0;
+  return Math.min(n, Number.MAX_SAFE_INTEGER);
+}
+
+function safeJsonReviver(key: string, value: unknown): unknown {
+  if (key !== '' && isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  return value;
 }
 
 function toWellFormedUtf16(value: string): string {
@@ -566,7 +645,16 @@ interface DosAiOutputLine {
 export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
   if (!isPlainRecord(line)) return null;
   const customId = readOwnString(line, 'custom_id');
-  if (!customId || /\p{Cc}/u.test(customId) || isUnsafeObjectKey(customId)) return null;
+  if (
+    !customId ||
+    !customId.trim() ||
+    customId.length > 256 ||
+    /\p{Cc}/u.test(customId) ||
+    isUnsafeObjectKey(customId) ||
+    toWellFormedUtf16(customId) !== customId
+  ) {
+    return null;
+  }
 
   const rawResponse = ownProp(line, 'response');
   const response = isPlainRecord(rawResponse) ? rawResponse : null;
@@ -587,17 +675,21 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
 
   const choices = denseArrayElements(ownProp(body, 'choices'), MAX_EMBED_ARRAY_ITEMS);
   const choice = choices.length > 0 && isPlainRecord(choices[0]) ? choices[0] : null;
-  const finish = choice ? readOwnString(choice, 'finish_reason') : null;
+  const rawFinish = choice ? readOwnString(choice, 'finish_reason') : null;
+  const finish = rawFinish !== null ? sliceWellFormedUtf16(rawFinish, 64) : null;
   const rawMessage = choice ? ownProp(choice, 'message') : undefined;
   const message = isPlainRecord(rawMessage) ? rawMessage : null;
-  const contentText = (message ? readOwnString(message, 'content') : null) ?? '';
+  const contentText = toWellFormedUtf16((message ? readOwnString(message, 'content') : null) ?? '');
   const rawUsage = ownProp(body, 'usage');
   const usage = isPlainRecord(rawUsage) ? rawUsage : null;
   const rawPromptDetails = usage ? ownProp(usage, 'prompt_tokens_details') : undefined;
   const promptDetails = isPlainRecord(rawPromptDetails) ? rawPromptDetails : null;
-  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  const n = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, Number.MAX_SAFE_INTEGER) : 0;
   const cachedRead = n(promptDetails ? ownProp(promptDetails, 'cached_tokens') : undefined);
   const cachedWrite = n(promptDetails ? ownProp(promptDetails, 'cache_write_tokens') : undefined);
+  const promptTokens = n(usage ? ownProp(usage, 'prompt_tokens') : undefined);
+  const uncachedPrompt = promptTokens - cachedRead - cachedWrite;
   return {
     custom_id: customId,
     result: {
@@ -613,10 +705,7 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
                 : finish,
         content: [{ type: 'text', text: contentText }],
         usage: {
-          input_tokens: Math.max(
-            0,
-            n(usage ? ownProp(usage, 'prompt_tokens') : undefined) - cachedRead - cachedWrite
-          ),
+          input_tokens: uncachedPrompt > 0 ? uncachedPrompt : 0,
           output_tokens: n(usage ? ownProp(usage, 'completion_tokens') : undefined),
           cache_read_input_tokens: cachedRead,
           cache_creation_input_tokens: cachedWrite,
@@ -687,6 +776,34 @@ function formatDosAiBodyPreview(raw: unknown, maxLen = 200): string {
   return sliceWellFormedUtf16(redacted, maxLen);
 }
 
+function isPrivateOrRestrictedIpv4(host: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateOrRestrictedIpv6(host: string): boolean {
+  if (!host.startsWith('[') || !host.endsWith(']')) return false;
+  const inner = host.slice(1, -1).toLowerCase();
+  if (!inner) return true;
+  if (inner === '::' || inner === '::1') return true;
+  if (inner.includes('::ffff:') || inner.startsWith('0:0:0:0:0:ffff:')) return true;
+  if (/^(?:0+:){5,7}0*[01]?$/.test(inner)) return true;
+  if (/^(?:(?:fc|fd|ff)[0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(inner)) return true;
+  return false;
+}
+
 function validateDosAiBaseUrl(rawBaseUrl: unknown): string {
   if (typeof rawBaseUrl !== 'string') {
     throw new Error('DOS_AI_BASE_URL must be an https URL.');
@@ -714,13 +831,19 @@ function validateDosAiBaseUrl(rawBaseUrl: unknown): string {
     throw new Error('DOS_AI_BASE_URL must be an https URL.');
   }
   const hostLower = parsed.hostname.toLowerCase();
+  const isIpv6 = hostLower.startsWith('[') && hostLower.endsWith(']');
   if (
     !hostLower ||
     hostLower.startsWith('.') ||
     hostLower.endsWith('.') ||
     hostLower.includes('..') ||
-    hostLower === '0.0.0.0' ||
-    hostLower === '[::]'
+    (!isIpv6 && !hostLower.includes('.')) ||
+    hostLower.endsWith('.localhost') ||
+    hostLower.endsWith('.local') ||
+    hostLower.endsWith('.internal') ||
+    hostLower.endsWith('.arpa') ||
+    isPrivateOrRestrictedIpv4(hostLower) ||
+    isPrivateOrRestrictedIpv6(hostLower)
   ) {
     throw new Error('DOS_AI_BASE_URL must be an https URL.');
   }
@@ -742,7 +865,7 @@ function validateDosAiApiKey(rawKey: unknown): string {
 }
 
 function normalizeErrorMessage(err: unknown, fallbackMessage = 'request failed'): string {
-  if (err instanceof Error) {
+  if (isSafeError(err)) {
     try {
       const desc = Object.getOwnPropertyDescriptor(err, 'message');
       if (!desc || 'value' in desc) {
@@ -756,7 +879,7 @@ function normalizeErrorMessage(err: unknown, fallbackMessage = 'request failed')
   if (typeof err === 'string') {
     return formatDosAiBodyPreview(err, 240) || fallbackMessage;
   }
-  if (typeof err === 'object' && err !== null && !Array.isArray(err)) {
+  if (typeof err === 'object' && err !== null && !safeIsArray(err)) {
     const msg = ownProp(err, 'message');
     if (typeof msg === 'string') {
       return formatDosAiBodyPreview(msg, 240) || fallbackMessage;
@@ -766,7 +889,7 @@ function normalizeErrorMessage(err: unknown, fallbackMessage = 'request failed')
 }
 
 function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error {
-  if (err instanceof Error) {
+  if (isSafeError(err)) {
     try {
       const desc = Object.getOwnPropertyDescriptor(err, 'message');
       if (!desc || 'value' in desc) {
@@ -782,33 +905,32 @@ function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error
 
 function toJsonSafeValue(value: unknown, depth = 0): unknown {
   if (depth > 16) return null;
-  if (value === null || value === undefined || typeof value !== 'object') {
-    return value;
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return value === 0 ? 0 : value;
   }
-  if (Array.isArray(value)) {
+  if (typeof value === 'string') {
+    return toWellFormedUtf16(value);
+  }
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value !== 'object') return undefined;
+  if (safeIsArray(value)) {
     const items = denseArrayElements(value, MAX_CATALOG_ARRAY_ITEMS, true);
     const out: unknown[] = [];
     for (let i = 0; i < items.length; i += 1) {
-      appendArrayElement(out, toJsonSafeValue(items[i], depth + 1));
+      const next = toJsonSafeValue(items[i], depth + 1);
+      appendArrayElement(out, next === undefined ? null : next);
     }
-    Object.defineProperty(out, 'toJSON', {
-      value: undefined,
-      configurable: true,
-      writable: true,
-      enumerable: false,
-    });
+    defineOwnDataProp(out, 'toJSON', undefined, false);
     return out;
   }
   if (!isPlainRecord(value)) {
     return null;
   }
   const out: Record<string, unknown> = {};
-  Object.defineProperty(out, 'toJSON', {
-    value: undefined,
-    configurable: true,
-    writable: true,
-    enumerable: false,
-  });
+  defineOwnDataProp(out, 'toJSON', undefined, false);
   let keys: string[];
   try {
     keys = Object.keys(value);
@@ -819,12 +941,9 @@ function toJsonSafeValue(value: unknown, depth = 0): unknown {
     if (key === 'toJSON' || isUnsafeObjectKey(key)) continue;
     const prop = readOwnPropStrict(value, key);
     if (prop === OWN_PROP_THREW || prop === undefined) continue;
-    Object.defineProperty(out, key, {
-      value: toJsonSafeValue(prop, depth + 1),
-      configurable: true,
-      enumerable: true,
-      writable: true,
-    });
+    const next = toJsonSafeValue(prop, depth + 1);
+    if (next === undefined) continue;
+    defineOwnDataProp(out, key, next, true);
   }
   return out;
 }
@@ -834,7 +953,7 @@ async function readDosAiResponse(
   method: string,
   path: string
 ): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string }> {
-  if (typeof response !== 'object' || response === null || Array.isArray(response)) {
+  if (typeof response !== 'object' || response === null || safeIsArray(response)) {
     throw new Error(`dos.ai ${method} ${path}: returned non-object HTTP response.`);
   }
   const statusProp = readProtoChainProp(response, 'status');
@@ -906,7 +1025,7 @@ export function parseDosAiJsonResponse<T>(text: string, method: string, path: st
     throw new Error(`dos.ai ${safeMethod} ${safePath}: response body exceeds maximum allowed size`);
   }
   try {
-    return JSON.parse(text) as T;
+    return JSON.parse(text, safeJsonReviver) as T;
   } catch (err) {
     const preview = formatDosAiBodyPreview(text, 200);
     throw new Error(
@@ -1104,11 +1223,17 @@ export function dosAiReviewAiClient(
         }
         throw err;
       }
-      for (const raw of text.split('\n')) {
+      let pos = 0;
+      let lineCount = 0;
+      while (pos <= text.length && lineCount < MAX_CATALOG_ARRAY_ITEMS) {
+        const nl = text.indexOf('\n', pos);
+        const raw = nl === -1 ? text.slice(pos) : text.slice(pos, nl);
+        pos = nl === -1 ? text.length + 1 : nl + 1;
+        lineCount += 1;
         if (!raw.trim()) continue;
         let line: unknown;
         try {
-          line = JSON.parse(raw) as unknown;
+          line = JSON.parse(raw, safeJsonReviver) as unknown;
         } catch {
           continue;
         }
@@ -1227,7 +1352,7 @@ const emptyCounts = (): StoreCounts => ({
 
 const flagOf = (review: Record<string, unknown>): Record<string, unknown> | null => {
   const rawFlags = ownProp(review, 'review_flags');
-  if (Array.isArray(rawFlags)) {
+  if (safeIsArray(rawFlags)) {
     for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
       if (isPlainRecord(item)) {
         return item;
@@ -1273,11 +1398,11 @@ export function aiCandidates(input: {
       ? rawPromptVersion
       : REVIEW_AI_PROMPT_VERSION;
   const rawWriterIds = ownProp(input, 'writerReviewIds');
-  const writerReviewIds =
-    rawWriterIds instanceof Set ? (rawWriterIds as ReadonlySet<string>) : new Set<string>();
+  const writerReviewIds = isSafeSet(rawWriterIds)
+    ? (rawWriterIds as ReadonlySet<string>)
+    : new Set<string>();
   const rawPending = ownProp(input, 'pending');
-  const pending =
-    rawPending instanceof Set ? (rawPending as ReadonlySet<string>) : new Set<string>();
+  const pending = isSafeSet(rawPending) ? (rawPending as ReadonlySet<string>) : new Set<string>();
 
   const slugByCategory = new Map<string, string>();
   for (const c of denseArrayElements(ownProp(input, 'categories'), MAX_CATALOG_ARRAY_ITEMS, true)) {
@@ -1348,7 +1473,7 @@ export function aiCandidates(input: {
     });
     if (weight === 0) continue;
     const rawComment = readOwnString(review, 'comment');
-    const text = (rawComment ?? '').normalize('NFC');
+    const text = toWellFormedUtf16(rawComment ?? '').normalize('NFC');
     const depth = reviewDepth({
       comment: text,
       verdict: null,
@@ -1361,11 +1486,13 @@ export function aiCandidates(input: {
     const marker = markerById.get(reviewId);
     const markerAttempts =
       marker !== undefined ? parseFiniteNumber(ownProp(marker, 'attempts')) : null;
+    const markerCriteriaVersion =
+      marker !== undefined ? parseFiniteNumber(ownProp(marker, 'criteria_version')) : null;
     const sameKey =
       marker !== undefined &&
       readOwnString(marker, 'text_hash') === textHash &&
       readOwnString(marker, 'prompt_version') === promptVersion &&
-      Number(ownProp(marker, 'criteria_version')) === getRatingCriteriaVersion(category) &&
+      markerCriteriaVersion === getRatingCriteriaVersion(category) &&
       readOwnString(marker, 'category_slug') === category;
     if (
       sameKey &&
@@ -1482,21 +1609,24 @@ export interface CollectedBatch {
 export function parseOutput(message: unknown): unknown {
   if (!isPlainRecord(message)) return null;
   const rawContent = ownProp(message, 'content');
-  if (!Array.isArray(rawContent)) return null;
+  if (!safeIsArray(rawContent)) return null;
 
   const chunks: string[] = [];
+  let totalChars = 0;
   for (const block of denseArrayElements(rawContent, MAX_DENSE_ARRAY_ITEMS)) {
     if (!isPlainRecord(block)) continue;
     if (ownProp(block, 'type') !== 'text') continue;
     const rawText = ownProp(block, 'text');
     if (typeof rawText === 'string') {
+      totalChars += rawText.length;
+      if (totalChars > MAX_DOS_AI_RESPONSE_CHARS) return null;
       appendArrayElement(chunks, rawText);
     }
   }
   const text = chunks.join('');
   if (text.trim().length === 0 || text.length > MAX_DOS_AI_RESPONSE_CHARS) return null;
   try {
-    return JSON.parse(text);
+    return JSON.parse(text, safeJsonReviver);
   } catch {
     return null;
   }
@@ -1521,7 +1651,9 @@ export function collectBatch(
   const promptVersion = readOwnString(batch, 'prompt_version') ?? '';
   const manifest = denseArrayElements(ownProp(batch, 'manifest'), MAX_CATALOG_ARRAY_ITEMS, true);
   const safeResults = denseArrayElements(results, MAX_CATALOG_ARRAY_ITEMS, true);
-  const safeTextById = textById instanceof Map ? textById : new Map<string, string>();
+  const safeTextById = isSafeMap(textById)
+    ? (textById as ReadonlyMap<string, string>)
+    : new Map<string, string>();
   const model = batchModel as ReviewAiModel;
 
   const byId = new Map<string, Record<string, unknown>>();
@@ -1587,8 +1719,8 @@ export function collectBatch(
         const rawUsage = ownProp(message, 'usage');
         if (isPlainRecord(rawUsage)) {
           for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
-            const n = Number(ownProp(rawUsage, key) ?? 0);
-            if (Number.isFinite(n) && n > 0) {
+            const n = parseFiniteNonNegativeNumber(ownProp(rawUsage, key));
+            if (n > 0) {
               const next = usage[key] + n;
               usage[key] = Number.isFinite(next)
                 ? Math.min(next, Number.MAX_SAFE_INTEGER)
@@ -1600,7 +1732,7 @@ export function collectBatch(
           const parsed = parseOutput(message);
           if (isPlainRecord(parsed)) {
             const rawReviews = ownProp(parsed, 'reviews');
-            if (Array.isArray(rawReviews)) {
+            if (safeIsArray(rawReviews)) {
               entries = new Map();
               for (const entry of denseArrayElements(rawReviews, MAX_DENSE_ARRAY_ITEMS)) {
                 if (!isPlainRecord(entry)) continue;
@@ -1642,7 +1774,7 @@ export function collectBatch(
         batch_id: batchId,
       };
       const raw = entries?.get(reviewRef);
-      if (entries === null || !Array.isArray(raw)) {
+      if (entries === null || !safeIsArray(raw)) {
         out.failedReviews += 1;
         appendArrayElement(out.rows, { ...base, failed: true, rejected: 0, points: [] });
         continue;
@@ -1678,7 +1810,8 @@ export function collectBatch(
       });
     }
   }
-  out.costUsd = isReviewAiModel(model) ? batchCostUsd(model, usage) : 0;
+  const rawCost = isReviewAiModel(model) ? batchCostUsd(model, usage) : 0;
+  out.costUsd = Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0;
   return out;
 }
 
@@ -1696,6 +1829,7 @@ export function qualityStop(
     Number.isFinite(lines) &&
     typeof evidenceRejects === 'number' &&
     Number.isFinite(evidenceRejects) &&
+    evidenceRejects >= 0 &&
     lines >= EVIDENCE_STOP_MIN_LINES &&
     evidenceRejects / lines > EVIDENCE_STOP_SHARE
   ) {
@@ -1711,10 +1845,13 @@ export function qualityStop(
       Number.isFinite(prevReviews) &&
       typeof prevShare === 'number' &&
       Number.isFinite(prevShare) &&
+      prevShare >= 0 &&
+      prevShare <= 1 &&
       typeof reviewsAnswered === 'number' &&
       Number.isFinite(reviewsAnswered) &&
       typeof reviewsWithLines === 'number' &&
       Number.isFinite(reviewsWithLines) &&
+      reviewsWithLines >= 0 &&
       prevReviews >= SHARE_JUMP_MIN_REVIEWS &&
       reviewsAnswered >= SHARE_JUMP_MIN_REVIEWS
     ) {
@@ -1757,7 +1894,10 @@ export async function storeAiRows(
         if (isPlainRecord(data)) {
           for (const key of Object.keys(total) as (keyof StoreCounts)[]) {
             const count = parseFiniteNonNegativeNumber(ownProp(data, key));
-            total[key] += count;
+            const next = total[key] + count;
+            total[key] = Number.isFinite(next)
+              ? Math.min(next, Number.MAX_SAFE_INTEGER)
+              : Number.MAX_SAFE_INTEGER;
           }
         }
         break;
@@ -1791,7 +1931,7 @@ function parseBatchUsd(raw: unknown): number | null {
 
 /** This month's spend of a model: reported cost, or the reserved ceiling while open. */
 export function monthSpendUsd(batches: readonly AiBatchRow[], model: string, now: Date): number {
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+  if (!isSafeDate(now)) {
     return Number.POSITIVE_INFINITY;
   }
   const startMs = monthStartMs(now);
@@ -1799,7 +1939,7 @@ export function monthSpendUsd(batches: readonly AiBatchRow[], model: string, now
     !Number.isFinite(startMs) ||
     typeof model !== 'string' ||
     /\p{Cc}/u.test(model) ||
-    !Array.isArray(batches)
+    !safeIsArray(batches)
   ) {
     return Number.POSITIVE_INFINITY;
   }
@@ -1843,7 +1983,7 @@ export function monthSpendUsd(batches: readonly AiBatchRow[], model: string, now
     }
     total += cost;
   }
-  return Number.isFinite(total) ? total : Number.POSITIVE_INFINITY;
+  return Number.isFinite(total) ? (total === 0 ? 0 : total) : Number.POSITIVE_INFINITY;
 }
 
 const BATCH_COLUMNS =
@@ -1911,7 +2051,7 @@ export async function runReviewAiPointsJob(
 
   const rawNow = ownProp(safeOptions, 'now');
   const now = rawNow === undefined ? new Date() : rawNow;
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+  if (!isSafeDate(now)) {
     throw new Error('runReviewAiPointsJob requires a valid Date for options.now.');
   }
 
@@ -1959,7 +2099,7 @@ export async function runReviewAiPointsJob(
   };
 
   const needAi = (): ReviewAiClient => {
-    if (typeof rawAi !== 'object' || rawAi === null || Array.isArray(rawAi)) {
+    if (typeof rawAi !== 'object' || rawAi === null || safeIsArray(rawAi)) {
       throw new Error('DOS_AI_API_KEY is needed to send or collect a batch.');
     }
     const createBatchFn = resolveObjectMethod<ReviewAiClient['createBatch']>(rawAi, 'createBatch');
@@ -2024,7 +2164,7 @@ export async function runReviewAiPointsJob(
         if (!batchId) continue;
         if ((await needAi().batchStatus(batchId)) !== 'in_progress') continue;
         await needAi().cancelBatch(batchId);
-        result.canceled.push(batchId);
+        appendArrayElement(result.canceled, batchId);
       }
     }
     logger.info(
@@ -2045,7 +2185,7 @@ export async function runReviewAiPointsJob(
       const status = await ai.batchStatus(batchId);
       if (status === 'ended') break;
       if (Date.now() >= deadline) {
-        result.waiting.push(batchId);
+        appendArrayElement(result.waiting, batchId);
         logger.info('review_ai.waiting', `Batch ${batchId} still running; collected next run.`, {
           batch: batchId,
         });
@@ -2061,7 +2201,12 @@ export async function runReviewAiPointsJob(
     } catch (err) {
       // Results that will never come (the client says so, or the batch is past 28 days):
       // close the row and store nothing, so the reviews are due again with no attempt spent.
-      const gone = err instanceof BatchGoneError;
+      let gone = false;
+      try {
+        gone = err instanceof BatchGoneError;
+      } catch {
+        gone = false;
+      }
       const submittedAt = readOwnString(batch, 'submitted_at');
       const submittedMs = submittedAt ? Date.parse(submittedAt) : Number.NaN;
       if (
@@ -2070,7 +2215,7 @@ export async function runReviewAiPointsJob(
       ) {
         throw err;
       }
-      const status = gone ? err.status : 'expired';
+      const status = gone ? (err as BatchGoneError).status : 'expired';
       const tableQuery = callClientMethod(supabase, 'from', 'review_ai_batches');
       const updateQuery = callClientMethod(
         tableQuery,
@@ -2179,7 +2324,7 @@ export async function runReviewAiPointsJob(
     const storeRes = await awaitQueryResult(storeEqOp);
     const { errorMessage: storeError } = readSupabaseResponse(storeRes);
     if (storeError !== null) throw new Error(`review_ai_batches store: ${storeError}`);
-    result.collected.push(batchId);
+    appendArrayElement(result.collected, batchId);
     logger.info('review_ai.stored', `Stored batch ${batchId}.`, {
       batch: batchId,
       reviews: collected.rows.length,
@@ -2451,7 +2596,7 @@ export interface ReviewAiPointsCliArgs {
  * or DB call on missing, empty, malformed, repeated, or unknown flags.
  */
 export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPointsCliArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -2464,11 +2609,27 @@ export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPoints
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
 
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(argv);
+  } catch {
+    throw new Error('CLI arguments could not be read.');
+  }
+  const presentIndices = new Set<number>();
+  for (let k = 0; k < ownNames.length; k += 1) {
+    const key = ownNames[k]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < rawLength) {
+      presentIndices.add(idx);
+    }
+  }
+  if (presentIndices.size !== rawLength) {
+    throw new Error('CLI arguments must not contain sparse holes.');
+  }
+
   const args: string[] = [];
   for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
-      throw new Error('CLI arguments must not contain sparse holes.');
-    }
     let item: unknown;
     try {
       item = argv[i];
@@ -2478,7 +2639,11 @@ export function parseReviewAiPointsArgs(argv: readonly string[]): ReviewAiPoints
     if (typeof item !== 'string') {
       throw new Error('CLI argument must be a string.');
     }
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (
+      item.length > MAX_CLI_ARG_LENGTH ||
+      /\p{Cc}/u.test(item) ||
+      toWellFormedUtf16(item) !== item
+    ) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
     appendArrayElement(args, item);

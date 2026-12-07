@@ -59,6 +59,7 @@ const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 const MAX_CLI_ARG_LENGTH = 1024;
+const MAX_POINT_BODY_CHARS = 16_384;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -78,8 +79,16 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -90,6 +99,74 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
+function isValidDate(value: unknown): value is Date {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (!(value instanceof Date)) return false;
+    return Number.isFinite(Date.prototype.getTime.call(value));
+  } catch {
+    return false;
+  }
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) {
+    return toWellFormedUtf16(value);
+  }
+  if (maxUnits <= 0) return '';
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function normalizeNonNegativeNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function defineOwnDataProperty(target: object, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProperty(arr, arr.length, value);
+}
+
 function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
   if (isPlainRecord(value)) {
     return true;
@@ -98,7 +175,7 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -115,7 +192,7 @@ function denseArrayElements<T = unknown>(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -131,16 +208,24 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (const key of keys) {
+    if (out.length >= safeMax) break;
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= rawLength || String(idx) !== key) {
+      continue;
+    }
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
-      }
+      appendArrayElement(out, value[idx] as T);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -155,7 +240,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -187,8 +272,12 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
 }
 
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
-    return await value;
+  try {
+    if (value instanceof Promise) {
+      return await value;
+    }
+  } catch {
+    return value;
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
@@ -204,21 +293,15 @@ async function awaitQueryResult(value: unknown): Promise<unknown> {
 function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (!rawError) return null;
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = truncateUtf16Safe(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500);
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = truncateUtf16Safe(msg.replace(/\p{Cc}+/gu, ' ').trim(), 500);
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -228,7 +311,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
@@ -335,7 +418,7 @@ export function parseProductPointsArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env
 ): ProductPointsCliArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -460,7 +543,7 @@ export interface ProductPointInsert {
 
 function flagOf(review: Record<string, unknown>): Record<string, unknown> | null {
   const rawFlags = ownProp(review, 'review_flags');
-  if (Array.isArray(rawFlags)) {
+  if (safeIsArray(rawFlags)) {
     for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
       if (isPlainRecord(item)) {
         return item;
@@ -531,7 +614,7 @@ export function buildProductPoints(
   if (!isPlainRecord(input)) {
     return new Map();
   }
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+  if (!isValidDate(now)) {
     throw new Error('buildProductPoints requires a valid Date.');
   }
   const hideAiLines = isPlainRecord(options) && ownProp(options, 'hideAiLines') === true;
@@ -619,7 +702,9 @@ export function buildProductPoints(
     const rawCriteriaVersion = ownProp(review, 'criteria_version');
     const criteriaVersion =
       typeof rawCriteriaVersion === 'number' && Number.isSafeInteger(rawCriteriaVersion)
-        ? rawCriteriaVersion
+        ? Object.is(rawCriteriaVersion, -0)
+          ? 0
+          : rawCriteriaVersion
         : null;
 
     const lines = linesByMaster.get(masterId) ?? [];
@@ -629,7 +714,7 @@ export function buildProductPoints(
       writerId: reviewId,
       kind,
       criterionKey,
-      body,
+      body: truncateUtf16Safe(body, MAX_POINT_BODY_CHARS),
       weight: reviewPointWeight(review),
       isExpert: ownProp(review, 'reviewer_type') === 'expert',
       writtenAt: rawPlatformCreated ?? rawCreated ?? '',
@@ -640,7 +725,7 @@ export function buildProductPoints(
   }
 
   const out = new Map<string, ProductPointInsert[]>();
-  const stamp = now.toISOString();
+  const stamp = Date.prototype.toISOString.call(now);
   for (const [masterId, lines] of linesByMaster) {
     const result = aggregateProductPoints(categoryByMaster.get(masterId), lines, now, {
       hideAiLines,
@@ -667,12 +752,19 @@ export function buildProductPoints(
         master_id: masterId,
         criterion_key: c.criterionKey,
         kind: c.kind,
-        label: c.label,
-        support: c.support,
-        reviewer_count: c.reviewerCount,
-        has_expert: c.hasExpert,
-        first_seen: c.firstSeen.toISOString(),
-        last_seen: c.lastSeen.toISOString(),
+        label: toWellFormedUtf16(c.label),
+        support: normalizeNonNegativeNumber(c.support),
+        reviewer_count:
+          typeof c.reviewerCount === 'number' &&
+          Number.isSafeInteger(c.reviewerCount) &&
+          c.reviewerCount >= 0
+            ? Object.is(c.reviewerCount, -0)
+              ? 0
+              : c.reviewerCount
+            : 0,
+        has_expert: Boolean(c.hasExpert),
+        first_seen: isValidDate(c.firstSeen) ? Date.prototype.toISOString.call(c.firstSeen) : stamp,
+        last_seen: isValidDate(c.lastSeen) ? Date.prototype.toISOString.call(c.lastSeen) : stamp,
         method: 'code' as const,
         updated_at: stamp,
       }))
@@ -721,7 +813,7 @@ export async function runProductPointsJob(
   const apply = ownProp(safeOptions, 'apply') === true;
   const rawNow = ownProp(safeOptions, 'now');
   const now = rawNow === undefined ? new Date() : rawNow;
-  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+  if (!isValidDate(now)) {
     throw new Error('runProductPointsJob requires a valid Date for options.now.');
   }
   const rawMasterId = ownProp(safeOptions, 'masterId');

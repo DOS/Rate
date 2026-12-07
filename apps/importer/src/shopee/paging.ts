@@ -88,13 +88,51 @@ const QUERY_TERMINAL_METHODS = [
   'rollback',
 ] as const;
 
+const toWellFormedUtf16 = (value: string): string =>
+  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (value as string & { toWellFormed(): string }).toWellFormed()
+    : value;
+
+function sliceUtf16WellFormed(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  return value !== toWellFormedUtf16(value);
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
 function isUnsafeObjectKey(key: unknown): boolean {
   if (typeof key !== 'string') return true;
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -106,7 +144,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -124,31 +162,44 @@ function ownProp(obj: unknown, key: string): unknown {
 }
 
 function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  let rawLength = 0;
-  try {
-    rawLength = value.length;
-  } catch {
+  if (!safeIsArray(value)) {
     return [];
   }
   const safeMax =
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (safeMax === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  let isSorted = true;
+  let prevIdx = -1;
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!;
+    if (!/^(?:0|[1-9]\d{0,9})$/.test(k)) continue;
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= 0xffffffff) continue;
+    if (idx < prevIdx) isSorted = false;
+    prevIdx = idx;
+    indices.push(idx);
+    if (isSorted && indices.length >= safeMax) break;
+  }
+  if (!isSorted) {
+    indices.sort((a, b) => a - b);
+  }
+  const limit = Math.min(indices.length, safeMax);
   const out: T[] = [];
-  for (let i = 0; i < limit; i++) {
+  for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i]!;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
-      }
+      out.push(value[idx] as T);
     } catch {
-      // Skip elements whose index getter throws.
+      // Skip elements whose index getter or Proxy trap throws.
     }
   }
   return out;
@@ -161,7 +212,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -198,13 +249,20 @@ function callChainMethod(
 }
 
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (safeInstanceOfPromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
   if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        Object.getPrototypeOf(value);
+      } catch {
+        return null;
+      }
+    }
     return value;
   }
   return await new Promise<unknown>((resolve, reject) => {
@@ -227,31 +285,22 @@ function wrapQueryBuilder(safeTable: string, target: unknown): Record<string, un
 
 function sanitizeLabel(raw: unknown, fallback: string, maxLen = 160): string {
   if (typeof raw !== 'string') return fallback;
-  const cleaned = raw
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim()
-    .slice(0, maxLen);
+  const cleaned = sliceUtf16WellFormed(raw.replace(/\p{Cc}+/gu, ' ').trim(), maxLen).trimEnd();
   return cleaned || fallback;
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (!rawError) return null;
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = sliceUtf16WellFormed(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500).trimEnd();
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = sliceUtf16WellFormed(msg.replace(/\p{Cc}+/gu, ' ').trim(), 500).trimEnd();
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -261,7 +310,7 @@ function readSupabasePageResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
@@ -378,14 +427,29 @@ export async function fetchByKey<T>(
 ): Promise<T[]> {
   const safeTable = sanitizeLabel(table, 'fetchByKey', 160);
   const rawTable = typeof table === 'string' ? table.trim() : '';
-  if (!rawTable || /[\s\p{Cc}]/u.test(rawTable) || isUnsafeObjectKey(rawTable)) {
+  if (
+    !rawTable ||
+    /[\s\p{Cc}]/u.test(rawTable) ||
+    hasLoneSurrogate(rawTable) ||
+    isUnsafeObjectKey(rawTable)
+  ) {
     throw new Error(`${safeTable}: table must be a non-empty table name`);
   }
   const safeKey = typeof key === 'string' ? key.trim() : '';
-  if (!safeKey || /[\s\p{Cc}]/u.test(safeKey) || isUnsafeObjectKey(safeKey)) {
+  if (
+    !safeKey ||
+    /[\s\p{Cc}]/u.test(safeKey) ||
+    hasLoneSurrogate(safeKey) ||
+    isUnsafeObjectKey(safeKey)
+  ) {
     throw new Error(`${safeTable}: key must be a non-empty column name`);
   }
-  if (typeof columns !== 'string' || !columns.trim() || /\p{Cc}/u.test(columns)) {
+  if (
+    typeof columns !== 'string' ||
+    !columns.trim() ||
+    /\p{Cc}/u.test(columns) ||
+    hasLoneSurrogate(columns)
+  ) {
     throw new Error(`${safeTable}: columns must be a non-empty string`);
   }
   if (typeof filter !== 'function') {
@@ -427,7 +491,7 @@ export async function fetchByKey<T>(
       typeof rawCursor === 'string'
         ? rawCursor
         : typeof rawCursor === 'number' && Number.isFinite(rawCursor)
-          ? String(rawCursor)
+          ? String(Object.is(rawCursor, -0) ? 0 : rawCursor)
           : '';
     if (!nextCursor || !nextCursor.trim()) {
       throw new Error(`${safeTable}: missing key "${safeKey}" on page tail row`);
@@ -476,7 +540,8 @@ export function parseShopeeEnqueueUrl(
   if (
     typeof rawUrl !== 'string' ||
     rawUrl.length > MAX_SHOPEE_ENQUEUE_URL_LENGTH * 2 ||
-    /\p{Cc}/u.test(rawUrl)
+    /\p{Cc}/u.test(rawUrl) ||
+    hasLoneSurrogate(rawUrl)
   ) {
     return null;
   }
@@ -496,7 +561,10 @@ export function parseShopeeEnqueueUrl(
   if (parsed.username || parsed.password) {
     return null;
   }
-  if (parsed.port !== '' && parsed.port !== '443' && parsed.port !== '80') {
+  if (
+    (parsed.protocol === 'https:' && parsed.port !== '' && parsed.port !== '443') ||
+    (parsed.protocol === 'http:' && parsed.port !== '' && parsed.port !== '80')
+  ) {
     return null;
   }
   const host = parsed.hostname.toLowerCase();
@@ -525,15 +593,67 @@ export function parseShopeeEnqueueUrl(
   };
 }
 
+function isLoopbackHost(hostLower: string): boolean {
+  return hostLower === 'localhost' || hostLower === '127.0.0.1' || hostLower === '[::1]';
+}
+
+function isBlockedPrivateOrMetadataHost(hostLower: string): boolean {
+  if (
+    hostLower === 'metadata.google.internal' ||
+    hostLower === 'metadata.goog' ||
+    hostLower.endsWith('.internal') ||
+    hostLower.endsWith('.local') ||
+    hostLower.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostLower);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    if (a === 0 || a === 10 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 127 && !(b === 0 && c === 0 && d === 1)) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    return false;
+  }
+  if (hostLower.startsWith('[') && hostLower.endsWith(']')) {
+    if (hostLower === '[::1]') return false;
+    const inner = hostLower.slice(1, -1);
+    if (
+      inner === '::' ||
+      inner.startsWith('::ffff:') ||
+      /^fe[89ab][0-9a-f]:/i.test(inner) ||
+      /^f[cd][0-9a-f]{2}:/i.test(inner) ||
+      /^ff[0-9a-f]{2}:/i.test(inner) ||
+      /^(?:0+:)+0*$/i.test(inner)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Validates and normalizes the target Supabase project URL for backfill/audit jobs.
- * Rejects non-HTTP(S) schemes, embedded credentials, control characters, and whitespace.
+ * Rejects non-HTTP(S) schemes, non-HTTPS remote hosts, private/metadata SSRF hosts,
+ * embedded credentials, control characters, lone surrogates, and whitespace.
  */
 export function resolveBackfillSupabaseTarget(rawUrl: string | undefined | null): {
   url: string;
   host: string;
 } {
-  if (typeof rawUrl !== 'string' || rawUrl.length > 4096 || /\p{Cc}/u.test(rawUrl)) {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length > 4096 ||
+    /\p{Cc}/u.test(rawUrl) ||
+    hasLoneSurrogate(rawUrl)
+  ) {
     throw new Error('Missing or malformed SUPABASE_URL in environment.');
   }
   const trimmed = rawUrl.trim();
@@ -560,9 +680,13 @@ export function resolveBackfillSupabaseTarget(rawUrl: string | undefined | null)
     hostLower.includes('..') ||
     hostLower === '0.0.0.0' ||
     hostLower === '[::]' ||
+    isBlockedPrivateOrMetadataHost(hostLower) ||
     (!hostLower.includes('.') && hostLower !== 'localhost' && hostLower !== '[::1]')
   ) {
     throw new Error('SUPABASE_URL is missing or has an invalid hostname.');
+  }
+  if (parsed.protocol === 'http:' && !isLoopbackHost(hostLower)) {
+    throw new Error('SUPABASE_URL must use https:// for non-loopback hosts.');
   }
   if (parsed.search || parsed.hash) {
     throw new Error('SUPABASE_URL must not contain query parameters or fragments.');

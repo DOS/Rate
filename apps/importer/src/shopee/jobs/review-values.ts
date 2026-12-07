@@ -107,8 +107,35 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isSafeMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    Map.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSafePromise(value: unknown): value is Promise<unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -127,7 +154,7 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -164,12 +191,57 @@ function readEnvString(env: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function defineOwnDataProp(
+  target: object,
+  key: string | number,
+  value: unknown,
+  enumerable = true
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = enumerable;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProp(arr, arr.length, value, true);
+}
+
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+
 function denseArrayElements<T = unknown>(
   value: unknown,
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -185,21 +257,93 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let k = 0; k < ownNames.length; k += 1) {
+    if (out.length >= safeMax) break;
+    const key = ownNames[k]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= rawLength) continue;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
-      }
+      appendArrayElement(out, (value as Record<number, T>)[idx] as T);
     } catch {
       // Skip elements whose index getter throws.
     }
   }
   return out;
+}
+
+function toJsonSafeValue(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  strict = false
+): unknown {
+  if (depth > 16) return null;
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return value === 0 ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    return toWellFormedUtf16(value);
+  }
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value !== 'object') return undefined;
+  if (seen.has(value)) {
+    if (strict) throw new Error('Circular reference');
+    return null;
+  }
+  seen.add(value);
+  try {
+    if (safeIsArray(value)) {
+      const items = denseArrayElements(value, MAX_CATALOG_ARRAY_ITEMS, true);
+      const out: unknown[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const next = toJsonSafeValue(items[i], depth + 1, seen, strict);
+        appendArrayElement(out, next === undefined ? null : next);
+      }
+      defineOwnDataProp(out, 'toJSON', undefined, false);
+      return out;
+    }
+    if (!isPlainRecord(value)) {
+      return null;
+    }
+    const out: Record<string, unknown> = {};
+    defineOwnDataProp(out, 'toJSON', undefined, false);
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      if (strict) throw new Error('Object keys threw');
+      return out;
+    }
+    for (const key of keys) {
+      if (key === 'toJSON' || isUnsafeObjectKey(key)) continue;
+      const prop = readOwnPropStrict(value, key);
+      if (prop === OWN_PROP_THREW) {
+        if (strict) throw new Error('Property getter threw');
+        continue;
+      }
+      if (prop === undefined) continue;
+      const next = toJsonSafeValue(prop, depth + 1, seen, strict);
+      if (next === undefined) continue;
+      defineOwnDataProp(out, key, next, true);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 function sanitizePlainRows<T>(rows: unknown): T[] {
@@ -215,7 +359,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -247,7 +391,7 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
 }
 
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (isSafePromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
@@ -271,7 +415,7 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
       .slice(0, 500);
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
@@ -290,7 +434,7 @@ function readSupabaseErrorCode(rawError: unknown): string | null {
     rawError === OWN_PROP_THREW ||
     typeof rawError !== 'object' ||
     rawError === null ||
-    Array.isArray(rawError)
+    safeIsArray(rawError)
   ) {
     return null;
   }
@@ -307,7 +451,7 @@ function readSupabaseRpcResponse(raw: unknown): {
   errorCode: string | null;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorCode: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -323,7 +467,8 @@ function readSupabaseRpcResponse(raw: unknown): {
 
 function parseFiniteNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : null;
+    if (!Number.isFinite(raw)) return null;
+    return raw === 0 ? 0 : raw;
   }
   if (typeof raw === 'string') {
     if (/\p{Cc}/u.test(raw)) return null;
@@ -332,14 +477,16 @@ function parseFiniteNumber(raw: unknown): number | null {
       return null;
     }
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : null;
+    if (!Number.isFinite(parsed)) return null;
+    return parsed === 0 ? 0 : parsed;
   }
   return null;
 }
 
 function parseFiniteNonNegativeNumber(raw: unknown): number {
   const n = parseFiniteNumber(raw);
-  return n !== null && n > 0 ? n : 0;
+  if (n === null || n <= 0) return 0;
+  return Math.min(n, Number.MAX_SAFE_INTEGER);
 }
 
 type FlagRow = {
@@ -427,7 +574,7 @@ const SCORED_REVIEW_ORIGINS: ReadonlySet<string> = new Set(SCORED_REVIEW_ORIGIN_
 
 function flagOf(review: Record<string, unknown>): Record<string, unknown> | null {
   const rawFlags = ownProp(review, 'review_flags');
-  if (Array.isArray(rawFlags)) {
+  if (safeIsArray(rawFlags)) {
     for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
       if (isPlainRecord(item)) {
         return item;
@@ -451,7 +598,7 @@ function sanitizeCriteriaRatings(raw: unknown): Record<string, number> | null {
     if (isUnsafeObjectKey(key)) continue;
     const val = ownProp(raw, key);
     if (typeof val === 'number' && Number.isFinite(val)) {
-      out[key] = val;
+      defineOwnDataProp(out, key, val === 0 ? 0 : val, true);
     }
   }
   return out;
@@ -480,15 +627,17 @@ export function reviewValueInput(
         ? rawCriterion
         : null;
     const rawMethod = ownProp(l, 'method');
-    points.push({
+    appendArrayElement(points, {
       kind,
       criterionKey,
-      body,
+      body: toWellFormedUtf16(body),
       method: rawMethod === 'ai' ? 'ai' : 'writer',
     });
   }
-  const comment = readOwnString(safeReview, 'comment');
-  const verdict = readOwnString(safeReview, 'verdict');
+  const rawComment = readOwnString(safeReview, 'comment');
+  const comment = rawComment !== null ? toWellFormedUtf16(rawComment) : null;
+  const rawVerdict = readOwnString(safeReview, 'verdict');
+  const verdict = rawVerdict !== null ? toWellFormedUtf16(rawVerdict) : null;
   const reviewerType = readOwnString(safeReview, 'reviewer_type');
   const flagCategory = flag !== null ? readOwnString(flag, 'flag_category') : null;
   const depth = reviewDepth({
@@ -599,7 +748,7 @@ export function buildReviewValues(input: {
     const reviewId = readOwnNonEmptyId(line, 'review_id');
     if (!reviewId) continue;
     const lines = linesByReview.get(reviewId) ?? [];
-    lines.push(line as unknown as ValuePointRow);
+    appendArrayElement(lines, line as unknown as ValuePointRow);
     linesByReview.set(reviewId, lines);
   }
   const slugOf = categoryByListing(input);
@@ -647,13 +796,20 @@ export function canonical(
   if (typeof value === 'bigint') {
     return JSON.stringify(value.toString());
   }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'null';
+    return JSON.stringify(value === 0 ? 0 : value);
+  }
+  if (typeof value === 'string') {
+    return JSON.stringify(toWellFormedUtf16(value));
+  }
   if (typeof value !== 'object') {
     return JSON.stringify(value) ?? 'null';
   }
   if (seen.has(value)) return '"[Circular]"';
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
+    if (safeIsArray(value)) {
       let rawLength = 0;
       try {
         rawLength = value.length;
@@ -664,17 +820,28 @@ export function canonical(
         typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
           ? Math.min(rawLength, MAX_DENSE_ARRAY_ITEMS)
           : 0;
+      if (limit === 0) return '[]';
+      let ownNames: string[];
+      try {
+        ownNames = Object.getOwnPropertyNames(value);
+      } catch {
+        return '[]';
+      }
+      const byIndex = new Map<number, string>();
+      for (let k = 0; k < ownNames.length; k += 1) {
+        const key = ownNames[k]!;
+        if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+        const idx = Number(key);
+        if (!Number.isSafeInteger(idx) || idx < 0 || idx >= limit) continue;
+        try {
+          byIndex.set(idx, canonical((value as Record<number, unknown>)[idx], depth + 1, seen));
+        } catch {
+          byIndex.set(idx, 'null');
+        }
+      }
       const items: string[] = [];
       for (let i = 0; i < limit; i += 1) {
-        try {
-          if (!Object.prototype.hasOwnProperty.call(value, i)) {
-            items.push('null');
-          } else {
-            items.push(canonical(value[i], depth + 1, seen));
-          }
-        } catch {
-          items.push('null');
-        }
+        appendArrayElement(items, byIndex.get(i) ?? 'null');
       }
       return `[${items.join(',')}]`;
     }
@@ -694,7 +861,7 @@ export function canonical(
     for (const k of keys) {
       const propVal = readOwnPropStrict(value, k);
       if (propVal === OWN_PROP_THREW) continue;
-      parts.push(`${JSON.stringify(k)}:${canonical(propVal, depth + 1, seen)}`);
+      appendArrayElement(parts, `${JSON.stringify(k)}:${canonical(propVal, depth + 1, seen)}`);
     }
     return `{${parts.join(',')}}`;
   } finally {
@@ -709,8 +876,19 @@ export function canonical(
  * reviews in one or two batches refresh it once or twice, not once per
  * batch. The writer still locks each batch in review id order.
  */
-const normalizeEditedAt = (value: unknown): string | null =>
-  typeof value === 'string' && value.trim() ? value.trim() : null;
+const normalizeEditedAt = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 64 ||
+    /\p{Cc}/u.test(trimmed) ||
+    toWellFormedUtf16(trimmed) !== trimmed
+  ) {
+    return null;
+  }
+  return trimmed;
+};
 
 export function changedValues(
   values: ReadonlyMap<string, ReviewValue>,
@@ -719,13 +897,18 @@ export function changedValues(
   masterById: ReadonlyMap<string, string | null> = new Map(),
   editedAtById: ReadonlyMap<string, string | null> = new Map()
 ): ReviewValueWrite[] {
-  if (!(values instanceof Map)) {
+  if (!isSafeMap(values)) {
     return [];
   }
-  const safeTierById = tierById instanceof Map ? tierById : new Map<string, string | null>();
-  const safeMasterById = masterById instanceof Map ? masterById : new Map<string, string | null>();
-  const safeEditedAtById =
-    editedAtById instanceof Map ? editedAtById : new Map<string, string | null>();
+  const safeTierById = isSafeMap(tierById)
+    ? (tierById as ReadonlyMap<string, string | null>)
+    : new Map<string, string | null>();
+  const safeMasterById = isSafeMap(masterById)
+    ? (masterById as ReadonlyMap<string, string | null>)
+    : new Map<string, string | null>();
+  const safeEditedAtById = isSafeMap(editedAtById)
+    ? (editedAtById as ReadonlyMap<string, string | null>)
+    : new Map<string, string | null>();
 
   const storedById = new Map<string, { value_score: unknown; value_breakdown: unknown }>();
   for (const row of denseArrayElements(stored, MAX_CATALOG_ARRAY_ITEMS, true)) {
@@ -763,7 +946,7 @@ export function changedValues(
       canonical(row.value_breakdown) === canonical(value) &&
       (safeTierById.get(id) ?? null) === valueTier;
     if (!same) {
-      out.push({
+      appendArrayElement(out, {
         id,
         score: valueScore,
         breakdown: value as unknown as ReviewValue,
@@ -785,21 +968,21 @@ export function batchValues(rows: readonly ReviewValueWrite[]): ReviewValueWrite
     if (!isPlainRecord(row)) continue;
     let serialized: string | undefined;
     try {
-      serialized = JSON.stringify(row);
+      serialized = JSON.stringify(toJsonSafeValue(row, 0, new WeakSet<object>(), true));
     } catch {
       continue;
     }
     if (typeof serialized !== 'string') continue;
     const size = Buffer.byteLength(serialized, 'utf8') + 1;
     if (batch.length > 0 && (batch.length >= BATCH_ROWS || bytes + size > BATCH_BYTES)) {
-      out.push(batch);
+      appendArrayElement(out, batch);
       batch = [];
       bytes = 2;
     }
-    batch.push(row);
+    appendArrayElement(batch, row);
     bytes += size;
   }
-  if (batch.length > 0) out.push(batch);
+  if (batch.length > 0) appendArrayElement(out, batch);
   return out;
 }
 
@@ -812,7 +995,11 @@ const V_UNIT = 10_000n;
 const PRIOR_SUM = 126n * W_UNIT * V_UNIT; // k x mu = 3 x 4.2 = 12.6, x 10
 const PRIOR_WEIGHT = 3n * W_UNIT;
 
-const toUnits = (value: number, unit: bigint): bigint => BigInt(Math.round(value * Number(unit)));
+const toUnits = (value: number, unit: bigint): bigint => {
+  if (!Number.isFinite(value)) return 0n;
+  const scaled = Math.round(value * Number(unit));
+  return Number.isSafeInteger(scaled) ? BigInt(scaled) : 0n;
+};
 
 /** round(num / den, digits) half away from zero, for num, den >= 0. */
 const divRound = (num: bigint, den: bigint, digits: number): number => {
@@ -875,11 +1062,16 @@ function ratingOf(eligible: readonly Eligible[]): MasterRatingExpected {
   const criteria: MasterRatingExpected['criteria_scores'] = {};
   for (const [key, acc] of perKey) {
     if (acc.writers < 3 || 2n * acc.shown < 3n * W_UNIT) continue;
-    criteria[key] = {
-      score: bayes(acc.w, acc.ws),
-      weight_sum: weightSum(acc.w),
-      writers: acc.writers,
-    };
+    defineOwnDataProp(
+      criteria,
+      key,
+      {
+        score: bayes(acc.w, acc.ws),
+        weight_sum: weightSum(acc.w),
+        writers: acc.writers,
+      },
+      true
+    );
   }
   return {
     rating_score: sumW > 0n ? bayes(sumW, sumWS) : null,
@@ -927,7 +1119,7 @@ export function expectedMasterRatings(input: {
     });
   }
   const rawValues = ownProp(input, 'values');
-  const valuesMap = rawValues instanceof Map ? rawValues : new Map();
+  const valuesMap = isSafeMap(rawValues) ? rawValues : new Map();
   const byScope = new Map<string, Eligible[]>();
   for (const review of denseArrayElements(
     ownProp(input, 'reviews'),
@@ -945,13 +1137,13 @@ export function expectedMasterRatings(input: {
       const listing = listingById.get(productId);
       if (!listing) continue;
       if (listing.cluster_id) {
-        scopes.push(`master:${listing.cluster_id}`);
+        appendArrayElement(scopes, `master:${listing.cluster_id}`);
       }
       if (listing.item_id) {
-        scopes.push(`item:${listing.item_id}`);
+        appendArrayElement(scopes, `item:${listing.item_id}`);
       }
     } else if (reviewOrigin === 'community' && reviewItemId) {
-      scopes.push(`item:${reviewItemId}`);
+      appendArrayElement(scopes, `item:${reviewItemId}`);
     }
     if (scopes.length === 0) continue;
     const flag = flagOf(review);
@@ -977,7 +1169,9 @@ export function expectedMasterRatings(input: {
       ? ownProp(valEntry, 'weightCompleteness')
       : undefined;
     const factor = completenessWeightFactor(weightCompleteness);
-    const w = toUnits(Math.min(weight, 3), 100n) * toUnits(factor, V_UNIT);
+    if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0) continue;
+    const boundedFactor = Math.min(factor, 100);
+    const w = toUnits(Math.min(weight, 3), 100n) * toUnits(boundedFactor, V_UNIT);
     const rawCriteria = ownProp(review, 'criteria_ratings');
     const eligible: Eligible = {
       // LEAST(3, helpfulness_weight x factor), as reviewRatingWeight, in millionths.
@@ -987,12 +1181,14 @@ export function expectedMasterRatings(input: {
     };
     for (const scope of scopes) {
       const list = byScope.get(scope) ?? [];
-      list.push(eligible);
+      appendArrayElement(list, eligible);
       byScope.set(scope, list);
     }
   }
   const rawMasterItems = ownProp(input, 'masterItems');
-  const masterItemsMap = rawMasterItems instanceof Map ? rawMasterItems : undefined;
+  const masterItemsMap = isSafeMap(rawMasterItems)
+    ? (rawMasterItems as ReadonlyMap<string, string | null>)
+    : undefined;
   const out = new Map<string, MasterRatingExpected>();
   const itemOf = (masterId: string): string | null => {
     const raw = masterItemsMap?.get(masterId);
@@ -1100,7 +1296,7 @@ export function masterRatingMatches(
 
 function chunks<T>(items: readonly T[], size = IN_CHUNK): T[][] {
   const out: T[][] = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  for (let i = 0; i < items.length; i += size) appendArrayElement(out, items.slice(i, i + size));
   return out;
 }
 
@@ -1129,7 +1325,7 @@ async function selectIn<T>(
       throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
     }
     for (const row of fetched) {
-      rows.push(row);
+      appendArrayElement(rows, row);
     }
   }
   return rows;
@@ -1146,7 +1342,7 @@ export interface ReviewValuesCliArgs {
  * empty, malformed, repeated, or unknown flags before any auth or DB call.
  */
 export function parseReviewValuesArgs(argv: readonly string[]): ReviewValuesCliArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -1159,11 +1355,27 @@ export function parseReviewValuesArgs(argv: readonly string[]): ReviewValuesCliA
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
 
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(argv);
+  } catch {
+    throw new Error('CLI arguments could not be read.');
+  }
+  const presentIndices = new Set<number>();
+  for (let k = 0; k < ownNames.length; k += 1) {
+    const key = ownNames[k]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < rawLength) {
+      presentIndices.add(idx);
+    }
+  }
+  if (presentIndices.size !== rawLength) {
+    throw new Error('CLI arguments must not contain sparse holes.');
+  }
+
   const args: string[] = [];
   for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
-      throw new Error('CLI arguments must not contain sparse holes.');
-    }
     let item: unknown;
     try {
       item = argv[i];
@@ -1173,10 +1385,14 @@ export function parseReviewValuesArgs(argv: readonly string[]): ReviewValuesCliA
     if (typeof item !== 'string') {
       throw new Error('CLI argument must be a string.');
     }
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (
+      item.length > MAX_CLI_ARG_LENGTH ||
+      /\p{Cc}/u.test(item) ||
+      toWellFormedUtf16(item) !== item
+    ) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
-    args.push(item);
+    appendArrayElement(args, item);
   }
 
   let apply = false;
@@ -1225,7 +1441,12 @@ export async function storeBatch(
   ).filter(isPlainRecord) as unknown as ReviewValueWrite[];
   const waitFn = typeof wait === 'function' ? wait : sleep;
   for (let attempt = 1; ; attempt++) {
-    const rpcOp = callClientMethod(supabase, 'rpc', 'store_review_values', { p_values: safeBatch });
+    const rpcOp = callClientMethod(
+      supabase,
+      'rpc',
+      'store_review_values',
+      toJsonSafeValue({ p_values: safeBatch })
+    );
     const rawRes = await awaitQueryResult(rpcOp);
     const { data, errorCode, errorMessage } = readSupabaseRpcResponse(rawRes);
     if (errorMessage === null) {

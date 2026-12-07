@@ -45,52 +45,228 @@ const VALID_CHAIN_SORTS: ReadonlySet<string> = new Set(
   CHAIN_BRANCH_SORT_OPTIONS
 );
 const MAX_CHAIN_BRANCH_OFFSET = 100_000;
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_CHAIN_FACET_ITEMS = 1_000;
+const MAX_CHAIN_BRANCH_ITEMS = 500;
+const MAX_COPY_OBJECT_KEYS = 200;
+const MAX_QUERY_VALUE_LENGTH = 256;
+const MAX_SLUG_INPUT_LENGTH = 512;
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_ERROR_TEXT_LENGTH = 512;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function isUnsafeObjectKey(key: string): boolean {
+  return (
+    UNSAFE_OBJECT_KEYS.has(key) || UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  );
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function safeIsInstanceOf<T>(
+  value: unknown,
+  ctor: abstract new (...args: never[]) => T
+): value is T {
+  try {
+    return value instanceof ctor;
+  } catch {
+    return false;
+  }
+}
+
+function safeHasOwn(target: object, key: PropertyKey): boolean {
+  try {
+    return Object.prototype.hasOwnProperty.call(target, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeObjectKeys(target: object): string[] {
+  try {
+    return Object.keys(target);
+  } catch {
+    return [];
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function tryReadOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) return { ok: false };
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      return { ok: false };
+    }
+    return { ok: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  const read = tryReadOwnProp(record, key);
+  return read.ok ? read.value : undefined;
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function hasLoneSurrogate(str: string): boolean {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeLoneSurrogates(str: string): string {
+  if (!hasLoneSurrogate(str)) return str;
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop lone low surrogate.
+    } else {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function truncateUtf16Safe(str: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const lastCode = str.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+function denseArrayElements(value: unknown, maxItems: number): unknown[] {
+  if (!safeIsArray(value) || maxItems <= 0) return [];
+  const keys = safeObjectKeys(value);
+  const out: unknown[] = [];
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > 0xffff_fffe) continue;
+    try {
+      out.push(value[idx]);
+    } catch {
+      // Skip throwing element getters or revoked proxies.
+    }
+  }
+  return out;
 }
 
 function copySafeOwnRecord(
   record: Record<string, unknown>
 ): Record<string, unknown> {
   const entries = new Map<string, unknown>();
-  for (const key of Object.keys(record)) {
-    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
-    entries.set(key, ownProp(record, key));
+  const keys = safeObjectKeys(record);
+  for (
+    let i = 0;
+    i < keys.length && entries.size < MAX_COPY_OBJECT_KEYS;
+    i += 1
+  ) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key)) continue;
+    const read = tryReadOwnProp(record, key);
+    if (!read.ok) continue;
+    const val =
+      typeof read.value === 'number' && Object.is(read.value, -0)
+        ? 0
+        : read.value;
+    entries.set(key, val);
   }
   return Object.fromEntries(entries);
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
 }
 
 function readNonNegativeIntOrFallback(
   value: unknown,
   fallback: number
 ): number {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-    return Math.floor(value);
+  const safeFallback =
+    typeof fallback === 'number' &&
+    Number.isFinite(fallback) &&
+    fallback >= 0 &&
+    fallback <= Number.MAX_SAFE_INTEGER
+      ? normalizeZero(Math.floor(fallback))
+      : 0;
+  if (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= Number.MAX_SAFE_INTEGER
+  ) {
+    return normalizeZero(Math.floor(value));
   }
-  return fallback;
+  return safeFallback;
 }
 
 function readPositiveIntOrFallback(value: unknown, fallback: number): number {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+  const safeFallback =
+    typeof fallback === 'number' &&
+    Number.isFinite(fallback) &&
+    fallback >= 1 &&
+    fallback <= Number.MAX_SAFE_INTEGER
+      ? Math.floor(fallback)
+      : DEFAULT_CHAIN_BRANCHES_LIMIT;
+  if (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 1 &&
+    value <= Number.MAX_SAFE_INTEGER
+  ) {
     return Math.floor(value);
   }
-  return fallback;
+  return safeFallback;
 }
 
 interface ChainBranchesQueryParams {
@@ -105,8 +281,12 @@ export type ChainBranchesQueryInput =
   URLSearchParams | Readonly<Record<string, unknown>>;
 
 function readQueryInputParam(searchParams: unknown, key: string): unknown {
-  if (searchParams instanceof URLSearchParams) {
-    return searchParams.get(key);
+  if (safeIsInstanceOf(searchParams, URLSearchParams)) {
+    try {
+      return searchParams.get(key);
+    } catch {
+      return undefined;
+    }
   }
   if (isPlainRecord(searchParams)) {
     return ownProp(searchParams, key);
@@ -115,7 +295,13 @@ function readQueryInputParam(searchParams: unknown, key: string): unknown {
 }
 
 function sanitizeChainPathSlug(rawSlug: unknown): string | null {
-  if (typeof rawSlug !== 'string') return null;
+  if (
+    typeof rawSlug !== 'string' ||
+    rawSlug.length > MAX_SLUG_INPUT_LENGTH ||
+    hasLoneSurrogate(rawSlug)
+  ) {
+    return null;
+  }
   const cleaned = trimEdgeControlAndWhitespace(
     rawSlug.replace(/\p{Cc}+/gu, '')
   ).toLowerCase();
@@ -142,7 +328,11 @@ export function parseChainBranchesQueryParams(
   const rawProvince = readQueryInputParam(searchParams, 'province');
   let provinceCode: string | null = null;
   if (rawProvince !== undefined && rawProvince !== null) {
-    if (typeof rawProvince !== 'string') {
+    if (
+      typeof rawProvince !== 'string' ||
+      rawProvince.length > MAX_QUERY_VALUE_LENGTH ||
+      hasLoneSurrogate(rawProvince)
+    ) {
       return { ok: false, error: 'Invalid province parameter' };
     }
     const trimmedProvince = trimEdgeControlAndWhitespace(rawProvince);
@@ -158,7 +348,11 @@ export function parseChainBranchesQueryParams(
   const rawDistrict = readQueryInputParam(searchParams, 'district');
   let districtCode: string | null = null;
   if (rawDistrict !== undefined && rawDistrict !== null) {
-    if (typeof rawDistrict !== 'string') {
+    if (
+      typeof rawDistrict !== 'string' ||
+      rawDistrict.length > MAX_QUERY_VALUE_LENGTH ||
+      hasLoneSurrogate(rawDistrict)
+    ) {
       return { ok: false, error: 'Invalid district parameter' };
     }
     const trimmedDistrict = trimEdgeControlAndWhitespace(rawDistrict);
@@ -175,7 +369,11 @@ export function parseChainBranchesQueryParams(
   const rawSort = readQueryInputParam(searchParams, 'sort');
   let sort: ChainBranchSortOption = 'rating_desc';
   if (rawSort !== undefined && rawSort !== null) {
-    if (typeof rawSort !== 'string') {
+    if (
+      typeof rawSort !== 'string' ||
+      rawSort.length > MAX_QUERY_VALUE_LENGTH ||
+      hasLoneSurrogate(rawSort)
+    ) {
       return {
         ok: false,
         error: `Invalid sort parameter. Allowed values: ${CHAIN_BRANCH_SORT_OPTIONS.join(', ')}`,
@@ -199,8 +397,22 @@ export function parseChainBranchesQueryParams(
   if (
     rawLimit !== undefined &&
     rawLimit !== null &&
-    !(typeof rawLimit === 'string' && !trimEdgeControlAndWhitespace(rawLimit))
+    !(
+      typeof rawLimit === 'string' &&
+      rawLimit.length <= MAX_QUERY_VALUE_LENGTH &&
+      !hasLoneSurrogate(rawLimit) &&
+      !trimEdgeControlAndWhitespace(rawLimit)
+    )
   ) {
+    if (
+      typeof rawLimit === 'string' &&
+      (rawLimit.length > MAX_QUERY_VALUE_LENGTH || hasLoneSurrogate(rawLimit))
+    ) {
+      return {
+        ok: false,
+        error: `Invalid limit parameter (expected integer between 1 and ${MAX_CHAIN_BRANCHES_LIMIT})`,
+      };
+    }
     const parsed = parseFiniteDecimalInput(rawLimit);
     if (
       !Number.isSafeInteger(parsed) ||
@@ -212,7 +424,7 @@ export function parseChainBranchesQueryParams(
         error: `Invalid limit parameter (expected integer between 1 and ${MAX_CHAIN_BRANCHES_LIMIT})`,
       };
     }
-    limit = parsed;
+    limit = normalizeZero(parsed);
   }
 
   const rawOffset = readQueryInputParam(searchParams, 'offset');
@@ -220,8 +432,22 @@ export function parseChainBranchesQueryParams(
   if (
     rawOffset !== undefined &&
     rawOffset !== null &&
-    !(typeof rawOffset === 'string' && !trimEdgeControlAndWhitespace(rawOffset))
+    !(
+      typeof rawOffset === 'string' &&
+      rawOffset.length <= MAX_QUERY_VALUE_LENGTH &&
+      !hasLoneSurrogate(rawOffset) &&
+      !trimEdgeControlAndWhitespace(rawOffset)
+    )
   ) {
+    if (
+      typeof rawOffset === 'string' &&
+      (rawOffset.length > MAX_QUERY_VALUE_LENGTH || hasLoneSurrogate(rawOffset))
+    ) {
+      return {
+        ok: false,
+        error: `Invalid offset parameter (expected integer between 0 and ${MAX_CHAIN_BRANCH_OFFSET})`,
+      };
+    }
     const parsed = parseFiniteDecimalInput(rawOffset);
     if (
       !Number.isSafeInteger(parsed) ||
@@ -233,7 +459,7 @@ export function parseChainBranchesQueryParams(
         error: `Invalid offset parameter (expected integer between 0 and ${MAX_CHAIN_BRANCH_OFFSET})`,
       };
     }
-    offset = parsed;
+    offset = normalizeZero(parsed);
   }
 
   return {
@@ -290,24 +516,33 @@ function resolveHandlerDeps(deps: unknown): {
 }
 
 function readRequestUrl(request: unknown): string | null {
-  if (request instanceof Request) {
-    return typeof request.url === 'string' ? request.url : null;
+  let rawUrl: unknown = null;
+  if (safeIsInstanceOf(request, Request)) {
+    try {
+      rawUrl = request.url;
+    } catch {
+      return null;
+    }
+  } else if (isPlainRecord(request)) {
+    rawUrl = ownProp(request, 'url');
   }
-  if (isPlainRecord(request)) {
-    const rawUrl = ownProp(request, 'url');
-    return typeof rawUrl === 'string' ? rawUrl : null;
+  if (
+    typeof rawUrl !== 'string' ||
+    !rawUrl ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    hasLoneSurrogate(rawUrl) ||
+    /\p{Cc}/u.test(rawUrl)
+  ) {
+    return null;
   }
-  return null;
+  return rawUrl;
 }
 
 function normalizePlainRecordArray(
   rawList: unknown
 ): Array<Record<string, unknown>> {
-  if (!Array.isArray(rawList)) return [];
   const out: Array<Record<string, unknown>> = [];
-  for (let i = 0; i < rawList.length; i += 1) {
-    if (!hasOwnIndex(rawList, i)) continue;
-    const entry: unknown = rawList[i];
+  for (const entry of denseArrayElements(rawList, MAX_CHAIN_FACET_ITEMS)) {
     if (!isPlainRecord(entry)) continue;
     out.push(copySafeOwnRecord(entry));
   }
@@ -320,12 +555,18 @@ function normalizeLocalizedBranchesPayload(
   fallbackLimit: number,
   fallbackOffset: number
 ): Record<string, unknown> {
+  const safeFallbackLimit = readPositiveIntOrFallback(
+    fallbackLimit,
+    DEFAULT_CHAIN_BRANCHES_LIMIT
+  );
+  const safeFallbackOffset = readNonNegativeIntOrFallback(fallbackOffset, 0);
+
   if (!isPlainRecord(rawData)) {
     return {
       total: 0,
       filtered_total: 0,
-      limit: fallbackLimit,
-      offset: fallbackOffset,
+      limit: safeFallbackLimit,
+      offset: safeFallbackOffset,
       provinces: [],
       districts: [],
       branches: [],
@@ -336,35 +577,38 @@ function normalizeLocalizedBranchesPayload(
   const rawBranches = ownProp(rawData, 'branches');
   const localizedBranches: Array<Record<string, unknown>> = [];
 
-  if (Array.isArray(rawBranches)) {
-    for (let i = 0; i < rawBranches.length; i += 1) {
-      if (!hasOwnIndex(rawBranches, i)) continue;
-      const rawBranch: unknown = rawBranches[i];
-      if (!isPlainRecord(rawBranch)) continue;
+  for (const rawBranch of denseArrayElements(
+    rawBranches,
+    MAX_CHAIN_BRANCH_ITEMS
+  )) {
+    if (!isPlainRecord(rawBranch)) continue;
 
-      const branchCopy = copySafeOwnRecord(rawBranch);
-      const rawName = ownProp(rawBranch, 'name');
-      const rawSlug = ownProp(rawBranch, 'slug');
-      const rawCategorySlug = ownProp(rawBranch, 'category_slug');
+    const branchCopy = copySafeOwnRecord(rawBranch);
+    const rawName = ownProp(rawBranch, 'name');
+    const rawSlug = ownProp(rawBranch, 'slug');
+    const rawCategorySlug = ownProp(rawBranch, 'category_slug');
 
-      const branchName = typeof rawName === 'string' ? rawName : '';
-      const branchSlug = typeof rawSlug === 'string' ? rawSlug : '';
-      const branchCategorySlug =
-        typeof rawCategorySlug === 'string' ? rawCategorySlug : null;
+    const branchName =
+      typeof rawName === 'string' ? sanitizeLoneSurrogates(rawName) : '';
+    const branchSlug =
+      typeof rawSlug === 'string' ? sanitizeLoneSurrogates(rawSlug) : '';
+    const branchCategorySlug =
+      typeof rawCategorySlug === 'string'
+        ? sanitizeLoneSurrogates(rawCategorySlug)
+        : null;
 
-      localizedBranches.push({
-        ...branchCopy,
-        display_name: formatProductDisplayTitle(
-          {
-            name: branchName,
-            slug: branchSlug,
-            category_slug: branchCategorySlug,
-          },
-          locale,
-          { categorySlug: branchCategorySlug }
-        ),
-      });
-    }
+    localizedBranches.push({
+      ...branchCopy,
+      display_name: formatProductDisplayTitle(
+        {
+          name: branchName,
+          slug: branchSlug,
+          category_slug: branchCategorySlug,
+        },
+        locale,
+        { categorySlug: branchCategorySlug }
+      ),
+    });
   }
 
   return {
@@ -377,10 +621,13 @@ function normalizeLocalizedBranchesPayload(
       ownProp(rawData, 'filtered_total'),
       localizedBranches.length
     ),
-    limit: readPositiveIntOrFallback(ownProp(rawData, 'limit'), fallbackLimit),
+    limit: readPositiveIntOrFallback(
+      ownProp(rawData, 'limit'),
+      safeFallbackLimit
+    ),
     offset: readNonNegativeIntOrFallback(
       ownProp(rawData, 'offset'),
-      fallbackOffset
+      safeFallbackOffset
     ),
     provinces: normalizePlainRecordArray(ownProp(rawData, 'provinces')),
     districts: normalizePlainRecordArray(ownProp(rawData, 'districts')),
@@ -393,23 +640,43 @@ function readSafeErrorDetails(err: unknown): {
   message: string | undefined;
   status: number | undefined;
 } {
-  if (err instanceof Error) {
+  if (safeIsInstanceOf(err, Error)) {
     const errRecord = err as unknown as Record<string, unknown>;
-    const rawCode = Object.prototype.hasOwnProperty.call(err, 'code')
-      ? errRecord.code
-      : undefined;
-    const rawStatus = Object.prototype.hasOwnProperty.call(err, 'status')
-      ? errRecord.status
-      : undefined;
+    let rawCode: unknown;
+    let rawStatus: unknown;
+    let rawMessage: unknown;
+    try {
+      rawCode = safeHasOwn(err, 'code') ? errRecord.code : undefined;
+    } catch {
+      rawCode = undefined;
+    }
+    try {
+      rawStatus = safeHasOwn(err, 'status') ? errRecord.status : undefined;
+    } catch {
+      rawStatus = undefined;
+    }
+    try {
+      rawMessage = err.message;
+    } catch {
+      rawMessage = undefined;
+    }
+    const cleanCode =
+      typeof rawCode === 'string'
+        ? truncateUtf16Safe(sanitizeLoneSurrogates(rawCode), 64)
+        : '';
+    const cleanMessage =
+      typeof rawMessage === 'string'
+        ? truncateUtf16Safe(
+            sanitizeLoneSurrogates(rawMessage),
+            MAX_ERROR_TEXT_LENGTH
+          )
+        : '';
     return {
-      code: typeof rawCode === 'string' && rawCode ? rawCode : undefined,
-      message:
-        typeof err.message === 'string' && err.message
-          ? err.message
-          : undefined,
+      code: cleanCode || undefined,
+      message: cleanMessage || undefined,
       status:
         typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-          ? rawStatus
+          ? normalizeZero(rawStatus)
           : undefined,
     };
   }
@@ -419,30 +686,52 @@ function readSafeErrorDetails(err: unknown): {
   const rawCode = ownProp(err, 'code');
   const rawMessage = ownProp(err, 'message');
   const rawStatus = ownProp(err, 'status');
+  const cleanCode =
+    typeof rawCode === 'string'
+      ? truncateUtf16Safe(sanitizeLoneSurrogates(rawCode), 64)
+      : '';
+  const cleanMessage =
+    typeof rawMessage === 'string'
+      ? truncateUtf16Safe(
+          sanitizeLoneSurrogates(rawMessage),
+          MAX_ERROR_TEXT_LENGTH
+        )
+      : '';
   return {
-    code: typeof rawCode === 'string' && rawCode ? rawCode : undefined,
-    message:
-      typeof rawMessage === 'string' && rawMessage ? rawMessage : undefined,
+    code: cleanCode || undefined,
+    message: cleanMessage || undefined,
     status:
       typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-        ? rawStatus
+        ? normalizeZero(rawStatus)
         : undefined,
   };
 }
 
 function safeSerializeCaughtError(err: unknown): Record<string, unknown> {
-  if (err instanceof Error) {
+  if (safeIsInstanceOf(err, Error)) {
     const details = readSafeErrorDetails(err);
-    const serialized = serializeError(err);
-    return {
-      ...serialized,
-      ...(details.status !== undefined ? { status: details.status } : {}),
-    };
+    try {
+      const serialized = serializeError(err);
+      return {
+        ...serialized,
+        ...(details.status !== undefined ? { status: details.status } : {}),
+      };
+    } catch {
+      return {
+        message: details.message ?? 'Unexpected error',
+        ...(details.code !== undefined ? { code: details.code } : {}),
+        ...(details.status !== undefined ? { status: details.status } : {}),
+      };
+    }
   }
   if (isPlainRecord(err)) {
-    return serializeError(copySafeOwnRecord(err));
+    try {
+      return serializeError(copySafeOwnRecord(err));
+    } catch {
+      return { message: 'Unexpected error' };
+    }
   }
-  if (Array.isArray(err)) {
+  if (safeIsArray(err)) {
     return { message: 'Unexpected array error' };
   }
   if (
@@ -450,7 +739,18 @@ function safeSerializeCaughtError(err: unknown): Record<string, unknown> {
     typeof err === 'number' ||
     typeof err === 'boolean'
   ) {
-    return serializeError(err);
+    try {
+      return serializeError(
+        typeof err === 'string'
+          ? truncateUtf16Safe(
+              sanitizeLoneSurrogates(err),
+              MAX_ERROR_TEXT_LENGTH
+            )
+          : err
+      );
+    } catch {
+      return { message: 'Unexpected error' };
+    }
   }
   return { message: 'Unexpected error' };
 }
@@ -596,7 +896,7 @@ export async function handleChainBranchesGet(
     return jsonApiError(
       500,
       'Failed to load chain branches',
-      err instanceof Error ? err : undefined,
+      safeIsInstanceOf(err, Error) ? err : undefined,
       PUBLIC_API_ERROR_HEADERS
     );
   }
