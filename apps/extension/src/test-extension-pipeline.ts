@@ -22091,6 +22091,799 @@ async function runTests() {
       '  ✅ [DOS/Rate#3228: content-script and ecommerce-detector MV3 guards & Proxy hole-watch] Verified'
     );
   }
+
+  // DOS/Rate#3234: service-worker, sidepanel, and panel-view MV3 guards & Proxy hole-watch
+  {
+    const makeRevokedProxy3234 = (): unknown => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+
+    const makeSparseHoleWatchArray3234 = <T>(
+      length: number,
+      entries: Array<[number, T]>
+    ): { arr: T[]; assertNoHoleScan: () => void } => {
+      const raw: T[] = [];
+      raw.length = length;
+      const populated = new Set<string>();
+      for (const [idx, val] of entries) {
+        raw[idx] = val;
+        populated.add(String(idx));
+      }
+      const holeAccesses: string[] = [];
+      const proxy = new Proxy(raw, {
+        get(target, prop, receiver) {
+          if (
+            typeof prop === 'string' &&
+            /^(?:0|[1-9]\d*)$/.test(prop) &&
+            !populated.has(prop)
+          ) {
+            holeAccesses.push(prop);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        has(target, prop) {
+          if (
+            typeof prop === 'string' &&
+            /^(?:0|[1-9]\d*)$/.test(prop) &&
+            !populated.has(prop)
+          ) {
+            holeAccesses.push(prop);
+          }
+          return Reflect.has(target, prop);
+        },
+      });
+      return {
+        arr: proxy,
+        assertNoHoleScan: () => {
+          assert.equal(
+            holeAccesses.length,
+            0,
+            `Expected zero sparse-array hole accesses, got ${holeAccesses.length}`
+          );
+        },
+      };
+    };
+
+    // 0. Static check: zero node:* imports in MV3 runtime files
+    for (const relPath of [
+      'background/service-worker.ts',
+      'sidepanel/sidepanel.ts',
+      'sidepanel/panel-view.ts',
+    ]) {
+      const src = fs.readFileSync(path.resolve(__dirname, relPath), 'utf8');
+      assert.equal(
+        /from\s+['"]node:/.test(src),
+        false,
+        `${relPath} must never import node:* modules in MV3 runtime`
+      );
+    }
+
+    // 1. panel-view.ts guards: sparse Proxy hole-watch, revoked Proxies, throwing getters,
+    //    Object.prototype pollution, lone surrogates, NaN/Infinity/-0, and URL validation
+    {
+      const pv = await import('./sidepanel/panel-view.js');
+      const objProto = Object.prototype as Record<string, unknown>;
+      const pollutedKeys = [
+        'price',
+        'recordedAt',
+        'variantCandidates',
+        'selectedVariant',
+        'matchStatus',
+        'price_current',
+        'availability',
+        'implausiblyLow',
+        'risk_score',
+        'trust_score',
+        'ai_summary',
+        'total_analyzed',
+        'href',
+        'label',
+        'slug',
+        'productName',
+        'targetPriceVnd',
+        'ok',
+        'data',
+        'items',
+        'best_offer',
+      ];
+      try {
+        for (const k of pollutedKeys) {
+          objProto[k] = 'polluted';
+        }
+        objProto.price = 19_000_000;
+        objProto.price_current = 19_000_000;
+        objProto.total_analyzed = 999;
+        objProto.trust_score = 99;
+
+        // buildSvgSparkline: sparse array Proxy hole-watch + revoked Proxy + throwing getter + NaN/Infinity/-0
+        const throwingPoint: Record<string, unknown> = {};
+        Object.defineProperty(throwingPoint, 'price', {
+          enumerable: true,
+          get() {
+            throw new Error('boom price');
+          },
+        });
+        const sparkWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [0, { recordedAt: '2026-12-01', price: 20_000_000 }],
+          [5, makeRevokedProxy3234()],
+          [10, throwingPoint],
+          [15, { recordedAt: '2026-12-02', price: Number.NaN }],
+          [20, { recordedAt: '2026-12-03', price: Number.POSITIVE_INFINITY }],
+          [25, { recordedAt: '2026-12-04', price: -0 }],
+          [99_999, { recordedAt: '2026-12-05', price: 18_500_000 }],
+        ]);
+        const svgHtml = pv.buildSvgSparkline(
+          sparkWatch.arr as Parameters<typeof pv.buildSvgSparkline>[0]
+        );
+        sparkWatch.assertNoHoleScan();
+        assert.ok(svgHtml.includes('<svg'), 'sparkline renders valid points');
+        assert.ok(
+          pv
+            .buildSvgSparkline(
+              makeRevokedProxy3234() as Parameters<
+                typeof pv.buildSvgSparkline
+              >[0]
+            )
+            .includes('historyAccumulating') ||
+            pv
+              .buildSvgSparkline(
+                makeRevokedProxy3234() as Parameters<
+                  typeof pv.buildSvgSparkline
+                >[0]
+              )
+              .includes('<div'),
+          'sparkline isolates revoked Proxy'
+        );
+
+        // renderVariantPickerHtml: sparse array hole-watch + lone surrogate + revoked Proxy
+        const variantWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [0, { label: '256GB \uD800', slug: '256gb', minPrice: 20_000_000 }],
+          [2, makeRevokedProxy3234()],
+          [99_999, { label: '512GB', slug: '512gb', minPrice: 24_000_000 }],
+        ]);
+        const variantHtml = pv.renderVariantPickerHtml({
+          variantCandidates: variantWatch.arr as never,
+          detectedStorageGb: null,
+          selectedVariant: '256GB',
+        });
+        variantWatch.assertNoHoleScan();
+        assert.ok(variantHtml.includes('256GB'));
+        assert.equal(/[\uD800-\uDFFF]/.test(variantHtml), false);
+        assert.equal(
+          pv.renderVariantPickerHtml(makeRevokedProxy3234() as never),
+          ''
+        );
+
+        // orderOffersForPanel / cheapestBuyableOfferId / renderOffersCardHtml
+        const throwingOffer: Record<string, unknown> = {};
+        Object.defineProperty(throwingOffer, 'price_current', {
+          enumerable: true,
+          get() {
+            throw new Error('boom offer');
+          },
+        });
+        const offersWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [
+            0,
+            {
+              id: 'o1',
+              platform: 'shopee',
+              title: 'iPhone 16 Pro \uD800 VN/A',
+              price_current: 28_000_000,
+              availability: 'in_stock',
+              url: 'https://shopee.vn/item-1',
+              merchant: { name: 'Shop \uDC00 One', risk_score: 12 },
+            },
+          ],
+          [3, makeRevokedProxy3234()],
+          [4, throwingOffer],
+          [
+            99_999,
+            {
+              id: 'o2',
+              platform: 'tiki',
+              title: 'iPhone 16 Pro',
+              price_current: 26_500_000,
+              availability: 'in_stock',
+              url: 'javascript:alert(1)',
+              merchant: { name: 'Shop Two', risk_score: Number.NaN },
+            },
+          ],
+        ]);
+        const ordered = pv.orderOffersForPanel(offersWatch.arr as never);
+        offersWatch.assertNoHoleScan();
+        assert.equal(ordered.length, 3);
+        assert.equal(pv.cheapestBuyableOfferId(offersWatch.arr as never), 'o2');
+        const offersCardHtml = pv.renderOffersCardHtml(
+          offersWatch.arr as never
+        );
+        offersWatch.assertNoHoleScan();
+        assert.equal(/[\uD800-\uDFFF]/.test(offersCardHtml), false);
+        assert.equal(offersCardHtml.includes('javascript:'), false);
+
+        // renderReviewCardHtml: revoked Proxy & polluted Object.prototype
+        assert.equal(
+          pv.renderReviewCardHtml(makeRevokedProxy3234() as never, null),
+          ''
+        );
+        const reviewHtml = pv.renderReviewCardHtml(
+          {
+            total_analyzed: 10,
+            authentic_pct: 88,
+            ai_summary: 'Tot \uD800',
+          } as never,
+          makeRevokedProxy3234() as never
+        );
+        assert.equal(/[\uD800-\uDFFF]/.test(reviewHtml), false);
+
+        // renderActionRowsHtml: sparse hole-watch + strict http/https no-credentials href
+        const actionWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [
+            0,
+            {
+              href: 'https://rate.vn/inspect?q=a&amp;b=1',
+              label: 'Inspect \uD800',
+            },
+          ],
+          [5, { href: 'javascript:alert(1)', label: 'Bad JS' }],
+          [
+            10,
+            { href: 'https://user:pass@rate.vn/secret', label: 'Bad Creds' },
+          ],
+          [99_999, makeRevokedProxy3234()],
+        ]);
+        const actionsHtml = pv.renderActionRowsHtml(actionWatch.arr as never);
+        actionWatch.assertNoHoleScan();
+        assert.equal(actionsHtml.includes('javascript:'), false);
+        assert.equal(actionsHtml.includes('user:pass'), false);
+        assert.equal(/[\uD800-\uDFFF]/.test(actionsHtml), false);
+        assert.ok(actionsHtml.includes('https://rate.vn/inspect?q=a&amp;b=1'));
+
+        // sanitizePinnedAlerts + extractValidPinnedComboSlugs + sortMerchantTrustFeed
+        const pinWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [
+            0,
+            {
+              slug: 'iphone-16-pro',
+              productName: 'iPhone 16 Pro \uD800',
+              categorySlug: 'smartphones',
+              targetPriceVnd: 25_000_000,
+              bestPriceAtPinVnd: 26_000_000,
+              pinnedAt: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+          [10, makeRevokedProxy3234()],
+          [
+            99_999,
+            {
+              slug: 'galaxy-s25',
+              productName: 'Galaxy S25',
+              categorySlug: 'smartphones',
+              targetPriceVnd: 20_000_000,
+              bestPriceAtPinVnd: 21_000_000,
+              pinnedAt: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+        ]);
+        const safePins = pv.sanitizePinnedAlerts(pinWatch.arr);
+        pinWatch.assertNoHoleScan();
+        assert.equal(safePins.length, 2);
+        assert.equal(/[\uD800-\uDFFF]/.test(safePins[0]!.productName), false);
+        const comboSlugs = pv.extractValidPinnedComboSlugs(pinWatch.arr);
+        pinWatch.assertNoHoleScan();
+        assert.deepEqual(comboSlugs, ['iphone-16-pro', 'galaxy-s25']);
+
+        const merchantWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [
+            0,
+            { id: 'm1', platform: 'shopee', trust_score: 70, product_count: 5 },
+          ],
+          [50, makeRevokedProxy3234()],
+          [
+            99_999,
+            { id: 'm2', platform: 'tiki', trust_score: 95, product_count: 10 },
+          ],
+        ]);
+        const sortedMerchants = pv.sortMerchantTrustFeed(
+          merchantWatch.arr as never,
+          'shopee'
+        );
+        merchantWatch.assertNoHoleScan();
+        assert.equal(sortedMerchants.length, 2);
+        assert.equal(sortedMerchants[0]!.id, 'm1');
+
+        // extractLivePricesFromWatchlistResponse with throwing getter key
+        const watchlistItems: Record<string, unknown> = {
+          'iphone-16-pro': {
+            best_offer: { price: 24_500_000, currency: 'VND' },
+          },
+        };
+        Object.defineProperty(watchlistItems, 'galaxy-s25', {
+          enumerable: true,
+          get() {
+            throw new Error('boom watchlist');
+          },
+        });
+        const extractedPrices = pv.extractLivePricesFromWatchlistResponse({
+          ok: true,
+          items: watchlistItems,
+        });
+        assert.equal(extractedPrices.get('iphone-16-pro'), 24_500_000);
+        assert.equal(extractedPrices.has('galaxy-s25'), false);
+        assert.equal(
+          pv.extractLivePricesFromWatchlistResponse(makeRevokedProxy3234())
+            .size,
+          0
+        );
+
+        // Numeric guards: NaN, Infinity, -0
+        assert.equal(pv.classifyLookupFailure(Number.NaN), 'network');
+        assert.equal(
+          pv.classifyLookupFailure(Number.POSITIVE_INFINITY),
+          'network'
+        );
+        assert.equal(pv.classifyLookupFailure(-0), 'network');
+        assert.equal(
+          pv.merchantTrustColor(makeRevokedProxy3234() as never),
+          '#9ca3af'
+        );
+        assert.equal(pv.trustText(Number.NaN).includes('/100'), false);
+        assert.equal(
+          pv
+            .renderLookupErrorHtml('other', 'Title \uD800', Number.NaN)
+            .includes('\uD800'),
+          false
+        );
+      } finally {
+        for (const k of pollutedKeys) {
+          delete objProto[k];
+        }
+      }
+    }
+
+    // 2. sidepanel.ts guards: polluted Object.prototype, revoked Proxy responses,
+    //    sparse standings/offers Proxy hole-watch, lone surrogates
+    {
+      const g3234 = globalThis as Record<string, unknown>;
+      const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
+      for (const k of ['document', 'chrome', 'fetch']) {
+        savedGlobals.set(k, Object.getOwnPropertyDescriptor(g3234, k));
+      }
+      const objProto = Object.prototype as Record<string, unknown>;
+      const pollutedKeys = [
+        'stale',
+        'ok',
+        'settings',
+        'apiBaseUrl',
+        'crowdContributeOptIn',
+        'checkoutGuardEnabled',
+        'newValue',
+        'lookup_tab_latest',
+        'leaderboardStandings',
+        'allOffers',
+        'radarSignal',
+        'merchantProfile',
+      ];
+      try {
+        for (const k of pollutedKeys) {
+          objProto[k] = 'polluted';
+        }
+        objProto.stale = true;
+        objProto.ok = false;
+
+        let domReadyCb: (() => void) | null = null;
+        let storageChangeCb:
+          ((changes: unknown, areaName: string) => void) | null = null;
+        const fakeElements = new Map<string, Record<string, unknown>>();
+        const makeEl = (id: string) => {
+          const el: Record<string, unknown> = {
+            id,
+            innerHTML: '',
+            value: '',
+            checked: false,
+            className: '',
+            setAttribute() {},
+            getAttribute() {
+              return null;
+            },
+            addEventListener() {},
+            querySelector() {
+              return null;
+            },
+            querySelectorAll() {
+              return [];
+            },
+          };
+          fakeElements.set(id, el);
+          return el;
+        };
+        const panelRoot = makeEl('panel-root');
+        makeEl('pinned-alerts-slot');
+        makeEl('deal-radar-slot');
+        makeEl('merchant-trust-slot');
+        makeEl('chk-crowd-optin');
+        makeEl('chk-checkout-guard');
+        makeEl('inp-api-base');
+
+        const standingsWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [
+            0,
+            {
+              criterion: 'combined',
+              rank: 2,
+              totalInCategory: 50,
+              score5: 4.6,
+            },
+          ],
+          [5, makeRevokedProxy3234()],
+          [
+            99_999,
+            {
+              criterion: 'camera',
+              rank: 1,
+              totalInCategory: 50,
+              score5: 4.8,
+            },
+          ],
+        ]);
+        const offersWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [
+            0,
+            {
+              id: 'sp-1',
+              platform: 'shopee',
+              title: 'iPhone 16 Pro \uD800',
+              price_current: 27_990_000,
+              availability: 'in_stock',
+              url: 'https://shopee.vn/item-1',
+              merchant: { name: 'Official Shop', risk_score: 10 },
+            },
+          ],
+          [99_999, makeRevokedProxy3234()],
+        ]);
+
+        g3234.document = {
+          documentElement: { lang: 'vi' },
+          addEventListener: (ev: string, fn: () => void) => {
+            if (ev === 'DOMContentLoaded') domReadyCb = fn;
+          },
+          getElementById: (id: string) => fakeElements.get(id) ?? null,
+          querySelectorAll: () => [],
+        };
+        g3234.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, data: [] }),
+          body: { cancel: () => {} },
+        });
+        g3234.chrome = {
+          i18n: {
+            getUILanguage: () => 'vi',
+            getMessage: () => '',
+          },
+          storage: {
+            local: {
+              get: async () => makeRevokedProxy3234(),
+              set: async () => {},
+            },
+            onChanged: {
+              addListener: (
+                fn: (changes: unknown, areaName: string) => void
+              ) => {
+                storageChangeCb = fn;
+              },
+            },
+          },
+          runtime: {
+            sendMessage: async () => ({
+              ok: true,
+              settings: {
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                checkoutGuardEnabled: true,
+              },
+              signal: {
+                platform: 'shopee',
+                canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+                externalItemId: '2',
+                externalShopId: '1',
+                title: 'iPhone 16 Pro \uD800',
+                selectedVariant: null,
+                price: 27_990_000,
+                originalPrice: null,
+                ratingStar: 4.8,
+                ratingCount: 100,
+              },
+              data: {
+                platform: 'shopee',
+                matchStatus: 'exact_listing',
+                isAccessoryOrPart: false,
+                categorySlug: 'smartphones',
+                masterProduct: {
+                  slug: 'iphone-16-pro',
+                  name: 'iPhone 16 Pro \uD800',
+                  rating_score_5: 4.7,
+                  key_specs: { screen: '6.3 inch \uD800' },
+                },
+                priceAssessment: {
+                  verdict: 'fair_market_price',
+                  observedPrice: 27_990_000,
+                  marketMedianPrice: 28_000_000,
+                },
+                allOffers: offersWatch.arr,
+                topCheaperOffers: [],
+                variantCandidates: [],
+                leaderboardStandings: standingsWatch.arr,
+                reviewSummary: null,
+                merchantProfile: {
+                  trust_score: 90,
+                  dosafe_risk_score: 8,
+                  review_risk_score: 10,
+                },
+                priceHistory: null,
+                productDetailUrl: '/smartphones/iphone-16-pro',
+                compareUrl: '/compare?category=smartphones',
+                leaderboardUrl: '/leaderboard?cat=smartphones',
+              },
+            }),
+          },
+        };
+
+        await import(
+          new URL('./sidepanel/sidepanel.js?case=3234sp', import.meta.url).href
+        );
+        assert.ok(domReadyCb);
+        domReadyCb!();
+        for (let i = 0; i < 6; i += 1) {
+          await Promise.resolve();
+        }
+        standingsWatch.assertNoHoleScan();
+        offersWatch.assertNoHoleScan();
+        assert.ok(
+          String(panelRoot.innerHTML).includes('iPhone 16 Pro'),
+          'sidepanel renders product despite polluted Object.prototype.stale'
+        );
+        assert.equal(
+          /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?:[^\uDC00-\uDFFF]|$)/.test(
+            String(panelRoot.innerHTML)
+          ),
+          false,
+          'sidepanel output must not contain lone surrogates'
+        );
+
+        // Revoked Proxy in storage.onChanged does not throw
+        assert.ok(storageChangeCb);
+        storageChangeCb!(makeRevokedProxy3234(), 'local');
+        storageChangeCb!({}, 'session');
+      } finally {
+        for (const k of pollutedKeys) {
+          delete objProto[k];
+        }
+        for (const [k, desc] of savedGlobals) {
+          if (desc) {
+            Object.defineProperty(g3234, k, desc);
+          } else {
+            delete g3234[k];
+          }
+        }
+      }
+    }
+
+    // 3. service-worker.ts guards: polluted Object.prototype, revoked Proxy message/sender,
+    //    sparse pending-erasure array Proxy hole-watch, credentialed bare URL rejection,
+    //    and lone surrogate stripping
+    {
+      const g3234 = globalThis as Record<string, unknown>;
+      const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
+      for (const k of ['chrome', 'fetch']) {
+        savedGlobals.set(k, Object.getOwnPropertyDescriptor(g3234, k));
+      }
+      const objProto = Object.prototype as Record<string, unknown>;
+      const pollutedKeys = [
+        'type',
+        'signal',
+        'platform',
+        'canonicalUrl',
+        'selectedVariant',
+        'query',
+        'apiBaseUrl',
+        'crowdContributeOptIn',
+        'crowdConsentVersion',
+        'checkoutGuardEnabled',
+        'tab',
+        'frameId',
+        'url',
+        'origin',
+        'reason',
+      ];
+      try {
+        let msgListener:
+          | ((
+              msg: unknown,
+              sender: unknown,
+              sendResponse: (res: unknown) => void
+            ) => boolean)
+          | null = null;
+        let installedListener: ((details: unknown) => Promise<void>) | null =
+          null;
+        const erasureWatch = makeSparseHoleWatchArray3234<unknown>(100_000, [
+          [99_999, { apiBaseUrl: 'https://rate.vn', submitterId: 'sub-1' }],
+        ]);
+        const fetchUrls: string[] = [];
+
+        g3234.fetch = async (url: string) => {
+          fetchUrls.push(url);
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ ok: true, data: null }),
+            body: { cancel: () => {} },
+          };
+        };
+        g3234.chrome = {
+          i18n: {
+            getUILanguage: () => 'vi',
+            getMessage: () => '',
+          },
+          runtime: {
+            id: 'rate-ext-3234',
+            getManifest: () => ({ version: '2.1.0' }),
+            getURL: (p: string) => `chrome-extension://rate-ext-3234/${p}`,
+            onStartup: { addListener: () => {} },
+            onInstalled: {
+              addListener: (fn: (details: unknown) => Promise<void>) => {
+                installedListener = fn;
+              },
+            },
+            onMessage: {
+              addListener: (
+                fn: (
+                  msg: unknown,
+                  sender: unknown,
+                  sendResponse: (res: unknown) => void
+                ) => boolean
+              ) => {
+                msgListener = fn;
+              },
+            },
+          },
+          sidePanel: {
+            setPanelBehavior: async () => {},
+            open: async () => {},
+          },
+          action: {
+            setBadgeText: async () => {},
+            setBadgeBackgroundColor: async () => {},
+          },
+          tabs: {
+            create: async () => {},
+            query: async () => [],
+          },
+          storage: {
+            local: {
+              get: async () => ({
+                rate_pending_erasures_v1: erasureWatch.arr,
+              }),
+              set: async () => {},
+              remove: async () => {},
+            },
+            session: {
+              get: async () => ({}),
+              set: async () => {},
+              remove: async () => {},
+            },
+          },
+        };
+
+        await import(
+          new URL('./background/service-worker.js?case=3234sw', import.meta.url)
+            .href
+        );
+        assert.ok(msgListener);
+        assert.ok(installedListener);
+
+        for (const k of pollutedKeys) {
+          objProto[k] = 'polluted';
+        }
+        objProto.crowdContributeOptIn = true;
+        objProto.crowdConsentVersion = 2;
+        objProto.frameId = 99;
+
+        // Revoked Proxy in onInstalled does not throw
+        await installedListener!(makeRevokedProxy3234());
+
+        // Revoked Proxy / empty object with polluted Object.prototype.type rejected
+        let respCalled = false;
+        assert.equal(
+          msgListener!(makeRevokedProxy3234(), {}, () => {
+            respCalled = true;
+          }),
+          false
+        );
+        assert.equal(
+          msgListener!({}, {}, () => {
+            respCalled = true;
+          }),
+          false
+        );
+        assert.equal(respCalled, false);
+
+        // Revoked Proxy sender rejected cleanly
+        const senderErr = await new Promise<Record<string, unknown>>(
+          (resolve) => {
+            msgListener!(
+              { type: 'RATE_OPEN_SIDE_PANEL' },
+              makeRevokedProxy3234(),
+              (res) => resolve(res as Record<string, unknown>)
+            );
+          }
+        );
+        assert.equal(senderErr.ok, false);
+
+        // RATE_SIDEPANEL_QUICK_QUERY: credentialed bare URL does not become canonicalUrl,
+        // lone surrogates stripped, sparse pending-erasure array does not scan holes,
+        // and polluted Object.prototype.crowdContributeOptIn stays false!
+        const quickResp = await new Promise<Record<string, unknown>>(
+          (resolve) => {
+            msgListener!(
+              {
+                type: 'RATE_SIDEPANEL_QUICK_QUERY',
+                query: 'user:pass@shopee.vn/iphone-16-pro-i.1.2 \uD800',
+              },
+              {
+                id: 'rate-ext-3234',
+                url: 'chrome-extension://rate-ext-3234/sidepanel/sidepanel.html',
+              },
+              (res) => resolve(res as Record<string, unknown>)
+            );
+          }
+        );
+        erasureWatch.assertNoHoleScan();
+        assert.equal(quickResp.ok, true);
+        const quickSettings = quickResp.settings as {
+          crowdContributeOptIn: boolean;
+        };
+        assert.equal(
+          quickSettings.crowdContributeOptIn,
+          false,
+          'polluted Object.prototype.crowdContributeOptIn must not enable opt-in'
+        );
+        const quickSignal = quickResp.signal as {
+          canonicalUrl: string;
+          title: string;
+        };
+        assert.equal(
+          quickSignal.canonicalUrl,
+          '',
+          'credentialed bare marketplace URL must be rejected'
+        );
+        assert.equal(
+          /[\uD800-\uDFFF]/.test(quickSignal.title),
+          false,
+          'lone surrogates must be stripped from quick query title'
+        );
+        assert.ok(fetchUrls.length >= 1);
+      } finally {
+        for (const k of pollutedKeys) {
+          delete objProto[k];
+        }
+        for (const [k, desc] of savedGlobals) {
+          if (desc) {
+            Object.defineProperty(g3234, k, desc);
+          } else {
+            delete g3234[k];
+          }
+        }
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#3234: service-worker, sidepanel, and panel-view MV3 guards & Proxy hole-watch] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

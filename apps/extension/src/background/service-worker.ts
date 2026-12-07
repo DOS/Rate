@@ -42,6 +42,118 @@ import {
 import { t } from '../i18n.js';
 import { resolveActionBadge } from '../verdict-display.js';
 
+const MAX_QUICK_QUERY_LENGTH = 500;
+const MAX_VARIANT_LENGTH = 200;
+const MAX_ENDPOINT_URL_LENGTH = 8192;
+const MAX_BARE_URL_LENGTH = 2048;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function hasAnyOwnArrayItem(raw: unknown): boolean {
+  if (!safeIsArray(raw)) return false;
+  let length = 0;
+  try {
+    const rawLen = raw.length;
+    length = Number.isSafeInteger(rawLen) && rawLen >= 0 ? rawLen : 0;
+  } catch {
+    return false;
+  }
+  if (length === 0) return false;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
+    try {
+      if (Object.hasOwn(raw, key)) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+function isSafeHttpOrHttpsUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  if (stripLoneSurrogates(rawUrl) !== rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_ENDPOINT_URL_LENGTH ||
+    /[\s\p{Cc}]/u.test(trimmed)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 const DEFAULT_SETTINGS: ExtensionSettings = {
   apiBaseUrl: DEFAULT_API_BASE_URL,
   crowdContributeOptIn: false,
@@ -58,16 +170,38 @@ let lastSeenPendingErasure = false;
 
 async function getSettings(): Promise<ExtensionSettings> {
   try {
-    const stored = await chrome.storage.local.get([
+    const rawStored: unknown = await chrome.storage.local.get([
       'apiBaseUrl',
       'crowdContributeOptIn',
       'crowdConsentVersion',
       'checkoutGuardEnabled',
       PENDING_ERASURE_KEY,
     ]);
-    lastSeenPendingErasure =
-      Array.isArray(stored[PENDING_ERASURE_KEY]) &&
-      stored[PENDING_ERASURE_KEY].length > 0;
+    const stored = Object.create(null) as {
+      apiBaseUrl: unknown;
+      crowdContributeOptIn: unknown;
+      crowdConsentVersion: unknown;
+      checkoutGuardEnabled: unknown;
+    };
+    setOwnProperty(stored, 'apiBaseUrl', safeGetOwn(rawStored, 'apiBaseUrl'));
+    setOwnProperty(
+      stored,
+      'crowdContributeOptIn',
+      safeGetOwn(rawStored, 'crowdContributeOptIn')
+    );
+    setOwnProperty(
+      stored,
+      'crowdConsentVersion',
+      safeGetOwn(rawStored, 'crowdConsentVersion')
+    );
+    setOwnProperty(
+      stored,
+      'checkoutGuardEnabled',
+      safeGetOwn(rawStored, 'checkoutGuardEnabled')
+    );
+    lastSeenPendingErasure = hasAnyOwnArrayItem(
+      safeGetOwn(rawStored, PENDING_ERASURE_KEY)
+    );
     return {
       apiBaseUrl: normalizeAllowedApiBaseUrl(
         typeof stored.apiBaseUrl === 'string' ? stored.apiBaseUrl : null
@@ -98,20 +232,36 @@ type LookupOutcome =
 
 // The version the API sees, from the manifest, so a release bump reaches the header
 // (DOS/Rate#1466).
-const EXTENSION_VERSION = chrome.runtime.getManifest().version;
+const EXTENSION_VERSION: string = (() => {
+  try {
+    const rawVersion: unknown = chrome.runtime.getManifest().version;
+    return typeof rawVersion === 'string' && rawVersion.trim()
+      ? sliceCodePoints(stripLoneSurrogates(rawVersion).trim(), 64)
+      : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
 
 // After a 429 no lookup is sent until the server's Retry-After has passed: kept in memory
 // and in session storage, so a restarted worker keeps waiting (DOS/Rate#1466).
 const RATE_LIMIT_KEY = 'lookup_rate_limited_until';
 const lookupCooldown = new LookupCooldown({
-  get: async () =>
-    (await chrome.storage.session.get(RATE_LIMIT_KEY))?.[RATE_LIMIT_KEY],
+  get: async () => {
+    const rawStored: unknown = await chrome.storage.session.get(RATE_LIMIT_KEY);
+    return safeGetOwn(rawStored, RATE_LIMIT_KEY);
+  },
   set: async (untilMs) => {
-    await chrome.storage.session.set({ [RATE_LIMIT_KEY]: untilMs });
+    const payload: Record<string, unknown> = {};
+    setOwnProperty(payload, RATE_LIMIT_KEY, untilMs);
+    await chrome.storage.session.set(payload);
   },
 });
 
 async function requestLookup(endpoint: string): Promise<LookupOutcome> {
+  if (!isSafeHttpOrHttpsUrl(endpoint)) {
+    return { ok: false, status: null };
+  }
   const waitSeconds = await lookupCooldown.secondsLeft();
   if (waitSeconds > 0) {
     return { ok: false, status: 429, retryAfterSeconds: waitSeconds };
@@ -130,7 +280,8 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
   } catch {
     return { ok: false, status: null };
   }
-  if (response.status === 429) {
+  const status = safeFiniteNumber(response.status);
+  if (status === 429) {
     try {
       return {
         ok: false,
@@ -145,14 +296,14 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
   }
   if (!response.ok) {
     releaseResponseBody(response);
-    return { ok: false, status: response.status };
+    return { ok: false, status };
   }
   try {
     const parsed = parseLookupJsonPayload(await response.json());
-    if (!parsed.ok) return { ok: false, status: response.status };
+    if (!parsed.ok) return { ok: false, status };
     return { ok: true, data: parsed.data };
   } catch {
-    return { ok: false, status: response.status };
+    return { ok: false, status };
   }
 }
 
@@ -203,22 +354,28 @@ const QUICK_QUERY_BARE_MARKETPLACE_DOMAINS = [
 function normalizeQuickQueryBareMarketplaceUrl(
   rawQuery: string
 ): string | null {
+  if (typeof rawQuery !== 'string') return null;
+  const cleanedQuery = stripLoneSurrogates(rawQuery).trim();
+  if (!cleanedQuery || cleanedQuery.length > MAX_BARE_URL_LENGTH) {
+    return null;
+  }
   const hostAndPath =
-    rawQuery.startsWith('//') && !rawQuery.startsWith('///')
-      ? rawQuery.slice(2)
-      : rawQuery;
+    cleanedQuery.startsWith('//') && !cleanedQuery.startsWith('///')
+      ? cleanedQuery.slice(2)
+      : cleanedQuery;
   if (
     !hostAndPath ||
-    /\s/.test(hostAndPath) ||
+    /[\s\p{Cc}]/u.test(hostAndPath) ||
     hostAndPath.startsWith('/') ||
     /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(hostAndPath)
   ) {
     return null;
   }
-  const rawHost = hostAndPath
-    .split(/[/?#]/, 1)[0]
-    ?.replace(/:\d+$/, '')
-    .toLowerCase();
+  const rawAuthority = hostAndPath.split(/[/?#]/, 1)[0] ?? '';
+  if (rawAuthority.includes('@')) {
+    return null;
+  }
+  const rawHost = rawAuthority.replace(/:\d+$/, '').toLowerCase();
   if (
     !rawHost ||
     !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(rawHost) ||
@@ -293,6 +450,7 @@ function isAllowedExtensionStoreHost(
   platform: SupportedEcommercePlatform,
   host: string
 ): boolean {
+  if (!Object.hasOwn(ALLOWED_EXTENSION_STORE_HOSTS, platform)) return false;
   const h = host.toLowerCase();
   return ALLOWED_EXTENSION_STORE_HOSTS[platform].some((allowed) => {
     if (!allowed.startsWith('.')) return h === allowed;
@@ -305,17 +463,21 @@ function isAllowedExtensionStoreHost(
 }
 
 function resolvePositiveIntId(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0
-    ? value
-    : undefined;
+  const num = safeFiniteNumber(value);
+  return num !== null && Number.isSafeInteger(num) && num > 0 ? num : undefined;
 }
 
 function resolveMarketplaceFromHttpsUrl(
   rawUrl: unknown
 ): VerifiedMarketplaceUrl | null {
   if (typeof rawUrl !== 'string') return null;
+  if (stripLoneSurrogates(rawUrl) !== rawUrl) return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 8192 || /[\s\p{Cc}]/u.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.length > MAX_ENDPOINT_URL_LENGTH ||
+    /[\s\p{Cc}]/u.test(trimmed)
+  ) {
     return null;
   }
   try {
@@ -363,7 +525,7 @@ function validateContentScriptSender(
   sender: ContentScriptMessageSender | null | undefined,
   options?: { requireSignal?: boolean; rawSignal?: unknown }
 ): { ok: true } | { ok: false; error: string } {
-  if (!sender || typeof sender !== 'object' || Array.isArray(sender)) {
+  if (!isPlainRecord(sender)) {
     return { ok: false, error: 'Invalid message sender' };
   }
   const runtimeId =
@@ -372,47 +534,39 @@ function validateContentScriptSender(
     chrome.runtime.id.length > 0
       ? chrome.runtime.id
       : undefined;
+  const senderId = safeGetOwn(sender, 'id');
   if (
     runtimeId &&
-    typeof sender.id === 'string' &&
-    sender.id.length > 0 &&
-    sender.id !== runtimeId
+    typeof senderId === 'string' &&
+    senderId.length > 0 &&
+    senderId !== runtimeId
   ) {
     return { ok: false, error: 'Untrusted extension sender' };
   }
-  if (typeof sender.frameId === 'number' && sender.frameId !== 0) {
+  const senderFrameId = safeGetOwn(sender, 'frameId');
+  if (typeof senderFrameId === 'number' && senderFrameId !== 0) {
     return {
       ok: false,
       error: 'Subframe content-script messages are not allowed',
     };
   }
-  if (
-    typeof sender.documentLifecycle === 'string' &&
-    sender.documentLifecycle !== 'active'
-  ) {
+  const senderLifecycle = safeGetOwn(sender, 'documentLifecycle');
+  if (typeof senderLifecycle === 'string' && senderLifecycle !== 'active') {
     return {
       ok: false,
       error: 'Inactive document lifecycle messages are not allowed',
     };
   }
-  if (
-    !sender.tab ||
-    typeof sender.tab !== 'object' ||
-    Array.isArray(sender.tab)
-  ) {
+  const rawSenderTab = safeGetOwn(sender, 'tab');
+  if (!isPlainRecord(rawSenderTab)) {
     return {
       ok: false,
       error: 'Content-script messages must originate from a browser tab',
     };
   }
-  const senderTab = sender.tab as {
-    id?: unknown;
-    windowId?: unknown;
-    url?: unknown;
-  };
   if (
-    resolvePositiveIntId(senderTab.id) === undefined &&
-    resolvePositiveIntId(senderTab.windowId) === undefined
+    resolvePositiveIntId(safeGetOwn(rawSenderTab, 'id')) === undefined &&
+    resolvePositiveIntId(safeGetOwn(rawSenderTab, 'windowId')) === undefined
   ) {
     return {
       ok: false,
@@ -420,8 +574,9 @@ function validateContentScriptSender(
     };
   }
   let senderIdentity: VerifiedMarketplaceUrl | null = null;
-  if (sender.url !== undefined && sender.url !== null) {
-    senderIdentity = resolveMarketplaceFromHttpsUrl(sender.url);
+  const senderUrl = safeGetOwn(sender, 'url');
+  if (senderUrl !== undefined && senderUrl !== null) {
+    senderIdentity = resolveMarketplaceFromHttpsUrl(senderUrl);
     if (!senderIdentity) {
       return {
         ok: false,
@@ -429,8 +584,9 @@ function validateContentScriptSender(
       };
     }
   }
-  if (sender.origin !== undefined && sender.origin !== null) {
-    const originIdentity = resolveMarketplaceFromHttpsUrl(sender.origin);
+  const senderOrigin = safeGetOwn(sender, 'origin');
+  if (senderOrigin !== undefined && senderOrigin !== null) {
+    const originIdentity = resolveMarketplaceFromHttpsUrl(senderOrigin);
     if (
       !originIdentity ||
       (senderIdentity !== null &&
@@ -444,12 +600,13 @@ function validateContentScriptSender(
     }
     senderIdentity ??= originIdentity;
   }
+  const senderTabUrl = safeGetOwn(rawSenderTab, 'url');
   if (
     senderIdentity === null &&
-    senderTab.url !== undefined &&
-    senderTab.url !== null
+    senderTabUrl !== undefined &&
+    senderTabUrl !== null
   ) {
-    senderIdentity = resolveMarketplaceFromHttpsUrl(senderTab.url);
+    senderIdentity = resolveMarketplaceFromHttpsUrl(senderTabUrl);
     if (!senderIdentity) {
       return {
         ok: false,
@@ -459,23 +616,14 @@ function validateContentScriptSender(
   }
   if (options?.requireSignal) {
     const rawSignal = options.rawSignal;
-    if (
-      !rawSignal ||
-      typeof rawSignal !== 'object' ||
-      Array.isArray(rawSignal)
-    ) {
+    if (!isPlainRecord(rawSignal)) {
       return { ok: false, error: 'Invalid product signal' };
     }
-    const candidate = rawSignal as {
-      platform?: unknown;
-      canonicalUrl?: unknown;
-    };
+    const rawPlatform = safeGetOwn(rawSignal, 'platform');
     const declaredPlatform =
-      typeof candidate.platform === 'string'
-        ? candidate.platform.trim().toLowerCase()
-        : '';
+      typeof rawPlatform === 'string' ? rawPlatform.trim().toLowerCase() : '';
     const canonicalIdentity = resolveMarketplaceFromHttpsUrl(
-      candidate.canonicalUrl
+      safeGetOwn(rawSignal, 'canonicalUrl')
     );
     if (
       !canonicalIdentity ||
@@ -549,10 +697,11 @@ const observationClient = new ObservationClient({
 let badgeWriteCounter = 0;
 const latestBadgeWriteByTab = new Map<number, number>();
 async function updateActionBadge(
-  tabId: number | undefined,
+  rawTabId: number | undefined,
   lookup: ExtensionLookupData | null,
   isStillCurrent: () => boolean = () => true
 ): Promise<void> {
+  const tabId = resolvePositiveIntId(rawTabId);
   if (!tabId || !isStillCurrent()) return;
   const writeSeq = ++badgeWriteCounter;
   latestBadgeWriteByTab.set(tabId, writeSeq);
@@ -578,17 +727,19 @@ chrome.runtime.onStartup?.addListener(() => {
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   void observationClient.retryErasures();
+  const installReason = safeGetOwn(details, 'reason');
   // An opt-in given to the older crowd signal is not consent to v1: it is
   // off, and the consent page asks again (DOS/Rate#1606).
-  if (details?.reason === 'update') {
+  if (installReason === 'update') {
     try {
-      const stored = await chrome.storage.local.get([
+      const rawStored: unknown = await chrome.storage.local.get([
         'crowdContributeOptIn',
         'crowdConsentVersion',
       ]);
+      const stored = isPlainRecord(rawStored) ? rawStored : null;
       if (
-        stored.crowdContributeOptIn === true &&
-        stored.crowdConsentVersion !== OPT_IN_CONSENT_VERSION
+        safeGetOwn(stored, 'crowdContributeOptIn') === true &&
+        safeGetOwn(stored, 'crowdConsentVersion') !== OPT_IN_CONSENT_VERSION
       ) {
         await chrome.storage.local.set({ crowdContributeOptIn: false });
         await chrome.tabs.create({
@@ -602,20 +753,29 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   try {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
     // Each missing setting gets its default; a stored choice is kept.
-    const existing = await chrome.storage.local.get([
+    const rawExisting: unknown = await chrome.storage.local.get([
       'apiBaseUrl',
       'crowdContributeOptIn',
       'checkoutGuardEnabled',
     ]);
-    const defaults: Partial<ExtensionSettings> = {};
-    if (typeof existing.apiBaseUrl !== 'string') {
-      defaults.apiBaseUrl = DEFAULT_SETTINGS.apiBaseUrl;
+    const existing = isPlainRecord(rawExisting) ? rawExisting : null;
+    const defaults: Record<string, unknown> = {};
+    if (typeof safeGetOwn(existing, 'apiBaseUrl') !== 'string') {
+      setOwnProperty(defaults, 'apiBaseUrl', DEFAULT_SETTINGS.apiBaseUrl);
     }
-    if (typeof existing.crowdContributeOptIn !== 'boolean') {
-      defaults.crowdContributeOptIn = DEFAULT_SETTINGS.crowdContributeOptIn;
+    if (typeof safeGetOwn(existing, 'crowdContributeOptIn') !== 'boolean') {
+      setOwnProperty(
+        defaults,
+        'crowdContributeOptIn',
+        DEFAULT_SETTINGS.crowdContributeOptIn
+      );
     }
-    if (typeof existing.checkoutGuardEnabled !== 'boolean') {
-      defaults.checkoutGuardEnabled = DEFAULT_SETTINGS.checkoutGuardEnabled;
+    if (typeof safeGetOwn(existing, 'checkoutGuardEnabled') !== 'boolean') {
+      setOwnProperty(
+        defaults,
+        'checkoutGuardEnabled',
+        DEFAULT_SETTINGS.checkoutGuardEnabled
+      );
     }
     if (Object.keys(defaults).length > 0) {
       await chrome.storage.local.set(defaults);
@@ -626,7 +786,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   // On a first install only, after the defaults, ask about the opt-in
   // (DOS/Rate#1603). The default stays off, so closing the page sends
   // nothing extra.
-  if (details?.reason === 'install') {
+  if (installReason === 'install') {
     try {
       await chrome.tabs.create({
         url: chrome.runtime.getURL(ONBOARDING_PAGE_PATH),
@@ -638,10 +798,10 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || typeof message !== 'object') {
+  if (!isPlainRecord(message)) {
     return false;
   }
-  const msgType = (message as { type?: unknown }).type;
+  const msgType = safeGetOwn(message, 'type');
 
   // CRITICAL MV3 Rule: Call chrome.sidePanel.open synchronously in the first turn
   // before any await so the user gesture from clicking the Shadow DOM Pill is preserved!
@@ -651,8 +811,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false, error: senderCheck.error });
       return false;
     }
-    const tabId = resolvePositiveIntId(sender.tab?.id);
-    const windowId = resolvePositiveIntId(sender.tab?.windowId);
+    const senderTab = safeGetOwn(sender, 'tab');
+    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+    const windowId = resolvePositiveIntId(safeGetOwn(senderTab, 'windowId'));
     try {
       if (tabId) {
         void Promise.resolve(chrome.sidePanel.open({ tabId })).catch(() => {
@@ -677,8 +838,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     const clearId = ++detectRequestCounter;
-    const tabId = resolvePositiveIntId(sender.tab?.id);
-    const isBackgroundTab = Boolean(sender.tab && sender.tab.active === false);
+    const senderTab = safeGetOwn(sender, 'tab');
+    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+    const isBackgroundTab = Boolean(
+      isPlainRecord(senderTab) && safeGetOwn(senderTab, 'active') === false
+    );
     const clearPageSeq = !isBackgroundTab ? ++latestPageSelectionCounter : null;
     const selectionAtClearEntry = latestSelectionCounter;
     if (tabId) latestDetectByTab.set(tabId, clearId);
@@ -698,44 +862,49 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const readKeys = tabId
           ? [`tab_${tabId}`, 'tab_latest', 'lookup_tab_latest']
           : ['tab_latest', 'lookup_tab_latest'];
-        const sessionData = await chrome.storage.session.get(readKeys);
+        const rawSessionData: unknown =
+          await chrome.storage.session.get(readKeys);
+        const sessionData = isPlainRecord(rawSessionData)
+          ? rawSessionData
+          : null;
         if (!isLatestClear()) {
           sendResponse({ ok: true, stale: true });
           return;
         }
-        const tabEntry = tabId
-          ? (sessionData[`tab_${tabId}`] as
-              | {
-                  signal?: ExtractedPageProductSignal;
-                  updatedAt?: number;
-                  source?: 'page' | 'quick_query';
-                }
-              | undefined)
+        const rawTabEntry = tabId
+          ? safeGetOwn(sessionData, `tab_${tabId}`)
           : undefined;
-        const latestEntry = sessionData.tab_latest as
-          | {
-              signal?: ExtractedPageProductSignal;
-              updatedAt?: number;
-              source?: 'page' | 'quick_query';
-            }
-          | undefined;
+        const tabEntry = isPlainRecord(rawTabEntry) ? rawTabEntry : undefined;
+        const rawLatestEntry = safeGetOwn(sessionData, 'tab_latest');
+        const latestEntry = isPlainRecord(rawLatestEntry)
+          ? rawLatestEntry
+          : undefined;
+        const tabUpdatedAt = safeFiniteNumber(
+          safeGetOwn(tabEntry, 'updatedAt')
+        );
+        const latestUpdatedAt = safeFiniteNumber(
+          safeGetOwn(latestEntry, 'updatedAt')
+        );
+        const tabSignal = safeGetOwn(tabEntry, 'signal');
+        const latestSignal = safeGetOwn(latestEntry, 'signal');
         const hasNewerQuickQuery =
-          latestEntry?.source === 'quick_query' &&
-          Boolean(latestEntry.signal) &&
-          (typeof latestEntry.updatedAt !== 'number' ||
-            typeof tabEntry?.updatedAt !== 'number' ||
-            latestEntry.updatedAt >= tabEntry.updatedAt);
+          safeGetOwn(latestEntry, 'source') === 'quick_query' &&
+          isPlainRecord(latestSignal) &&
+          (latestUpdatedAt === null ||
+            tabUpdatedAt === null ||
+            latestUpdatedAt >= tabUpdatedAt);
         const canClearLatestNow = () =>
           !hasNewerQuickQuery &&
           latestSelectionCounter === selectionAtClearEntry &&
           (clearPageSeq !== null
             ? latestPageSelectionCounter === clearPageSeq
             : Boolean(
-                tabEntry?.signal &&
-                latestEntry?.signal &&
-                tabEntry.updatedAt !== undefined &&
-                tabEntry.updatedAt === latestEntry.updatedAt &&
-                tabEntry.signal.canonicalUrl === latestEntry.signal.canonicalUrl
+                isPlainRecord(tabSignal) &&
+                isPlainRecord(latestSignal) &&
+                tabUpdatedAt !== null &&
+                tabUpdatedAt === latestUpdatedAt &&
+                safeGetOwn(tabSignal, 'canonicalUrl') ===
+                  safeGetOwn(latestSignal, 'canonicalUrl')
               ));
 
         const ownsCurrentLatest = canClearLatestNow();
@@ -746,11 +915,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           .session as typeof chrome.storage.session & {
           remove?: (keys: string | string[]) => Promise<void>;
         };
+        const currentLookupLatest = safeGetOwn(
+          sessionData,
+          'lookup_tab_latest'
+        );
         if (typeof sessionStorage.remove === 'function') {
-          if (
-            ownsCurrentLatest &&
-            sessionData.lookup_tab_latest === undefined
-          ) {
+          if (ownsCurrentLatest && currentLookupLatest === undefined) {
             await sessionStorage.set({ lookup_tab_latest: null });
             if (!isLatestClear()) {
               sendResponse({ ok: true, stale: true });
@@ -769,7 +939,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             await sessionStorage.remove(finalKeysToClear);
           }
         } else {
-          if (ownsCurrentLatest && sessionData.lookup_tab_latest === null) {
+          if (ownsCurrentLatest && currentLookupLatest === null) {
             await sessionStorage.set({ lookup_tab_latest: false });
             if (!isLatestClear()) {
               sendResponse({ ok: true, stale: true });
@@ -785,9 +955,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             keysToNull.push('tab_latest', 'lookup_tab_latest');
           }
           if (keysToNull.length > 0) {
-            await sessionStorage.set(
-              Object.fromEntries(keysToNull.map((k) => [k, null]))
-            );
+            const nullPayload: Record<string, unknown> = {};
+            for (const key of keysToNull) {
+              setOwnProperty(nullPayload, key, null);
+            }
+            await sessionStorage.set(nullPayload);
           }
         }
         sendResponse({ ok: true });
@@ -803,17 +975,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (msgType === 'RATE_PRODUCT_DETECTED') {
+    const rawMsgSignal = safeGetOwn(message, 'signal');
     const senderCheck = validateContentScriptSender(sender, {
       requireSignal: true,
-      rawSignal: (message as { signal?: unknown }).signal,
+      rawSignal: rawMsgSignal,
     });
     if (!senderCheck.ok) {
       sendResponse({ ok: false, error: senderCheck.error });
       return false;
     }
     const requestId = ++detectRequestCounter;
-    const tabId = resolvePositiveIntId(sender.tab?.id);
-    const isBackgroundTab = Boolean(sender.tab && sender.tab.active === false);
+    const senderTab = safeGetOwn(sender, 'tab');
+    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+    const isBackgroundTab = Boolean(
+      isPlainRecord(senderTab) && safeGetOwn(senderTab, 'active') === false
+    );
     const latestOwnerSeq = !isBackgroundTab ? ++latestSelectionCounter : null;
     const pageOwnerSeq = !isBackgroundTab ? ++latestPageSelectionCounter : null;
     if (tabId) latestDetectByTab.set(tabId, requestId);
@@ -828,7 +1004,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       try {
         const signal = sanitizeExtensionProductSignal(
-          message.signal as ExtractedPageProductSignal
+          rawMsgSignal as ExtractedPageProductSignal
         );
         const cacheKey = tabId ? `tab_${tabId}` : 'tab_latest';
         const now = Date.now();
@@ -838,15 +1014,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         // `tab_latest` or trigger sidepanel reloads on the active tab (#531).
         const signalPayload: Record<string, unknown> = {};
         if (tabId) {
-          signalPayload[cacheKey] = { signal, updatedAt: now, source: 'page' };
-        }
-        if (ownsTabLatest()) {
-          pendingQuickQueryReceipt = null;
-          signalPayload.tab_latest = {
+          setOwnProperty(signalPayload, cacheKey, {
             signal,
             updatedAt: now,
             source: 'page',
-          };
+          });
+        }
+        if (ownsTabLatest()) {
+          pendingQuickQueryReceipt = null;
+          setOwnProperty(signalPayload, 'tab_latest', {
+            signal,
+            updatedAt: now,
+            source: 'page',
+          });
         }
         if (Object.keys(signalPayload).length > 0) {
           await chrome.storage.session.set(signalPayload);
@@ -877,10 +1057,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         // without clobbering a newer quick-query selection (DOS/Rate#1664, #1734).
         const lookupPayload: Record<string, unknown> = {};
         if (tabId) {
-          lookupPayload[`lookup_${cacheKey}`] = lookup;
+          setOwnProperty(lookupPayload, `lookup_${cacheKey}`, lookup);
         }
         if (ownsTabLatest()) {
-          lookupPayload.lookup_tab_latest = lookup;
+          setOwnProperty(lookupPayload, 'lookup_tab_latest', lookup);
         }
         if (Object.keys(lookupPayload).length > 0) {
           await chrome.storage.session.set(lookupPayload);
@@ -907,10 +1087,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (isLatest()) {
           const errPayload: Record<string, unknown> = {};
           if (tabId) {
-            errPayload[`lookup_tab_${tabId}`] = null;
+            setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
           }
           if (ownsTabLatest()) {
-            errPayload.lookup_tab_latest = null;
+            setOwnProperty(errPayload, 'lookup_tab_latest', null);
           }
           if (Object.keys(errPayload).length > 0) {
             try {
@@ -943,45 +1123,58 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const detectSnapshotAtEntry = new Map(latestDetectByTab);
     const selectionAtEntry = latestSelectionCounter;
     const pageSelectionAtEntry = latestPageSelectionCounter;
+    const rawSelectedVariant = safeGetOwn(message, 'selectedVariant');
     (async () => {
       try {
         const cleanedVariant =
-          typeof message.selectedVariant === 'string'
+          typeof rawSelectedVariant === 'string'
             ? sliceCodePoints(
-                stripLoneSurrogates(message.selectedVariant)
+                stripLoneSurrogates(rawSelectedVariant)
                   .replace(/\p{Cc}+/gu, ' ')
                   .trim(),
-                200
+                MAX_VARIANT_LENGTH
               )
             : '';
         const overrideVariant = cleanedVariant || null;
-        const [activeTab] = await chrome.tabs.query({
+        const queriedTabs: unknown = await chrome.tabs.query({
           active: true,
           currentWindow: true,
         });
-        const tabKey = activeTab?.id ? `tab_${activeTab.id}` : 'tab_latest';
-        const detectSeqAtEntry =
-          activeTab?.id !== undefined
-            ? detectSnapshotAtEntry.get(activeTab.id)
+        const firstTab =
+          safeIsArray(queriedTabs) &&
+          queriedTabs.length > 0 &&
+          Object.hasOwn(queriedTabs, '0')
+            ? queriedTabs[0]
             : undefined;
-        const sessionData = await chrome.storage.session.get([
+        const activeTabId = resolvePositiveIntId(safeGetOwn(firstTab, 'id'));
+        const tabKey = activeTabId ? `tab_${activeTabId}` : 'tab_latest';
+        const detectSeqAtEntry =
+          activeTabId !== undefined
+            ? detectSnapshotAtEntry.get(activeTabId)
+            : undefined;
+        const rawSessionData: unknown = await chrome.storage.session.get([
           tabKey,
           'tab_latest',
         ]);
-        const tabEntry = sessionData[tabKey] as
-          | {
+        const sessionData = isPlainRecord(rawSessionData)
+          ? rawSessionData
+          : null;
+        const rawTabEntry = safeGetOwn(sessionData, tabKey);
+        const tabEntry = isPlainRecord(rawTabEntry)
+          ? (rawTabEntry as {
               signal?: ExtractedPageProductSignal;
               updatedAt?: number;
               source?: 'page' | 'quick_query';
-            }
-          | undefined;
-        const latestEntry = sessionData.tab_latest as
-          | {
+            })
+          : undefined;
+        const rawLatestEntry = safeGetOwn(sessionData, 'tab_latest');
+        const latestEntry = isPlainRecord(rawLatestEntry)
+          ? (rawLatestEntry as {
               signal?: ExtractedPageProductSignal;
               updatedAt?: number;
               source?: 'page' | 'quick_query';
-            }
-          | undefined;
+            })
+          : undefined;
         const baseSignal = selectFreshestSessionSignal(tabEntry, latestEntry);
 
         const settings = await getSettings();
@@ -996,17 +1189,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
 
+        const tabEntrySignal = safeGetOwn(tabEntry, 'signal');
+        const latestEntrySignal = safeGetOwn(latestEntry, 'signal');
         const isQuickQuerySelected =
-          Boolean(latestEntry?.signal) &&
-          baseSignal === latestEntry?.signal &&
-          latestEntry?.source === 'quick_query';
+          Boolean(latestEntrySignal) &&
+          baseSignal === latestEntrySignal &&
+          safeGetOwn(latestEntry, 'source') === 'quick_query';
         const isActiveTabPageSignal =
-          Boolean(activeTab?.id && tabEntry?.signal) &&
-          baseSignal === tabEntry?.signal &&
-          tabEntry?.source !== 'quick_query' &&
+          Boolean(activeTabId && tabEntrySignal) &&
+          baseSignal === tabEntrySignal &&
+          safeGetOwn(tabEntry, 'source') !== 'quick_query' &&
           !isQuickQuerySelected;
 
-        const trackedTabId = isActiveTabPageSignal ? activeTab?.id : undefined;
+        const trackedTabId = isActiveTabPageSignal ? activeTabId : undefined;
         if (
           trackedTabId !== undefined &&
           (latestFullLookupByTab.get(trackedTabId) ?? 0) < fullSeq
@@ -1031,27 +1226,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const now = Date.now();
           if (isActiveTabPageSignal) {
             if (isCurrentTabLookup()) {
-              await chrome.storage.session.set({
-                [tabKey]: {
-                  signal: effectiveSignal,
-                  updatedAt: now,
-                  source: 'page',
-                },
-                tab_latest: {
-                  signal: effectiveSignal,
-                  updatedAt: now,
-                  source: 'page',
-                },
-              });
-            }
-          } else if (isCurrentFallbackLookup()) {
-            await chrome.storage.session.set({
-              tab_latest: {
+              const variantPayload: Record<string, unknown> = {};
+              setOwnProperty(variantPayload, tabKey, {
                 signal: effectiveSignal,
                 updatedAt: now,
-                source: isQuickQuerySelected ? 'quick_query' : 'page',
-              },
+                source: 'page',
+              });
+              setOwnProperty(variantPayload, 'tab_latest', {
+                signal: effectiveSignal,
+                updatedAt: now,
+                source: 'page',
+              });
+              await chrome.storage.session.set(variantPayload);
+            }
+          } else if (isCurrentFallbackLookup()) {
+            const fallbackPayload: Record<string, unknown> = {};
+            setOwnProperty(fallbackPayload, 'tab_latest', {
+              signal: effectiveSignal,
+              updatedAt: now,
+              source: isQuickQuerySelected ? 'quick_query' : 'page',
             });
+            await chrome.storage.session.set(fallbackPayload);
           }
         }
 
@@ -1059,7 +1254,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           isQuickQuerySelected &&
           !overrideVariant &&
           pendingQuickQueryReceipt &&
-          latestEntry?.updatedAt === pendingQuickQueryReceipt.updatedAt &&
+          safeGetOwn(latestEntry, 'updatedAt') ===
+            pendingQuickQueryReceipt.updatedAt &&
           settings.apiBaseUrl === pendingQuickQueryReceipt.apiBaseUrl
         ) {
           if (!isCurrentFallbackLookup()) {
@@ -1092,9 +1288,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             isCurrentTabLookup
           );
           if (isCurrentTabLookup()) {
-            await chrome.storage.session.set({
-              [`lookup_${tabKey}`]: resolvedLookup,
-            });
+            const lookupStorePayload: Record<string, unknown> = {};
+            setOwnProperty(
+              lookupStorePayload,
+              `lookup_${tabKey}`,
+              resolvedLookup
+            );
+            await chrome.storage.session.set(lookupStorePayload);
           }
         }
         const stale = isActiveTabPageSignal
@@ -1141,15 +1341,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const quickSeq = ++fullLookupRequestCounter;
     const selectionAtQuickEntry = latestSelectionCounter;
     pendingQuickQueryReceipt = null;
+    const rawMsgQuery = safeGetOwn(message, 'query');
     (async () => {
       try {
         const rawQuery =
-          typeof message.query === 'string'
+          typeof rawMsgQuery === 'string'
             ? sliceCodePoints(
-                stripLoneSurrogates(message.query)
+                stripLoneSurrogates(rawMsgQuery)
                   .replace(/\p{Cc}+/gu, ' ')
                   .trim(),
-                500
+                MAX_QUICK_QUERY_LENGTH
               )
             : '';
         const settings = await getSettings();
@@ -1222,9 +1423,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         const fullLookup = outcome.data;
-
-        if (fullLookup?.platform) {
-          syntheticSignal.platform = fullLookup.platform;
+        const resolvedPlatform = safeGetOwn(fullLookup, 'platform');
+        if (
+          typeof resolvedPlatform === 'string' &&
+          SUPPORTED_CROWD_PLATFORMS.has(resolvedPlatform)
+        ) {
+          syntheticSignal.platform =
+            resolvedPlatform as SupportedEcommercePlatform;
         }
 
         if (
@@ -1238,14 +1443,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             apiBaseUrl: settings.apiBaseUrl,
             data: fullLookup,
           };
-          await chrome.storage.session.set({
-            tab_latest: {
-              signal: syntheticSignal,
-              updatedAt: now,
-              source: 'quick_query',
-            },
-            lookup_tab_latest: fullLookup,
+          const quickPayload: Record<string, unknown> = {};
+          setOwnProperty(quickPayload, 'tab_latest', {
+            signal: syntheticSignal,
+            updatedAt: now,
+            source: 'quick_query',
           });
+          setOwnProperty(quickPayload, 'lookup_tab_latest', fullLookup);
+          await chrome.storage.session.set(quickPayload);
         }
 
         sendResponse({
@@ -1276,18 +1481,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return false;
     }
+    const rawMsgApiBase = safeGetOwn(message, 'apiBaseUrl');
+    const rawMsgCheckoutGuard = safeGetOwn(message, 'checkoutGuardEnabled');
+    const rawMsgOptIn = safeGetOwn(message, 'crowdContributeOptIn');
     const runSettingsUpdate = async (): Promise<void> => {
       try {
         const nextSettings: Partial<ExtensionSettings> = {};
+        const storageUpdate: Record<string, unknown> = {};
         let serverChanged = false;
         if (
           !fromOnboarding &&
-          typeof message.apiBaseUrl === 'string' &&
-          message.apiBaseUrl.trim()
+          typeof rawMsgApiBase === 'string' &&
+          rawMsgApiBase.trim()
         ) {
-          nextSettings.apiBaseUrl = normalizeAllowedApiBaseUrl(
-            message.apiBaseUrl
-          );
+          const normalizedApiBase = normalizeAllowedApiBaseUrl(rawMsgApiBase);
+          setOwnProperty(nextSettings, 'apiBaseUrl', normalizedApiBase);
+          setOwnProperty(storageUpdate, 'apiBaseUrl', normalizedApiBase);
           // The cooldown was another server's (DOS/Rate#1466); saving the same one keeps it.
           if (nextSettings.apiBaseUrl !== (await getSettings()).apiBaseUrl) {
             await lookupCooldown.clear();
@@ -1295,20 +1504,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             serverChanged = true;
           }
         }
-        if (
-          !fromOnboarding &&
-          typeof message.checkoutGuardEnabled === 'boolean'
-        ) {
-          nextSettings.checkoutGuardEnabled = message.checkoutGuardEnabled;
+        if (!fromOnboarding && typeof rawMsgCheckoutGuard === 'boolean') {
+          setOwnProperty(
+            nextSettings,
+            'checkoutGuardEnabled',
+            rawMsgCheckoutGuard
+          );
+          setOwnProperty(
+            storageUpdate,
+            'checkoutGuardEnabled',
+            rawMsgCheckoutGuard
+          );
         }
-        const consent: Record<string, unknown> = {};
-        if (typeof message.crowdContributeOptIn === 'boolean') {
-          nextSettings.crowdContributeOptIn = message.crowdContributeOptIn;
-          consent.crowdConsentVersion = message.crowdContributeOptIn
-            ? OPT_IN_CONSENT_VERSION
-            : null;
+        if (typeof rawMsgOptIn === 'boolean') {
+          setOwnProperty(nextSettings, 'crowdContributeOptIn', rawMsgOptIn);
+          setOwnProperty(storageUpdate, 'crowdContributeOptIn', rawMsgOptIn);
+          setOwnProperty(
+            storageUpdate,
+            'crowdConsentVersion',
+            rawMsgOptIn ? OPT_IN_CONSENT_VERSION : null
+          );
         }
-        await chrome.storage.local.set({ ...nextSettings, ...consent });
+        await chrome.storage.local.set(storageUpdate);
         // Turning it off erases this install's contributions (DOS/Rate#1606);
         // switching servers rotates and queues erasure of the previous server's
         // submitter id immediately even if that server is held (DOS/Rate#1682).
@@ -1339,10 +1556,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false, error: senderCheck.error });
       return false;
     }
+    const rawMsgPageUrl = safeGetOwn(message, 'pageUrl');
     const rawPageUrl =
-      typeof (message as { pageUrl?: unknown }).pageUrl === 'string'
-        ? (message as { pageUrl: string }).pageUrl.trim()
-        : '';
+      typeof rawMsgPageUrl === 'string' ? rawMsgPageUrl.trim() : '';
     const pagePlatform = detectCheckoutPlatform(rawPageUrl);
     if (!pagePlatform) {
       sendResponse({
@@ -1351,12 +1567,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return false;
     }
+    const rawSenderUrl = safeGetOwn(sender, 'url');
+    const senderTab = safeGetOwn(sender, 'tab');
+    const rawSenderTabUrl = safeGetOwn(senderTab, 'url');
     const senderUrlCandidate =
-      typeof sender.url === 'string' && sender.url.trim()
-        ? sender.url.trim()
-        : typeof (sender.tab as { url?: unknown } | undefined)?.url ===
-              'string' && String((sender.tab as { url: string }).url).trim()
-          ? String((sender.tab as { url: string }).url).trim()
+      typeof rawSenderUrl === 'string' && rawSenderUrl.trim()
+        ? rawSenderUrl.trim()
+        : typeof rawSenderTabUrl === 'string' && rawSenderTabUrl.trim()
+          ? rawSenderTabUrl.trim()
           : '';
     if (!senderUrlCandidate) {
       sendResponse({
@@ -1368,10 +1586,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const senderCheckoutPlatform = detectCheckoutPlatform(senderUrlCandidate);
     const pageIdentity = resolveMarketplaceFromHttpsUrl(rawPageUrl);
     const senderIdentity = resolveMarketplaceFromHttpsUrl(senderUrlCandidate);
+    const rawSenderOriginVal = safeGetOwn(sender, 'origin');
     const rawSenderOrigin =
-      typeof (sender as { origin?: unknown }).origin === 'string'
-        ? (sender as { origin: string }).origin.trim()
-        : '';
+      typeof rawSenderOriginVal === 'string' ? rawSenderOriginVal.trim() : '';
     const senderOriginIdentity = rawSenderOrigin
       ? resolveMarketplaceFromHttpsUrl(rawSenderOrigin)
       : null;
@@ -1392,10 +1609,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     const reqSeq = ++checkoutRequestCounter;
-    const tabId = resolvePositiveIntId(sender.tab?.id);
+    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
     if (tabId) latestCheckoutByTab.set(tabId, reqSeq);
     const isLatestCheckout = () =>
       tabId ? latestCheckoutByTab.get(tabId) === reqSeq : true;
+    const rawMsgItems = safeGetOwn(message, 'items');
 
     (async () => {
       try {
@@ -1414,10 +1632,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
           return;
         }
-        const items = sanitizeCartLineItems(
-          (message as { items?: unknown }).items,
-          rawPageUrl
-        );
+        const items = sanitizeCartLineItems(rawMsgItems, rawPageUrl);
         if (items.length === 0) {
           sendResponse({ ok: true, enabled: true, warnings: [] });
           return;
@@ -1464,10 +1679,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         const warnings = evaluated
-          .filter((w): w is NonNullable<typeof w> => w !== null)
-          .sort(
-            (a, b) => b.savingsVnd - a.savingsVnd || b.markupPct - a.markupPct
-          );
+          .filter((w): w is NonNullable<typeof w> => isPlainRecord(w))
+          .sort((a, b) => {
+            const aSavings = safeFiniteNumber(safeGetOwn(a, 'savingsVnd')) ?? 0;
+            const bSavings = safeFiniteNumber(safeGetOwn(b, 'savingsVnd')) ?? 0;
+            if (bSavings !== aSavings) return bSavings - aSavings;
+            const aMarkup = safeFiniteNumber(safeGetOwn(a, 'markupPct')) ?? 0;
+            const bMarkup = safeFiniteNumber(safeGetOwn(b, 'markupPct')) ?? 0;
+            return bMarkup - aMarkup;
+          });
 
         if (warnings.length === 0 && anyLookupFailed) {
           const cooldownWait = await lookupCooldown.secondsLeft();
