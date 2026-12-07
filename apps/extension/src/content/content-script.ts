@@ -360,9 +360,20 @@ function renderShadowTrustPill(
                 formatPillPrice(marketMinPrice, lookupCurrency, uiLocale),
               ])
             : t('pillPrompt');
-    const rawRadarSig = isNonRetail
-      ? null
-      : safeGetOwn(rawLookup, 'radarSignal');
+    let rawRadarSig: unknown = null;
+    if (!isNonRetail) {
+      const lookup = rawLookup as { radarSignal?: unknown };
+      try {
+        rawRadarSig = Object.prototype.hasOwnProperty.call(
+          lookup,
+          'radarSignal'
+        )
+          ? lookup.radarSignal
+          : null;
+      } catch {
+        rawRadarSig = null;
+      }
+    }
     let radarSig: {
       verdict?: unknown;
       genuineDeal?: { verdict?: unknown } | null;
