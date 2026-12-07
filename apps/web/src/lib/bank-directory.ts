@@ -23,6 +23,8 @@ const BANK_SOURCE_CHUNK_SIZE = 100;
 const BANK_REL_PAGE_SIZE = 1000;
 const BANK_REL_MAX_PAGES = 20;
 const MAX_BANK_SLUGS_BATCH = 250;
+const MAX_ARRAY_SCAN = 5_000;
+const MAX_ERROR_MESSAGE_LEN = 512;
 const BANK_PRODUCT_SOURCE_CATEGORIES = [
   'credit-cards',
   'bank-savings',
@@ -34,6 +36,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
 const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
 const MISSING_SCHEMA_MESSAGE_RE =
   /could not find the function|schema cache|does not exist/i;
@@ -129,7 +132,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems(raw: unknown): unknown[] {
+function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -140,7 +143,7 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -157,6 +160,17 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_RE, '');
@@ -165,11 +179,17 @@ function sanitizeLoneSurrogates(value: string): string {
 function safeErrorMessage(err: unknown): string {
   try {
     if (err instanceof Error && typeof err.message === 'string') {
-      return sanitizeLoneSurrogates(err.message);
+      return truncateUtf16Safe(
+        sanitizeLoneSurrogates(err.message),
+        MAX_ERROR_MESSAGE_LEN
+      );
     }
     return typeof err === 'string'
-      ? sanitizeLoneSurrogates(err)
-      : sanitizeLoneSurrogates(String(err));
+      ? truncateUtf16Safe(sanitizeLoneSurrogates(err), MAX_ERROR_MESSAGE_LEN)
+      : truncateUtf16Safe(
+          sanitizeLoneSurrogates(String(err)),
+          MAX_ERROR_MESSAGE_LEN
+        );
   } catch {
     return '';
   }
@@ -363,6 +383,7 @@ function parseFacetCount(rawCountField: unknown): number | null {
     if (
       !trimmed ||
       trimmed.length > 32 ||
+      CONTROL_CHAR_RE.test(trimmed) ||
       NON_DECIMAL_PREFIX_RE.test(trimmed)
     ) {
       return null;
@@ -370,7 +391,9 @@ function parseFacetCount(rawCountField: unknown): number | null {
     rawCount = Number(trimmed);
   }
   if (!Number.isFinite(rawCount) || rawCount <= 0) return null;
-  const floored = normalizeZero(Math.floor(rawCount));
+  const floored = normalizeZero(
+    Math.min(Number.MAX_SAFE_INTEGER, Math.floor(rawCount))
+  );
   return floored > 0 ? floored : null;
 }
 

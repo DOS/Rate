@@ -89,6 +89,7 @@ const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const MAX_MERCHANT_DIRECTORY_SCAN = 5_000;
+const MAX_MERCHANT_TEXT_LEN = 512;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -219,6 +220,17 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_RE, '');
@@ -226,28 +238,34 @@ function sanitizeLoneSurrogates(value: string): string {
 
 function normalizeQueryString(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return sanitizeLoneSurrogates(raw)
+  const cleaned = sanitizeLoneSurrogates(raw)
     .replace(CONTROL_CHAR_RE, ' ')
     .replace(WHITESPACE_RE, ' ')
-    .trim()
-    .slice(0, 160);
+    .trim();
+  return truncateUtf16Safe(cleaned, 160);
 }
 
 function normalizeToken(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return sanitizeLoneSurrogates(raw)
-    .replace(CONTROL_CHAR_RE, '')
-    .trim()
-    .toLowerCase();
+  return truncateUtf16Safe(
+    sanitizeLoneSurrogates(raw)
+      .replace(CONTROL_CHAR_RE, '')
+      .trim()
+      .toLowerCase(),
+    MAX_MERCHANT_TEXT_LEN
+  );
 }
 
 function toCleanLower(val: unknown): string {
   if (typeof val !== 'string') return '';
-  return sanitizeLoneSurrogates(val)
-    .replace(CONTROL_CHAR_RE, ' ')
-    .replace(WHITESPACE_RE, ' ')
-    .trim()
-    .toLowerCase();
+  return truncateUtf16Safe(
+    sanitizeLoneSurrogates(val)
+      .replace(CONTROL_CHAR_RE, ' ')
+      .replace(WHITESPACE_RE, ' ')
+      .trim()
+      .toLowerCase(),
+    MAX_MERCHANT_TEXT_LEN
+  );
 }
 
 function pickAllowedOption<T extends string>(
@@ -392,7 +410,10 @@ export function merchantDirectoryFilterParams(
 }
 
 function toSafeScore100(value: unknown, fallback = 0): number {
-  const safeFallback = normalizeZero(fallback);
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback)
+      ? normalizeZero(Math.min(100, Math.max(0, fallback)))
+      : 0;
   if (typeof value !== 'number' && typeof value !== 'string') {
     return safeFallback;
   }
@@ -463,6 +484,7 @@ export function summarizeMerchantDirectory(
   }
   const platformCounts: Record<string, number> = {};
   for (const [platform, count] of platformCountMap.entries()) {
+    if (UNSAFE_KEYS.has(platform)) continue;
     setOwnProperty(platformCounts, platform, count);
   }
   const total = safeMerchants.length;

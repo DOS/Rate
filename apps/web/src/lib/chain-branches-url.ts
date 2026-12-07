@@ -29,6 +29,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const MAX_SEARCH_PARAMS_SCAN = 512;
 const MAX_FACET_SCAN = 5_000;
+const MAX_URL_PART_LEN = 2_048;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 // Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
@@ -119,11 +120,13 @@ function readObjectOrHostProp(obj: object, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
     let cur: object | null = obj;
-    while (cur !== null && cur !== Object.prototype) {
+    let depth = 0;
+    while (cur !== null && cur !== Object.prototype && depth < 16) {
       if (Object.hasOwn(cur, key)) {
         return (obj as Record<string, unknown>)[key];
       }
       cur = Object.getPrototypeOf(cur);
+      depth += 1;
     }
     return undefined;
   } catch {
@@ -160,6 +163,17 @@ function isNativeURLSearchParams(value: unknown): value is URLSearchParams {
 
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
 function decodeQueryComponent(raw: string): string {
@@ -236,9 +250,17 @@ function toSearchParams(search: unknown): URLSearchParams {
       return params;
     }
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(parsed, (value, key) => {
-        if (UNSAFE_KEYS.has(key) || HAS_LONE_SURROGATE_RE.test(key)) return;
+        if (
+          count >= MAX_SEARCH_PARAMS_SCAN ||
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return;
+        }
         URLSearchParams.prototype.append.call(params, key, value);
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -247,9 +269,17 @@ function toSearchParams(search: unknown): URLSearchParams {
   }
   if (isNativeURLSearchParams(search)) {
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(search, (value, key) => {
-        if (UNSAFE_KEYS.has(key) || HAS_LONE_SURROGATE_RE.test(key)) return;
+        if (
+          count >= MAX_SEARCH_PARAMS_SCAN ||
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return;
+        }
         URLSearchParams.prototype.append.call(params, key, value);
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -288,7 +318,9 @@ function normalizeFacetCode(raw: unknown): string | null {
 function readSafePositiveCount(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
   const normalized = normalizeZero(value);
-  return normalized > 0 ? Math.floor(normalized) : 0;
+  return normalized > 0
+    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(normalized))
+    : 0;
 }
 
 function findMatchingProvinceFacet(
@@ -386,7 +418,10 @@ function readSafeStateInput(state: unknown): ChainBranchesUrlState {
   const rawPage = ownProp(state, 'page');
   const cleanPage =
     typeof rawPage === 'number' && Number.isFinite(rawPage)
-      ? Math.max(1, Math.floor(normalizeZero(rawPage)))
+      ? Math.min(
+          Number.MAX_SAFE_INTEGER,
+          Math.max(1, Math.floor(normalizeZero(rawPage)))
+        )
       : 1;
   return {
     provinceCode: cleanProvince,
@@ -412,7 +447,10 @@ export function resolveChainBranchesMaxPage(options: {
   const rawPageSize = ownProp(options, 'pageSize');
   const flooredPageSize =
     typeof rawPageSize === 'number' && Number.isFinite(rawPageSize)
-      ? Math.floor(normalizeZero(rawPageSize))
+      ? Math.min(
+          Number.MAX_SAFE_INTEGER,
+          Math.floor(normalizeZero(rawPageSize))
+        )
       : 0;
   const safePageSize =
     flooredPageSize >= 1 ? flooredPageSize : DEFAULT_CHAIN_BRANCH_PAGE_SIZE;
@@ -612,11 +650,17 @@ export function buildChainBranchesHistoryUrl(
 
   const pathname =
     typeof rawPathname === 'string' && !HAS_LONE_SURROGATE_RE.test(rawPathname)
-      ? rawPathname.replace(CONTROL_CHAR_RE, '').trim()
+      ? truncateUtf16Safe(
+          rawPathname.replace(CONTROL_CHAR_RE, '').trim(),
+          MAX_URL_PART_LEN
+        )
       : '';
   const hash =
     typeof rawHash === 'string' && !HAS_LONE_SURROGATE_RE.test(rawHash)
-      ? rawHash.replace(CONTROL_CHAR_RE, '').trim()
+      ? truncateUtf16Safe(
+          rawHash.replace(CONTROL_CHAR_RE, '').trim(),
+          MAX_URL_PART_LEN
+        )
       : '';
   const nextParams = mergeChainBranchesSearchParams(
     typeof rawSearch === 'string' || isNativeURLSearchParams(rawSearch)
