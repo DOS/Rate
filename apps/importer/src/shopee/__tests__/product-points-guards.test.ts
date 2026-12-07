@@ -1267,7 +1267,7 @@ test('Issue #3247: numeric -0/non-finite safety, deep LLM JSON nesting, and UTF-
   );
 
   // parseProductPointsAiResponse strips prototype pollution keys and control-char cluster keys
-  const hostilePayload = JSON.stringify({
+  const innerBody = JSON.stringify({
     groups: [
       {
         cluster_keys: ['valid-key', 'bad\u0000key', 'key\nwith\rctrl'],
@@ -1275,7 +1275,9 @@ test('Issue #3247: numeric -0/non-finite safety, deep LLM JSON nesting, and UTF-
       },
     ],
     verdict: 'Pin \uDC00 tot',
-  }).replace('{', '{"__proto__":{"polluted3247":true},"constructor":{"prototype":{"x":1}},');
+  }).slice(1);
+  const hostilePayload =
+    '{"__proto__":{"polluted3247":true},"constructor":{"prototype":{"x":1}},' + innerBody;
   const parsed = parseProductPointsAiResponse(hostilePayload);
   assert.equal(({} as Record<string, unknown>).polluted3247, undefined);
   assert.deepEqual(parsed.rewrites[0]?.clusterKeys, ['valid-key']);
