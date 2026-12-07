@@ -5,26 +5,36 @@ const MAX_CSP_HASH_LENGTH = 160;
 const MAX_CSP_SCRIPT_HASHES = 64;
 const MAX_CSP_REPORT_URI_LENGTH = 512;
 const MAX_CSP_REPORT_GROUP_LENGTH = 64;
-const MAX_CSP_ORIGIN_URL_LENGTH = 512;
+const MAX_CSP_ORIGIN_URL_LENGTH = 2048;
+const MAX_CSP_SAMPLE_RATE_LENGTH = 64;
 
 const CSP_NONCE_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const QUOTED_CSP_HASH_RE = /^'(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})'$/;
 const UNQUOTED_CSP_HASH_RE = /^(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})$/;
 const CSP_REPORT_GROUP_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const CSP_SAMPLE_RATE_DECIMAL_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
 const UNSAFE_CSP_CHARS_RE = /[\p{Cc}\s;,'"`\\]/u;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+function safeGetOwn(record: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key)
+      ? record[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
@@ -36,8 +46,12 @@ function denseArrayElements(value: unknown, maxItems: number): unknown[] {
   const limit = Math.min(value.length, maxItems);
   const out: unknown[] = [];
   for (let i = 0; i < limit; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+    try {
+      if (hasOwnIndex(value, i)) {
+        out.push(value[i]);
+      }
+    } catch {
+      // Skip unreadable/throwing array elements.
     }
   }
   return out;
@@ -47,15 +61,19 @@ function readOwnEnv(key: string): string | undefined {
   if (typeof process === 'undefined' || process === null) {
     return undefined;
   }
-  const env: unknown = process.env;
-  if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+  try {
+    const env: unknown = process.env;
+    if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+      return undefined;
+    }
+    if (!Object.prototype.hasOwnProperty.call(env, key)) {
+      return undefined;
+    }
+    const value = (env as Record<string, unknown>)[key];
+    return typeof value === 'string' ? value : undefined;
+  } catch {
     return undefined;
   }
-  if (!Object.prototype.hasOwnProperty.call(env, key)) {
-    return undefined;
-  }
-  const value = (env as Record<string, unknown>)[key];
-  return typeof value === 'string' ? value : undefined;
 }
 
 function sanitizeCspNonce(value: unknown): string | null {
@@ -208,9 +226,9 @@ export const STATIC_CSP =
 export function buildPageMetaCsp(options: PageMetaCspOptions = {}): string {
   const safeOptions = isPlainRecord(options) ? options : null;
   const preview = safeOptions
-    ? ownProp(safeOptions, 'preview') === true
+    ? safeGetOwn(safeOptions, 'preview') === true
     : false;
-  const dev = safeOptions ? ownProp(safeOptions, 'dev') === true : false;
+  const dev = safeOptions ? safeGetOwn(safeOptions, 'dev') === true : false;
   const script = ["'self'", "'unsafe-inline'"];
   if (preview) script.push('https://vercel.live');
   if (dev) script.push("'unsafe-eval'");
@@ -252,14 +270,18 @@ export const DEFAULT_CSP_REPORT_SAMPLE_RATE = 0.1;
 
 /** The sample rate of a raw env value: a number from 0 to 1, else the default. */
 export function cspReportSampleRate(raw?: string | undefined): number {
-  if (typeof raw !== 'string') {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_CSP_SAMPLE_RATE_LENGTH
+  ) {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
   if (/\p{Cc}/u.test(raw)) {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
   const trimmed = raw.trim();
-  if (trimmed === '' || /^0[xbo]/i.test(trimmed)) {
+  if (!CSP_SAMPLE_RATE_DECIMAL_RE.test(trimmed)) {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
   const value = Number(trimmed);
@@ -276,8 +298,8 @@ export function shouldSendCspReports(
   let rate: unknown = rateOrOptions;
   let randomFn: unknown = random;
   if (isPlainRecord(rateOrOptions)) {
-    rate = ownProp(rateOrOptions, 'rate');
-    const ownRandom = ownProp(rateOrOptions, 'random');
+    rate = safeGetOwn(rateOrOptions, 'rate');
+    const ownRandom = safeGetOwn(rateOrOptions, 'random');
     if (ownRandom !== undefined) {
       randomFn = ownRandom;
     }
@@ -291,7 +313,12 @@ export function shouldSendCspReports(
   if (rate >= 1) {
     return true;
   }
-  const sample = (randomFn as () => unknown)();
+  let sample: unknown;
+  try {
+    sample = (randomFn as () => unknown)();
+  } catch {
+    return false;
+  }
   return (
     typeof sample === 'number' &&
     Number.isFinite(sample) &&
@@ -308,7 +335,8 @@ export function shouldSendCspReports(
 export function buildReportingEndpoints(
   options: { cached?: boolean } = {}
 ): string {
-  const cached = isPlainRecord(options) && ownProp(options, 'cached') === true;
+  const cached =
+    isPlainRecord(options) && safeGetOwn(options, 'cached') === true;
   return [
     cached
       ? `${CSP_CACHED_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}"`
@@ -374,10 +402,12 @@ export function buildContentSecurityPolicy(
   options: ContentSecurityPolicyOptions = {}
 ): string {
   const safeOptions = isPlainRecord(options) ? options : null;
-  const dev = safeOptions ? ownProp(safeOptions, 'dev') === true : false;
-  const report = safeOptions ? ownProp(safeOptions, 'report') !== false : true;
+  const dev = safeOptions ? safeGetOwn(safeOptions, 'dev') === true : false;
+  const report = safeOptions
+    ? safeGetOwn(safeOptions, 'report') !== false
+    : true;
   const supabase = safeOptions
-    ? originOf(ownProp(safeOptions, 'supabaseUrl'))
+    ? originOf(safeGetOwn(safeOptions, 'supabaseUrl'))
     : null;
   const connect = ["'self'"];
   if (supabase) {
@@ -385,7 +415,9 @@ export function buildContentSecurityPolicy(
   }
   if (dev) connect.push('ws:');
 
-  const cached = safeOptions ? ownProp(safeOptions, 'cached') === true : false;
+  const cached = safeOptions
+    ? safeGetOwn(safeOptions, 'cached') === true
+    : false;
   const safeNonce = sanitizeCspNonce(nonce);
   // On a per-request page the theme script in <head> runs before paint and is
   // allowed by its hash (DOS/Rate#1435). A cached page has no hash: `'unsafe-inline'`.
@@ -401,7 +433,7 @@ export function buildContentSecurityPolicy(
     script.push(THEME_INIT_SCRIPT_HASH);
     const seenHashes = new Set<string>([THEME_INIT_SCRIPT_HASH]);
     if (safeOptions) {
-      const rawHashes = ownProp(safeOptions, 'scriptHashes');
+      const rawHashes = safeGetOwn(safeOptions, 'scriptHashes');
       for (const entry of denseArrayElements(
         rawHashes,
         MAX_CSP_SCRIPT_HASHES
@@ -420,14 +452,14 @@ export function buildContentSecurityPolicy(
 
   const reportUri =
     (safeOptions
-      ? sanitizeCspReportUri(ownProp(safeOptions, 'reportUri'))
+      ? sanitizeCspReportUri(safeGetOwn(safeOptions, 'reportUri'))
       : null) ??
     (cached
       ? `${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}`
       : CSP_REPORT_PATH);
   const reportTo =
     (safeOptions
-      ? sanitizeCspReportGroup(ownProp(safeOptions, 'reportTo'))
+      ? sanitizeCspReportGroup(safeGetOwn(safeOptions, 'reportTo'))
       : null) ?? (cached ? CSP_CACHED_REPORT_GROUP : CSP_REPORT_GROUP);
 
   return [
@@ -462,15 +494,17 @@ export function buildInlineScriptPolicy(
   options: InlineScriptPolicyOptions = {}
 ): string {
   const safeOptions = isPlainRecord(options) ? options : null;
-  const dev = safeOptions ? ownProp(safeOptions, 'dev') === true : false;
-  const report = safeOptions ? ownProp(safeOptions, 'report') !== false : true;
+  const dev = safeOptions ? safeGetOwn(safeOptions, 'dev') === true : false;
+  const report = safeOptions
+    ? safeGetOwn(safeOptions, 'report') !== false
+    : true;
   const reportUri =
     (safeOptions
-      ? sanitizeCspReportUri(ownProp(safeOptions, 'reportUri'))
+      ? sanitizeCspReportUri(safeGetOwn(safeOptions, 'reportUri'))
       : null) ?? `${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}`;
   const reportTo =
     (safeOptions
-      ? sanitizeCspReportGroup(ownProp(safeOptions, 'reportTo'))
+      ? sanitizeCspReportGroup(safeGetOwn(safeOptions, 'reportTo'))
       : null) ?? CSP_INLINE_REPORT_GROUP;
 
   const script = ["'self'", "'unsafe-inline'"];
