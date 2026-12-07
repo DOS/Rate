@@ -90,7 +90,11 @@ const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 const MAX_CLI_ARG_LENGTH = 65_536;
+const MAX_SAFE_URL_LENGTH = 2048;
+const MAX_TEXT_FIELD_LENGTH = 1024;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -110,8 +114,59 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -130,13 +185,11 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
   } catch {
     return OWN_PROP_THREW;
   }
@@ -163,7 +216,13 @@ function readOwnString(obj: unknown, key: string): string | null {
 function readOwnNonEmptyId(obj: unknown, key: string): string | null {
   const value = ownProp(obj, key);
   if (typeof value !== 'string') return null;
-  if (!value.trim() || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value.trim())) {
+  if (
+    value.length > MAX_TEXT_FIELD_LENGTH ||
+    !value.trim() ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value) ||
+    isUnsafeObjectKey(value.trim())
+  ) {
     return null;
   }
   return value;
@@ -178,7 +237,7 @@ function readEnvString(env: unknown, key: string): string {
 function ownSafeKeys(obj: unknown): string[] {
   if (!isPlainRecord(obj)) return [];
   try {
-    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key) && !hasLoneSurrogate(key));
   } catch {
     return [];
   }
@@ -189,7 +248,7 @@ function denseArrayElements<T = unknown>(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -205,15 +264,24 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  const limit = Math.min(rawLength, safeMax);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, limit)) continue;
+    if (out.length >= safeMax) break;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
+      if (Object.hasOwn(value, key)) {
+        appendItem(out, value[Number(key)] as T);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -226,7 +294,7 @@ function readStrictBoundedArray(
   value: unknown,
   maxItems: number
 ): { readonly ok: true; readonly items: unknown[] } | { readonly ok: false } {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return { ok: false };
   }
   let rawLength: unknown;
@@ -243,13 +311,30 @@ function readStrictBoundedArray(
   ) {
     return { ok: false };
   }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return { ok: false };
+  }
+  const indexKeys: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isArrayIndexKey(key, rawLength)) {
+      appendItem(indexKeys, key);
+    }
+  }
+  if (indexKeys.length !== rawLength) {
+    return { ok: false };
+  }
   const items: unknown[] = [];
-  for (let i = 0; i < rawLength; i += 1) {
+  for (let i = 0; i < indexKeys.length; i += 1) {
+    const key = indexKeys[i]!;
     try {
-      if (!Object.prototype.hasOwnProperty.call(value, i)) {
+      if (!Object.hasOwn(value, key)) {
         return { ok: false };
       }
-      items.push(value[i]);
+      appendItem(items, value[Number(key)]);
     } catch {
       return { ok: false };
     }
@@ -269,23 +354,31 @@ function copyOwnPlainTree(
   seen: WeakSet<object> = new WeakSet<object>()
 ): unknown {
   if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return clipCodePoints(stripLoneSurrogates(value), MAX_CLI_ARG_LENGTH);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : value;
+  }
   if (typeof value !== 'object') return value;
   if (seen.has(value)) return undefined;
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
-      return denseArrayElements(value, MAX_DENSE_ARRAY_ITEMS).map(item =>
-        copyOwnPlainTree(item, depth + 1, seen)
-      );
+    if (safeIsArray(value)) {
+      const copied: unknown[] = [];
+      for (const item of denseArrayElements(value, MAX_DENSE_ARRAY_ITEMS)) {
+        appendItem(copied, copyOwnPlainTree(item, depth + 1, seen));
+      }
+      return copied;
     }
     if (!isPlainRecord(value)) return undefined;
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     for (const key of ownSafeKeys(value)) {
       const prop = readOwnPropStrict(value, key);
       if (prop === OWN_PROP_THREW) {
         return undefined;
       }
-      out[key] = copyOwnPlainTree(prop, depth + 1, seen);
+      setOwnProperty(out, key, copyOwnPlainTree(prop, depth + 1, seen));
     }
     return out;
   } finally {
@@ -300,7 +393,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -308,7 +401,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   try {
     let cur: object | null = obj;
     while (cur && cur !== Object.prototype) {
-      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+      if (Object.hasOwn(cur, methodName)) {
         const desc = Object.getOwnPropertyDescriptor(cur, methodName);
         if (desc && 'value' in desc && typeof desc.value === 'function') {
           return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
@@ -347,12 +440,13 @@ async function awaitQueryResult(value: unknown): Promise<unknown> {
 }
 
 function cleanErrorText(text: string): string {
-  return (
-    text
+  const cleaned = clipCodePoints(
+    stripLoneSurrogates(text)
       .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500) || 'unknown error'
+      .trim(),
+    500
   );
+  return cleaned || 'unknown error';
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
@@ -361,7 +455,7 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (typeof rawError === 'string') {
     return cleanErrorText(rawError);
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = readOwnPropStrict(rawError, 'message');
@@ -376,12 +470,12 @@ function readSupabaseErrorCode(rawError: unknown): string | null {
     rawError === OWN_PROP_THREW ||
     typeof rawError !== 'object' ||
     rawError === null ||
-    Array.isArray(rawError)
+    safeIsArray(rawError)
   ) {
     return null;
   }
   const rawCode = readOwnPropStrict(rawError, 'code');
-  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
+  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode) || hasLoneSurrogate(rawCode)) {
     return null;
   }
   const trimmed = rawCode.trim();
@@ -393,7 +487,7 @@ function readSupabaseResponse(raw: unknown): {
   errorCode: string | null;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorCode: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -533,7 +627,7 @@ function validateWaveECategories(categories: readonly string[]): string[] {
 export function parsePublishMastersArgs(
   argv: readonly string[]
 ): PublishMastersArgs | CrawledPublishArgs {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -546,24 +640,42 @@ export function parsePublishMastersArgs(
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
 
+  let keys: string[];
+  try {
+    keys = Object.keys(argv);
+  } catch {
+    throw new Error('CLI argument keys could not be read.');
+  }
+  const indexKeys: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isArrayIndexKey(key, rawLength)) {
+      appendItem(indexKeys, key);
+    }
+  }
+  if (indexKeys.length !== rawLength) {
+    throw new Error('CLI arguments must not contain sparse holes.');
+  }
+
   const args: string[] = [];
-  for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+  for (let i = 0; i < indexKeys.length; i += 1) {
+    const key = indexKeys[i]!;
+    if (!Object.hasOwn(argv, key)) {
       throw new Error('CLI arguments must not contain sparse holes.');
     }
     let item: unknown;
     try {
-      item = argv[i];
+      item = argv[Number(key)];
     } catch {
       throw new Error('CLI argument could not be read.');
     }
     if (typeof item !== 'string') {
       throw new Error('CLI argument must be a string.');
     }
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
-    args.push(item);
+    appendItem(args, item);
   }
 
   let crawled = false;
@@ -882,10 +994,14 @@ export async function publishSeedMastersWith(
     const seedCategorySlug = readOwnString(seed, 'categorySlug') ?? '';
     const seedSlug = readOwnString(seed, 'slug') ?? '';
     const rawSeedImages = ownProp(seed, 'images');
-    const seedThumbnail =
-      Array.isArray(rawSeedImages) && Object.prototype.hasOwnProperty.call(rawSeedImages, 0)
-        ? rawSeedImages[0]
-        : undefined;
+    let seedThumbnail: unknown;
+    if (safeIsArray(rawSeedImages)) {
+      try {
+        seedThumbnail = Object.hasOwn(rawSeedImages, '0') ? rawSeedImages[0] : undefined;
+      } catch {
+        seedThumbnail = undefined;
+      }
+    }
 
     const mpTable = callClientMethod(supabase, 'from', 'master_products');
     const mpSel = callClientMethod(
@@ -1118,19 +1234,25 @@ export interface CrawledPublishResult {
 }
 
 function isNonEmptyCleanString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && !/\p{Cc}/u.test(value);
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_TEXT_FIELD_LENGTH &&
+    value.trim().length > 0 &&
+    !/\p{Cc}/u.test(value) &&
+    !hasLoneSurrogate(value)
+  );
 }
 
 function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'number') return Number.isFinite(value) ? normalizeZero(value) : null;
   if (typeof value === 'string') {
-    if (/\p{Cc}/u.test(value)) return null;
+    if (/\p{Cc}/u.test(value) || hasLoneSurrogate(value)) return null;
     const cleaned = value.trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return null;
     }
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : null;
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
   }
   return null;
 }
@@ -1148,7 +1270,26 @@ function isActivePricedListing(row: CrawledListingRow): boolean {
 }
 
 function isValidHttpUrl(value: unknown): value is string {
-  return typeof value === 'string' && HttpUrlSchema.safeParse(value).success;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_SAFE_URL_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    return false;
+  }
+  if (!HttpUrlSchema.safeParse(value).success) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || !parsed.hostname) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function collectCommonCrawledBlockers(
@@ -1187,7 +1328,13 @@ function collectCommonCrawledBlockers(
   }
 
   const rawModelKey = readOwnString(row, 'model_key');
-  const modelKey = rawModelKey !== null && !/\p{Cc}/u.test(rawModelKey) ? rawModelKey.trim() : '';
+  const modelKey =
+    rawModelKey !== null &&
+    rawModelKey.length <= MAX_TEXT_FIELD_LENGTH &&
+    !/\p{Cc}/u.test(rawModelKey) &&
+    !hasLoneSurrogate(rawModelKey)
+      ? rawModelKey.trim()
+      : '';
   if (!modelKey) {
     problems.push('missing model_key');
   } else {
@@ -1215,11 +1362,17 @@ function collectCommonCrawledBlockers(
   }
 
   const rawName = readOwnString(row, 'name');
-  const name = rawName !== null ? rawName.replace(/\p{Cc}+/gu, ' ').trim() : '';
+  const name =
+    rawName !== null && rawName.length <= MAX_TEXT_FIELD_LENGTH && !hasLoneSurrogate(rawName)
+      ? rawName.replace(/\p{Cc}+/gu, ' ').trim()
+      : '';
   if (!name) problems.push('missing name');
 
   const rawBrand = readOwnString(row, 'brand');
-  const brand = rawBrand !== null ? rawBrand.replace(/\p{Cc}+/gu, ' ').trim() : '';
+  const brand =
+    rawBrand !== null && rawBrand.length <= MAX_TEXT_FIELD_LENGTH && !hasLoneSurrogate(rawBrand)
+      ? rawBrand.replace(/\p{Cc}+/gu, ' ').trim()
+      : '';
   if (!brand) problems.push('missing brand');
 
   const rawRejectUnknownBrand = ownProp(context, 'rejectUnknownBrand');
@@ -1344,10 +1497,10 @@ function checkActiveCrawledListing(
   const rawActiveCount = ownProp(context, 'activeListingCount');
   const activeCount =
     typeof rawActiveCount === 'number' && Number.isFinite(rawActiveCount)
-      ? Math.max(0, Math.floor(rawActiveCount))
+      ? normalizeZero(Math.max(0, Math.floor(rawActiveCount)))
       : null;
 
-  if (Array.isArray(rawListings)) {
+  if (safeIsArray(rawListings)) {
     const listings = denseArrayElements<CrawledListingRow>(
       rawListings,
       MAX_CATALOG_ARRAY_ITEMS,
@@ -1412,7 +1565,7 @@ function collectWaveCrawledBlockers(
       problems.push('missing or invalid HTTP/HTTPS thumbnail');
     }
     const rawImages = readOwnPropStrict(row, 'images');
-    if (rawImages === OWN_PROP_THREW || !Array.isArray(rawImages)) {
+    if (rawImages === OWN_PROP_THREW || !safeIsArray(rawImages)) {
       problems.push('missing images array');
     } else {
       const checkedImages = readStrictBoundedArray(rawImages, MAX_EMBED_ARRAY_ITEMS);
@@ -1529,7 +1682,10 @@ export function crawledPublishBlockers(
   const problems: string[] = [];
   const rawCategorySlug = readOwnString(context, 'categorySlug');
   const categorySlug =
-    rawCategorySlug !== null && !/\p{Cc}/u.test(rawCategorySlug)
+    rawCategorySlug !== null &&
+    rawCategorySlug.length <= MAX_SLUG_LENGTH &&
+    !/\p{Cc}/u.test(rawCategorySlug) &&
+    !hasLoneSurrogate(rawCategorySlug)
       ? rawCategorySlug.trim().toLowerCase()
       : '';
   collectCommonCrawledBlockers(row, context, categorySlug, problems);
@@ -1600,14 +1756,16 @@ function normalizeCrawledOptions(options: CrawledPublishOptions): {
   const rawOnly = requireOwnOption(options, 'only');
   let only: string[] | undefined;
   if (rawOnly !== undefined) {
-    if (!Array.isArray(rawOnly)) {
+    if (!safeIsArray(rawOnly)) {
       throw new Error('--only must be an array of model_keys');
     }
     const safeOnly = denseArrayElements(rawOnly, MAX_CATALOG_ARRAY_ITEMS, true);
     only = [
       ...new Set(
         safeOnly
-          .map(k => (typeof k === 'string' && !/\p{Cc}/u.test(k) ? k.trim() : ''))
+          .map(k =>
+            typeof k === 'string' && !/\p{Cc}/u.test(k) && !hasLoneSurrogate(k) ? k.trim() : ''
+          )
           .filter(Boolean)
       ),
     ];
@@ -1647,12 +1805,12 @@ function normalizeCrawledOptions(options: CrawledPublishOptions): {
     rejectUnknownBrand: boolean;
     expect?: number;
   };
-  out.apply = apply;
-  out.categories = categories;
-  if (only !== undefined) out.only = only;
-  if (limit !== undefined) out.limit = limit;
-  out.rejectUnknownBrand = rawRejectUnknownBrand ?? true;
-  if (expect !== undefined) out.expect = expect;
+  setOwnProperty(out, 'apply', apply);
+  setOwnProperty(out, 'categories', categories);
+  if (only !== undefined) setOwnProperty(out, 'only', only);
+  if (limit !== undefined) setOwnProperty(out, 'limit', normalizeZero(limit));
+  setOwnProperty(out, 'rejectUnknownBrand', rawRejectUnknownBrand ?? true);
+  if (expect !== undefined) setOwnProperty(out, 'expect', normalizeZero(expect));
   return out;
 }
 
