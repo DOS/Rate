@@ -30,6 +30,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTENT_LENGTH_RE = /^\d+$/;
 const DIRECTIVE_RE = /^[a-z-]+$/;
+const CTRL_CHAR_RE = /\p{Cc}/u;
+const CTRL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
+const MAX_LOG_FIELD_UNITS = 200;
+const MAX_DIRECTIVE_UNITS = 60;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -43,6 +47,34 @@ function normalizeZero(value: number): number {
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function sanitizeLogField(
+  value: unknown,
+  maxUnits: number = MAX_LOG_FIELD_UNITS
+): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = sanitizeLoneSurrogates(value)
+    .replace(CTRL_CHAR_GLOBAL_RE, '')
+    .trim();
+  if (cleaned.length === 0) return undefined;
+  return clipCodePoints(cleaned, maxUnits);
+}
+
+function sanitizeLogLine(value: unknown): number | undefined {
+  if (typeof value !== 'number') return undefined;
+  if (!Number.isSafeInteger(value) || value <= 0) return undefined;
+  return normalizeZero(value);
 }
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
@@ -211,25 +243,39 @@ function safeRequestHeaders(request: Request): Headers {
   return new Headers();
 }
 
+function safeHeaderGet(headers: Headers, name: string): string | null {
+  try {
+    const value = headers.get(name);
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseStrictContentLength(
+  rawLength: string | null
+): number | null | 'invalid' {
+  if (rawLength === null) return null;
+  if (CTRL_CHAR_RE.test(rawLength)) return 'invalid';
+  const cleanLen = sanitizeLoneSurrogates(rawLength).trim();
+  if (cleanLen.length === 0) return null;
+  if (!CONTENT_LENGTH_RE.test(cleanLen)) return 'invalid';
+  const declared = Number(cleanLen);
+  if (!Number.isSafeInteger(declared) || declared < 0) return 'invalid';
+  return normalizeZero(declared);
+}
+
 /** The body as text, or null once it passes `limit` bytes (stops reading there). */
 async function readCapped(
   request: Request,
   limit: number
 ): Promise<string | null> {
   const headers = safeRequestHeaders(request);
-  let rawLength: string | null = null;
-  try {
-    rawLength = headers.get('content-length');
-  } catch {
-    rawLength = null;
-  }
-  if (typeof rawLength === 'string') {
-    const cleanLen = sanitizeLoneSurrogates(rawLength).trim();
-    if (CONTENT_LENGTH_RE.test(cleanLen)) {
-      const declared = Number.parseInt(cleanLen, 10);
-      if (Number.isSafeInteger(declared) && declared > limit) return null;
-    }
-  }
+  const rawLength = safeHeaderGet(headers, 'content-length');
+  const declaredLength = parseStrictContentLength(rawLength);
+  if (declaredLength === 'invalid') return null;
+  if (declaredLength !== null && declaredLength > limit) return null;
+
   let body: ReadableStream<Uint8Array> | null = null;
   try {
     body = request.body;
@@ -237,14 +283,22 @@ async function readCapped(
     return null;
   }
   if (!body || typeof body.getReader !== 'function') return '';
-  const reader = body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = body.getReader();
+  } catch {
+    return null;
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (!value || typeof value.byteLength !== 'number') continue;
+      if (!(value instanceof Uint8Array)) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
       const chunkLen = value.byteLength;
       if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
         await reader.cancel().catch(() => {});
@@ -257,6 +311,9 @@ async function readCapped(
       }
       appendItem(chunks, value);
     }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
   } finally {
     try {
       reader.releaseLock();
@@ -293,6 +350,7 @@ function firstInWindow(key: string, now: number): boolean {
 /** True for a body type a browser reports violations with, or none at all. */
 function isReportContentType(header: string | null): boolean {
   if (!header) return true;
+  if (CTRL_CHAR_RE.test(header)) return false;
   const clean = sanitizeLoneSurrogates(header);
   const semi = clean.indexOf(';');
   const type = (semi === -1 ? clean : clean.slice(0, semi))
@@ -320,8 +378,11 @@ function noContentResponse(): NextResponse {
  */
 export async function POST(request: Request) {
   try {
+    if (request === null || typeof request !== 'object') {
+      return noContentResponse();
+    }
     const headers = safeRequestHeaders(request);
-    if (!isReportContentType(headers.get('content-type'))) {
+    if (!isReportContentType(safeHeaderGet(headers, 'content-type'))) {
       return noContentResponse();
     }
     const text = await readCapped(request, MAX_REPORT_BYTES);
@@ -338,7 +399,16 @@ export async function POST(request: Request) {
       MAX_JSON_ARRAY_ITEMS
     );
     if (violations.length === 0) return noContentResponse();
-    const url = new URL(sanitizeLoneSurrogates(request.url));
+    let rawUrl: unknown;
+    try {
+      rawUrl = request.url;
+    } catch {
+      return noContentResponse();
+    }
+    if (typeof rawUrl !== 'string' || rawUrl.length === 0) {
+      return noContentResponse();
+    }
+    const url = new URL(sanitizeLoneSurrogates(rawUrl));
     const origin = url.origin;
     // Which report-only policy sent it: the measured inline-script one and the cached-page one
     // tag their report endpoints; any other value, or none, is the strict nonce policy
@@ -354,22 +424,25 @@ export async function POST(request: Request) {
     for (let i = 0; i < violations.length; i += 1) {
       const violation = violations[i];
       if (!isPlainRecord(violation)) continue;
-      const directive = violation.directive;
-      const page = violation.page;
-      const blocked = violation.blocked;
-      const source = violation.source;
-      const line = violation.line;
+      const directive = sanitizeLogField(
+        violation.directive,
+        MAX_DIRECTIVE_UNITS
+      );
+      const page = sanitizeLogField(violation.page, MAX_LOG_FIELD_UNITS);
+      const blocked = sanitizeLogField(violation.blocked, MAX_LOG_FIELD_UNITS);
+      const source = sanitizeLogField(violation.source, MAX_LOG_FIELD_UNITS);
+      const line = sanitizeLogLine(violation.line);
       if (
-        typeof directive !== 'string' ||
+        !directive ||
         !DIRECTIVE_RE.test(directive) ||
-        typeof page !== 'string' ||
+        !page ||
         !page.startsWith(`${origin}/`)
       ) {
         continue;
       }
       if (
         firstInWindow(
-          `${policy}|${directive}|${typeof blocked === 'string' ? blocked : ''}|${page}|${typeof source === 'string' ? source : ''}`,
+          `${policy}|${directive}|${blocked ?? ''}|${page}|${source ?? ''}`,
           now
         )
       ) {

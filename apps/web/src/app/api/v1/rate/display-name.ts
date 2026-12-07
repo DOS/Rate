@@ -11,6 +11,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const CTRL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -99,7 +100,11 @@ function normalizeLocaleValue(raw: unknown): SupportedRateLocale {
     raw.length > MAX_LOCALE_INPUT_LENGTH
       ? raw.slice(0, MAX_LOCALE_INPUT_LENGTH)
       : raw;
-  return normalizeRateLocale(sanitizeLoneSurrogates(bounded));
+  const cleaned = sanitizeLoneSurrogates(bounded).replace(
+    CTRL_CHAR_GLOBAL_RE,
+    ''
+  );
+  return normalizeRateLocale(cleaned);
 }
 
 function readNextUrlLocale(request: object): string | null | undefined {
