@@ -6,13 +6,62 @@ import {
 
 export const dynamic = 'force-static';
 
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assembleDiscoveryHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (
+    MCP_DISCOVERY_CORS_HEADERS &&
+    typeof MCP_DISCOVERY_CORS_HEADERS === 'object'
+  ) {
+    for (const key of Object.keys(MCP_DISCOVERY_CORS_HEADERS)) {
+      if (UNSAFE_KEYS.has(key) || !HEADER_NAME_RE.test(key)) continue;
+      if (
+        !Object.prototype.hasOwnProperty.call(MCP_DISCOVERY_CORS_HEADERS, key)
+      ) {
+        continue;
+      }
+      const value = (MCP_DISCOVERY_CORS_HEADERS as Record<string, unknown>)[
+        key
+      ];
+      if (typeof value === 'string' && !/[\r\n\0]/.test(value)) {
+        headers[key] = value;
+      }
+    }
+  }
+  headers['Content-Type'] = 'text/plain; charset=utf-8';
+  headers['Cache-Control'] =
+    'public, s-maxage=3600, stale-while-revalidate=86400';
+  headers['X-Content-Type-Options'] = 'nosniff';
+  return headers;
+}
+
+function buildErrorResponse(): NextResponse {
+  return new NextResponse(
+    'Service Unavailable: failed to generate llms.txt\n',
+    {
+      status: 500,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    }
+  );
+}
+
 export async function GET() {
-  return new NextResponse(buildRateLlmsTxt(), {
-    status: 200,
-    headers: {
-      ...MCP_DISCOVERY_CORS_HEADERS,
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
-    },
-  });
+  try {
+    const body = buildRateLlmsTxt();
+    if (typeof body !== 'string' || body.trim().length === 0) {
+      return buildErrorResponse();
+    }
+    return new NextResponse(body, {
+      status: 200,
+      headers: assembleDiscoveryHeaders(),
+    });
+  } catch {
+    return buildErrorResponse();
+  }
 }
