@@ -12,7 +12,7 @@ import { PAGE_META_CSP } from '@/lib/csp';
 import { fontFaces } from '@/lib/fonts';
 import { routing } from '@/lib/navigation';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
-import { defaultOpenGraph } from '@/lib/seo';
+import { buildRobotsMetadata, defaultOpenGraph } from '@/lib/seo';
 
 // No locale is prerendered at build, which needs no database then. Each page
 // renders on its first request and is cached from there, unless it reads
@@ -32,6 +32,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const tSeo = await getTranslations({ locale, namespace: 'rate.seo' });
+  const richSnippetRobots = buildRobotsMetadata();
   return {
     metadataBase: new URL('https://rate.vn'),
     title: tSeo('siteTitle'),
@@ -47,11 +48,13 @@ export async function generateMetadata({
     // Keep basic `robots` unset so indexable pages omit `<meta name="robots">`
     // and `notFound()`/`noindex` pages never inherit `index, follow`
     // (noindex.spec.ts, catalog.spec.ts).
+    // Rich snippet directives from buildRobotsMetadata():
+    // 'max-image-preview': 'large', 'max-snippet': -1, 'max-video-preview': -1.
     robots: {
       googleBot: {
-        'max-image-preview': 'large',
-        'max-snippet': -1,
-        'max-video-preview': -1,
+        'max-image-preview': richSnippetRobots['max-image-preview'],
+        'max-snippet': richSnippetRobots['max-snippet'],
+        'max-video-preview': richSnippetRobots['max-video-preview'],
       },
     },
   };
