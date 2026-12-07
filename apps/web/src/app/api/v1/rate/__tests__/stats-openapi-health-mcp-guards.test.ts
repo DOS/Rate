@@ -403,10 +403,26 @@ async function testStatsRouteGuards() {
   assert.ok(Array.isArray(okBody.data.recentReviewsSample));
   assertNoLoneSurrogates(okBody, 'stats 200');
 
-  // Revoked Proxy request -> clean 500 with Cache-Control: no-store
+  // Revoked Proxy request -> parseApiDisplayLocale safely falls back to default locale ('vi') -> clean 200
   const revokedRes = await route.GET(makeRevokedProxy<Request>());
-  assert.equal(revokedRes.status, 500);
-  assert.match(revokedRes.headers.get('cache-control') ?? '', /no-store/i);
+  assert.equal(revokedRes.status, 200);
+  const revokedBody = (await revokedRes.json()) as {
+    ok: boolean;
+    data: Record<string, unknown>;
+  };
+  assert.equal(revokedBody.ok, true);
+  assertNoLoneSurrogates(revokedBody, 'stats revoked proxy 200');
+
+  // Throwing nextUrl getter -> propagates to route-level 500 with Cache-Control: no-store
+  const throwingNextUrlRequest = Object.defineProperty({}, 'nextUrl', {
+    enumerable: true,
+    get() {
+      throw new Error('simulated nextUrl getter failure');
+    },
+  }) as unknown as Request;
+  const errRes = await route.GET(throwingNextUrlRequest);
+  assert.equal(errRes.status, 500);
+  assert.match(errRes.headers.get('cache-control') ?? '', /no-store/i);
 
   // Prototype pollution immunity
   await withPollutedObjectPrototype(async () => {
