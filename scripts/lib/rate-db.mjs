@@ -25,9 +25,11 @@ export const NOT_REPLAYED = new Map([
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 // eslint-disable-next-line no-control-regex
-const NON_WS_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
+const NON_WS_CONTROL_CHAR_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
 // eslint-disable-next-line no-control-regex
-const NON_WS_CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+const NON_WS_CONTROL_CHAR_GLOBAL_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
 const CONTAINER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 const SQL_ROLE_RE = /^[a-zA-Z_][a-zA-Z0-9_$]{0,62}$/;
@@ -137,7 +139,9 @@ export function truncateSafe(value, maxLen) {
     throw new TypeError('truncateSafe value must be a string');
   }
   if (!isSafeIntInRange(maxLen, 0, Number.MAX_SAFE_INTEGER)) {
-    throw new RangeError('truncateSafe maxLen must be a safe non-negative integer');
+    throw new RangeError(
+      'truncateSafe maxLen must be a safe non-negative integer'
+    );
   }
   if (maxLen === 0) return '';
   if (value.length <= maxLen) return value;
@@ -185,14 +189,8 @@ export function validateSqlRole(role) {
 }
 
 export function validateSqlInput(input, label = 'SQL input') {
-  if (
-    typeof input !== 'string' ||
-    NON_WS_CONTROL_CHAR_RE.test(input) ||
-    hasLoneSurrogate(input)
-  ) {
-    throw new TypeError(
-      `${label} must be a string without null bytes, control characters, or lone surrogates`
-    );
+  if (typeof input !== 'string' || input.includes('\0')) {
+    throw new TypeError(`${label} must be a string without null bytes`);
   }
   return input;
 }

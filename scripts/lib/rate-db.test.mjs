@@ -80,7 +80,16 @@ test('truncateSafe preserves surrogate pairs and rejects invalid maxLen bounds',
 
   assert.throws(() => truncateSafe(123, 5), TypeError);
   assert.throws(() => truncateSafe(null, 5), TypeError);
-  for (const badLen of [-0, -1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, '5']) {
+  for (const badLen of [
+    -0,
+    -1,
+    1.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    '5',
+  ]) {
     assert.throws(() => truncateSafe('abc', badLen), RangeError);
   }
 });
@@ -88,13 +97,19 @@ test('truncateSafe preserves surrogate pairs and rejects invalid maxLen bounds',
 test('sanitizeErrorText strips control chars, null bytes, lone surrogates, and truncates safely', () => {
   assert.equal(sanitizeErrorText(null), '');
   assert.equal(sanitizeErrorText(123), '');
-  assert.equal(sanitizeErrorText('err\0or\u0007\uD800ok\uDC00\nline2\t🎉'), 'errorok\nline2\t🎉');
+  assert.equal(
+    sanitizeErrorText('err\0or\u0007\uD800ok\uDC00\nline2\t🎉'),
+    'errorok\nline2\t🎉'
+  );
   assert.equal(sanitizeErrorText('ab🎉cd', 3), 'ab');
   assert.equal(sanitizeErrorText('ab🎉cd', 4), 'ab🎉');
 });
 
 test('validateContainerName accepts valid Docker names and rejects unsafe ones', () => {
-  assert.equal(validateContainerName('rate-migration-replay-12345'), 'rate-migration-replay-12345');
+  assert.equal(
+    validateContainerName('rate-migration-replay-12345'),
+    'rate-migration-replay-12345'
+  );
   assert.equal(validateContainerName('db_1.test'), 'db_1.test');
 
   for (const bad of [
@@ -116,7 +131,13 @@ test('validateContainerName accepts valid Docker names and rejects unsafe ones',
 });
 
 test('validateSqlRole accepts valid roles and rejects SQL injection or malformed inputs', () => {
-  for (const ok of ['anon', 'authenticated', 'service_role', 'rate_worker', 'authenticator']) {
+  for (const ok of [
+    'anon',
+    'authenticated',
+    'service_role',
+    'rate_worker',
+    'authenticator',
+  ]) {
     assert.equal(validateSqlRole(ok), ok);
   }
   for (const bad of [
@@ -134,19 +155,18 @@ test('validateSqlRole accepts valid roles and rejects SQL injection or malformed
   }
 });
 
-test('validateSqlInput allows multiline SQL with tabs/emojis and rejects null bytes, control chars, lone surrogates', () => {
-  assert.equal(validateSqlInput('SELECT 1;\n\t-- 🎉\r\n'), 'SELECT 1;\n\t-- 🎉\r\n');
-  for (const bad of [
-    null,
-    undefined,
-    123,
-    {},
-    'SELECT 1;\0',
-    'SELECT 1;\u0007',
-    'SELECT 1;\u001b[31m',
-    'SELECT \uD800',
-    'SELECT \uDC00',
-  ]) {
+test('validateSqlInput rejects non-strings and null bytes while allowing negative-test SQL literals', () => {
+  assert.equal(
+    validateSqlInput('SELECT 1;\n\t-- 🎉\r\n'),
+    'SELECT 1;\n\t-- 🎉\r\n'
+  );
+  // Proposal negative tests pass lone surrogates and non-NUL control chars to
+  // verify PostgreSQL rejects them with SQLSTATE 22P02.
+  const loneSurrogateSql = `SELECT '${String.fromCharCode(0xd800)}'::jsonb;`;
+  assert.equal(validateSqlInput(loneSurrogateSql), loneSurrogateSql);
+  assert.equal(validateSqlInput('SELECT \u0007;'), 'SELECT \u0007;');
+
+  for (const bad of [null, undefined, 123, {}, 'SELECT 1;\0']) {
     assert.throws(() => validateSqlInput(bad), TypeError);
   }
 });
@@ -176,18 +196,48 @@ test('validateDockerArgs rejects non-arrays, empty arrays, bad elements, revoked
 });
 
 test('validateDockerOptions rejects prototype pollution, hostile objects, and invalid numeric bounds', () => {
-  assert.deepEqual(validateDockerOptions(), { encoding: 'utf8', timeout: 60_000 });
-  assert.deepEqual(validateDockerOptions({ timeout: 5_000, input: 'SELECT 1;' }), {
+  assert.deepEqual(validateDockerOptions(), {
     encoding: 'utf8',
-    timeout: 5_000,
-    input: 'SELECT 1;',
+    timeout: 60_000,
   });
+  assert.deepEqual(
+    validateDockerOptions({ timeout: 5_000, input: 'SELECT 1;' }),
+    {
+      encoding: 'utf8',
+      timeout: 5_000,
+      input: 'SELECT 1;',
+    }
+  );
 
-  for (const badTimeout of [-0, 0, -1, 1.5, NaN, Infinity, -Infinity, 600_001, '1000']) {
-    assert.throws(() => validateDockerOptions({ timeout: badTimeout }), RangeError);
+  for (const badTimeout of [
+    -0,
+    0,
+    -1,
+    1.5,
+    NaN,
+    Infinity,
+    -Infinity,
+    600_001,
+    '1000',
+  ]) {
+    assert.throws(
+      () => validateDockerOptions({ timeout: badTimeout }),
+      RangeError
+    );
   }
-  for (const badBuf of [-0, 0, -10, 1.2, NaN, Infinity, 256 * 1024 * 1024 + 1]) {
-    assert.throws(() => validateDockerOptions({ maxBuffer: badBuf }), RangeError);
+  for (const badBuf of [
+    -0,
+    0,
+    -10,
+    1.2,
+    NaN,
+    Infinity,
+    256 * 1024 * 1024 + 1,
+  ]) {
+    assert.throws(
+      () => validateDockerOptions({ maxBuffer: badBuf }),
+      RangeError
+    );
   }
 
   for (const key of ['__proto__', 'constructor', 'prototype']) {
@@ -211,7 +261,10 @@ test('validateDockerOptions rejects prototype pollution, hostile objects, and in
   assert.throws(() => validateDockerOptions({ input: 'SELECT \0' }), TypeError);
   assert.throws(() => validateDockerOptions({ encoding: 'latin1' }), TypeError);
   assert.throws(() => validateDockerOptions({ cwd: 'dir\0x' }), TypeError);
-  assert.throws(() => validateDockerOptions({ env: { BAD: 'x\0y' } }), TypeError);
+  assert.throws(
+    () => validateDockerOptions({ env: { BAD: 'x\0y' } }),
+    TypeError
+  );
 });
 
 test('validateMigrationsList and validateStartRateDbConfig guard all bounds and hostile inputs', () => {
@@ -227,18 +280,27 @@ test('validateMigrationsList and validateStartRateDbConfig guard all bounds and 
 
   for (const badPasses of [-0, 0, -1, 1.5, NaN, Infinity, 21, '2']) {
     assert.throws(
-      () => validateStartRateDbConfig({ name: 'rate-test-db', passes: badPasses }),
+      () =>
+        validateStartRateDbConfig({ name: 'rate-test-db', passes: badPasses }),
       RangeError
     );
   }
 
   for (const badTimeout of [-0, 0, -5, NaN, Infinity, 600_001]) {
     assert.throws(
-      () => validateStartRateDbConfig({ name: 'rate-test-db', readyTimeoutMs: badTimeout }),
+      () =>
+        validateStartRateDbConfig({
+          name: 'rate-test-db',
+          readyTimeoutMs: badTimeout,
+        }),
       RangeError
     );
     assert.throws(
-      () => validateStartRateDbConfig({ name: 'rate-test-db', runTimeoutMs: badTimeout }),
+      () =>
+        validateStartRateDbConfig({
+          name: 'rate-test-db',
+          runTimeoutMs: badTimeout,
+        }),
       RangeError
     );
   }
@@ -251,10 +313,23 @@ test('validateMigrationsList and validateStartRateDbConfig guard all bounds and 
   assert.throws(() => startRateDb({ name: '-invalid' }), TypeError);
 
   const pollutedMig = { name: '001.sql', sql: 'SELECT 1;' };
-  Object.defineProperty(pollutedMig, 'constructor', { value: {}, enumerable: true });
+  Object.defineProperty(pollutedMig, 'constructor', {
+    value: {},
+    enumerable: true,
+  });
   assert.throws(() => validateMigrationsList([pollutedMig]), TypeError);
-  assert.throws(() => validateMigrationsList([{ name: '001\0.sql', sql: 'SELECT 1;' }]), TypeError);
-  assert.throws(() => validateMigrationsList([{ name: '001.sql', sql: 'SELECT \uD800;' }]), TypeError);
+  assert.throws(
+    () => validateMigrationsList([{ name: '001\0.sql', sql: 'SELECT 1;' }]),
+    TypeError
+  );
+  assert.throws(
+    () => validateMigrationsList([{ name: '001\uD800.sql', sql: 'SELECT 1;' }]),
+    TypeError
+  );
+  assert.throws(
+    () => validateMigrationsList([{ name: '001.sql', sql: 'SELECT \0;' }]),
+    TypeError
+  );
 
   // docker() fails fast on invalid args/options before spawning anything.
   assert.throws(() => docker([], {}), RangeError);
