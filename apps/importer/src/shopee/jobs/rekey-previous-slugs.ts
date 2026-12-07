@@ -58,6 +58,292 @@ import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('RekeyPreviousSlugsJob');
 
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CLI_ARG_LENGTH = 65_536;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_KEY_LENGTH = 200;
+const MAX_SLUG_LENGTH = 256;
+const MAX_PREVIOUS_SLUGS = 500;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isValidArrayIndex(key: string): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const n = Number(key);
+  return Number.isSafeInteger(n) && n >= 0 && n < 0xffff_ffff;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeUtf16(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
+  if (!safeIsArray(value)) {
+    return [];
+  }
+  let rawLength = 0;
+  try {
+    rawLength = value.length;
+  } catch {
+    return [];
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? maxItems
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (const key of rawKeys) {
+    if (out.length >= safeMax) break;
+    if (!isValidArrayIndex(key)) continue;
+    const idx = Number(key);
+    if (idx >= rawLength) continue;
+    try {
+      out.push(value[idx] as T);
+    } catch {
+      // Skip elements whose index getter throws.
+    }
+  }
+  return out;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    safeIsArray(obj) ||
+    isUnsafeObjectKey(methodName)
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callStoreMethod<T>(store: unknown, methodName: keyof RekeyStore, ...args: unknown[]): T {
+  const fn = resolveObjectMethod<(...a: unknown[]) => T>(store, methodName);
+  if (!fn) {
+    throw new Error(`RekeyStore.${methodName} is not available`);
+  }
+  return fn(...args);
+}
+
+function requireSafeCount(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} returned an invalid count`);
+  }
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeJsonStringify(value: unknown): string {
+  try {
+    const encoded = JSON.stringify(value);
+    return encoded === undefined ? 'null' : encoded;
+  } catch {
+    return '"(unserializable)"';
+  }
+}
+
+function validateSafePathArg(value: unknown, flagName: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${flagName} must be a non-empty path`);
+  }
+  if (
+    !value.trim() ||
+    value.length > MAX_PATH_ARG_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(`${flagName} contains invalid characters or exceeds length bounds`);
+  }
+  if (value === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(value)) {
+    throw new Error(`${flagName} must not contain path traversal segments (..)`);
+  }
+  return value;
+}
+
+function isSafeStringValue(value: unknown, maxLen: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maxLen &&
+    !/\p{Cc}/u.test(value) &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function sanitizeMasterRow(raw: unknown): MasterRow | null {
+  if (raw === null || raw === undefined) return null;
+  if (!isPlainRecord(raw)) {
+    throw new Error('store returned a malformed master row');
+  }
+  const id = readOwnPropStrict(raw, 'id');
+  const modelKey = readOwnPropStrict(raw, 'model_key');
+  const slug = readOwnPropStrict(raw, 'slug');
+  const status = readOwnPropStrict(raw, 'status');
+  const itemId = readOwnPropStrict(raw, 'item_id');
+  const metadata = readOwnPropStrict(raw, 'metadata');
+  if (
+    !isSafeStringValue(id, 128) ||
+    !isSafeStringValue(modelKey, MAX_KEY_LENGTH) ||
+    !isSafeStringValue(slug, MAX_SLUG_LENGTH) ||
+    !isSafeStringValue(status, 64) ||
+    itemId === OWN_PROP_THREW ||
+    (itemId !== null && itemId !== undefined && !isSafeStringValue(itemId, 128)) ||
+    metadata === OWN_PROP_THREW
+  ) {
+    throw new Error('store returned a malformed master row');
+  }
+  return {
+    id,
+    model_key: modelKey,
+    slug,
+    status,
+    item_id: typeof itemId === 'string' ? itemId : null,
+    metadata: isPlainRecord(metadata) ? metadata : null,
+  };
+}
+
+function sanitizeItemRow(raw: unknown): ItemRow | null {
+  if (raw === null || raw === undefined) return null;
+  if (!isPlainRecord(raw)) {
+    throw new Error('store returned a malformed item row');
+  }
+  const id = readOwnPropStrict(raw, 'id');
+  const itemKey = readOwnPropStrict(raw, 'item_key');
+  const slug = readOwnPropStrict(raw, 'slug');
+  const status = readOwnPropStrict(raw, 'status');
+  const metadata = readOwnPropStrict(raw, 'metadata');
+  if (
+    !isSafeStringValue(id, 128) ||
+    !isSafeStringValue(itemKey, MAX_KEY_LENGTH) ||
+    !isSafeStringValue(slug, MAX_SLUG_LENGTH) ||
+    !isSafeStringValue(status, 64) ||
+    metadata === OWN_PROP_THREW
+  ) {
+    throw new Error('store returned a malformed item row');
+  }
+  return {
+    id,
+    item_key: itemKey,
+    slug,
+    status,
+    metadata: isPlainRecord(metadata) ? metadata : null,
+  };
+}
+
 export interface RekeyPair {
   readonly oldKey: string;
   readonly newKey: string;
@@ -92,26 +378,45 @@ const MAX_PAIRS = 100;
  * runs on a plan that renames two masters to one key.
  */
 export function validateRekeyPairs(pairs: readonly RekeyPair[]): RekeyPair[] {
-  if (pairs.length === 0) throw new Error('no re-key pairs given');
-  if (pairs.length > MAX_PAIRS) throw new Error(`at most ${MAX_PAIRS} pairs per run`);
+  if (!safeIsArray(pairs)) throw new Error('no re-key pairs given');
+  const extracted = denseArrayElements<unknown>(pairs, MAX_PAIRS + 1);
+  if (extracted.length === 0) throw new Error('no re-key pairs given');
+  if (extracted.length > MAX_PAIRS) throw new Error(`at most ${MAX_PAIRS} pairs per run`);
   const oldKeys = new Set<string>();
   const newKeys = new Set<string>();
-  for (const pair of pairs) {
-    for (const key of [pair.oldKey, pair.newKey]) {
-      if (!MODEL_KEY_PATTERN.test(key)) {
-        throw new Error(`not a model_key (brand:model:variant): ${JSON.stringify(key)}`);
+  const validated: RekeyPair[] = [];
+  for (const rawPair of extracted) {
+    if (!isPlainRecord(rawPair)) {
+      throw new Error('not a model_key (brand:model:variant): malformed pair entry');
+    }
+    const oldKey = readOwnPropStrict(rawPair, 'oldKey');
+    const newKey = readOwnPropStrict(rawPair, 'newKey');
+    for (const key of [oldKey, newKey]) {
+      if (
+        key === OWN_PROP_THREW ||
+        typeof key !== 'string' ||
+        key.length > MAX_KEY_LENGTH ||
+        /\p{Cc}/u.test(key) ||
+        hasLoneSurrogate(key) ||
+        isUnsafeObjectKey(key) ||
+        !MODEL_KEY_PATTERN.test(key)
+      ) {
+        const display = key === OWN_PROP_THREW ? '"(throwing getter)"' : safeJsonStringify(key);
+        throw new Error(`not a model_key (brand:model:variant): ${display}`);
       }
     }
-    if (pair.oldKey === pair.newKey)
-      throw new Error(`old and new key are the same: ${pair.oldKey}`);
-    if (oldKeys.has(pair.oldKey)) throw new Error(`old key repeated: ${pair.oldKey}`);
-    oldKeys.add(pair.oldKey);
-    newKeys.add(pair.newKey);
+    const safeOld = oldKey as string;
+    const safeNew = newKey as string;
+    if (safeOld === safeNew) throw new Error(`old and new key are the same: ${safeOld}`);
+    if (oldKeys.has(safeOld)) throw new Error(`old key repeated: ${safeOld}`);
+    oldKeys.add(safeOld);
+    newKeys.add(safeNew);
+    validated.push({ oldKey: safeOld, newKey: safeNew });
   }
   for (const key of oldKeys) {
     if (newKeys.has(key)) throw new Error(`${key} is both an old and a new key (chained re-key)`);
   }
-  return [...pairs];
+  return validated;
 }
 
 export interface RekeyPlanOptions {
@@ -134,14 +439,58 @@ export interface RekeyArgs {
 export const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 
 export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
+  if (!safeIsArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  let rawLength = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.keys(argv);
+  } catch {
+    throw new Error('CLI arguments could not be enumerated.');
+  }
+  let ownIndexCount = 0;
+  for (const key of ownKeys) {
+    if (isValidArrayIndex(key) && Number(key) < rawLength) {
+      ownIndexCount += 1;
+    }
+  }
+  if (ownIndexCount !== rawLength) {
+    throw new Error('CLI arguments must not contain sparse holes.');
+  }
+  const safeArgv: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
+    safeArgv.push(item);
+  }
+
   let apply = false;
   let placeDuplicates = false;
   let pairsRaw: string | undefined;
   let expectRaw: string | undefined;
   let snapshotDir: string | undefined;
   let revert: string | undefined;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
+  for (let i = 0; i < safeArgv.length; i++) {
+    const arg = safeArgv[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
@@ -154,7 +503,7 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
       arg === '--snapshot-dir' ||
       arg === '--revert'
     ) {
-      const value = argv[i + 1];
+      const value = safeArgv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--pairs') {
         if (pairsRaw !== undefined) throw new Error('--pairs is repeated');
@@ -164,10 +513,10 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
         expectRaw = value;
       } else if (arg === '--snapshot-dir') {
         if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
-        snapshotDir = value;
+        snapshotDir = validateSafePathArg(value, '--snapshot-dir');
       } else {
         if (revert !== undefined) throw new Error('--revert is repeated');
-        revert = value;
+        revert = validateSafePathArg(value, '--revert');
       }
       i++;
     } else {
@@ -176,13 +525,20 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   }
   let expect: number | undefined;
   if (expectRaw !== undefined) {
-    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
+    const trimmed = expectRaw.trim();
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed))) {
       throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
     }
-    expect = Number(expectRaw);
+    expect = Number(trimmed);
   }
   if (revert !== undefined) {
-    if (apply || expect !== undefined || pairsRaw !== undefined || snapshotDir !== undefined) {
+    if (
+      apply ||
+      placeDuplicates ||
+      expect !== undefined ||
+      pairsRaw !== undefined ||
+      snapshotDir !== undefined
+    ) {
       throw new Error('--revert is a dry run on its own: it takes no other flag');
     }
     return { pairs: [], apply: false, revert };
@@ -373,32 +729,64 @@ export interface RekeyPlan {
 
 /** Trims leading and trailing `-` characters in linear time without regex backtracking. */
 export function trimOuterDashes(value: string): string {
+  if (typeof value !== 'string') return '';
+  const clean = sanitizeUtf16(value);
   let start = 0;
-  let end = value.length;
-  while (start < end && value.charCodeAt(start) === 45) {
+  let end = clean.length;
+  while (start < end && clean.charCodeAt(start) === 45) {
     start++;
   }
-  while (end > start && value.charCodeAt(end - 1) === 45) {
+  while (end > start && clean.charCodeAt(end - 1) === 45) {
     end--;
   }
-  return start === 0 && end === value.length ? value : value.slice(start, end);
+  return start === 0 && end === clean.length ? clean : clean.slice(start, end);
 }
 
 /** `brand-model` of a key, the slug stem the Item slug follows (as `item_slug_from_master`). */
 export function slugStemFromKey(modelKey: string): string {
-  const [brand = '', model = ''] = modelKey.split(':');
+  if (typeof modelKey !== 'string' || /\p{Cc}/u.test(modelKey) || hasLoneSurrogate(modelKey)) {
+    return '';
+  }
+  const firstColon = modelKey.indexOf(':');
+  const brand = firstColon === -1 ? modelKey : modelKey.slice(0, firstColon);
+  let model = '';
+  if (firstColon !== -1) {
+    const secondColon = modelKey.indexOf(':', firstColon + 1);
+    model =
+      secondColon === -1
+        ? modelKey.slice(firstColon + 1)
+        : modelKey.slice(firstColon + 1, secondColon);
+  }
   return trimOuterDashes(`${brand}-${model}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-'));
 }
 
 /** `brand:model` of a key: the Item key (the variant segment is the master's). */
 export function itemKeyFromModelKey(modelKey: string): string {
-  const [brand = '', model = ''] = modelKey.split(':');
+  if (typeof modelKey !== 'string' || /\p{Cc}/u.test(modelKey) || hasLoneSurrogate(modelKey)) {
+    return ':';
+  }
+  const firstColon = modelKey.indexOf(':');
+  const brand = firstColon === -1 ? modelKey : modelKey.slice(0, firstColon);
+  let model = '';
+  if (firstColon !== -1) {
+    const secondColon = modelKey.indexOf(':', firstColon + 1);
+    model =
+      secondColon === -1
+        ? modelKey.slice(firstColon + 1)
+        : modelKey.slice(firstColon + 1, secondColon);
+  }
   return `${brand}:${model}`;
 }
 
 function previousSlugsOf(item: ItemRow | null): string[] {
-  const raw = item?.metadata?.previous_slugs;
-  return Array.isArray(raw) ? raw.filter((s): s is string => typeof s === 'string') : [];
+  if (!isPlainRecord(item)) return [];
+  const metadata = ownProp(item, 'metadata');
+  if (!isPlainRecord(metadata)) return [];
+  const raw = ownProp(metadata, 'previous_slugs');
+  if (!safeIsArray(raw)) return [];
+  return denseArrayElements<unknown>(raw, MAX_PREVIOUS_SLUGS).filter((s): s is string =>
+    isSafeStringValue(s, MAX_SLUG_LENGTH)
+  );
 }
 
 /** Existing entries stay as they are; new ones append once; the current slug never joins. */
@@ -407,10 +795,20 @@ export function appendPreviousSlugs(
   add: readonly string[],
   currentSlug: string
 ): string[] {
-  const out = [...existing];
-  for (const slug of add) {
-    if (!slug || slug === currentSlug || out.includes(slug)) continue;
-    out.push(slug);
+  const safeCurrent = isSafeStringValue(currentSlug, MAX_SLUG_LENGTH) ? currentSlug : '';
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of denseArrayElements<unknown>(existing, MAX_PREVIOUS_SLUGS)) {
+    if (!isSafeStringValue(raw, MAX_SLUG_LENGTH)) continue;
+    out.push(raw);
+    seen.add(raw);
+  }
+  for (const raw of denseArrayElements<unknown>(add, MAX_PREVIOUS_SLUGS)) {
+    if (out.length >= MAX_PREVIOUS_SLUGS) break;
+    if (!isSafeStringValue(raw, MAX_SLUG_LENGTH)) continue;
+    if (raw === safeCurrent || seen.has(raw)) continue;
+    out.push(raw);
+    seen.add(raw);
   }
   return out;
 }
@@ -428,7 +826,9 @@ async function liveSlugOwner(
   slug: string,
   allowedItemIds: readonly string[]
 ): Promise<ItemRow | null> {
-  const owner = await store.findItemBySlug(slug);
+  const owner = sanitizeItemRow(
+    await callStoreMethod<Promise<unknown>>(store, 'findItemBySlug', slug)
+  );
   if (!owner || owner.status === 'archived' || allowedItemIds.includes(owner.id)) return null;
   return owner;
 }
@@ -446,17 +846,54 @@ async function slugConflict(
 ): Promise<string | null> {
   const live = await liveSlugOwner(store, slug, allowedItemIds);
   if (live) return `slug ${slug} is the live slug of Item ${live.item_key}`;
-  const holders = (await store.findItemsWithPreviousSlug(slug)).filter(
-    i => i.status === 'published' && !allowedItemIds.includes(i.id)
+  const rawHolders = await callStoreMethod<Promise<unknown>>(
+    store,
+    'findItemsWithPreviousSlug',
+    slug
   );
+  const holders = denseArrayElements<unknown>(rawHolders)
+    .map(row => sanitizeItemRow(row))
+    .filter(
+      (i): i is ItemRow => i !== null && i.status === 'published' && !allowedItemIds.includes(i.id)
+    );
   if (holders.length > 0) {
     return `slug ${slug} is already in previous_slugs of published Item ${holders[0]!.item_key}`;
   }
-  const master = await store.findMasterBySlug(slug);
+  const master = sanitizeMasterRow(
+    await callStoreMethod<Promise<unknown>>(store, 'findMasterBySlug', slug)
+  );
   if (master && master.status === 'published' && !allowedMasterIds.includes(master.id)) {
     return `slug ${slug} is the slug of published master ${master.model_key}`;
   }
   return null;
+}
+
+function sanitizeReferences(raw: unknown): RekeyReferences {
+  if (!isPlainRecord(raw)) {
+    throw new Error('countReferences returned a malformed object');
+  }
+  return {
+    placeDetails: requireSafeCount(
+      readOwnPropStrict(raw, 'placeDetails'),
+      'countReferences.placeDetails'
+    ),
+    itemReviews: requireSafeCount(
+      readOwnPropStrict(raw, 'itemReviews'),
+      'countReferences.itemReviews'
+    ),
+    itemRelations: requireSafeCount(
+      readOwnPropStrict(raw, 'itemRelations'),
+      'countReferences.itemRelations'
+    ),
+    productPoints: requireSafeCount(
+      readOwnPropStrict(raw, 'productPoints'),
+      'countReferences.productPoints'
+    ),
+    reviewPoints: requireSafeCount(
+      readOwnPropStrict(raw, 'reviewPoints'),
+      'countReferences.reviewPoints'
+    ),
+  };
 }
 
 /**
@@ -469,30 +906,46 @@ export async function planPair(
   pending: Map<string, string[]> = new Map(),
   options: RekeyPlanOptions = {}
 ): Promise<RekeyPairPlan> {
-  const currentPrevious = (item: ItemRow): string[] =>
-    pending.get(item.id) ?? previousSlugsOf(item);
-  const oldStem = slugStemFromKey(pair.oldKey);
-  const newStem = slugStemFromKey(pair.newKey);
-  const oldMaster = await store.findMasterByKey(pair.oldKey);
-  const newMaster = await store.findMasterByKey(pair.newKey);
+  const [safePair] = validateRekeyPairs([pair]);
+  const safePending = pending instanceof Map ? pending : new Map<string, string[]>();
+  const allowPlaceDuplicates =
+    isPlainRecord(options) && ownProp(options, 'allowPlaceDuplicates') === true;
 
-  if (!oldMaster && !newMaster) return blocked(pair, 'neither key exists');
+  const currentPrevious = (item: ItemRow): string[] =>
+    safePending.get(item.id) ?? previousSlugsOf(item);
+  const oldStem = slugStemFromKey(safePair!.oldKey);
+  const newStem = slugStemFromKey(safePair!.newKey);
+  const oldMaster = sanitizeMasterRow(
+    await callStoreMethod<Promise<unknown>>(store, 'findMasterByKey', safePair!.oldKey)
+  );
+  const newMaster = sanitizeMasterRow(
+    await callStoreMethod<Promise<unknown>>(store, 'findMasterByKey', safePair!.newKey)
+  );
+
+  if (!oldMaster && !newMaster) return blocked(safePair!, 'neither key exists');
 
   // The old master is gone (renamed or merged earlier): only the Item's previous_slugs may
   // still be missing (a re-key made by another tool), and the derived old slug covers it.
   if (!oldMaster && newMaster) {
-    const survivor = newMaster.item_id ? await store.findItemById(newMaster.item_id) : null;
-    if (!survivor) return blocked(pair, `master ${pair.newKey} has no Item`);
+    const survivor = newMaster.item_id
+      ? sanitizeItemRow(
+          await callStoreMethod<Promise<unknown>>(store, 'findItemById', newMaster.item_id)
+        )
+      : null;
+    if (!survivor) return blocked(safePair!, `master ${safePair!.newKey} has no Item`);
     const before = currentPrevious(survivor);
     const after = appendPreviousSlugs(before, [oldStem], survivor.slug);
-    if (SAME(before, after)) return { pair, status: 'noop', steps: [] };
+    if (SAME(before, after)) return { pair: safePair!, status: 'noop', steps: [] };
     if (newMaster.status !== 'published' || survivor.status !== 'published') {
-      return blocked(pair, `survivor master and Item ${pair.newKey} must both be published`);
+      return blocked(
+        safePair!,
+        `survivor master and Item ${safePair!.newKey} must both be published`
+      );
     }
     const conflict = await slugConflict(store, oldStem, [survivor.id], [newMaster.id]);
-    if (conflict) return blocked(pair, conflict);
+    if (conflict) return blocked(safePair!, conflict);
     return {
-      pair,
+      pair: safePair!,
       status: 'repair',
       steps: [
         {
@@ -509,39 +962,61 @@ export async function planPair(
   }
 
   const old = oldMaster!;
-  const oldItem = old.item_id ? await store.findItemById(old.item_id) : null;
-  const oldListings = await store.countListings(old.id);
+  const oldItem = old.item_id
+    ? sanitizeItemRow(await callStoreMethod<Promise<unknown>>(store, 'findItemById', old.item_id))
+    : null;
+  const oldListings = requireSafeCount(
+    await callStoreMethod<Promise<unknown>>(store, 'countListings', old.id),
+    'countListings'
+  );
 
   if (!newMaster) {
     // Rename in place.
     if (!oldItem)
-      return blocked(pair, `master ${pair.oldKey} has no Item: run the Item backfill first`);
+      return blocked(
+        safePair!,
+        `master ${safePair!.oldKey} has no Item: run the Item backfill first`
+      );
     if (!old.slug.startsWith(oldStem)) {
-      return blocked(pair, `master slug ${old.slug} does not follow its key (${oldStem})`);
+      return blocked(safePair!, `master slug ${old.slug} does not follow its key (${oldStem})`);
     }
     const newMasterSlug = `${newStem}${old.slug.slice(oldStem.length)}`;
-    const newItemKey = itemKeyFromModelKey(pair.newKey);
+    const newItemKey = itemKeyFromModelKey(safePair!.newKey);
     const keepItem = oldItem.item_key === newItemKey;
-    const existingItem = keepItem ? oldItem : await store.findItemByKey(newItemKey);
+    const existingItem = keepItem
+      ? oldItem
+      : sanitizeItemRow(
+          await callStoreMethod<Promise<unknown>>(store, 'findItemByKey', newItemKey)
+        );
     if (existingItem && existingItem.id !== oldItem.id) {
-      return blocked(pair, `Item ${newItemKey} already exists: needs a reviewed merge`);
+      return blocked(safePair!, `Item ${newItemKey} already exists: needs a reviewed merge`);
     }
     const newItemSlug = keepItem ? oldItem.slug : newStem;
-    const slugOwner = await store.findItemBySlug(newItemSlug);
+    const slugOwner = sanitizeItemRow(
+      await callStoreMethod<Promise<unknown>>(store, 'findItemBySlug', newItemSlug)
+    );
     if (slugOwner && slugOwner.id !== oldItem.id) {
-      return blocked(pair, `slug ${newItemSlug} is already the slug of Item ${slugOwner.item_key}`);
+      return blocked(
+        safePair!,
+        `slug ${newItemSlug} is already the slug of Item ${slugOwner.item_key}`
+      );
     }
-    const masterSlugOwner = await store.findMasterBySlug(newMasterSlug);
+    const masterSlugOwner = sanitizeMasterRow(
+      await callStoreMethod<Promise<unknown>>(store, 'findMasterBySlug', newMasterSlug)
+    );
     if (masterSlugOwner && masterSlugOwner.id !== old.id) {
-      return blocked(pair, `master slug ${newMasterSlug} is already taken`);
+      return blocked(safePair!, `master slug ${newMasterSlug} is already taken`);
     }
     if (!keepItem) {
       // The Item changes key and slug for every master on it: a sibling variant would keep its
       // old model_key under a renamed Item and 404.
-      const siblings = await store.countMastersOfItem(oldItem.id, old.id);
+      const siblings = requireSafeCount(
+        await callStoreMethod<Promise<unknown>>(store, 'countMastersOfItem', oldItem.id, old.id),
+        'countMastersOfItem'
+      );
       if (siblings > 0) {
         return blocked(
-          pair,
+          safePair!,
           `Item ${oldItem.item_key} has ${siblings} other master(s): re-key them together, by hand`
         );
       }
@@ -551,7 +1026,7 @@ export async function planPair(
     for (const slug of oldSlugs) {
       if (before.includes(slug)) continue;
       const conflict = await slugConflict(store, slug, [oldItem.id], [old.id]);
-      if (conflict) return blocked(pair, conflict);
+      if (conflict) return blocked(safePair!, conflict);
     }
     const after = appendPreviousSlugs(before, oldSlugs, newItemSlug);
     const steps: RekeyStep[] = [];
@@ -572,22 +1047,32 @@ export async function planPair(
       kind: 'master_rename',
       rows: 1,
       masterId: old.id,
-      fromKey: pair.oldKey,
-      toKey: pair.newKey,
+      fromKey: safePair!.oldKey,
+      toKey: safePair!.newKey,
       fromSlug: old.slug,
       toSlug: newMasterSlug,
     });
-    return { pair, status: 'rename', steps, listings: oldListings };
+    return { pair: safePair!, status: 'rename', steps, listings: oldListings };
   }
 
   // Merge into the master that already holds the new key.
-  const survivor = newMaster.item_id ? await store.findItemById(newMaster.item_id) : null;
-  if (!survivor) return blocked(pair, `master ${pair.newKey} has no Item`);
+  const survivor = newMaster.item_id
+    ? sanitizeItemRow(
+        await callStoreMethod<Promise<unknown>>(store, 'findItemById', newMaster.item_id)
+      )
+    : null;
+  if (!survivor) return blocked(safePair!, `master ${safePair!.newKey} has no Item`);
   if (newMaster.status !== 'published' || survivor.status !== 'published') {
-    return blocked(pair, `survivor master and Item ${pair.newKey} must both be published`);
+    return blocked(
+      safePair!,
+      `survivor master and Item ${safePair!.newKey} must both be published`
+    );
   }
   const listings = oldListings;
-  const alerts = await store.countAlerts(old.id);
+  const alerts = requireSafeCount(
+    await callStoreMethod<Promise<unknown>>(store, 'countAlerts', old.id),
+    'countAlerts'
+  );
   const archiveMaster = old.status !== 'archived';
   const archiveItem = Boolean(
     oldItem && oldItem.id !== survivor.id && oldItem.status !== 'archived'
@@ -596,51 +1081,77 @@ export async function planPair(
   const pendingMerge = archiveMaster || archiveItem || listings > 0 || alerts > 0;
   if (pendingMerge) {
     if (archiveItem) {
-      const siblings = await store.countMastersOfItem(oldItem!.id, old.id);
+      const siblings = requireSafeCount(
+        await callStoreMethod<Promise<unknown>>(store, 'countMastersOfItem', oldItem!.id, old.id),
+        'countMastersOfItem'
+      );
       if (siblings > 0) {
         return blocked(
-          pair,
+          safePair!,
           `Item ${oldItem!.item_key} has ${siblings} other master(s): archiving it would 404 them`
         );
       }
       // Listings on the Item without a cluster_id are neither moved nor counted: archiving the
       // Item would hide them.
-      const onItem = await store.countItemListings(oldItem!.id);
+      const onItem = requireSafeCount(
+        await callStoreMethod<Promise<unknown>>(store, 'countItemListings', oldItem!.id),
+        'countItemListings'
+      );
       if (onItem > listings) {
         return blocked(
-          pair,
+          safePair!,
           `Item ${oldItem!.item_key} has ${onItem - listings} listing(s) outside the old master (cluster_id empty): archiving it would hide them`
         );
       }
     }
-    const manual = await store.countManualListings(old.id);
+    const manual = requireSafeCount(
+      await callStoreMethod<Promise<unknown>>(store, 'countManualListings', old.id),
+      'countManualListings'
+    );
     if (manual > 0) {
       return blocked(
-        pair,
+        safePair!,
         `${manual} listing(s) have variant_source 'manual': the trigger would not move them`
       );
     }
     if (alerts > 0) {
-      const collisions = await store.countAlertCollisions(old.id, newMaster.id);
+      const collisions = requireSafeCount(
+        await callStoreMethod<Promise<unknown>>(
+          store,
+          'countAlertCollisions',
+          old.id,
+          newMaster.id
+        ),
+        'countAlertCollisions'
+      );
       if (collisions > 0) {
         return blocked(
-          pair,
+          safePair!,
           `${collisions} price alert(s) would collide on (master_product_id, client_fingerprint): resolve them first`
         );
       }
     }
     // Item-level rows already on the surviving Item are not touched by the merge.
-    const refs = await store.countReferences(
-      old.id,
-      oldItem && oldItem.id !== survivor.id ? oldItem.id : null
+    const refs = sanitizeReferences(
+      await callStoreMethod<Promise<unknown>>(
+        store,
+        'countReferences',
+        old.id,
+        oldItem && oldItem.id !== survivor.id ? oldItem.id : null
+      )
     );
     // DOS/Rate#2533: a duplicate place keeps its place_details on the archived master; the merge
     // only goes ahead when the survivor holds its own place_details row.
     let placeDetailsBlock = refs.placeDetails;
-    if (options.allowPlaceDuplicates && refs.placeDetails > 0) {
-      const survivorRefs = await store.countReferences(newMaster.id, null);
+    if (allowPlaceDuplicates && refs.placeDetails > 0) {
+      const survivorRefs = sanitizeReferences(
+        await callStoreMethod<Promise<unknown>>(store, 'countReferences', newMaster.id, null)
+      );
       if (survivorRefs.placeDetails === 0) {
-        return blocked(pair, 'the surviving master has no place_details: not a place duplicate');
+        return blocked(
+          safePair!,
+          'the surviving master has no place_details: not a place duplicate'
+        );
       }
       placeDetailsBlock = 0;
     }
@@ -650,7 +1161,7 @@ export async function planPair(
       refs.itemRelations > 0 ? `${refs.itemRelations} item_relations` : '',
     ].filter(Boolean);
     if (stuck.length > 0) {
-      return blocked(pair, `rows that a merge does not move: ${stuck.join(', ')}`);
+      return blocked(safePair!, `rows that a merge does not move: ${stuck.join(', ')}`);
     }
   }
   const before = currentPrevious(survivor);
@@ -665,7 +1176,7 @@ export async function planPair(
   for (const slug of oldSlugs) {
     if (before.includes(slug)) continue;
     const conflict = await slugConflict(store, slug, allowedItems, [old.id, newMaster.id]);
-    if (conflict) return blocked(pair, conflict);
+    if (conflict) return blocked(safePair!, conflict);
   }
   const steps: RekeyStep[] = [];
   const after = appendPreviousSlugs(before, oldSlugs, survivor.slug);
@@ -702,8 +1213,8 @@ export async function planPair(
       kind: 'archive_master',
       rows: 1,
       masterId: old.id,
-      modelKey: pair.oldKey,
-      intoKey: pair.newKey,
+      modelKey: safePair!.oldKey,
+      intoKey: safePair!.newKey,
     });
   }
   if (archiveItem) {
@@ -712,7 +1223,7 @@ export async function planPair(
   // Always last, so a run resumed after an outage still refreshes the survivor.
   steps.push({ kind: 'refresh_stats', rows: 0, masterId: newMaster.id, itemId: survivor.id });
   return {
-    pair,
+    pair: safePair!,
     status: steps.every(step => step.rows === 0) ? 'noop' : 'merge',
     steps,
     listings: oldListings,
@@ -802,62 +1313,118 @@ export async function planRekey(
 
 /** The dry-run text: every planned row change, per pair. */
 export function formatRekeyPlan(plan: RekeyPlan): string {
+  if (!isPlainRecord(plan)) {
+    throw new Error('formatRekeyPlan requires a plain plan object');
+  }
+  const rawPairs = readOwnPropStrict(plan, 'pairs');
+  const rawRows = readOwnPropStrict(plan, 'rows');
+  const rawBlocked = readOwnPropStrict(plan, 'blocked');
+  if (rawPairs === OWN_PROP_THREW || rawRows === OWN_PROP_THREW || rawBlocked === OWN_PROP_THREW) {
+    throw new Error('formatRekeyPlan could not read plan properties');
+  }
+  const pairs = denseArrayElements<unknown>(rawPairs, MAX_PAIRS).filter(isPlainRecord);
+  const blockedList = denseArrayElements<unknown>(rawBlocked, MAX_PAIRS);
+  const safeRows =
+    typeof rawRows === 'number' && Number.isSafeInteger(rawRows) && rawRows >= 0
+      ? Object.is(rawRows, -0)
+        ? 0
+        : rawRows
+      : 0;
+  const cleanText = (v: unknown, fallback = ''): string =>
+    typeof v === 'string' ? sanitizeUtf16(v).replace(/\p{Cc}+/gu, ' ') : fallback;
+
   const lines: string[] = [];
-  plan.pairs.forEach((p, index) => {
-    lines.push(
-      `[${index + 1}/${plan.pairs.length}] ${p.status.toUpperCase()} ${p.pair.oldKey} -> ${p.pair.newKey}`
-    );
-    if (p.listings !== undefined) lines.push(`  listings on the old master: ${p.listings}`);
-    if (p.reason) lines.push(`  reason: ${p.reason}`);
-    for (const step of p.steps) {
-      switch (step.kind) {
+  const statusCounts = new Map<string, number>();
+  pairs.forEach((p, index) => {
+    const rawPair = ownProp(p, 'pair');
+    const oldKey = isPlainRecord(rawPair)
+      ? cleanText(ownProp(rawPair, 'oldKey'), '(unknown)')
+      : '(unknown)';
+    const newKey = isPlainRecord(rawPair)
+      ? cleanText(ownProp(rawPair, 'newKey'), '(unknown)')
+      : '(unknown)';
+    const status = cleanText(ownProp(p, 'status'), 'unknown');
+    statusCounts.set(status, (statusCounts.get(status) ?? 0) + 1);
+    lines.push(`[${index + 1}/${pairs.length}] ${status.toUpperCase()} ${oldKey} -> ${newKey}`);
+    const listings = ownProp(p, 'listings');
+    if (typeof listings === 'number' && Number.isSafeInteger(listings) && listings >= 0) {
+      lines.push(`  listings on the old master: ${Object.is(listings, -0) ? 0 : listings}`);
+    }
+    const reason = ownProp(p, 'reason');
+    if (typeof reason === 'string' && reason.length > 0) {
+      lines.push(`  reason: ${cleanText(reason)}`);
+    }
+    const steps = denseArrayElements<unknown>(ownProp(p, 'steps')).filter(isPlainRecord);
+    for (const step of steps) {
+      const kind = ownProp(step, 'kind');
+      switch (kind) {
         case 'item_rename':
           lines.push(
-            `  items(${step.itemId}): item_key ${step.fromKey} -> ${step.toKey}; slug ${step.fromSlug} -> ${step.toSlug}`,
-            `    previous_slugs ${JSON.stringify(step.previousSlugsBefore)} -> ${JSON.stringify(step.previousSlugsAfter)}`
+            `  items(${cleanText(ownProp(step, 'itemId'))}): item_key ${cleanText(ownProp(step, 'fromKey'))} -> ${cleanText(ownProp(step, 'toKey'))}; slug ${cleanText(ownProp(step, 'fromSlug'))} -> ${cleanText(ownProp(step, 'toSlug'))}`,
+            `    previous_slugs ${safeJsonStringify(ownProp(step, 'previousSlugsBefore'))} -> ${safeJsonStringify(ownProp(step, 'previousSlugsAfter'))}`
           );
           break;
         case 'item_previous_slugs':
           lines.push(
-            `  items(${step.itemId}) ${step.itemKey} (slug ${step.slug}):`,
-            `    previous_slugs ${JSON.stringify(step.previousSlugsBefore)} -> ${JSON.stringify(step.previousSlugsAfter)}`
+            `  items(${cleanText(ownProp(step, 'itemId'))}) ${cleanText(ownProp(step, 'itemKey'))} (slug ${cleanText(ownProp(step, 'slug'))}):`,
+            `    previous_slugs ${safeJsonStringify(ownProp(step, 'previousSlugsBefore'))} -> ${safeJsonStringify(ownProp(step, 'previousSlugsAfter'))}`
           );
           break;
         case 'master_rename':
           lines.push(
-            `  master_products(${step.masterId}): model_key ${step.fromKey} -> ${step.toKey}; slug ${step.fromSlug} -> ${step.toSlug}`
+            `  master_products(${cleanText(ownProp(step, 'masterId'))}): model_key ${cleanText(ownProp(step, 'fromKey'))} -> ${cleanText(ownProp(step, 'toKey'))}; slug ${cleanText(ownProp(step, 'fromSlug'))} -> ${cleanText(ownProp(step, 'toSlug'))}`
           );
           break;
-        case 'move_listings':
+        case 'move_listings': {
+          const rows = ownProp(step, 'rows');
+          const safeStepRows =
+            typeof rows === 'number' && Number.isSafeInteger(rows) && rows >= 0
+              ? Object.is(rows, -0)
+                ? 0
+                : rows
+              : 0;
           lines.push(
-            `  products: ${step.rows} listing(s) cluster_id ${step.fromMasterId} -> ${step.toMasterId}, item_id -> ${step.toItemId}`
+            `  products: ${safeStepRows} listing(s) cluster_id ${cleanText(ownProp(step, 'fromMasterId'))} -> ${cleanText(ownProp(step, 'toMasterId'))}, item_id -> ${cleanText(ownProp(step, 'toItemId'))}`
           );
           break;
-        case 'move_alerts':
+        }
+        case 'move_alerts': {
+          const rows = ownProp(step, 'rows');
+          const safeStepRows =
+            typeof rows === 'number' && Number.isSafeInteger(rows) && rows >= 0
+              ? Object.is(rows, -0)
+                ? 0
+                : rows
+              : 0;
           lines.push(
-            `  price_alerts: ${step.rows} alert(s) master_product_id ${step.fromMasterId} -> ${step.toMasterId}`
+            `  price_alerts: ${safeStepRows} alert(s) master_product_id ${cleanText(ownProp(step, 'fromMasterId'))} -> ${cleanText(ownProp(step, 'toMasterId'))}`
           );
           break;
+        }
         case 'archive_master':
-          lines.push(`  master_products(${step.masterId}) ${step.modelKey}: status -> archived`);
+          lines.push(
+            `  master_products(${cleanText(ownProp(step, 'masterId'))}) ${cleanText(ownProp(step, 'modelKey'))}: status -> archived`
+          );
           break;
         case 'archive_item':
-          lines.push(`  items(${step.itemId}) ${step.itemKey}: status -> archived`);
+          lines.push(
+            `  items(${cleanText(ownProp(step, 'itemId'))}) ${cleanText(ownProp(step, 'itemKey'))}: status -> archived`
+          );
           break;
         case 'refresh_stats':
           lines.push(
-            `  refresh_master_market_stats(${step.masterId}); refresh_item_stats(${step.itemId})`
+            `  refresh_master_market_stats(${cleanText(ownProp(step, 'masterId'))}); refresh_item_stats(${cleanText(ownProp(step, 'itemId'))})`
           );
           break;
       }
     }
-    if (p.steps.length === 0 && p.status !== 'blocked') lines.push('  nothing to do');
+    if (steps.length === 0 && status !== 'blocked') lines.push('  nothing to do');
   });
-  const counts = (status: RekeyPairStatus) => plan.pairs.filter(p => p.status === status).length;
+  const countStatus = (status: RekeyPairStatus) => statusCounts.get(status) ?? 0;
   lines.push(
-    `pairs: ${plan.pairs.length} (rename ${counts('rename')}, merge ${counts('merge')}, repair ${counts('repair')}, noop ${counts('noop')}, blocked ${counts('blocked')})`
+    `pairs: ${pairs.length} (rename ${countStatus('rename')}, merge ${countStatus('merge')}, repair ${countStatus('repair')}, noop ${countStatus('noop')}, blocked ${countStatus('blocked')})`
   );
-  lines.push(`planned row writes: ${plan.rows}; blocked pairs: ${plan.blocked.length}`);
+  lines.push(`planned row writes: ${safeRows}; blocked pairs: ${blockedList.length}`);
   return lines.join('\n');
 }
 
@@ -1023,8 +1590,9 @@ export type SnapshotWriter = (snapshot: RekeySnapshot) => Promise<string>;
  * a snapshot that is not on disk and intact is the same as no snapshot.
  */
 export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SnapshotWriter {
+  const safeDir = validateSafePathArg(dir, '--snapshot-dir');
   return async snapshot => {
-    const file = path.resolve(dir, snapshotFileName(new Date(snapshot.createdAt)));
+    const file = path.resolve(safeDir, snapshotFileName(new Date(snapshot.createdAt)));
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
@@ -1094,21 +1662,26 @@ const STEP_FIELDS: Record<RekeyStep['kind'], Record<string, FieldKind>> = {
 };
 
 function fieldMatches(value: unknown, kind: FieldKind): boolean {
-  if (kind === 'string') return typeof value === 'string' && value.length > 0;
+  if (kind === 'string') {
+    return typeof value === 'string' && value.length > 0 && !hasLoneSurrogate(value);
+  }
   if (kind === 'number') return Number.isSafeInteger(value) && (value as number) >= 0;
-  return Array.isArray(value) && value.every(v => typeof v === 'string');
+  if (!safeIsArray(value)) return false;
+  const items = denseArrayElements<unknown>(value, MAX_DENSE_ARRAY_ITEMS);
+  return items.every(v => typeof v === 'string' && !hasLoneSurrogate(v));
 }
 
 function nullableString(value: unknown): boolean {
-  return value === null || typeof value === 'string';
+  return value === null || (typeof value === 'string' && !hasLoneSurrogate(value));
 }
 
 function expectEntries(
   where: string,
-  list: unknown[],
+  list: unknown,
   check: (entry: Record<string, unknown>) => boolean
 ): void {
-  list.forEach((entry, index) => {
+  const entries = denseArrayElements<unknown>(list, MAX_DENSE_ARRAY_ITEMS);
+  entries.forEach((entry, index) => {
     const record = asRecord(entry);
     if (!record || !check(record))
       throw new Error(`re-key snapshot: ${where}[${index}] is malformed`);
@@ -1122,76 +1695,113 @@ function expectEntries(
  */
 export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
   const obj = asRecord(raw);
-  if (!obj || obj.version !== 1 || obj.issue !== 'DOS/Rate#2460') {
+  if (
+    !obj ||
+    readOwnPropStrict(obj, 'version') !== 1 ||
+    readOwnPropStrict(obj, 'issue') !== 'DOS/Rate#2460'
+  ) {
     throw new Error('not a re-key snapshot (version 1, DOS/Rate#2460)');
   }
-  if (typeof obj.createdAt !== 'string' || !Number.isFinite(Date.parse(obj.createdAt))) {
+  const createdAt = readOwnPropStrict(obj, 'createdAt');
+  if (
+    typeof createdAt !== 'string' ||
+    hasLoneSurrogate(createdAt) ||
+    !Number.isFinite(Date.parse(createdAt))
+  ) {
     throw new Error('re-key snapshot: createdAt is not a date');
   }
-  if (!fieldMatches(obj.plannedRows, 'number')) {
+  const plannedRows = readOwnPropStrict(obj, 'plannedRows');
+  if (!fieldMatches(plannedRows, 'number')) {
     throw new Error('re-key snapshot: plannedRows is not a whole number');
   }
-  if (!Array.isArray(obj.pairs)) throw new Error('re-key snapshot: pairs missing');
-  obj.pairs.forEach((pair, index) => {
+  const rawPairs = readOwnPropStrict(obj, 'pairs');
+  if (!safeIsArray(rawPairs)) throw new Error('re-key snapshot: pairs missing');
+  const pairsList = denseArrayElements<unknown>(rawPairs, MAX_DENSE_ARRAY_ITEMS);
+  pairsList.forEach((pair, index) => {
     const p = asRecord(pair);
     const at = `pairs[${index}]`;
+    const oldKey = p ? readOwnPropStrict(p, 'oldKey') : undefined;
+    const newKey = p ? readOwnPropStrict(p, 'newKey') : undefined;
+    const status = p ? readOwnPropStrict(p, 'status') : undefined;
+    const masters = p ? readOwnPropStrict(p, 'masters') : undefined;
+    const items = p ? readOwnPropStrict(p, 'items') : undefined;
+    const listings = p ? readOwnPropStrict(p, 'listings') : undefined;
+    const alerts = p ? readOwnPropStrict(p, 'alerts') : undefined;
+    const steps = p ? readOwnPropStrict(p, 'steps') : undefined;
     if (
       !p ||
-      typeof p.oldKey !== 'string' ||
-      typeof p.newKey !== 'string' ||
-      typeof p.status !== 'string' ||
-      !PAIR_STATUSES.includes(p.status) ||
-      !Array.isArray(p.masters) ||
-      !Array.isArray(p.items) ||
-      !Array.isArray(p.listings) ||
-      !Array.isArray(p.alerts) ||
-      !Array.isArray(p.steps)
+      typeof oldKey !== 'string' ||
+      hasLoneSurrogate(oldKey) ||
+      typeof newKey !== 'string' ||
+      hasLoneSurrogate(newKey) ||
+      typeof status !== 'string' ||
+      !PAIR_STATUSES.includes(status) ||
+      !safeIsArray(masters) ||
+      !safeIsArray(items) ||
+      !safeIsArray(listings) ||
+      !safeIsArray(alerts) ||
+      !safeIsArray(steps)
     ) {
       throw new Error(`re-key snapshot: ${at} is malformed`);
     }
     expectEntries(
       `${at}.masters`,
-      p.masters,
+      masters,
       m =>
-        ['id', 'model_key', 'slug', 'status'].every(k => typeof m[k] === 'string') &&
-        nullableString(m.item_id) &&
-        nullableString(m.rekeyed_from) &&
-        nullableString(m.rekeyed_into)
+        ['id', 'model_key', 'slug', 'status'].every(k => {
+          const v = readOwnPropStrict(m, k);
+          return typeof v === 'string' && !hasLoneSurrogate(v);
+        }) &&
+        nullableString(readOwnPropStrict(m, 'item_id')) &&
+        nullableString(readOwnPropStrict(m, 'rekeyed_from')) &&
+        nullableString(readOwnPropStrict(m, 'rekeyed_into'))
     );
     expectEntries(
       `${at}.items`,
-      p.items,
+      items,
       i =>
-        ['id', 'item_key', 'slug', 'status'].every(k => typeof i[k] === 'string') &&
-        fieldMatches(i.previous_slugs, 'strings')
+        ['id', 'item_key', 'slug', 'status'].every(k => {
+          const v = readOwnPropStrict(i, k);
+          return typeof v === 'string' && !hasLoneSurrogate(v);
+        }) && fieldMatches(readOwnPropStrict(i, 'previous_slugs'), 'strings')
     );
-    expectEntries(
-      `${at}.listings`,
-      p.listings,
-      l => typeof l.id === 'string' && nullableString(l.cluster_id) && nullableString(l.item_id)
-    );
-    expectEntries(
-      `${at}.alerts`,
-      p.alerts,
-      a => typeof a.id === 'string' && typeof a.master_product_id === 'string'
-    );
-    p.steps.forEach((step, stepIndex) => {
+    expectEntries(`${at}.listings`, listings, l => {
+      const id = readOwnPropStrict(l, 'id');
+      return (
+        typeof id === 'string' &&
+        !hasLoneSurrogate(id) &&
+        nullableString(readOwnPropStrict(l, 'cluster_id')) &&
+        nullableString(readOwnPropStrict(l, 'item_id'))
+      );
+    });
+    expectEntries(`${at}.alerts`, alerts, a => {
+      const id = readOwnPropStrict(a, 'id');
+      const mpId = readOwnPropStrict(a, 'master_product_id');
+      return (
+        typeof id === 'string' &&
+        !hasLoneSurrogate(id) &&
+        typeof mpId === 'string' &&
+        !hasLoneSurrogate(mpId)
+      );
+    });
+    denseArrayElements<unknown>(steps, MAX_DENSE_ARRAY_ITEMS).forEach((step, stepIndex) => {
       const record = asRecord(step);
-      const kind = record?.kind;
+      const kind = record ? readOwnPropStrict(record, 'kind') : undefined;
       if (typeof kind !== 'string' || !Object.hasOwn(STEP_FIELDS, kind)) {
         throw new Error(
-          `re-key snapshot: ${at}.steps[${stepIndex}] has an unknown kind ${JSON.stringify(kind)}`
+          `re-key snapshot: ${at}.steps[${stepIndex}] has an unknown kind ${kind === OWN_PROP_THREW ? '"(throwing getter)"' : JSON.stringify(kind)}`
         );
       }
       const fields = STEP_FIELDS[kind as RekeyStep['kind']];
       for (const [field, type] of Object.entries(fields)) {
-        if (!fieldMatches(record![field], type)) {
+        if (!fieldMatches(readOwnPropStrict(record!, field), type)) {
           throw new Error(
             `re-key snapshot: ${at}.steps[${stepIndex}] (${kind}) has a bad ${field}`
           );
         }
       }
-      if (!Number.isSafeInteger(record!.rows) || (record!.rows as number) < 0) {
+      const rows = readOwnPropStrict(record!, 'rows');
+      if (!Number.isSafeInteger(rows) || (rows as number) < 0) {
         throw new Error(`re-key snapshot: ${at}.steps[${stepIndex}] (${kind}) has a bad rows`);
       }
     });
@@ -1473,9 +2083,7 @@ const MASTER_COLUMNS = 'id, model_key, slug, status, item_id, metadata';
 const ITEM_COLUMNS = 'id, item_key, slug, status, metadata';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  return isPlainRecord(value) ? value : null;
 }
 
 /**
@@ -1489,12 +2097,22 @@ export function describeDbError(error: {
   hint?: string | null;
   status?: number | null;
 }): string {
+  if (typeof error !== 'object' || error === null || safeIsArray(error)) {
+    return 'no error detail returned by the API';
+  }
+  const msg = ownProp(error, 'message');
+  const status = ownProp(error, 'status');
+  const code = ownProp(error, 'code');
+  const details = ownProp(error, 'details');
+  const hint = ownProp(error, 'hint');
   const parts = [
-    error.message?.trim() ?? '',
-    error.status ? `HTTP ${error.status}` : '',
-    error.code ? `code ${error.code}` : '',
-    error.details?.trim() ? `details: ${error.details.trim()}` : '',
-    error.hint?.trim() ? `hint: ${error.hint.trim()}` : '',
+    typeof msg === 'string' ? sanitizeUtf16(msg).trim() : '',
+    typeof status === 'number' && Number.isFinite(status) && status > 0 ? `HTTP ${status}` : '',
+    typeof code === 'string' && code.trim() ? `code ${sanitizeUtf16(code).trim()}` : '',
+    typeof details === 'string' && details.trim()
+      ? `details: ${sanitizeUtf16(details).trim()}`
+      : '',
+    typeof hint === 'string' && hint.trim() ? `hint: ${sanitizeUtf16(hint).trim()}` : '',
   ].filter(Boolean);
   return parts.length > 0 ? parts.join('; ') : 'no error detail returned by the API';
 }
@@ -1773,7 +2391,7 @@ export async function rekeyPreviousSlugs(args: RekeyArgs): Promise<RekeyResult> 
 
 const isDirectExecution =
   typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
+  safeIsArray(process.argv) &&
   Boolean(process.argv[1]) &&
   import.meta.url === pathToFileURL(process.argv[1]!).href;
 
