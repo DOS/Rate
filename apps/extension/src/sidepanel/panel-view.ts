@@ -41,17 +41,201 @@ import {
 
 export { escapeHtml };
 
+const MAX_SPARKLINE_POINTS = 500;
+const MAX_VARIANT_CANDIDATES = 50;
+const MAX_OFFERS_FOR_PANEL = 200;
+const MAX_ACTION_LINKS = 20;
+const MAX_FEED_ITEMS = 100;
+const MAX_WATCHLIST_ITEMS = 200;
+const MAX_PANEL_TEXT_LENGTH = 500;
+const MAX_PANEL_SHORT_TEXT_LENGTH = 200;
+const MAX_ACTION_HREF_LENGTH = 2048;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function safeString(
+  value: unknown,
+  maxCodePoints = MAX_PANEL_TEXT_LENGTH
+): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = stripLoneSurrogates(value);
+  return maxCodePoints > 0 ? sliceCodePoints(cleaned, maxCodePoints) : cleaned;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  maxItems: number,
+  visitor: (item: unknown, index: number) => boolean | void
+): void {
+  if (!safeIsArray(raw) || maxItems <= 0) return;
+  let length = 0;
+  try {
+    const rawLen = raw.length;
+    length = Number.isSafeInteger(rawLen) && rawLen >= 0 ? rawLen : 0;
+  } catch {
+    return;
+  }
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
+    let hasOwn = false;
+    try {
+      hasOwn = Object.hasOwn(raw, key);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) continue;
+    let item: unknown;
+    try {
+      item = raw[index];
+    } catch {
+      continue;
+    }
+    visited += 1;
+    if (visitor(item, index) === false) break;
+  }
+}
+
+function sanitizeActionHref(raw: unknown): string {
+  if (typeof raw !== 'string') return 'https://rate.vn';
+  const cleaned = stripLoneSurrogates(raw).trim();
+  if (
+    !cleaned ||
+    cleaned.length > MAX_ACTION_HREF_LENGTH ||
+    /[\s\p{Cc}]/u.test(cleaned)
+  ) {
+    return 'https://rate.vn';
+  }
+  const unescaped = cleaned.replace(/&amp;/g, '&');
+  try {
+    const parsed = new URL(unescaped);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return 'https://rate.vn';
+    }
+    return escapeHtml(parsed.toString());
+  } catch {
+    return 'https://rate.vn';
+  }
+}
+
+function readSafeMapPrice(
+  livePriceBySlug: ReadonlyMap<string, number | null> | null | undefined,
+  key: string
+): { has: boolean; value: number | null | undefined } {
+  if (!livePriceBySlug || typeof livePriceBySlug !== 'object') {
+    return { has: false, value: undefined };
+  }
+  try {
+    if (
+      typeof livePriceBySlug.has !== 'function' ||
+      typeof livePriceBySlug.get !== 'function'
+    ) {
+      return { has: false, value: undefined };
+    }
+    if (!livePriceBySlug.has(key)) {
+      return { has: false, value: undefined };
+    }
+    return { has: true, value: livePriceBySlug.get(key) };
+  } catch {
+    return { has: false, value: undefined };
+  }
+}
+
 export function buildSvgSparkline(
   points: ExtensionPriceHistoryPoint[]
 ): string {
-  if (!points || points.length < 2) {
+  const safePoints: ExtensionPriceHistoryPoint[] = [];
+  forEachOwnArrayItem(points, MAX_SPARKLINE_POINTS, (item) => {
+    if (!isPlainRecord(item)) return;
+    const price = safeFiniteNumber(safeGetOwn(item, 'price'));
+    if (price === null) return;
+    const rawRecordedAt = safeGetOwn(item, 'recordedAt');
+    const recordedAt =
+      typeof rawRecordedAt === 'string' ? safeString(rawRecordedAt, 64) : '';
+    const entry = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(entry, 'recordedAt', recordedAt);
+    setOwnProperty(entry, 'price', price);
+    safePoints.push(entry as unknown as ExtensionPriceHistoryPoint);
+  });
+  if (safePoints.length < 2) {
     return `<div style="font-size: 13px; color: #9ca3af; padding: 8px 0;">${escapeHtml(t('historyAccumulating'))}</div>`;
   }
-  const prices = filterValidSparklinePrices(points);
+  const prices = filterValidSparklinePrices(safePoints);
   if (prices.length < 2) return '';
 
-  const minP = Math.min(...prices);
-  const maxP = Math.max(...prices);
+  let minP = prices[0]!;
+  let maxP = prices[0]!;
+  for (let i = 1; i < prices.length; i += 1) {
+    const p = prices[i]!;
+    if (p < minP) minP = p;
+    if (p > maxP) maxP = p;
+  }
   const range = Math.max(1, maxP - minP);
   const width = 300;
   const height = 76;
@@ -80,30 +264,41 @@ function isVariantCandidateActive(
   },
   candidate: Pick<ExtensionVariantCandidate, 'storageGb' | 'label' | 'slug'>
 ): boolean {
-  if (lookup.matchStatus === 'ambiguous_variant') return false;
+  if (!isPlainRecord(lookup) || !isPlainRecord(candidate)) return false;
+  if (safeGetOwn(lookup, 'matchStatus') === 'ambiguous_variant') return false;
+  const detectedStorageGb = safeFiniteNumber(
+    safeGetOwn(lookup, 'detectedStorageGb')
+  );
+  const candidateStorageGb = safeFiniteNumber(
+    safeGetOwn(candidate, 'storageGb')
+  );
   if (
-    typeof lookup.detectedStorageGb === 'number' &&
-    Number.isFinite(lookup.detectedStorageGb) &&
-    lookup.detectedStorageGb > 0 &&
-    typeof candidate.storageGb === 'number' &&
-    Number.isFinite(candidate.storageGb) &&
-    candidate.storageGb > 0
+    detectedStorageGb !== null &&
+    detectedStorageGb > 0 &&
+    candidateStorageGb !== null &&
+    candidateStorageGb > 0
   ) {
-    return lookup.detectedStorageGb === candidate.storageGb;
+    return detectedStorageGb === candidateStorageGb;
   }
-  const selected =
-    typeof lookup.selectedVariant === 'string'
-      ? lookup.selectedVariant.trim().toLowerCase()
-      : '';
+  const selected = safeString(
+    safeGetOwn(lookup, 'selectedVariant'),
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  )
+    .trim()
+    .toLowerCase();
   if (!selected) return false;
-  const label =
-    typeof candidate.label === 'string'
-      ? candidate.label.trim().toLowerCase()
-      : '';
-  const slug =
-    typeof candidate.slug === 'string'
-      ? candidate.slug.trim().toLowerCase()
-      : '';
+  const label = safeString(
+    safeGetOwn(candidate, 'label'),
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  )
+    .trim()
+    .toLowerCase();
+  const slug = safeString(
+    safeGetOwn(candidate, 'slug'),
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  )
+    .trim()
+    .toLowerCase();
   return selected === label || selected === slug;
 }
 
@@ -115,8 +310,9 @@ const SERVICE_CATEGORY_SET = new Set<string>(SERVICE_CATEGORY_SLUGS);
 function resolveVariantPickerTitleKey(
   categorySlug: string | null | undefined
 ): MessageKey {
-  const clean =
-    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
+  const clean = safeString(categorySlug, MAX_PANEL_SHORT_TEXT_LENGTH)
+    .trim()
+    .toLowerCase();
   if (!clean || STORAGE_VARIANT_CATEGORY_SET.has(clean)) {
     return 'variantPickerTitle';
   }
@@ -146,24 +342,50 @@ export function renderVariantPickerHtml(
   },
   locale = t('langCode')
 ): string {
-  if (lookup.variantCandidates.length <= 1) return '';
-  const titleKey = resolveVariantPickerTitleKey(lookup.categorySlug);
-  const currency = resolveLookupPriceCurrency(lookup);
+  if (!isPlainRecord(lookup)) return '';
+  const candidates: ExtensionVariantCandidate[] = [];
+  forEachOwnArrayItem(
+    safeGetOwn(lookup, 'variantCandidates'),
+    MAX_VARIANT_CANDIDATES,
+    (item) => {
+      if (isPlainRecord(item)) {
+        candidates.push(item as unknown as ExtensionVariantCandidate);
+      }
+    }
+  );
+  if (candidates.length <= 1) return '';
+  const rawCategorySlug = safeGetOwn(lookup, 'categorySlug');
+  const titleKey = resolveVariantPickerTitleKey(
+    typeof rawCategorySlug === 'string' ? rawCategorySlug : null
+  );
+  let currency: string = 'VND';
+  try {
+    currency = resolveLookupPriceCurrency(lookup);
+  } catch {
+    currency = 'VND';
+  }
+  const safeLocale =
+    typeof locale === 'string' ? safeString(locale, 32) : t('langCode');
   return `
       <div class="card">
         <div class="card-title">${escapeHtml(t(titleKey))}</div>
         <div class="variant-row">
-          ${lookup.variantCandidates
+          ${candidates
             .map((v) => {
               const active = isVariantCandidateActive(lookup, v);
+              const label = safeString(
+                safeGetOwn(v, 'label'),
+                MAX_PANEL_SHORT_TEXT_LENGTH
+              );
+              const minPrice = safeFiniteNumber(safeGetOwn(v, 'minPrice'));
               return `
               <button
                 type="button"
                 class="variant-btn${active ? ' active' : ''}"
                 aria-pressed="${active ? 'true' : 'false'}"
-                data-variant="${escapeHtml(v.label)}"
+                data-variant="${escapeHtml(label)}"
               >
-                ${contentTextHtml(v.label)} (${formatSafeExtensionPrice(v.minPrice, { currency, fallbackText: t('notAvailable'), locale })})
+                ${contentTextHtml(label)} (${formatSafeExtensionPrice(minPrice, { currency, fallbackText: t('notAvailable'), locale: safeLocale })})
               </button>
             `;
             })
@@ -179,23 +401,18 @@ type PanelOffer = Pick<
 >;
 
 function isOfferSoldOut(offer: PanelOffer): boolean {
-  return (
-    offer.availability === 'out_of_stock' ||
-    offer.availability === 'discontinued'
-  );
+  const availability = safeGetOwn(offer, 'availability');
+  return availability === 'out_of_stock' || availability === 'discontinued';
 }
 
 /** Whether the row is a price someone can buy at now (DOS/Rate#1297). */
 function isOfferBuyable(offer: PanelOffer): boolean {
-  return !isOfferSoldOut(offer) && !offer.implausiblyLow;
+  return !isOfferSoldOut(offer) && safeGetOwn(offer, 'implausiblyLow') !== true;
 }
 
 function hasValidPrice(offer: PanelOffer): boolean {
-  return (
-    typeof offer.price_current === 'number' &&
-    Number.isFinite(offer.price_current) &&
-    offer.price_current > 0
-  );
+  const price = safeFiniteNumber(safeGetOwn(offer, 'price_current'));
+  return price !== null && price > 0;
 }
 
 /**
@@ -204,18 +421,24 @@ function hasValidPrice(offer: PanelOffer): boolean {
  * (DOS/Rate#1297).
  */
 export function orderOffersForPanel<T extends PanelOffer>(offers: T[]): T[] {
-  const group = (o: T) => (isOfferSoldOut(o) ? 2 : o.implausiblyLow ? 1 : 0);
-  return offers
-    .map((offer, index) => ({ offer, index }))
+  const group = (o: T) =>
+    isOfferSoldOut(o) ? 2 : safeGetOwn(o, 'implausiblyLow') === true ? 1 : 0;
+  const indexed: Array<{ offer: T; index: number }> = [];
+  forEachOwnArrayItem(offers, MAX_OFFERS_FOR_PANEL, (item, index) => {
+    if (isPlainRecord(item)) {
+      indexed.push({ offer: item as unknown as T, index });
+    }
+  });
+  return indexed
     .sort((a, b) => {
       const byGroup = group(a.offer) - group(b.offer);
       if (byGroup !== 0) return byGroup;
-      const aValid = hasValidPrice(a.offer);
-      const bValid = hasValidPrice(b.offer);
+      const aPrice = safeFiniteNumber(safeGetOwn(a.offer, 'price_current'));
+      const bPrice = safeFiniteNumber(safeGetOwn(b.offer, 'price_current'));
+      const aValid = aPrice !== null && aPrice > 0;
+      const bValid = bPrice !== null && bPrice > 0;
       if (aValid !== bValid) return aValid ? -1 : 1;
-      const byPrice = aValid
-        ? a.offer.price_current - b.offer.price_current
-        : 0;
+      const byPrice = aValid && bValid ? aPrice - bPrice : 0;
       return byPrice !== 0 ? byPrice : a.index - b.index;
     })
     .map(({ offer }) => offer);
@@ -226,7 +449,9 @@ export function cheapestBuyableOfferId(offers: PanelOffer[]): string | null {
   const buyable = orderOffersForPanel(offers).find(
     (o) => isOfferBuyable(o) && hasValidPrice(o)
   );
-  return buyable ? buyable.id : null;
+  if (!buyable) return null;
+  const id = safeGetOwn(buyable, 'id');
+  return typeof id === 'string' ? id : null;
 }
 
 interface OfferMark {
@@ -236,13 +461,14 @@ interface OfferMark {
 
 function offerMarkItems(offer: PanelOffer): OfferMark[] {
   const marks: OfferMark[] = [];
-  if (offer.availability === 'out_of_stock') {
+  const availability = safeGetOwn(offer, 'availability');
+  if (availability === 'out_of_stock') {
     marks.push({ text: t('offerOutOfStock'), warn: false });
   }
-  if (offer.availability === 'discontinued') {
+  if (availability === 'discontinued') {
     marks.push({ text: t('offerDiscontinued'), warn: false });
   }
-  if (offer.implausiblyLow) {
+  if (safeGetOwn(offer, 'implausiblyLow') === true) {
     marks.push({ text: t('offerImplausiblyLow'), warn: true });
   }
   return marks;
@@ -258,10 +484,16 @@ export function ratingStarText(
   raw: unknown,
   locale = t('langCode')
 ): string | null {
-  const rating = normalizeFiveStarRating(raw);
-  return rating == null
+  let rating: number | null = null;
+  try {
+    rating = normalizeFiveStarRating(raw);
+  } catch {
+    rating = null;
+  }
+  const safeRating = safeFiniteNumber(rating);
+  return safeRating == null
     ? null
-    : `★ ${formatSafeNumber(rating, { min: 0, max: 5, decimals: 1 }, locale)}`;
+    : `★ ${formatSafeNumber(safeRating, { min: 0, max: 5, decimals: 1 }, locale)}`;
 }
 
 export function officialBadgeHtml(): string {
@@ -275,12 +507,22 @@ export function officialBadgeHtml(): string {
 export function renderOfferChannelBadgeHtml(
   off: Pick<ExtensionOfferItem, 'platform' | 'title' | 'merchant'>
 ): string {
-  const safeTitle = stripLoneSurrogates(String(off.title ?? ''));
+  if (!isPlainRecord(off)) return '';
+  const safeTitle = safeString(safeGetOwn(off, 'title'), MAX_PANEL_TEXT_LENGTH);
+  const rawPlatform = safeGetOwn(off, 'platform');
+  const safePlatform =
+    typeof rawPlatform === 'string' ? safeString(rawPlatform, 64) : undefined;
+  const rawMerchant = safeGetOwn(off, 'merchant');
+  const isOfficial = safeGetOwn(rawMerchant, 'is_official') === true;
+  const merchantName = safeString(
+    safeGetOwn(rawMerchant, 'name'),
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  );
   const origin = detectProductOrigin(safeTitle);
   const channel = classifySellerChannel({
-    platform: off.platform,
-    isOfficial: off.merchant?.is_official,
-    merchantName: stripLoneSurrogates(String(off.merchant?.name ?? '')),
+    platform: safePlatform,
+    isOfficial,
+    merchantName,
     title: safeTitle,
   });
   if (channel === 'authorized_vat') {
@@ -289,7 +531,7 @@ export function renderOfferChannelBadgeHtml(
   if (channel === 'official_mall') {
     return `<span class="offer-mark offer-mark-best">${escapeHtml(t('offerChannelOfficialMall'))}</span>`;
   }
-  if (off.merchant?.is_official === true && origin !== 'imported') {
+  if (isOfficial && origin !== 'imported') {
     return officialBadgeHtml();
   }
   return '';
@@ -302,8 +544,9 @@ export function renderOfferChannelBadgeHtml(
 export function renderOfferOriginBadgeHtml(
   off: Pick<ExtensionOfferItem, 'title'>
 ): string {
+  if (!isPlainRecord(off)) return '';
   const origin = detectProductOrigin(
-    stripLoneSurrogates(String(off.title ?? ''))
+    safeString(safeGetOwn(off, 'title'), MAX_PANEL_TEXT_LENGTH)
   );
   if (origin === 'official_vna') {
     return `<span class="offer-mark offer-mark-info">${escapeHtml(t('offerOriginOfficialVna'))}</span>`;
@@ -315,17 +558,46 @@ export function renderOfferOriginBadgeHtml(
 }
 
 function renderOfferRowHtml(
-  off: ExtensionOfferItem,
+  rawOff: ExtensionOfferItem,
   cheapest: boolean,
   locale: string,
   fallbackCurrency?: string | null
 ): string {
-  const marks = offerMarkItems(off);
-  const muted = !isOfferBuyable(off);
-  const star = ratingStarText(off.rating_star, locale);
+  if (!isPlainRecord(rawOff)) return '';
+  const marks = offerMarkItems(rawOff);
+  const muted = !isOfferBuyable(rawOff);
+  const star = ratingStarText(safeGetOwn(rawOff, 'rating_star'), locale);
+  const rawMerchant = safeGetOwn(rawOff, 'merchant');
+  const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : null;
+  const cleanMerchant = Object.create(null) as {
+    risk_score: number | null;
+    trust_score: number | null;
+    name: string;
+  };
+  setOwnProperty(
+    cleanMerchant,
+    'risk_score',
+    safeFiniteNumber(safeGetOwn(merchantObj, 'risk_score'))
+  );
+  setOwnProperty(
+    cleanMerchant,
+    'trust_score',
+    safeFiniteNumber(safeGetOwn(merchantObj, 'trust_score'))
+  );
+  setOwnProperty(
+    cleanMerchant,
+    'name',
+    safeString(safeGetOwn(merchantObj, 'name'), MAX_PANEL_SHORT_TEXT_LENGTH)
+  );
+  const off = Object.create(null) as { merchant: typeof cleanMerchant };
+  setOwnProperty(off, 'merchant', cleanMerchant);
   const isHighTrust = merchantTrustColor(off.merchant) === '#34d399';
+  const platformText = safeString(
+    safeGetOwn(rawOff, 'platform'),
+    64
+  ).toUpperCase();
   const meta = [
-    escapeHtml(String(off.platform ?? '').toUpperCase()),
+    escapeHtml(platformText),
     star,
     // The combined score, as the product page labels it (DOS/Rate#1280).
     // No score at all: "no data yet", never 0/100 (DOS/Rate#1484).
@@ -346,8 +618,8 @@ function renderOfferRowHtml(
         ]
       : []),
   ].filter(Boolean);
-  const channelBadgeHtml = renderOfferChannelBadgeHtml(off);
-  const originBadgeHtml = renderOfferOriginBadgeHtml(off);
+  const channelBadgeHtml = renderOfferChannelBadgeHtml(rawOff);
+  const originBadgeHtml = renderOfferOriginBadgeHtml(rawOff);
   const marksHtml = [
     ...(cheapest
       ? [
@@ -362,9 +634,16 @@ function renderOfferRowHtml(
   const shopBadgesHtml = [channelBadgeHtml, originBadgeHtml, marksHtml]
     .filter(Boolean)
     .join(' ');
-  const priceTitle = isOfferSoldOut(off)
+  const priceTitle = isOfferSoldOut(rawOff)
     ? ` title="${escapeHtml(t('offerLastSeenPrice'))}"`
     : '';
+  const offerUrl = safeGetOwn(rawOff, 'url');
+  const offerPrice = safeFiniteNumber(safeGetOwn(rawOff, 'price_current'));
+  const rawOfferCurrency = safeGetOwn(rawOff, 'currency');
+  const offerCurrency =
+    typeof rawOfferCurrency === 'string'
+      ? safeString(rawOfferCurrency, 16)
+      : fallbackCurrency;
   return `
             <div class="offer-item${muted ? ' offer-item-muted' : ''}">
               <div class="offer-main">
@@ -376,8 +655,8 @@ function renderOfferRowHtml(
                   ${meta.join(' - ')}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(off.url)}" target="_blank" rel="noopener noreferrer" class="offer-price${muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
-                ${formatSafeExtensionPrice(off.price_current, { currency: off.currency ?? fallbackCurrency, fallbackText: t('notAvailable'), locale })}
+              <a href="${escapeSafeExternalHref(typeof offerUrl === 'string' ? offerUrl : undefined)}" target="_blank" rel="noopener noreferrer" class="offer-price${muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
+                ${formatSafeExtensionPrice(offerPrice, { currency: offerCurrency, fallbackText: t('notAvailable'), locale })}
               </a>
             </div>
           `;
@@ -389,22 +668,25 @@ export function renderOffersCardHtml(
   locale = t('langCode'),
   fallbackCurrency?: string | null
 ): string {
-  if (offers.length === 0) return '';
   const ordered = orderOffersForPanel(offers);
+  if (ordered.length === 0) return '';
   const cheapestId = cheapestBuyableOfferId(ordered);
   return `
       <div class="card">
-        <div class="card-title">${escapeHtml(t('offersCardTitle', [formatSafeNumber(offers.length, { min: 0 }, locale)]))}</div>
+        <div class="card-title">${escapeHtml(t('offersCardTitle', [formatSafeNumber(ordered.length, { min: 0 }, locale)]))}</div>
         ${ordered
           .slice(0, 5)
-          .map((off) =>
-            renderOfferRowHtml(
+          .map((off) => {
+            const offId = safeGetOwn(off, 'id');
+            return renderOfferRowHtml(
               off,
-              off.id === cheapestId,
+              cheapestId !== null &&
+                typeof offId === 'string' &&
+                offId === cheapestId,
               locale,
               fallbackCurrency
-            )
-          )
+            );
+          })
           .join('')}
       </div>
     `;
@@ -425,10 +707,47 @@ export function renderReviewCardHtml(
   > | null,
   locale = t('langCode')
 ): string {
-  if (!reviews) return '';
-  const star = ratingStarText(resolveExtensionMasterRating(master), locale);
-  const analysed = Number(reviews.total_analyzed);
-  const hasReviews = Number.isFinite(analysed) && analysed > 0;
+  if (!isPlainRecord(reviews)) return '';
+  let safeMaster: Pick<
+    NonNullable<ExtensionLookupData['masterProduct']>,
+    | 'rating_score_5'
+    | 'rating_score'
+    | 'user_rating_weighted'
+    | 'average_rating'
+  > | null = null;
+  if (isPlainRecord(master)) {
+    const cleanMaster = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(
+      cleanMaster,
+      'rating_score_5',
+      safeGetOwn(master, 'rating_score_5')
+    );
+    setOwnProperty(
+      cleanMaster,
+      'rating_score',
+      safeGetOwn(master, 'rating_score')
+    );
+    setOwnProperty(
+      cleanMaster,
+      'user_rating_weighted',
+      safeGetOwn(master, 'user_rating_weighted')
+    );
+    setOwnProperty(
+      cleanMaster,
+      'average_rating',
+      safeGetOwn(master, 'average_rating')
+    );
+    safeMaster = cleanMaster as unknown as NonNullable<typeof safeMaster>;
+  }
+  const star = ratingStarText(resolveExtensionMasterRating(safeMaster), locale);
+  const rawTotalAnalyzed = safeGetOwn(reviews, 'total_analyzed');
+  const analysed =
+    typeof rawTotalAnalyzed === 'number'
+      ? safeFiniteNumber(rawTotalAnalyzed)
+      : typeof rawTotalAnalyzed === 'string' && rawTotalAnalyzed.trim() !== ''
+        ? safeFiniteNumber(Number(rawTotalAnalyzed))
+        : null;
+  const hasReviews = analysed !== null && analysed > 0;
   // The server writes the summary in Vietnamese only. An English or Czech
   // panel leaves it out rather than machine-translating it or guessing its
   // language: the genuine share and the count above say the same
@@ -436,10 +755,16 @@ export function renderReviewCardHtml(
   const isViLocale =
     typeof locale === 'string' &&
     locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0] === 'vi';
+  const rawAiSummary = safeGetOwn(reviews, 'ai_summary');
+  const cleanSummary =
+    typeof rawAiSummary === 'string'
+      ? safeString(rawAiSummary, 1000).trim()
+      : '';
   const summary =
-    hasReviews && reviews.ai_summary && isViLocale && t('langCode') === 'vi'
-      ? reviews.ai_summary
+    hasReviews && cleanSummary && isViLocale && t('langCode') === 'vi'
+      ? cleanSummary
       : null;
+  const authenticPct = safeFiniteNumber(safeGetOwn(reviews, 'authentic_pct'));
   return `
       <div class="card">
         <div class="card-title">${escapeHtml(t('reviewCardTitle'))}</div>
@@ -452,7 +777,7 @@ export function renderReviewCardHtml(
             <div class="stat-label">${escapeHtml(t('reviewAuthenticShare'))}</div>
             ${
               hasReviews
-                ? `<div class="stat-val" style="color: #34d399;">${escapeHtml(t('reviewAuthenticValue', [formatSafeNumber(reviews.authentic_pct, { min: 0, max: 100 }, locale), formatSafeNumber(analysed, { min: 0 }, locale)]))}</div>`
+                ? `<div class="stat-val" style="color: #34d399;">${escapeHtml(t('reviewAuthenticValue', [formatSafeNumber(authenticPct, { min: 0, max: 100 }, locale), formatSafeNumber(analysed, { min: 0 }, locale)]))}</div>`
                 : `<div class="stat-val">${escapeHtml(t('reviewNone'))}</div>`
             }
           </div>
@@ -476,12 +801,16 @@ export function isLookupWithoutProduct(
     'matchStatus' | 'isAccessoryOrPart' | 'priceAssessment'
   > | null
 ): boolean {
-  if (!lookup) return true;
+  if (!isPlainRecord(lookup)) return true;
+  const matchStatus = safeGetOwn(lookup, 'matchStatus');
+  const isAccessory = safeGetOwn(lookup, 'isAccessoryOrPart') === true;
+  const assessment = safeGetOwn(lookup, 'priceAssessment');
+  const verdict = safeGetOwn(assessment, 'verdict');
   return (
-    lookup.matchStatus === 'not_found' ||
-    lookup.matchStatus === 'accessory_skip' ||
-    lookup.isAccessoryOrPart ||
-    lookup.priceAssessment?.verdict === 'accessory_skip'
+    matchStatus === 'not_found' ||
+    matchStatus === 'accessory_skip' ||
+    isAccessory ||
+    verdict === 'accessory_skip'
   );
 }
 
@@ -490,7 +819,8 @@ export function renderNotFoundHtml(
   apiBaseUrl: string,
   accessory: boolean
 ): string {
-  const query = sliceCodePoints(String(signal.title ?? '').trim(), 500).trim();
+  const rawTitle = safeGetOwn(signal, 'title');
+  const query = safeString(rawTitle, 500).trim();
   const searchUrl = resolveSafeApiRelativeUrl(
     apiBaseUrl,
     query
@@ -518,11 +848,12 @@ type LookupFailureKind = 'rate_limited' | 'server' | 'network' | 'other';
 export function classifyLookupFailure(
   status: number | null | undefined
 ): LookupFailureKind {
-  if (typeof status !== 'number' || !Number.isFinite(status) || status <= 0) {
+  const safeStatus = safeFiniteNumber(status);
+  if (safeStatus === null || safeStatus <= 0) {
     return 'network';
   }
-  if (status === 429) return 'rate_limited';
-  if (status >= 500) return 'server';
+  if (safeStatus === 429) return 'rate_limited';
+  if (safeStatus >= 500) return 'server';
   return 'other';
 }
 
@@ -540,21 +871,23 @@ export function renderLookupErrorHtml(
   retryAfterSeconds?: number | null,
   locale = t('langCode')
 ): string {
-  const title = stripLoneSurrogates(String(productTitle ?? '')).trim();
+  const safeKind: LookupFailureKind =
+    typeof kind === 'string' && Object.hasOwn(LOOKUP_FAILURE_MESSAGE, kind)
+      ? kind
+      : 'other';
+  const title = safeString(productTitle, MAX_PANEL_TEXT_LENGTH).trim();
+  const safeRetryAfter = safeFiniteNumber(retryAfterSeconds);
   // A rate limit says how long to wait when the server said so (DOS/Rate#1466).
   const wait =
-    kind === 'rate_limited' &&
-    typeof retryAfterSeconds === 'number' &&
-    Number.isFinite(retryAfterSeconds) &&
-    retryAfterSeconds > 0
-      ? Math.ceil(retryAfterSeconds)
+    safeKind === 'rate_limited' && safeRetryAfter !== null && safeRetryAfter > 0
+      ? Math.ceil(safeRetryAfter)
       : null;
   const message =
     wait !== null
       ? t('lookupErrorRateLimitedWait', [
           formatSafeNumber(wait, { min: 1 }, locale),
         ])
-      : t(LOOKUP_FAILURE_MESSAGE[kind]);
+      : t(LOOKUP_FAILURE_MESSAGE[safeKind]);
   return `
       <div class="card" role="alert">
         <div class="card-title">${escapeHtml(t('lookupErrorTitle'))}</div>
@@ -580,9 +913,32 @@ export interface PanelActionLink {
  * values are already escaped by resolveSafeApiRelativeUrl.
  */
 export function renderActionRowsHtml(links: PanelActionLink[]): string {
+  const safeLinks: PanelActionLink[] = [];
+  forEachOwnArrayItem(links, MAX_ACTION_LINKS, (item) => {
+    if (!isPlainRecord(item)) return;
+    const rawHref = safeGetOwn(item, 'href');
+    const rawLabel = safeGetOwn(item, 'label');
+    if (typeof rawHref !== 'string' || typeof rawLabel !== 'string') return;
+    const rawIcon = safeGetOwn(item, 'icon');
+    const primary = safeGetOwn(item, 'primary') === true;
+    const entry = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(entry, 'href', sanitizeActionHref(rawHref));
+    setOwnProperty(
+      entry,
+      'label',
+      safeString(rawLabel, MAX_PANEL_SHORT_TEXT_LENGTH)
+    );
+    if (typeof rawIcon === 'string' && rawIcon) {
+      setOwnProperty(entry, 'icon', safeString(rawIcon, 16));
+    }
+    if (primary) {
+      setOwnProperty(entry, 'primary', true);
+    }
+    safeLinks.push(entry as unknown as PanelActionLink);
+  });
   const rows: string[] = [];
-  for (let i = 0; i < links.length; i += 2) {
-    const cells = links
+  for (let i = 0; i < safeLinks.length; i += 2) {
+    const cells = safeLinks
       .slice(i, i + 2)
       .map((l) => {
         const iconHtml = l.icon
@@ -618,14 +974,14 @@ export function merchantTrustColor(
     | null
     | undefined
 ): MerchantTrustColor {
-  if (!merchant || typeof merchant !== 'object') return '#9ca3af';
+  if (!isPlainRecord(merchant)) return '#9ca3af';
+  const riskScore = safeFiniteNumber(safeGetOwn(merchant, 'risk_score'));
+  const trustScore = safeFiniteNumber(safeGetOwn(merchant, 'trust_score'));
   const risk =
-    typeof merchant.risk_score === 'number' &&
-    Number.isFinite(merchant.risk_score)
-      ? merchant.risk_score
-      : typeof merchant.trust_score === 'number' &&
-          Number.isFinite(merchant.trust_score)
-        ? 100 - merchant.trust_score
+    riskScore !== null
+      ? riskScore
+      : trustScore !== null
+        ? 100 - trustScore
         : null;
   if (risk === null) return '#9ca3af';
   if (risk < 20) return '#34d399';
@@ -640,10 +996,11 @@ export function trustText(
   score: number | null | undefined,
   locale = t('langCode')
 ): string {
-  return typeof score !== 'number' || !Number.isFinite(score)
+  const safeScore = safeFiniteNumber(score);
+  return safeScore === null
     ? t('merchantTrustNoData')
     : t('merchantTrust', [
-        formatSafeNumber(score, { min: 0, max: 100 }, locale),
+        formatSafeNumber(safeScore, { min: 0, max: 100 }, locale),
       ]);
 }
 
@@ -651,9 +1008,10 @@ export function riskScoreText(
   score: number | null | undefined,
   locale = t('langCode')
 ): string {
-  return typeof score !== 'number' || !Number.isFinite(score)
+  const safeScore = safeFiniteNumber(score);
+  return safeScore === null
     ? t('reviewRiskNoData')
-    : formatSafeNumber(score, { min: 0, max: 100 }, locale);
+    : formatSafeNumber(safeScore, { min: 0, max: 100 }, locale);
 }
 
 export const MAX_PINNED_ALERTS = 50;
@@ -703,26 +1061,26 @@ function isValidPinnedProductSlug(raw: unknown): raw is string {
 export function computeDefaultAlertTargetVnd(
   bestPriceVnd: number | null | undefined
 ): number | null {
+  const safePrice = safeFiniteNumber(bestPriceVnd);
   if (
-    typeof bestPriceVnd !== 'number' ||
-    !Number.isFinite(bestPriceVnd) ||
-    Math.round(bestPriceVnd) < 10_000 ||
-    Math.round(bestPriceVnd) > MAX_VALID_EXTENSION_VND_PRICE
+    safePrice === null ||
+    Math.round(safePrice) < 10_000 ||
+    Math.round(safePrice) > MAX_VALID_EXTENSION_VND_PRICE
   ) {
     return null;
   }
   return Math.max(
     10_000,
-    Math.floor((Math.round(bestPriceVnd) * 0.95) / 10_000) * 10_000
+    Math.floor((Math.round(safePrice) * 0.95) / 10_000) * 10_000
   );
 }
 
 function isValidPinnedVndPrice(val: unknown): val is number {
+  const safeVal = safeFiniteNumber(val);
   return (
-    typeof val === 'number' &&
-    Number.isFinite(val) &&
-    Math.round(val) >= 10_000 &&
-    Math.round(val) <= MAX_VALID_EXTENSION_VND_PRICE
+    safeVal !== null &&
+    Math.round(safeVal) >= 10_000 &&
+    Math.round(safeVal) <= MAX_VALID_EXTENSION_VND_PRICE
   );
 }
 
@@ -745,12 +1103,25 @@ export function resolvePinEligibleProductSlug(
     | null
     | undefined
 ): string {
-  if (!lookup || isPinExcludedEntity(lookup)) return '';
-  const sizeUnknown = Boolean(lookup.item) && !lookup.selectedVariant;
+  if (!isPlainRecord(lookup)) return '';
+  const entityCheck = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(entityCheck, 'entityType', safeGetOwn(lookup, 'entityType'));
+  setOwnProperty(entityCheck, 'entity_type', safeGetOwn(lookup, 'entity_type'));
+  setOwnProperty(
+    entityCheck,
+    'categorySlug',
+    safeGetOwn(lookup, 'categorySlug')
+  );
+  if (isPinExcludedEntity(entityCheck)) return '';
+  const sizeUnknown =
+    Boolean(safeGetOwn(lookup, 'item')) &&
+    !safeGetOwn(lookup, 'selectedVariant');
   if (sizeUnknown) return '';
+  const master = safeGetOwn(lookup, 'masterProduct');
+  const rawMasterSlug = safeGetOwn(master, 'slug');
   const rawSlug =
-    typeof lookup.masterProduct?.slug === 'string'
-      ? stripLoneSurrogates(lookup.masterProduct.slug)
+    typeof rawMasterSlug === 'string'
+      ? stripLoneSurrogates(rawMasterSlug)
           .replace(/\p{Cc}+/gu, '')
           .trim()
       : '';
@@ -762,63 +1133,97 @@ export function resolveLookupBestPriceVnd(
   lookup: ExtensionLookupData | null | undefined,
   signal?: Pick<ExtractedPageProductSignal, 'price'> | null
 ): number | null {
-  if (
-    lookup &&
-    (isPinExcludedEntity(lookup) ||
-      resolveLookupPriceCurrency(lookup) === 'PCT')
-  ) {
-    return null;
-  }
-
-  if (lookup) {
-    const offersSource =
-      Array.isArray(lookup.allOffers) && lookup.allOffers.length > 0
-        ? lookup.allOffers
-        : Array.isArray(lookup.topCheaperOffers)
-          ? lookup.topCheaperOffers
-          : [];
-    const buyable = orderOffersForPanel(offersSource).find(
-      (o) =>
-        isOfferBuyable(o) &&
-        (!o.currency ||
-          normalizeExtensionPriceCurrency(o.currency) === 'VND') &&
-        isValidPinnedVndPrice(o.price_current)
+  if (isPlainRecord(lookup)) {
+    const entityCheck = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(entityCheck, 'entityType', safeGetOwn(lookup, 'entityType'));
+    setOwnProperty(
+      entityCheck,
+      'entity_type',
+      safeGetOwn(lookup, 'entity_type')
     );
-    if (buyable && isValidPinnedVndPrice(buyable.price_current)) {
-      return Math.round(buyable.price_current);
+    setOwnProperty(
+      entityCheck,
+      'categorySlug',
+      safeGetOwn(lookup, 'categorySlug')
+    );
+    let lookupCurrency = 'VND';
+    try {
+      lookupCurrency = resolveLookupPriceCurrency(lookup);
+    } catch {
+      lookupCurrency = 'VND';
+    }
+    if (isPinExcludedEntity(entityCheck) || lookupCurrency === 'PCT') {
+      return null;
+    }
+
+    const rawAllOffers = safeGetOwn(lookup, 'allOffers');
+    const rawTopOffers = safeGetOwn(lookup, 'topCheaperOffers');
+    const collectedAll: ExtensionOfferItem[] = [];
+    forEachOwnArrayItem(rawAllOffers, MAX_OFFERS_FOR_PANEL, (item) => {
+      if (isPlainRecord(item)) {
+        collectedAll.push(item as unknown as ExtensionOfferItem);
+      }
+    });
+    const offersSource: ExtensionOfferItem[] =
+      collectedAll.length > 0 ? collectedAll : [];
+    if (offersSource.length === 0) {
+      forEachOwnArrayItem(rawTopOffers, MAX_OFFERS_FOR_PANEL, (item) => {
+        if (isPlainRecord(item)) {
+          offersSource.push(item as unknown as ExtensionOfferItem);
+        }
+      });
+    }
+    const buyable = orderOffersForPanel(offersSource).find((o) => {
+      const currency = safeGetOwn(o, 'currency');
+      return (
+        isOfferBuyable(o) &&
+        (!currency ||
+          (typeof currency === 'string' &&
+            normalizeExtensionPriceCurrency(currency) === 'VND')) &&
+        isValidPinnedVndPrice(safeGetOwn(o, 'price_current'))
+      );
+    });
+    const buyablePrice = buyable
+      ? safeGetOwn(buyable, 'price_current')
+      : undefined;
+    if (isValidPinnedVndPrice(buyablePrice)) {
+      return Math.round(buyablePrice);
     }
     if (offersSource.length > 0) {
       return null;
     }
-    if (isValidPinnedVndPrice(lookup.priceAssessment?.marketMinPrice)) {
-      return Math.round(lookup.priceAssessment.marketMinPrice);
+    const assessment = safeGetOwn(lookup, 'priceAssessment');
+    const marketMinPrice = safeGetOwn(assessment, 'marketMinPrice');
+    if (isValidPinnedVndPrice(marketMinPrice)) {
+      return Math.round(marketMinPrice);
     }
-    if (isValidPinnedVndPrice(lookup.masterProduct?.min_price)) {
-      return Math.round(lookup.masterProduct.min_price);
+    const master = safeGetOwn(lookup, 'masterProduct');
+    const masterMinPrice = safeGetOwn(master, 'min_price');
+    if (isValidPinnedVndPrice(masterMinPrice)) {
+      return Math.round(masterMinPrice);
     }
-    if (isValidPinnedVndPrice(lookup.priceAssessment?.observedPrice)) {
-      return Math.round(lookup.priceAssessment.observedPrice);
+    const observedPrice = safeGetOwn(assessment, 'observedPrice');
+    if (isValidPinnedVndPrice(observedPrice)) {
+      return Math.round(observedPrice);
     }
   }
-  if (isValidPinnedVndPrice(signal?.price)) {
-    return Math.round(signal.price);
+  const signalPrice = safeGetOwn(signal, 'price');
+  if (isValidPinnedVndPrice(signalPrice)) {
+    return Math.round(signalPrice);
   }
   return null;
 }
 
 function sanitizeSinglePinnedAlert(raw: unknown): PinnedPriceAlert | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const getOwn = (key: string): unknown =>
-    Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (!isPlainRecord(raw)) return null;
 
-  const rawSlug = getOwn('slug');
+  const rawSlug = safeGetOwn(raw, 'slug');
   if (!isValidPinnedProductSlug(rawSlug)) return null;
   const slug = stripLoneSurrogates(rawSlug)
     .replace(/\p{Cc}+/gu, '')
     .trim();
 
-  const rawName = getOwn('productName');
+  const rawName = safeGetOwn(raw, 'productName');
   if (typeof rawName !== 'string') return null;
   const productName = sliceCodePoints(
     stripLoneSurrogates(rawName)
@@ -829,30 +1234,30 @@ function sanitizeSinglePinnedAlert(raw: unknown): PinnedPriceAlert | null {
   );
   if (!productName) return null;
 
-  const rawCat = getOwn('categorySlug');
+  const rawCat = safeGetOwn(raw, 'categorySlug');
   const categorySlug: PinnedPriceAlert['categorySlug'] =
     typeof rawCat === 'string' &&
     ALLOWED_PIN_CATEGORIES.has(rawCat as PinnedPriceAlert['categorySlug'])
       ? (rawCat as PinnedPriceAlert['categorySlug'])
       : 'smartphones';
 
-  const rawTarget = getOwn('targetPriceVnd');
+  const rawTarget = safeGetOwn(raw, 'targetPriceVnd');
   if (!isValidPinnedVndPrice(rawTarget)) {
     return null;
   }
   const targetPriceVnd = Math.round(rawTarget);
 
-  const rawBest = getOwn('bestPriceAtPinVnd');
+  const rawBest = safeGetOwn(raw, 'bestPriceAtPinVnd');
   const bestPriceAtPinVnd = isValidPinnedVndPrice(rawBest)
     ? Math.round(rawBest)
     : targetPriceVnd;
 
-  const rawCurrent = getOwn('currentPriceVnd');
+  const rawCurrent = safeGetOwn(raw, 'currentPriceVnd');
   const currentPriceVnd = isValidPinnedVndPrice(rawCurrent)
     ? Math.round(rawCurrent)
     : undefined;
 
-  const rawPinnedAt = getOwn('pinnedAt');
+  const rawPinnedAt = safeGetOwn(raw, 'pinnedAt');
   let pinnedAt = '1970-01-01T00:00:00.000Z';
   if (typeof rawPinnedAt === 'string' && rawPinnedAt.length <= 64) {
     const ts = Date.parse(rawPinnedAt.trim());
@@ -877,19 +1282,20 @@ function sanitizeSinglePinnedAlert(raw: unknown): PinnedPriceAlert | null {
  * from `chrome.storage.local`, strictly bounded to `<= 50` items.
  */
 export function sanitizePinnedAlerts(raw: unknown): PinnedPriceAlert[] {
-  if (!Array.isArray(raw)) return [];
+  if (!safeIsArray(raw)) return [];
   const out: PinnedPriceAlert[] = [];
   const seenSlugs = new Set<string>();
 
-  for (const item of raw) {
-    if (out.length >= MAX_PINNED_ALERTS) break;
+  forEachOwnArrayItem(raw, MAX_PINNED_ALERTS * 4, (item) => {
+    if (out.length >= MAX_PINNED_ALERTS) return false;
     const clean = sanitizeSinglePinnedAlert(item);
-    if (!clean) continue;
+    if (!clean) return;
     const lowerSlug = clean.slug.toLowerCase();
-    if (seenSlugs.has(lowerSlug)) continue;
+    if (seenSlugs.has(lowerSlug)) return;
     seenSlugs.add(lowerSlug);
     out.push(clean);
-  }
+    if (out.length >= MAX_PINNED_ALERTS) return false;
+  });
   return out;
 }
 
@@ -994,17 +1400,14 @@ function isComboCartEligibleSlug(cleanSlug: string): boolean {
   return true;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-}
-
 function filterPlainRecords<T>(rawList: unknown): T[] {
-  if (!Array.isArray(rawList)) return [];
-  return rawList.filter((item): item is T => isPlainRecord(item));
+  const out: T[] = [];
+  forEachOwnArrayItem(rawList, MAX_FEED_ITEMS, (item) => {
+    if (isPlainRecord(item)) {
+      out.push(item as unknown as T);
+    }
+  });
+  return out;
 }
 
 export interface DealRadarFeedItem {
@@ -1068,18 +1471,18 @@ export function parseDealRadarFeedPayload(raw: unknown): {
   fakeSaleTraps: DealRadarFeedItem[];
   priceSpreadLeaders: PriceSpreadFeedItem[];
 } | null {
-  if (!isPlainRecord(raw) || ownProp(raw, 'ok') === false) return null;
-  const data = ownProp(raw, 'data');
+  if (!isPlainRecord(raw) || safeGetOwn(raw, 'ok') === false) return null;
+  const data = safeGetOwn(raw, 'data');
   if (!isPlainRecord(data)) return null;
 
   const genuineDeals = filterPlainRecords<DealRadarFeedItem>(
-    ownProp(data, 'genuineDeals')
+    safeGetOwn(data, 'genuineDeals')
   );
   const fakeSaleTraps = filterPlainRecords<DealRadarFeedItem>(
-    ownProp(data, 'fakeSaleTraps')
+    safeGetOwn(data, 'fakeSaleTraps')
   );
   const priceSpreadLeaders = filterPlainRecords<PriceSpreadFeedItem>(
-    ownProp(data, 'priceSpreadLeaders')
+    safeGetOwn(data, 'priceSpreadLeaders')
   );
 
   if (
@@ -1100,19 +1503,24 @@ export function parseDealRadarFeedPayload(raw: unknown): {
 export function parseMerchantTrustFeedPayload(
   raw: unknown
 ): MerchantTrustFeedItem[] {
-  if (!isPlainRecord(raw) || ownProp(raw, 'ok') === false) return [];
-  const data = ownProp(raw, 'data');
+  if (!isPlainRecord(raw) || safeGetOwn(raw, 'ok') === false) return [];
+  const data = safeGetOwn(raw, 'data');
   return filterPlainRecords<MerchantTrustFeedItem>(data);
 }
 
 function readFiniteTrustScore(raw: unknown): number {
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : -1;
+  const safe = safeFiniteNumber(raw);
+  return safe !== null ? safe : -1;
 }
 
 function readFiniteProductCount(raw: unknown): number {
   const c =
-    typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
-  return Number.isFinite(c) && c > 0 ? c : 0;
+    typeof raw === 'number'
+      ? safeFiniteNumber(raw)
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? safeFiniteNumber(Number(raw))
+        : null;
+  return c !== null && c > 0 ? c : 0;
 }
 
 /**
@@ -1124,24 +1532,27 @@ export function sortMerchantTrustFeed(
   merchants: readonly MerchantTrustFeedItem[],
   platform?: string | null
 ): MerchantTrustFeedItem[] {
-  const normalizedPlatform =
-    typeof platform === 'string' ? platform.trim().toLowerCase() : '';
-  return [...merchants].sort((a, b) => {
+  const normalizedPlatform = safeString(platform, 64).trim().toLowerCase();
+  const safeMerchants = filterPlainRecords<MerchantTrustFeedItem>(merchants);
+  return safeMerchants.sort((a, b) => {
     if (normalizedPlatform) {
-      const aPlatform =
-        typeof a.platform === 'string' ? a.platform.trim().toLowerCase() : '';
-      const bPlatform =
-        typeof b.platform === 'string' ? b.platform.trim().toLowerCase() : '';
+      const aPlatform = safeString(safeGetOwn(a, 'platform'), 64)
+        .trim()
+        .toLowerCase();
+      const bPlatform = safeString(safeGetOwn(b, 'platform'), 64)
+        .trim()
+        .toLowerCase();
       const aMatch = aPlatform === normalizedPlatform ? 1 : 0;
       const bMatch = bPlatform === normalizedPlatform ? 1 : 0;
       if (aMatch !== bMatch) return bMatch - aMatch;
     }
     const trustDiff =
-      readFiniteTrustScore(b.trust_score) - readFiniteTrustScore(a.trust_score);
+      readFiniteTrustScore(safeGetOwn(b, 'trust_score')) -
+      readFiniteTrustScore(safeGetOwn(a, 'trust_score'));
     if (trustDiff !== 0) return trustDiff;
     return (
-      readFiniteProductCount(b.product_count) -
-      readFiniteProductCount(a.product_count)
+      readFiniteProductCount(safeGetOwn(b, 'product_count')) -
+      readFiniteProductCount(safeGetOwn(a, 'product_count'))
     );
   });
 }
@@ -1150,22 +1561,22 @@ function collectComboEligibleSlugs(
   alerts: unknown,
   options: { maxCount: number; maxJoinedLength: number }
 ): string[] {
-  if (!Array.isArray(alerts)) return [];
+  if (!safeIsArray(alerts)) return [];
   const out: string[] = [];
   const seenLower = new Set<string>();
   let joinedLength = 0;
 
-  for (const item of alerts) {
-    if (out.length >= options.maxCount) break;
+  forEachOwnArrayItem(alerts, MAX_PINNED_ALERTS * 4, (item) => {
+    if (out.length >= options.maxCount) return false;
     let rawSlug: unknown;
     if (typeof item === 'string') {
       rawSlug = item;
     } else if (isPlainRecord(item)) {
-      rawSlug = ownProp(item, 'slug');
-      const rawCategorySlug = ownProp(item, 'categorySlug');
-      const rawEntityType = ownProp(item, 'entityType');
-      const rawEntityTypeSnake = ownProp(item, 'entity_type');
-      const rawCurrency = ownProp(item, 'currency');
+      rawSlug = safeGetOwn(item, 'slug');
+      const rawCategorySlug = safeGetOwn(item, 'categorySlug');
+      const rawEntityType = safeGetOwn(item, 'entityType');
+      const rawEntityTypeSnake = safeGetOwn(item, 'entity_type');
+      const rawCurrency = safeGetOwn(item, 'currency');
       if (
         isPinExcludedEntity({
           entityType: typeof rawEntityType === 'string' ? rawEntityType : null,
@@ -1175,7 +1586,7 @@ function collectComboEligibleSlugs(
             typeof rawCategorySlug === 'string' ? rawCategorySlug : null,
         })
       ) {
-        continue;
+        return;
       }
       if (
         (typeof rawCurrency === 'string' &&
@@ -1183,23 +1594,24 @@ function collectComboEligibleSlugs(
         (typeof rawCategorySlug === 'string' &&
           rawCategorySlug.trim().toLowerCase() === 'bank-savings')
       ) {
-        continue;
+        return;
       }
     }
-    if (typeof rawSlug !== 'string') continue;
+    if (typeof rawSlug !== 'string') return;
     const cleanSlug = stripLoneSurrogates(rawSlug)
       .replace(/\p{Cc}+/gu, '')
       .trim();
-    if (!isComboCartEligibleSlug(cleanSlug)) continue;
+    if (!isComboCartEligibleSlug(cleanSlug)) return;
     const lower = cleanSlug.toLowerCase();
-    if (seenLower.has(lower)) continue;
+    if (seenLower.has(lower)) return;
     const nextJoinedLength =
       out.length === 0 ? cleanSlug.length : joinedLength + 1 + cleanSlug.length;
-    if (nextJoinedLength > options.maxJoinedLength) continue;
+    if (nextJoinedLength > options.maxJoinedLength) return;
     seenLower.add(lower);
     out.push(cleanSlug);
     joinedLength = nextJoinedLength;
-  }
+    if (out.length >= options.maxCount) return false;
+  });
   return out;
 }
 
@@ -1247,17 +1659,26 @@ export function resolvePinnedAlertLivePriceVnd(
   >,
   livePriceBySlug?: ReadonlyMap<string, number | null>
 ): number {
-  const lowerSlug = alert.slug.toLowerCase();
-  if (livePriceBySlug && livePriceBySlug.has(lowerSlug)) {
-    const liveOverride = livePriceBySlug.get(lowerSlug);
-    return isValidPinnedVndPrice(liveOverride)
-      ? Math.round(liveOverride)
-      : alert.bestPriceAtPinVnd;
+  const rawSlug = safeGetOwn(alert, 'slug');
+  const rawBest = safeGetOwn(alert, 'bestPriceAtPinVnd');
+  const rawCurrent = safeGetOwn(alert, 'currentPriceVnd');
+  const fallbackBest = isValidPinnedVndPrice(rawBest)
+    ? Math.round(rawBest)
+    : 10_000;
+  const lowerSlug =
+    typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+  if (lowerSlug) {
+    const liveEntry = readSafeMapPrice(livePriceBySlug, lowerSlug);
+    if (liveEntry.has) {
+      return isValidPinnedVndPrice(liveEntry.value)
+        ? Math.round(liveEntry.value)
+        : fallbackBest;
+    }
   }
-  if (isValidPinnedVndPrice(alert.currentPriceVnd)) {
-    return Math.round(alert.currentPriceVnd);
+  if (isValidPinnedVndPrice(rawCurrent)) {
+    return Math.round(rawCurrent);
   }
-  return alert.bestPriceAtPinVnd;
+  return fallbackBest;
 }
 
 /**
@@ -1271,18 +1692,27 @@ export function applyLivePricesToPinnedAlerts(
   livePriceBySlug: ReadonlyMap<string, number | null>
 ): { alerts: PinnedPriceAlert[]; changed: boolean } {
   const existing = sanitizePinnedAlerts(existingRaw);
-  if (existing.length === 0 || livePriceBySlug.size === 0) {
+  let mapSize = 0;
+  try {
+    mapSize =
+      livePriceBySlug && typeof livePriceBySlug.size === 'number'
+        ? livePriceBySlug.size
+        : 0;
+  } catch {
+    mapSize = 0;
+  }
+  if (existing.length === 0 || mapSize === 0) {
     return { alerts: existing, changed: false };
   }
   let changed = false;
   const nextAlerts = existing.map((alert) => {
     const key = alert.slug.toLowerCase();
-    if (!livePriceBySlug.has(key)) {
+    const liveEntry = readSafeMapPrice(livePriceBySlug, key);
+    if (!liveEntry.has) {
       return alert;
     }
-    const rawNext = livePriceBySlug.get(key);
-    const nextCurrent = isValidPinnedVndPrice(rawNext)
-      ? Math.round(rawNext)
+    const nextCurrent = isValidPinnedVndPrice(liveEntry.value)
+      ? Math.round(liveEntry.value)
       : undefined;
     if (alert.currentPriceVnd === nextCurrent) {
       return alert;
@@ -1315,22 +1745,36 @@ export function extractLivePricesFromWatchlistResponse(
 ): Map<string, number | null> {
   const out = new Map<string, number | null>();
   if (!isPlainRecord(json)) return out;
-  if (ownProp(json, 'ok') === false) return out;
-  const rawItems = ownProp(json, 'items');
+  if (safeGetOwn(json, 'ok') === false) return out;
+  const rawItems = safeGetOwn(json, 'items');
   if (!isPlainRecord(rawItems)) {
     return out;
   }
-  for (const [rawSlug, rawEntry] of Object.entries(rawItems)) {
+  let itemKeys: string[];
+  try {
+    itemKeys = Object.keys(rawItems);
+  } catch {
+    return out;
+  }
+  let processed = 0;
+  for (
+    let i = 0;
+    i < itemKeys.length && processed < MAX_WATCHLIST_ITEMS;
+    i += 1
+  ) {
+    const rawSlug = itemKeys[i]!;
     if (!isValidPinnedProductSlug(rawSlug)) continue;
+    const rawEntry = safeGetOwn(rawItems, rawSlug);
     if (!isPlainRecord(rawEntry)) {
       continue;
     }
-    const bestOffer = ownProp(rawEntry, 'best_offer');
-    const currentMin = ownProp(rawEntry, 'current_min_price');
+    processed += 1;
+    const bestOffer = safeGetOwn(rawEntry, 'best_offer');
+    const currentMin = safeGetOwn(rawEntry, 'current_min_price');
     let resolved: number | null = null;
     if (isPlainRecord(bestOffer)) {
-      const offerPrice = ownProp(bestOffer, 'price');
-      const offerCurrency = ownProp(bestOffer, 'currency');
+      const offerPrice = safeGetOwn(bestOffer, 'price');
+      const offerCurrency = safeGetOwn(bestOffer, 'currency');
       if (
         (typeof offerCurrency !== 'string' ||
           normalizeExtensionPriceCurrency(offerCurrency) === 'VND') &&
@@ -1353,18 +1797,33 @@ export function renderPinAlertButtonHtml(options: {
   categorySlug?: ExtensionLookupData['categorySlug'] | string | null;
   locale?: string;
 }): string {
+  if (!isPlainRecord(options)) return '';
+  const rawPinnedAlert = safeGetOwn(options, 'pinnedAlert');
+  const existing = isPlainRecord(rawPinnedAlert)
+    ? (rawPinnedAlert as unknown as PinnedPriceAlert)
+    : null;
+  const rawEntityType = safeGetOwn(options, 'entityType');
+  const rawCategorySlug =
+    safeGetOwn(options, 'categorySlug') ?? safeGetOwn(existing, 'categorySlug');
   if (
     isPinExcludedEntity({
-      entityType: options.entityType ?? null,
+      entityType: typeof rawEntityType === 'string' ? rawEntityType : null,
       categorySlug:
-        options.categorySlug ?? options.pinnedAlert?.categorySlug ?? null,
+        typeof rawCategorySlug === 'string' ? rawCategorySlug : null,
     })
   ) {
     return '';
   }
-  const locale = options.locale ?? t('langCode');
-  const existing = options.pinnedAlert;
-  const displayTarget = existing?.targetPriceVnd ?? options.defaultTargetVnd;
+  const rawLocale = safeGetOwn(options, 'locale');
+  const locale =
+    typeof rawLocale === 'string' ? safeString(rawLocale, 32) : t('langCode');
+  const existingTarget = safeFiniteNumber(
+    safeGetOwn(existing, 'targetPriceVnd')
+  );
+  const defaultTarget = safeFiniteNumber(
+    safeGetOwn(options, 'defaultTargetVnd')
+  );
+  const displayTarget = existingTarget ?? defaultTarget;
   if (displayTarget === null) return '';
 
   const formattedTarget = formatSafeExtensionVnd(
@@ -1399,22 +1858,28 @@ export function renderPinnedAlertsCardHtml(
 ): string {
   const safeAlerts = sanitizePinnedAlerts(alerts);
   if (safeAlerts.length === 0) return '';
-  const locale = options.locale ?? t('langCode');
+  const rawApiBaseUrl = safeGetOwn(options, 'apiBaseUrl');
+  const apiBaseUrl = typeof rawApiBaseUrl === 'string' ? rawApiBaseUrl : '';
+  const rawLivePriceBySlug = safeGetOwn(options, 'livePriceBySlug') as
+    ReadonlyMap<string, number | null> | undefined;
+  const rawLocale = safeGetOwn(options, 'locale');
+  const locale =
+    typeof rawLocale === 'string' ? safeString(rawLocale, 32) : t('langCode');
 
   const rows = safeAlerts
     .map((alert) => {
       const livePrice = resolvePinnedAlertLivePriceVnd(
         alert,
-        options.livePriceBySlug
+        rawLivePriceBySlug
       );
       const hitTarget = livePrice <= alert.targetPriceVnd;
       const productHref = resolveSafeApiRelativeUrl(
-        options.apiBaseUrl,
+        apiBaseUrl,
         `/${alert.categorySlug}/${encodeSurrogateSafeUriComponent(alert.slug, 200)}`,
         `/${alert.categorySlug}`
       );
       const emailAlertHref = buildWatchlistEmailAlertUrl(
-        options.apiBaseUrl,
+        apiBaseUrl,
         alert.slug,
         alert.targetPriceVnd,
         locale
@@ -1460,7 +1925,7 @@ export function renderPinnedAlertsCardHtml(
   });
   const selectedComboSlugs = extractValidPinnedComboSlugs(safeAlerts);
   const comboCartUrl = buildWatchlistComboCartUrl(
-    options.apiBaseUrl,
+    apiBaseUrl,
     selectedComboSlugs,
     locale
   );
