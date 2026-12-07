@@ -21,6 +21,150 @@ export interface ProductImageProps extends Omit<
  * (DOS/Rate#2197). A server-rendered `<img>` can fail before React attaches `onError`, so the
  * effect also checks `complete && naturalWidth === 0` once mounted.
  */
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const MAX_IMAGE_URL_LEN = 2_048;
+const MAX_SRCSET_LEN = 8_192;
+const SRCSET_SPLIT_RE = /,(?=\s+\S|\s*(?:[a-z][a-z0-9+.-]*:|\/))/i;
+const SRCSET_DESCRIPTOR_RE = /^(?:\d+(?:\.\d+)?x|[1-9]\d*w)$/;
+const NUMERIC_DIM_STRING_RE = /^[+-]?(?:\d+(?:\.\d+)?|Infinity|NaN)$/i;
+
+function sanitizeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '');
+}
+
+function sanitizeOptionalText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = sanitizeText(value);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizeImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_IMAGE_URL_LEN * 2 ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    CONTROL_CHAR_RE.test(raw)
+  ) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_IMAGE_URL_LEN ||
+    /\s/.test(trimmed) ||
+    trimmed.includes('\\')
+  ) {
+    return null;
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return null;
+    try {
+      const parsed = new URL(trimmed, 'https://rate.invalid');
+      if (
+        parsed.origin !== 'https://rate.invalid' ||
+        parsed.username !== '' ||
+        parsed.password !== ''
+      ) {
+        return null;
+      }
+      return trimmed;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username !== '' || parsed.password !== '' || !parsed.hostname) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeSrcSet(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_SRCSET_LEN ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    CONTROL_CHAR_RE.test(raw)
+  ) {
+    return undefined;
+  }
+  const safeParts: string[] = [];
+  for (const entry of raw.split(SRCSET_SPLIT_RE)) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const tokens = trimmed.split(/\s+/);
+    if (tokens.length === 0 || tokens.length > 2) continue;
+    const url = sanitizeImageUrl(tokens[0]);
+    if (!url) continue;
+    if (tokens.length === 2) {
+      const descriptor = tokens[1]!;
+      if (!SRCSET_DESCRIPTOR_RE.test(descriptor)) continue;
+      safeParts.push(`${url} ${descriptor}`);
+    } else {
+      safeParts.push(url);
+    }
+  }
+  return safeParts.length > 0 ? safeParts.join(', ') : undefined;
+}
+
+function sanitizeDimensionAttr(value: unknown): number | string | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Object.is(value, -0) || value <= 0) {
+      return undefined;
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    const cleaned = sanitizeText(value).trim();
+    if (!cleaned) return undefined;
+    if (NUMERIC_DIM_STRING_RE.test(cleaned)) {
+      const parsed = Number(cleaned);
+      if (!Number.isFinite(parsed) || Object.is(parsed, -0) || parsed <= 0) {
+        return undefined;
+      }
+      return cleaned;
+    }
+    return cleaned.startsWith('-') ? undefined : cleaned;
+  }
+  return undefined;
+}
+
+function sanitizeStyleDimensions(
+  style: React.CSSProperties | undefined
+): React.CSSProperties | undefined {
+  if (!style || typeof style !== 'object') return undefined;
+  let changed = false;
+  const next: React.CSSProperties = { ...style };
+  for (const key of ['width', 'height'] as const) {
+    const dim = next[key];
+    if (typeof dim === 'number') {
+      if (!Number.isFinite(dim) || Object.is(dim, -0) || dim < 0) {
+        delete next[key];
+        changed = true;
+      }
+    }
+  }
+  return changed ? next : style;
+}
+
 export default function ProductImage({
   src,
   srcSet,
@@ -30,10 +174,16 @@ export default function ProductImage({
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
   const ref = useRef<HTMLImageElement>(null);
-  const current = nextUnfailedImage(
-    [src, ...fallbackSrcs].filter((url): url is string => Boolean(url)),
-    failed
-  );
+  const safeSrc = sanitizeImageUrl(src);
+  const safeFallbackSrcs = Array.isArray(fallbackSrcs)
+    ? fallbackSrcs
+        .map((url) => sanitizeImageUrl(url))
+        .filter((url): url is string => url !== null)
+    : [];
+  const candidates = safeSrc
+    ? [safeSrc, ...safeFallbackSrcs]
+    : safeFallbackSrcs;
+  const current = nextUnfailedImage(candidates, failed);
 
   useEffect(() => {
     const el = ref.current;
@@ -45,13 +195,25 @@ export default function ProductImage({
   if (current === null) return <>{fallback}</>;
   const markFailed = () =>
     setFailed((prev) => (prev.includes(current) ? prev : [...prev, current]));
+  const safeSrcSet = current === safeSrc ? sanitizeSrcSet(srcSet) : undefined;
+  const safeAlt = sanitizeText(imgProps.alt ?? '');
+  const safeTitle = sanitizeOptionalText(imgProps.title);
+  const safeClassName = sanitizeOptionalText(imgProps.className);
+  const safeWidth = sanitizeDimensionAttr(imgProps.width);
+  const safeHeight = sanitizeDimensionAttr(imgProps.height);
+  const safeStyle = sanitizeStyleDimensions(imgProps.style);
   return (
     <img
       {...imgProps}
-      alt={imgProps.alt ?? ''}
+      alt={safeAlt}
+      title={safeTitle}
+      className={safeClassName}
+      width={safeWidth}
+      height={safeHeight}
+      style={safeStyle}
       key={current}
       ref={ref}
-      srcSet={current === src ? srcSet : undefined}
+      srcSet={safeSrcSet}
       src={current}
       onError={markFailed}
     />

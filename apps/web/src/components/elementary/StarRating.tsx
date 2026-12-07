@@ -32,6 +32,54 @@ export interface StarRatingProps {
  * red below (`ratingTone`). Screen readers get one label, "4.6 trên 5 sao,
  * 11.204 đánh giá".
  */
+const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '');
+}
+
+function sanitizeOptionalText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = sanitizeText(value);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function normalizeRatingValue(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Object.is(value, -0) || value <= 0) {
+      return null;
+    }
+    return displayRating(Math.min(5, normalizeZero(value)));
+  }
+  return displayRating(value);
+}
+
+function normalizeReviewCount(count: unknown): number | null {
+  if (typeof count !== 'number' || !Number.isFinite(count)) return null;
+  const normalized = normalizeZero(count);
+  if (normalized < 0) return null;
+  return normalizeZero(
+    Math.min(Number.MAX_SAFE_INTEGER, Math.round(normalized))
+  );
+}
+
+function normalizeStarSize(size: unknown): 'sm' | 'md' | 'lg' {
+  return size === 'sm' || size === 'md' || size === 'lg' ? size : 'md';
+}
+
+function normalizeStarDigits(digits: unknown): 1 | 2 {
+  return digits === 2 ? 2 : 1;
+}
+
 export default function StarRating({
   value,
   count,
@@ -44,39 +92,55 @@ export default function StarRating({
 }: StarRatingProps) {
   const t = useTranslations('starRating');
   const locale = useLocale();
-  const rating = displayRating(value);
-  const classes = ['rate-stars', `rate-stars-${size}`, className]
+  const safeDigits = normalizeStarDigits(digits);
+  const safeSize = normalizeStarSize(size);
+  const safeTitle = sanitizeOptionalText(title);
+  const safeClassName = sanitizeOptionalText(className);
+  const safeTestId = sanitizeOptionalText(testId);
+  const rating = normalizeRatingValue(value);
+  const classes = ['rate-stars', `rate-stars-${safeSize}`, safeClassName]
     .filter(Boolean)
     .join(' ');
 
   if (rating == null) {
+    const emptyText =
+      sanitizeOptionalText(emptyLabel) ?? sanitizeText(t('empty'));
     return (
       <span
         className={`${classes} is-empty`}
-        title={title}
-        data-testid={testId}
+        title={safeTitle}
+        data-testid={safeTestId}
       >
-        {emptyLabel ?? t('empty')}
-        {title && <span className="sr-only">. {title}</span>}
+        {emptyText}
+        {safeTitle && <span className="sr-only">. {safeTitle}</span>}
       </span>
     );
   }
 
-  const valueText = formatRatingValue(rating, locale, digits);
-  const hasCount = typeof count === 'number' && Number.isFinite(count);
-  const countText = hasCount ? formatRatingCount(count, locale) : '';
-  const label = hasCount
-    ? t('ariaWithCount', { value: valueText, count, countText })
-    : t('aria', { value: valueText });
+  const valueText = sanitizeText(formatRatingValue(rating, locale, safeDigits));
+  const safeCount = normalizeReviewCount(count);
+  const hasCount = safeCount !== null;
+  const countText = hasCount
+    ? sanitizeText(formatRatingCount(safeCount, locale))
+    : '';
+  const label = sanitizeText(
+    hasCount
+      ? t('ariaWithCount', { value: valueText, count: safeCount, countText })
+      : t('aria', { value: valueText })
+  );
+  const rawFill = ratingFillPercent(rating, safeDigits);
+  const fillPercent = Number.isFinite(rawFill)
+    ? normalizeZero(Math.max(0, Math.min(100, Math.round(rawFill * 100) / 100)))
+    : 0;
 
   const stars = (
     <span
-      className={`${classes} is-${ratingTone(rating, digits)}`}
+      className={`${classes} is-${ratingTone(rating, safeDigits)}`}
       role="img"
       aria-label={label}
-      title={title}
-      data-testid={testId}
-      data-rating={formatRatingAttr(rating, locale, digits)}
+      title={safeTitle}
+      data-testid={safeTestId}
+      data-rating={sanitizeText(formatRatingAttr(rating, locale, safeDigits))}
     >
       <span className="rate-stars-icons" aria-hidden="true">
         <span className="rate-stars-track">
@@ -85,7 +149,7 @@ export default function StarRating({
         <span
           className="rate-stars-fill"
           style={{
-            width: `${Math.round(ratingFillPercent(rating, digits) * 100) / 100}%`,
+            width: `${fillPercent}%`,
           }}
         >
           <StarRow />
@@ -101,13 +165,13 @@ export default function StarRating({
       )}
     </span>
   );
-  if (!title) return stars;
+  if (!safeTitle) return stars;
   // aria-label wins over title on role="img", so screen readers get the
   // tooltip's meaning from a hidden sibling.
   return (
     <>
       {stars}
-      <span className="sr-only">{title}</span>
+      <span className="sr-only">{safeTitle}</span>
     </>
   );
 }

@@ -20,15 +20,38 @@ export interface ImagePlaceholderProps {
  * (the entity's name is next to it) and wordless: it must not advertise missing data
  * (DOS/Rate#2198). The icon is a `<use>` of /img/placeholders.svg, not inline path data.
  */
+const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeOptionalText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '');
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function normalizePlaceholderSize(size: unknown): 'md' | 'lg' | 'fill' {
+  return size === 'md' || size === 'lg' || size === 'fill' ? size : 'md';
+}
+
 export default function ImagePlaceholder({
   category,
   entityType,
   size = 'md',
 }: ImagePlaceholderProps) {
-  const kind = imagePlaceholderKind(category, entityType);
+  const safeSize = normalizePlaceholderSize(size);
+  const kind = imagePlaceholderKind(
+    sanitizeOptionalText(category),
+    sanitizeOptionalText(entityType)
+  );
+  const iconName = Object.hasOwn(PLACEHOLDER_ICON_BY_KIND, kind)
+    ? PLACEHOLDER_ICON_BY_KIND[kind]
+    : PLACEHOLDER_ICON_BY_KIND.generic;
   return (
     <span
-      className={`rate-image-placeholder rate-image-placeholder-${size}`}
+      className={`rate-image-placeholder rate-image-placeholder-${safeSize}`}
       data-kind={kind}
       aria-hidden="true"
     >
@@ -42,7 +65,7 @@ export default function ImagePlaceholder({
         width="1em"
         aria-hidden="true"
       >
-        <use href={placeholderIconHref(PLACEHOLDER_ICON_BY_KIND[kind])} />
+        <use href={placeholderIconHref(iconName)} />
       </svg>
     </span>
   );
