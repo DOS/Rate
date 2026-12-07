@@ -108,6 +108,28 @@ test('parseRunnerArgs preserves CLI contract and rejects hostile or malformed in
       timeoutMs: 5000,
     }
   );
+  // Leading pnpm `--` separator still allows option parsing; a second `--` ends options
+  assert.deepEqual(parseRunnerArgs(['--', '--list']), {
+    ok: true,
+    list: true,
+    filters: [],
+    concurrency: 1,
+    timeoutMs: null,
+  });
+  assert.deepEqual(parseRunnerArgs(['--', '--timeout=5000', 'seo']), {
+    ok: true,
+    list: false,
+    filters: ['seo'],
+    concurrency: 1,
+    timeoutMs: 5000,
+  });
+  assert.deepEqual(parseRunnerArgs(['--', '--', '--literal']), {
+    ok: true,
+    list: false,
+    filters: ['--literal'],
+    concurrency: 1,
+    timeoutMs: null,
+  });
 
   // Non-arrays and revoked proxy
   const revoked = Proxy.revocable([], {});
@@ -275,6 +297,24 @@ test('filterPlan, modeOf, discoverTests, buildPlan, and isMainModule guard runti
     },
   });
   assert.throws(() => filterPlan([throwingStep], []), TypeError);
+
+  const throwingPlanArr = [];
+  Object.defineProperty(throwingPlanArr, 0, {
+    enumerable: true,
+    get() {
+      throw new RangeError('hostile plan element');
+    },
+  });
+  assert.throws(() => filterPlan(throwingPlanArr, []), TypeError);
+
+  const throwingFilterArr = [];
+  Object.defineProperty(throwingFilterArr, 0, {
+    enumerable: true,
+    get() {
+      throw new RangeError('hostile filter element');
+    },
+  });
+  assert.throws(() => filterPlan(sample, throwingFilterArr), TypeError);
 
   // modeOf rejects non-strings safely
   assert.equal(modeOf(null), 'script');

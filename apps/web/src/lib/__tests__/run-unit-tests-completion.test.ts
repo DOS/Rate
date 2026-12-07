@@ -255,6 +255,28 @@ function main() {
       timeoutMs: 5000,
     }
   );
+  // Leading pnpm `--` separator still allows option parsing; a second `--` ends options
+  assert.deepEqual(parseArgs(['--', '--list']), {
+    ok: true,
+    list: true,
+    filters: [],
+    concurrency: 1,
+    timeoutMs: null,
+  });
+  assert.deepEqual(parseArgs(['--', '--timeout=5000', 'seo']), {
+    ok: true,
+    list: false,
+    filters: ['seo'],
+    concurrency: 1,
+    timeoutMs: 5000,
+  });
+  assert.deepEqual(parseArgs(['--', '--', '--literal']), {
+    ok: true,
+    list: false,
+    filters: ['--literal'],
+    concurrency: 1,
+    timeoutMs: null,
+  });
 
   const revokedArr = Proxy.revocable<unknown[]>([], {});
   revokedArr.revoke();
@@ -374,6 +396,25 @@ function main() {
   );
   assert.throws(() => filterFiles(['src/a.test.ts'], ['bad\u0000']), TypeError);
   assert.throws(() => filterFiles(['src/a\ud800.test.ts'], []), TypeError);
+  const throwingFilesArr: string[] = [];
+  Object.defineProperty(throwingFilesArr, 0, {
+    enumerable: true,
+    get() {
+      throw new RangeError('hostile file element');
+    },
+  });
+  assert.throws(() => filterFiles(throwingFilesArr, []), TypeError);
+  const throwingFiltersArr: string[] = [];
+  Object.defineProperty(throwingFiltersArr, 0, {
+    enumerable: true,
+    get() {
+      throw new RangeError('hostile filter element');
+    },
+  });
+  assert.throws(
+    () => filterFiles(['src/a.test.ts'], throwingFiltersArr),
+    TypeError
+  );
 
   // sanitizeOutputText surrogate-pair-safe truncation & hostile object guards
   assert.equal(sanitizeText('ok\u0000\u0007\n\u007f!'), 'ok!');

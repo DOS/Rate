@@ -282,6 +282,10 @@ export function parseRunnerArgs(argv) {
       };
     }
     if (!optionsEnded && arg === '--') {
+      if (i === 0) {
+        // pnpm forwards a leading `--` separator (e.g. `pnpm test -- --list`).
+        continue;
+      }
       optionsEnded = true;
       continue;
     }
@@ -395,7 +399,12 @@ export function filterPlan(plan, filters) {
 
   const safeFilters = [];
   for (let i = 0; i < filtersLen; i += 1) {
-    const word = filters[i];
+    let word;
+    try {
+      word = filters[i];
+    } catch {
+      throw new TypeError(`filter getter at index ${i} threw`);
+    }
     if (!isSafeStringValue(word, MAX_FILTER_LENGTH)) {
       throw new TypeError(`invalid filter at index ${i}`);
     }
@@ -404,7 +413,12 @@ export function filterPlan(plan, filters) {
 
   const matched = [];
   for (let i = 0; i < planLen; i += 1) {
-    const step = plan[i];
+    let step;
+    try {
+      step = plan[i];
+    } catch {
+      throw new TypeError(`plan step getter at index ${i} threw`);
+    }
     if (!isPlainObjectSafe(step) || hasForbiddenOwnKey(step)) {
       throw new TypeError(`invalid plan step at index ${i}`);
     }
