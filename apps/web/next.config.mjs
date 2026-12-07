@@ -95,11 +95,19 @@ const nextConfig = {
         source: "/api/:path*",
         headers: [{ key: "X-Robots-Tag", value: "noindex" }],
       },
-      // Unhashed static images (logo, device photos, OG image) were served with
-      // max-age=0, a revalidation round trip per image on every page view.
-      // A day fresh, then a week reused while revalidating; not immutable
-      // because the file names do not change with the content (DOS/Rate#1062).
-      ...["/img/:path*", "/images/:path*", "/favicon.ico"].map((source) => ({
+      // Unhashed static assets (logo, device photos, OG image, icons, and web
+      // manifest) were served with max-age=0, a revalidation round trip per
+      // asset on every page view. A day fresh, then a week reused while
+      // revalidating; not immutable because the file names do not change with
+      // the content (DOS/Rate#1062, DOS/Rate#3342).
+      ...[
+        "/img/:path*",
+        "/images/:path*",
+        "/favicon.ico",
+        "/icon.png",
+        "/apple-icon.png",
+        "/manifest.webmanifest",
+      ].map((source) => ({
         source,
         headers: [
           {
