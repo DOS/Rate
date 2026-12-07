@@ -415,20 +415,24 @@ function cleanLabelText(
   return clipCodePoints(normalized, maxLength).trim();
 }
 
-function safeOwnString(record: unknown, key: string): string {
-  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return '';
+function safeGetOwn(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
   try {
-    if (!Object.hasOwn(record, key)) return '';
-    const value = record[key];
-    return typeof value === 'string' ? cleanLabelText(value) : '';
+    return Object.hasOwn(record, key) ? record[key] : undefined;
   } catch {
-    return '';
+    return undefined;
   }
+}
+
+function safeOwnString(record: unknown, key: string): string {
+  const value = safeGetOwn(record, key);
+  return typeof value === 'string' ? cleanLabelText(value) : '';
 }
 
 function isRelationTypeCode(value: unknown): value is RelationTypeCode {
   return (
     typeof value === 'string' &&
+    value.length <= MAX_CODE_INPUT_LENGTH &&
     !UNSAFE_KEYS.has(value) &&
     KNOWN_RELATION_CODE_SET.has(value)
   );
@@ -455,7 +459,7 @@ function resolvePrimaryLocale(
     .replace(CONTROL_CHARS_RE, '')
     .trim();
   if (cleaned.length === 0) return 'vi';
-  const lower = cleaned.slice(0, 32).toLowerCase();
+  const lower = clipCodePoints(cleaned, 32).toLowerCase();
   const sepIndex = lower.search(/[-_]/);
   const primary = sepIndex === -1 ? lower : lower.slice(0, sepIndex);
   if (primary === 'vi') return 'vi';
@@ -492,6 +496,7 @@ function parseRelationFilterParamName(param: string): RelationTypeCode | null {
   if (
     typeof param !== 'string' ||
     param.length > MAX_CODE_INPUT_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(param) ||
     !param.startsWith(RELATION_FILTER_PARAM_PREFIX)
   ) {
     return null;
