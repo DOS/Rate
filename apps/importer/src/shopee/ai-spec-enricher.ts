@@ -118,16 +118,208 @@ const PROVIDER_DEFAULTS: Record<
   },
 };
 
+const MAX_DENSE_ARRAY_ITEMS = 1000;
+const MAX_COMPLETION_CONTENT_LEN = 512_000;
+const CANONICAL_ARRAY_INDEX_RE = /^(?:0|[1-9]\d{0,9})$/;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isSafeArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || isSafeArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || isSafeArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (isUnsafeObjectKey(key)) return;
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeOwnKeys(obj: unknown): string[] {
+  if (!isPlainRecord(obj)) return [];
+  try {
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+  } catch {
+    return [];
+  }
+}
+
+function isPlainPayloadObject(value: unknown): value is Record<string, unknown> {
+  if (isPlainRecord(value)) return true;
+  if (typeof value !== 'object' || value === null || isSafeArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto !== null && isPlainRecord(proto) && !Object.hasOwn(proto, 'constructor');
+  } catch {
+    return false;
+  }
+}
+
+function safePayloadOwnKeys(obj: unknown): string[] {
+  if (!isPlainPayloadObject(obj)) return [];
+  try {
+    return Object.keys(obj).filter(key => !isUnsafeObjectKey(key));
+  } catch {
+    return [];
+  }
+}
+
+function isCanonicalArrayIndexKey(key: string): boolean {
+  if (!CANONICAL_ARRAY_INDEX_RE.test(key)) return false;
+  const idx = Number(key);
+  return Number.isSafeInteger(idx) && idx >= 0 && idx < 0xffffffff;
+}
+
+function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
+  if (!isSafeArray(value)) return [];
+  const safeMax =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.min(Math.floor(maxItems), MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (safeMax === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const out: unknown[] = [];
+  for (let i = 0; i < keys.length && out.length < safeMax; i += 1) {
+    const key = keys[i]!;
+    if (!isCanonicalArrayIndexKey(key)) continue;
+    try {
+      if (Object.hasOwn(value, key)) {
+        out.push((value as unknown as Record<string, unknown>)[key]);
+      }
+    } catch {
+      // Skip elements whose index getter or Proxy trap throws.
+    }
+  }
+  return out;
+}
+
+function normalizeZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function isWellFormedUtf16(value: string): boolean {
+  const maybe = value as string & { isWellFormed?: () => boolean };
+  if (typeof maybe.isWellFormed === 'function') {
+    return maybe.isWellFormed();
+  }
+  return toWellFormedUtf16(value) === value;
+}
+
+function sliceWellFormedUtf16(value: string, maxUnits: number): string {
+  if (!value) return '';
+  const safeMax =
+    typeof maxUnits === 'number' && Number.isFinite(maxUnits) && maxUnits >= 1
+      ? Math.trunc(maxUnits)
+      : 500;
+  let end = Math.min(value.length, safeMax);
+  if (value.length > safeMax && end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(end < value.length ? value.slice(0, end) : value);
+}
+
+function copySafeOwnProperties(source: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of safeOwnKeys(source)) {
+    const val = safeGetOwn(source, key);
+    if (val !== undefined) {
+      setOwnProperty(out, key, val);
+    }
+  }
+  return out;
+}
+
 function toNumberOrUndefined(val: unknown): number | undefined {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'number' && Number.isFinite(val)) return normalizeZero(val);
   if (typeof val === 'string') {
-    const match = val
-      .slice(0, 200)
+    const match = sliceWellFormedUtf16(val, 200)
       .replace(',', '.')
       .match(/(?<![-\d.])(\d+(?:\.\d+)?)/);
     if (match) {
       const parsed = parseFloat(match[1]);
-      if (Number.isFinite(parsed)) return parsed;
+      if (Number.isFinite(parsed)) return normalizeZero(parsed);
     }
   }
   return undefined;
@@ -138,30 +330,32 @@ function toBoundedNumberOrUndefined(
   max: number,
   allowZero = false
 ): number | undefined {
+  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) return undefined;
   const num = toNumberOrUndefined(val);
   if (num === undefined) return undefined;
   const minOk = allowZero ? num >= 0 : num > 0;
   if (!minOk || num > max) return undefined;
-  return num;
+  return normalizeZero(num);
 }
 
 function toBoundedIntOrUndefined(val: unknown, max: number, allowZero = false): number | undefined {
   const num = toBoundedNumberOrUndefined(val, max, allowZero);
   if (num === undefined || !Number.isInteger(num)) return undefined;
-  return num;
+  return normalizeZero(num);
 }
 
 function sanitizeKeySpecText(val: unknown): string | undefined {
-  const str = toStringOrUndefined(val);
+  const str = toStringOrUndefined(val, 160);
   if (!str) return undefined;
-  const cleaned = sanitizeAiGeneratedText(str).trim().slice(0, 160);
+  const cleaned = sliceWellFormedUtf16(sanitizeAiGeneratedText(str, 160).trim(), 160).trim();
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function toBooleanOrUndefined(val: unknown): boolean | undefined {
   if (typeof val === 'boolean') return val;
   if (typeof val === 'string') {
-    const lower = val.trim().toLowerCase();
+    if (val.length > 64) return undefined;
+    const lower = toWellFormedUtf16(val).trim().toLowerCase();
     if (['true', 'yes', 'có', '1', 'supported'].includes(lower)) return true;
     if (['false', 'no', 'không', '0', 'none'].includes(lower)) return false;
   }
@@ -169,30 +363,39 @@ function toBooleanOrUndefined(val: unknown): boolean | undefined {
 }
 
 function toStringOrUndefined(val: unknown, maxLen = 500): string | undefined {
+  const safeMax =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen >= 1
+      ? Math.min(Math.trunc(maxLen), 16_384)
+      : 500;
   if (typeof val === 'string') {
-    const cleaned = sanitizeAiGeneratedText(val, maxLen).trim();
+    const bounded = sliceWellFormedUtf16(val, Math.min(safeMax * 2, 32_768));
+    const cleaned = sliceWellFormedUtf16(
+      sanitizeAiGeneratedText(bounded, safeMax).trim(),
+      safeMax
+    ).trim();
     return cleaned.length > 0 ? cleaned : undefined;
   }
-  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  if (typeof val === 'number' && Number.isFinite(val)) return String(normalizeZero(val));
   return undefined;
 }
 
 function sanitizeColorList(val: unknown): string[] | undefined {
-  if (!Array.isArray(val)) return undefined;
-  const cleaned = Array.from(
-    new Set(
-      val.map((c: unknown) => toStringOrUndefined(c, 80)).filter((c): c is string => Boolean(c))
-    )
-  ).slice(0, 32);
+  if (!isSafeArray(val)) return undefined;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of denseArrayElements(val, 256)) {
+    const str = toStringOrUndefined(item, 80);
+    if (str && !seen.has(str)) {
+      seen.add(str);
+      cleaned.push(str);
+      if (cleaned.length >= 32) break;
+    }
+  }
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function getOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function getOwnProp(obj: unknown, key: string): unknown {
+  return safeGetOwn(obj, key);
 }
 
 function asRecord(val: unknown): Record<string, unknown> | undefined {
@@ -233,14 +436,22 @@ export function extractSpecEnrichCompletion(data: unknown): {
 } | null {
   if (!isPlainRecord(data)) return null;
   const { promptTokens, completionTokens } = extractSpecEnrichUsage(data);
-  const choices = getOwnProp(data, 'choices');
-  if (!Array.isArray(choices) || choices.length === 0) return null;
-  const firstChoice = choices[0];
+  const choices = safeGetOwn(data, 'choices');
+  if (!isSafeArray(choices)) return null;
+  let firstChoice: unknown;
+  try {
+    if (!Object.hasOwn(choices, '0')) return null;
+    firstChoice = choices[0];
+  } catch {
+    return null;
+  }
   if (!isPlainRecord(firstChoice)) return null;
-  const message = getOwnProp(firstChoice, 'message');
+  const message = safeGetOwn(firstChoice, 'message');
   if (!isPlainRecord(message)) return null;
-  const content = getOwnProp(message, 'content');
-  if (typeof content !== 'string' || content.trim().length === 0) return null;
+  const rawContent = safeGetOwn(message, 'content');
+  if (typeof rawContent !== 'string') return null;
+  const content = sliceWellFormedUtf16(rawContent, MAX_COMPLETION_CONTENT_LEN);
+  if (content.trim().length === 0) return null;
   return { content, promptTokens, completionTokens };
 }
 
@@ -261,7 +472,7 @@ export interface ExtractedEnrichPayloadFields {
 export function extractEnrichPayloadFields(
   rawParsed: unknown
 ): ExtractedEnrichPayloadFields | null {
-  if (!isPlainRecord(rawParsed)) {
+  if (!isPlainPayloadObject(rawParsed)) {
     return null;
   }
   const ownSpecs = getOwnProp(rawParsed, 'specifications');
@@ -295,7 +506,7 @@ export function extractEnrichPayloadFields(
  */
 export function extractJsonObjectString(rawContent: string): string {
   if (typeof rawContent !== 'string') return '';
-  const trimmed = rawContent.trim();
+  const trimmed = sliceWellFormedUtf16(rawContent, MAX_COMPLETION_CONTENT_LEN).trim();
   const firstBrace = trimmed.indexOf('{');
   const lastBrace = trimmed.lastIndexOf('}');
   if (firstBrace >= 0 && lastBrace > firstBrace) {
@@ -310,7 +521,7 @@ export function extractJsonObjectString(rawContent: string): string {
  * never discards the remaining valid specification groups.
  */
 export function sanitizeSpecifications(raw: unknown): ProductSpecifications {
-  const root = asRecord(raw);
+  const root = isPlainPayloadObject(raw) ? raw : undefined;
   if (!root) return {};
 
   const rawAvailability = asRecord(getOwnProp(root, 'availability'));
@@ -461,34 +672,33 @@ export function sanitizeSpecifications(raw: unknown): ProductSpecifications {
     regulatory: regulatoryParsed?.success ? regulatoryParsed.data : undefined,
   };
 
-  for (const [extraKey, extraVal] of Object.entries(root)) {
+  for (const extraKey of safePayloadOwnKeys(root)) {
     if (
       extraKey === 'category_slug' ||
       extraKey === 'custom_fields' ||
-      extraKey === '__proto__' ||
-      extraKey === 'constructor' ||
-      extraKey === 'prototype' ||
       (SPEC_FIELD_GROUP_KEYS as readonly string[]).includes(extraKey)
     ) {
       continue;
     }
-    const extraRecord = asRecord(extraVal);
+    const extraRecord = asRecord(safeGetOwn(root, extraKey));
     if (extraRecord) {
       const sanitizedExtra: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(extraRecord)) {
-        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
-          sanitizedExtra[k] = v;
+      for (const k of safeOwnKeys(extraRecord)) {
+        const v = safeGetOwn(extraRecord, k);
+        if (typeof v === 'boolean') {
+          setOwnProperty(sanitizedExtra, k, v);
+        } else if (typeof v === 'number' && Number.isFinite(v)) {
+          setOwnProperty(sanitizedExtra, k, normalizeZero(v));
         } else if (typeof v === 'string') {
           const cleanStr = toStringOrUndefined(v);
-          if (cleanStr) sanitizedExtra[k] = cleanStr;
-        } else if (Array.isArray(v)) {
+          if (cleanStr) setOwnProperty(sanitizedExtra, k, cleanStr);
+        } else if (isSafeArray(v)) {
           const list = sanitizeColorList(v);
-          if (list) sanitizedExtra[k] = list;
+          if (list) setOwnProperty(sanitizedExtra, k, list);
         }
       }
       if (Object.keys(sanitizedExtra).length > 0) {
-        candidateSpecs[extraKey] = sanitizedExtra;
+        setOwnProperty(candidateSpecs, extraKey, sanitizedExtra);
       }
     }
   }
@@ -520,26 +730,42 @@ function mergeSpecGroupRecord(
   baseGroup: Record<string, unknown> | undefined,
   incomingGroup: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
-  if (!baseGroup && !incomingGroup) return undefined;
+  const safeBase = asRecord(baseGroup);
+  const safeIncoming = asRecord(incomingGroup);
+  if (!safeBase && !safeIncoming) return undefined;
   const merged: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(baseGroup ?? {})) {
-    if (v === undefined || v === null) continue;
-    if (typeof v === 'string' && v.trim().length === 0) continue;
-    if (Array.isArray(v)) {
-      if (v.length > 0) merged[k] = [...v];
-      continue;
+  const applyGroup = (group: Record<string, unknown> | undefined): void => {
+    if (!group) return;
+    for (const k of safeOwnKeys(group)) {
+      const v = safeGetOwn(group, k);
+      if (v === undefined || v === null) continue;
+      if (typeof v === 'string') {
+        const clean = toWellFormedUtf16(v);
+        if (clean.trim().length > 0) {
+          setOwnProperty(merged, k, clean);
+        }
+        continue;
+      }
+      if (typeof v === 'number') {
+        if (Number.isFinite(v)) {
+          setOwnProperty(merged, k, normalizeZero(v));
+        }
+        continue;
+      }
+      if (typeof v === 'boolean') {
+        setOwnProperty(merged, k, v);
+        continue;
+      }
+      if (isSafeArray(v)) {
+        const dense = denseArrayElements(v);
+        if (dense.length > 0) setOwnProperty(merged, k, dense);
+        continue;
+      }
+      setOwnProperty(merged, k, v);
     }
-    merged[k] = v;
-  }
-  for (const [k, v] of Object.entries(incomingGroup ?? {})) {
-    if (v === undefined || v === null) continue;
-    if (typeof v === 'string' && v.trim().length === 0) continue;
-    if (Array.isArray(v)) {
-      if (v.length > 0) merged[k] = [...v];
-      continue;
-    }
-    merged[k] = v;
-  }
+  };
+  applyGroup(safeBase);
+  applyGroup(safeIncoming);
   return merged;
 }
 
@@ -549,9 +775,14 @@ function mergeSpecGroupRecord(
  */
 /** Key specs without the per-size ones (storage, RAM), for an Item-level answer. */
 function withoutSizeKeySpecs(keySpecs: Record<string, string>): Record<string, string> {
-  const rest = { ...keySpecs };
-  delete rest.storage;
-  delete rest.ram;
+  const rest: Record<string, string> = {};
+  for (const k of safeOwnKeys(keySpecs)) {
+    if (k === 'storage' || k === 'ram') continue;
+    const v = safeGetOwn(keySpecs, k);
+    if (typeof v === 'string') {
+      setOwnProperty(rest, k, v);
+    }
+  }
   return rest;
 }
 
@@ -565,48 +796,54 @@ export function mergeProductSpecifications(
   const mergedRaw: Record<string, unknown> = {};
 
   const mergedCategorySlug =
-    toStringOrUndefined(safeIncoming.category_slug) ?? toStringOrUndefined(safeBase.category_slug);
+    toStringOrUndefined(safeGetOwn(safeIncoming, 'category_slug')) ??
+    toStringOrUndefined(safeGetOwn(safeBase, 'category_slug'));
   if (mergedCategorySlug) {
-    mergedRaw.category_slug = mergedCategorySlug;
+    setOwnProperty(mergedRaw, 'category_slug', mergedCategorySlug);
   }
 
   // Per key: an incoming value replaces the base value, base keys are never dropped
   // (DOS/Rate#1923).
-  const mergedCustomFields = mergeCustomFields(safeBase.custom_fields, safeIncoming.custom_fields);
+  const mergedCustomFields = mergeCustomFields(
+    safeGetOwn(safeBase, 'custom_fields'),
+    safeGetOwn(safeIncoming, 'custom_fields')
+  );
   if (mergedCustomFields) {
-    mergedRaw.custom_fields = mergedCustomFields;
+    setOwnProperty(mergedRaw, 'custom_fields', mergedCustomFields);
   }
 
   for (const key of SPEC_FIELD_GROUP_KEYS) {
-    const mergedGroup = mergeSpecGroupRecord(asRecord(safeBase[key]), asRecord(safeIncoming[key]));
+    const mergedGroup = mergeSpecGroupRecord(
+      asRecord(safeGetOwn(safeBase, key)),
+      asRecord(safeGetOwn(safeIncoming, key))
+    );
     if (mergedGroup) {
-      mergedRaw[key] = mergedGroup;
+      setOwnProperty(mergedRaw, key, mergedGroup);
     }
   }
 
-  for (const key of new Set([...Object.keys(safeBase), ...Object.keys(safeIncoming)])) {
+  for (const key of new Set([...safeOwnKeys(safeBase), ...safeOwnKeys(safeIncoming)])) {
     if (
       key === 'category_slug' ||
       key === 'custom_fields' ||
-      key === '__proto__' ||
-      key === 'constructor' ||
-      key === 'prototype' ||
       (SPEC_FIELD_GROUP_KEYS as readonly string[]).includes(key)
     ) {
       continue;
     }
-    const mergedExtra = mergeSpecGroupRecord(asRecord(safeBase[key]), asRecord(safeIncoming[key]));
+    const mergedExtra = mergeSpecGroupRecord(
+      asRecord(safeGetOwn(safeBase, key)),
+      asRecord(safeGetOwn(safeIncoming, key))
+    );
     if (mergedExtra) {
-      mergedRaw[key] = mergedExtra;
+      setOwnProperty(mergedRaw, key, mergedExtra);
     }
   }
 
   const cleanColors = sanitizeColorList(colorsOverride) ?? [];
   if (cleanColors.length > 0) {
-    mergedRaw.design = {
-      ...(asRecord(mergedRaw.design) ?? {}),
-      colors: cleanColors,
-    };
+    const mergedDesign = copySafeOwnProperties(asRecord(safeGetOwn(mergedRaw, 'design')));
+    setOwnProperty(mergedDesign, 'colors', cleanColors);
+    setOwnProperty(mergedRaw, 'design', mergedDesign);
   }
 
   // Bluetooth as the version only, so no writer puts profile names back (DOS/Rate#1955).
@@ -772,27 +1009,24 @@ export function buildSchemaHint(categorySlug: string | null | undefined): string
 export const MAX_SPEC_CACHE_ENTRIES = 250;
 
 export function cloneAiEnrichmentResponse(res: AiEnrichmentResponse): AiEnrichmentResponse {
-  const safeRes =
-    res && typeof res === 'object' && !Array.isArray(res) ? res : ({} as AiEnrichmentResponse);
-  const rawKeySpecs =
-    safeRes.key_specs && typeof safeRes.key_specs === 'object' && !Array.isArray(safeRes.key_specs)
-      ? (safeRes.key_specs as Record<string, unknown>)
-      : {};
+  const safeRes = isPlainRecord(res) ? res : ({} as Record<string, unknown>);
+  const rawKeySpecs = asRecord(safeGetOwn(safeRes, 'key_specs')) ?? {};
   const sanitizedKeySpecs: Record<string, string> = {};
-  for (const [k, v] of Object.entries(rawKeySpecs)) {
-    const cleanVal = sanitizeKeySpecText(v);
+  for (const k of safeOwnKeys(rawKeySpecs)) {
+    const cleanVal = sanitizeKeySpecText(safeGetOwn(rawKeySpecs, k));
     if (cleanVal) {
-      sanitizedKeySpecs[k] = cleanVal;
+      setOwnProperty(sanitizedKeySpecs, k, cleanVal);
     }
   }
   const parsedKeySpecs = KeySpecsSchema.safeParse(sanitizedKeySpecs);
   return {
-    ram_gb: toBoundedIntOrUndefined(safeRes.ram_gb, 2048) ?? null,
-    storage_gb: toBoundedIntOrUndefined(safeRes.storage_gb, 65536) ?? null,
-    screen_size_inch: toBoundedNumberOrUndefined(safeRes.screen_size_inch, 120) ?? null,
-    battery_mah: toBoundedIntOrUndefined(safeRes.battery_mah, 500000) ?? null,
-    has_5g: toBooleanOrUndefined(safeRes.has_5g),
-    specifications: sanitizeSpecifications(safeRes.specifications),
+    ram_gb: toBoundedIntOrUndefined(safeGetOwn(safeRes, 'ram_gb'), 2048) ?? null,
+    storage_gb: toBoundedIntOrUndefined(safeGetOwn(safeRes, 'storage_gb'), 65536) ?? null,
+    screen_size_inch:
+      toBoundedNumberOrUndefined(safeGetOwn(safeRes, 'screen_size_inch'), 120) ?? null,
+    battery_mah: toBoundedIntOrUndefined(safeGetOwn(safeRes, 'battery_mah'), 500000) ?? null,
+    has_5g: toBooleanOrUndefined(safeGetOwn(safeRes, 'has_5g')),
+    specifications: sanitizeSpecifications(safeGetOwn(safeRes, 'specifications')),
     key_specs: parsedKeySpecs.success ? parsedKeySpecs.data : {},
   };
 }
@@ -813,7 +1047,13 @@ export function trimTrailingSlashes(rawUrl: string): string {
 
 export function resolveValidHttpBaseUrl(candidateUrl: string, fallbackUrl: string): string {
   const isValidHttpBase = (urlStr: string): boolean => {
-    if (!urlStr || urlStr.length > 512 || /\p{Cc}/u.test(urlStr) || /\s/.test(urlStr)) {
+    if (
+      !urlStr ||
+      urlStr.length > 512 ||
+      !isWellFormedUtf16(urlStr) ||
+      /\p{Cc}/u.test(urlStr) ||
+      /\s/.test(urlStr)
+    ) {
       return false;
     }
     try {
@@ -877,19 +1117,21 @@ export class AiSpecEnricher {
   };
 
   constructor(config: AiSpecEnricherConfig = {}) {
-    const safeConfig = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
-    this.provider = this.resolveProvider(safeConfig.provider);
+    const safeConfig = isPlainRecord(config) ? config : {};
+    const cfgProvider = safeGetOwn(safeConfig, 'provider');
+    this.provider = this.resolveProvider(
+      typeof cfgProvider === 'string' ? (cfgProvider as SupportedAiProvider) : undefined
+    );
     const defaults = PROVIDER_DEFAULTS[this.provider];
 
-    const rawApiKey =
-      typeof safeConfig.apiKey === 'string' ? safeConfig.apiKey : this.resolveApiKey(this.provider);
-    const cleanedApiKey = rawApiKey
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .slice(0, 512);
+    const cfgApiKey = safeGetOwn(safeConfig, 'apiKey');
+    const rawApiKey = typeof cfgApiKey === 'string' ? cfgApiKey : this.resolveApiKey(this.provider);
+    const cleanedApiKey = sliceWellFormedUtf16(rawApiKey.replace(/\p{Cc}+/gu, '').trim(), 512);
     this.apiKey = cleanedApiKey && !/\s/.test(cleanedApiKey) ? cleanedApiKey : '';
+
+    const cfgBaseUrl = safeGetOwn(safeConfig, 'baseUrl');
     this.baseUrl = resolveValidHttpBaseUrl(
-      safeConfig.baseUrl ||
+      (typeof cfgBaseUrl === 'string' ? cfgBaseUrl : '') ||
         process.env.AI_BASE_URL ||
         process.env.DOS_AI_BASE_URL ||
         process.env.OPENAI_BASE_URL ||
@@ -897,24 +1139,39 @@ export class AiSpecEnricher {
       defaults.baseUrl
     );
 
+    const cfgModel = safeGetOwn(safeConfig, 'model');
     const rawModelCandidate =
-      (typeof safeConfig.model === 'string' && safeConfig.model.replace(/\p{Cc}+/gu, '').trim()) ||
+      (typeof cfgModel === 'string' && cfgModel.replace(/\p{Cc}+/gu, '').trim()) ||
       (process.env.AI_MODEL || '').replace(/\p{Cc}+/gu, '').trim() ||
       (process.env.OPENAI_MODEL || '').replace(/\p{Cc}+/gu, '').trim() ||
       '';
-    this.model = rawModelCandidate.slice(0, 128) || defaults.defaultModel;
+    this.model = sliceWellFormedUtf16(rawModelCandidate, 128) || defaults.defaultModel;
 
+    const cfgTimeout = safeGetOwn(safeConfig, 'timeoutMs');
     const rawTimeout =
-      typeof safeConfig.timeoutMs === 'boolean'
+      typeof cfgTimeout === 'boolean'
         ? Number.NaN
-        : (safeConfig.timeoutMs ?? Number(process.env.AI_TIMEOUT_MS || 25000));
+        : typeof cfgTimeout === 'number'
+          ? cfgTimeout
+          : cfgTimeout === undefined
+            ? Number(process.env.AI_TIMEOUT_MS || 25000)
+            : Number.NaN;
     this.timeoutMs =
       Number.isFinite(rawTimeout) && rawTimeout >= 1000 && rawTimeout <= 120000
         ? Math.round(rawTimeout)
         : 25000;
+
+    const cfgTemp = safeGetOwn(safeConfig, 'temperature');
     const rawTemp =
-      typeof safeConfig.temperature === 'boolean' ? Number.NaN : (safeConfig.temperature ?? 0.1);
-    this.temperature = Number.isFinite(rawTemp) && rawTemp >= 0 && rawTemp <= 2 ? rawTemp : 0.1;
+      typeof cfgTemp === 'boolean'
+        ? Number.NaN
+        : typeof cfgTemp === 'number'
+          ? cfgTemp
+          : cfgTemp === undefined
+            ? 0.1
+            : Number.NaN;
+    this.temperature =
+      Number.isFinite(rawTemp) && rawTemp >= 0 && rawTemp <= 2 ? normalizeZero(rawTemp) : 0.1;
   }
 
   private resolveProvider(explicit?: SupportedAiProvider): SupportedAiProvider {
@@ -1022,7 +1279,9 @@ ${buildSchemaHint(categorySlug)}`;
       storageGb !== null ? `- Variant Storage: ${storageGb}GB` : null,
       ramGb !== null ? `- Variant RAM: ${ramGb}GB` : null,
       rawTitle ? `- Crawled Listing Title: ${rawTitle}` : null,
-      rawDescription ? `- Crawled Description Excerpt: ${rawDescription.slice(0, 500)}` : null,
+      rawDescription
+        ? `- Crawled Description Excerpt: ${sliceWellFormedUtf16(rawDescription, 500)}`
+        : null,
       ``,
       `Return the ${groupCount} Field Groups JSON specification for "${brand} ${model}" (${storageGb ? `${storageGb}GB` : 'Standard'}), with only the values a source states for this exact model and every other field left out.`,
     ]
@@ -1058,45 +1317,58 @@ ${buildSchemaHint(categorySlug)}`;
     /** The category came from the title, not a stored value: never skip on it. */
     categoryGuessed?: boolean;
   }): Promise<AiEnrichmentResponse | null> {
-    if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
+    if (!isPlainRecord(params)) return null;
+    const rawBrand = safeGetOwn(params, 'brand');
+    const rawModel = safeGetOwn(params, 'model');
+    const rawTitleVal = safeGetOwn(params, 'rawTitle');
+    const rawDescVal = safeGetOwn(params, 'rawDescription');
+    const rawCatSlugVal = safeGetOwn(params, 'categorySlug');
+    const rawCategoryGuessed = safeGetOwn(params, 'categoryGuessed');
+    const rawStorageGb = safeGetOwn(params, 'storageGb');
+    const rawRamGb = safeGetOwn(params, 'ramGb');
+
     const cleanBrand =
-      typeof params.brand === 'string' ? params.brand.replace(/\p{Cc}+/gu, ' ').trim() : '';
+      typeof rawBrand === 'string'
+        ? sliceWellFormedUtf16(rawBrand.replace(/\p{Cc}+/gu, ' ').trim(), 120).trim()
+        : '';
     const cleanModel =
-      typeof params.model === 'string' ? params.model.replace(/\p{Cc}+/gu, ' ').trim() : '';
+      typeof rawModel === 'string'
+        ? sliceWellFormedUtf16(rawModel.replace(/\p{Cc}+/gu, ' ').trim(), 200).trim()
+        : '';
     if (!cleanBrand || !cleanModel) return null;
     const cleanRawTitle =
-      typeof params.rawTitle === 'string'
-        ? params.rawTitle
-            .replace(/\p{Cc}+/gu, ' ')
-            .trim()
-            .slice(0, 500) || undefined
+      typeof rawTitleVal === 'string'
+        ? sliceWellFormedUtf16(rawTitleVal.replace(/\p{Cc}+/gu, ' ').trim(), 500).trim() ||
+          undefined
         : undefined;
     const cleanRawDesc =
-      typeof params.rawDescription === 'string'
-        ? params.rawDescription
-            .replace(/\p{Cc}+/gu, ' ')
-            .trim()
-            .slice(0, 2000) || undefined
+      typeof rawDescVal === 'string'
+        ? sliceWellFormedUtf16(rawDescVal.replace(/\p{Cc}+/gu, ' ').trim(), 2000).trim() ||
+          undefined
         : undefined;
     const cleanCategorySlug =
-      typeof params.categorySlug === 'string' ? params.categorySlug : undefined;
-    params = {
-      ...params,
+      typeof rawCatSlugVal === 'string'
+        ? sliceWellFormedUtf16(rawCatSlugVal.replace(/\p{Cc}+/gu, '').trim(), 64) || undefined
+        : undefined;
+    const safeParams = {
       brand: cleanBrand,
       model: cleanModel,
+      storageGb: rawStorageGb,
+      ramGb: rawRamGb,
       rawTitle: cleanRawTitle,
       rawDescription: cleanRawDesc,
       categorySlug: cleanCategorySlug,
+      categoryGuessed: rawCategoryGuessed === true,
     };
 
     if (!this.isConfigured()) {
       logger.info(
         'spec_enrich.skipped_unconfigured',
-        `Skipped AI call for "${params.brand} ${params.model}" (no API key configured for provider "${this.provider}").`,
+        `Skipped AI call for "${safeParams.brand} ${safeParams.model}" (no API key configured for provider "${this.provider}").`,
         {
           provider: this.provider,
-          brand: params.brand,
-          deviceModel: params.model,
+          brand: safeParams.brand,
+          deviceModel: safeParams.model,
         }
       );
       return null;
@@ -1104,20 +1376,24 @@ ${buildSchemaHint(categorySlug)}`;
 
     // A category whose template keeps no device group gets an answer the importer then
     // drops whole: no call (DOS/Rate#1956).
-    if (params.categoryGuessed !== true && !categoryNeedsAiSpecs(params.categorySlug)) {
+    if (safeParams.categoryGuessed !== true && !categoryNeedsAiSpecs(safeParams.categorySlug)) {
       this.usage.skippedNotApplicable += 1;
       logger.info(
         'spec_enrich.skipped_not_applicable',
-        `Skipped AI call for "${params.brand} ${params.model}": category "${params.categorySlug}" has no device spec groups.`,
-        { brand: params.brand, deviceModel: params.model, category: params.categorySlug ?? null }
+        `Skipped AI call for "${safeParams.brand} ${safeParams.model}": category "${safeParams.categorySlug}" has no device spec groups.`,
+        {
+          brand: safeParams.brand,
+          deviceModel: safeParams.model,
+          category: safeParams.categorySlug ?? null,
+        }
       );
       return null;
     }
 
-    const safeParamStorageGb = toBoundedIntOrUndefined(params.storageGb, 65536) ?? null;
-    const safeParamRamGb = toBoundedIntOrUndefined(params.ramGb, 2048) ?? null;
-    const catKey = (params.categorySlug || 'smartphones').trim().toLowerCase() || 'smartphones';
-    const cacheKey = `${catKey}:${params.brand.toLowerCase()}:${params.model.toLowerCase()}:${safeParamStorageGb || 'default'}:${safeParamRamGb || 'default'}`;
+    const safeParamStorageGb = toBoundedIntOrUndefined(safeParams.storageGb, 65536) ?? null;
+    const safeParamRamGb = toBoundedIntOrUndefined(safeParams.ramGb, 2048) ?? null;
+    const catKey = (safeParams.categorySlug || 'smartphones').trim().toLowerCase() || 'smartphones';
+    const cacheKey = `${catKey}:${safeParams.brand.toLowerCase()}:${safeParams.model.toLowerCase()}:${safeParamStorageGb || 'default'}:${safeParamRamGb || 'default'}`;
     const cached = this.memoryCache.get(cacheKey);
     if (cached) {
       this.memoryCache.delete(cacheKey);
@@ -1135,7 +1411,7 @@ ${buildSchemaHint(categorySlug)}`;
       const shared = await pending;
       return shared ? cloneAiEnrichmentResponse(shared) : null;
     }
-    const run = this.requestSpecs(params, catKey, safeParamStorageGb, safeParamRamGb, cacheKey);
+    const run = this.requestSpecs(safeParams, catKey, safeParamStorageGb, safeParamRamGb, cacheKey);
     this.inflight.set(cacheKey, run);
     try {
       const fresh = await run;
@@ -1388,110 +1664,152 @@ ${buildSchemaHint(categorySlug)}`;
     // Per Item (RATE_ITEM_MODEL on, design doc 5.3, DOS/Rate#1152): the AI is asked and
     // cached for the Item, not the size, so every size shares one call; storage and RAM
     // stay the variant's own.
-    const perItem = options?.perItem === true;
-    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    const perItem = isPlainRecord(options) && safeGetOwn(options, 'perItem') === true;
+    if (!isPlainRecord(candidate)) {
       throw new Error('[AiSpecEnricher] candidate must be a non-null object');
     }
-    if (candidate.is_benchmark_enriched === true) {
-      return {
-        ...candidate,
-        has_5g: toBooleanOrUndefined(candidate.has_5g) ?? null,
-        colors: sanitizeColorList(candidate.colors) ?? [],
-        spec_source: candidate.spec_source ?? 'benchmark_registry',
-      };
+    const safeCandidateBase = copySafeOwnProperties(candidate);
+    const candHas5g = safeGetOwn(safeCandidateBase, 'has_5g');
+    const candColors = safeGetOwn(safeCandidateBase, 'colors');
+    const candSpecSource = safeGetOwn(safeCandidateBase, 'spec_source');
+    if (safeGetOwn(safeCandidateBase, 'is_benchmark_enriched') === true) {
+      const out = copySafeOwnProperties(safeCandidateBase);
+      setOwnProperty(out, 'has_5g', toBooleanOrUndefined(candHas5g) ?? null);
+      setOwnProperty(out, 'colors', sanitizeColorList(candColors) ?? []);
+      setOwnProperty(
+        out,
+        'spec_source',
+        typeof candSpecSource === 'string' && candSpecSource.trim().length > 0
+          ? candSpecSource
+          : 'benchmark_registry'
+      );
+      return out as unknown as NormalizedProductCandidate;
     }
 
-    const validCandidateRam = toBoundedIntOrUndefined(candidate.ram_gb, 2048) ?? null;
-    const validCandidateStorage = toBoundedIntOrUndefined(candidate.storage_gb, 65536) ?? null;
+    const validCandidateRam =
+      toBoundedIntOrUndefined(safeGetOwn(safeCandidateBase, 'ram_gb'), 2048) ?? null;
+    const validCandidateStorage =
+      toBoundedIntOrUndefined(safeGetOwn(safeCandidateBase, 'storage_gb'), 65536) ?? null;
     const validCandidateScreen =
-      toBoundedNumberOrUndefined(candidate.screen_size_inch, 120) ?? null;
-    const validCandidateBattery = toBoundedIntOrUndefined(candidate.battery_mah, 500000) ?? null;
+      toBoundedNumberOrUndefined(safeGetOwn(safeCandidateBase, 'screen_size_inch'), 120) ?? null;
+    const validCandidateBattery =
+      toBoundedIntOrUndefined(safeGetOwn(safeCandidateBase, 'battery_mah'), 500000) ?? null;
+
+    const candBrand = safeGetOwn(safeCandidateBase, 'brand');
+    const candModel = safeGetOwn(safeCandidateBase, 'model');
+    const candDesc = safeGetOwn(safeCandidateBase, 'description');
+    const candCategorySlug = safeGetOwn(safeCandidateBase, 'category_slug');
 
     const aiResult = await this.fetchSpecsFromAi({
-      brand: candidate.brand,
-      model: candidate.model,
+      brand: typeof candBrand === 'string' ? candBrand : '',
+      model: typeof candModel === 'string' ? candModel : '',
       storageGb: perItem ? null : validCandidateStorage,
       ramGb: perItem ? null : validCandidateRam,
-      rawTitle,
-      rawDescription: candidate.description,
-      categorySlug: candidate.category_slug,
+      rawTitle: typeof rawTitle === 'string' ? rawTitle : undefined,
+      rawDescription: typeof candDesc === 'string' ? candDesc : undefined,
+      categorySlug: typeof candCategorySlug === 'string' ? candCategorySlug : undefined,
     });
 
     if (!aiResult) {
-      return {
-        ...candidate,
-        has_5g: toBooleanOrUndefined(candidate.has_5g) ?? null,
-        colors: sanitizeColorList(candidate.colors) ?? [],
-      };
+      const out = copySafeOwnProperties(safeCandidateBase);
+      setOwnProperty(out, 'has_5g', toBooleanOrUndefined(candHas5g) ?? null);
+      setOwnProperty(out, 'colors', sanitizeColorList(candColors) ?? []);
+      return out as unknown as NormalizedProductCandidate;
     }
 
-    const safeColors = sanitizeColorList(candidate.colors) ?? [];
+    const safeColors = sanitizeColorList(candColors) ?? [];
+    const candSpecs = safeGetOwn(safeCandidateBase, 'specifications');
     // Deep-merge all 10 Field Groups so candidate.specifications fields are preserved
     // when AI omits a field or group, and candidate.colors override design.colors.
     const mergedSpecifications = mergeProductSpecifications(
-      candidate.specifications,
+      candSpecs,
       aiResult.specifications,
       safeColors
     );
     if (perItem) {
       // The Item's answer names no size: the variant's storage and RAM win.
-      const ownHardware = sanitizeSpecifications(candidate.specifications).hardware;
-      mergedSpecifications.hardware = {
-        ...mergedSpecifications.hardware,
-        storage_gb: ownHardware?.storage_gb,
-        ram_gb: ownHardware?.ram_gb,
-      };
+      const ownHardware = sanitizeSpecifications(candSpecs).hardware;
+      const mergedHardware = copySafeOwnProperties(mergedSpecifications.hardware);
+      setOwnProperty(mergedHardware, 'storage_gb', ownHardware?.storage_gb);
+      setOwnProperty(mergedHardware, 'ram_gb', ownHardware?.ram_gb);
+      mergedSpecifications.hardware = mergedHardware as ProductSpecifications['hardware'];
     }
 
-    const baseKeySpecs =
-      candidate.key_specs &&
-      typeof candidate.key_specs === 'object' &&
-      !Array.isArray(candidate.key_specs)
-        ? candidate.key_specs
-        : {};
-    const rawAiKeySpecs =
-      aiResult.key_specs &&
-      typeof aiResult.key_specs === 'object' &&
-      !Array.isArray(aiResult.key_specs)
-        ? aiResult.key_specs
-        : {};
-    const incomingKeySpecs = Object.fromEntries(
-      Object.entries(rawAiKeySpecs)
-        .map(([k, v]) => [k, sanitizeKeySpecText(v)] as const)
-        .filter((entry): entry is readonly [string, string] => Boolean(entry[1]))
-    );
+    const rawBaseKeySpecs = asRecord(safeGetOwn(safeCandidateBase, 'key_specs')) ?? {};
+    const baseKeySpecs: Record<string, string> = {};
+    for (const k of safeOwnKeys(rawBaseKeySpecs)) {
+      const v = safeGetOwn(rawBaseKeySpecs, k);
+      if (typeof v === 'string') {
+        setOwnProperty(baseKeySpecs, k, v);
+      }
+    }
+    const rawAiKeySpecs = asRecord(safeGetOwn(aiResult, 'key_specs')) ?? {};
+    const incomingKeySpecs: Record<string, string> = {};
+    for (const k of safeOwnKeys(rawAiKeySpecs)) {
+      const cleanVal = sanitizeKeySpecText(safeGetOwn(rawAiKeySpecs, k));
+      if (cleanVal) {
+        setOwnProperty(incomingKeySpecs, k, cleanVal);
+      }
+    }
+    const mergedKeySpecs: Record<string, string> = {};
+    for (const k of safeOwnKeys(baseKeySpecs)) {
+      const v = safeGetOwn(baseKeySpecs, k);
+      if (typeof v === 'string') setOwnProperty(mergedKeySpecs, k, v);
+    }
+    const appliedIncoming = perItem ? withoutSizeKeySpecs(incomingKeySpecs) : incomingKeySpecs;
+    for (const k of safeOwnKeys(appliedIncoming)) {
+      const v = safeGetOwn(appliedIncoming, k);
+      if (typeof v === 'string') setOwnProperty(mergedKeySpecs, k, v);
+    }
 
-    return {
-      ...candidate,
-      colors: safeColors,
-      // Per Item, the answer names no size: the variant's own (possibly unknown) storage
-      // and RAM are kept, never the AI's.
-      ram_gb: perItem
+    const out = copySafeOwnProperties(safeCandidateBase);
+    setOwnProperty(out, 'colors', safeColors);
+    // Per Item, the answer names no size: the variant's own (possibly unknown) storage
+    // and RAM are kept, never the AI's.
+    setOwnProperty(
+      out,
+      'ram_gb',
+      perItem
         ? validCandidateRam
-        : (validCandidateRam ?? toBoundedIntOrUndefined(aiResult.ram_gb, 2048) ?? null),
-      storage_gb: perItem
+        : (validCandidateRam ??
+            toBoundedIntOrUndefined(safeGetOwn(aiResult, 'ram_gb'), 2048) ??
+            null)
+    );
+    setOwnProperty(
+      out,
+      'storage_gb',
+      perItem
         ? validCandidateStorage
-        : (validCandidateStorage ?? toBoundedIntOrUndefined(aiResult.storage_gb, 65536) ?? null),
-      screen_size_inch:
-        toBoundedNumberOrUndefined(aiResult.screen_size_inch, 120) ?? validCandidateScreen,
-      battery_mah: toBoundedIntOrUndefined(aiResult.battery_mah, 500000) ?? validCandidateBattery,
-      has_5g: aiResult.has_5g ?? toBooleanOrUndefined(candidate.has_5g) ?? null,
-      specifications: mergedSpecifications,
-      key_specs: perItem
-        ? {
-            ...baseKeySpecs,
-            ...withoutSizeKeySpecs(incomingKeySpecs),
-          }
-        : {
-            ...baseKeySpecs,
-            ...incomingKeySpecs,
-          },
-      spec_source: 'ai_unverified',
-      spec_enrichment_meta: {
-        provider: this.provider,
-        model: this.model,
-        enriched_at: new Date().toISOString(),
-      },
-    };
+        : (validCandidateStorage ??
+            toBoundedIntOrUndefined(safeGetOwn(aiResult, 'storage_gb'), 65536) ??
+            null)
+    );
+    setOwnProperty(
+      out,
+      'screen_size_inch',
+      toBoundedNumberOrUndefined(safeGetOwn(aiResult, 'screen_size_inch'), 120) ??
+        validCandidateScreen
+    );
+    setOwnProperty(
+      out,
+      'battery_mah',
+      toBoundedIntOrUndefined(safeGetOwn(aiResult, 'battery_mah'), 500000) ?? validCandidateBattery
+    );
+    setOwnProperty(
+      out,
+      'has_5g',
+      toBooleanOrUndefined(safeGetOwn(aiResult, 'has_5g')) ??
+        toBooleanOrUndefined(candHas5g) ??
+        null
+    );
+    setOwnProperty(out, 'specifications', mergedSpecifications);
+    setOwnProperty(out, 'key_specs', mergedKeySpecs);
+    setOwnProperty(out, 'spec_source', 'ai_unverified');
+    setOwnProperty(out, 'spec_enrichment_meta', {
+      provider: this.provider,
+      model: this.model,
+      enriched_at: new Date().toISOString(),
+    });
+    return out as unknown as NormalizedProductCandidate;
   }
 }
