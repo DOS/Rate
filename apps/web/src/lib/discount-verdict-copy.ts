@@ -33,22 +33,85 @@ export interface DiscountVerdictCopy {
   explanation: string;
 }
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+const MAX_DECIMAL_RAW_LEN = 64;
+const MAX_LOCALE_INPUT_LEN = 128;
+const MAX_CURRENCY_INPUT_LEN = 32;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function safeBoundedString(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const bounded = raw.length > maxLen ? raw.slice(0, maxLen) : raw;
+  return sanitizeLoneSurrogates(bounded).replace(CONTROL_CHARS_GLOBAL_RE, '');
 }
 
 function parseDecimalVerdictNumber(raw: unknown): number {
-  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : Number.NaN;
+  }
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+    if (raw.length > MAX_DECIMAL_RAW_LEN) return Number.NaN;
+    const cleaned = sanitizeLoneSurrogates(raw)
+      .replace(CONTROL_CHARS_GLOBAL_RE, '')
+      .trim();
+    if (!cleaned || cleaned.length > 32 || RADIX_PREFIX_RE.test(cleaned)) {
       return Number.NaN;
     }
-    return Number(cleaned);
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
   }
   return Number.NaN;
 }
@@ -69,9 +132,8 @@ const vnd = (
 
 const toSafePct = (pct: unknown) => {
   const num = parseDecimalVerdictNumber(pct);
-  return Number.isFinite(num) && num > 0
-    ? Math.min(100, Math.round(num * 10) / 10)
-    : 0;
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return normalizeZero(Math.min(100, Math.round(num * 10) / 10));
 };
 
 // Percent arguments get the locale's decimal separator: a comma on vi and cs,
@@ -84,12 +146,16 @@ export function discountVerdictCopy(
   a: OfferDiscountAnalysis,
   locale?: string | null
 ): DiscountVerdictCopy {
+  if (typeof t !== 'function') {
+    return { label: '', explanation: '' };
+  }
+  const safeLocale = safeBoundedString(locale, MAX_LOCALE_INPUT_LEN);
   const safeAnalysis: Record<string, unknown> = isPlainRecord(a) ? a : {};
   const rawCurrency = ownProp(safeAnalysis, 'currency');
-  const currency = typeof rawCurrency === 'string' ? rawCurrency : null;
+  const currency = safeBoundedString(rawCurrency, MAX_CURRENCY_INPUT_LEN);
   const median = vnd(
     ownProp(safeAnalysis, 'historical_median_price'),
-    locale,
+    safeLocale,
     currency
   );
   const safeClaimedPct = toSafePct(
@@ -108,11 +174,11 @@ export function discountVerdictCopy(
       return {
         label: t('labelFake'),
         explanation: t('explainFake', {
-          original: vnd(priceOriginal, locale, currency),
-          claimed: pctArg(safeClaimedPct, locale),
+          original: vnd(priceOriginal, safeLocale, currency),
+          claimed: pctArg(safeClaimedPct, safeLocale),
           max: vnd(
             ownProp(safeAnalysis, 'historical_max_price'),
-            locale,
+            safeLocale,
             currency
           ),
           median,
@@ -122,8 +188,8 @@ export function discountVerdictCopy(
       return {
         label: t('labelSuspicious'),
         explanation: t('explainSuspicious', {
-          claimed: pctArg(safeClaimedPct, locale),
-          real: pctArg(safeRealPct, locale),
+          claimed: pctArg(safeClaimedPct, safeLocale),
+          real: pctArg(safeRealPct, safeLocale),
           median,
         }),
       };
@@ -132,7 +198,7 @@ export function discountVerdictCopy(
         ? {
             label: t('labelGenuine'),
             explanation: t('explainGenuine', {
-              pct: pctArg(Math.max(safeRealPct, safeClaimedPct), locale),
+              pct: pctArg(Math.max(safeRealPct, safeClaimedPct), safeLocale),
               median,
             }),
           }
@@ -141,12 +207,12 @@ export function discountVerdictCopy(
             explanation: t('explainHistoricLow', {
               current: vnd(
                 ownProp(safeAnalysis, 'price_current'),
-                locale,
+                safeLocale,
                 currency
               ),
               max: vnd(
                 ownProp(safeAnalysis, 'historical_max_price'),
-                locale,
+                safeLocale,
                 currency
               ),
             }),
@@ -157,7 +223,7 @@ export function discountVerdictCopy(
         explanation: t('explainNormal', {
           current: vnd(
             ownProp(safeAnalysis, 'price_current'),
-            locale,
+            safeLocale,
             currency
           ),
           median,

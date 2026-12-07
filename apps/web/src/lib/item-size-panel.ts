@@ -79,16 +79,28 @@ export function shouldLazyLoadSizes(
   return bytes !== null && bytes >= LAZY_ITEM_PANEL_BYTES;
 }
 
+const MAX_VARIANT_SLUG_LEN = 512;
+const MAX_LOCALE_INPUT_LEN = 128;
+
 /** The size panel route of a variant slug. */
 export function itemSizePanelPath(
   variantSlug: string,
   locale?: string
 ): string {
-  const safeSlug =
-    typeof variantSlug === 'string' ? sanitizeLoneSurrogates(variantSlug) : '';
+  const boundedSlug =
+    typeof variantSlug === 'string'
+      ? variantSlug.length > MAX_VARIANT_SLUG_LEN
+        ? variantSlug.slice(0, MAX_VARIANT_SLUG_LEN)
+        : variantSlug
+      : '';
+  const safeSlug = sanitizeLoneSurrogates(boundedSlug);
   const base = `/api/v1/rate/item-size/${encodeURIComponent(safeSlug)}`;
   if (typeof locale !== 'string') return base;
-  const cleanLocale = sanitizeLoneSurrogates(locale).trim();
+  const boundedLocale =
+    locale.length > MAX_LOCALE_INPUT_LEN
+      ? locale.slice(0, MAX_LOCALE_INPUT_LEN)
+      : locale;
+  const cleanLocale = sanitizeLoneSurrogates(boundedLocale).trim();
   if (!cleanLocale) return base;
   return `${base}?locale=${encodeURIComponent(toFormatLocale(cleanLocale))}`;
 }

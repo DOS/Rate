@@ -37,6 +37,12 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_ARRAY_SCAN = 5_000;
+const MAX_ENTRIES_SCAN = 512;
+const MAX_TEXT_INPUT_LEN = 16_384;
+const MAX_ERROR_MESSAGE_LEN = 512;
+const MAX_SOURCE_URL_LEN = 2_048;
+const MAX_FILTER_TOKENS_SCAN = 200;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
@@ -106,7 +112,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems(raw: unknown): unknown[] {
+function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -117,7 +123,7 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -130,7 +136,10 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   return out;
 }
 
-function readOwnEntries(record: unknown): Array<[string, unknown]> {
+function readOwnEntries(
+  record: unknown,
+  maxEntries = MAX_ENTRIES_SCAN
+): Array<[string, unknown]> {
   const out: Array<[string, unknown]> = [];
   if (!isPlainRecord(record)) return out;
   let keys: string[];
@@ -139,7 +148,7 @@ function readOwnEntries(record: unknown): Array<[string, unknown]> {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxEntries; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
     try {
@@ -156,32 +165,102 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function safeErrorMessage(err: unknown): string {
   try {
     if (err instanceof Error && typeof err.message === 'string') {
-      return err.message;
+      return truncateUtf16Safe(
+        err.message.replace(LONE_SURROGATE_RE, ''),
+        MAX_ERROR_MESSAGE_LEN
+      );
     }
-    return typeof err === 'string' ? err : String(err);
+    const raw = typeof err === 'string' ? err : String(err);
+    return truncateUtf16Safe(
+      raw.replace(LONE_SURROGATE_RE, ''),
+      MAX_ERROR_MESSAGE_LEN
+    );
   } catch {
     return '';
   }
+}
+
+function readDbResponse(raw: unknown): {
+  data: unknown;
+  error: unknown;
+  hasError: boolean;
+} {
+  if (!isPlainRecord(raw)) {
+    return { data: null, error: null, hasError: false };
+  }
+  const rawError = ownProp(raw, 'error');
+  const hasError = Boolean(rawError);
+  return {
+    data: ownProp(raw, 'data'),
+    error: hasError ? rawError : null,
+    hasError,
+  };
 }
 
 function readErrorDetails(error: unknown): {
   code: unknown;
   message: string | undefined;
 } {
-  if (!isPlainRecord(error)) {
-    return { code: undefined, message: undefined };
+  if (isPlainRecord(error)) {
+    const rawMessage = ownProp(error, 'message');
+    return {
+      code: ownProp(error, 'code'),
+      message:
+        typeof rawMessage === 'string'
+          ? truncateUtf16Safe(
+              rawMessage.replace(LONE_SURROGATE_RE, ''),
+              MAX_ERROR_MESSAGE_LEN
+            )
+          : undefined,
+    };
   }
-  const rawMessage = ownProp(error, 'message');
-  return {
-    code: ownProp(error, 'code'),
-    message:
-      typeof rawMessage === 'string'
-        ? rawMessage.replace(LONE_SURROGATE_RE, '')
-        : undefined,
-  };
+  if (typeof error === 'string') {
+    const clean = truncateUtf16Safe(
+      error.replace(LONE_SURROGATE_RE, ''),
+      MAX_ERROR_MESSAGE_LEN
+    );
+    return {
+      code: undefined,
+      message: clean.length > 0 ? clean : undefined,
+    };
+  }
+  let isErrorInstance = false;
+  try {
+    isErrorInstance = error instanceof Error;
+  } catch {
+    isErrorInstance = false;
+  }
+  if (isErrorInstance) {
+    const errObj = error as Error;
+    let code: unknown;
+    try {
+      code = Object.hasOwn(errObj, 'code')
+        ? (errObj as unknown as Record<string, unknown>).code
+        : undefined;
+    } catch {
+      code = undefined;
+    }
+    const msg = safeErrorMessage(errObj);
+    return {
+      code,
+      message: msg.length > 0 ? msg : undefined,
+    };
+  }
+  return { code: undefined, message: undefined };
 }
 
 export function isItemRelationsMissingSchemaError(error: unknown): boolean {
@@ -252,7 +331,13 @@ export function sanitizeRelationCategorySlug(raw: unknown): string {
 export function sanitizeRelationSourceUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
   const trimmed = raw.trim();
-  if (!trimmed || CONTROL_CHAR_REGEX.test(trimmed)) return null;
+  if (
+    !trimmed ||
+    trimmed.length > MAX_SOURCE_URL_LEN ||
+    CONTROL_CHAR_REGEX.test(trimmed)
+  ) {
+    return null;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
@@ -269,13 +354,16 @@ export function sanitizeRelationSourceUrl(raw: unknown): string | null {
 
 function cleanText(raw: unknown, maxLen = 200): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  const bounded =
+    raw.length > MAX_TEXT_INPUT_LEN
+      ? truncateUtf16Safe(raw, MAX_TEXT_INPUT_LEN)
+      : raw;
+  const normalized = bounded
     .replace(LONE_SURROGATE_RE, '')
     .replace(CONTROL_CHAR_REPLACE_RE, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen)
-    .replace(LONE_SURROGATE_RE, '');
+    .trim();
+  return truncateUtf16Safe(normalized, maxLen);
 }
 
 function parseNullableNumber(raw: unknown): number | null {
@@ -302,11 +390,11 @@ function parseNullableNumber(raw: unknown): number | null {
 function parseNonNegativeInt(raw: unknown, fallback = 0): number {
   const safeFallback =
     typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0
-      ? normalizeZero(Math.floor(fallback))
+      ? normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, Math.floor(fallback)))
       : 0;
   const n = parseNullableNumber(raw);
   if (n === null || n < 0) return safeFallback;
-  return normalizeZero(Math.floor(n));
+  return normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, Math.floor(n)));
 }
 
 function parseOptionalRating(raw: unknown): number | null {
@@ -323,7 +411,7 @@ function parseOptionalConfidence(raw: unknown): number | null {
 
 function parseOptionalPrice(raw: unknown): number | null {
   const n = parseNullableNumber(raw);
-  if (n === null || n <= 0) return null;
+  if (n === null || n <= 0 || n > Number.MAX_SAFE_INTEGER) return null;
   return normalizeZero(n);
 }
 
@@ -652,7 +740,7 @@ export function parseActiveRelationFilters(
     for (let j = 0; j < rawList.length; j += 1) {
       const chunk = rawList[j];
       if (typeof chunk !== 'string') continue;
-      const tokens = chunk.split(',');
+      const tokens = chunk.split(',', MAX_FILTER_TOKENS_SCAN);
       for (let k = 0; k < tokens.length; k += 1) {
         const token = tokens[k]!;
         const cleaned =
@@ -710,12 +798,13 @@ async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
   const cleanItemId = sanitizeRelationUuid(itemId);
   if (!cleanItemId) return EMPTY_ITEM_RELATIONS;
 
-  const { data, error } = await getUntypedRelationClient().rpc(
-    'get_item_relations',
-    { p_item_id: cleanItemId }
+  const { data, error, hasError } = readDbResponse(
+    await getUntypedRelationClient().rpc('get_item_relations', {
+      p_item_id: cleanItemId,
+    })
   );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return EMPTY_ITEM_RELATIONS;
     }
@@ -744,12 +833,13 @@ async function getCategoryRelationFacets(
   const cleanSlug = sanitizeRelationCategorySlug(categorySlug);
   if (!cleanSlug) return [];
 
-  const { data, error } = await getUntypedRelationClient().rpc(
-    'get_category_relation_facets',
-    { p_category_slug: cleanSlug }
+  const { data, error, hasError } = readDbResponse(
+    await getUntypedRelationClient().rpc('get_category_relation_facets', {
+      p_category_slug: cleanSlug,
+    })
   );
 
-  if (error) {
+  if (hasError) {
     if (isItemRelationsMissingSchemaError(error)) {
       return [];
     }
@@ -825,11 +915,10 @@ export async function getItemIdsByRelationFilters(
     const slugList = Array.from(allSlugs);
     for (let i = 0; i < slugList.length; i += RELATION_QUERY_CHUNK_SIZE) {
       const chunk = slugList.slice(i, i + RELATION_QUERY_CHUNK_SIZE);
-      const { data, error } = await db
-        .from('items')
-        .select('id, slug')
-        .in('slug', chunk);
-      if (error) {
+      const { data, error, hasError } = readDbResponse(
+        await db.from('items').select('id, slug').in('slug', chunk)
+      );
+      if (hasError) {
         if (isItemRelationsMissingSchemaError(error)) {
           return [];
         }
@@ -877,16 +966,18 @@ export async function getItemIdsByRelationFilters(
       for (let page = 0; page < RELATION_MAX_PAGES; page++) {
         const from = page * RELATION_PAGE_SIZE;
         const to = from + RELATION_PAGE_SIZE - 1;
-        const { data, error } = await db
-          .from('item_relations')
-          .select('source_item_id')
-          .eq('status', 'published')
-          .eq('relation_type', entry.relationType)
-          .in('target_item_id', chunk)
-          .order('source_item_id', { ascending: true })
-          .range(from, to);
+        const { data, error, hasError } = readDbResponse(
+          await db
+            .from('item_relations')
+            .select('source_item_id')
+            .eq('status', 'published')
+            .eq('relation_type', entry.relationType)
+            .in('target_item_id', chunk)
+            .order('source_item_id', { ascending: true })
+            .range(from, to)
+        );
 
-        if (error) {
+        if (hasError) {
           if (isItemRelationsMissingSchemaError(error)) {
             return [];
           }

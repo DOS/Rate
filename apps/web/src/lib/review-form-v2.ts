@@ -97,6 +97,9 @@ const MAX_DRAFT_RAW_LENGTH = 64_000;
 const MAX_DRAFT_VERDICT_LENGTH = 1_500;
 const MAX_DRAFT_LINE_LENGTH = 1_000;
 const MAX_DRAFT_COMMENT_LENGTH = 10_000;
+const MAX_POINT_LINES = 100;
+const MAX_RECORD_ENTRIES = 500;
+const MAX_CRITERION_POINT_KEYS = 200;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -172,10 +175,11 @@ function safeArrayLength(arr: readonly unknown[]): number {
 }
 
 function readOwnIndexedElements(
-  raw: unknown
+  raw: unknown,
+  maxItems = MAX_POINT_LINES
 ): Array<{ index: number; value: unknown }> {
   const out: Array<{ index: number; value: unknown }> = [];
-  if (!safeIsArray(raw)) return out;
+  if (!safeIsArray(raw) || maxItems <= 0) return out;
   const length = safeArrayLength(raw);
   if (length === 0) return out;
   let keys: string[];
@@ -184,7 +188,7 @@ function readOwnIndexedElements(
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -198,16 +202,19 @@ function readOwnIndexedElements(
   return out;
 }
 
-function readOwnEntries(record: unknown): Array<[string, unknown]> {
+function readOwnEntries(
+  record: unknown,
+  maxEntries = MAX_RECORD_ENTRIES
+): Array<[string, unknown]> {
   const out: Array<[string, unknown]> = [];
-  if (!isPlainRecord(record)) return out;
+  if (!isPlainRecord(record) || maxEntries <= 0) return out;
   let keys: string[];
   try {
     keys = Object.keys(record);
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxEntries; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
     try {
@@ -333,9 +340,16 @@ export function reviewV2Errors(
   const rawRatings = safeInput
     ? ownProp(safeInput, 'criteriaRatings')
     : undefined;
-  const ratings: CriteriaRatings = isPlainRecord(rawRatings)
-    ? (rawRatings as CriteriaRatings)
-    : {};
+  const ratings: CriteriaRatings = {};
+  const ratingEntries = readOwnEntries(rawRatings);
+  for (let i = 0; i < ratingEntries.length; i += 1) {
+    const [key, value] = ratingEntries[i]!;
+    setOwnProperty(
+      ratings,
+      key,
+      typeof value === 'number' ? normalizeZero(value) : value
+    );
+  }
 
   const ratingIssues = validateCriteriaRatings(safeSlug, ratings);
   for (let i = 0; i < ratingIssues.length; i += 1) {
@@ -426,7 +440,8 @@ export function reviewV2Errors(
     } catch {
       pointKeys = [];
     }
-    for (let i = 0; i < pointKeys.length; i += 1) {
+    const pointKeyLimit = Math.min(pointKeys.length, MAX_CRITERION_POINT_KEYS);
+    for (let i = 0; i < pointKeyLimit; i += 1) {
       const key = pointKeys[i]!;
       const field = `points.${key}`;
       // Pros and cons go only on a criterion the writer rated.
@@ -459,20 +474,31 @@ export function reviewV2Errors(
       }
       criterionPointErrors(field, 'pros', rawPros, errors);
       criterionPointErrors(field, 'cons', rawCons, errors);
-      const ownPros = readOwnIndexedElements(rawPros);
-      const ownCons = readOwnIndexedElements(rawCons);
-      const proLines = new Set<string>();
-      for (let j = 0; j < ownPros.length; j += 1) {
-        proLines.add(comparablePoint(asPointString(ownPros[j]!.value)));
-      }
-      for (let j = 0; j < ownCons.length; j += 1) {
-        const { index, value } = ownCons[j]!;
-        const compared = comparablePoint(asPointString(value));
-        if (compared && proLines.has(compared)) {
-          appendItem(errors, {
-            field: `${field}.cons.${index}`,
-            key: 'v2ErrBoth',
-          });
+      if (
+        prosLen <= REVIEW_CRITERION_POINTS_MAX &&
+        consLen <= REVIEW_CRITERION_POINTS_MAX
+      ) {
+        const ownPros = readOwnIndexedElements(
+          rawPros,
+          REVIEW_CRITERION_POINTS_MAX
+        );
+        const ownCons = readOwnIndexedElements(
+          rawCons,
+          REVIEW_CRITERION_POINTS_MAX
+        );
+        const proLines = new Set<string>();
+        for (let j = 0; j < ownPros.length; j += 1) {
+          proLines.add(comparablePoint(asPointString(ownPros[j]!.value)));
+        }
+        for (let j = 0; j < ownCons.length; j += 1) {
+          const { index, value } = ownCons[j]!;
+          const compared = comparablePoint(asPointString(value));
+          if (compared && proLines.has(compared)) {
+            appendItem(errors, {
+              field: `${field}.cons.${index}`,
+              key: 'v2ErrBoth',
+            });
+          }
         }
       }
     }

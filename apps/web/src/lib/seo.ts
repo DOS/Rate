@@ -55,6 +55,221 @@ const ALL_ZEROS_RE = /^0+$/;
 const VERSUS_SPLIT_RE = /-vs-/i;
 const PRIVATE_172_HOST_RE = /^172\.(1[6-9]|2\d|3[01])\./;
 const TRAILING_DOTS_RE = /\.+$/;
+const MULTIPLE_SLASHES_RE = /\/{2,}/g;
+const TRAILING_SLASHES_RE = /\/+$/;
+const ANY_SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const JSON_LD_ESCAPE_RE = /[<>&\u2028\u2029]/g;
+
+export const SUPPORTED_SEO_LOCALES = ['vi', 'en', 'cs'] as const;
+export type SupportedSeoLocale = (typeof SUPPORTED_SEO_LOCALES)[number];
+
+/**
+ * Default Google Search & AI Overview rich snippet directives for indexable pages.
+ */
+export const DEFAULT_RICH_SNIPPET_DIRECTIVES = {
+  'max-snippet': -1,
+  'max-image-preview': 'large',
+  'max-video-preview': -1,
+} as const;
+
+export interface RobotsMetadataOptions {
+  readonly index?: boolean;
+  readonly noIndex?: boolean;
+  readonly follow?: boolean;
+}
+
+export interface RobotsMetadata {
+  readonly index: boolean;
+  readonly follow: boolean;
+  readonly 'max-snippet'?: -1;
+  readonly 'max-image-preview'?: 'large';
+  readonly 'max-video-preview'?: -1;
+  readonly googleBot?: {
+    readonly index: boolean;
+    readonly follow: boolean;
+    readonly 'max-snippet': -1;
+    readonly 'max-image-preview': 'large';
+    readonly 'max-video-preview': -1;
+  };
+}
+
+/**
+ * Build Next.js `Metadata['robots']` directives with rich snippet defaults
+ * (`max-snippet: -1`, `max-image-preview: 'large'`, `max-video-preview: -1`)
+ * for indexable pages, while preserving `noindex, nofollow` when `noIndex` or
+ * `index: false` is requested.
+ */
+export function buildRobotsMetadata(
+  options?: RobotsMetadataOptions
+): RobotsMetadata {
+  const record = isPlainRecord(options) ? options : null;
+  const rawIndex = record ? ownProp(record, 'index') : undefined;
+  const rawNoIndex = record ? ownProp(record, 'noIndex') : undefined;
+  const rawFollow = record ? ownProp(record, 'follow') : undefined;
+  const isNoIndex = rawNoIndex === true || rawIndex === false;
+  if (isNoIndex) {
+    return {
+      index: false,
+      follow: rawFollow === true,
+    };
+  }
+  const follow = rawFollow !== false;
+  return {
+    index: true,
+    follow,
+    ...DEFAULT_RICH_SNIPPET_DIRECTIVES,
+    googleBot: {
+      index: true,
+      follow,
+      ...DEFAULT_RICH_SNIPPET_DIRECTIVES,
+    },
+  };
+}
+
+function escapeJsonLdChar(ch: string): string {
+  switch (ch) {
+    case '<':
+      return '\\u003c';
+    case '>':
+      return '\\u003e';
+    case '&':
+      return '\\u0026';
+    case '\u2028':
+      return '\\u2028';
+    case '\u2029':
+      return '\\u2029';
+    default:
+      return ch;
+  }
+}
+
+/**
+ * Safely serialize a JSON-LD payload for inline `<script type="application/ld+json">`
+ * embedding. Escapes `<`, `>`, `&`, U+2028, and U+2029 to prevent `</script>`
+ * XSS breakout, and returns `'{}'` on unserializable or hostile inputs.
+ */
+export function serializeJsonLd(data: unknown): string {
+  let raw: string | undefined;
+  try {
+    raw = JSON.stringify(data);
+  } catch {
+    return '{}';
+  }
+  if (typeof raw !== 'string') {
+    return '{}';
+  }
+  return raw.replace(JSON_LD_ESCAPE_RE, escapeJsonLdChar);
+}
+
+export interface HreflangAlternates {
+  readonly canonical: string;
+  readonly languages: {
+    readonly vi: string;
+    readonly en: string;
+    readonly cs: string;
+    readonly 'x-default': string;
+  };
+}
+
+function normalizeCanonicalSiteUrl(pathOrUrl: unknown): string {
+  if (typeof pathOrUrl !== 'string') return SITE_URL;
+  const cleaned = sanitizeLoneSurrogates(pathOrUrl)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .trim();
+  if (
+    !cleaned ||
+    cleaned.length > 2048 ||
+    HAS_WHITESPACE_RE.test(cleaned) ||
+    cleaned.startsWith('//') ||
+    cleaned.startsWith('/\\') ||
+    cleaned.startsWith('\\') ||
+    cleaned.includes('\\') ||
+    DOT_DOT_SEGMENT_RE.test(cleaned)
+  ) {
+    return SITE_URL;
+  }
+  const isAbsolute = HTTP_SCHEME_PREFIX_RE.test(cleaned);
+  if (!isAbsolute && ANY_SCHEME_PREFIX_RE.test(cleaned)) {
+    return SITE_URL;
+  }
+  try {
+    const parsed = isAbsolute
+      ? new URL(cleaned)
+      : new URL(cleaned.startsWith('/') ? cleaned : `/${cleaned}`, SITE_URL);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== SITE_URL ||
+      parsed.username ||
+      parsed.password ||
+      Boolean(parsed.port)
+    ) {
+      return SITE_URL;
+    }
+    const normalizedPath = parsed.pathname
+      .replace(MULTIPLE_SLASHES_RE, '/')
+      .replace(TRAILING_SLASHES_RE, '');
+    return normalizedPath ? `${SITE_URL}${normalizedPath}` : SITE_URL;
+  } catch {
+    return SITE_URL;
+  }
+}
+
+/**
+ * Build canonical and `hreflang` alternates (`vi`, `en`, `cs`, `x-default`)
+ * on `https://rate.vn`, normalizing duplicate slashes and stripping lone
+ * surrogates and control characters.
+ */
+export function buildHreflangAlternates(
+  pathOrUrl?: string
+): HreflangAlternates {
+  const canonical = normalizeCanonicalSiteUrl(pathOrUrl);
+  return {
+    canonical,
+    languages: {
+      vi: canonical,
+      en: canonical,
+      cs: canonical,
+      'x-default': canonical,
+    },
+  };
+}
+
+export interface AggregateRatingJsonLdNode {
+  readonly '@type': 'AggregateRating';
+  readonly ratingValue: number;
+  readonly reviewCount: number;
+  readonly bestRating: 5;
+  readonly worstRating: 1;
+}
+
+/**
+ * Build a Schema.org `AggregateRating` node strictly on the 5-star scale
+ * (`bestRating: 5`, `worstRating: 1`). Returns `undefined` when rating or
+ * review count is missing, non-finite, or out of range.
+ */
+export function buildAggregateRatingJsonLd(
+  ratingValue: unknown,
+  reviewCount: unknown
+): AggregateRatingJsonLdNode | undefined {
+  if (
+    typeof ratingValue !== 'number' ||
+    !Number.isFinite(ratingValue) ||
+    ratingValue <= 0 ||
+    ratingValue > 5 ||
+    typeof reviewCount !== 'number' ||
+    !Number.isSafeInteger(reviewCount) ||
+    reviewCount <= 0
+  ) {
+    return undefined;
+  }
+  return {
+    '@type': 'AggregateRating',
+    ratingValue: normalizeZero(Number(ratingValue.toFixed(2))),
+    reviewCount: normalizeZero(reviewCount),
+    bestRating: 5,
+    worstRating: 1,
+  };
+}
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -249,7 +464,8 @@ const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/u;
 function normalizeTitleText(value: string, locale?: string | null): string {
   if (typeof value !== 'string') return '';
   const safeLocale = typeof locale === 'string' ? locale : undefined;
-  return sanitizeLoneSurrogates(value)
+  const bounded = value.length > 4000 ? value.slice(0, 4000) : value;
+  return sanitizeLoneSurrogates(bounded)
     .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
     .replace(WHITESPACE_GLOBAL_RE, (run) => collapseRun(run, safeLocale))
     .trim();
@@ -1224,7 +1440,7 @@ export function productJsonLdImagesOrCard<T>(
   images: readonly T[],
   cardImageUrl: string
 ): (T | string)[] {
-  const ownImages = readOwnArrayItems(images) as T[];
+  const ownImages = readOwnArrayItems(images, 100) as T[];
   if (ownImages.length > 0) return ownImages;
   const safeCard =
     typeof cardImageUrl === 'string'
@@ -1242,6 +1458,7 @@ export function defaultTwitterCard(
         readonly width?: number;
         readonly height?: number;
         readonly alt?: string;
+        readonly type?: string;
       }
     | string = SHARE_IMAGE
 ) {
@@ -1251,17 +1468,54 @@ export function defaultTwitterCard(
         readonly width?: number;
         readonly height?: number;
         readonly alt?: string;
+        readonly type?: string;
       }
     | string = SHARE_IMAGE;
-  if (typeof image === 'string') {
-    safeImage = sanitizeLoneSurrogates(image);
+  if (image === SHARE_IMAGE) {
+    safeImage = SHARE_IMAGE;
+  } else if (typeof image === 'string') {
+    const cleaned = sanitizeLoneSurrogates(image);
+    safeImage = cleaned || SHARE_IMAGE;
   } else if (isPlainRecord(image)) {
-    safeImage = image as {
-      readonly url: string;
-      readonly width?: number;
-      readonly height?: number;
-      readonly alt?: string;
-    };
+    const rawUrl = ownProp(image, 'url');
+    if (typeof rawUrl === 'string') {
+      const cleanUrl = sanitizeLoneSurrogates(rawUrl).trim();
+      if (cleanUrl) {
+        const cloned: {
+          url: string;
+          width?: number;
+          height?: number;
+          alt?: string;
+          type?: string;
+        } = { url: cleanUrl };
+        const rawWidth = ownProp(image, 'width');
+        if (
+          typeof rawWidth === 'number' &&
+          Number.isFinite(rawWidth) &&
+          rawWidth > 0
+        ) {
+          setOwnProperty(cloned, 'width', normalizeZero(rawWidth));
+        }
+        const rawHeight = ownProp(image, 'height');
+        if (
+          typeof rawHeight === 'number' &&
+          Number.isFinite(rawHeight) &&
+          rawHeight > 0
+        ) {
+          setOwnProperty(cloned, 'height', normalizeZero(rawHeight));
+        }
+        const rawType = ownProp(image, 'type');
+        if (typeof rawType === 'string') {
+          const cleanType = sanitizeLoneSurrogates(rawType).trim();
+          if (cleanType) setOwnProperty(cloned, 'type', cleanType);
+        }
+        const rawAlt = ownProp(image, 'alt');
+        if (typeof rawAlt === 'string') {
+          setOwnProperty(cloned, 'alt', sanitizeLoneSurrogates(rawAlt));
+        }
+        safeImage = cloned;
+      }
+    }
   }
   return {
     card: 'summary_large_image' as const,
@@ -1443,6 +1697,7 @@ export function sanitizeProductNotesItemList(
     const name = ownProp(entry, 'name');
     if (typeof name === 'string') {
       appendItem(names, name);
+      if (names.length >= 100) return false;
     }
   });
   return buildProductNotesItemList(names, limit);
@@ -1833,6 +2088,7 @@ export function staticPageJsonLd(input: {
       name: question,
       acceptedAnswer: { '@type': 'Answer' as const, text: answer },
     });
+    if (mainEntity.length >= 100) return false;
   });
   const rawType = record ? ownProp(record, 'type') : undefined;
   const baseType: StaticPageType =
@@ -1931,6 +2187,7 @@ export function buildBreadcrumbListNode(
       name,
       item,
     });
+    if (itemListElement.length >= 50) return false;
   });
   if (itemListElement.length === 0) return undefined;
   return {
@@ -2127,9 +2384,12 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const rawIdVal = record ? ownProp(record, 'id') : undefined;
   const rawId =
     typeof rawIdVal === 'string'
-      ? sanitizeLoneSurrogates(rawIdVal)
-          .replace(CONTROL_CHARS_GLOBAL_RE, '')
-          .trim()
+      ? truncateCodePoints(
+          sanitizeLoneSurrogates(rawIdVal)
+            .replace(CONTROL_CHARS_GLOBAL_RE, '')
+            .trim(),
+          256
+        )
       : '';
   const canonicalUrl = rawId
     ? absoluteUrl(`/merchants/${encodeURIComponent(rawId)}`)
@@ -2147,14 +2407,10 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   );
   const rawRatingStar = record ? ownProp(record, 'ratingStar') : undefined;
   const rawTotalReviews = record ? ownProp(record, 'totalReviews') : undefined;
-  const hasAggregateRating =
-    typeof rawRatingStar === 'number' &&
-    Number.isFinite(rawRatingStar) &&
-    rawRatingStar > 0 &&
-    rawRatingStar <= 5 &&
-    typeof rawTotalReviews === 'number' &&
-    Number.isSafeInteger(rawTotalReviews) &&
-    rawTotalReviews > 0;
+  const aggregateRating = buildAggregateRatingJsonLd(
+    rawRatingStar,
+    rawTotalReviews
+  );
   const rawReviews = record
     ? (ownProp(record, 'recentReviews') ?? ownProp(record, 'reviews'))
     : undefined;
@@ -2188,19 +2444,7 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     areaServed: 'VN' as const,
     ...(safeDescription ? { description: safeDescription } : {}),
     ...(safeSameAs ? { sameAs: [safeSameAs] } : {}),
-    ...(hasAggregateRating
-      ? {
-          aggregateRating: {
-            '@type': 'AggregateRating' as const,
-            ratingValue: normalizeZero(
-              Number((rawRatingStar as number).toFixed(2))
-            ),
-            reviewCount: normalizeZero(rawTotalReviews as number),
-            bestRating: 5,
-            worstRating: 1,
-          },
-        }
-      : {}),
+    ...(aggregateRating ? { aggregateRating } : {}),
     ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
   };
 

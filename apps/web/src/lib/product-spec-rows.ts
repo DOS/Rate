@@ -129,7 +129,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems(raw: unknown): unknown[] {
+function readOwnArrayItems(raw: unknown, maxItems = 256): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -140,7 +140,12 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   } catch {
     return out;
   }
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.floor(maxItems)
+      : 256;
   for (let i = 0; i < keys.length; i += 1) {
+    if (out.length >= cap) break;
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -186,7 +191,7 @@ function ownSpecPrimitive(
 
 function formatWithUnit(value: unknown, unit: string): string {
   if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value === 0) return '';
+    if (!Number.isFinite(value) || value <= 0) return '';
     return `${normalizeZero(value)} ${unit}`;
   }
   if (typeof value === 'string') {
@@ -204,7 +209,7 @@ function formatYesNo(value: unknown, yes: string, no: string): string {
 
 function formatSarPart(prefix: string, value: unknown): string {
   if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value === 0) return '';
+    if (!Number.isFinite(value) || value <= 0) return '';
     return `${prefix}: ${normalizeZero(value)}`;
   }
   if (typeof value === 'string') {
@@ -318,7 +323,7 @@ export function localizeSpecParts(
   parts: ReadonlyArray<string | number | boolean | null | undefined>,
   locale: string
 ): { value: string; lang?: 'en' | 'vi' } {
-  const ownParts = readOwnArrayItems(parts);
+  const ownParts = readOwnArrayItems(parts, 64);
   const raws: string[] = [];
   for (let i = 0; i < ownParts.length; i += 1) {
     const p = ownParts[i];
@@ -876,7 +881,7 @@ export function buildProductSpecGroups(input: {
     ])
   );
 
-  const templateGroups = readOwnArrayItems(ownProp(rawTemplate, 'groups'));
+  const templateGroups = readOwnArrayItems(ownProp(rawTemplate, 'groups'), 64);
   const result: ProductSpecGroup[] = [];
   for (let i = 0; i < templateGroups.length; i += 1) {
     const group = templateGroups[i];

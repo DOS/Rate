@@ -10,6 +10,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   isValidSupabaseApiKey,
   isValidSupabaseHttpUrl,
+  readSupabaseEnvVar,
 } from './clients/supabase.js';
 
 export type SchemaScopedSupabaseClient = ReturnType<SupabaseClient['schema']>;
@@ -22,12 +23,11 @@ let _adminClient: SupabaseClient | null = null;
  */
 export function getAdminClient(): SupabaseClient {
   if (!_adminClient) {
-    const supabaseUrl = (
-      process.env.NEXT_PUBLIC_SUPABASE_URL ??
-      process.env.SUPABASE_URL ??
-      ''
-    ).trim();
-    const supabaseServiceKey = (process.env.SUPABASE_SECRET_KEY ?? '').trim();
+    const supabaseUrl = readSupabaseEnvVar(
+      'NEXT_PUBLIC_SUPABASE_URL',
+      'SUPABASE_URL'
+    );
+    const supabaseServiceKey = readSupabaseEnvVar('SUPABASE_SECRET_KEY');
     if (!supabaseUrl || !supabaseServiceKey) {
       throw new Error(
         'Missing SUPABASE_URL or SUPABASE_SECRET_KEY environment variables.'

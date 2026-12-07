@@ -37,6 +37,9 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_ARRAY_SCAN = 5_000;
+const MAX_TEXT_LEN = 1_024;
+const MAX_VERSUS_PATH_LEN = 512;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
@@ -114,7 +117,7 @@ function appendItem<T>(list: T[], item: T): void {
   Object.defineProperty(list, list.length, desc);
 }
 
-function readOwnArrayItems(raw: unknown): unknown[] {
+function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -125,7 +128,7 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -152,9 +155,20 @@ function readOwnArrayElement(raw: unknown, index: number): unknown {
   }
 }
 
-function sanitizeText(value: unknown): string {
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function sanitizeText(value: unknown, maxLen = MAX_TEXT_LEN): string {
   if (typeof value !== 'string') return '';
-  return value.replace(LONE_SURROGATE_RE, '');
+  return truncateUtf16Safe(value.replace(LONE_SURROGATE_RE, ''), maxLen);
 }
 
 /** A compare token: an Item or variant slug, optionally pinned to a size. */
@@ -437,6 +451,8 @@ export function versusAliasRedirect(
   if (
     typeof requested !== 'string' ||
     typeof canonicalPath !== 'string' ||
+    requested.length > MAX_VERSUS_PATH_LEN ||
+    canonicalPath.length > MAX_VERSUS_PATH_LEN ||
     HAS_LONE_SURROGATE_RE.test(requested) ||
     HAS_LONE_SURROGATE_RE.test(canonicalPath) ||
     !canonicalPath.startsWith('/compare/')

@@ -41,6 +41,8 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const MAX_SEARCH_PARAMS_SCAN = 512;
 const MAX_VALID_PLATFORMS_SCAN = 1_000;
 const MAX_MERCHANT_QUERY_LENGTH = 160;
+const MAX_RAW_QUERY_INPUT_LENGTH = 4_096;
+const MAX_URL_PART_LEN = 2_048;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 // Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
@@ -125,11 +127,13 @@ function readObjectOrHostProp(obj: object, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
     let cur: object | null = obj;
-    while (cur !== null && cur !== Object.prototype) {
+    let depth = 0;
+    while (cur !== null && cur !== Object.prototype && depth < 16) {
       if (Object.hasOwn(cur, key)) {
         return (obj as Record<string, unknown>)[key];
       }
       cur = Object.getPrototypeOf(cur);
+      depth += 1;
     }
     return undefined;
   } catch {
@@ -174,6 +178,17 @@ function isNativeURLSearchParams(value: unknown): value is URLSearchParams {
   }
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function clipCodePoints(value: string, maxUnits: number): string {
   let out = '';
   for (const ch of value) {
@@ -194,7 +209,11 @@ function decodeQueryComponent(raw: string): string {
 
 function sanitizeQueryText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw
+  const bounded =
+    raw.length > MAX_RAW_QUERY_INPUT_LENGTH
+      ? truncateUtf16Safe(raw, MAX_RAW_QUERY_INPUT_LENGTH)
+      : raw;
+  const cleaned = bounded
     .replace(LONE_SURROGATE_RE, '')
     .replace(CONTROL_CHAR_RE, ' ')
     .replace(/\s+/g, ' ')
@@ -272,9 +291,17 @@ function toSearchParams(search: unknown): URLSearchParams {
       return params;
     }
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(parsed, (value, key) => {
-        if (UNSAFE_KEYS.has(key) || HAS_LONE_SURROGATE_RE.test(key)) return;
+        if (
+          count >= MAX_SEARCH_PARAMS_SCAN ||
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return;
+        }
         URLSearchParams.prototype.append.call(params, key, value);
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -283,9 +310,17 @@ function toSearchParams(search: unknown): URLSearchParams {
   }
   if (isNativeURLSearchParams(search)) {
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(search, (value, key) => {
-        if (UNSAFE_KEYS.has(key) || HAS_LONE_SURROGATE_RE.test(key)) return;
+        if (
+          count >= MAX_SEARCH_PARAMS_SCAN ||
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return;
+        }
         URLSearchParams.prototype.append.call(params, key, value);
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -536,12 +571,18 @@ export function buildMerchantDirectoryHistoryUrl(
 
   const cleanPathname =
     typeof rawPathname === 'string' && !HAS_LONE_SURROGATE_RE.test(rawPathname)
-      ? rawPathname.replace(CONTROL_CHAR_RE, '').trim()
+      ? truncateUtf16Safe(
+          rawPathname.replace(CONTROL_CHAR_RE, '').trim(),
+          MAX_URL_PART_LEN
+        )
       : '';
   const pathname = cleanPathname || '/merchants';
   const hash =
     typeof rawHash === 'string' && !HAS_LONE_SURROGATE_RE.test(rawHash)
-      ? rawHash.replace(CONTROL_CHAR_RE, '').trim()
+      ? truncateUtf16Safe(
+          rawHash.replace(CONTROL_CHAR_RE, '').trim(),
+          MAX_URL_PART_LEN
+        )
       : '';
   const nextParams = mergeMerchantDirectorySearchParams(
     typeof rawSearch === 'string' || isNativeURLSearchParams(rawSearch)

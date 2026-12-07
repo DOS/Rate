@@ -19,6 +19,8 @@ let requestSteps: StepStore | null = null;
 let requestStepsCtor: unknown = null;
 
 const STEP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+const MAX_SERVER_TIMING_ENTRIES = 128;
+const MAX_SERVER_TIMING_MS = 1e12;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -234,11 +236,13 @@ export function formatServerTiming(steps: ReadonlyMap<string, number>): string {
   try {
     const entries: string[] = [];
     for (const [name, ms] of steps) {
+      if (entries.length >= MAX_SERVER_TIMING_ENTRIES) break;
       if (
         isValidStepName(name) &&
         typeof ms === 'number' &&
         Number.isFinite(ms) &&
-        ms >= 0
+        ms >= 0 &&
+        ms <= MAX_SERVER_TIMING_MS
       ) {
         const safeMs = normalizeZero(ms);
         appendItem(entries, `${name};dur=${safeMs.toFixed(1)}`);

@@ -203,6 +203,7 @@ export function isPrivateOrLocalIpLiteral(rawAddress: unknown): boolean {
   const trimmed = rawAddress.trim();
   if (
     !trimmed ||
+    trimmed.length > 128 ||
     trimmed.includes('%') ||
     HAS_LONE_SURROGATE_RE.test(trimmed)
   ) {

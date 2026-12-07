@@ -36,6 +36,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const MAX_ARRAY_SCAN = 5_000;
+const MAX_STRING_LEN = 256;
+const MAX_RAW_NUMBER_LEN = 64;
 const NON_DECIMAL_RADIX_RE = /^[+-]?0[xbo]/i;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -85,7 +89,7 @@ function appendItem<T>(list: T[], item: T): void {
   Object.defineProperty(list, list.length, desc);
 }
 
-function readDenseOwnArray(raw: unknown): unknown[] {
+function readDenseOwnArray(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
   if (!safeIsArray(raw)) return [];
   let length: number;
   try {
@@ -101,7 +105,7 @@ function readDenseOwnArray(raw: unknown): unknown[] {
     return [];
   }
   const items: unknown[] = [];
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && items.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -119,7 +123,9 @@ function normalizeZero(value: number): number {
 }
 
 function readSafeString(raw: unknown): string | null {
-  return typeof raw === 'string' && !HAS_LONE_SURROGATE_RE.test(raw)
+  return typeof raw === 'string' &&
+    raw.length <= MAX_STRING_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(raw)
     ? raw
     : null;
 }
@@ -129,7 +135,13 @@ function parseStrictFiniteNumber(raw: unknown): number {
     return Number.isFinite(raw) ? normalizeZero(raw) : NaN;
   }
   if (typeof raw === 'string') {
-    if (HAS_LONE_SURROGATE_RE.test(raw)) return NaN;
+    if (
+      raw.length > MAX_RAW_NUMBER_LEN ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      CONTROL_CHAR_RE.test(raw)
+    ) {
+      return NaN;
+    }
     const trimmed = raw.trim();
     if (
       trimmed === '' ||
@@ -268,7 +280,11 @@ export function isOfferStale(
   if (isOfferUnavailable(offer)) return false;
   const observedAt = readSafeString(ownProp(offer, 'observed_at'));
   const platform = readSafeString(ownProp(offer, 'platform'));
-  return isObservationStale(observedAt, platform, now);
+  try {
+    return isObservationStale(observedAt, platform, normalizeZero(now));
+  } catch {
+    return false;
+  }
 }
 
 /** In stock and recently observed: the offers the min price, seller count and best price count. */
