@@ -29,6 +29,31 @@ const MAX_PROTO_DEPTH = 16;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SUPPORTED_ECOMMERCE_PLATFORMS: ReadonlySet<SupportedEcommercePlatform> =
+  new Set<SupportedEcommercePlatform>([
+    'shopee',
+    'lazada',
+    'tiki',
+    'tiktok',
+    'cellphones',
+    'tgdd',
+    'dienmayxanh',
+    'topzone',
+    'fptshop',
+    'hoangha',
+    'didongviet',
+    'phongvu',
+    'gearvn',
+    'nguyenkim',
+    'shopdunk',
+    'hacom',
+    'clickbuy',
+    'viettelstore',
+    'pico',
+    'mediamart',
+    'memoryzone',
+    'anphatpc',
+  ]);
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -779,9 +804,13 @@ export function trimTrailingSlugSeparators(value: string): string {
 
 export function sanitizeAnPhatItemId(rawKey: string): string {
   if (typeof rawKey !== 'string') return '';
-  const outerTrimmed = trimOuterSlashes(rawKey.trim());
+  const outerTrimmed = trimOuterSlashes(
+    stripLoneSurrogates(rawKey)
+      .replace(/\p{Cc}+/gu, '')
+      .trim()
+  );
   if (!outerTrimmed) return '';
-  const cleaned = sliceCodePoints(stripLoneSurrogates(outerTrimmed), 1024);
+  const cleaned = sliceCodePoints(outerTrimmed, 1024);
   if (!cleaned) return '';
   const normalized = cleaned.toLowerCase().replace(/[^a-z0-9-]/g, (ch) => {
     const hex = ch.codePointAt(0)?.toString(16).padStart(2, '0') ?? '00';
@@ -1000,6 +1029,7 @@ export function extractIdsFromUrl(
 ): { externalItemId: string | null; externalShopId: string | null } {
   if (
     typeof platform !== 'string' ||
+    !SUPPORTED_ECOMMERCE_PLATFORMS.has(platform) ||
     typeof canonicalUrl !== 'string' ||
     canonicalUrl.length > MAX_RAW_URL_INPUT_LENGTH
   ) {
@@ -1199,11 +1229,21 @@ export function flattenJsonLdEntities(
   raw: unknown,
   depth = 0
 ): Record<string, unknown>[] {
-  if (!Number.isFinite(depth) || depth < 0 || depth > MAX_JSON_LD_DEPTH) {
+  if (
+    typeof depth !== 'number' ||
+    !Number.isFinite(depth) ||
+    depth < 0 ||
+    depth > MAX_JSON_LD_DEPTH
+  ) {
     return [];
   }
   const out: Record<string, unknown>[] = [];
-  flattenJsonLdEntitiesInner(raw, depth, out, new WeakSet<object>());
+  flattenJsonLdEntitiesInner(
+    raw,
+    normalizeZero(depth),
+    out,
+    new WeakSet<object>()
+  );
   return out;
 }
 
@@ -1661,7 +1701,9 @@ export function extractSkuId(
     }
   }
   const sku =
-    typeof jsonLdSku === 'number' && Number.isSafeInteger(jsonLdSku)
+    typeof jsonLdSku === 'number' &&
+    Number.isSafeInteger(jsonLdSku) &&
+    jsonLdSku >= 0
       ? String(normalizeZero(jsonLdSku))
       : typeof jsonLdSku === 'string' &&
           jsonLdSku.length <= MAX_SKU_INPUT_LENGTH
@@ -1686,8 +1728,10 @@ function buildRatingResult(
 function parseJsonLdDecimal(v: unknown): number {
   if (typeof v === 'number') return normalizeZero(v);
   if (typeof v === 'string' && v.length <= MAX_RATING_STRING_LENGTH) {
-    const normalized = stripLoneSurrogates(v).trim().replace(',', '.');
-    if (!normalized) return NaN;
+    const cleaned = stripLoneSurrogates(v);
+    if (/\p{Cc}/u.test(cleaned)) return NaN;
+    const normalized = cleaned.trim().replace(',', '.');
+    if (!normalized || /^[+-]?0[xbo]/i.test(normalized)) return NaN;
     return normalizeZero(Number(normalized));
   }
   return NaN;
@@ -1734,17 +1778,22 @@ export function extractRatingFromJsonLd(aggRaw: unknown): {
     typeof rawCnt === 'string' &&
     rawCnt.length <= MAX_RATING_STRING_LENGTH
   ) {
-    const strippedFraction = stripLoneSurrogates(rawCnt)
-      .trim()
-      .replace(/[.,]\d{1,2}$/, '');
-    const digits = strippedFraction.replace(/[^\d]/g, '');
-    const parsedCnt = digits && digits.length <= 12 ? Number(digits) : NaN;
+    const cleanedCnt = stripLoneSurrogates(rawCnt).trim();
     if (
-      Number.isFinite(parsedCnt) &&
-      parsedCnt > 0 &&
-      parsedCnt <= 100_000_000
+      cleanedCnt &&
+      !/\p{Cc}/u.test(cleanedCnt) &&
+      !/^[-\u2212\u2013\u2014\ufe63\uff0d]/u.test(cleanedCnt)
     ) {
-      ratingCount = normalizeZero(Math.round(parsedCnt));
+      const strippedFraction = cleanedCnt.replace(/[.,]\d{1,2}$/, '');
+      const digits = strippedFraction.replace(/[^\d]/g, '');
+      const parsedCnt = digits && digits.length <= 12 ? Number(digits) : NaN;
+      if (
+        Number.isFinite(parsedCnt) &&
+        parsedCnt > 0 &&
+        parsedCnt <= 100_000_000
+      ) {
+        ratingCount = normalizeZero(Math.round(parsedCnt));
+      }
     }
   }
 
