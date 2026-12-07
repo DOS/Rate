@@ -1,3 +1,4 @@
+import 'server-only';
 import { createHash } from 'node:crypto';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -21,23 +22,88 @@ export const REVIEWS_GET_LIMIT_PER_MINUTE = 60;
 export const REVIEWS_CURSOR_LIMIT_PER_MINUTE = 20;
 export const REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE = 300;
 const MAX_HEADER_FINGERPRINT_LEN = 1024;
+const MAX_CLIENT_KEY_LEN = 256;
+const MAX_PROTO_DEPTH = 32;
+const MAX_CONFIGURED_LIMIT = 100_000;
+const UNSIGNED_INT_RE = /^\d{1,9}$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function stripLoneSurrogates(value: string): string {
+  return HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : value;
+}
+
+function safeIsArray(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalizes a positive integer rate limit bound, rejecting NaN, Infinity,
+ * -Infinity, -0, negative/zero values, non-numeric strings, revoked Proxies,
+ * and throwing values.
+ */
+export function normalizePositiveLimit(
+  value: unknown,
+  fallback: number,
+  max = MAX_CONFIGURED_LIMIT
+): number {
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max) && max >= 1
+      ? Math.floor(max)
+      : MAX_CONFIGURED_LIMIT;
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 1
+      ? Math.min(Math.floor(fallback), safeMax)
+      : 1;
+
+  let parsed: number | null = null;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value) && value >= 1) {
+      parsed = Math.floor(value);
+    }
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (UNSIGNED_INT_RE.test(trimmed)) {
+      const n = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(n) && n >= 1) {
+        parsed = n;
+      }
+    }
+  }
+  if (parsed === null || !Number.isFinite(parsed) || parsed < 1) {
+    return safeFallback;
+  }
+  const bounded = Math.min(parsed, safeMax);
+  return bounded === 0 ? safeFallback : bounded;
+}
 
 const reviewsGetRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
-  maxRequests: REVIEWS_GET_LIMIT_PER_MINUTE,
+  maxRequests: normalizePositiveLimit(REVIEWS_GET_LIMIT_PER_MINUTE, 60),
   maxBuckets: 5_000,
 });
 
 const reviewsCursorRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
-  maxRequests: REVIEWS_CURSOR_LIMIT_PER_MINUTE,
+  maxRequests: normalizePositiveLimit(REVIEWS_CURSOR_LIMIT_PER_MINUTE, 20),
   maxBuckets: 5_000,
 });
 
 export const reviewsCursorGlobalRateLimiter =
   new BoundedSlidingWindowRateLimiter({
     windowMs: 60_000,
-    maxRequests: REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE,
+    maxRequests: normalizePositiveLimit(
+      REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE,
+      300
+    ),
     maxBuckets: 1,
   });
 
@@ -46,18 +112,27 @@ type HeaderGetter = (name: string) => unknown;
 /**
  * Resolves a safe bound `get` method from a `Headers` instance, subclass,
  * `Proxy(Headers)`, or plain `{ get }` object while blocking
- * `Object.prototype.get` pollution and throwing accessor descriptors.
+ * `Object.prototype.get` pollution, cyclic prototypes, revoked Proxies, and
+ * throwing accessor descriptors.
  */
 function resolveHeadersGet(headers: unknown): HeaderGetter | null {
-  if (!headers || typeof headers !== 'object') {
+  if (!headers || typeof headers !== 'object' || safeIsArray(headers)) {
     return null;
   }
   try {
     let cur: object | null = headers;
-    while (cur && cur !== Object.prototype) {
+    for (
+      let depth = 0;
+      cur && cur !== Object.prototype && depth < MAX_PROTO_DEPTH;
+      depth += 1
+    ) {
       if (Object.prototype.hasOwnProperty.call(cur, 'get')) {
         const desc = Object.getOwnPropertyDescriptor(cur, 'get');
-        if (desc && 'value' in desc && typeof desc.value === 'function') {
+        if (
+          desc &&
+          Object.prototype.hasOwnProperty.call(desc, 'value') &&
+          typeof desc.value === 'function'
+        ) {
           // DOS/Rate#2986: Next.js 16 wraps `Headers` in `new Proxy(headers, ...)`
           // whose `get` trap binds native methods to the underlying target;
           // calling `desc.value.bind(headers)` bypasses the trap and throws
@@ -88,7 +163,9 @@ function readHeaderString(getHeader: HeaderGetter, name: string): string {
   if (typeof raw !== 'string') {
     return '';
   }
-  return raw.slice(0, MAX_HEADER_FINGERPRINT_LEN).replace(/\p{Cc}+/gu, '');
+  return stripLoneSurrogates(
+    raw.slice(0, MAX_HEADER_FINGERPRINT_LEN).replace(/\p{Cc}+/gu, '')
+  );
 }
 
 /**
@@ -105,18 +182,23 @@ export function reviewsRateLimitKey(
   if (!getHeader) {
     return 'anon';
   }
-  const safeHeaders: Pick<Headers, 'get'> = {
-    get(name: string): string | null {
-      try {
-        const value = getHeader(name);
-        return typeof value === 'string'
-          ? value.slice(0, MAX_HEADER_FINGERPRINT_LEN)
-          : null;
-      } catch {
-        return null;
-      }
-    },
+  const safeHeaders = Object.create(null) as Pick<Headers, 'get'>;
+  const getDesc = Object.create(null) as PropertyDescriptor;
+  getDesc.value = (name: string): string | null => {
+    try {
+      const value = getHeader(name);
+      return typeof value === 'string'
+        ? stripLoneSurrogates(value.slice(0, MAX_HEADER_FINGERPRINT_LEN))
+        : null;
+    } catch {
+      return null;
+    }
   };
+  getDesc.writable = true;
+  getDesc.enumerable = true;
+  getDesc.configurable = true;
+  Object.defineProperty(safeHeaders, 'get', getDesc);
+
   const key = extractClientRateLimitKey(safeHeaders);
   if (key !== 'anon') {
     return key;
@@ -139,7 +221,12 @@ export function checkReviewsReadLimit(
   clientKey: string,
   cursor: boolean
 ): ReviewsReadLimitVerdict {
-  const safeClientKey = typeof clientKey === 'string' ? clientKey : '';
+  const safeClientKey =
+    typeof clientKey === 'string'
+      ? stripLoneSurrogates(
+          clientKey.slice(0, MAX_CLIENT_KEY_LEN).replace(/\p{Cc}+/gu, '')
+        )
+      : '';
   const isCursor = Boolean(cursor);
   if (!reviewsGetRateLimiter.allow(safeClientKey)) {
     return {
