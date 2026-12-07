@@ -25,22 +25,25 @@ import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 
 const log = createLogger('server.item-directory');
 
-const UNSAFE_OBJECT_KEYS = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-]);
 const UNSAFE_OBJECT_KEYS_LOWER = new Set([
   '__proto__',
   'constructor',
   'prototype',
   'tostring',
+  'tolocalestring',
   'valueof',
   'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
 ]);
+const MAX_ARRAY_ELEMENTS = 10_000;
+const MAX_OBJECT_KEYS = 256;
+const MAX_ID_LENGTH = 256;
+const MAX_TEXT_LENGTH = 2048;
+const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
 const CATALOG_POLLUTION_GUARD_KEYS = [
   'id',
   'slug',
@@ -53,86 +56,281 @@ const CATALOG_POLLUTION_GUARD_KEYS = [
 ] as const;
 
 function isUnsafeObjectKey(key: string): boolean {
-  return (
-    UNSAFE_OBJECT_KEYS.has(key) ||
-    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
-  );
+  return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  if (isUnsafeObjectKey(key)) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function readOwnIndex(
+  arr: readonly unknown[],
+  index: number
+): { present: boolean; value: unknown } {
+  try {
+    const target = String(index);
+    const keys = Object.keys(arr);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === target) {
+        return { present: true, value: arr[index] };
+      }
+    }
+    return { present: false, value: undefined };
+  } catch {
+    return { present: false, value: undefined };
+  }
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_ARRAY_ELEMENTS
+): unknown[] {
+  if (!safeIsArray(value)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (index >= 0 && index < 0xffffffff) {
+      indices.push(index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      out.push(value[indices[i]!]);
+    } catch {
+      continue;
     }
   }
   return out;
 }
 
+function defineSafeProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  if (isUnsafeObjectKey(key)) return;
+  const descriptor = Object.create(null) as PropertyDescriptor;
+  descriptor.value = value;
+  descriptor.enumerable = true;
+  descriptor.writable = true;
+  descriptor.configurable = true;
+  Object.defineProperty(target, key, descriptor);
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  if (end > 0) {
+    const lastCode = value.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
+function healLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value.slice(i, i + 2);
+          i += 1;
+          continue;
+        }
+      }
+      out += '\uFFFD';
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function sanitizeText(value: string, maxLen = MAX_TEXT_LENGTH): string {
+  return healLoneSurrogates(truncateUtf16Safe(value, maxLen));
+}
+
+function isErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isItemModelUnavailableError(
+  value: unknown
+): value is ItemModelUnavailableError {
+  try {
+    return value instanceof ItemModelUnavailableError;
+  } catch {
+    return false;
+  }
+}
+
+function isMapInstance(value: unknown): value is Map<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
 function readStringOrEmpty(value: unknown): string {
-  return typeof value === 'string' ? value : '';
+  return typeof value === 'string' ? sanitizeText(value) : '';
 }
 
 function readNullableString(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' ? sanitizeText(value) : null;
 }
 
-function readNonEmptyString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
+function readNonEmptyString(
+  value: unknown,
+  maxLen = MAX_ID_LENGTH
+): string | null {
+  if (typeof value !== 'string' || hasLoneSurrogate(value)) return null;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (trimmed.length === 0 || trimmed.length > maxLen) return null;
+  return trimmed;
 }
 
 function readNonNegativeNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : 0;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
+    return 0;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function readNonNegativeInt(
+  value: unknown,
+  fallback = 0,
+  max = Number.MAX_SAFE_INTEGER
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+  const truncated = Math.trunc(value);
+  if (truncated > max) return max;
+  return truncated === 0 ? 0 : truncated;
 }
 
 function readNullableFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Math.abs(value) > Number.MAX_SAFE_INTEGER
+  ) {
+    return null;
+  }
+  return value === 0 ? 0 : value;
 }
 
 function readPositiveFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? value
-    : null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
+    return null;
+  }
+  return value;
 }
 
 function formatErrorMessage(err: unknown): string {
-  if (err instanceof Error) {
-    return typeof err.message === 'string' && err.message.length > 0
-      ? err.message
-      : err.name || 'Error';
+  if (isErrorInstance(err)) {
+    try {
+      const msg = err.message;
+      if (typeof msg === 'string' && msg.length > 0) {
+        return sanitizeText(msg);
+      }
+      const name = err.name;
+      if (typeof name === 'string' && name.length > 0) {
+        return sanitizeText(name, MAX_ID_LENGTH);
+      }
+    } catch {
+      return 'Error';
+    }
+    return 'Error';
   }
   if (isPlainRecord(err)) {
     const msg = ownProp(err, 'message');
-    if (typeof msg === 'string' && msg.length > 0) return msg;
+    if (typeof msg === 'string' && msg.length > 0) return sanitizeText(msg);
     const code = ownProp(err, 'code');
-    if (typeof code === 'string' && code.length > 0) return code;
+    if (typeof code === 'string' && code.length > 0) {
+      return sanitizeText(code, MAX_ID_LENGTH);
+    }
     return 'Unknown error object';
   }
+  if (typeof err === 'string') {
+    return sanitizeText(err);
+  }
   if (
-    typeof err === 'string' ||
     typeof err === 'number' ||
     typeof err === 'boolean' ||
     typeof err === 'bigint' ||
@@ -255,7 +453,7 @@ function normalizeMasterItemLink(raw: unknown): MasterItemLink | null {
   const item = normalizeRateItem(ownProp(raw, 'item'));
   if (!item) return null;
   const rawVariants = ownProp(raw, 'variants');
-  if (!Array.isArray(rawVariants)) return null;
+  if (!safeIsArray(rawVariants)) return null;
   const variants: RateItemVariant[] = [];
   for (const candidate of denseArrayElements(rawVariants)) {
     const variant = normalizeRateItemVariant(candidate, item.id);
@@ -268,19 +466,24 @@ function normalizeItemLinkEntries(
   raw: unknown
 ): Array<[string, MasterItemLink]> {
   const out = new Map<string, MasterItemLink>();
-  const candidates: unknown[] =
-    raw instanceof Map ? Array.from(raw.entries()) : denseArrayElements(raw);
-  for (const entry of candidates) {
-    if (
-      !Array.isArray(entry) ||
-      !hasOwnIndex(entry, 0) ||
-      !hasOwnIndex(entry, 1)
-    ) {
-      continue;
+  let candidates: unknown[];
+  if (isMapInstance(raw)) {
+    try {
+      candidates = Array.from(raw.entries());
+    } catch {
+      candidates = [];
     }
-    const masterId = readNonEmptyString(entry[0]);
+  } else {
+    candidates = denseArrayElements(raw);
+  }
+  for (const entry of candidates) {
+    if (!safeIsArray(entry)) continue;
+    const slot0 = readOwnIndex(entry, 0);
+    const slot1 = readOwnIndex(entry, 1);
+    if (!slot0.present || !slot1.present) continue;
+    const masterId = readNonEmptyString(slot0.value);
     if (!masterId) continue;
-    const link = normalizeMasterItemLink(entry[1]);
+    const link = normalizeMasterItemLink(slot1.value);
     if (!link) continue;
     out.set(masterId, link);
   }
@@ -301,23 +504,33 @@ function cloneSafeCatalogRow<T extends MasterProduct>(
 ): { row: T; hadUnsafeKeys: boolean } | null {
   const id = readNonEmptyString(ownProp(raw, 'id'));
   if (!id) return null;
-  const entries = new Map<string, unknown>();
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return null;
+  }
+  const row: Record<string, unknown> = {};
+  const seenKeys = new Set<string>();
   let hadUnsafeKeys = false;
-  for (const key of Object.keys(raw)) {
+  const limit = Math.min(keys.length, MAX_OBJECT_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
     if (isUnsafeObjectKey(key)) {
       hadUnsafeKeys = true;
       continue;
     }
-    entries.set(key, ownProp(raw, key));
+    seenKeys.add(key);
+    defineSafeProp(row, key, ownProp(raw, key));
   }
   for (const key of CATALOG_POLLUTION_GUARD_KEYS) {
-    if (!entries.has(key) && key in Object.prototype) {
-      entries.set(key, undefined);
+    if (!seenKeys.has(key) && key in Object.prototype) {
+      defineSafeProp(row, key, undefined);
       hadUnsafeKeys = true;
     }
   }
   return {
-    row: Object.fromEntries(entries) as T,
+    row: row as T,
     hadUnsafeKeys,
   };
 }
@@ -328,20 +541,31 @@ function sanitizeCatalogRows<T extends MasterProduct>(
   safeRows: T[];
   allPlainExact: boolean;
 } {
-  if (!Array.isArray(rows)) {
+  if (!safeIsArray(rows)) {
     return { safeRows: [], allPlainExact: false };
   }
   const dense = denseArrayElements(rows);
   const safeRows: T[] = [];
-  let allPlainExact = dense.length === rows.length;
+  let rowLen = 0;
+  try {
+    rowLen = rows.length;
+  } catch {
+    rowLen = -1;
+  }
+  let allPlainExact = dense.length === rowLen;
   for (let i = 0; i < dense.length; i += 1) {
     const raw = dense[i];
     if (!isPlainRecord(raw)) {
       allPlainExact = false;
       continue;
     }
-    if (Object.getPrototypeOf(raw) !== Object.prototype) {
+    try {
+      if (Object.getPrototypeOf(raw) !== Object.prototype) {
+        allPlainExact = false;
+      }
+    } catch {
       allPlainExact = false;
+      continue;
     }
     const cloned = cloneSafeCatalogRow<T>(raw);
     if (!cloned) {
@@ -366,7 +590,7 @@ function normalizeBrandFacets(
     const rawCount = ownProp(candidate, 'count');
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
-        ? Math.trunc(rawCount)
+        ? readNonNegativeInt(rawCount, 0)
         : null;
     if (!name || count === null) continue;
     out.push({ name, count });
@@ -376,18 +600,23 @@ function normalizeBrandFacets(
 
 function normalizeSlugEntries(raw: unknown): Array<[string, string]> {
   const out = new Map<string, string>();
-  const candidates: unknown[] =
-    raw instanceof Map ? Array.from(raw.entries()) : denseArrayElements(raw);
-  for (const entry of candidates) {
-    if (
-      !Array.isArray(entry) ||
-      !hasOwnIndex(entry, 0) ||
-      !hasOwnIndex(entry, 1)
-    ) {
-      continue;
+  let candidates: unknown[];
+  if (isMapInstance(raw)) {
+    try {
+      candidates = Array.from(raw.entries());
+    } catch {
+      candidates = [];
     }
-    const variantSlug = readNonEmptyString(entry[0]);
-    const itemSlug = readNonEmptyString(entry[1]);
+  } else {
+    candidates = denseArrayElements(raw);
+  }
+  for (const entry of candidates) {
+    if (!safeIsArray(entry)) continue;
+    const slot0 = readOwnIndex(entry, 0);
+    const slot1 = readOwnIndex(entry, 1);
+    if (!slot0.present || !slot1.present) continue;
+    const variantSlug = readNonEmptyString(slot0.value);
+    const itemSlug = readNonEmptyString(slot1.value);
     if (!variantSlug || !itemSlug) continue;
     out.set(variantSlug, itemSlug);
   }
@@ -413,7 +642,7 @@ export async function whenItemModel<T>(
     // Any failed Item read shows the variant pages, which still work: a
     // listing, facet or stats outage must not follow from the Item layer.
     const message = formatErrorMessage(err);
-    if (err instanceof ItemModelUnavailableError) {
+    if (isItemModelUnavailableError(err)) {
       log.warn('item model unavailable, showing variants', {
         what: safeWhat,
         message,
@@ -513,7 +742,7 @@ export async function groupCatalogRowsByItemWithStatus<T extends MasterProduct>(
     };
   } catch (err) {
     const message = formatErrorMessage(err);
-    if (err instanceof ItemModelUnavailableError) {
+    if (isItemModelUnavailableError(err)) {
       log.warn('item model unavailable, showing variants', {
         what: 'catalogue rows',
         message,
@@ -568,15 +797,14 @@ export async function getItemCatalogPage<T extends MasterProduct>(
   deps?: ItemDirectoryDeps
 ): Promise<Array<T & ItemCatalogRow> | null> {
   if (typeof readBatch !== 'function') return null;
-  const safeOffset =
-    typeof offset === 'number' && Number.isFinite(offset) && offset >= 0
-      ? Math.trunc(offset)
-      : 0;
-  const safeLimit =
-    typeof limit === 'number' && Number.isFinite(limit) && limit >= 0
-      ? Math.trunc(limit)
-      : 0;
-  const safeSort = typeof sort === 'string' ? sort : undefined;
+  const safeOffset = readNonNegativeInt(offset, 0);
+  const safeLimit = readNonNegativeInt(limit, 0);
+  const sliceEnd =
+    safeLimit > Number.MAX_SAFE_INTEGER - safeOffset
+      ? Number.MAX_SAFE_INTEGER
+      : safeOffset + safeLimit;
+  const safeSort =
+    typeof sort === 'string' && !hasLoneSurrogate(sort) ? sort : undefined;
   const resolvedDeps = resolveDeps(deps);
   return whenItemModel('catalogue page', async () => {
     const rows: T[] = [];
@@ -594,13 +822,19 @@ export async function getItemCatalogPage<T extends MasterProduct>(
         batch * CATALOG_BATCH_SIZE,
         CATALOG_BATCH_SIZE
       );
-      if (!Array.isArray(page)) break;
+      if (!safeIsArray(page)) break;
       for (const candidate of denseArrayElements(page)) {
         if (!isPlainRecord(candidate)) continue;
         const cloned = cloneSafeCatalogRow<T>(candidate);
         if (cloned) rows.push(cloned.row);
       }
-      if (page.length < CATALOG_BATCH_SIZE) break;
+      let pageLen = 0;
+      try {
+        pageLen = page.length;
+      } catch {
+        pageLen = 0;
+      }
+      if (pageLen < CATALOG_BATCH_SIZE) break;
     }
     // The variants are read already: if the Item links fail, this page is
     // the variant page the caller would read again (same filters, sort and
@@ -613,7 +847,7 @@ export async function getItemCatalogPage<T extends MasterProduct>(
     const links = await getCachedItemLinks(masterIds, resolvedDeps).catch(
       (err: unknown) => {
         const message = formatErrorMessage(err);
-        if (err instanceof ItemModelUnavailableError) {
+        if (isItemModelUnavailableError(err)) {
           log.warn('item links unavailable, showing variants', { message });
         } else {
           log.error('item links read failed, showing variants', { message });
@@ -622,13 +856,11 @@ export async function getItemCatalogPage<T extends MasterProduct>(
       }
     );
     if (!links) {
-      return rows.slice(safeOffset, safeOffset + safeLimit) as Array<
-        T & ItemCatalogRow
-      >;
+      return rows.slice(safeOffset, sliceEnd) as Array<T & ItemCatalogRow>;
     }
     return sortItemRows(groupRowsByItem(rows, links), safeSort).slice(
       safeOffset,
-      safeOffset + safeLimit
+      sliceEnd
     );
   });
 }
@@ -641,7 +873,9 @@ export function getItemBrandFacets(
 ) {
   const safeCategoryId = readNonEmptyString(categoryId);
   const safeCategorySlug =
-    typeof categorySlug === 'string' ? categorySlug.trim() : '';
+    typeof categorySlug === 'string' && !hasLoneSurrogate(categorySlug)
+      ? categorySlug.trim().slice(0, MAX_ID_LENGTH)
+      : '';
   const resolvedDeps = resolveDeps(deps);
   return whenItemModel('brand facets', async () => {
     if (!safeCategoryId || isUnsafeObjectKey(safeCategoryId)) {
@@ -677,9 +911,7 @@ export function getItemCount(deps?: ItemDirectoryDeps) {
           revalidate: 600,
           tags: [RATE_CACHE_TAGS.STATS, RATE_CACHE_TAGS.PRODUCTS],
         })();
-    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
-      ? Math.trunc(raw)
-      : 0;
+    return readNonNegativeInt(raw, 0);
   });
 }
 
@@ -713,15 +945,15 @@ export async function getItemSlugsFor(
   if (resolvedSelection === null) return null;
   const map = await getItemSlugByVariantSlug(deps);
   if (!map) return resolvedSelection === undefined ? null : {};
-  const out = new Map<string, string>();
+  const out: Record<string, string> = {};
   for (const candidate of denseArrayElements(slugs)) {
     const slug = readNonEmptyString(candidate);
     if (!slug || isUnsafeObjectKey(slug)) continue;
     const mapped = map.get(slug);
     const safeTarget = mapped && !isUnsafeObjectKey(mapped) ? mapped : slug;
-    out.set(slug, safeTarget);
+    defineSafeProp(out, slug, safeTarget);
   }
   // A slug with no Item maps to itself: it is resolved, so the compare
   // workspace does not read it again on the client (#1294).
-  return Object.fromEntries(out);
+  return out;
 }

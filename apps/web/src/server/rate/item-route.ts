@@ -23,106 +23,248 @@ import { planItemRoute, type ItemRoutePlan } from './item-model';
 
 const log = createLogger('server.item-route');
 
-const UNSAFE_OBJECT_KEYS = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-]);
 const UNSAFE_OBJECT_KEYS_LOWER = new Set([
   '__proto__',
   'constructor',
   'prototype',
   'tostring',
+  'tolocalestring',
   'valueof',
   'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
 ]);
 const DISALLOWED_ITEM_SLUG_REGEX =
   /^(?:0+|null|undefined|nan|none|infinity|-infinity|true|false|__proto__|constructor|prototype|tostring|valueof|hasownproperty)$/i;
+const MAX_ARRAY_ELEMENTS = 10_000;
+const MAX_ID_LENGTH = 256;
+const MAX_TEXT_LENGTH = 2048;
+const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
 
 function isUnsafeObjectKey(key: string): boolean {
-  return (
-    UNSAFE_OBJECT_KEYS.has(key) ||
-    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
-  );
+  return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  if (isUnsafeObjectKey(key)) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function hasOwnPropSafe(record: Record<string, unknown>, key: string): boolean {
+  if (isUnsafeObjectKey(key)) return false;
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key);
+  } catch {
+    return false;
+  }
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function readOwnIndex(
+  arr: readonly unknown[],
+  index: number
+): { present: boolean; value: unknown } {
+  try {
+    const target = String(index);
+    const keys = Object.keys(arr);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === target) {
+        return { present: true, value: arr[index] };
+      }
+    }
+    return { present: false, value: undefined };
+  } catch {
+    return { present: false, value: undefined };
+  }
+}
+
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_ARRAY_ELEMENTS
+): unknown[] {
+  if (!safeIsArray(value)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (index >= 0 && index < 0xffffffff) {
+      indices.push(index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      out.push(value[indices[i]!]);
+    } catch {
+      continue;
     }
   }
   return out;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  if (end > 0) {
+    const lastCode = value.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
+function healLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value.slice(i, i + 2);
+          i += 1;
+          continue;
+        }
+      }
+      out += '\uFFFD';
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function sanitizeText(value: string, maxLen = MAX_TEXT_LENGTH): string {
+  return healLoneSurrogates(truncateUtf16Safe(value, maxLen));
+}
+
+function isErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function isItemModelUnavailableError(
+  value: unknown
+): value is ItemModelUnavailableError {
+  try {
+    return value instanceof ItemModelUnavailableError;
+  } catch {
+    return false;
+  }
 }
 
 function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   target: unknown,
   methodName: string
 ): T | null {
-  if (typeof target !== 'object' || target === null || Array.isArray(target)) {
+  if (typeof target !== 'object' || target === null || safeIsArray(target)) {
     return null;
   }
-  if (Object.prototype.hasOwnProperty.call(target, methodName)) {
-    const candidate = (target as Record<string, unknown>)[methodName];
-    return typeof candidate === 'function'
-      ? (candidate.bind(target) as T)
-      : null;
-  }
-  let cur: object | null = Object.getPrototypeOf(target);
-  while (cur && cur !== Object.prototype) {
-    const hasClassConstructor =
-      Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
-      typeof (cur as Record<string, unknown>).constructor === 'function' &&
-      (cur as Record<string, unknown>).constructor !== Object;
-    if (
-      hasClassConstructor &&
-      Object.prototype.hasOwnProperty.call(cur, methodName)
-    ) {
-      const candidate = (cur as Record<string, unknown>)[methodName];
+  try {
+    if (Object.prototype.hasOwnProperty.call(target, methodName)) {
+      const candidate = (target as Record<string, unknown>)[methodName];
       return typeof candidate === 'function'
         ? (candidate.bind(target) as T)
         : null;
     }
-    cur = Object.getPrototypeOf(cur);
+    let cur: object | null = Object.getPrototypeOf(target);
+    while (cur && cur !== Object.prototype) {
+      const hasClassConstructor =
+        Object.prototype.hasOwnProperty.call(cur, 'constructor') &&
+        typeof (cur as Record<string, unknown>).constructor === 'function' &&
+        (cur as Record<string, unknown>).constructor !== Object;
+      if (
+        hasClassConstructor &&
+        Object.prototype.hasOwnProperty.call(cur, methodName)
+      ) {
+        const candidate = (cur as Record<string, unknown>)[methodName];
+        return typeof candidate === 'function'
+          ? (candidate.bind(target) as T)
+          : null;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  } catch {
+    return null;
   }
   return null;
 }
 
 function readStringOrEmpty(value: unknown): string {
-  return typeof value === 'string' ? value : '';
+  return typeof value === 'string' ? sanitizeText(value) : '';
 }
 
 function readNullableString(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' ? sanitizeText(value) : null;
 }
 
-function readNonEmptyString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
+function readNonEmptyString(
+  value: unknown,
+  maxLen = MAX_ID_LENGTH
+): string | null {
+  if (typeof value !== 'string' || hasLoneSurrogate(value)) return null;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (trimmed.length === 0 || trimmed.length > maxLen) return null;
+  return trimmed;
 }
 
 function readSafeNullableId(value: unknown): string | null {
@@ -131,12 +273,39 @@ function readSafeNullableId(value: unknown): string | null {
   return clean;
 }
 
-function readFiniteNumberOrZero(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+function readNonNegativeNumber(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
+    return 0;
+  }
+  return value === 0 ? 0 : value;
 }
 
 function readNullableFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Math.abs(value) > Number.MAX_SAFE_INTEGER
+  ) {
+    return null;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function readPositiveFiniteNumber(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
+    return null;
+  }
+  return value;
 }
 
 function readDbResponse(raw: unknown): {
@@ -160,25 +329,39 @@ function readErrorDetails(error: unknown): {
   code?: string;
   message: string;
 } {
-  if (error instanceof Error) {
-    const ownCode = Object.prototype.hasOwnProperty.call(error, 'code')
-      ? (error as unknown as Record<string, unknown>).code
-      : undefined;
-    return {
-      ...(typeof ownCode === 'string' && ownCode.length > 0
-        ? { code: ownCode }
-        : {}),
-      message: error.message || error.name || 'Error',
-    };
+  if (isErrorInstance(error)) {
+    try {
+      const ownCode = Object.prototype.hasOwnProperty.call(error, 'code')
+        ? (error as unknown as Record<string, unknown>).code
+        : undefined;
+      const safeCode =
+        typeof ownCode === 'string' && ownCode.length > 0
+          ? sanitizeText(ownCode, MAX_ID_LENGTH)
+          : undefined;
+      const rawMsg =
+        typeof error.message === 'string' && error.message.length > 0
+          ? error.message
+          : typeof error.name === 'string' && error.name.length > 0
+            ? error.name
+            : 'Error';
+      return {
+        ...(safeCode ? { code: safeCode } : {}),
+        message: sanitizeText(rawMsg),
+      };
+    } catch {
+      return { message: 'Error' };
+    }
   }
   if (isPlainRecord(error)) {
     const rawCode = ownProp(error, 'code');
     const rawMessage = ownProp(error, 'message');
     const code =
-      typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : undefined;
+      typeof rawCode === 'string' && rawCode.length > 0
+        ? sanitizeText(rawCode, MAX_ID_LENGTH)
+        : undefined;
     const message =
       typeof rawMessage === 'string' && rawMessage.length > 0
-        ? rawMessage
+        ? sanitizeText(rawMessage)
         : (code ?? 'Unknown error');
     return {
       ...(code ? { code } : {}),
@@ -187,7 +370,9 @@ function readErrorDetails(error: unknown): {
   }
   return {
     message:
-      typeof error === 'string' && error.length > 0 ? error : 'Unknown error',
+      typeof error === 'string' && error.length > 0
+        ? sanitizeText(error)
+        : 'Unknown error',
   };
 }
 
@@ -207,14 +392,14 @@ function normalizeRateItem(raw: unknown): RateItem | null {
     model: readStringOrEmpty(ownProp(raw, 'model')),
     category_id: readSafeNullableId(ownProp(raw, 'category_id')),
     default_variant_id: readSafeNullableId(ownProp(raw, 'default_variant_id')),
-    min_price: readFiniteNumberOrZero(ownProp(raw, 'min_price')),
-    max_price: readFiniteNumberOrZero(ownProp(raw, 'max_price')),
-    price_variant_count: readFiniteNumberOrZero(
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    price_variant_count: readNonNegativeNumber(
       ownProp(raw, 'price_variant_count')
     ),
-    merchant_count: readFiniteNumberOrZero(ownProp(raw, 'merchant_count')),
-    listing_count: readFiniteNumberOrZero(ownProp(raw, 'listing_count')),
-    unknown_variant_listing_count: readFiniteNumberOrZero(
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
+    listing_count: readNonNegativeNumber(ownProp(raw, 'listing_count')),
+    unknown_variant_listing_count: readNonNegativeNumber(
       ownProp(raw, 'unknown_variant_listing_count')
     ),
     updated_at: readNullableString(ownProp(raw, 'updated_at')),
@@ -246,10 +431,10 @@ function normalizeRateItemVariant(raw: unknown): RateItemVariant | null {
     variant_key: variantKey,
     variant_name: readNullableString(ownProp(raw, 'variant_name')),
     sort_order: readNullableFiniteNumber(ownProp(raw, 'sort_order')),
-    storage_gb: readNullableFiniteNumber(ownProp(raw, 'storage_gb')),
-    min_price: readFiniteNumberOrZero(ownProp(raw, 'min_price')),
-    max_price: readFiniteNumberOrZero(ownProp(raw, 'max_price')),
-    merchant_count: readFiniteNumberOrZero(ownProp(raw, 'merchant_count')),
+    storage_gb: readPositiveFiniteNumber(ownProp(raw, 'storage_gb')),
+    min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),
+    max_price: readNonNegativeNumber(ownProp(raw, 'max_price')),
+    merchant_count: readNonNegativeNumber(ownProp(raw, 'merchant_count')),
   };
 }
 
@@ -297,11 +482,11 @@ function normalizeCategoryRow(raw: unknown): [string, string] | null {
 function buildCategorySlugMap(rawPairs: unknown): Map<string, string> {
   const byId = new Map<string, string>();
   for (const entry of denseArrayElements(rawPairs)) {
-    if (!Array.isArray(entry)) continue;
-    const rawId = hasOwnIndex(entry, 0) ? entry[0] : undefined;
-    const rawSlug = hasOwnIndex(entry, 1) ? entry[1] : undefined;
-    const id = readNonEmptyString(rawId);
-    const slug = readNonEmptyString(rawSlug);
+    if (!safeIsArray(entry)) continue;
+    const slot0 = readOwnIndex(entry, 0);
+    const slot1 = readOwnIndex(entry, 1);
+    const id = slot0.present ? readNonEmptyString(slot0.value) : null;
+    const slug = slot1.present ? readNonEmptyString(slot1.value) : null;
     if (!id || !slug || isUnsafeObjectKey(id) || isUnsafeObjectKey(slug)) {
       continue;
     }
@@ -311,7 +496,7 @@ function buildCategorySlugMap(rawPairs: unknown): Map<string, string> {
 }
 
 function sanitizeCatalogSlugInput(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
+  if (typeof raw !== 'string' || hasLoneSurrogate(raw)) return '';
   const clean = raw.replace(/\p{Cc}+/gu, '').trim();
   if (!clean || clean.length > 120 || isUnsafeObjectKey(clean)) {
     return '';
@@ -320,6 +505,7 @@ function sanitizeCatalogSlugInput(raw: unknown): string {
 }
 
 function sanitizeCachedItemSlug(slug: unknown): string {
+  if (typeof slug !== 'string' || hasLoneSurrogate(slug)) return '';
   const clean = sanitizeRelationSlug(slug);
   if (
     !clean ||
@@ -332,9 +518,14 @@ function sanitizeCachedItemSlug(slug: unknown): string {
 }
 
 function sanitizeCategoryBasePath(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
+  if (typeof raw !== 'string' || hasLoneSurrogate(raw)) return '';
   const clean = raw.replace(/\p{Cc}+/gu, '').trim();
-  if (!clean || !clean.startsWith('/') || clean.startsWith('//')) {
+  if (
+    !clean ||
+    clean.length > MAX_ID_LENGTH ||
+    !clean.startsWith('/') ||
+    clean.startsWith('//')
+  ) {
     return '';
   }
   if (clean.includes('..') || clean.includes('\\')) {
@@ -371,12 +562,8 @@ function readDepFn<T extends (...args: never[]) => unknown>(
 
 function resolveDeps(deps: unknown): ResolvedItemRouteDeps {
   const record = isPlainRecord(deps) ? deps : null;
-  const hasOwnClient = Boolean(
-    record && Object.prototype.hasOwnProperty.call(record, 'client')
-  );
-  const hasOwnSupabase = Boolean(
-    record && Object.prototype.hasOwnProperty.call(record, 'supabase')
-  );
+  const hasOwnClient = Boolean(record && hasOwnPropSafe(record, 'client'));
+  const hasOwnSupabase = Boolean(record && hasOwnPropSafe(record, 'supabase'));
   const hasCustomClient = hasOwnClient || hasOwnSupabase;
 
   return {
@@ -677,7 +864,7 @@ export async function resolveItemRoute(
     });
     return plan.kind === 'legacy' ? null : plan;
   } catch (err) {
-    if (err instanceof ItemModelUnavailableError) {
+    if (isItemModelUnavailableError(err)) {
       log.warn(
         'item model on but its tables are missing; serving variant pages',
         {
