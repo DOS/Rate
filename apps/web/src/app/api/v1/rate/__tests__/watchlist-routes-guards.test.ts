@@ -379,7 +379,7 @@ async function main() {
       }
     );
 
-    // 7. Watchlist GET & POST with revoked Proxy request (must return 500 cleanly, never throw)
+    // 7. Watchlist GET & POST with revoked Proxy request (must never throw)
     const revokedReq = Proxy.revocable({}, {});
     revokedReq.revoke();
     const getRevokedRes = await watchlistRouteModule.GET(
@@ -388,10 +388,11 @@ async function main() {
     assert.equal(getRevokedRes.status, 500);
     assert.equal(getRevokedRes.headers.get('cache-control'), 'no-store');
 
+    // Hardened readBoundedJsonBody + authenticateRateRequest fail closed with 401
     const postRevokedRes = await watchlistRouteModule.POST(
       revokedReq.proxy as unknown as NextRequest
     );
-    assert.equal(postRevokedRes.status, 500);
+    assert.equal(postRevokedRes.status, 401);
     assert.equal(
       postRevokedRes.headers.get('cache-control'),
       'private, no-store'
