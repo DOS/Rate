@@ -9,6 +9,12 @@ import {
   findings,
   htmlLang,
   internalLinks,
+  normalizeConcurrency,
+  normalizeTimeoutMs,
+  parseBaseUrl,
+  parseBoundedInt,
+  parseCliArgs,
+  parseHttpUrl,
   rawIssues,
   report,
   robotsMeta,
@@ -306,4 +312,303 @@ test('anchorHrefs and rawIssues stay linear on hostile input', () => {
   rawIssues('/'.repeat(200_000));
   rawIssues(`/${'a '.repeat(100_000)}`);
   assert.ok(performance.now() - t0 < 500, 'rawIssues');
+});
+
+test('parseBoundedInt, normalizeTimeoutMs, and normalizeConcurrency reject non-canonical and unsafe numbers', () => {
+  assert.equal(parseBoundedInt('0', 0, 1), 0);
+  assert.equal(parseBoundedInt('1', 0, 1), 1);
+  assert.equal(parseBoundedInt(0, 0, 1), 0);
+  assert.equal(parseBoundedInt('3000', 1, 3000), 3000);
+  for (const bad of [
+    -0,
+    '-0',
+    '-1',
+    -1,
+    '00',
+    '01',
+    '+1',
+    ' 1 ',
+    '1.5',
+    1.5,
+    '1e2',
+    '0x1',
+    '',
+    NaN,
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    '9007199254740993',
+    true,
+    null,
+    undefined,
+    {},
+  ]) {
+    assert.equal(parseBoundedInt(bad, 0, 3000), null, `expected null for ${String(bad)}`);
+  }
+
+  assert.equal(normalizeTimeoutMs(5000), 5000);
+  assert.equal(normalizeTimeoutMs(999_999), 120_000);
+  assert.equal(normalizeTimeoutMs(-0, 1234), 1234);
+  assert.equal(normalizeTimeoutMs(0, 1234), 1234);
+  assert.equal(normalizeTimeoutMs(-5, 1234), 1234);
+  assert.equal(normalizeTimeoutMs(NaN, 1234), 1234);
+  assert.equal(normalizeTimeoutMs(Infinity, 1234), 1234);
+  assert.equal(normalizeTimeoutMs('1000', 1234), 1234);
+
+  assert.equal(normalizeConcurrency(2), 2);
+  assert.equal(normalizeConcurrency(99), 4);
+  assert.equal(normalizeConcurrency(-0, 2), 2);
+  assert.equal(normalizeConcurrency(0, 2), 2);
+  assert.equal(normalizeConcurrency(NaN, 2), 2);
+  assert.equal(normalizeConcurrency(Infinity, 2), 2);
+});
+
+test('parseHttpUrl and parseBaseUrl enforce strict http/https without credentials or control chars', () => {
+  const validHttps = parseBaseUrl('https://rate.vn/deals');
+  assert.equal(validHttps?.origin, O);
+  assert.equal(parseBaseUrl('http://rate.vn'), null);
+  assert.equal(parseHttpUrl('http://localhost:3000/test')?.origin, 'http://localhost:3000');
+
+  for (const bad of [
+    '',
+    null,
+    123,
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    'file:///etc/passwd',
+    'https://user:pass@rate.vn/',
+    'https://user@rate.vn/',
+    'https://rate.vn/\u0000bad',
+    'https://rate.vn/\r\nX-Test: 1',
+    'https://rate.vn/\ud800',
+    'https://rate.vn/\udfff',
+  ]) {
+    assert.equal(parseHttpUrl(bad), null, `parseHttpUrl should reject ${String(bad)}`);
+    assert.equal(parseBaseUrl(bad), null, `parseBaseUrl should reject ${String(bad)}`);
+  }
+});
+
+test('parseCliArgs validates flags, numeric bounds, locales, seeds, and json path', () => {
+  const ok = parseCliArgs([
+    '--base-url',
+    O,
+    '--locales',
+    'vi,en,vi',
+    '--cap',
+    '100',
+    '--depth',
+    '0',
+    '--concurrency',
+    '2',
+    '--timeout',
+    '15',
+    '--seed',
+    '/deals',
+    '--json',
+    'out.json',
+  ]);
+  assert.equal(ok.error, undefined);
+  assert.equal(ok.base.origin, O);
+  assert.deepEqual(ok.locales, ['vi', 'en']);
+  assert.equal(ok.cap, 100);
+  assert.equal(ok.depth, 0);
+  assert.equal(ok.concurrency, 2);
+  assert.equal(ok.timeoutS, 15);
+  assert.deepEqual(ok.seeds, [`${O}/deals`]);
+
+  for (const badArgs of [
+    [],
+    ['--base-url', 'http://rate.vn'],
+    ['--base-url', 'https://u:p@rate.vn'],
+    ['--base-url', 'javascript:alert(1)'],
+    ['--base-url', `${O}/\ud800`],
+    ['--base-url', O, '--cap', '01'],
+    ['--base-url', O, '--cap', '-0'],
+    ['--base-url', O, '--cap', '0'],
+    ['--base-url', O, '--cap', '3001'],
+    ['--base-url', O, '--depth', '00'],
+    ['--base-url', O, '--depth', '2'],
+    ['--base-url', O, '--concurrency', '01'],
+    ['--base-url', O, '--concurrency', '5'],
+    ['--base-url', O, '--timeout', '0'],
+    ['--base-url', O, '--timeout', '121'],
+    ['--base-url', O, '--locales', 'fr'],
+    ['--base-url', O, '--locales', 'vi\u0000'],
+    ['--base-url', O, '--seed', 'https://other.example/x'],
+    ['--base-url', O, '--seed', 'https://u:p@rate.vn/x'],
+    ['--base-url', O, '--seed', '/bad\u0007path'],
+    ['--base-url', O, '--seed', '/bad\ud800path'],
+    ['--base-url', O, '--json', ''],
+    ['--base-url', O, '--json', 'out\u0000.json'],
+  ]) {
+    const parsed = parseCliArgs(badArgs);
+    assert.ok(typeof parsed.error === 'string' && parsed.error.length > 0);
+  }
+});
+
+test('HTML and XML parsers strip or reject lone surrogates, control chars, and double-escaped entities', () => {
+  const html = [
+    '<a href="/clean?a=1&amp;lt=2">1</a>',
+    '<a href="/double-enc?x=&#x26;lt;">2</a>',
+    '<a href="/nul\u0000bad">3</a>',
+    '<a href="/surr\ud800bad">4</a>',
+    '<a href="/entity-surr&#xd800;bad">5</a>',
+    '<a href="/entity-oob&#x110000;bad">6</a>',
+    '<a href="https://user:pass@rate.vn/secret">7</a>',
+    '<a href="data:text/html,hi">8</a>',
+  ].join('');
+  assert.deepEqual(anchorHrefs(html), [
+    '/clean?a=1&lt=2',
+    '/double-enc?x=&lt;',
+    'https://user:pass@rate.vn/secret',
+    'data:text/html,hi',
+  ]);
+  assert.deepEqual(
+    internalLinks(html, `${O}/`).map((l) => l.url),
+    [`${O}/clean?a=1&lt=2`, `${O}/double-enc?x=&lt;`]
+  );
+  assert.deepEqual(internalLinks(html, 'javascript:alert(1)'), []);
+  assert.deepEqual(internalLinks(html, 'https://u:p@rate.vn/'), []);
+  assert.deepEqual(anchorHrefs(null), []);
+
+  assert.equal(htmlLang('<html lang="VI\u0000\ud800">'), 'vi');
+  assert.equal(htmlLang(123), null);
+  assert.equal(
+    robotsMeta('<meta name="robots" content="noindex\u0007\ud800&#x110000;">'),
+    'noindex'
+  );
+  assert.equal(robotsMeta(null), null);
+
+  const xml = [
+    `<url><loc>${O}/smartphones/good</loc></url>`,
+    `<url><loc>${O}/hotels/bad\ud800</loc></url>`,
+    `<url><loc>${O}/banks/bad&#xd800;</loc></url>`,
+    '<url><loc>https://u:p@rate.vn/laptops/cred</loc></url>',
+    '<url><loc>javascript:alert(1)</loc></url>',
+  ].join('');
+  const seedSet = new Set(defaultSeeds(xml, O));
+  assert.equal(seedSet.has(`${O}/smartphones/good`), true);
+  assert.equal(seedSet.has(`${O}/hotels/bad\ud800`), false);
+  assert.equal(seedSet.has('https://u:p@rate.vn/laptops/cred'), false);
+  assert.deepEqual(defaultSeeds(xml, 'https://u:p@rate.vn'), []);
+});
+
+test('fetchChain rejects unsafe URLs, locales, redirects, malformed responses, and throwing errors', async () => {
+  const badUrl = await fetchChain('javascript:alert(1)', 'vi', { timeoutMs: 1000 });
+  assert.equal(badUrl.error, 'invalid url');
+
+  const credUrl = await fetchChain('https://u:p@rate.vn/a', 'vi', { timeoutMs: 1000 });
+  assert.equal(credUrl.error, 'invalid url');
+
+  const badLocale = await fetchChain(`${O}/a`, 'vi\r\nX-Inject: 1', { timeoutMs: 1000 });
+  assert.equal(badLocale.error, 'invalid locale');
+
+  const jsRedirect = await fetchChain(`${O}/a`, 'vi', {
+    timeoutMs: 1000,
+    fetchImpl: async () => res(302, { headers: { location: 'javascript:alert(1)' } }),
+  });
+  assert.equal(jsRedirect.offOrigin, true);
+
+  const credRedirect = await fetchChain(`${O}/a`, 'vi', {
+    timeoutMs: 1000,
+    fetchImpl: async () => res(302, { headers: { location: 'https://u:p@rate.vn/b' } }),
+  });
+  assert.equal(credRedirect.offOrigin, true);
+
+  const ctrlRedirect = await fetchChain(`${O}/a`, 'vi', {
+    timeoutMs: 1000,
+    fetchImpl: async () => ({
+      status: 302,
+      headers: { get: (k) => (k === 'location' ? '/next\u0000bad' : null) },
+      body: null,
+    }),
+  });
+  assert.equal(ctrlRedirect.error, 'invalid redirect location');
+
+  const nullRes = await fetchChain(`${O}/a`, 'vi', {
+    timeoutMs: 1000,
+    fetchImpl: async () => null,
+  });
+  assert.equal(nullRes.error, 'invalid response');
+
+  const { proxy: revokedRes, revoke: revokeRes } = Proxy.revocable({}, {});
+  revokeRes();
+  const revokedOutcome = await fetchChain(`${O}/a`, 'vi', {
+    timeoutMs: 1000,
+    fetchImpl: async () => revokedRes,
+  });
+  assert.equal(revokedOutcome.status, 0);
+
+  const throwingErr = Object.defineProperty({}, 'message', {
+    get() {
+      throw new Error('getter boom');
+    },
+  });
+  const errOutcome = await fetchChain(`${O}/a`, 'vi', {
+    timeoutMs: 1000,
+    fetchImpl: async () => {
+      throw throwingErr;
+    },
+  });
+  assert.equal(errOutcome.error, 'error');
+});
+
+test('findings, failing, report, and crawl resist revoked proxies, throwing getters, and prototype keys', async () => {
+  const { proxy: revokedObj, revoke } = Proxy.revocable({}, {});
+  revoke();
+
+  assert.equal(failing(revokedObj), false);
+  assert.equal(failing(null), false);
+  assert.equal(failing(Object.create({ http: [{}] })), false);
+
+  const throwingEdge = Object.defineProperty({}, 'raw', {
+    enumerable: true,
+    get() {
+      throw new Error('boom');
+    },
+  });
+  const f = findings([revokedObj, throwingEdge, null, edge({ raw: '/__proto__', url: `${O}/__proto__` })], revokedObj);
+  assert.equal(failing(f), false);
+
+  const out = report(
+    {
+      http: [
+        {
+          source: `${O}/\u0000src\ud800`,
+          raw: '/raw\u0007\udfff',
+          locale: 'vi\n',
+          detail: '500\r\nInjected\ud800',
+        },
+      ],
+    },
+    { pages: -0, links: NaN, targets: Infinity }
+  );
+  assert.equal(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uD800-\uDFFF]/.test(out), false);
+  assert.match(out, /^0 pages read, 0 links, 0 \(locale, URL\) checks/);
+
+  const badCrawl = await crawl(revokedObj);
+  assert.equal(badCrawl.results.size, 0);
+  const badCap = await crawl({ seeds: [`${O}/`], locales: ['vi'], cap: -0, depth: 0, concurrency: 1 });
+  assert.equal(badCap.results.size, 0);
+});
+
+test('sanitizeText truncation does not split UTF-16 surrogate pairs at maxLen', () => {
+  const boundaryRobots = robotsMeta(
+    `<meta name="robots" content="${'a'.repeat(499)}\uD83D\uDE00">`
+  );
+  assert.equal(boundaryRobots, 'a'.repeat(499));
+  const boundaryReport = report(
+    {
+      http: [
+        {
+          source: `${O}/`,
+          raw: '/x',
+          locale: 'vi',
+          detail: `${'b'.repeat(511)}\uD83D\uDE00`,
+        },
+      ],
+    },
+    { pages: 1, links: 1, targets: 1 }
+  );
+  assert.equal(boundaryReport.isWellFormed(), true);
 });
