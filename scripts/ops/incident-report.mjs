@@ -24,21 +24,169 @@ import {
 /** Job conclusions that open or extend an incident. */
 const FAILED = new Set(['failure', 'timed_out', 'cancelled']);
 const MARKER = /<!-- incident-pending: (.*?) -->/g;
+const MAX_BODY_CHARS = 65_536;
+const MAX_MARKER_CHARS = 8_192;
+const MAX_PENDING_JOBS = 100;
+const MAX_JOBS = 200;
+const MAX_JOB_NAME_CHARS = 120;
+const MAX_FIELD_CHARS = 120;
+const MAX_URL_CHARS = 512;
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+const MULTILINE_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+const DASH_RE = /[\u2013\u2014]/g;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripLoneSurrogates(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1];
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function isPlainObject(value) {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeOwnGet(obj, key) {
+  if (FORBIDDEN_KEYS.has(key)) return undefined;
+  if (!isPlainObject(obj)) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArrayLength(arr) {
+  try {
+    if (!Array.isArray(arr)) return -1;
+    const len = arr.length;
+    return Number.isInteger(len) && len >= 0 ? len : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function safeArrayOwnGet(arr, index) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return { exists: false, value: undefined };
+    }
+    return { exists: true, value: arr[index] };
+  } catch {
+    return { exists: false, value: undefined };
+  }
+}
+
+function toPrimitiveString(value) {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return '';
+}
+
+function sanitizeInline(value, maxLen = MAX_FIELD_CHARS) {
+  const raw = toPrimitiveString(value);
+  if (!raw) return '';
+  const firstLine = raw.split(/\r\n|\r|\n/, 1)[0];
+  return stripLoneSurrogates(firstLine)
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
+    .replace(DASH_RE, '-')
+    .slice(0, maxLen);
+}
+
+function sanitizeMultiline(value, maxLen = MAX_BODY_CHARS) {
+  if (typeof value !== 'string' || !value) return '';
+  return stripLoneSurrogates(value)
+    .replace(/\r\n|\r/g, '\n')
+    .replace(MULTILINE_CONTROL_CHAR_RE, '')
+    .replace(DASH_RE, '-')
+    .slice(0, maxLen);
+}
+
+function sanitizeRunUrl(value) {
+  const raw = sanitizeInline(value, MAX_URL_CHARS).trim();
+  if (!raw || /\s/.test(raw)) return 'unknown';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return 'unknown';
+    }
+    return parsed.href;
+  } catch {
+    return 'unknown';
+  }
+}
+
+function normalizeJobs(jobs) {
+  const len = Math.min(safeArrayLength(jobs), MAX_JOBS);
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(jobs, i);
+    if (!entry.exists) continue;
+    const rawName = safeOwnGet(entry.value, 'name');
+    if (typeof rawName !== 'string') continue;
+    const name = sanitizeInline(rawName, MAX_JOB_NAME_CHARS);
+    if (!name) continue;
+    const rawConclusion = safeOwnGet(entry.value, 'conclusion');
+    const conclusion =
+      typeof rawConclusion === 'string' ? sanitizeInline(rawConclusion, 40) : '';
+    out.push({ name, conclusion });
+  }
+  return out;
+}
+
+function normalizeStringList(items, maxItems = MAX_PENDING_JOBS) {
+  const len = Math.min(safeArrayLength(items), maxItems);
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(items, i);
+    if (!entry.exists || typeof entry.value !== 'string') continue;
+    const clean = sanitizeInline(entry.value, MAX_JOB_NAME_CHARS);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
 
 /**
  * The job names still waiting to recover, or null when unknown: then every
  * job must succeed before the incident closes.
  */
 export function readPending(body) {
+  if (typeof body !== 'string' || !body) return null;
+  const bounded =
+    body.length > MAX_BODY_CHARS ? body.slice(-MAX_BODY_CHARS) : body;
   // The script appends its marker last: an earlier one may be quoted from a
   // commit title.
-  const match = [...(body ?? '').matchAll(MARKER)].at(-1);
-  if (!match) return null;
+  const match = [...bounded.matchAll(MARKER)].at(-1);
+  if (!match || match[1].length > MAX_MARKER_CHARS) return null;
   try {
     const names = JSON.parse(match[1]);
-    if (!Array.isArray(names)) return null;
-    if (!names.every((n) => typeof n === 'string')) return null;
-    return names;
+    if (!Array.isArray(names) || names.length > MAX_PENDING_JOBS) return null;
+    if (!names.every((n) => typeof n === 'string' && n.length <= MAX_JOB_NAME_CHARS)) {
+      return null;
+    }
+    return names.map((n) => sanitizeInline(n, MAX_JOB_NAME_CHARS)).filter(Boolean);
   } catch {
     return null;
   }
@@ -46,26 +194,37 @@ export function readPending(body) {
 
 /** The body with its marker set to `pending` (null keeps it unknown). */
 export function writePending(body, pending) {
-  const rest = (body ?? '').replaceAll(MARKER, '').trimEnd();
+  const safeBody = sanitizeMultiline(body, MAX_BODY_CHARS);
+  const rest = safeBody.replaceAll(MARKER, '').trimEnd();
   if (pending === null) return rest;
+  const cleanPending = normalizeStringList(pending, MAX_PENDING_JOBS);
   // `--` cannot appear inside an HTML comment: - keeps the JSON equal.
-  const json = JSON.stringify(pending).replaceAll('-', '\\u002d');
+  const json = JSON.stringify(cleanPending).replaceAll('-', '\\u002d');
   return `${rest}\n\n<!-- incident-pending: ${json} -->`;
 }
 
 export const failingJobs = (jobs) =>
-  jobs.filter((j) => FAILED.has(j.conclusion)).map((j) => j.name);
+  normalizeJobs(jobs)
+    .filter((j) => FAILED.has(j.conclusion))
+    .map((j) => j.name);
 
 /** Events can arrive out of order: only the branch head's run counts. */
-export const isCurrentHead = (sha, headSha) => sha === headSha;
+export const isCurrentHead = (sha, headSha) =>
+  typeof sha === 'string' &&
+  typeof headSha === 'string' &&
+  sha.length > 0 &&
+  sha === headSha;
 
-const describe = (jobs, names) =>
-  names
+const describe = (jobs, names) => {
+  const safeJobs = normalizeJobs(jobs);
+  const safeNames = normalizeStringList(names, MAX_PENDING_JOBS);
+  return safeNames
     .map((name) => {
-      const job = jobs.find((j) => j.name === name);
+      const job = safeJobs.find((j) => j.name === name);
       return `${name} (${job?.conclusion || 'not run'})`;
     })
     .join(', ');
+};
 
 /**
  * What to do with one run. `open` is the open incident `{ number, body }` or
@@ -74,7 +233,12 @@ const describe = (jobs, names) =>
  * unverified (passed, but a pending job did not succeed), plus `pending` (the
  * new marker), `failing` and `unverified` job names.
  */
-export function decide({ conclusion, jobs, open }) {
+export function decide(input) {
+  const conclusion = sanitizeInline(safeOwnGet(input, 'conclusion'), 40);
+  const jobs = normalizeJobs(safeOwnGet(input, 'jobs'));
+  const rawOpen = safeOwnGet(input, 'open');
+  const open = isPlainObject(rawOpen) ? rawOpen : null;
+
   // Matrix jobs can share a name: it succeeded only if each of them did.
   const succeeded = new Set(
     jobs
@@ -84,7 +248,7 @@ export function decide({ conclusion, jobs, open }) {
         jobs.every((j) => j.name !== name || j.conclusion === 'success')
       )
   );
-  const before = open ? readPending(open.body) : [];
+  const before = open ? readPending(safeOwnGet(open, 'body')) : [];
 
   if (conclusion === 'success') {
     if (!open) return { action: 'none' };
@@ -116,47 +280,73 @@ export function decide({ conclusion, jobs, open }) {
   let pending = open ? before : failing.length > 0 ? [] : null;
   if (pending !== null) {
     const still = pending.filter((name) => !succeeded.has(name));
-    pending = [...new Set([...still, ...failing])];
+    pending = [...new Set([...still, ...failing])].slice(0, MAX_PENDING_JOBS);
   }
   return { action: open ? 'update' : 'create', pending, failing };
 }
 
 /** Untrusted text as inline code, so its @mentions and #refs do nothing. */
 export const codeSpan = (text) =>
-  `\`${String(text ?? '')
-    .split('\n')[0]
-    .slice(0, 120)
-    .replaceAll('`', '')}\``;
+  `\`${sanitizeInline(text, 120).replaceAll('`', '')}\``;
 
 export function failureBody(run, failing) {
+  const workflow = sanitizeInline(safeOwnGet(run, 'workflow'), 120) || 'unknown';
+  const conclusion = sanitizeInline(safeOwnGet(run, 'conclusion'), 40) || 'unknown';
+  const branch =
+    sanitizeInline(safeOwnGet(run, 'branch'), 120).replaceAll('`', '') || 'unknown';
+  const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
+  const sha =
+    sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
+    'unknown';
+  const commitTitle = safeOwnGet(run, 'commitTitle');
+  const safeFailing = normalizeStringList(failing, MAX_PENDING_JOBS);
+
   return [
-    `**${run.workflow}** ${run.conclusion} on \`${run.branch}\`.`,
+    `**${workflow}** ${conclusion} on \`${branch}\`.`,
     '',
-    `- Run: ${run.url}`,
-    `- Commit: \`${run.sha.slice(0, 8)}\` ${codeSpan(run.commitTitle)}`,
-    `- Failing jobs: ${failing.join(', ') || 'unknown'}`,
+    `- Run: ${url}`,
+    `- Commit: \`${sha}\` ${codeSpan(commitTitle)}`,
+    `- Failing jobs: ${safeFailing.join(', ') || 'unknown'}`,
     '',
-    `Agents: this is the first priority (AGENTS.md). Claim it, find the breaking change, fix forward. The issue closes itself when every failing job passes on \`${run.branch}\` again.`,
+    `Agents: this is the first priority (AGENTS.md). Claim it, find the breaking change, fix forward. The issue closes itself when every failing job passes on \`${branch}\` again.`,
   ].join('\n');
 }
 
 export function recoveredBody(run) {
-  return `Recovered: ${run.url} passed on \`${run.sha.slice(0, 8)}\` (${codeSpan(run.commitTitle)}).`;
+  const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
+  const sha =
+    sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
+    'unknown';
+  const commitTitle = safeOwnGet(run, 'commitTitle');
+  return `Recovered: ${url} passed on \`${sha}\` (${codeSpan(commitTitle)}).`;
 }
 
 export function unverifiedBody(run, jobs, decision) {
-  const head = `${run.url} passed on \`${run.sha.slice(0, 8)}\` (${codeSpan(run.commitTitle)}), but it does not prove recovery`;
-  if (decision.pending === null) {
-    const which = decision.unverified.length
-      ? `: ${describe(jobs, decision.unverified)} did not succeed`
+  const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
+  const sha =
+    sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
+    'unknown';
+  const commitTitle = safeOwnGet(run, 'commitTitle');
+  const pending = safeOwnGet(decision, 'pending');
+  const unverified = normalizeStringList(
+    safeOwnGet(decision, 'unverified'),
+    MAX_PENDING_JOBS
+  );
+  const head = `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
+  if (pending === null) {
+    const which = unverified.length
+      ? `: ${describe(jobs, unverified)} did not succeed`
       : ': the run listed no jobs';
     return `${head}${which}. This incident does not record which jobs failed, so it stays open until a run in which every job succeeds.`;
   }
-  return `${head}: ${describe(jobs, decision.unverified)} did not succeed in it. The incident stays open until each of them concludes \`success\`.`;
+  return `${head}: ${describe(jobs, unverified)} did not succeed in it. The incident stays open until each of them concludes \`success\`.`;
 }
 
-const incidentTitle = (run) =>
-  `incident: ${run.workflow} failing on ${run.branch}`;
+export const incidentTitle = (run) => {
+  const workflow = sanitizeInline(safeOwnGet(run, 'workflow'), 120) || 'unknown';
+  const branch = sanitizeInline(safeOwnGet(run, 'branch'), 120) || 'unknown';
+  return `incident: ${workflow} failing on ${branch}`;
+};
 
 function main() {
   const env = process.env;

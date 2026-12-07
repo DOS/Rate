@@ -24,17 +24,179 @@ import { parseArgs } from 'node:util';
 import { fail, isMain } from './lib.mjs';
 
 export const MAX_CONCURRENCY = 4;
+export const MAX_TIMEOUT_S = 120;
+export const MAX_TIMEOUT_MS = MAX_TIMEOUT_S * 1000;
+export const MAX_SITEMAP_URLS = 5000;
 const DEFAULT_TIMEOUT_S = 30;
+const MAX_XML_CHARS = 5_000_000;
+const MAX_HEADER_CHARS = 200;
 const USER_AGENT = 'rate-warm-sitemap (+https://github.com/DOS/Rate)';
 // X-Vercel-Cache values of a page served from the cache.
 const CACHED = /^(HIT|STALE|PRERENDER|REVALIDATED)$/i;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+
+function hasLoneSurrogate(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1];
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += str[i];
+    }
+  }
+  return out;
+}
+
+function hasControlOrLoneSurrogate(str) {
+  return CONTROL_CHAR_RE.test(str) || hasLoneSurrogate(str);
+}
+
+function sanitizeText(value, maxLen = MAX_HEADER_CHARS) {
+  if (typeof value !== 'string') return '';
+  return stripLoneSurrogates(value)
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
+    .slice(0, maxLen);
+}
+
+function isObjectLike(value) {
+  try {
+    return value !== null && typeof value === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function safeOwnGet(obj, key) {
+  if (!isObjectLike(obj)) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeArrayLength(arr) {
+  try {
+    if (!Array.isArray(arr)) return -1;
+    const len = arr.length;
+    return Number.isInteger(len) && len >= 0 ? len : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function safeArrayOwnGet(arr, index) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return { exists: false, value: undefined };
+    }
+    return { exists: true, value: arr[index] };
+  } catch {
+    return { exists: false, value: undefined };
+  }
+}
+
+/** Parses a strict positive integer in [min, max]; returns null if invalid. */
+export function parseBoundedInt(raw, min, max) {
+  if (typeof raw === 'string') {
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n < min || n > max) return null;
+    return n;
+  }
+  if (typeof raw === 'number') {
+    if (
+      !Number.isSafeInteger(raw) ||
+      Object.is(raw, -0) ||
+      raw < min ||
+      raw > max
+    ) {
+      return null;
+    }
+    return raw;
+  }
+  return null;
+}
+
+/** Bounds a numeric timeout in milliseconds to [1, MAX_TIMEOUT_MS]. */
+export function normalizeTimeoutMs(raw, fallback = DEFAULT_TIMEOUT_S * 1000) {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isFinite(raw) ||
+    Object.is(raw, -0) ||
+    raw <= 0
+  ) {
+    return fallback;
+  }
+  const floored = Math.floor(raw);
+  if (floored < 1) return fallback;
+  return Math.min(floored, MAX_TIMEOUT_MS);
+}
+
+/** Bounds concurrency to [1, MAX_CONCURRENCY]. */
+export function normalizeConcurrency(raw, fallback = 1) {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isFinite(raw) ||
+    Object.is(raw, -0) ||
+    raw < 1
+  ) {
+    return fallback;
+  }
+  return Math.min(Math.floor(raw), MAX_CONCURRENCY);
+}
+
+/** Validates --base-url: https (or http on a local host), no credentials or control chars. */
+export function parseBaseUrl(raw) {
+  if (typeof raw !== 'string' || !raw || hasControlOrLoneSurrogate(raw)) {
+    return null;
+  }
+  let base;
+  try {
+    base = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (base.username || base.password) return null;
+  const local = LOCAL_HOSTS.has(base.hostname);
+  if (base.protocol !== 'https:' && !(local && base.protocol === 'http:')) {
+    return null;
+  }
+  return base;
+}
+
+const decodeCodePoint = (cp) => {
+  if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return '\u0000';
+  if (cp >= 0xd800 && cp <= 0xdfff) return '\u0000';
+  return String.fromCodePoint(cp);
+};
 
 const decodeEntities = (s) =>
   s
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) =>
-      String.fromCodePoint(parseInt(h, 16))
-    )
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => decodeCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => decodeCodePoint(Number(d)))
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, '<')
@@ -42,23 +204,52 @@ const decodeEntities = (s) =>
     .replace(/&amp;/g, '&');
 
 /** Whether the XML is a sitemap index (its <loc>s are other sitemaps, not pages). */
-export const isSitemapIndex = (xml) => /<sitemapindex[\s>]/i.test(xml);
+export const isSitemapIndex = (xml) => {
+  if (typeof xml !== 'string' || !xml) return false;
+  const sample = xml.length > MAX_XML_CHARS ? xml.slice(0, MAX_XML_CHARS) : xml;
+  return /<sitemapindex[\s>]/i.test(sample);
+};
 
 /** The sitemap's page URLs on `baseUrl`'s origin, without query strings, deduplicated. */
-export function sitemapUrls(xml, baseUrl) {
-  const origin = new URL(baseUrl).origin;
+export function sitemapUrls(xml, baseUrl, options) {
+  if (typeof xml !== 'string' || !xml) return [];
+  const base = parseBaseUrl(baseUrl);
+  if (!base) return [];
+  const rawMax = safeOwnGet(options, 'maxUrls');
+  const maxUrls =
+    rawMax === undefined
+      ? MAX_SITEMAP_URLS
+      : (parseBoundedInt(rawMax, 1, MAX_SITEMAP_URLS) ?? MAX_SITEMAP_URLS);
+  const safeXml = xml.length > MAX_XML_CHARS ? xml.slice(0, MAX_XML_CHARS) : xml;
+  const local = LOCAL_HOSTS.has(base.hostname);
   const urls = new Set();
-  for (const m of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
+  for (const m of safeXml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
+    const rawLoc = m[1];
+    if (!rawLoc || hasControlOrLoneSurrogate(rawLoc)) continue;
+    const decoded = decodeEntities(rawLoc);
+    if (!decoded || hasControlOrLoneSurrogate(decoded)) continue;
     let url;
     try {
-      url = new URL(decodeEntities(m[1]));
+      url = new URL(decoded);
     } catch {
       continue;
     }
-    if (url.origin !== origin || url.search || url.username || url.password)
+    if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
       continue;
+    }
+    if (
+      url.protocol !== base.protocol ||
+      url.origin !== base.origin ||
+      url.search ||
+      url.username ||
+      url.password
+    ) {
+      continue;
+    }
     url.hash = '';
+    if (hasControlOrLoneSurrogate(url.href)) continue;
     urls.add(url.href);
+    if (urls.size >= maxUrls) break;
   }
   return [...urls];
 }
@@ -69,29 +260,54 @@ export function sitemapUrls(xml, baseUrl) {
  * a timeout or a network error, the retry succeeded), 'error' otherwise.
  */
 export function classify(attempts) {
-  const okStatus = (a) => a.status >= 200 && a.status < 400;
-  const [first, second] = attempts;
+  const len = safeArrayLength(attempts);
+  if (len <= 0) return 'error';
+  const okStatus = (a) => {
+    const status = safeOwnGet(a, 'status');
+    return typeof status === 'number' && Number.isFinite(status) && status >= 200 && status < 400;
+  };
+  const firstEntry = safeArrayOwnGet(attempts, 0);
+  const secondEntry = len > 1 ? safeArrayOwnGet(attempts, 1) : { exists: false, value: undefined };
+  const first = firstEntry.exists ? firstEntry.value : undefined;
+  const second = secondEntry.exists ? secondEntry.value : undefined;
   if (first && okStatus(first)) return 'ok';
-  if (first && first.status >= 400 && first.status < 500) return 'error';
+  const firstStatus = safeOwnGet(first, 'status');
+  if (
+    typeof firstStatus === 'number' &&
+    Number.isFinite(firstStatus) &&
+    firstStatus >= 400 &&
+    firstStatus < 500
+  ) {
+    return 'error';
+  }
   return second && okStatus(second) ? 'cold' : 'error';
 }
 
 /** Should a first attempt be retried: a timeout, a network error or a 5xx. */
-export const retryable = (attempt) =>
-  Boolean(attempt.error) || attempt.status >= 500;
+export const retryable = (attempt) => {
+  const error = safeOwnGet(attempt, 'error');
+  if (error) return true;
+  const status = safeOwnGet(attempt, 'status');
+  return typeof status === 'number' && Number.isFinite(status) && status >= 500;
+};
 
 /** Runs `fn` over `items`, at most `limit` at a time, keeping the input order. */
 export async function mapPool(items, limit, fn) {
-  const results = new Array(items.length);
+  const len = safeArrayLength(items);
+  if (len <= 0 || typeof fn !== 'function') return [];
+  const boundedLimit = normalizeConcurrency(limit, 1);
+  const results = new Array(len);
   let next = 0;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < len) {
       const i = next++;
-      results[i] = await fn(items[i], i);
+      const entry = safeArrayOwnGet(items, i);
+      if (!entry.exists) continue;
+      results[i] = await fn(entry.value, i);
     }
   };
   await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, worker)
+    Array.from({ length: Math.min(boundedLimit, len) }, worker)
   );
   return results;
 }
@@ -100,15 +316,18 @@ export async function mapPool(items, limit, fn) {
  * One GET: status, X-Vercel-Cache, x-vercel-mitigated and time to first byte
  * (and the body when `keepBody`), or the error. Redirects are not followed.
  */
-export async function getOnce(
-  url,
-  {
-    timeoutMs,
-    fetchImpl = fetch,
-    now = () => performance.now(),
-    keepBody = false,
+export async function getOnce(url, opts) {
+  const timeoutMs = normalizeTimeoutMs(safeOwnGet(opts, 'timeoutMs'));
+  const rawFetch = safeOwnGet(opts, 'fetchImpl');
+  const fetchImpl = typeof rawFetch === 'function' ? rawFetch : fetch;
+  const rawNow = safeOwnGet(opts, 'now');
+  const now = typeof rawNow === 'function' ? rawNow : () => performance.now();
+  const keepBody = Boolean(safeOwnGet(opts, 'keepBody'));
+
+  if (typeof url !== 'string' || !parseBaseUrl(url)) {
+    return { error: 'invalid url' };
   }
-) {
+
   const start = now();
   try {
     const res = await fetchImpl(url, {
@@ -118,23 +337,43 @@ export async function getOnce(
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const ttfbMs = Math.round(now() - start);
+    const rawElapsed = now() - start;
+    const ttfbMs = Number.isFinite(rawElapsed) && rawElapsed >= 0
+      ? Math.round(rawElapsed)
+      : 0;
     // Read the body so the render completes and is cached.
     const body = keepBody
       ? await res.text()
       : (await res.arrayBuffer(), undefined);
-    const mitigated = res.headers.get('x-vercel-mitigated');
+    const getHeader = (name) => {
+      try {
+        const val = res?.headers?.get?.(name);
+        return typeof val === 'string' ? sanitizeText(val) : null;
+      } catch {
+        return null;
+      }
+    };
+    const mitigated = getHeader('x-vercel-mitigated');
+    const cache = getHeader('x-vercel-cache');
     return {
-      status: res.status,
-      cache: res.headers.get('x-vercel-cache') ?? '-',
+      status: typeof res?.status === 'number' ? res.status : 0,
+      cache: cache || '-',
       ttfbMs,
       ...(mitigated ? { mitigated } : {}),
       ...(keepBody ? { body } : {}),
     };
   } catch (err) {
+    let name = '';
+    let message = '';
+    try {
+      name = typeof err?.name === 'string' ? err.name : '';
+      message =
+        typeof err?.message === 'string' ? err.message : String(err ?? 'error');
+    } catch {
+      message = 'error';
+    }
     return {
-      error:
-        err?.name === 'TimeoutError' ? 'timeout' : String(err?.message ?? err),
+      error: name === 'TimeoutError' ? 'timeout' : sanitizeText(message) || 'error',
     };
   }
 }
@@ -146,49 +385,114 @@ export async function warmUrl(url, opts) {
   return { url, attempts, outcome: classify(attempts) };
 }
 
-const describe = (a) =>
-  a.error
-    ? a.error
-    : `${a.status} ${a.cache} ${a.ttfbMs} ms${a.mitigated ? ` (x-vercel-mitigated: ${a.mitigated})` : ''}`;
+const describe = (a) => {
+  const error = safeOwnGet(a, 'error');
+  if (error) return sanitizeText(String(error)) || 'error';
+  const status = safeOwnGet(a, 'status') ?? 0;
+  const cache = sanitizeText(String(safeOwnGet(a, 'cache') ?? '-')) || '-';
+  const ttfbMs = safeOwnGet(a, 'ttfbMs') ?? 0;
+  const mitigated = safeOwnGet(a, 'mitigated');
+  const mitigatedPart =
+    typeof mitigated === 'string' && mitigated
+      ? ` (x-vercel-mitigated: ${sanitizeText(mitigated)})`
+      : '';
+  return `${status} ${cache} ${ttfbMs} ms${mitigatedPart}`;
+};
 
 /** One printed line per URL. */
-export const formatResult = (r) =>
-  `${r.outcome.padEnd(5)} ${r.attempts.map(describe).join(' -> ')}  ${r.url}`;
+export const formatResult = (r) => {
+  const rawOutcome = safeOwnGet(r, 'outcome');
+  const outcome =
+    rawOutcome === 'ok' || rawOutcome === 'cold' || rawOutcome === 'error'
+      ? rawOutcome
+      : 'error';
+  const rawAttempts = safeOwnGet(r, 'attempts');
+  const len = safeArrayLength(rawAttempts);
+  const parts = [];
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(rawAttempts, i);
+    if (entry.exists) parts.push(describe(entry.value));
+  }
+  const url = sanitizeText(String(safeOwnGet(r, 'url') ?? ''), 512);
+  return `${outcome.padEnd(5)} ${parts.join(' -> ')}  ${url}`;
+};
 
 /** Counts per outcome. */
 export function summarize(results) {
   const count = { ok: 0, cold: 0, error: 0 };
-  for (const r of results) count[r.outcome] += 1;
+  const len = safeArrayLength(results);
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(results, i);
+    if (!entry.exists) continue;
+    const outcome = safeOwnGet(entry.value, 'outcome');
+    if (outcome === 'ok' || outcome === 'cold' || outcome === 'error') {
+      count[outcome] += 1;
+    }
+  }
   return count;
 }
 
 /** A check that failed: an error, or a 4xx/5xx whatever its cache header. */
-const checkFailed = (c) =>
-  Boolean(c.error) || !(c.status >= 200 && c.status < 400);
+const checkFailed = (c) => {
+  if (safeOwnGet(c, 'error')) return true;
+  const status = safeOwnGet(c, 'status');
+  return !(
+    typeof status === 'number' &&
+    Number.isFinite(status) &&
+    status >= 200 &&
+    status < 400
+  );
+};
 
 /** The URLs a check pass found failing (they make the run exit 1). */
-export const checkErrors = (checks) =>
-  checks.filter(checkFailed).map((c) => c.url);
+export const checkErrors = (checks) => {
+  const len = safeArrayLength(checks);
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(checks, i);
+    if (!entry.exists) continue;
+    if (!checkFailed(entry.value)) continue;
+    const url = safeOwnGet(entry.value, 'url');
+    if (typeof url === 'string') out.push(url);
+  }
+  return out;
+};
 
 /** The URLs a check pass found answering but not served from the cache yet. */
-export const notCached = (checks) =>
-  checks
-    .filter((c) => !checkFailed(c) && !CACHED.test(c.cache))
-    .map((c) => c.url);
+export const notCached = (checks) => {
+  const len = safeArrayLength(checks);
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(checks, i);
+    if (!entry.exists) continue;
+    if (checkFailed(entry.value)) continue;
+    const cache = safeOwnGet(entry.value, 'cache');
+    if (typeof cache === 'string' && CACHED.test(cache)) continue;
+    const url = safeOwnGet(entry.value, 'url');
+    if (typeof url === 'string') out.push(url);
+  }
+  return out;
+};
 
 /**
  * The sitemap's XML, read with the same single retry as a page; an error
  * message instead when it cannot be read.
  */
 export async function readSitemap(url, opts) {
-  const { attempts, outcome } = await warmUrl(url, { ...opts, keepBody: true });
+  const safeOpts = {
+    timeoutMs: normalizeTimeoutMs(safeOwnGet(opts, 'timeoutMs')),
+    fetchImpl: safeOwnGet(opts, 'fetchImpl'),
+    now: safeOwnGet(opts, 'now'),
+    keepBody: true,
+  };
+  const { attempts, outcome } = await warmUrl(url, safeOpts);
   const last = attempts[attempts.length - 1];
-  if (outcome === 'error' || last.status !== 200) {
+  if (outcome === 'error' || safeOwnGet(last, 'status') !== 200) {
     return {
       error: `cannot read ${url}: ${attempts.map(describe).join(' -> ')}`,
     };
   }
-  return { xml: last.body };
+  return { xml: typeof last.body === 'string' ? last.body : '' };
 }
 
 function usage(message) {
@@ -215,27 +519,19 @@ async function main() {
   }
   if (!values['base-url'])
     usage('--base-url is required (the host is never assumed)');
-  let base;
-  try {
-    base = new URL(values['base-url']);
-  } catch {
-    usage(`--base-url is not a URL: ${values['base-url']}`);
+  const base = parseBaseUrl(values['base-url']);
+  if (!base) {
+    usage(
+      `--base-url must be a valid https URL (or a local http host) without credentials: ${sanitizeText(values['base-url'])}`
+    );
   }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
-  if (base.protocol !== 'https:' && !local) {
-    usage('--base-url must be https (or a local host)');
-  }
-  const concurrency = Number(values.concurrency);
-  if (
-    !Number.isInteger(concurrency) ||
-    concurrency < 1 ||
-    concurrency > MAX_CONCURRENCY
-  ) {
+  const concurrency = parseBoundedInt(values.concurrency, 1, MAX_CONCURRENCY);
+  if (concurrency === null) {
     usage(`--concurrency must be 1 to ${MAX_CONCURRENCY}`);
   }
-  const timeoutS = Number(values.timeout);
-  if (!Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > 120) {
-    usage('--timeout must be a whole number of seconds from 1 to 120');
+  const timeoutS = parseBoundedInt(values.timeout, 1, MAX_TIMEOUT_S);
+  if (timeoutS === null) {
+    usage(`--timeout must be a whole number of seconds from 1 to ${MAX_TIMEOUT_S}`);
   }
   const opts = { timeoutMs: timeoutS * 1000 };
 
