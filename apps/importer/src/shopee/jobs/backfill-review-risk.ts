@@ -58,6 +58,7 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'hasownproperty',
   'isprototypeof',
   'propertyisenumerable',
+  'tojson',
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
@@ -66,8 +67,86 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isCanonicalArrayIndex(key: string): boolean {
+  if (key.length === 0 || key.length > 10) return false;
+  if (key.length > 1 && key.charCodeAt(0) === 48) return false;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n < 0xffffffff;
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i]! + value[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += value[i]!;
+  }
+  return out;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -86,7 +165,7 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -114,7 +193,7 @@ function denseArrayElements<T = unknown>(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -134,11 +213,31 @@ function denseArrayElements<T = unknown>(
     typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
       ? Math.min(rawLength, safeMax)
       : 0;
+  if (limit === 0) {
+    return [];
+  }
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i]!;
+    if (!isCanonicalArrayIndex(key)) continue;
+    const idx = Number(key);
+    if (idx < limit) {
+      appendArrayElement(indices, idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
+      if (Object.prototype.hasOwnProperty.call(value, idx)) {
+        appendArrayElement(out, value[idx] as T);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -160,7 +259,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -210,21 +309,25 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (rawError === undefined || rawError === null || rawError === false) return null;
   if (rawError === OWN_PROP_THREW) return 'unknown error';
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = truncateUtf16Safe(
+      stripLoneSurrogates(rawError)
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = truncateUtf16Safe(
+      stripLoneSurrogates(msg)
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -234,7 +337,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -281,6 +384,9 @@ async function fetchCatalogTable<T>(
   const guardedClient = Object.create(null) as Record<string, unknown>;
   guardedClient.from = (tableName: string) =>
     wrapQueryBuilder(callClientMethod(supabase, 'from', tableName), rawCount => {
+      if (!Number.isSafeInteger(rawCount) || rawCount < 0) {
+        throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+      }
       totalRawRows += rawCount;
       if (totalRawRows > MAX_CATALOG_ARRAY_ITEMS) {
         throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
@@ -295,7 +401,7 @@ export const REVIEW_RISK_OWNER_MESSAGE =
   "Merchant review risk is written by Rate Services' MerchantRiskAuditor (DOS/Rate#1341); this job only reports.";
 
 export function parseReviewRiskBackfillArgs(argv: readonly string[]): { apply: boolean } {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -306,6 +412,25 @@ export function parseReviewRiskBackfillArgs(argv: readonly string[]): { apply: b
   }
   if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > MAX_DENSE_ARRAY_ITEMS) {
     throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  let ownKeys: string[] = [];
+  if (rawLength > 0) {
+    try {
+      ownKeys = Object.keys(argv);
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    let numericCount = 0;
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i]!;
+      if (isCanonicalArrayIndex(key) && Number(key) < rawLength) {
+        numericCount += 1;
+      }
+    }
+    if (numericCount !== rawLength) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
   }
 
   const args: string[] = [];
@@ -322,10 +447,10 @@ export function parseReviewRiskBackfillArgs(argv: readonly string[]): { apply: b
     if (typeof item !== 'string') {
       throw new Error('CLI argument must be a string.');
     }
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
-    args.push(item);
+    appendArrayElement(args, item);
   }
 
   let apply = false;
@@ -361,7 +486,7 @@ export async function loadAndScore(supabase: RateSupabaseClient): Promise<Mercha
     const rawMinPrice = readOwnPropStrict(m, 'min_price');
     if (rawMinPrice === OWN_PROP_THREW) continue;
     const price = toValidPrice(rawMinPrice);
-    if (price) {
+    if (price !== null && Number.isFinite(price) && price > 0) {
       masterMinByCluster.set(clusterId, price);
     }
   }
@@ -412,7 +537,13 @@ async function createRateSupabaseClientFromEnv(
   const key = (
     readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY')
   ).trim();
-  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
+  if (
+    !rawUrl.trim() ||
+    !key ||
+    /\p{Cc}/u.test(key) ||
+    hasLoneSurrogate(key) ||
+    hasLoneSurrogate(rawUrl)
+  ) {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
   const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
@@ -425,7 +556,7 @@ async function createRateSupabaseClientFromEnv(
 
 const entryArg =
   typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
+  safeIsArray(process.argv) &&
   Object.prototype.hasOwnProperty.call(process.argv, 1)
     ? process.argv[1]
     : undefined;
@@ -438,7 +569,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const rawArgv = Array.isArray(process.argv) ? process.argv : [];
+    const rawArgv = safeIsArray(process.argv) ? process.argv : [];
     const { apply } = parseReviewRiskBackfillArgs(rawArgv.slice(2));
     if (apply) {
       throw new Error(REVIEW_RISK_OWNER_MESSAGE);
