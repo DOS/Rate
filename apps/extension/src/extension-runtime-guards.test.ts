@@ -1512,6 +1512,794 @@ function testPanelViewGuards(): void {
   assert.equal(extractedWatchlist.get('macbook-air-m3'), 25_000_000);
 }
 
+async function testServiceWorkerGuards(): Promise<void> {
+  const revokedObj = makeRevokedProxy({});
+  const g = globalThis as Record<string, unknown>;
+  const prevChrome = g.chrome;
+  const prevFetch = g.fetch;
+
+  try {
+    const onMessageListeners: Array<
+      (
+        msg: unknown,
+        sender: unknown,
+        sendResponse: (res: unknown) => void
+      ) => boolean
+    > = [];
+    const onInstalledListeners: Array<(details: unknown) => Promise<void>> = [];
+    let localSetCalls = 0;
+    const localStore = new Map<string, unknown>();
+    const sessionStore = new Map<string, unknown>([
+      [
+        'tab_latest',
+        {
+          signal: {
+            platform: 'shopee',
+            canonicalUrl: 'https://shopee.vn/item-i.1.2',
+            title: 'Test Phone',
+          },
+          updatedAt: -0,
+          source: 'quick_query',
+        },
+      ],
+    ]);
+    let tabsQueryMode: 'throwing' | 'revoked' | 'empty' = 'throwing';
+    let fetchMode: 'ok' | 'throwing_response' | 'bad_status' | '429_throwing' =
+      'ok';
+    const seenFetchRequests: Array<{
+      url: string;
+      headers: Record<string, string>;
+    }> = [];
+
+    g.fetch = async (
+      url: string,
+      init?: { headers?: Record<string, string> }
+    ) => {
+      seenFetchRequests.push({ url, headers: init?.headers ?? {} });
+      if (fetchMode === 'throwing_response') {
+        return makeThrowingObject(['status', 'ok', 'headers', 'body', 'json']);
+      }
+      if (fetchMode === 'bad_status') {
+        return {
+          ok: false,
+          status: Number.MAX_SAFE_INTEGER + 1,
+          headers: { get: () => null },
+          json: async () => ({ ok: false }),
+          body: { cancel: () => {} },
+        };
+      }
+      if (fetchMode === '429_throwing') {
+        return {
+          ok: false,
+          status: 429,
+          headers: makeThrowingObject(['get']),
+          json: async () => ({ ok: false }),
+          body: { cancel: () => {} },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ ok: true, data: null }),
+        body: { cancel: () => {} },
+      };
+    };
+
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      runtime: {
+        id: 'rate-ext-3328',
+        getManifest: () => ({ version: '2.1.0\r\n\u0000\uD800' }),
+        getURL: (p: string) => `chrome-extension://rate-ext-3328/${p}`,
+        onStartup: { addListener: () => {} },
+        onInstalled: {
+          addListener: (fn: (details: unknown) => Promise<void>) => {
+            onInstalledListeners.push(fn);
+          },
+        },
+        onMessage: {
+          addListener: (
+            fn: (
+              msg: unknown,
+              sender: unknown,
+              sendResponse: (res: unknown) => void
+            ) => boolean
+          ) => {
+            onMessageListeners.push(fn);
+          },
+        },
+      },
+      sidePanel: { setPanelBehavior: async () => {}, open: async () => {} },
+      action: {
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+      },
+      tabs: {
+        create: async () => {},
+        query: async () => {
+          if (tabsQueryMode === 'throwing') return makeThrowingArray();
+          if (tabsQueryMode === 'revoked') return makeRevokedProxy([]);
+          return [];
+        },
+      },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out: Record<string, unknown> = {};
+            for (const k of list) {
+              if (localStore.has(k)) out[k] = localStore.get(k);
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            localSetCalls += 1;
+            for (const [k, v] of Object.entries(items)) {
+              localStore.set(k, v);
+            }
+          },
+          remove: async (key: string) => {
+            localStore.delete(key);
+          },
+        },
+        session: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out: Record<string, unknown> = {};
+            for (const k of list) {
+              if (sessionStore.has(k)) out[k] = sessionStore.get(k);
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            for (const [k, v] of Object.entries(items)) {
+              sessionStore.set(k, v);
+            }
+          },
+          remove: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            for (const k of list) sessionStore.delete(k);
+          },
+        },
+      },
+    };
+
+    await import(
+      new URL('./background/service-worker.js?case=3328sw', import.meta.url)
+        .href
+    );
+    const onMessage = onMessageListeners[0];
+    const onInstalled = onInstalledListeners[0];
+    assert.ok(onMessage);
+    assert.ok(onInstalled);
+
+    const dispatch = (
+      msg: unknown,
+      sender: unknown
+    ): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => {
+        const ret = onMessage(msg, sender, (res) =>
+          resolve(res as Record<string, unknown>)
+        );
+        if (ret === false) {
+          // If handler returned synchronously without calling sendResponse
+          queueMicrotask(() => resolve({ __noResponse: true }));
+        }
+      });
+
+    // 1. onInstalled survives revoked proxy and throwing details
+    await onInstalled(revokedObj);
+    await onInstalled(makeThrowingObject(['reason']));
+
+    // 2. Content-script sender validation: -0 frameId, subframe, inactive lifecycle, unsafe tab IDs,
+    //    dangerous URLs, revoked proxy, throwing getters, prototype-pollution platform
+    for (const badSender of [
+      revokedObj,
+      makeThrowingObject([
+        'id',
+        'frameId',
+        'documentLifecycle',
+        'tab',
+        'url',
+        'origin',
+      ]),
+      { frameId: -0, tab: { id: 1 }, url: 'https://shopee.vn/item-i.1.2' },
+      { frameId: 1, tab: { id: 1 }, url: 'https://shopee.vn/item-i.1.2' },
+      { frameId: NaN, tab: { id: 1 }, url: 'https://shopee.vn/item-i.1.2' },
+      { frameId: '0', tab: { id: 1 }, url: 'https://shopee.vn/item-i.1.2' },
+      {
+        frameId: 0,
+        documentLifecycle: 'prerender',
+        tab: { id: 1 },
+        url: 'https://shopee.vn/item-i.1.2',
+      },
+      {
+        frameId: 0,
+        tab: { id: -0 },
+        url: 'https://shopee.vn/item-i.1.2',
+      },
+      {
+        frameId: 0,
+        tab: { id: -5 },
+        url: 'https://shopee.vn/item-i.1.2',
+      },
+      {
+        frameId: 0,
+        tab: { id: Number.MAX_SAFE_INTEGER + 1 },
+        url: 'https://shopee.vn/item-i.1.2',
+      },
+      {
+        frameId: 0,
+        tab: { id: 7 },
+        url: 'javascript:alert(1)',
+      },
+      {
+        frameId: 0,
+        tab: { id: 7 },
+        url: 'data:text/html,<script>alert(1)</script>',
+      },
+      {
+        frameId: 0,
+        tab: { id: 7 },
+        url: 'http://shopee.vn/item-i.1.2',
+      },
+      {
+        frameId: 0,
+        tab: { id: 7 },
+        url: 'https://shopee.vn:8443/item-i.1.2',
+      },
+      {
+        frameId: 0,
+        tab: { id: 7 },
+        url: 'https://evil.example/item',
+      },
+    ]) {
+      const res = await dispatch({ type: 'RATE_OPEN_SIDE_PANEL' }, badSender);
+      assert.equal(res.ok, false);
+    }
+
+    const validContentSender = {
+      id: 'rate-ext-3328',
+      frameId: 0,
+      documentLifecycle: 'active',
+      tab: { id: 9, active: true },
+      url: 'https://shopee.vn/item-i.1.2',
+    };
+
+    for (const protoPlatform of ['__proto__', 'constructor', 'prototype']) {
+      const res = await dispatch(
+        {
+          type: 'RATE_PRODUCT_DETECTED',
+          signal: {
+            platform: protoPlatform,
+            canonicalUrl: 'https://shopee.vn/item-i.1.2',
+            title: 'Phone',
+          },
+        },
+        validContentSender
+      );
+      assert.equal(res.ok, false);
+    }
+
+    const privilegedSender = {
+      id: 'rate-ext-3328',
+      url: 'chrome-extension://rate-ext-3328/sidepanel/sidepanel.html',
+    };
+
+    // 3. RATE_UPDATE_SETTINGS: empty update does not write storage; malicious apiBaseUrl falls back
+    localSetCalls = 0;
+    const emptyUpdateResp = await dispatch(
+      { type: 'RATE_UPDATE_SETTINGS' },
+      privilegedSender
+    );
+    assert.equal(emptyUpdateResp.ok, true);
+    assert.equal(localSetCalls, 0);
+
+    const badApiResp = await dispatch(
+      { type: 'RATE_UPDATE_SETTINGS', apiBaseUrl: 'javascript:alert(1)' },
+      privilegedSender
+    );
+    assert.equal(badApiResp.ok, true);
+    assert.equal(
+      (badApiResp.settings as { apiBaseUrl: string }).apiBaseUrl,
+      'https://rate.vn'
+    );
+
+    // 4. RATE_SIDEPANEL_QUICK_QUERY:
+    //    - sanitizes manifest version header (strips \r\n, \u0000, lone surrogate)
+    //    - surrogate-pair-safe truncation of astral emoji query (never splits pair)
+    //    - rejects javascript:/data:/credentialed bare URLs
+    fetchMode = 'ok';
+    seenFetchRequests.length = 0;
+    const astralQueryRes = await dispatch(
+      {
+        type: 'RATE_SIDEPANEL_QUICK_QUERY',
+        query: `${'😀'.repeat(510)}\u0000\u0007\uD800`,
+      },
+      privilegedSender
+    );
+    assert.equal(astralQueryRes.ok, true);
+    assert.equal(seenFetchRequests.length, 1);
+    const verHeader = seenFetchRequests[0]!.headers['X-Rate-Extension-Version'];
+    assert.equal(verHeader, '2.1.0');
+    assert.equal(LONE_SURROGATE_RE.test(verHeader ?? ''), false);
+    assert.equal(/\p{Cc}/u.test(verHeader ?? ''), false);
+    const parsedQuickUrl = new URL(seenFetchRequests[0]!.url);
+    const sentTitle = parsedQuickUrl.searchParams.get('title') ?? '';
+    assert.equal(LONE_SURROGATE_RE.test(sentTitle), false);
+    assert.equal(/\p{Cc}/u.test(sentTitle), false);
+    assert.equal([...sentTitle].length, 500);
+
+    for (const badBareQuery of [
+      'javascript:alert(1)',
+      'data:text/html,shopee.vn',
+      'user:pass@shopee.vn/item-i.1.2',
+      'evilshopee.vn/item-i.1.2',
+    ]) {
+      const bareRes = await dispatch(
+        { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: badBareQuery },
+        privilegedSender
+      );
+      assert.equal(bareRes.ok, true);
+      assert.equal(
+        (bareRes.signal as { canonicalUrl: string }).canonicalUrl,
+        ''
+      );
+    }
+
+    const validBareRes = await dispatch(
+      { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'shopee.vn/item-i.1.2' },
+      privilegedSender
+    );
+    assert.equal(validBareRes.ok, true);
+    const bareCanonical = (validBareRes.signal as { canonicalUrl: string })
+      .canonicalUrl;
+    const parsedBareCanonical = new URL(bareCanonical);
+    assert.equal(parsedBareCanonical.protocol, 'https:');
+    assert.equal(parsedBareCanonical.hostname, 'shopee.vn');
+
+    // 5. Throwing Response, non-safe-integer HTTP status, and throwing 429 Retry-After header
+    fetchMode = 'throwing_response';
+    const throwingRespRes = await dispatch(
+      { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'iPhone 16 Pro' },
+      privilegedSender
+    );
+    assert.equal(throwingRespRes.ok, false);
+    assert.equal(throwingRespRes.status, null);
+
+    fetchMode = 'bad_status';
+    const badStatusRes = await dispatch(
+      { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'iPhone 16 Pro' },
+      privilegedSender
+    );
+    assert.equal(badStatusRes.ok, false);
+    assert.equal(badStatusRes.status, null);
+
+    // 6. RATE_SIDEPANEL_FETCH_FULL survives throwing & revoked chrome.tabs.query + surrogate-safe variant truncation
+    fetchMode = 'ok';
+    tabsQueryMode = 'throwing';
+    const fetchFullThrowing = await dispatch(
+      {
+        type: 'RATE_SIDEPANEL_FETCH_FULL',
+        selectedVariant: `${'😀'.repeat(210)}\u0000\uD800`,
+      },
+      privilegedSender
+    );
+    assert.equal(fetchFullThrowing.ok, true);
+    const selectedVar = (
+      fetchFullThrowing.signal as { selectedVariant: string }
+    ).selectedVariant;
+    assert.equal(LONE_SURROGATE_RE.test(selectedVar), false);
+    assert.equal(/\p{Cc}/u.test(selectedVar), false);
+    assert.equal([...selectedVar].length, 200);
+
+    tabsQueryMode = 'revoked';
+    const fetchFullRevoked = await dispatch(
+      { type: 'RATE_SIDEPANEL_FETCH_FULL' },
+      privilegedSender
+    );
+    assert.equal(fetchFullRevoked.ok, false);
+    assert.equal(fetchFullRevoked.status, null);
+
+    // 7. RATE_PRODUCT_CLEARED survives corrupt -0 / unsafe updatedAt in session storage
+    sessionStore.set('tab_9', {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/item-i.1.2',
+        title: 'Phone',
+      },
+      updatedAt: Number.MAX_SAFE_INTEGER + 1,
+      source: 'page',
+    });
+    const clearedResp = await dispatch(
+      { type: 'RATE_PRODUCT_CLEARED' },
+      validContentSender
+    );
+    assert.equal(clearedResp.ok, true);
+
+    // 8. RATE_CHECKOUT_GUARD_LOOKUP rejects dangerous URLs and survives revoked/throwing items
+    const badCheckoutUrlResp = await dispatch(
+      {
+        type: 'RATE_CHECKOUT_GUARD_LOOKUP',
+        pageUrl: 'javascript:alert(1)',
+        items: [],
+      },
+      validContentSender
+    );
+    assert.equal(badCheckoutUrlResp.ok, false);
+
+    const checkoutSender = {
+      id: 'rate-ext-3328',
+      frameId: 0,
+      documentLifecycle: 'active',
+      tab: { id: 9, active: true },
+      url: 'https://shopee.vn/cart',
+    };
+    const throwingItemsResp = await dispatch(
+      {
+        type: 'RATE_CHECKOUT_GUARD_LOOKUP',
+        pageUrl: 'https://shopee.vn/cart',
+        items: makeThrowingArray(),
+      },
+      checkoutSender
+    );
+    assert.equal(throwingItemsResp.ok, true);
+    assert.deepEqual(throwingItemsResp.warnings, []);
+
+    // 9. Throwing or non-function sendResponse never crashes onMessage
+    assert.equal(
+      onMessage({ type: 'RATE_OPEN_SIDE_PANEL' }, validContentSender, (() => {
+        throw new Error('channel closed');
+      }) as unknown as (res: unknown) => void),
+      false
+    );
+    assert.equal(
+      onMessage(
+        { type: 'RATE_OPEN_SIDE_PANEL' },
+        validContentSender,
+        null as unknown as (res: unknown) => void
+      ),
+      false
+    );
+
+    // 10. 429 with throwing headers.get still engages cooldown cleanly
+    fetchMode = '429_throwing';
+    const rateLimitedRes = await dispatch(
+      { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'iPhone 16 Pro' },
+      privilegedSender
+    );
+    assert.equal(rateLimitedRes.ok, false);
+    assert.equal(rateLimitedRes.status, 429);
+    assert.equal(
+      typeof rateLimitedRes.retryAfterSeconds === 'number' &&
+        rateLimitedRes.retryAfterSeconds > 0,
+      true
+    );
+  } finally {
+    if (prevChrome === undefined) {
+      delete g.chrome;
+    } else {
+      g.chrome = prevChrome;
+    }
+    if (prevFetch === undefined) {
+      delete g.fetch;
+    } else {
+      g.fetch = prevFetch;
+    }
+  }
+}
+
+async function testContentScriptGuards(): Promise<void> {
+  const revokedObj = makeRevokedProxy({});
+  const g = globalThis as Record<string, unknown>;
+  const prevChrome = g.chrome;
+  const prevWindow = g.window;
+  const prevDocument = g.document;
+  const prevMutationObserver = g.MutationObserver;
+  const prevRaf = g.requestAnimationFrame;
+
+  interface FakeElement {
+    tagName: string;
+    id: string;
+    className: string;
+    type: string;
+    href: string;
+    target: string;
+    rel: string;
+    textContent: string;
+    innerHTML: string;
+    attrs: Record<string, string>;
+    children: FakeElement[];
+    shadowRoot: FakeElement | null;
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | null;
+    hasAttribute: (k: string) => boolean;
+    appendChild: (child: FakeElement) => FakeElement;
+    replaceChildren: () => void;
+    attachShadow: () => FakeElement;
+    addEventListener: () => void;
+    getElementById: (id: string) => FakeElement | null;
+    remove: () => void;
+  }
+
+  function makeFakeElement(tag: string): FakeElement {
+    const el: FakeElement = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      type: '',
+      href: '',
+      target: '',
+      rel: '',
+      textContent: '',
+      innerHTML: '',
+      attrs: {},
+      children: [],
+      shadowRoot: null,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      getAttribute(k: string) {
+        return Object.hasOwn(this.attrs, k) ? this.attrs[k]! : null;
+      },
+      hasAttribute(k: string) {
+        return Object.hasOwn(this.attrs, k);
+      },
+      appendChild(child: FakeElement) {
+        this.children.push(child);
+        return child;
+      },
+      replaceChildren() {
+        this.children.length = 0;
+      },
+      attachShadow() {
+        if (!this.shadowRoot) {
+          this.shadowRoot = makeFakeElement('#shadow-root');
+        }
+        return this.shadowRoot;
+      },
+      addEventListener() {},
+      getElementById(targetId: string): FakeElement | null {
+        for (const child of this.children) {
+          if (child.id === targetId) return child;
+          const nested = child.getElementById(targetId);
+          if (nested) return nested;
+        }
+        return null;
+      },
+      remove() {},
+    };
+    return el;
+  }
+
+  try {
+    const storageListeners: Array<
+      (changes: unknown, areaName: string) => void
+    > = [];
+    const sentMessages: Array<Record<string, unknown>> = [];
+    const windowListeners = new Map<string, () => void>();
+    const rafQueue: Array<() => void> = [];
+    const flushRaf = async () => {
+      for (let i = 0; i < 10; i += 1) {
+        const batch = rafQueue.splice(0, rafQueue.length);
+        for (const cb of batch) {
+          await Promise.resolve(cb());
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (rafQueue.length === 0 && i >= 2) break;
+      }
+    };
+
+    const bodyEl = makeFakeElement('body');
+    let currentHref = 'javascript:alert(1)';
+    let nextMessageResponse: unknown = {
+      ok: true,
+      enabled: true,
+      warnings: [],
+    };
+
+    g.requestAnimationFrame = (cb: () => void) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    g.MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    g.window = {
+      location: {
+        get href() {
+          return currentHref;
+        },
+      },
+      addEventListener: (event: string, fn: () => void) => {
+        windowListeners.set(event, fn);
+      },
+    };
+    g.document = {
+      body: bodyEl,
+      prerendering: false,
+      title: 'Shopee Cart',
+      getElementById: (id: string) => bodyEl.getElementById(id),
+      createElement: (tag: string) => makeFakeElement(tag),
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => {
+        if (currentHref.includes('/cart') && selector === '.cart-item') {
+          const anchorNode = {
+            nodeType: 1,
+            tagName: 'A',
+            textContent: 'iPhone 16 Pro Max 256GB',
+            getAttribute: (attr: string) =>
+              attr === 'href' ? 'https://shopee.vn/iphone-16-i.1.2' : null,
+            hasAttribute: () => false,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+          };
+          const priceNode = {
+            nodeType: 1,
+            tagName: 'SPAN',
+            textContent: '29.990.000₫',
+            getAttribute: () => null,
+            hasAttribute: () => false,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+          };
+          return [
+            {
+              nodeType: 1,
+              tagName: 'DIV',
+              textContent: 'iPhone 16 Pro Max 256GB 29.990.000₫',
+              querySelector: (sub: string) =>
+                sub.includes('a') ? anchorNode : priceNode,
+              querySelectorAll: (sub: string) =>
+                sub.includes('a') ? [anchorNode] : [priceNode],
+              getAttribute: () => null,
+              hasAttribute: () => false,
+            },
+          ];
+        }
+        return [];
+      },
+    };
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          sentMessages.push(msg);
+          return nextMessageResponse;
+        },
+      },
+      storage: {
+        local: {
+          get: async () => ({ checkoutGuardEnabled: true }),
+        },
+        onChanged: {
+          addListener: (fn: (changes: unknown, areaName: string) => void) => {
+            storageListeners.push(fn);
+          },
+        },
+      },
+    };
+
+    await import(
+      new URL('./content/content-script.js?case=3328cs', import.meta.url).href
+    );
+    await flushRaf();
+
+    // 1. Dangerous javascript: location.href sends zero runtime messages
+    assert.equal(sentMessages.length, 0);
+
+    // 2. data: location.href also sends zero runtime messages
+    currentHref = 'data:text/html,<script>alert(1)</script>';
+    windowListeners.get('popstate')?.();
+    await flushRaf();
+    assert.equal(sentMessages.length, 0);
+
+    // 3. Checkout guard banner sanitizes lone surrogates, control chars, -0 / NaN / Infinity / unsafe ints,
+    //    revoked proxies, throwing getters, and dangerous comparisonUrl schemes
+    currentHref = 'https://shopee.vn/cart';
+    nextMessageResponse = {
+      ok: true,
+      enabled: true,
+      warnings: [
+        revokedObj,
+        makeThrowingObject(['itemTitle', 'reason', 'comparisonUrl']),
+        {
+          itemTitle: `${'😀'.repeat(210)}\u0000\u0007\r\n\uD800`,
+          reason: 'cheaper_official',
+          cheaperMerchantName: `Shop\u0000\u0007\uD800 ${'🔥'.repeat(130)}`,
+          savingsVnd: -0,
+          savingsPct: Number.MAX_SAFE_INTEGER + 1,
+          comparisonUrl: 'javascript:alert(1)',
+        },
+        {
+          itemTitle: 'Markup\u0000\uDC00 Trap Item',
+          reason: 'markup_trap',
+          markupPct: -0,
+          referencePriceVnd: Infinity,
+          comparisonUrl: 'data:text/html,evil',
+        },
+      ],
+    };
+    windowListeners.get('popstate')?.();
+    await flushRaf();
+
+    const guardHost = bodyEl.getElementById('rate-vn-checkout-guard-host');
+    assert.ok(guardHost);
+    assert.ok(guardHost.shadowRoot);
+    const collectTextAndLinks = (
+      node: FakeElement,
+      texts: string[],
+      links: string[]
+    ) => {
+      if (node.textContent) texts.push(node.textContent);
+      if (node.href) links.push(node.href);
+      for (const child of node.children) {
+        collectTextAndLinks(child, texts, links);
+      }
+    };
+    const texts: string[] = [];
+    const links: string[] = [];
+    collectTextAndLinks(guardHost.shadowRoot, texts, links);
+    const allText = texts.join('\n');
+    assert.equal(LONE_SURROGATE_RE.test(allText), false);
+    assert.equal(/\p{Cc}/u.test(allText.replace(/\n/g, '')), false);
+    assert.equal(allText.includes('-0'), false);
+    assert.equal(allText.includes('Markup Trap Item'), true);
+    const guardItems: FakeElement[] = [];
+    const collectGuardItems = (node: FakeElement) => {
+      if (node.className === 'guard-item') guardItems.push(node);
+      for (const child of node.children) collectGuardItems(child);
+    };
+    collectGuardItems(guardHost.shadowRoot);
+    assert.equal(guardItems.length, 2);
+    assert.equal(links.length, 2);
+    for (const link of links) {
+      const parsed = new URL(link);
+      assert.equal(parsed.protocol, 'https:');
+      assert.equal(parsed.hostname, 'rate.vn');
+    }
+
+    // 4. storage.onChanged listener resilience against revoked proxies & throwing getters
+    const storageListener = storageListeners[0];
+    assert.ok(storageListener);
+    storageListener(revokedObj, 'local');
+    storageListener(makeThrowingObject(['checkoutGuardEnabled']), 'local');
+    storageListener(
+      { checkoutGuardEnabled: makeThrowingObject(['newValue']) },
+      'local'
+    );
+    storageListener({ checkoutGuardEnabled: { newValue: false } }, 'sync');
+  } finally {
+    if (prevChrome === undefined) {
+      delete g.chrome;
+    } else {
+      g.chrome = prevChrome;
+    }
+    if (prevWindow === undefined) {
+      delete g.window;
+    } else {
+      g.window = prevWindow;
+    }
+    if (prevDocument === undefined) {
+      delete g.document;
+    } else {
+      g.document = prevDocument;
+    }
+    if (prevMutationObserver === undefined) {
+      delete g.MutationObserver;
+    } else {
+      g.MutationObserver = prevMutationObserver;
+    }
+    if (prevRaf === undefined) {
+      delete g.requestAnimationFrame;
+    } else {
+      g.requestAnimationFrame = prevRaf;
+    }
+  }
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
@@ -1520,8 +2308,10 @@ async function main(): Promise<void> {
   await testRateLimitGuards();
   testI18nGuards();
   testPanelViewGuards();
+  await testServiceWorkerGuards();
+  await testContentScriptGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (7 modules).\n'
+    'All extension-runtime-guards tests passed (9 modules).\n'
   );
 }
 

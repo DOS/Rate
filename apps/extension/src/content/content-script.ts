@@ -87,11 +87,60 @@ function setOwnProperty<T extends object>(
   Object.defineProperty(target, key, desc);
 }
 
-function safeFiniteNumber(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+function safeNonNegativeSafeInt(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 0
+  ) {
     return null;
   }
-  return value === 0 ? 0 : value;
+  return value;
+}
+
+function safeNonNegativeSafeNumber(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Object.is(value, -0) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function safeHttpStatus(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 100 ||
+    value > 599
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function sanitizeDisplayText(raw: unknown, maxCodePoints: number): string {
+  if (
+    typeof raw !== 'string' ||
+    typeof maxCodePoints !== 'number' ||
+    !Number.isSafeInteger(maxCodePoints) ||
+    Object.is(maxCodePoints, -0) ||
+    maxCodePoints <= 0
+  ) {
+    return '';
+  }
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return sliceCodePoints(cleaned, maxCodePoints).trim();
 }
 
 function forEachOwnArrayItem(
@@ -142,6 +191,7 @@ function safeReadProp(obj: unknown, propName: string): unknown {
   if (
     typeof obj !== 'object' ||
     obj === null ||
+    typeof propName !== 'string' ||
     UNSAFE_OBJECT_KEYS.has(propName)
   ) {
     return undefined;
@@ -179,15 +229,40 @@ function safeCallMethod(
   }
 }
 
+function sanitizeSafeLocationHref(rawHref: unknown): string {
+  if (typeof rawHref !== 'string' || rawHref.length > MAX_URL_LENGTH * 2) {
+    return '';
+  }
+  const cleaned = stripLoneSurrogates(rawHref).trim();
+  if (!cleaned || /[\s\p{Cc}]/u.test(cleaned)) {
+    return '';
+  }
+  try {
+    const parsed = new URL(cleaned);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password ||
+      !host ||
+      host.startsWith('.') ||
+      host.endsWith('.') ||
+      host.includes('..')
+    ) {
+      return '';
+    }
+    return cleaned;
+  } catch {
+    return '';
+  }
+}
+
 function safeLocationHref(): string {
   try {
     if (typeof window === 'undefined' || !window) return '';
     const loc = safeReadProp(window, 'location');
     const href = safeReadProp(loc, 'href');
-    if (typeof href !== 'string' || href.length > MAX_URL_LENGTH * 2) {
-      return '';
-    }
-    return stripLoneSurrogates(href);
+    return sanitizeSafeLocationHref(href);
   } catch {
     return '';
   }
@@ -197,9 +272,22 @@ function buildRuntimePayload(
   entries: ReadonlyArray<readonly [string, unknown]>
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
-  for (const [key, value] of entries) {
+  if (!safeIsArray(entries)) return payload;
+  forEachOwnArrayItem(entries, 64, (entry) => {
+    if (!safeIsArray(entry)) return;
+    let key: unknown;
+    let value: unknown;
+    try {
+      key = entry[0];
+      value = entry[1];
+    } catch {
+      return;
+    }
+    if (typeof key !== 'string' || !key || UNSAFE_OBJECT_KEYS.has(key)) {
+      return;
+    }
     setOwnProperty(payload, key, value);
-  }
+  });
   return payload;
 }
 
@@ -264,226 +352,230 @@ function renderShadowTrustPill(
   );
 
   requestAnimationFrame(() => {
-    if (expectedGeneration !== detectGeneration) {
-      return;
-    }
-    if (
-      expectedCanonicalUrl &&
-      sanitizeProductUrl(safeLocationHref()) !== expectedCanonicalUrl
-    ) {
-      void inspectCurrentPage();
-      return;
-    }
-    const body = safeReadProp(document, 'body');
-    if (!body || typeof body !== 'object') {
-      return;
-    }
-    let host = document.getElementById(HOST_ID);
-    if (!host) {
-      host = document.createElement('div');
-      host.id = HOST_ID;
-      document.body.appendChild(host);
-    }
-
-    const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
-    const uiLocale = t('langCode');
-    const rawAssessment = safeGetOwn(rawLookup, 'priceAssessment');
-    const assessment = isPlainRecord(rawAssessment)
-      ? (rawAssessment as unknown as ExtensionLookupData['priceAssessment'])
-      : null;
-    const lookupCurrency = resolveLookupPriceCurrency(rawLookup);
-    const isNonRetail = isNonRetailEntity(rawLookup);
-    // The verdict in the extension's language (DOS/Rate#1326).
-    const verdict =
-      isNonRetail || !assessment
-        ? { label: '', explanation: '' }
-        : verdictTexts(assessment, lookupCurrency);
-    // A bait price uses the warning theme, not the neutral one (#1298).
-    const assessmentVerdict = assessment
-      ? safeGetOwn(assessment, 'verdict')
-      : undefined;
-    const assessmentImplausiblyLow = assessment
-      ? safeGetOwn(assessment, 'implausiblyLow') === true
-      : false;
-    const theme =
-      isNonRetail || !assessment
-        ? resolvePillTheme('fair_market_price', false)
-        : resolvePillTheme(
-            typeof assessmentVerdict === 'string'
-              ? (assessmentVerdict as NonNullable<
-                  ExtensionLookupData['priceAssessment']
-                >['verdict'])
-              : 'fair_market_price',
-            assessmentImplausiblyLow
-          );
-
-    const trustedRating = resolveExtensionMasterRating(lookup.masterProduct);
-    // No share of genuine reviews when none was analysed (#1301).
-    const rawReviewSummary = safeGetOwn(rawLookup, 'reviewSummary');
-    const reviewSummary = isPlainRecord(rawReviewSummary)
-      ? rawReviewSummary
-      : null;
-    const totalAnalyzed = safeFiniteNumber(
-      reviewSummary ? safeGetOwn(reviewSummary, 'total_analyzed') : null
-    );
-    const authenticPct = safeFiniteNumber(
-      reviewSummary ? safeGetOwn(reviewSummary, 'authentic_pct') : null
-    );
-    const authenticRatio =
-      totalAnalyzed !== null && totalAnalyzed > 0 ? authenticPct : null;
-
-    const cheaperOfferCount = safeFiniteNumber(
-      assessment ? safeGetOwn(assessment, 'cheaperOfferCount') : null
-    );
-    const maxSavingsAmount = safeFiniteNumber(
-      assessment ? safeGetOwn(assessment, 'maxSavingsAmount') : null
-    );
-    const marketMinPrice = safeFiniteNumber(
-      assessment ? safeGetOwn(assessment, 'marketMinPrice') : null
-    );
-    const hasCheaperOffers =
-      !isNonRetail &&
-      assessment !== null &&
-      cheaperOfferCount !== null &&
-      cheaperOfferCount > 0;
-    const cheaperSummary =
-      isNonRetail || !assessment
-        ? t('pillPrompt')
-        : hasCheaperOffers &&
-            isValidExtensionPrice(maxSavingsAmount, lookupCurrency)
-          ? t('pillCheaperAt', [
-              formatSafeNumber(cheaperOfferCount, { min: 1 }, uiLocale),
-              formatPillPrice(maxSavingsAmount, lookupCurrency, uiLocale),
-            ])
-          : isValidExtensionPrice(marketMinPrice, lookupCurrency)
-            ? t('pillMarketLow', [
-                formatPillPrice(marketMinPrice, lookupCurrency, uiLocale),
-              ])
-            : t('pillPrompt');
-    let rawRadarSig: unknown = null;
-    if (!isNonRetail) {
-      const lookup = rawLookup as { radarSignal?: unknown };
-      try {
-        rawRadarSig = Object.prototype.hasOwnProperty.call(
-          lookup,
-          'radarSignal'
-        )
-          ? lookup.radarSignal
-          : null;
-      } catch {
-        rawRadarSig = null;
+    try {
+      if (expectedGeneration !== detectGeneration) {
+        return;
       }
-    }
-    let radarSig: {
-      verdict?: unknown;
-      genuineDeal?: { verdict?: unknown } | null;
-      savingsPct?: number | null;
-      fakeMarkupPct?: number | null;
-      spreadPct?: number | null;
-    } | null = null;
-    if (isPlainRecord(rawRadarSig)) {
-      const safeRadar: {
+      if (
+        expectedCanonicalUrl &&
+        sanitizeProductUrl(safeLocationHref()) !== expectedCanonicalUrl
+      ) {
+        void inspectCurrentPage();
+        return;
+      }
+      const body = safeReadProp(document, 'body');
+      if (!body || typeof body !== 'object') {
+        return;
+      }
+      let host = document.getElementById(HOST_ID);
+      if (!host) {
+        host = document.createElement('div');
+        host.id = HOST_ID;
+        document.body.appendChild(host);
+      }
+
+      const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+      const uiLocale = t('langCode');
+      const rawAssessment = safeGetOwn(rawLookup, 'priceAssessment');
+      const assessment = isPlainRecord(rawAssessment)
+        ? (rawAssessment as unknown as ExtensionLookupData['priceAssessment'])
+        : null;
+      const lookupCurrency = resolveLookupPriceCurrency(rawLookup);
+      const isNonRetail = isNonRetailEntity(rawLookup);
+      // The verdict in the extension's language (DOS/Rate#1326).
+      const verdict =
+        isNonRetail || !assessment
+          ? { label: '', explanation: '' }
+          : verdictTexts(assessment, lookupCurrency);
+      // A bait price uses the warning theme, not the neutral one (#1298).
+      const assessmentVerdict = assessment
+        ? safeGetOwn(assessment, 'verdict')
+        : undefined;
+      const assessmentImplausiblyLow = assessment
+        ? safeGetOwn(assessment, 'implausiblyLow') === true
+        : false;
+      const theme =
+        isNonRetail || !assessment
+          ? resolvePillTheme('fair_market_price', false)
+          : resolvePillTheme(
+              typeof assessmentVerdict === 'string'
+                ? (assessmentVerdict as NonNullable<
+                    ExtensionLookupData['priceAssessment']
+                  >['verdict'])
+                : 'fair_market_price',
+              assessmentImplausiblyLow
+            );
+
+      const trustedRating = resolveExtensionMasterRating(lookup.masterProduct);
+      // No share of genuine reviews when none was analysed (#1301).
+      const rawReviewSummary = safeGetOwn(rawLookup, 'reviewSummary');
+      const reviewSummary = isPlainRecord(rawReviewSummary)
+        ? rawReviewSummary
+        : null;
+      const totalAnalyzed = safeNonNegativeSafeInt(
+        reviewSummary ? safeGetOwn(reviewSummary, 'total_analyzed') : null
+      );
+      const authenticPct = safeNonNegativeSafeNumber(
+        reviewSummary ? safeGetOwn(reviewSummary, 'authentic_pct') : null
+      );
+      const authenticRatio =
+        totalAnalyzed !== null && totalAnalyzed > 0 ? authenticPct : null;
+
+      const cheaperOfferCount = safeNonNegativeSafeInt(
+        assessment ? safeGetOwn(assessment, 'cheaperOfferCount') : null
+      );
+      const maxSavingsAmount = safeNonNegativeSafeNumber(
+        assessment ? safeGetOwn(assessment, 'maxSavingsAmount') : null
+      );
+      const marketMinPrice = safeNonNegativeSafeNumber(
+        assessment ? safeGetOwn(assessment, 'marketMinPrice') : null
+      );
+      const hasCheaperOffers =
+        !isNonRetail &&
+        assessment !== null &&
+        cheaperOfferCount !== null &&
+        cheaperOfferCount > 0;
+      const cheaperSummary =
+        isNonRetail || !assessment
+          ? t('pillPrompt')
+          : hasCheaperOffers &&
+              isValidExtensionPrice(maxSavingsAmount, lookupCurrency)
+            ? t('pillCheaperAt', [
+                formatSafeNumber(cheaperOfferCount, { min: 1 }, uiLocale),
+                formatPillPrice(maxSavingsAmount, lookupCurrency, uiLocale),
+              ])
+            : isValidExtensionPrice(marketMinPrice, lookupCurrency)
+              ? t('pillMarketLow', [
+                  formatPillPrice(marketMinPrice, lookupCurrency, uiLocale),
+                ])
+              : t('pillPrompt');
+      let rawRadarSig: unknown = null;
+      if (!isNonRetail) {
+        const lookup = rawLookup as { radarSignal?: unknown };
+        try {
+          rawRadarSig =
+            isPlainRecord(lookup) &&
+            Object.prototype.hasOwnProperty.call(lookup, 'radarSignal')
+              ? lookup.radarSignal
+              : null;
+        } catch {
+          rawRadarSig = null;
+        }
+      }
+      let radarSig: {
         verdict?: unknown;
         genuineDeal?: { verdict?: unknown } | null;
         savingsPct?: number | null;
         fakeMarkupPct?: number | null;
         spreadPct?: number | null;
-      } = {};
-      setOwnProperty(safeRadar, 'verdict', safeGetOwn(rawRadarSig, 'verdict'));
-      const rawGenuineDeal = safeGetOwn(rawRadarSig, 'genuineDeal');
-      if (isPlainRecord(rawGenuineDeal)) {
-        const safeGenuine: { verdict?: unknown } = {};
+      } | null = null;
+      if (isPlainRecord(rawRadarSig)) {
+        const safeRadar: {
+          verdict?: unknown;
+          genuineDeal?: { verdict?: unknown } | null;
+          savingsPct?: number | null;
+          fakeMarkupPct?: number | null;
+          spreadPct?: number | null;
+        } = {};
         setOwnProperty(
-          safeGenuine,
+          safeRadar,
           'verdict',
-          safeGetOwn(rawGenuineDeal, 'verdict')
+          safeGetOwn(rawRadarSig, 'verdict')
         );
-        setOwnProperty(safeRadar, 'genuineDeal', safeGenuine);
-      } else {
-        setOwnProperty(safeRadar, 'genuineDeal', null);
+        const rawGenuineDeal = safeGetOwn(rawRadarSig, 'genuineDeal');
+        if (isPlainRecord(rawGenuineDeal)) {
+          const safeGenuine: { verdict?: unknown } = {};
+          setOwnProperty(
+            safeGenuine,
+            'verdict',
+            safeGetOwn(rawGenuineDeal, 'verdict')
+          );
+          setOwnProperty(safeRadar, 'genuineDeal', safeGenuine);
+        } else {
+          setOwnProperty(safeRadar, 'genuineDeal', null);
+        }
+        setOwnProperty(
+          safeRadar,
+          'savingsPct',
+          safeNonNegativeSafeNumber(safeGetOwn(rawRadarSig, 'savingsPct'))
+        );
+        setOwnProperty(
+          safeRadar,
+          'fakeMarkupPct',
+          safeNonNegativeSafeNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'))
+        );
+        setOwnProperty(
+          safeRadar,
+          'spreadPct',
+          safeNonNegativeSafeNumber(safeGetOwn(rawRadarSig, 'spreadPct'))
+        );
+        radarSig = safeRadar;
       }
-      setOwnProperty(
-        safeRadar,
-        'savingsPct',
-        safeFiniteNumber(safeGetOwn(rawRadarSig, 'savingsPct'))
-      );
-      setOwnProperty(
-        safeRadar,
-        'fakeMarkupPct',
-        safeFiniteNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'))
-      );
-      setOwnProperty(
-        safeRadar,
-        'spreadPct',
-        safeFiniteNumber(safeGetOwn(rawRadarSig, 'spreadPct'))
-      );
-      radarSig = safeRadar;
-    }
-    const radarSpreadPct = radarSig?.spreadPct ?? 0;
-    const radarBadge = radarSig
-      ? radarSig.verdict === 'genuine_deal'
-        ? // Only a 3+ offer floor is the multi-platform floor; fewer offers
-          // are just below the median (DOS/Rate#1145).
-          radarSig.genuineDeal?.verdict === 'genuine_all_time_low'
-          ? {
-              cls: 'radar-deal',
-              icon: '🔥',
-              text: t('pillRadarDeal', [
-                formatSafeNumber(
-                  radarSig.savingsPct,
-                  { min: 0, max: 100 },
-                  uiLocale
-                ),
-              ]),
-            }
-          : {
-              cls: 'radar-deal',
-              icon: '✅',
-              text: t('pillRadarBelowMedian', [
-                formatSafeNumber(
-                  radarSig.savingsPct,
-                  { min: 0, max: 100 },
-                  uiLocale
-                ),
-              ]),
-            }
-        : radarSig.verdict === 'fake_sale_trap'
-          ? {
-              cls: 'radar-trap',
-              icon: '🚨',
-              text: t('pillRadarTrap', [
-                formatSafeNumber(
-                  radarSig.fakeMarkupPct,
-                  {
-                    min: 0,
-                    max: 10000,
-                  },
-                  uiLocale
-                ),
-              ]),
-            }
-          : radarSpreadPct >= 5
+      const radarSpreadPct = radarSig?.spreadPct ?? 0;
+      const radarBadge = radarSig
+        ? radarSig.verdict === 'genuine_deal'
+          ? // Only a 3+ offer floor is the multi-platform floor; fewer offers
+            // are just below the median (DOS/Rate#1145).
+            radarSig.genuineDeal?.verdict === 'genuine_all_time_low'
             ? {
-                cls: 'radar-spread',
-                icon: '📊',
-                text: t('pillRadarSpread', [
+                cls: 'radar-deal',
+                icon: '🔥',
+                text: t('pillRadarDeal', [
                   formatSafeNumber(
-                    radarSpreadPct,
-                    { min: 0, max: 10000 },
+                    radarSig.savingsPct,
+                    { min: 0, max: 100 },
                     uiLocale
                   ),
                 ]),
               }
-            : null
-      : null;
-    const radarChipHtml = radarBadge
-      ? `<span class="radar-chip ${radarBadge.cls}"><span aria-hidden="true">${radarBadge.icon} </span>${escapeHtml(radarBadge.text)}</span>`
-      : '';
-    const ratingText = trustedRating
-      ? `${formatSafeNumber(trustedRating, { min: 0, max: 5, decimals: 1 }, uiLocale)}${authenticRatio == null ? '' : ` ${t('pillAuthentic', [formatSafeNumber(authenticRatio, { min: 0, max: 100 }, uiLocale)])}`}`
-      : '';
+            : {
+                cls: 'radar-deal',
+                icon: '✅',
+                text: t('pillRadarBelowMedian', [
+                  formatSafeNumber(
+                    radarSig.savingsPct,
+                    { min: 0, max: 100 },
+                    uiLocale
+                  ),
+                ]),
+              }
+          : radarSig.verdict === 'fake_sale_trap'
+            ? {
+                cls: 'radar-trap',
+                icon: '🚨',
+                text: t('pillRadarTrap', [
+                  formatSafeNumber(
+                    radarSig.fakeMarkupPct,
+                    {
+                      min: 0,
+                      max: 10000,
+                    },
+                    uiLocale
+                  ),
+                ]),
+              }
+            : radarSpreadPct >= 5
+              ? {
+                  cls: 'radar-spread',
+                  icon: '📊',
+                  text: t('pillRadarSpread', [
+                    formatSafeNumber(
+                      radarSpreadPct,
+                      { min: 0, max: 10000 },
+                      uiLocale
+                    ),
+                  ]),
+                }
+              : null
+        : null;
+      const radarChipHtml = radarBadge
+        ? `<span class="radar-chip ${radarBadge.cls}"><span aria-hidden="true">${radarBadge.icon} </span>${escapeHtml(radarBadge.text)}</span>`
+        : '';
+      const ratingText = trustedRating
+        ? `${formatSafeNumber(trustedRating, { min: 0, max: 5, decimals: 1 }, uiLocale)}${authenticRatio == null ? '' : ` ${t('pillAuthentic', [formatSafeNumber(authenticRatio, { min: 0, max: 100 }, uiLocale)])}`}`
+        : '';
 
-    shadow.innerHTML = `
+      shadow.innerHTML = `
       <style>
         :host {
           all: initial;
@@ -605,20 +697,23 @@ function renderShadowTrustPill(
       </div>
     `;
 
-    const trigger = shadow.getElementById('rate-pill-trigger');
-    if (trigger) {
-      const openSidePanel = () => {
-        sendRuntimeMessageFireAndForget(
-          buildRuntimePayload([['type', 'RATE_OPEN_SIDE_PANEL']])
-        );
-      };
-      trigger.addEventListener('click', openSidePanel);
-      trigger.addEventListener('keydown', (event: KeyboardEvent) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          openSidePanel();
-        }
-      });
+      const trigger = shadow.getElementById('rate-pill-trigger');
+      if (trigger) {
+        const openSidePanel = () => {
+          sendRuntimeMessageFireAndForget(
+            buildRuntimePayload([['type', 'RATE_OPEN_SIDE_PANEL']])
+          );
+        };
+        trigger.addEventListener('click', openSidePanel);
+        trigger.addEventListener('keydown', (event: KeyboardEvent) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openSidePanel();
+          }
+        });
+      }
+    } catch {
+      // Ignore host page DOM mutation errors
     }
   });
 }
@@ -771,13 +866,21 @@ function clearShadowChildren(shadow: ShadowRoot): void {
   }
 }
 
+const MAX_CHECKOUT_WARNING_SCAN = 64;
+
 function collectSafeCheckoutWarnings(
   warnings: unknown
 ): Record<string, unknown>[] {
   const safeWarnings: Record<string, unknown>[] = [];
-  forEachOwnArrayItem(warnings, MAX_CHECKOUT_WARNINGS, (entry) => {
-    if (isPlainRecord(entry)) {
-      safeWarnings.push(entry);
+  forEachOwnArrayItem(warnings, MAX_CHECKOUT_WARNING_SCAN, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const reason = safeGetOwn(entry, 'reason');
+    if (reason !== 'cheaper_official' && reason !== 'markup_trap') {
+      return;
+    }
+    safeWarnings.push(entry);
+    if (safeWarnings.length >= MAX_CHECKOUT_WARNINGS) {
+      return false;
     }
   });
   return safeWarnings;
@@ -800,169 +903,174 @@ function renderShadowCheckoutGuardBanner(
   }
 
   requestAnimationFrame(() => {
-    if (
-      expectedGeneration !== checkoutGeneration ||
-      !localCheckoutGuardEnabled ||
-      dismissedCheckoutSignature === expectedSignature ||
-      !isCheckoutOrCartUrl(safeLocationHref())
-    ) {
-      return;
-    }
-
-    const body = safeReadProp(document, 'body');
-    if (!body || typeof body !== 'object') {
-      return;
-    }
-
-    let host = document.getElementById(CHECKOUT_GUARD_HOST_ID);
-    if (!host) {
-      host = document.createElement('div');
-      host.id = CHECKOUT_GUARD_HOST_ID;
-      document.body.appendChild(host);
-    }
-
-    const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
-    clearShadowChildren(shadow);
-
-    const styleEl = document.createElement('style');
-    styleEl.textContent = CHECKOUT_GUARD_STYLES;
-    shadow.appendChild(styleEl);
-
-    const uiLocale = t('langCode');
-    const card = document.createElement('div');
-    card.className = 'guard-card';
-    card.setAttribute('role', 'region');
-    card.setAttribute('aria-label', t('checkoutGuardRegionAria'));
-
-    const dismiss = () => {
-      dismissedCheckoutSignature = expectedSignature;
-      removeCheckoutGuardHost();
-    };
-    if (typeof card.addEventListener === 'function') {
-      card.addEventListener('keydown', (ev: KeyboardEvent) => {
-        if (ev.key === 'Escape') {
-          ev.preventDefault();
-          dismiss();
-        }
-      });
-    }
-
-    const header = document.createElement('div');
-    header.className = 'guard-header';
-
-    const brandWrap = document.createElement('div');
-    brandWrap.className = 'guard-brand-wrap';
-
-    const dot = document.createElement('span');
-    dot.className = 'brand-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    brandWrap.appendChild(dot);
-
-    const brand = document.createElement('span');
-    brand.className = 'guard-brand';
-    brand.textContent = 'Rate.vn';
-    brandWrap.appendChild(brand);
-
-    const badge = document.createElement('span');
-    badge.className = 'guard-badge';
-    badge.textContent = t('checkoutGuardTitle');
-    brandWrap.appendChild(badge);
-
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.id = 'rate-checkout-guard-dismiss';
-    dismissBtn.className = 'dismiss-btn';
-    dismissBtn.textContent = t('checkoutGuardDismiss');
-    if (typeof dismissBtn.addEventListener === 'function') {
-      dismissBtn.addEventListener('click', dismiss);
-    }
-
-    header.appendChild(brandWrap);
-    header.appendChild(dismissBtn);
-    card.appendChild(header);
-
-    for (const warning of safeWarnings) {
-      const row = document.createElement('div');
-      row.className = 'guard-item';
-
-      const titleEl = document.createElement('div');
-      titleEl.className = 'guard-item-title';
-      const rawTitle = safeGetOwn(warning, 'itemTitle');
-      const cleanTitle =
-        typeof rawTitle === 'string'
-          ? sliceCodePoints(
-              stripLoneSurrogates(rawTitle),
-              MAX_WARNING_TITLE_LENGTH
-            ).trim()
-          : '';
-      titleEl.textContent = cleanTitle;
-      if (isForeignVietnamese(cleanTitle)) {
-        titleEl.setAttribute('lang', 'vi');
+    try {
+      if (
+        expectedGeneration !== checkoutGeneration ||
+        !localCheckoutGuardEnabled ||
+        dismissedCheckoutSignature === expectedSignature ||
+        !isCheckoutOrCartUrl(safeLocationHref())
+      ) {
+        return;
       }
-      row.appendChild(titleEl);
 
-      const bodyEl = document.createElement('div');
-      bodyEl.className = 'guard-item-body';
-      const reason = safeGetOwn(warning, 'reason');
-      if (reason === 'cheaper_official') {
-        const rawMerchant = safeGetOwn(warning, 'cheaperMerchantName');
-        const rawPlatform = safeGetOwn(warning, 'cheaperPlatform');
-        const rawStoreLabel =
-          typeof rawMerchant === 'string' && rawMerchant.trim()
-            ? rawMerchant
-            : typeof rawPlatform === 'string' && rawPlatform.trim()
-              ? rawPlatform
-              : 'Rate.vn';
-        const storeLabel =
-          sliceCodePoints(
-            stripLoneSurrogates(rawStoreLabel),
-            MAX_STORE_LABEL_LENGTH
-          ).trim() || 'Rate.vn';
-        const savingsVnd = safeFiniteNumber(safeGetOwn(warning, 'savingsVnd'));
-        const savingsPct = safeFiniteNumber(safeGetOwn(warning, 'savingsPct'));
-        bodyEl.textContent = t('checkoutGuardCheaperOfficial', [
-          storeLabel,
-          formatPillPrice(savingsVnd, 'VND', uiLocale),
-          formatSafeNumber(
-            savingsPct,
-            { min: 1, max: 99, decimals: 1 },
-            uiLocale
-          ),
-        ]);
-      } else {
-        const markupPct = safeFiniteNumber(safeGetOwn(warning, 'markupPct'));
-        const referencePriceVnd = safeFiniteNumber(
-          safeGetOwn(warning, 'referencePriceVnd')
+      const body = safeReadProp(document, 'body');
+      if (!body || typeof body !== 'object') {
+        return;
+      }
+
+      let host = document.getElementById(CHECKOUT_GUARD_HOST_ID);
+      if (!host) {
+        host = document.createElement('div');
+        host.id = CHECKOUT_GUARD_HOST_ID;
+        document.body.appendChild(host);
+      }
+
+      const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+      clearShadowChildren(shadow);
+
+      const styleEl = document.createElement('style');
+      styleEl.textContent = CHECKOUT_GUARD_STYLES;
+      shadow.appendChild(styleEl);
+
+      const uiLocale = t('langCode');
+      const card = document.createElement('div');
+      card.className = 'guard-card';
+      card.setAttribute('role', 'region');
+      card.setAttribute('aria-label', t('checkoutGuardRegionAria'));
+
+      const dismiss = () => {
+        dismissedCheckoutSignature = expectedSignature;
+        removeCheckoutGuardHost();
+      };
+      if (typeof card.addEventListener === 'function') {
+        card.addEventListener('keydown', (ev: KeyboardEvent) => {
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            dismiss();
+          }
+        });
+      }
+
+      const header = document.createElement('div');
+      header.className = 'guard-header';
+
+      const brandWrap = document.createElement('div');
+      brandWrap.className = 'guard-brand-wrap';
+
+      const dot = document.createElement('span');
+      dot.className = 'brand-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      brandWrap.appendChild(dot);
+
+      const brand = document.createElement('span');
+      brand.className = 'guard-brand';
+      brand.textContent = 'Rate.vn';
+      brandWrap.appendChild(brand);
+
+      const badge = document.createElement('span');
+      badge.className = 'guard-badge';
+      badge.textContent = t('checkoutGuardTitle');
+      brandWrap.appendChild(badge);
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.id = 'rate-checkout-guard-dismiss';
+      dismissBtn.className = 'dismiss-btn';
+      dismissBtn.textContent = t('checkoutGuardDismiss');
+      if (typeof dismissBtn.addEventListener === 'function') {
+        dismissBtn.addEventListener('click', dismiss);
+      }
+
+      header.appendChild(brandWrap);
+      header.appendChild(dismissBtn);
+      card.appendChild(header);
+
+      for (const warning of safeWarnings) {
+        const row = document.createElement('div');
+        row.className = 'guard-item';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'guard-item-title';
+        const rawTitle = safeGetOwn(warning, 'itemTitle');
+        const cleanTitle = sanitizeDisplayText(
+          rawTitle,
+          MAX_WARNING_TITLE_LENGTH
         );
-        bodyEl.textContent = t('checkoutGuardMarkupTrap', [
-          formatSafeNumber(
-            markupPct,
-            { min: 1, max: 10000, decimals: 1 },
-            uiLocale
-          ),
-          formatPillPrice(referencePriceVnd, 'VND', uiLocale),
-        ]);
-      }
-      row.appendChild(bodyEl);
-
-      const linkEl = document.createElement('a');
-      linkEl.className = 'guard-cta-link';
-      const rawComparisonUrl = safeGetOwn(warning, 'comparisonUrl');
-      linkEl.href = sanitizeRateComparisonUrl(
-        typeof rawComparisonUrl === 'string' ? rawComparisonUrl : '',
-        {
-          strictProdHttpsOnly: true,
+        titleEl.textContent = cleanTitle;
+        if (isForeignVietnamese(cleanTitle)) {
+          titleEl.setAttribute('lang', 'vi');
         }
-      );
-      linkEl.target = '_blank';
-      linkEl.rel = 'noopener noreferrer';
-      linkEl.textContent = t('checkoutGuardCompareCta');
-      row.appendChild(linkEl);
+        row.appendChild(titleEl);
 
-      card.appendChild(row);
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'guard-item-body';
+        const reason = safeGetOwn(warning, 'reason');
+        if (reason === 'cheaper_official') {
+          const rawMerchant = safeGetOwn(warning, 'cheaperMerchantName');
+          const rawPlatform = safeGetOwn(warning, 'cheaperPlatform');
+          const cleanMerchant = sanitizeDisplayText(
+            rawMerchant,
+            MAX_STORE_LABEL_LENGTH
+          );
+          const cleanPlatform = sanitizeDisplayText(
+            rawPlatform,
+            MAX_STORE_LABEL_LENGTH
+          );
+          const storeLabel = cleanMerchant || cleanPlatform || 'Rate.vn';
+          const savingsVnd = safeNonNegativeSafeNumber(
+            safeGetOwn(warning, 'savingsVnd')
+          );
+          const savingsPct = safeNonNegativeSafeNumber(
+            safeGetOwn(warning, 'savingsPct')
+          );
+          bodyEl.textContent = t('checkoutGuardCheaperOfficial', [
+            storeLabel,
+            formatPillPrice(savingsVnd, 'VND', uiLocale),
+            formatSafeNumber(
+              savingsPct,
+              { min: 1, max: 99, decimals: 1 },
+              uiLocale
+            ),
+          ]);
+        } else {
+          const markupPct = safeNonNegativeSafeNumber(
+            safeGetOwn(warning, 'markupPct')
+          );
+          const referencePriceVnd = safeNonNegativeSafeNumber(
+            safeGetOwn(warning, 'referencePriceVnd')
+          );
+          bodyEl.textContent = t('checkoutGuardMarkupTrap', [
+            formatSafeNumber(
+              markupPct,
+              { min: 1, max: 10000, decimals: 1 },
+              uiLocale
+            ),
+            formatPillPrice(referencePriceVnd, 'VND', uiLocale),
+          ]);
+        }
+        row.appendChild(bodyEl);
+
+        const linkEl = document.createElement('a');
+        linkEl.className = 'guard-cta-link';
+        const rawComparisonUrl = safeGetOwn(warning, 'comparisonUrl');
+        linkEl.href = sanitizeRateComparisonUrl(
+          typeof rawComparisonUrl === 'string' ? rawComparisonUrl : '',
+          {
+            strictProdHttpsOnly: true,
+          }
+        );
+        linkEl.target = '_blank';
+        linkEl.rel = 'noopener noreferrer';
+        linkEl.textContent = t('checkoutGuardCompareCta');
+        row.appendChild(linkEl);
+
+        card.appendChild(row);
+      }
+
+      shadow.appendChild(card);
+    } catch {
+      // Ignore host page DOM mutation errors
     }
-
-    shadow.appendChild(card);
   });
 }
 
@@ -1038,8 +1146,8 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       return;
     }
     const ok = safeGetOwn(response, 'ok');
-    const status = safeGetOwn(response, 'status');
-    const retryAfterSeconds = safeFiniteNumber(
+    const status = safeHttpStatus(safeGetOwn(response, 'status'));
+    const retryAfterSeconds = safeNonNegativeSafeNumber(
       safeGetOwn(response, 'retryAfterSeconds')
     );
     if (ok === false) {
@@ -1171,11 +1279,12 @@ async function inspectCurrentPage(): Promise<void> {
         return;
       }
       const ok = safeGetOwn(rawResponse, 'ok');
-      const status = safeGetOwn(rawResponse, 'status');
-      const retryAfterSeconds = safeFiniteNumber(
+      const rawStatus = safeGetOwn(rawResponse, 'status');
+      const status = safeHttpStatus(rawStatus);
+      const retryAfterSeconds = safeNonNegativeSafeNumber(
         safeGetOwn(rawResponse, 'retryAfterSeconds')
       );
-      if (ok === false && status === undefined) {
+      if (ok === false && rawStatus === undefined) {
         lastProcessedSignature = '';
         hasDetectedProduct = false;
         removeTrustPillHost();
@@ -1189,9 +1298,9 @@ async function inspectCurrentPage(): Promise<void> {
       if (typeof ok === 'boolean') {
         setOwnProperty(response, 'ok', ok);
       }
-      if (typeof status === 'number' && Number.isFinite(status)) {
+      if (status !== null) {
         setOwnProperty(response, 'status', status);
-      } else if (status === null) {
+      } else if (rawStatus === null) {
         setOwnProperty(response, 'status', null);
       }
       if (retryAfterSeconds !== null) {
@@ -1231,38 +1340,49 @@ function scheduleImmediateInspection(): void {
 }
 
 // Initial inspection + lightweight observation for SPA route/variant selection changes
-void inspectCurrentPage();
+if (
+  typeof document !== 'undefined' &&
+  typeof requestAnimationFrame === 'function'
+) {
+  void inspectCurrentPage();
+}
 
 if (typeof window !== 'undefined') {
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('popstate', scheduleImmediateInspection);
     window.addEventListener('hashchange', scheduleImmediateInspection);
   }
-  const nav = (
-    window as Window & {
-      navigation?: {
-        addEventListener?: (type: string, listener: () => void) => void;
-      };
-    }
-  ).navigation;
-  if (nav && typeof nav.addEventListener === 'function') {
-    nav.addEventListener('currententrychange', scheduleImmediateInspection);
+  const nav = safeReadProp(window, 'navigation');
+  if (nav && typeof safeReadProp(nav, 'addEventListener') === 'function') {
+    safeCallMethod(
+      nav,
+      'addEventListener',
+      'currententrychange',
+      scheduleImmediateInspection
+    );
   }
 }
 
-const observer = new MutationObserver(() => {
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null;
-    void inspectCurrentPage();
-  }, 700);
-});
-
-if (document.body) {
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true,
+if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
+  const observer = new MutationObserver(() => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void inspectCurrentPage();
+    }, 700);
   });
+
+  const body = safeReadProp(document, 'body');
+  if (body && typeof body === 'object') {
+    try {
+      observer.observe(body as Node, {
+        childList: true,
+        subtree: true,
+      });
+    } catch {
+      // Ignore host DOM observation errors
+    }
+  }
 }
 
 if (typeof chrome !== 'undefined') {

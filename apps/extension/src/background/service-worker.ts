@@ -94,11 +94,114 @@ function setOwnProperty<T extends object>(
   Object.defineProperty(target, key, desc);
 }
 
-function safeFiniteNumber(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+function safeNonNegativeSafeNumber(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Object.is(value, -0) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
     return null;
   }
-  return value === 0 ? 0 : value;
+  return value;
+}
+
+function safeTimestampMs(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 0
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function safeNowMs(): number {
+  try {
+    const ts = Date.now();
+    return safeTimestampMs(ts) ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeHttpStatus(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 100 ||
+    value > 599
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function sanitizeBoundedText(value: unknown, maxCodePoints: number): string {
+  if (
+    typeof value !== 'string' ||
+    typeof maxCodePoints !== 'number' ||
+    !Number.isSafeInteger(maxCodePoints) ||
+    Object.is(maxCodePoints, -0) ||
+    maxCodePoints <= 0
+  ) {
+    return '';
+  }
+  const cleaned = stripLoneSurrogates(value)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return sliceCodePoints(cleaned, maxCodePoints).trim();
+}
+
+function sanitizeExtensionVersion(rawVersion: unknown): string {
+  if (typeof rawVersion !== 'string') return '0.0.0';
+  const cleaned = sliceCodePoints(
+    stripLoneSurrogates(rawVersion)
+      .replace(/\p{Cc}+/gu, '')
+      .trim(),
+    64
+  ).trim();
+  return cleaned || '0.0.0';
+}
+
+function sanitizeErrorMessage(err: unknown, fallback: string): string {
+  try {
+    if (err instanceof Error) {
+      const cleaned = sanitizeBoundedText(err.message, 300);
+      if (cleaned) return cleaned;
+    }
+  } catch {
+    // Fall back to static error message
+  }
+  return fallback;
+}
+
+function safeGetFirstArrayItem(raw: unknown): unknown {
+  if (!safeIsArray(raw)) return undefined;
+  try {
+    const rawLen = raw.length;
+    if (!Number.isSafeInteger(rawLen) || rawLen <= 0) return undefined;
+    return Object.hasOwn(raw, '0') ? raw[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeSendResponse(
+  sendResponse: unknown,
+  payload: Record<string, unknown>
+): void {
+  if (typeof sendResponse !== 'function') return;
+  try {
+    (sendResponse as (response: unknown) => void)(payload);
+  } catch {
+    // Ignore closed message channel errors
+  }
 }
 
 function hasAnyOwnArrayItem(raw: unknown): boolean {
@@ -144,10 +247,15 @@ function isSafeHttpOrHttpsUrl(rawUrl: unknown): boolean {
   }
   try {
     const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
     return (
       (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
       !parsed.username &&
-      !parsed.password
+      !parsed.password &&
+      Boolean(host) &&
+      !host.startsWith('.') &&
+      !host.endsWith('.') &&
+      !host.includes('..')
     );
   } catch {
     return false;
@@ -235,9 +343,7 @@ type LookupOutcome =
 const EXTENSION_VERSION: string = (() => {
   try {
     const rawVersion: unknown = chrome.runtime.getManifest().version;
-    return typeof rawVersion === 'string' && rawVersion.trim()
-      ? sliceCodePoints(stripLoneSurrogates(rawVersion).trim(), 64)
-      : '0.0.0';
+    return sanitizeExtensionVersion(rawVersion);
   } catch {
     return '0.0.0';
   }
@@ -280,21 +386,35 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
   } catch {
     return { ok: false, status: null };
   }
-  const status = safeFiniteNumber(response.status);
+  let status: number | null = null;
+  let responseOk = false;
+  try {
+    status = safeHttpStatus(response.status);
+    responseOk = response.ok === true;
+  } catch {
+    releaseResponseBody(response);
+    return { ok: false, status: null };
+  }
   if (status === 429) {
     try {
+      let retryAfterHeader: string | null = null;
+      try {
+        const rawHeader: unknown = response.headers.get('Retry-After');
+        retryAfterHeader = typeof rawHeader === 'string' ? rawHeader : null;
+      } catch {
+        retryAfterHeader = null;
+      }
+      const heldSeconds = await lookupCooldown.hold(retryAfterHeader);
       return {
         ok: false,
         status: 429,
-        retryAfterSeconds: await lookupCooldown.hold(
-          response.headers.get('Retry-After')
-        ),
+        retryAfterSeconds: safeNonNegativeSafeNumber(heldSeconds) ?? 0,
       };
     } finally {
       releaseResponseBody(response);
     }
   }
-  if (!response.ok) {
+  if (!responseOk) {
     releaseResponseBody(response);
     return { ok: false, status };
   }
@@ -450,7 +570,14 @@ function isAllowedExtensionStoreHost(
   platform: SupportedEcommercePlatform,
   host: string
 ): boolean {
-  if (!Object.hasOwn(ALLOWED_EXTENSION_STORE_HOSTS, platform)) return false;
+  if (
+    typeof platform !== 'string' ||
+    typeof host !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(platform) ||
+    !Object.hasOwn(ALLOWED_EXTENSION_STORE_HOSTS, platform)
+  ) {
+    return false;
+  }
   const h = host.toLowerCase();
   return ALLOWED_EXTENSION_STORE_HOSTS[platform].some((allowed) => {
     if (!allowed.startsWith('.')) return h === allowed;
@@ -463,8 +590,15 @@ function isAllowedExtensionStoreHost(
 }
 
 function resolvePositiveIntId(value: unknown): number | undefined {
-  const num = safeFiniteNumber(value);
-  return num !== null && Number.isSafeInteger(num) && num > 0 ? num : undefined;
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value <= 0
+  ) {
+    return undefined;
+  }
+  return value;
 }
 
 function resolveMarketplaceFromHttpsUrl(
@@ -521,6 +655,25 @@ interface ContentScriptMessageSender {
   url?: string;
 }
 
+function readExtensionRuntimeId(): string | undefined {
+  try {
+    if (typeof chrome === 'undefined' || !chrome) return undefined;
+    const rawId = chrome.runtime?.id;
+    if (
+      typeof rawId === 'string' &&
+      rawId.length > 0 &&
+      rawId.length <= 128 &&
+      stripLoneSurrogates(rawId) === rawId &&
+      !/[\s\p{Cc}/?#@]/u.test(rawId)
+    ) {
+      return rawId;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function validateContentScriptSender(
   sender: ContentScriptMessageSender | null | undefined,
   options?: { requireSignal?: boolean; rawSignal?: unknown }
@@ -528,30 +681,37 @@ function validateContentScriptSender(
   if (!isPlainRecord(sender)) {
     return { ok: false, error: 'Invalid message sender' };
   }
-  const runtimeId =
-    typeof chrome !== 'undefined' &&
-    typeof chrome.runtime?.id === 'string' &&
-    chrome.runtime.id.length > 0
-      ? chrome.runtime.id
-      : undefined;
+  const runtimeId = readExtensionRuntimeId();
   const senderId = safeGetOwn(sender, 'id');
-  if (
-    runtimeId &&
-    typeof senderId === 'string' &&
-    senderId.length > 0 &&
-    senderId !== runtimeId
-  ) {
-    return { ok: false, error: 'Untrusted extension sender' };
+  if (senderId !== undefined && senderId !== null) {
+    if (
+      typeof senderId !== 'string' ||
+      stripLoneSurrogates(senderId) !== senderId ||
+      /[\s\p{Cc}]/u.test(senderId) ||
+      (runtimeId && senderId.length > 0 && senderId !== runtimeId)
+    ) {
+      return { ok: false, error: 'Untrusted extension sender' };
+    }
   }
   const senderFrameId = safeGetOwn(sender, 'frameId');
-  if (typeof senderFrameId === 'number' && senderFrameId !== 0) {
+  if (
+    senderFrameId !== undefined &&
+    senderFrameId !== null &&
+    (typeof senderFrameId !== 'number' ||
+      senderFrameId !== 0 ||
+      Object.is(senderFrameId, -0))
+  ) {
     return {
       ok: false,
       error: 'Subframe content-script messages are not allowed',
     };
   }
   const senderLifecycle = safeGetOwn(sender, 'documentLifecycle');
-  if (typeof senderLifecycle === 'string' && senderLifecycle !== 'active') {
+  if (
+    senderLifecycle !== undefined &&
+    senderLifecycle !== null &&
+    senderLifecycle !== 'active'
+  ) {
     return {
       ok: false,
       error: 'Inactive document lifecycle messages are not allowed',
@@ -621,7 +781,11 @@ function validateContentScriptSender(
     }
     const rawPlatform = safeGetOwn(rawSignal, 'platform');
     const declaredPlatform =
-      typeof rawPlatform === 'string' ? rawPlatform.trim().toLowerCase() : '';
+      typeof rawPlatform === 'string' &&
+      stripLoneSurrogates(rawPlatform) === rawPlatform &&
+      !/\p{Cc}/u.test(rawPlatform)
+        ? rawPlatform.trim().toLowerCase()
+        : '';
     const canonicalIdentity = resolveMarketplaceFromHttpsUrl(
       safeGetOwn(rawSignal, 'canonicalUrl')
     );
@@ -721,1001 +885,1006 @@ async function updateActionBadge(
   }
 }
 
-chrome.runtime.onStartup?.addListener(() => {
-  void observationClient.retryErasures();
-});
+if (typeof chrome !== 'undefined' && chrome.runtime) {
+  chrome.runtime.onStartup?.addListener(() => {
+    void observationClient.retryErasures();
+  });
 
-chrome.runtime.onInstalled.addListener(async (details) => {
-  void observationClient.retryErasures();
-  const installReason = safeGetOwn(details, 'reason');
-  // An opt-in given to the older crowd signal is not consent to v1: it is
-  // off, and the consent page asks again (DOS/Rate#1606).
-  if (installReason === 'update') {
+  chrome.runtime.onInstalled?.addListener(async (details) => {
+    void observationClient.retryErasures();
+    const installReason = safeGetOwn(details, 'reason');
+    // An opt-in given to the older crowd signal is not consent to v1: it is
+    // off, and the consent page asks again (DOS/Rate#1606).
+    if (installReason === 'update') {
+      try {
+        const rawStored: unknown = await chrome.storage.local.get([
+          'crowdContributeOptIn',
+          'crowdConsentVersion',
+        ]);
+        const stored = isPlainRecord(rawStored) ? rawStored : null;
+        if (
+          safeGetOwn(stored, 'crowdContributeOptIn') === true &&
+          safeGetOwn(stored, 'crowdConsentVersion') !== OPT_IN_CONSENT_VERSION
+        ) {
+          await chrome.storage.local.set({ crowdContributeOptIn: false });
+          await chrome.tabs.create({
+            url: chrome.runtime.getURL(ONBOARDING_PAGE_PATH),
+          });
+        }
+      } catch {
+        // The side panel toggle still offers the choice.
+      }
+    }
     try {
-      const rawStored: unknown = await chrome.storage.local.get([
+      await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+      // Each missing setting gets its default; a stored choice is kept.
+      const rawExisting: unknown = await chrome.storage.local.get([
+        'apiBaseUrl',
         'crowdContributeOptIn',
-        'crowdConsentVersion',
+        'checkoutGuardEnabled',
       ]);
-      const stored = isPlainRecord(rawStored) ? rawStored : null;
-      if (
-        safeGetOwn(stored, 'crowdContributeOptIn') === true &&
-        safeGetOwn(stored, 'crowdConsentVersion') !== OPT_IN_CONSENT_VERSION
-      ) {
-        await chrome.storage.local.set({ crowdContributeOptIn: false });
+      const existing = isPlainRecord(rawExisting) ? rawExisting : null;
+      const defaults: Record<string, unknown> = {};
+      if (typeof safeGetOwn(existing, 'apiBaseUrl') !== 'string') {
+        setOwnProperty(defaults, 'apiBaseUrl', DEFAULT_SETTINGS.apiBaseUrl);
+      }
+      if (typeof safeGetOwn(existing, 'crowdContributeOptIn') !== 'boolean') {
+        setOwnProperty(
+          defaults,
+          'crowdContributeOptIn',
+          DEFAULT_SETTINGS.crowdContributeOptIn
+        );
+      }
+      if (typeof safeGetOwn(existing, 'checkoutGuardEnabled') !== 'boolean') {
+        setOwnProperty(
+          defaults,
+          'checkoutGuardEnabled',
+          DEFAULT_SETTINGS.checkoutGuardEnabled
+        );
+      }
+      if (Object.keys(defaults).length > 0) {
+        await chrome.storage.local.set(defaults);
+      }
+    } catch {
+      // Ignore sidePanel or storage init errors during extension reload
+    }
+    // On a first install only, after the defaults, ask about the opt-in
+    // (DOS/Rate#1603). The default stays off, so closing the page sends
+    // nothing extra.
+    if (installReason === 'install') {
+      try {
         await chrome.tabs.create({
           url: chrome.runtime.getURL(ONBOARDING_PAGE_PATH),
         });
+      } catch {
+        // The side panel toggle still offers the choice.
       }
-    } catch {
-      // The side panel toggle still offers the choice.
     }
-  }
-  try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-    // Each missing setting gets its default; a stored choice is kept.
-    const rawExisting: unknown = await chrome.storage.local.get([
-      'apiBaseUrl',
-      'crowdContributeOptIn',
-      'checkoutGuardEnabled',
-    ]);
-    const existing = isPlainRecord(rawExisting) ? rawExisting : null;
-    const defaults: Record<string, unknown> = {};
-    if (typeof safeGetOwn(existing, 'apiBaseUrl') !== 'string') {
-      setOwnProperty(defaults, 'apiBaseUrl', DEFAULT_SETTINGS.apiBaseUrl);
-    }
-    if (typeof safeGetOwn(existing, 'crowdContributeOptIn') !== 'boolean') {
-      setOwnProperty(
-        defaults,
-        'crowdContributeOptIn',
-        DEFAULT_SETTINGS.crowdContributeOptIn
-      );
-    }
-    if (typeof safeGetOwn(existing, 'checkoutGuardEnabled') !== 'boolean') {
-      setOwnProperty(
-        defaults,
-        'checkoutGuardEnabled',
-        DEFAULT_SETTINGS.checkoutGuardEnabled
-      );
-    }
-    if (Object.keys(defaults).length > 0) {
-      await chrome.storage.local.set(defaults);
-    }
-  } catch {
-    // Ignore sidePanel or storage init errors during extension reload
-  }
-  // On a first install only, after the defaults, ask about the opt-in
-  // (DOS/Rate#1603). The default stays off, so closing the page sends
-  // nothing extra.
-  if (installReason === 'install') {
-    try {
-      await chrome.tabs.create({
-        url: chrome.runtime.getURL(ONBOARDING_PAGE_PATH),
-      });
-    } catch {
-      // The side panel toggle still offers the choice.
-    }
-  }
-});
+  });
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!isPlainRecord(message)) {
-    return false;
-  }
-  const msgType = safeGetOwn(message, 'type');
-
-  // CRITICAL MV3 Rule: Call chrome.sidePanel.open synchronously in the first turn
-  // before any await so the user gesture from clicking the Shadow DOM Pill is preserved!
-  if (msgType === 'RATE_OPEN_SIDE_PANEL') {
-    const senderCheck = validateContentScriptSender(sender);
-    if (!senderCheck.ok) {
-      sendResponse({ ok: false, error: senderCheck.error });
+  chrome.runtime.onMessage?.addListener((message, sender, sendResponse) => {
+    if (!isPlainRecord(message)) {
       return false;
     }
-    const senderTab = safeGetOwn(sender, 'tab');
-    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
-    const windowId = resolvePositiveIntId(safeGetOwn(senderTab, 'windowId'));
-    try {
-      if (tabId) {
-        void Promise.resolve(chrome.sidePanel.open({ tabId })).catch(() => {
-          // Ignore rejections when user gesture expired or tab closed
-        });
-      } else if (windowId) {
-        void Promise.resolve(chrome.sidePanel.open({ windowId })).catch(() => {
-          // Ignore rejections when user gesture expired or window closed
-        });
-      }
-    } catch {
-      // Ignore synchronous errors if sidePanel API is unavailable
-    }
-    sendResponse({ ok: true });
-    return false;
-  }
+    const reply = (payload: Record<string, unknown>) =>
+      safeSendResponse(sendResponse, payload);
+    const msgType = safeGetOwn(message, 'type');
 
-  if (msgType === 'RATE_PRODUCT_CLEARED') {
-    const senderCheck = validateContentScriptSender(sender);
-    if (!senderCheck.ok) {
-      sendResponse({ ok: false, error: senderCheck.error });
-      return false;
-    }
-    const clearId = ++detectRequestCounter;
-    const senderTab = safeGetOwn(sender, 'tab');
-    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
-    const isBackgroundTab = Boolean(
-      isPlainRecord(senderTab) && safeGetOwn(senderTab, 'active') === false
-    );
-    const clearPageSeq = !isBackgroundTab ? ++latestPageSelectionCounter : null;
-    const selectionAtClearEntry = latestSelectionCounter;
-    if (tabId) latestDetectByTab.set(tabId, clearId);
-    const isLatestClear = () =>
-      tabId
-        ? latestDetectByTab.get(tabId) === clearId
-        : clearPageSeq !== null &&
-          latestPageSelectionCounter === clearPageSeq &&
-          latestSelectionCounter === selectionAtClearEntry;
-    (async () => {
+    // CRITICAL MV3 Rule: Call chrome.sidePanel.open synchronously in the first turn
+    // before any await so the user gesture from clicking the Shadow DOM Pill is preserved!
+    if (msgType === 'RATE_OPEN_SIDE_PANEL') {
+      const senderCheck = validateContentScriptSender(sender);
+      if (!senderCheck.ok) {
+        reply({ ok: false, error: senderCheck.error });
+        return false;
+      }
+      const senderTab = safeGetOwn(sender, 'tab');
+      const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+      const windowId = resolvePositiveIntId(safeGetOwn(senderTab, 'windowId'));
       try {
-        await updateActionBadge(tabId, null, isLatestClear);
-        if (!isLatestClear()) {
-          sendResponse({ ok: true, stale: true });
-          return;
-        }
-        const readKeys = tabId
-          ? [`tab_${tabId}`, 'tab_latest', 'lookup_tab_latest']
-          : ['tab_latest', 'lookup_tab_latest'];
-        const rawSessionData: unknown =
-          await chrome.storage.session.get(readKeys);
-        const sessionData = isPlainRecord(rawSessionData)
-          ? rawSessionData
-          : null;
-        if (!isLatestClear()) {
-          sendResponse({ ok: true, stale: true });
-          return;
-        }
-        const rawTabEntry = tabId
-          ? safeGetOwn(sessionData, `tab_${tabId}`)
-          : undefined;
-        const tabEntry = isPlainRecord(rawTabEntry) ? rawTabEntry : undefined;
-        const rawLatestEntry = safeGetOwn(sessionData, 'tab_latest');
-        const latestEntry = isPlainRecord(rawLatestEntry)
-          ? rawLatestEntry
-          : undefined;
-        const tabUpdatedAt = safeFiniteNumber(
-          safeGetOwn(tabEntry, 'updatedAt')
-        );
-        const latestUpdatedAt = safeFiniteNumber(
-          safeGetOwn(latestEntry, 'updatedAt')
-        );
-        const tabSignal = safeGetOwn(tabEntry, 'signal');
-        const latestSignal = safeGetOwn(latestEntry, 'signal');
-        const hasNewerQuickQuery =
-          safeGetOwn(latestEntry, 'source') === 'quick_query' &&
-          isPlainRecord(latestSignal) &&
-          (latestUpdatedAt === null ||
-            tabUpdatedAt === null ||
-            latestUpdatedAt >= tabUpdatedAt);
-        const canClearLatestNow = () =>
-          !hasNewerQuickQuery &&
-          latestSelectionCounter === selectionAtClearEntry &&
-          (clearPageSeq !== null
-            ? latestPageSelectionCounter === clearPageSeq
-            : Boolean(
-                isPlainRecord(tabSignal) &&
-                isPlainRecord(latestSignal) &&
-                tabUpdatedAt !== null &&
-                tabUpdatedAt === latestUpdatedAt &&
-                safeGetOwn(tabSignal, 'canonicalUrl') ===
-                  safeGetOwn(latestSignal, 'canonicalUrl')
-              ));
-
-        const ownsCurrentLatest = canClearLatestNow();
-        if (ownsCurrentLatest) {
-          pendingQuickQueryReceipt = null;
-        }
-        const sessionStorage = chrome.storage
-          .session as typeof chrome.storage.session & {
-          remove?: (keys: string | string[]) => Promise<void>;
-        };
-        const currentLookupLatest = safeGetOwn(
-          sessionData,
-          'lookup_tab_latest'
-        );
-        if (typeof sessionStorage.remove === 'function') {
-          if (ownsCurrentLatest && currentLookupLatest === undefined) {
-            await sessionStorage.set({ lookup_tab_latest: null });
-            if (!isLatestClear()) {
-              sendResponse({ ok: true, stale: true });
-              return;
+        if (tabId) {
+          void Promise.resolve(chrome.sidePanel.open({ tabId })).catch(() => {
+            // Ignore rejections when user gesture expired or tab closed
+          });
+        } else if (windowId) {
+          void Promise.resolve(chrome.sidePanel.open({ windowId })).catch(
+            () => {
+              // Ignore rejections when user gesture expired or window closed
             }
-          }
-          const finalKeysToClear: string[] = [];
-          if (tabId) {
-            finalKeysToClear.push(`tab_${tabId}`, `lookup_tab_${tabId}`);
-          }
-          if (canClearLatestNow()) {
-            pendingQuickQueryReceipt = null;
-            finalKeysToClear.push('tab_latest', 'lookup_tab_latest');
-          }
-          if (finalKeysToClear.length > 0) {
-            await sessionStorage.remove(finalKeysToClear);
-          }
-        } else {
-          if (ownsCurrentLatest && currentLookupLatest === null) {
-            await sessionStorage.set({ lookup_tab_latest: false });
-            if (!isLatestClear()) {
-              sendResponse({ ok: true, stale: true });
-              return;
-            }
-          }
-          const keysToNull: string[] = [];
-          if (tabId) {
-            keysToNull.push(`tab_${tabId}`, `lookup_tab_${tabId}`);
-          }
-          if (canClearLatestNow()) {
-            pendingQuickQueryReceipt = null;
-            keysToNull.push('tab_latest', 'lookup_tab_latest');
-          }
-          if (keysToNull.length > 0) {
-            const nullPayload: Record<string, unknown> = {};
-            for (const key of keysToNull) {
-              setOwnProperty(nullPayload, key, null);
-            }
-            await sessionStorage.set(nullPayload);
-          }
+          );
         }
-        sendResponse({ ok: true });
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error:
-            err instanceof Error ? err.message : 'Product state clear failed',
-        });
+      } catch {
+        // Ignore synchronous errors if sidePanel API is unavailable
       }
-    })();
-    return true;
-  }
-
-  if (msgType === 'RATE_PRODUCT_DETECTED') {
-    const rawMsgSignal = safeGetOwn(message, 'signal');
-    const senderCheck = validateContentScriptSender(sender, {
-      requireSignal: true,
-      rawSignal: rawMsgSignal,
-    });
-    if (!senderCheck.ok) {
-      sendResponse({ ok: false, error: senderCheck.error });
+      reply({ ok: true });
       return false;
     }
-    const requestId = ++detectRequestCounter;
-    const senderTab = safeGetOwn(sender, 'tab');
-    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
-    const isBackgroundTab = Boolean(
-      isPlainRecord(senderTab) && safeGetOwn(senderTab, 'active') === false
-    );
-    const latestOwnerSeq = !isBackgroundTab ? ++latestSelectionCounter : null;
-    const pageOwnerSeq = !isBackgroundTab ? ++latestPageSelectionCounter : null;
-    if (tabId) latestDetectByTab.set(tabId, requestId);
-    const ownsTabLatest = () =>
-      latestOwnerSeq !== null &&
-      latestSelectionCounter === latestOwnerSeq &&
-      latestPageSelectionCounter === pageOwnerSeq;
-    // Only the tab's latest lookup may set its badge, stored lookup or
-    // panel: an earlier one can answer after a later one (DOS/Rate#1300).
-    const isLatest = () =>
-      tabId ? latestDetectByTab.get(tabId) === requestId : ownsTabLatest();
-    (async () => {
-      try {
-        const signal = sanitizeExtensionProductSignal(
-          rawMsgSignal as ExtractedPageProductSignal
-        );
-        const cacheKey = tabId ? `tab_${tabId}` : 'tab_latest';
-        const now = Date.now();
 
-        // Store latest extracted signal in session storage (ephemeral SW safe).
-        // Background tabs only write their own `tab_<id>` slot so they never hijack
-        // `tab_latest` or trigger sidepanel reloads on the active tab (#531).
-        const signalPayload: Record<string, unknown> = {};
-        if (tabId) {
-          setOwnProperty(signalPayload, cacheKey, {
-            signal,
-            updatedAt: now,
-            source: 'page',
-          });
-        }
-        if (ownsTabLatest()) {
-          pendingQuickQueryReceipt = null;
-          setOwnProperty(signalPayload, 'tab_latest', {
-            signal,
-            updatedAt: now,
-            source: 'page',
-          });
-        }
-        if (Object.keys(signalPayload).length > 0) {
-          await chrome.storage.session.set(signalPayload);
-        }
+    if (msgType === 'RATE_PRODUCT_CLEARED') {
+      const senderCheck = validateContentScriptSender(sender);
+      if (!senderCheck.ok) {
+        reply({ ok: false, error: senderCheck.error });
+        return false;
+      }
+      const clearId = ++detectRequestCounter;
+      const senderTab = safeGetOwn(sender, 'tab');
+      const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+      const isBackgroundTab = Boolean(
+        isPlainRecord(senderTab) && safeGetOwn(senderTab, 'active') === false
+      );
+      const clearPageSeq = !isBackgroundTab
+        ? ++latestPageSelectionCounter
+        : null;
+      const selectionAtClearEntry = latestSelectionCounter;
+      if (tabId) latestDetectByTab.set(tabId, clearId);
+      const isLatestClear = () =>
+        tabId
+          ? latestDetectByTab.get(tabId) === clearId
+          : clearPageSeq !== null &&
+            latestPageSelectionCounter === clearPageSeq &&
+            latestSelectionCounter === selectionAtClearEntry;
+      (async () => {
+        try {
+          await updateActionBadge(tabId, null, isLatestClear);
+          if (!isLatestClear()) {
+            reply({ ok: true, stale: true });
+            return;
+          }
+          const readKeys = tabId
+            ? [`tab_${tabId}`, 'tab_latest', 'lookup_tab_latest']
+            : ['tab_latest', 'lookup_tab_latest'];
+          const rawSessionData: unknown =
+            await chrome.storage.session.get(readKeys);
+          const sessionData = isPlainRecord(rawSessionData)
+            ? rawSessionData
+            : null;
+          if (!isLatestClear()) {
+            reply({ ok: true, stale: true });
+            return;
+          }
+          const rawTabEntry = tabId
+            ? safeGetOwn(sessionData, `tab_${tabId}`)
+            : undefined;
+          const tabEntry = isPlainRecord(rawTabEntry) ? rawTabEntry : undefined;
+          const rawLatestEntry = safeGetOwn(sessionData, 'tab_latest');
+          const latestEntry = isPlainRecord(rawLatestEntry)
+            ? rawLatestEntry
+            : undefined;
+          const tabUpdatedAt = safeTimestampMs(
+            safeGetOwn(tabEntry, 'updatedAt')
+          );
+          const latestUpdatedAt = safeTimestampMs(
+            safeGetOwn(latestEntry, 'updatedAt')
+          );
+          const tabSignal = safeGetOwn(tabEntry, 'signal');
+          const latestSignal = safeGetOwn(latestEntry, 'signal');
+          const hasNewerQuickQuery =
+            safeGetOwn(latestEntry, 'source') === 'quick_query' &&
+            isPlainRecord(latestSignal) &&
+            (latestUpdatedAt === null ||
+              tabUpdatedAt === null ||
+              latestUpdatedAt >= tabUpdatedAt);
+          const canClearLatestNow = () =>
+            !hasNewerQuickQuery &&
+            latestSelectionCounter === selectionAtClearEntry &&
+            (clearPageSeq !== null
+              ? latestPageSelectionCounter === clearPageSeq
+              : Boolean(
+                  isPlainRecord(tabSignal) &&
+                  isPlainRecord(latestSignal) &&
+                  tabUpdatedAt !== null &&
+                  tabUpdatedAt === latestUpdatedAt &&
+                  safeGetOwn(tabSignal, 'canonicalUrl') ===
+                    safeGetOwn(latestSignal, 'canonicalUrl')
+                ));
 
-        const outcome = await fetchExtensionLookup(signal, 'pill');
-        // Fire-and-forget Opt-In Quarantine Crowd Signal if user enabled it.
-        // Sent whenever the server answered, as before (#1175): a network
-        // error threw before it then, so it still sends nothing (#1300).
-        // Never while lookups are rate-limited (DOS/Rate#1466).
-        if (outcome.ok || (outcome.status !== null && outcome.status !== 429)) {
-          void maybeSendOptInCrowdSignal(signal);
-        }
-        // A failed lookup clears the previous product's badge (#1300).
-        const lookup = outcome.ok ? outcome.data : null;
-        if (!isLatest()) {
-          sendResponse({ ok: outcome.ok, data: lookup, stale: true });
-          return;
-        }
-        await updateActionBadge(tabId, lookup, isLatest);
-        if (!isLatest()) {
-          sendResponse({ ok: outcome.ok, data: lookup, stale: true });
-          return;
-        }
-        // Always persist or clear `lookup_tab_<id>` (and `lookup_tab_latest`
-        // while this lookup still owns `tab_latest`) so stale product state
-        // never lingers after a lookup error or null/unmatched response
-        // without clobbering a newer quick-query selection (DOS/Rate#1664, #1734).
-        const lookupPayload: Record<string, unknown> = {};
-        if (tabId) {
-          setOwnProperty(lookupPayload, `lookup_${cacheKey}`, lookup);
-        }
-        if (ownsTabLatest()) {
-          setOwnProperty(lookupPayload, 'lookup_tab_latest', lookup);
-        }
-        if (Object.keys(lookupPayload).length > 0) {
-          await chrome.storage.session.set(lookupPayload);
-        }
-        if (!isLatest()) {
-          sendResponse({ ok: outcome.ok, data: lookup, stale: true });
-          return;
-        }
-        if (!outcome.ok) {
-          sendResponse({
+          const ownsCurrentLatest = canClearLatestNow();
+          if (ownsCurrentLatest) {
+            pendingQuickQueryReceipt = null;
+          }
+          const sessionStorage = chrome.storage
+            .session as typeof chrome.storage.session & {
+            remove?: (keys: string | string[]) => Promise<void>;
+          };
+          const currentLookupLatest = safeGetOwn(
+            sessionData,
+            'lookup_tab_latest'
+          );
+          if (typeof sessionStorage.remove === 'function') {
+            if (ownsCurrentLatest && currentLookupLatest === undefined) {
+              await sessionStorage.set({ lookup_tab_latest: null });
+              if (!isLatestClear()) {
+                reply({ ok: true, stale: true });
+                return;
+              }
+            }
+            const finalKeysToClear: string[] = [];
+            if (tabId) {
+              finalKeysToClear.push(`tab_${tabId}`, `lookup_tab_${tabId}`);
+            }
+            if (canClearLatestNow()) {
+              pendingQuickQueryReceipt = null;
+              finalKeysToClear.push('tab_latest', 'lookup_tab_latest');
+            }
+            if (finalKeysToClear.length > 0) {
+              await sessionStorage.remove(finalKeysToClear);
+            }
+          } else {
+            if (ownsCurrentLatest && currentLookupLatest === null) {
+              await sessionStorage.set({ lookup_tab_latest: false });
+              if (!isLatestClear()) {
+                reply({ ok: true, stale: true });
+                return;
+              }
+            }
+            const keysToNull: string[] = [];
+            if (tabId) {
+              keysToNull.push(`tab_${tabId}`, `lookup_tab_${tabId}`);
+            }
+            if (canClearLatestNow()) {
+              pendingQuickQueryReceipt = null;
+              keysToNull.push('tab_latest', 'lookup_tab_latest');
+            }
+            if (keysToNull.length > 0) {
+              const nullPayload: Record<string, unknown> = {};
+              for (const key of keysToNull) {
+                setOwnProperty(nullPayload, key, null);
+              }
+              await sessionStorage.set(nullPayload);
+            }
+          }
+          reply({ ok: true });
+        } catch (err) {
+          reply({
             ok: false,
-            status: outcome.status,
-            retryAfterSeconds: outcome.retryAfterSeconds,
-            error: 'Lookup failed',
+            error: sanitizeErrorMessage(err, 'Product state clear failed'),
           });
-          return;
         }
+      })();
+      return true;
+    }
 
-        sendResponse({ ok: true, data: lookup });
-      } catch (err) {
-        if (isLatest()) {
-          await updateActionBadge(tabId, null, isLatest);
-        }
-        if (isLatest()) {
-          const errPayload: Record<string, unknown> = {};
+    if (msgType === 'RATE_PRODUCT_DETECTED') {
+      const rawMsgSignal = safeGetOwn(message, 'signal');
+      const senderCheck = validateContentScriptSender(sender, {
+        requireSignal: true,
+        rawSignal: rawMsgSignal,
+      });
+      if (!senderCheck.ok) {
+        reply({ ok: false, error: senderCheck.error });
+        return false;
+      }
+      const requestId = ++detectRequestCounter;
+      const senderTab = safeGetOwn(sender, 'tab');
+      const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+      const isBackgroundTab = Boolean(
+        isPlainRecord(senderTab) && safeGetOwn(senderTab, 'active') === false
+      );
+      const latestOwnerSeq = !isBackgroundTab ? ++latestSelectionCounter : null;
+      const pageOwnerSeq = !isBackgroundTab
+        ? ++latestPageSelectionCounter
+        : null;
+      if (tabId) latestDetectByTab.set(tabId, requestId);
+      const ownsTabLatest = () =>
+        latestOwnerSeq !== null &&
+        latestSelectionCounter === latestOwnerSeq &&
+        latestPageSelectionCounter === pageOwnerSeq;
+      // Only the tab's latest lookup may set its badge, stored lookup or
+      // panel: an earlier one can answer after a later one (DOS/Rate#1300).
+      const isLatest = () =>
+        tabId ? latestDetectByTab.get(tabId) === requestId : ownsTabLatest();
+      (async () => {
+        try {
+          const signal = sanitizeExtensionProductSignal(
+            rawMsgSignal as ExtractedPageProductSignal
+          );
+          const cacheKey = tabId ? `tab_${tabId}` : 'tab_latest';
+          const now = safeNowMs();
+
+          // Store latest extracted signal in session storage (ephemeral SW safe).
+          // Background tabs only write their own `tab_<id>` slot so they never hijack
+          // `tab_latest` or trigger sidepanel reloads on the active tab (#531).
+          const signalPayload: Record<string, unknown> = {};
           if (tabId) {
-            setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
+            setOwnProperty(signalPayload, cacheKey, {
+              signal,
+              updatedAt: now,
+              source: 'page',
+            });
           }
           if (ownsTabLatest()) {
-            setOwnProperty(errPayload, 'lookup_tab_latest', null);
-          }
-          if (Object.keys(errPayload).length > 0) {
-            try {
-              await chrome.storage.session.set(errPayload);
-            } catch {
-              // Ignore session storage errors during worker shutdown
-            }
-          }
-        }
-        sendResponse({
-          ok: false,
-          status: null,
-          error: err instanceof Error ? err.message : 'Lookup failed',
-        });
-      }
-    })();
-    return true;
-  }
-
-  if (msgType === 'RATE_SIDEPANEL_FETCH_FULL') {
-    if (!isPrivilegedExtensionSender(sender)) {
-      sendResponse({
-        ok: false,
-        error:
-          'Full lookup can only be requested from the Rate extension sidepanel',
-      });
-      return false;
-    }
-    const fullSeq = ++fullLookupRequestCounter;
-    const detectSnapshotAtEntry = new Map(latestDetectByTab);
-    const selectionAtEntry = latestSelectionCounter;
-    const pageSelectionAtEntry = latestPageSelectionCounter;
-    const rawSelectedVariant = safeGetOwn(message, 'selectedVariant');
-    (async () => {
-      try {
-        const cleanedVariant =
-          typeof rawSelectedVariant === 'string'
-            ? sliceCodePoints(
-                stripLoneSurrogates(rawSelectedVariant)
-                  .replace(/\p{Cc}+/gu, ' ')
-                  .trim(),
-                MAX_VARIANT_LENGTH
-              )
-            : '';
-        const overrideVariant = cleanedVariant || null;
-        const queriedTabs: unknown = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        const firstTab =
-          safeIsArray(queriedTabs) &&
-          queriedTabs.length > 0 &&
-          Object.hasOwn(queriedTabs, '0')
-            ? queriedTabs[0]
-            : undefined;
-        const activeTabId = resolvePositiveIntId(safeGetOwn(firstTab, 'id'));
-        const tabKey = activeTabId ? `tab_${activeTabId}` : 'tab_latest';
-        const detectSeqAtEntry =
-          activeTabId !== undefined
-            ? detectSnapshotAtEntry.get(activeTabId)
-            : undefined;
-        const rawSessionData: unknown = await chrome.storage.session.get([
-          tabKey,
-          'tab_latest',
-        ]);
-        const sessionData = isPlainRecord(rawSessionData)
-          ? rawSessionData
-          : null;
-        const rawTabEntry = safeGetOwn(sessionData, tabKey);
-        const tabEntry = isPlainRecord(rawTabEntry)
-          ? (rawTabEntry as {
-              signal?: ExtractedPageProductSignal;
-              updatedAt?: number;
-              source?: 'page' | 'quick_query';
-            })
-          : undefined;
-        const rawLatestEntry = safeGetOwn(sessionData, 'tab_latest');
-        const latestEntry = isPlainRecord(rawLatestEntry)
-          ? (rawLatestEntry as {
-              signal?: ExtractedPageProductSignal;
-              updatedAt?: number;
-              source?: 'page' | 'quick_query';
-            })
-          : undefined;
-        const baseSignal = selectFreshestSessionSignal(tabEntry, latestEntry);
-
-        const settings = await getSettings();
-
-        if (!baseSignal) {
-          sendResponse({
-            ok: true,
-            settings,
-            signal: null,
-            data: null,
-          });
-          return;
-        }
-
-        const tabEntrySignal = safeGetOwn(tabEntry, 'signal');
-        const latestEntrySignal = safeGetOwn(latestEntry, 'signal');
-        const isQuickQuerySelected =
-          Boolean(latestEntrySignal) &&
-          baseSignal === latestEntrySignal &&
-          safeGetOwn(latestEntry, 'source') === 'quick_query';
-        const isActiveTabPageSignal =
-          Boolean(activeTabId && tabEntrySignal) &&
-          baseSignal === tabEntrySignal &&
-          safeGetOwn(tabEntry, 'source') !== 'quick_query' &&
-          !isQuickQuerySelected;
-
-        const trackedTabId = isActiveTabPageSignal ? activeTabId : undefined;
-        if (
-          trackedTabId !== undefined &&
-          (latestFullLookupByTab.get(trackedTabId) ?? 0) < fullSeq
-        ) {
-          latestFullLookupByTab.set(trackedTabId, fullSeq);
-        }
-        const isCurrentTabLookup = () =>
-          trackedTabId !== undefined &&
-          latestDetectByTab.get(trackedTabId) === detectSeqAtEntry &&
-          latestFullLookupByTab.get(trackedTabId) === fullSeq;
-        const isCurrentFallbackLookup = () =>
-          fullSeq === fullLookupRequestCounter &&
-          latestSelectionCounter === selectionAtEntry &&
-          (isQuickQuerySelected ||
-            latestPageSelectionCounter === pageSelectionAtEntry);
-
-        const effectiveSignal: ExtractedPageProductSignal = overrideVariant
-          ? { ...baseSignal, selectedVariant: overrideVariant }
-          : baseSignal;
-
-        if (overrideVariant) {
-          const now = Date.now();
-          if (isActiveTabPageSignal) {
-            if (isCurrentTabLookup()) {
-              const variantPayload: Record<string, unknown> = {};
-              setOwnProperty(variantPayload, tabKey, {
-                signal: effectiveSignal,
-                updatedAt: now,
-                source: 'page',
-              });
-              setOwnProperty(variantPayload, 'tab_latest', {
-                signal: effectiveSignal,
-                updatedAt: now,
-                source: 'page',
-              });
-              await chrome.storage.session.set(variantPayload);
-            }
-          } else if (isCurrentFallbackLookup()) {
-            const fallbackPayload: Record<string, unknown> = {};
-            setOwnProperty(fallbackPayload, 'tab_latest', {
-              signal: effectiveSignal,
+            pendingQuickQueryReceipt = null;
+            setOwnProperty(signalPayload, 'tab_latest', {
+              signal,
               updatedAt: now,
-              source: isQuickQuerySelected ? 'quick_query' : 'page',
+              source: 'page',
             });
-            await chrome.storage.session.set(fallbackPayload);
           }
-        }
+          if (Object.keys(signalPayload).length > 0) {
+            await chrome.storage.session.set(signalPayload);
+          }
 
-        if (
-          isQuickQuerySelected &&
-          !overrideVariant &&
-          pendingQuickQueryReceipt &&
-          safeGetOwn(latestEntry, 'updatedAt') ===
-            pendingQuickQueryReceipt.updatedAt &&
-          settings.apiBaseUrl === pendingQuickQueryReceipt.apiBaseUrl
-        ) {
-          if (!isCurrentFallbackLookup()) {
-            sendResponse({
-              ok: true,
-              settings,
-              signal: effectiveSignal,
-              data: pendingQuickQueryReceipt.data,
-              stale: true,
+          const outcome = await fetchExtensionLookup(signal, 'pill');
+          // Fire-and-forget Opt-In Quarantine Crowd Signal if user enabled it.
+          // Sent whenever the server answered, as before (#1175): a network
+          // error threw before it then, so it still sends nothing (#1300).
+          // Never while lookups are rate-limited (DOS/Rate#1466).
+          if (
+            outcome.ok ||
+            (outcome.status !== null && outcome.status !== 429)
+          ) {
+            void maybeSendOptInCrowdSignal(signal);
+          }
+          // A failed lookup clears the previous product's badge (#1300).
+          const lookup = outcome.ok ? outcome.data : null;
+          if (!isLatest()) {
+            reply({ ok: outcome.ok, data: lookup, stale: true });
+            return;
+          }
+          await updateActionBadge(tabId, lookup, isLatest);
+          if (!isLatest()) {
+            reply({ ok: outcome.ok, data: lookup, stale: true });
+            return;
+          }
+          // Always persist or clear `lookup_tab_<id>` (and `lookup_tab_latest`
+          // while this lookup still owns `tab_latest`) so stale product state
+          // never lingers after a lookup error or null/unmatched response
+          // without clobbering a newer quick-query selection (DOS/Rate#1664, #1734).
+          const lookupPayload: Record<string, unknown> = {};
+          if (tabId) {
+            setOwnProperty(lookupPayload, `lookup_${cacheKey}`, lookup);
+          }
+          if (ownsTabLatest()) {
+            setOwnProperty(lookupPayload, 'lookup_tab_latest', lookup);
+          }
+          if (Object.keys(lookupPayload).length > 0) {
+            await chrome.storage.session.set(lookupPayload);
+          }
+          if (!isLatest()) {
+            reply({ ok: outcome.ok, data: lookup, stale: true });
+            return;
+          }
+          if (!outcome.ok) {
+            reply({
+              ok: false,
+              status: outcome.status,
+              retryAfterSeconds: outcome.retryAfterSeconds,
+              error: 'Lookup failed',
             });
             return;
           }
-          const receipt = pendingQuickQueryReceipt;
-          pendingQuickQueryReceipt = null;
-          sendResponse({
-            ok: true,
-            settings,
-            signal: effectiveSignal,
-            data: receipt.data,
-          });
-          return;
-        }
 
-        const outcome = await fetchExtensionLookup(effectiveSignal, 'full');
-        if (isCurrentTabLookup() && trackedTabId !== undefined) {
-          const resolvedLookup = outcome.ok ? outcome.data : null;
-          await updateActionBadge(
-            trackedTabId,
-            resolvedLookup,
-            isCurrentTabLookup
-          );
-          if (isCurrentTabLookup()) {
-            const lookupStorePayload: Record<string, unknown> = {};
-            setOwnProperty(
-              lookupStorePayload,
-              `lookup_${tabKey}`,
-              resolvedLookup
-            );
-            await chrome.storage.session.set(lookupStorePayload);
+          reply({ ok: true, data: lookup });
+        } catch (err) {
+          if (isLatest()) {
+            await updateActionBadge(tabId, null, isLatest);
           }
+          if (isLatest()) {
+            const errPayload: Record<string, unknown> = {};
+            if (tabId) {
+              setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
+            }
+            if (ownsTabLatest()) {
+              setOwnProperty(errPayload, 'lookup_tab_latest', null);
+            }
+            if (Object.keys(errPayload).length > 0) {
+              try {
+                await chrome.storage.session.set(errPayload);
+              } catch {
+                // Ignore session storage errors during worker shutdown
+              }
+            }
+          }
+          reply({
+            ok: false,
+            status: null,
+            error: sanitizeErrorMessage(err, 'Lookup failed'),
+          });
         }
-        const stale = isActiveTabPageSignal
-          ? !isCurrentTabLookup()
-          : !isCurrentFallbackLookup();
-        sendResponse(
-          outcome.ok
-            ? {
+      })();
+      return true;
+    }
+
+    if (msgType === 'RATE_SIDEPANEL_FETCH_FULL') {
+      if (!isPrivilegedExtensionSender(sender)) {
+        reply({
+          ok: false,
+          error:
+            'Full lookup can only be requested from the Rate extension sidepanel',
+        });
+        return false;
+      }
+      const fullSeq = ++fullLookupRequestCounter;
+      const detectSnapshotAtEntry = new Map(latestDetectByTab);
+      const selectionAtEntry = latestSelectionCounter;
+      const pageSelectionAtEntry = latestPageSelectionCounter;
+      const rawSelectedVariant = safeGetOwn(message, 'selectedVariant');
+      (async () => {
+        try {
+          const cleanedVariant = sanitizeBoundedText(
+            rawSelectedVariant,
+            MAX_VARIANT_LENGTH
+          );
+          const overrideVariant = cleanedVariant || null;
+          const queriedTabs: unknown = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          const firstTab = safeGetFirstArrayItem(queriedTabs);
+          const activeTabId = resolvePositiveIntId(safeGetOwn(firstTab, 'id'));
+          const tabKey = activeTabId ? `tab_${activeTabId}` : 'tab_latest';
+          const detectSeqAtEntry =
+            activeTabId !== undefined
+              ? detectSnapshotAtEntry.get(activeTabId)
+              : undefined;
+          const rawSessionData: unknown = await chrome.storage.session.get([
+            tabKey,
+            'tab_latest',
+          ]);
+          const sessionData = isPlainRecord(rawSessionData)
+            ? rawSessionData
+            : null;
+          const rawTabEntry = safeGetOwn(sessionData, tabKey);
+          const tabEntry = isPlainRecord(rawTabEntry)
+            ? (rawTabEntry as {
+                signal?: ExtractedPageProductSignal;
+                updatedAt?: number;
+                source?: 'page' | 'quick_query';
+              })
+            : undefined;
+          const rawLatestEntry = safeGetOwn(sessionData, 'tab_latest');
+          const latestEntry = isPlainRecord(rawLatestEntry)
+            ? (rawLatestEntry as {
+                signal?: ExtractedPageProductSignal;
+                updatedAt?: number;
+                source?: 'page' | 'quick_query';
+              })
+            : undefined;
+          const baseSignal = selectFreshestSessionSignal(tabEntry, latestEntry);
+
+          const settings = await getSettings();
+
+          if (!baseSignal) {
+            reply({
+              ok: true,
+              settings,
+              signal: null,
+              data: null,
+            });
+            return;
+          }
+
+          const tabEntrySignal = safeGetOwn(tabEntry, 'signal');
+          const latestEntrySignal = safeGetOwn(latestEntry, 'signal');
+          const isQuickQuerySelected =
+            Boolean(latestEntrySignal) &&
+            baseSignal === latestEntrySignal &&
+            safeGetOwn(latestEntry, 'source') === 'quick_query';
+          const isActiveTabPageSignal =
+            Boolean(activeTabId && tabEntrySignal) &&
+            baseSignal === tabEntrySignal &&
+            safeGetOwn(tabEntry, 'source') !== 'quick_query' &&
+            !isQuickQuerySelected;
+
+          const trackedTabId = isActiveTabPageSignal ? activeTabId : undefined;
+          if (
+            trackedTabId !== undefined &&
+            (latestFullLookupByTab.get(trackedTabId) ?? 0) < fullSeq
+          ) {
+            latestFullLookupByTab.set(trackedTabId, fullSeq);
+          }
+          const isCurrentTabLookup = () =>
+            trackedTabId !== undefined &&
+            latestDetectByTab.get(trackedTabId) === detectSeqAtEntry &&
+            latestFullLookupByTab.get(trackedTabId) === fullSeq;
+          const isCurrentFallbackLookup = () =>
+            fullSeq === fullLookupRequestCounter &&
+            latestSelectionCounter === selectionAtEntry &&
+            (isQuickQuerySelected ||
+              latestPageSelectionCounter === pageSelectionAtEntry);
+
+          const effectiveSignal: ExtractedPageProductSignal = overrideVariant
+            ? { ...baseSignal, selectedVariant: overrideVariant }
+            : baseSignal;
+
+          if (overrideVariant) {
+            const now = safeNowMs();
+            if (isActiveTabPageSignal) {
+              if (isCurrentTabLookup()) {
+                const variantPayload: Record<string, unknown> = {};
+                setOwnProperty(variantPayload, tabKey, {
+                  signal: effectiveSignal,
+                  updatedAt: now,
+                  source: 'page',
+                });
+                setOwnProperty(variantPayload, 'tab_latest', {
+                  signal: effectiveSignal,
+                  updatedAt: now,
+                  source: 'page',
+                });
+                await chrome.storage.session.set(variantPayload);
+              }
+            } else if (isCurrentFallbackLookup()) {
+              const fallbackPayload: Record<string, unknown> = {};
+              setOwnProperty(fallbackPayload, 'tab_latest', {
+                signal: effectiveSignal,
+                updatedAt: now,
+                source: isQuickQuerySelected ? 'quick_query' : 'page',
+              });
+              await chrome.storage.session.set(fallbackPayload);
+            }
+          }
+
+          if (
+            isQuickQuerySelected &&
+            !overrideVariant &&
+            pendingQuickQueryReceipt &&
+            safeTimestampMs(safeGetOwn(latestEntry, 'updatedAt')) ===
+              pendingQuickQueryReceipt.updatedAt &&
+            settings.apiBaseUrl === pendingQuickQueryReceipt.apiBaseUrl
+          ) {
+            if (!isCurrentFallbackLookup()) {
+              reply({
                 ok: true,
                 settings,
                 signal: effectiveSignal,
-                data: outcome.data,
-                ...(stale ? { stale: true } : {}),
-              }
-            : {
-                ok: false,
-                status: outcome.status,
-                retryAfterSeconds: outcome.retryAfterSeconds,
-                settings,
-                signal: effectiveSignal,
-                ...(stale ? { stale: true } : {}),
-              }
-        );
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          status: null,
-          error: err instanceof Error ? err.message : 'Full lookup failed',
-        });
-      }
-    })();
-    return true;
-  }
+                data: pendingQuickQueryReceipt.data,
+                stale: true,
+              });
+              return;
+            }
+            const receipt = pendingQuickQueryReceipt;
+            pendingQuickQueryReceipt = null;
+            reply({
+              ok: true,
+              settings,
+              signal: effectiveSignal,
+              data: receipt.data,
+            });
+            return;
+          }
 
-  if (msgType === 'RATE_SIDEPANEL_QUICK_QUERY') {
-    if (!isPrivilegedExtensionSender(sender)) {
-      sendResponse({
-        ok: false,
-        error:
-          'Quick query can only be requested from the Rate extension sidepanel',
-      });
-      return false;
-    }
-    const quickSeq = ++fullLookupRequestCounter;
-    const selectionAtQuickEntry = latestSelectionCounter;
-    pendingQuickQueryReceipt = null;
-    const rawMsgQuery = safeGetOwn(message, 'query');
-    (async () => {
-      try {
-        const rawQuery =
-          typeof rawMsgQuery === 'string'
-            ? sliceCodePoints(
-                stripLoneSurrogates(rawMsgQuery)
-                  .replace(/\p{Cc}+/gu, ' ')
-                  .trim(),
-                MAX_QUICK_QUERY_LENGTH
-              )
-            : '';
-        const settings = await getSettings();
-        if (!rawQuery) {
-          sendResponse({
+          const outcome = await fetchExtensionLookup(effectiveSignal, 'full');
+          if (isCurrentTabLookup() && trackedTabId !== undefined) {
+            const resolvedLookup = outcome.ok ? outcome.data : null;
+            await updateActionBadge(
+              trackedTabId,
+              resolvedLookup,
+              isCurrentTabLookup
+            );
+            if (isCurrentTabLookup()) {
+              const lookupStorePayload: Record<string, unknown> = {};
+              setOwnProperty(
+                lookupStorePayload,
+                `lookup_${tabKey}`,
+                resolvedLookup
+              );
+              await chrome.storage.session.set(lookupStorePayload);
+            }
+          }
+          const stale = isActiveTabPageSignal
+            ? !isCurrentTabLookup()
+            : !isCurrentFallbackLookup();
+          reply(
+            outcome.ok
+              ? {
+                  ok: true,
+                  settings,
+                  signal: effectiveSignal,
+                  data: outcome.data,
+                  ...(stale ? { stale: true } : {}),
+                }
+              : {
+                  ok: false,
+                  status: outcome.status,
+                  retryAfterSeconds: outcome.retryAfterSeconds,
+                  settings,
+                  signal: effectiveSignal,
+                  ...(stale ? { stale: true } : {}),
+                }
+          );
+        } catch (err) {
+          reply({
             ok: false,
-            error: t('quickQueryEmpty'),
+            status: null,
+            error: sanitizeErrorMessage(err, 'Full lookup failed'),
           });
-          return;
         }
+      })();
+      return true;
+    }
 
-        const hasHttpScheme = /^https?:\/\//i.test(rawQuery);
-        const sanitizedCandidate = hasHttpScheme
-          ? sanitizeProductUrl(rawQuery)
-          : normalizeQuickQueryBareMarketplaceUrl(rawQuery);
-        const detectedPlatform = sanitizedCandidate
-          ? detectEcommercePlatform(sanitizedCandidate)
-          : null;
-        const canonicalUrl =
-          sanitizedCandidate && (hasHttpScheme || detectedPlatform)
-            ? sanitizedCandidate
-            : '';
-        const extractedIds =
-          detectedPlatform && canonicalUrl
-            ? extractIdsFromUrl(detectedPlatform, canonicalUrl)
-            : { externalItemId: null, externalShopId: null };
+    if (msgType === 'RATE_SIDEPANEL_QUICK_QUERY') {
+      if (!isPrivilegedExtensionSender(sender)) {
+        reply({
+          ok: false,
+          error:
+            'Quick query can only be requested from the Rate extension sidepanel',
+        });
+        return false;
+      }
+      const quickSeq = ++fullLookupRequestCounter;
+      const selectionAtQuickEntry = latestSelectionCounter;
+      pendingQuickQueryReceipt = null;
+      const rawMsgQuery = safeGetOwn(message, 'query');
+      (async () => {
+        try {
+          const rawQuery = sanitizeBoundedText(
+            rawMsgQuery,
+            MAX_QUICK_QUERY_LENGTH
+          );
+          const settings = await getSettings();
+          if (!rawQuery) {
+            reply({
+              ok: false,
+              error: t('quickQueryEmpty'),
+            });
+            return;
+          }
 
-        const syntheticSignal: ExtractedPageProductSignal = {
-          platform: detectedPlatform || 'shopee',
-          canonicalUrl,
-          externalItemId: extractedIds.externalItemId,
-          externalShopId: extractedIds.externalShopId,
-          title: rawQuery,
-          selectedVariant: null,
-          price: null,
-          originalPrice: null,
-          ratingStar: null,
-          ratingCount: null,
-        };
+          const hasHttpScheme = /^https?:\/\//i.test(rawQuery);
+          const sanitizedCandidate = hasHttpScheme
+            ? sanitizeProductUrl(rawQuery)
+            : normalizeQuickQueryBareMarketplaceUrl(rawQuery);
+          const detectedPlatform = sanitizedCandidate
+            ? detectEcommercePlatform(sanitizedCandidate)
+            : null;
+          const canonicalUrl =
+            sanitizedCandidate && (hasHttpScheme || detectedPlatform)
+              ? sanitizedCandidate
+              : '';
+          const extractedIds =
+            detectedPlatform && canonicalUrl
+              ? extractIdsFromUrl(detectedPlatform, canonicalUrl)
+              : { externalItemId: null, externalShopId: null };
 
-        const params = new URLSearchParams();
-        params.set('mode', 'full');
-        if (detectedPlatform) {
-          params.set('platform', detectedPlatform);
-        }
-        if (canonicalUrl) {
-          params.set('url', canonicalUrl);
-        }
-        if (extractedIds.externalItemId) {
-          params.set('externalId', extractedIds.externalItemId);
-        }
-        if (extractedIds.externalShopId) {
-          params.set('shopId', extractedIds.externalShopId);
-        }
-        params.set('title', rawQuery);
+          const syntheticSignal: ExtractedPageProductSignal = {
+            platform: detectedPlatform || 'shopee',
+            canonicalUrl,
+            externalItemId: extractedIds.externalItemId,
+            externalShopId: extractedIds.externalShopId,
+            title: rawQuery,
+            selectedVariant: null,
+            price: null,
+            originalPrice: null,
+            ratingStar: null,
+            ratingCount: null,
+          };
 
-        const outcome = await requestLookup(
-          `${settings.apiBaseUrl}${RATE_API_V1_ENDPOINTS.EXTENSION_LOOKUP}?${params.toString()}`
-        );
-        if (!outcome.ok) {
-          // The panel tells a rate limit, a server error and a network
-          // error apart (DOS/Rate#1300).
-          sendResponse({
-            ok: false,
-            status: outcome.status,
-            retryAfterSeconds: outcome.retryAfterSeconds,
+          const params = new URLSearchParams();
+          params.set('mode', 'full');
+          if (detectedPlatform) {
+            params.set('platform', detectedPlatform);
+          }
+          if (canonicalUrl) {
+            params.set('url', canonicalUrl);
+          }
+          if (extractedIds.externalItemId) {
+            params.set('externalId', extractedIds.externalItemId);
+          }
+          if (extractedIds.externalShopId) {
+            params.set('shopId', extractedIds.externalShopId);
+          }
+          params.set('title', rawQuery);
+
+          const outcome = await requestLookup(
+            `${settings.apiBaseUrl}${RATE_API_V1_ENDPOINTS.EXTENSION_LOOKUP}?${params.toString()}`
+          );
+          if (!outcome.ok) {
+            // The panel tells a rate limit, a server error and a network
+            // error apart (DOS/Rate#1300).
+            reply({
+              ok: false,
+              status: outcome.status,
+              retryAfterSeconds: outcome.retryAfterSeconds,
+              settings,
+              signal: syntheticSignal,
+            });
+            return;
+          }
+          const fullLookup = outcome.data;
+          const resolvedPlatform = safeGetOwn(fullLookup, 'platform');
+          if (
+            typeof resolvedPlatform === 'string' &&
+            SUPPORTED_CROWD_PLATFORMS.has(resolvedPlatform)
+          ) {
+            syntheticSignal.platform =
+              resolvedPlatform as SupportedEcommercePlatform;
+          }
+
+          if (
+            quickSeq === fullLookupRequestCounter &&
+            latestSelectionCounter === selectionAtQuickEntry
+          ) {
+            ++latestSelectionCounter;
+            const now = safeNowMs();
+            pendingQuickQueryReceipt = {
+              updatedAt: now,
+              apiBaseUrl: settings.apiBaseUrl,
+              data: fullLookup,
+            };
+            const quickPayload: Record<string, unknown> = {};
+            setOwnProperty(quickPayload, 'tab_latest', {
+              signal: syntheticSignal,
+              updatedAt: now,
+              source: 'quick_query',
+            });
+            setOwnProperty(quickPayload, 'lookup_tab_latest', fullLookup);
+            await chrome.storage.session.set(quickPayload);
+          }
+
+          reply({
+            ok: true,
             settings,
             signal: syntheticSignal,
-          });
-          return;
-        }
-        const fullLookup = outcome.data;
-        const resolvedPlatform = safeGetOwn(fullLookup, 'platform');
-        if (
-          typeof resolvedPlatform === 'string' &&
-          SUPPORTED_CROWD_PLATFORMS.has(resolvedPlatform)
-        ) {
-          syntheticSignal.platform =
-            resolvedPlatform as SupportedEcommercePlatform;
-        }
-
-        if (
-          quickSeq === fullLookupRequestCounter &&
-          latestSelectionCounter === selectionAtQuickEntry
-        ) {
-          ++latestSelectionCounter;
-          const now = Date.now();
-          pendingQuickQueryReceipt = {
-            updatedAt: now,
-            apiBaseUrl: settings.apiBaseUrl,
             data: fullLookup,
-          };
-          const quickPayload: Record<string, unknown> = {};
-          setOwnProperty(quickPayload, 'tab_latest', {
-            signal: syntheticSignal,
-            updatedAt: now,
-            source: 'quick_query',
           });
-          setOwnProperty(quickPayload, 'lookup_tab_latest', fullLookup);
-          await chrome.storage.session.set(quickPayload);
-        }
-
-        sendResponse({
-          ok: true,
-          settings,
-          signal: syntheticSignal,
-          data: fullLookup,
-        });
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          status: null,
-          error:
-            err instanceof Error ? err.message : 'Quick query lookup failed',
-        });
-      }
-    })();
-    return true;
-  }
-
-  if (msgType === 'RATE_UPDATE_SETTINGS') {
-    // The install consent page may set the opt-in and nothing else.
-    const fromOnboarding = isOnboardingSender(sender);
-    if (!fromOnboarding && !isPrivilegedExtensionSender(sender)) {
-      sendResponse({
-        ok: false,
-        error: 'Settings can only be updated from the Rate extension sidepanel',
-      });
-      return false;
-    }
-    const rawMsgApiBase = safeGetOwn(message, 'apiBaseUrl');
-    const rawMsgCheckoutGuard = safeGetOwn(message, 'checkoutGuardEnabled');
-    const rawMsgOptIn = safeGetOwn(message, 'crowdContributeOptIn');
-    const runSettingsUpdate = async (): Promise<void> => {
-      try {
-        const nextSettings: Partial<ExtensionSettings> = {};
-        const storageUpdate: Record<string, unknown> = {};
-        let serverChanged = false;
-        if (
-          !fromOnboarding &&
-          typeof rawMsgApiBase === 'string' &&
-          rawMsgApiBase.trim()
-        ) {
-          const normalizedApiBase = normalizeAllowedApiBaseUrl(rawMsgApiBase);
-          setOwnProperty(nextSettings, 'apiBaseUrl', normalizedApiBase);
-          setOwnProperty(storageUpdate, 'apiBaseUrl', normalizedApiBase);
-          // The cooldown was another server's (DOS/Rate#1466); saving the same one keeps it.
-          if (nextSettings.apiBaseUrl !== (await getSettings()).apiBaseUrl) {
-            await lookupCooldown.clear();
-            checkoutLookupCoordinator.clear();
-            serverChanged = true;
-          }
-        }
-        if (!fromOnboarding && typeof rawMsgCheckoutGuard === 'boolean') {
-          setOwnProperty(
-            nextSettings,
-            'checkoutGuardEnabled',
-            rawMsgCheckoutGuard
-          );
-          setOwnProperty(
-            storageUpdate,
-            'checkoutGuardEnabled',
-            rawMsgCheckoutGuard
-          );
-        }
-        if (typeof rawMsgOptIn === 'boolean') {
-          setOwnProperty(nextSettings, 'crowdContributeOptIn', rawMsgOptIn);
-          setOwnProperty(storageUpdate, 'crowdContributeOptIn', rawMsgOptIn);
-          setOwnProperty(
-            storageUpdate,
-            'crowdConsentVersion',
-            rawMsgOptIn ? OPT_IN_CONSENT_VERSION : null
-          );
-        }
-        await chrome.storage.local.set(storageUpdate);
-        // Turning it off erases this install's contributions (DOS/Rate#1606);
-        // switching servers rotates and queues erasure of the previous server's
-        // submitter id immediately even if that server is held (DOS/Rate#1682).
-        if (nextSettings.crowdContributeOptIn === false) {
-          void observationClient.forget();
-        } else if (serverChanged && nextSettings.apiBaseUrl) {
-          void observationClient.syncServer(nextSettings.apiBaseUrl);
-        }
-        const updated = await getSettings();
-        sendResponse({ ok: true, settings: updated });
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          error: err instanceof Error ? err.message : 'Settings update failed',
-        });
-      }
-    };
-    settingsUpdateChain = settingsUpdateChain.then(
-      runSettingsUpdate,
-      runSettingsUpdate
-    );
-    return true;
-  }
-
-  if (msgType === 'RATE_CHECKOUT_GUARD_LOOKUP') {
-    const senderCheck = validateContentScriptSender(sender);
-    if (!senderCheck.ok) {
-      sendResponse({ ok: false, error: senderCheck.error });
-      return false;
-    }
-    const rawMsgPageUrl = safeGetOwn(message, 'pageUrl');
-    const rawPageUrl =
-      typeof rawMsgPageUrl === 'string' ? rawMsgPageUrl.trim() : '';
-    const pagePlatform = detectCheckoutPlatform(rawPageUrl);
-    if (!pagePlatform) {
-      sendResponse({
-        ok: false,
-        error: 'Page URL is not an allowed cart or checkout route',
-      });
-      return false;
-    }
-    const rawSenderUrl = safeGetOwn(sender, 'url');
-    const senderTab = safeGetOwn(sender, 'tab');
-    const rawSenderTabUrl = safeGetOwn(senderTab, 'url');
-    const senderUrlCandidate =
-      typeof rawSenderUrl === 'string' && rawSenderUrl.trim()
-        ? rawSenderUrl.trim()
-        : typeof rawSenderTabUrl === 'string' && rawSenderTabUrl.trim()
-          ? rawSenderTabUrl.trim()
-          : '';
-    if (!senderUrlCandidate) {
-      sendResponse({
-        ok: false,
-        error: 'Sender URL is required for checkout lookup',
-      });
-      return false;
-    }
-    const senderCheckoutPlatform = detectCheckoutPlatform(senderUrlCandidate);
-    const pageIdentity = resolveMarketplaceFromHttpsUrl(rawPageUrl);
-    const senderIdentity = resolveMarketplaceFromHttpsUrl(senderUrlCandidate);
-    const rawSenderOriginVal = safeGetOwn(sender, 'origin');
-    const rawSenderOrigin =
-      typeof rawSenderOriginVal === 'string' ? rawSenderOriginVal.trim() : '';
-    const senderOriginIdentity = rawSenderOrigin
-      ? resolveMarketplaceFromHttpsUrl(rawSenderOrigin)
-      : null;
-    if (
-      !senderCheckoutPlatform ||
-      senderCheckoutPlatform !== pagePlatform ||
-      !pageIdentity ||
-      !senderIdentity ||
-      pageIdentity.origin !== senderIdentity.origin ||
-      (rawSenderOrigin !== '' &&
-        senderOriginIdentity?.origin !== pageIdentity.origin)
-    ) {
-      sendResponse({
-        ok: false,
-        error: 'Sender URL does not match declared checkout page',
-      });
-      return false;
-    }
-
-    const reqSeq = ++checkoutRequestCounter;
-    const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
-    if (tabId) latestCheckoutByTab.set(tabId, reqSeq);
-    const isLatestCheckout = () =>
-      tabId ? latestCheckoutByTab.get(tabId) === reqSeq : true;
-    const rawMsgItems = safeGetOwn(message, 'items');
-
-    (async () => {
-      try {
-        const settings = await getSettings();
-        if (settings.checkoutGuardEnabled === false) {
-          sendResponse({ ok: true, enabled: false, warnings: [] });
-          return;
-        }
-        const initialWait = await lookupCooldown.secondsLeft();
-        if (initialWait > 0) {
-          sendResponse({
+        } catch (err) {
+          reply({
             ok: false,
-            status: 429,
-            retryAfterSeconds: initialWait,
-            warnings: [],
+            status: null,
+            error: sanitizeErrorMessage(err, 'Quick query lookup failed'),
           });
-          return;
         }
-        const items = sanitizeCartLineItems(rawMsgItems, rawPageUrl);
-        if (items.length === 0) {
-          sendResponse({ ok: true, enabled: true, warnings: [] });
-          return;
-        }
+      })();
+      return true;
+    }
 
-        // Read-only GET /api/v1/rate/extension/lookup only (TTL-cached, <= 3
-        // concurrent requests). Cart items are NEVER sent to M2 observation ingest.
-        let anyLookupFailed = false;
-        const evaluated = await Promise.all(
-          items.map(async (item) => {
-            const cacheKey = buildCartLookupCacheKey(
-              settings.apiBaseUrl,
-              pagePlatform,
-              item
-            );
-            const cartSignal = buildCartItemLookupSignal(pagePlatform, item);
-            const res = await checkoutLookupCoordinator.lookupItem(
-              cacheKey,
-              async () => {
-                if ((await lookupCooldown.secondsLeft()) > 0) {
-                  return { ok: false, data: null };
-                }
-                const outcome = await fetchExtensionLookup(cartSignal, 'full');
-                return outcome.ok
-                  ? { ok: true, data: outcome.data }
-                  : { ok: false, data: null };
-              }
-            );
-            if (!res.ok) {
-              anyLookupFailed = true;
-              return null;
+    if (msgType === 'RATE_UPDATE_SETTINGS') {
+      // The install consent page may set the opt-in and nothing else.
+      const fromOnboarding = isOnboardingSender(sender);
+      if (!fromOnboarding && !isPrivilegedExtensionSender(sender)) {
+        reply({
+          ok: false,
+          error:
+            'Settings can only be updated from the Rate extension sidepanel',
+        });
+        return false;
+      }
+      const rawMsgApiBase = safeGetOwn(message, 'apiBaseUrl');
+      const rawMsgCheckoutGuard = safeGetOwn(message, 'checkoutGuardEnabled');
+      const rawMsgOptIn = safeGetOwn(message, 'crowdContributeOptIn');
+      const runSettingsUpdate = async (): Promise<void> => {
+        try {
+          const nextSettings: Partial<ExtensionSettings> = {};
+          const storageUpdate: Record<string, unknown> = {};
+          let serverChanged = false;
+          if (
+            !fromOnboarding &&
+            typeof rawMsgApiBase === 'string' &&
+            rawMsgApiBase.trim()
+          ) {
+            const normalizedApiBase = normalizeAllowedApiBaseUrl(rawMsgApiBase);
+            setOwnProperty(nextSettings, 'apiBaseUrl', normalizedApiBase);
+            setOwnProperty(storageUpdate, 'apiBaseUrl', normalizedApiBase);
+            // The cooldown was another server's (DOS/Rate#1466); saving the same one keeps it.
+            if (nextSettings.apiBaseUrl !== (await getSettings()).apiBaseUrl) {
+              await lookupCooldown.clear();
+              checkoutLookupCoordinator.clear();
+              serverChanged = true;
             }
-            if (!res.data) return null;
-            return evaluateCheckoutItemTrap(item, res.data, {
-              currentPlatform: pagePlatform,
-              apiBaseUrl: settings.apiBaseUrl,
-            });
-          })
-        );
-
-        if (!isLatestCheckout()) {
-          sendResponse({ ok: true, stale: true, warnings: [] });
-          return;
-        }
-
-        const warnings = evaluated
-          .filter((w): w is NonNullable<typeof w> => isPlainRecord(w))
-          .sort((a, b) => {
-            const aSavings = safeFiniteNumber(safeGetOwn(a, 'savingsVnd')) ?? 0;
-            const bSavings = safeFiniteNumber(safeGetOwn(b, 'savingsVnd')) ?? 0;
-            if (bSavings !== aSavings) return bSavings - aSavings;
-            const aMarkup = safeFiniteNumber(safeGetOwn(a, 'markupPct')) ?? 0;
-            const bMarkup = safeFiniteNumber(safeGetOwn(b, 'markupPct')) ?? 0;
-            return bMarkup - aMarkup;
-          });
-
-        if (warnings.length === 0 && anyLookupFailed) {
-          const cooldownWait = await lookupCooldown.secondsLeft();
-          sendResponse({
+          }
+          if (!fromOnboarding && typeof rawMsgCheckoutGuard === 'boolean') {
+            setOwnProperty(
+              nextSettings,
+              'checkoutGuardEnabled',
+              rawMsgCheckoutGuard
+            );
+            setOwnProperty(
+              storageUpdate,
+              'checkoutGuardEnabled',
+              rawMsgCheckoutGuard
+            );
+          }
+          if (typeof rawMsgOptIn === 'boolean') {
+            setOwnProperty(nextSettings, 'crowdContributeOptIn', rawMsgOptIn);
+            setOwnProperty(storageUpdate, 'crowdContributeOptIn', rawMsgOptIn);
+            setOwnProperty(
+              storageUpdate,
+              'crowdConsentVersion',
+              rawMsgOptIn ? OPT_IN_CONSENT_VERSION : null
+            );
+          }
+          if (Object.keys(storageUpdate).length > 0) {
+            await chrome.storage.local.set(storageUpdate);
+          }
+          // Turning it off erases this install's contributions (DOS/Rate#1606);
+          // switching servers rotates and queues erasure of the previous server's
+          // submitter id immediately even if that server is held (DOS/Rate#1682).
+          if (nextSettings.crowdContributeOptIn === false) {
+            void observationClient.forget();
+          } else if (serverChanged && nextSettings.apiBaseUrl) {
+            void observationClient.syncServer(nextSettings.apiBaseUrl);
+          }
+          const updated = await getSettings();
+          reply({ ok: true, settings: updated });
+        } catch (err) {
+          reply({
             ok: false,
-            status: cooldownWait > 0 ? 429 : 503,
-            ...(cooldownWait > 0 ? { retryAfterSeconds: cooldownWait } : {}),
-            warnings: [],
+            error: sanitizeErrorMessage(err, 'Settings update failed'),
           });
-          return;
         }
+      };
+      settingsUpdateChain = settingsUpdateChain.then(
+        runSettingsUpdate,
+        runSettingsUpdate
+      );
+      return true;
+    }
 
-        sendResponse({
-          ok: true,
-          enabled: true,
-          warnings,
-        });
-      } catch (err) {
-        sendResponse({
-          ok: false,
-          warnings: [],
-          error:
-            err instanceof Error ? err.message : 'Checkout guard lookup failed',
-        });
+    if (msgType === 'RATE_CHECKOUT_GUARD_LOOKUP') {
+      const senderCheck = validateContentScriptSender(sender);
+      if (!senderCheck.ok) {
+        reply({ ok: false, error: senderCheck.error });
+        return false;
       }
-    })();
-    return true;
-  }
+      const rawMsgPageUrl = safeGetOwn(message, 'pageUrl');
+      const rawPageUrl =
+        typeof rawMsgPageUrl === 'string' ? rawMsgPageUrl.trim() : '';
+      const pagePlatform = detectCheckoutPlatform(rawPageUrl);
+      if (!pagePlatform) {
+        reply({
+          ok: false,
+          error: 'Page URL is not an allowed cart or checkout route',
+        });
+        return false;
+      }
+      const rawSenderUrl = safeGetOwn(sender, 'url');
+      const senderTab = safeGetOwn(sender, 'tab');
+      const rawSenderTabUrl = safeGetOwn(senderTab, 'url');
+      const senderUrlCandidate =
+        typeof rawSenderUrl === 'string' && rawSenderUrl.trim()
+          ? rawSenderUrl.trim()
+          : typeof rawSenderTabUrl === 'string' && rawSenderTabUrl.trim()
+            ? rawSenderTabUrl.trim()
+            : '';
+      if (!senderUrlCandidate) {
+        reply({
+          ok: false,
+          error: 'Sender URL is required for checkout lookup',
+        });
+        return false;
+      }
+      const senderCheckoutPlatform = detectCheckoutPlatform(senderUrlCandidate);
+      const pageIdentity = resolveMarketplaceFromHttpsUrl(rawPageUrl);
+      const senderIdentity = resolveMarketplaceFromHttpsUrl(senderUrlCandidate);
+      const rawSenderOriginVal = safeGetOwn(sender, 'origin');
+      const rawSenderOrigin =
+        typeof rawSenderOriginVal === 'string' ? rawSenderOriginVal.trim() : '';
+      const senderOriginIdentity = rawSenderOrigin
+        ? resolveMarketplaceFromHttpsUrl(rawSenderOrigin)
+        : null;
+      if (
+        !senderCheckoutPlatform ||
+        senderCheckoutPlatform !== pagePlatform ||
+        !pageIdentity ||
+        !senderIdentity ||
+        pageIdentity.origin !== senderIdentity.origin ||
+        (rawSenderOrigin !== '' &&
+          senderOriginIdentity?.origin !== pageIdentity.origin)
+      ) {
+        reply({
+          ok: false,
+          error: 'Sender URL does not match declared checkout page',
+        });
+        return false;
+      }
 
-  return false;
-});
+      const reqSeq = ++checkoutRequestCounter;
+      const tabId = resolvePositiveIntId(safeGetOwn(senderTab, 'id'));
+      if (tabId) latestCheckoutByTab.set(tabId, reqSeq);
+      const isLatestCheckout = () =>
+        tabId ? latestCheckoutByTab.get(tabId) === reqSeq : true;
+      const rawMsgItems = safeGetOwn(message, 'items');
+
+      (async () => {
+        try {
+          const settings = await getSettings();
+          if (settings.checkoutGuardEnabled === false) {
+            reply({ ok: true, enabled: false, warnings: [] });
+            return;
+          }
+          const initialWait = await lookupCooldown.secondsLeft();
+          if (initialWait > 0) {
+            reply({
+              ok: false,
+              status: 429,
+              retryAfterSeconds: initialWait,
+              warnings: [],
+            });
+            return;
+          }
+          const items = sanitizeCartLineItems(rawMsgItems, rawPageUrl);
+          if (items.length === 0) {
+            reply({ ok: true, enabled: true, warnings: [] });
+            return;
+          }
+
+          // Read-only GET /api/v1/rate/extension/lookup only (TTL-cached, <= 3
+          // concurrent requests). Cart items are NEVER sent to M2 observation ingest.
+          let anyLookupFailed = false;
+          const evaluated = await Promise.all(
+            items.map(async (item) => {
+              const cacheKey = buildCartLookupCacheKey(
+                settings.apiBaseUrl,
+                pagePlatform,
+                item
+              );
+              const cartSignal = buildCartItemLookupSignal(pagePlatform, item);
+              const res = await checkoutLookupCoordinator.lookupItem(
+                cacheKey,
+                async () => {
+                  if ((await lookupCooldown.secondsLeft()) > 0) {
+                    return { ok: false, data: null };
+                  }
+                  const outcome = await fetchExtensionLookup(
+                    cartSignal,
+                    'full'
+                  );
+                  return outcome.ok
+                    ? { ok: true, data: outcome.data }
+                    : { ok: false, data: null };
+                }
+              );
+              if (!res.ok) {
+                anyLookupFailed = true;
+                return null;
+              }
+              if (!res.data) return null;
+              return evaluateCheckoutItemTrap(item, res.data, {
+                currentPlatform: pagePlatform,
+                apiBaseUrl: settings.apiBaseUrl,
+              });
+            })
+          );
+
+          if (!isLatestCheckout()) {
+            reply({ ok: true, stale: true, warnings: [] });
+            return;
+          }
+
+          const warnings = evaluated
+            .filter((w): w is NonNullable<typeof w> => isPlainRecord(w))
+            .sort((a, b) => {
+              const aSavings =
+                safeNonNegativeSafeNumber(safeGetOwn(a, 'savingsVnd')) ?? 0;
+              const bSavings =
+                safeNonNegativeSafeNumber(safeGetOwn(b, 'savingsVnd')) ?? 0;
+              if (bSavings !== aSavings) return bSavings - aSavings;
+              const aMarkup =
+                safeNonNegativeSafeNumber(safeGetOwn(a, 'markupPct')) ?? 0;
+              const bMarkup =
+                safeNonNegativeSafeNumber(safeGetOwn(b, 'markupPct')) ?? 0;
+              return bMarkup - aMarkup;
+            });
+
+          if (warnings.length === 0 && anyLookupFailed) {
+            const cooldownWait = await lookupCooldown.secondsLeft();
+            reply({
+              ok: false,
+              status: cooldownWait > 0 ? 429 : 503,
+              ...(cooldownWait > 0 ? { retryAfterSeconds: cooldownWait } : {}),
+              warnings: [],
+            });
+            return;
+          }
+
+          reply({
+            ok: true,
+            enabled: true,
+            warnings,
+          });
+        } catch (err) {
+          reply({
+            ok: false,
+            warnings: [],
+            error: sanitizeErrorMessage(err, 'Checkout guard lookup failed'),
+          });
+        }
+      })();
+      return true;
+    }
+
+    return false;
+  });
+}
