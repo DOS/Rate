@@ -19,77 +19,181 @@ export const ITEM_MODEL_ENV = 'RATE_ITEM_MODEL';
 
 export type WebItemModelMode = 'item' | 'nullable_variant';
 
-const UNSAFE_OBJECT_KEYS = new Set([
+const UNSAFE_OBJECT_KEYS_LOWER = new Set([
   '__proto__',
   'constructor',
   'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
 ]);
-const UNSAFE_OBJECT_KEYS_LOWER = new Set(
-  [...UNSAFE_OBJECT_KEYS].map((key) => key.toLowerCase())
-);
+const MAX_ARRAY_ELEMENTS = 10_000;
+const MAX_OBJECT_KEYS = 256;
+const MAX_ID_LENGTH = 256;
+const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
 
 function isUnsafeObjectKey(key: string): boolean {
-  return (
-    UNSAFE_OBJECT_KEYS.has(key) ||
-    UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase())
-  );
+  return UNSAFE_OBJECT_KEYS_LOWER.has(key.toLowerCase());
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
   if (isUnsafeObjectKey(key)) return undefined;
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function readOwnZero(arr: readonly unknown[]): unknown {
+  try {
+    const keys = Object.keys(arr);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === '0') {
+        return arr[0];
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_ARRAY_ELEMENTS
+): unknown[] {
+  if (!safeIsArray(value)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (index >= 0 && index < 0xffffffff) {
+      indices.push(index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      out.push(value[indices[i]!]);
+    } catch {
+      continue;
     }
   }
   return out;
 }
 
+function defineSafeProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  if (isUnsafeObjectKey(key)) return;
+  const descriptor = Object.create(null) as PropertyDescriptor;
+  descriptor.value = value;
+  descriptor.enumerable = true;
+  descriptor.writable = true;
+  descriptor.configurable = true;
+  Object.defineProperty(target, key, descriptor);
+}
+
 function copyPlainRecord(
   record: Record<string, unknown>
 ): Record<string, unknown> {
-  const entries = new Map<string, unknown>();
-  for (const key of Object.keys(record)) {
-    if (isUnsafeObjectKey(key)) continue;
-    entries.set(key, ownProp(record, key));
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    return out;
   }
-  return Object.fromEntries(entries);
+  const limit = Math.min(keys.length, MAX_OBJECT_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key)) continue;
+    defineSafeProp(out, key, ownProp(record, key));
+  }
+  return out;
 }
 
-function readSafeNonEmptyString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
+function readSafeNonEmptyString(
+  value: unknown,
+  maxLen = MAX_ID_LENGTH
+): string | null {
+  if (typeof value !== 'string' || hasLoneSurrogate(value)) return null;
   const trimmed = value.trim();
-  if (trimmed.length === 0 || isUnsafeObjectKey(trimmed)) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > maxLen ||
+    isUnsafeObjectKey(trimmed)
+  ) {
     return null;
   }
   return trimmed;
 }
 
 function readFiniteNumberOrZero(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
+    return 0;
+  }
+  return value === 0 ? 0 : value;
 }
 
 function readOwnEnv(key: string, envSource?: unknown): string | undefined {
@@ -107,14 +211,20 @@ function readOwnEnv(key: string, envSource?: unknown): string | undefined {
   ) {
     return undefined;
   }
-  if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+  if (typeof env !== 'object' || env === null || safeIsArray(env)) {
     return undefined;
   }
-  if (!Object.prototype.hasOwnProperty.call(env, key)) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(env, key)) {
+      return undefined;
+    }
+    const value = (env as Record<string, unknown>)[key];
+    return typeof value === 'string' && !hasLoneSurrogate(value)
+      ? value
+      : undefined;
+  } catch {
     return undefined;
   }
-  const value = (env as Record<string, unknown>)[key];
-  return typeof value === 'string' ? value : undefined;
 }
 
 export function resolveWebItemModelMode(
@@ -122,7 +232,9 @@ export function resolveWebItemModelMode(
   env?: unknown
 ): WebItemModelMode {
   const candidate = raw === undefined ? readOwnEnv(ITEM_MODEL_ENV, env) : raw;
-  if (typeof candidate !== 'string') return 'item';
+  if (typeof candidate !== 'string' || hasLoneSurrogate(candidate)) {
+    return 'item';
+  }
   const value = candidate.trim().toLowerCase().replace(/-/g, '_');
   return value === 'nullable_variant' ? 'nullable_variant' : 'item';
 }
@@ -132,12 +244,8 @@ export function resolveWebItemModelMode(
 const VARIANT_PARAM_REGEX = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 export function sanitizeVariantParam(raw: unknown): string | null {
-  const value = Array.isArray(raw)
-    ? hasOwnIndex(raw, 0)
-      ? raw[0]
-      : undefined
-    : raw;
-  if (typeof value !== 'string') return null;
+  const value = safeIsArray(raw) ? readOwnZero(raw) : raw;
+  if (typeof value !== 'string' || hasLoneSurrogate(value)) return null;
   const clean = value.trim().toLowerCase();
   if (isUnsafeObjectKey(clean)) return null;
   return VARIANT_PARAM_REGEX.test(clean) ? clean : null;
@@ -214,7 +322,10 @@ export function planItemRoute(input: {
     return { kind: 'not_found' };
   }
   const requestedSlug = rawRequestedSlug;
-  if (typeof rawCategoryBasePath !== 'string') {
+  if (
+    typeof rawCategoryBasePath !== 'string' ||
+    hasLoneSurrogate(rawCategoryBasePath)
+  ) {
     return { kind: 'not_found' };
   }
   const categoryBasePath = rawCategoryBasePath;
@@ -222,7 +333,8 @@ export function planItemRoute(input: {
   if (
     rawItemCategoryPath !== undefined &&
     rawItemCategoryPath !== null &&
-    typeof rawItemCategoryPath !== 'string'
+    (typeof rawItemCategoryPath !== 'string' ||
+      hasLoneSurrogate(rawItemCategoryPath))
   ) {
     return { kind: 'not_found' };
   }
@@ -314,7 +426,7 @@ export function planItemRoute(input: {
     };
   }
 
-  if (!Array.isArray(rawVariants)) {
+  if (!safeIsArray(rawVariants)) {
     return { kind: 'not_found' };
   }
   const variants: RateItemVariant[] = [];
@@ -353,7 +465,7 @@ export function planItemRoute(input: {
       const vid = readSafeNonEmptyString(ownProp(rec, 'id'));
       return defaultVariantId !== null && vid === defaultVariantId;
     }) ??
-    (hasOwnIndex(variants, 0) ? variants[0] : undefined);
+    (readOwnZero(variants) as RateItemVariant | undefined);
   if (!chosen) return { kind: 'not_found' };
 
   const chosenRecord = chosen as unknown as Record<string, unknown>;
@@ -384,9 +496,11 @@ const trailingVariant = new RegExp(ITEM_VARIANT_SLUG_SUFFIX + '$', 'i');
  * revalidation.
  */
 export function itemSlugFromVariantSlug(slug: string): string {
-  if (typeof slug !== 'string') return '';
+  if (typeof slug !== 'string' || hasLoneSurrogate(slug)) return '';
   const clean = slug.trim();
-  if (!clean || isUnsafeObjectKey(clean)) return '';
+  if (!clean || clean.length > MAX_ID_LENGTH || isUnsafeObjectKey(clean)) {
+    return '';
+  }
   const stripped = clean.replace(trailingVariant, '');
   const result = stripped || clean;
   return isUnsafeObjectKey(result) ? '' : result;

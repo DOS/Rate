@@ -25,6 +25,12 @@ import { ITEM_VARIANT_SLUG_SUFFIX } from './item-model';
 type CompareSearchParams = Record<string, string | string[] | undefined>;
 
 const MAX_COMPARE_COLUMNS = 4;
+const MAX_ARRAY_ELEMENTS = 10_000;
+const MAX_OBJECT_KEYS = 256;
+const MAX_ID_LENGTH = 256;
+const MAX_TEXT_LENGTH = 2048;
+const MAX_CSV_LENGTH = 4096;
+const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -35,15 +41,80 @@ const UNSAFE_OBJECT_KEYS = new Set([
   'hasownproperty',
   'isprototypeof',
   'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
 ]);
 
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function truncateUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  if (end > 0) {
+    const lastCode = value.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
+function healLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value.slice(i, i + 2);
+          i += 1;
+          continue;
+        }
+      }
+      out += '\uFFFD';
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function sanitizeText(value: string, maxLen = MAX_TEXT_LENGTH): string {
+  return healLoneSurrogates(truncateUtf16Safe(value, maxLen));
+}
+
 function isUnsafeCompareToken(token: string): boolean {
+  if (hasLoneSurrogate(token)) return true;
   const trimmed = token.trim();
-  if (!trimmed || isUnsafeObjectKey(trimmed)) return true;
+  if (
+    !trimmed ||
+    trimmed.length > MAX_ID_LENGTH ||
+    isUnsafeObjectKey(trimmed)
+  ) {
+    return true;
+  }
   if (isUnsafeObjectKey(parseCompareToken(trimmed).slug)) return true;
   const atIndex = trimmed.indexOf('@');
   if (atIndex !== -1) {
@@ -54,48 +125,188 @@ function isUnsafeCompareToken(token: string): boolean {
   return false;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) return false;
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
+  if (isUnsafeObjectKey(key)) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined;
+    return record[key];
+  } catch {
+    return undefined;
+  }
 }
 
-function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
-  return Object.prototype.hasOwnProperty.call(arr, index);
+function readOwnZero(arr: readonly unknown[]): unknown {
+  try {
+    const keys = Object.keys(arr);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === '0') {
+        return arr[0];
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function denseArrayElements(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [];
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_ARRAY_ELEMENTS
+): unknown[] {
+  if (!safeIsArray(value)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (index >= 0 && index < 0xffffffff) {
+      indices.push(index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
   const out: unknown[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    if (hasOwnIndex(value, i)) {
-      out.push(value[i]);
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      out.push(value[indices[i]!]);
+    } catch {
+      continue;
     }
   }
   return out;
 }
 
-function readFirstOwnString(value: unknown): string | undefined {
-  const first = Array.isArray(value)
-    ? hasOwnIndex(value, 0)
-      ? value[0]
-      : undefined
-    : value;
-  return typeof first === 'string' && first.length > 0 ? first : undefined;
+function defineSafeProp(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  if (isUnsafeObjectKey(key)) return;
+  const descriptor = Object.create(null) as PropertyDescriptor;
+  descriptor.value = value;
+  descriptor.enumerable = true;
+  descriptor.writable = true;
+  descriptor.configurable = true;
+  Object.defineProperty(target, key, descriptor);
+}
+
+function cloneWithItemSlug(
+  standing: MasterProduct,
+  itemSlug: string
+): ItemCatalogRow {
+  const out: Record<string, unknown> = {};
+  const record = standing as unknown as Record<string, unknown>;
+  let keys: string[];
+  try {
+    keys = Object.keys(record);
+  } catch {
+    keys = [];
+  }
+  const limit = Math.min(keys.length, MAX_OBJECT_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key)) continue;
+    defineSafeProp(out, key, ownProp(record, key));
+  }
+  defineSafeProp(out, 'item_slug', itemSlug);
+  return out as unknown as ItemCatalogRow;
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (isErrorInstance(err)) {
+    try {
+      if (typeof err.message === 'string' && err.message.length > 0) {
+        return sanitizeText(err.message);
+      }
+      if (typeof err.name === 'string' && err.name.length > 0) {
+        return sanitizeText(err.name, MAX_ID_LENGTH);
+      }
+    } catch {
+      return 'Error';
+    }
+    return 'Error';
+  }
+  if (isPlainRecord(err)) {
+    const msg = ownProp(err, 'message');
+    if (typeof msg === 'string' && msg.length > 0) return sanitizeText(msg);
+    const code = ownProp(err, 'code');
+    if (typeof code === 'string' && code.length > 0) {
+      return sanitizeText(code, MAX_ID_LENGTH);
+    }
+    return 'Unknown error';
+  }
+  if (typeof err === 'string') return sanitizeText(err);
+  if (
+    typeof err === 'number' ||
+    typeof err === 'boolean' ||
+    typeof err === 'bigint' ||
+    err === null ||
+    err === undefined
+  ) {
+    return String(err);
+  }
+  return 'Unknown error';
+}
+
+function readFirstOwnString(
+  value: unknown,
+  allowLoneSurrogate = false
+): string | undefined {
+  const first = safeIsArray(value) ? readOwnZero(value) : value;
+  return typeof first === 'string' &&
+    first.length > 0 &&
+    (allowLoneSurrogate || !hasLoneSurrogate(first))
+    ? first
+    : undefined;
 }
 
 function readParamsMap(params: unknown): Map<string, unknown> {
   const out = new Map<string, unknown>();
   if (!isPlainRecord(params)) return out;
-  for (const key of Object.keys(params)) {
+  let keys: string[];
+  try {
+    keys = Object.keys(params);
+  } catch {
+    return out;
+  }
+  const limit = Math.min(keys.length, MAX_OBJECT_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
     if (isUnsafeObjectKey(key)) continue;
     out.set(key, ownProp(params, key));
   }
@@ -122,7 +333,13 @@ function filterSafeMasterProducts(value: unknown): MasterProduct[] {
   for (const entry of denseArrayElements(value)) {
     if (!isPlainRecord(entry)) continue;
     const slug = ownProp(entry, 'slug');
-    if (typeof slug !== 'string' || !slug || isUnsafeObjectKey(slug)) {
+    if (
+      typeof slug !== 'string' ||
+      !slug ||
+      slug.length > MAX_ID_LENGTH ||
+      hasLoneSurrogate(slug) ||
+      isUnsafeObjectKey(slug)
+    ) {
       continue;
     }
     out.push(entry as unknown as MasterProduct);
@@ -158,11 +375,12 @@ function safeProductCategorySlug(product: MasterProduct) {
 }
 
 export function parseCompareSlugs(value?: string | string[]): string[] {
-  const csv = readFirstOwnString(value);
+  const csv = readFirstOwnString(value, true);
   if (!csv) return [];
+  const boundedCsv = truncateUtf16Safe(csv, MAX_CSV_LENGTH);
   const uniqueSlugs: string[] = [];
   const seen = new Set<string>();
-  for (const part of csv.split(',')) {
+  for (const part of boundedCsv.split(',')) {
     const slug = part.trim();
     if (!slug || isUnsafeCompareToken(slug) || seen.has(slug)) {
       continue;
@@ -178,6 +396,8 @@ function validMasterSlug(slug: string): boolean {
   return (
     typeof slug === 'string' &&
     slug.length > 0 &&
+    slug.length <= MAX_ID_LENGTH &&
+    !hasLoneSurrogate(slug) &&
     !isUnsafeObjectKey(slug) &&
     sanitizeCachedProductSlug(slug) === slug
   );
@@ -232,7 +452,7 @@ async function readUniqueCompareMaster(alias: string): Promise<string | null> {
   const { data, error, count } = readDbResult(rawAliasResult);
   if (error) throw new RateDataUnavailableError('compare alias', error);
   const candidates = denseArrayElements(data);
-  const candidate = hasOwnIndex(candidates, 0) ? candidates[0] : undefined;
+  const candidate = candidates.length > 0 ? candidates[0] : undefined;
   if (!isPlainRecord(candidate)) return null;
   const candidateSlug = ownProp(candidate, 'slug');
   const candidateModelKey = ownProp(candidate, 'model_key');
@@ -264,7 +484,7 @@ async function readUniqueCompareMaster(alias: string): Promise<string | null> {
     readDbResult(rawSiblingResult);
   if (siblingError)
     throw new RateDataUnavailableError('compare siblings', siblingError);
-  if (!Array.isArray(siblings)) return null;
+  if (!safeIsArray(siblings)) return null;
   return denseArrayElements(siblings).length === 0 ? candidateSlug : null;
 }
 
@@ -316,9 +536,17 @@ async function readItemComparison(
     // An old alias and a current Item slug can name two of its masters.
     // Check publication only for a repeated owner; draft Items stay unlinked.
     const productRecord = product as unknown as Record<string, unknown>;
-    const productSlug = String(ownProp(productRecord, 'slug'));
+    const rawProductSlug = ownProp(productRecord, 'slug');
+    const productSlug =
+      typeof rawProductSlug === 'string' ? rawProductSlug : '';
     const owner = ownProp(productRecord, 'item_id');
-    if (typeof owner !== 'string' || !owner || isUnsafeObjectKey(owner)) {
+    if (
+      !productSlug ||
+      typeof owner !== 'string' ||
+      !owner ||
+      hasLoneSurrogate(owner) ||
+      isUnsafeObjectKey(owner)
+    ) {
       continue;
     }
     if (
@@ -332,9 +560,11 @@ async function readItemComparison(
   }
   return {
     products: products.filter((product) => {
-      const productSlug = String(
-        ownProp(product as unknown as Record<string, unknown>, 'slug')
+      const rawSlug = ownProp(
+        product as unknown as Record<string, unknown>,
+        'slug'
       );
+      const productSlug = typeof rawSlug === 'string' ? rawSlug : '';
       return !duplicateSlugs.has(productSlug);
     }),
     resolvedSelection: selection.filter(
@@ -360,7 +590,7 @@ export async function getRequestedComparison(
     safeTokens,
     (pin) => legacyTarget(pin, paramsMap)?.master
   );
-  if (Array.isArray(rawItemTargets)) {
+  if (safeIsArray(rawItemTargets)) {
     return readItemComparison(
       rawItemTargets as { variantSlug: string; itemId: string | null }[]
     );
@@ -382,9 +612,9 @@ export async function getRequestedComparison(
     await getCachedCompareMasterProducts(direct)
   );
   const found = new Set(
-    exact.map((row) =>
-      String(ownProp(row as unknown as Record<string, unknown>, 'slug'))
-    )
+    exact
+      .map((row) => ownProp(row as unknown as Record<string, unknown>, 'slug'))
+      .filter((slug): slug is string => typeof slug === 'string')
   );
   const resolvedByMaster = new Map<string, string>();
   const slugs = await Promise.all(
@@ -403,7 +633,7 @@ export async function getRequestedComparison(
       } catch (err) {
         log.warn('compare alias lookup failed', {
           slug: master,
-          message: String(err),
+          message: formatErrorMessage(err),
         });
         return master;
       }
@@ -475,8 +705,10 @@ export async function getComparePageSelection(params: CompareSearchParams) {
           const rawItemSlug = ownProp(rowRecord, 'item_slug');
           return typeof rawItemSlug === 'string' &&
             rawItemSlug &&
+            rawItemSlug.length <= MAX_ID_LENGTH &&
+            !hasLoneSurrogate(rawItemSlug) &&
             !isUnsafeObjectKey(rawItemSlug)
-            ? { ...standing, item_slug: rawItemSlug }
+            ? cloneWithItemSlug(standing, rawItemSlug)
             : standing;
         });
   const categoryParam = compareCategoryParam({
@@ -486,7 +718,7 @@ export async function getComparePageSelection(params: CompareSearchParams) {
   const defaultCategory = isCanonicalCategorySlug(categoryParam)
     ? categoryParam
     : 'smartphones';
-  const firstProduct = hasOwnIndex(products, 0) ? products[0] : undefined;
+  const firstProduct = products.length > 0 ? products[0] : undefined;
   const activeCategory = firstProduct
     ? safeProductCategorySlug(firstProduct)
     : defaultCategory;
@@ -500,9 +732,9 @@ export async function getComparePageSelection(params: CompareSearchParams) {
         .slice(0, 3);
   return {
     catalogCandidates,
-    rawCandidateSlugs: rawCatalogCandidates.map((row) =>
-      String(ownProp(row as unknown as Record<string, unknown>, 'slug'))
-    ),
+    rawCandidateSlugs: rawCatalogCandidates
+      .map((row) => ownProp(row as unknown as Record<string, unknown>, 'slug'))
+      .filter((slug): slug is string => typeof slug === 'string'),
     activeCategory,
     initialProducts,
     hasExplicitSlugs,
