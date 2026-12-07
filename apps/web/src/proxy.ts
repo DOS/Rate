@@ -40,11 +40,57 @@ const LOCAL_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i;
 const IPV6_HOST_RE = /^\[[0-9a-fA-F:]+\](?::(\d{1,5}))?$/;
 const HOSTNAME_HOST_RE =
   /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*(?::(\d{1,5}))?$/;
+const VALID_PORT_RE = /^[1-9]\d{0,4}$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const PROTO_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  return CONTROL_CHAR_RE.test(value) || hasLoneSurrogate(value);
+}
+
+function isProtoPollutionKey(value: string): boolean {
+  return PROTO_POLLUTION_KEYS.has(value.toLowerCase());
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
 
 function isValidPort(portStr: string | undefined): boolean {
   if (portStr === undefined) return true;
+  if (typeof portStr !== 'string' || !VALID_PORT_RE.test(portStr)) {
+    return false;
+  }
   const port = Number(portStr);
-  return Number.isInteger(port) && port >= 1 && port <= 65535;
+  return (
+    Number.isInteger(port) && !Object.is(port, -0) && port >= 1 && port <= 65535
+  );
 }
 
 /** Strict local-host matcher (localhost, 127.0.0.1, [::1] with optional numeric port). */
@@ -54,6 +100,9 @@ export function isLocalHostHeader(host: unknown): boolean {
     host.length === 0 ||
     host.length > MAX_HOST_HEADER_LENGTH
   ) {
+    return false;
+  }
+  if (hasControlOrLoneSurrogate(host) || isProtoPollutionKey(host)) {
     return false;
   }
   const match = LOCAL_HOST_RE.exec(host);
@@ -70,10 +119,16 @@ export function isHttpsForwardedProto(header: string | null): boolean {
   ) {
     return false;
   }
-  const commaIdx = header.indexOf(',');
-  const firstToken = (commaIdx === -1 ? header : header.slice(0, commaIdx))
-    .trim()
-    .toLowerCase();
+  if (hasControlOrLoneSurrogate(header)) {
+    return false;
+  }
+  const tokens = header.split(',');
+  for (const rawToken of tokens) {
+    if (isProtoPollutionKey(rawToken.trim())) {
+      return false;
+    }
+  }
+  const firstToken = tokens[0]!.trim().toLowerCase();
   return firstToken === 'https';
 }
 
@@ -86,7 +141,11 @@ export function sanitizeHostHeader(host: unknown): string | null {
   ) {
     return null;
   }
-  if (/[\p{Cc}\s@/\\?#,'"`]/u.test(host)) {
+  if (
+    hasControlOrLoneSurrogate(host) ||
+    /[\p{Cc}\s@/\\?#,'"`]/u.test(host) ||
+    isProtoPollutionKey(host)
+  ) {
     return null;
   }
   const ipv6Match = IPV6_HOST_RE.exec(host);
@@ -103,7 +162,8 @@ export function sanitizeHostHeader(host: unknown): string | null {
       parsed.pathname !== '/' ||
       parsed.search !== '' ||
       parsed.hash !== '' ||
-      parsed.hostname.length === 0
+      parsed.hostname.length === 0 ||
+      isProtoPollutionKey(parsed.hostname)
     ) {
       return null;
     }
@@ -111,6 +171,45 @@ export function sanitizeHostHeader(host: unknown): string | null {
     return null;
   }
   return host;
+}
+
+function sanitizeCookieOptions(
+  rawOptions: unknown
+): Parameters<NextResponse['cookies']['set']>[2] {
+  if (rawOptions === undefined) return undefined;
+  if (!isPlainRecord(rawOptions)) return undefined;
+  let keys: string[];
+  try {
+    keys = Object.keys(rawOptions);
+  } catch {
+    return undefined;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (
+      key.length === 0 ||
+      hasControlOrLoneSurrogate(key) ||
+      isProtoPollutionKey(key)
+    ) {
+      continue;
+    }
+    try {
+      const val = rawOptions[key];
+      if (typeof val === 'string' && hasControlOrLoneSurrogate(val)) {
+        continue;
+      }
+      if (
+        typeof val === 'number' &&
+        (!Number.isFinite(val) || Object.is(val, -0))
+      ) {
+        continue;
+      }
+      clean[key] = val;
+    } catch {
+      // Skip unreadable/throwing cookie option getters.
+    }
+  }
+  return clean as Parameters<NextResponse['cookies']['set']>[2];
 }
 
 /**
@@ -123,37 +222,58 @@ export function applySupabaseSessionUpdates(
   cookies: unknown,
   headers: unknown
 ): void {
-  if (Array.isArray(cookies)) {
-    for (let i = 0; i < cookies.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(cookies, i)) continue;
+  let cookieLength = 0;
+  let isCookieArray = false;
+  try {
+    if (Array.isArray(cookies)) {
+      isCookieArray = true;
+      const rawLength = cookies.length;
+      if (
+        typeof rawLength === 'number' &&
+        Number.isFinite(rawLength) &&
+        rawLength > 0
+      ) {
+        cookieLength = Math.floor(rawLength);
+      }
+    }
+  } catch {
+    isCookieArray = false;
+  }
+
+  if (isCookieArray) {
+    const cookieList = cookies as readonly unknown[];
+    for (let i = 0; i < cookieLength; i += 1) {
       try {
-        const entry: unknown = cookies[i];
+        if (!Object.prototype.hasOwnProperty.call(cookieList, i)) continue;
+        const entry: unknown = cookieList[i];
+        if (!isPlainRecord(entry)) {
+          continue;
+        }
         if (
-          typeof entry !== 'object' ||
-          entry === null ||
-          Array.isArray(entry)
+          !Object.prototype.hasOwnProperty.call(entry, 'name') ||
+          !Object.prototype.hasOwnProperty.call(entry, 'value')
         ) {
           continue;
         }
-        const record = entry as Record<string, unknown>;
-        if (
-          !Object.prototype.hasOwnProperty.call(record, 'name') ||
-          !Object.prototype.hasOwnProperty.call(record, 'value')
-        ) {
-          continue;
-        }
-        const name = record.name;
-        const value = record.value;
+        const name = entry.name;
+        const value = entry.value;
         if (
           typeof name !== 'string' ||
           name.length === 0 ||
-          typeof value !== 'string'
+          hasControlOrLoneSurrogate(name) ||
+          isProtoPollutionKey(name) ||
+          typeof value !== 'string' ||
+          hasControlOrLoneSurrogate(value)
         ) {
           continue;
         }
-        const options = Object.prototype.hasOwnProperty.call(record, 'options')
-          ? (record.options as Parameters<NextResponse['cookies']['set']>[2])
+        const rawOptions = Object.prototype.hasOwnProperty.call(
+          entry,
+          'options'
+        )
+          ? entry.options
           : undefined;
+        const options = sanitizeCookieOptions(rawOptions);
         req.cookies.set(name, value);
         response.cookies.set(name, value, options);
       } catch {
@@ -163,16 +283,26 @@ export function applySupabaseSessionUpdates(
   }
   // A response carrying a refreshed session must never be cached and
   // replayed to another visitor.
-  if (
-    typeof headers === 'object' &&
-    headers !== null &&
-    !Array.isArray(headers)
-  ) {
-    for (const header of Object.keys(headers)) {
-      if (header.length === 0) continue;
+  if (isPlainRecord(headers)) {
+    let headerKeys: string[];
+    try {
+      headerKeys = Object.keys(headers);
+    } catch {
+      headerKeys = [];
+    }
+    for (const header of headerKeys) {
+      if (
+        header.length === 0 ||
+        hasControlOrLoneSurrogate(header) ||
+        isProtoPollutionKey(header)
+      ) {
+        continue;
+      }
       try {
-        const value = (headers as Record<string, unknown>)[header];
-        if (typeof value !== 'string') continue;
+        const value = headers[header];
+        if (typeof value !== 'string' || hasControlOrLoneSurrogate(value)) {
+          continue;
+        }
         response.headers.set(header, value);
       } catch {
         // Ignore malformed header entries rather than failing the request.
@@ -208,38 +338,85 @@ async function refreshSupabaseSession(
 const API_DISCOVERY_LINK_HEADER =
   '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
 
-function appendVaryHeader(response: NextResponse, token: string): void {
-  const existing = response.headers.get('Vary');
-  if (!existing) {
-    response.headers.set('Vary', token);
+export function appendVaryHeader(
+  response: Pick<NextResponse, 'headers'>,
+  token: string
+): void {
+  if (typeof token !== 'string' || hasControlOrLoneSurrogate(token)) {
     return;
   }
-  const parts = existing
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (!parts.some((part) => part.toLowerCase() === token.toLowerCase())) {
-    parts.push(token);
-    response.headers.set('Vary', parts.join(', '));
+  const trimmed = token.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes(',') ||
+    isProtoPollutionKey(trimmed)
+  ) {
+    return;
+  }
+  try {
+    const existing = response.headers.get('Vary');
+    if (!existing) {
+      response.headers.set('Vary', trimmed);
+      return;
+    }
+    const parts = existing
+      .split(',')
+      .map((part) => part.trim())
+      .filter(
+        (part) =>
+          part.length > 0 &&
+          !hasControlOrLoneSurrogate(part) &&
+          !isProtoPollutionKey(part)
+      );
+    if (!parts.some((part) => part.toLowerCase() === trimmed.toLowerCase())) {
+      parts.push(trimmed);
+      response.headers.set('Vary', parts.join(', '));
+    }
+  } catch {
+    // Ignore revoked/throwing header objects rather than failing the request.
   }
 }
 
-function appendLinkHeader(response: NextResponse, value: string): void {
-  const existing = response.headers.get('Link');
-  if (!existing) {
-    response.headers.set('Link', value);
+export function appendLinkHeader(
+  response: Pick<NextResponse, 'headers'>,
+  value: string
+): void {
+  if (typeof value !== 'string' || hasControlOrLoneSurrogate(value)) {
     return;
   }
-  response.headers.set('Link', `${existing}, ${value}`);
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || isProtoPollutionKey(trimmed)) {
+    return;
+  }
+  try {
+    const existing = response.headers.get('Link');
+    if (!existing) {
+      response.headers.set('Link', trimmed);
+      return;
+    }
+    response.headers.set('Link', `${existing}, ${trimmed}`);
+  } catch {
+    // Ignore revoked/throwing header objects rather than failing the request.
+  }
 }
 
 /** Direct API and AI discovery endpoints that never undergo locale rewriting. */
 export function isDirectNonLocalePath(pathname: string): boolean {
   if (
     typeof pathname !== 'string' ||
+    pathname.length === 0 ||
     pathname.length > MAX_PROXY_PATHNAME_LENGTH
   ) {
     return false;
+  }
+  if (hasControlOrLoneSurrogate(pathname)) {
+    return false;
+  }
+  const segments = pathname.split('/');
+  for (const segment of segments) {
+    if (isProtoPollutionKey(segment)) {
+      return false;
+    }
   }
   return /^\/(?:api(?:\/|$)|llms(?:-full)?\.txt\/?$|(?:\.well-known)(?:\/|$))/i.test(
     pathname

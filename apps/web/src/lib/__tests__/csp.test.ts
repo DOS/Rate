@@ -1131,6 +1131,255 @@ async function main() {
     }
   }
 
+  // DOS/Rate#3335: cspReportSampleRate, buildReportOnlyCsp, and buildReportingEndpoints
+  // hardening against -0, NaN, Infinity, non-decimal literals, lone UTF-16 surrogates,
+  // control chars, credentials, non-http(s) supabaseUrl, invalid nonce chars,
+  // revoked Proxies, and throwing-getter option objects.
+  {
+    const zeroRate = cspReportSampleRate('0');
+    assert.equal(zeroRate, 0);
+    assert.equal(Object.is(zeroRate, -0), false);
+    assert.equal(cspReportSampleRate('0.0'), 0);
+    assert.equal(cspReportSampleRate('.5'), 0.5);
+    assert.equal(cspReportSampleRate(' 0.25 '), 0.25);
+    assert.equal(cspReportSampleRate('1'), 1);
+
+    for (const badSampleRate of [
+      '-0',
+      '-0.0',
+      '-0.1',
+      '+0.5',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '0x0',
+      '0x1',
+      '0b1',
+      '0o1',
+      '1e-1',
+      '1_0',
+      '0.5\uD800',
+      '\uDC000.5',
+      '0.5\r\n',
+      '0.5\0',
+      '0.5\t',
+      -0,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Symbol('rate'),
+    ]) {
+      assert.equal(
+        cspReportSampleRate(badSampleRate as unknown as string),
+        DEFAULT_CSP_REPORT_SAMPLE_RATE,
+        `cspReportSampleRate must reject ${String(badSampleRate)}`
+      );
+    }
+
+    // Lone surrogates, control chars, credentials, non-http(s) supabaseUrl, invalid nonce chars
+    // in buildReportOnlyCsp.
+    for (const badNonce of [
+      'n0nce\uD800',
+      '\uDC00n0nce',
+      'n0nce\u0007',
+      'n0nce\t',
+      'n0nce=bad=pad',
+      'n0nce!@#',
+      'n0nce/..?',
+    ]) {
+      const ro = buildReportOnlyCsp(badNonce);
+      const [mainPolicy] = ro.split(', ');
+      const scriptTokens = directiveTokens(mainPolicy!, 'script-src');
+      assert.equal(
+        [...scriptTokens].some((t) => t.startsWith("'nonce-")),
+        false,
+        `buildReportOnlyCsp must omit invalid nonce ${JSON.stringify(badNonce)}`
+      );
+    }
+
+    for (const badSupabaseUrl of [
+      'https://abc.supabase.co\uD800',
+      'https://\uDC00abc.supabase.co',
+      'https://abc.supabase.co\t',
+      'https://user@abc.supabase.co',
+      'https://user:pass@abc.supabase.co',
+      'ws://abc.supabase.co',
+      'wss://abc.supabase.co',
+      'data:text/html,hi',
+      'blob:https://abc.supabase.co/uuid',
+      'file:///etc/passwd',
+    ]) {
+      const ro = buildReportOnlyCsp('n0nce', { supabaseUrl: badSupabaseUrl });
+      const [mainPolicy] = ro.split(', ');
+      assert.deepEqual(
+        parsePolicyDirectives(mainPolicy!).get('connect-src'),
+        ["'self'"],
+        `buildReportOnlyCsp must reject supabaseUrl ${JSON.stringify(badSupabaseUrl)}`
+      );
+    }
+
+    for (const badReportUri of [
+      '/api/csp-report\uD800',
+      '/api/csp-report\uDC00',
+      'https://rate.vn/api/csp-report\uD800',
+      'https://user@rate.vn/api/csp-report',
+      'ftp://rate.vn/api/csp-report',
+    ]) {
+      const ro = buildReportOnlyCsp('n0nce', { reportUri: badReportUri });
+      const [mainPolicy, inlinePolicy] = ro.split(', ');
+      assert.deepEqual(parsePolicyDirectives(mainPolicy!).get('report-uri'), [
+        '/api/csp-report',
+      ]);
+      assert.deepEqual(parsePolicyDirectives(inlinePolicy!).get('report-uri'), [
+        '/api/csp-report?policy=inline',
+      ]);
+    }
+
+    for (const badReportTo of ['csp\uD800', '\uDC00csp', 'csp\t']) {
+      const ro = buildReportOnlyCsp('n0nce', { reportTo: badReportTo });
+      const [mainPolicy, inlinePolicy] = ro.split(', ');
+      assert.deepEqual(parsePolicyDirectives(mainPolicy!).get('report-to'), [
+        'csp',
+      ]);
+      assert.deepEqual(parsePolicyDirectives(inlinePolicy!).get('report-to'), [
+        'csp-inline',
+      ]);
+    }
+
+    const withSurrogateHash = buildReportOnlyCsp('n0nce', {
+      scriptHashes: [
+        "'sha256-validHash123=='",
+        "'sha256-badSurrogate\uD800=='",
+        "'sha256-badSurrogate\uDC00=='",
+      ],
+    });
+    const [surrMain] = withSurrogateHash.split(', ');
+    const surrTokens = directiveTokens(surrMain!, 'script-src');
+    assert.equal(surrTokens.has("'sha256-validHash123=='"), true);
+    assert.equal(
+      [...surrTokens].some((t) => t.includes('badSurrogate')),
+      false
+    );
+
+    // Revoked Proxies and throwing-getter options objects never throw.
+    const { proxy: revokedOpts, revoke: revokeOpts } = Proxy.revocable(
+      { dev: true, cached: true, report: false },
+      {}
+    );
+    revokeOpts();
+
+    const { proxy: revokedHashes, revoke: revokeHashes } = Proxy.revocable(
+      ["'sha256-revokedHash=='"],
+      {}
+    );
+    revokeHashes();
+
+    const throwingProtoProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('boom-proto');
+        },
+      }
+    );
+
+    const throwingGettersOpts = Object.defineProperties(
+      {},
+      {
+        dev: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-dev');
+          },
+        },
+        preview: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-preview');
+          },
+        },
+        cached: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-cached');
+          },
+        },
+        report: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-report');
+          },
+        },
+        supabaseUrl: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-supabaseUrl');
+          },
+        },
+        scriptHashes: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-scriptHashes');
+          },
+        },
+        reportUri: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-reportUri');
+          },
+        },
+        reportTo: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-reportTo');
+          },
+        },
+        rate: {
+          enumerable: true,
+          get() {
+            throw new Error('boom-rate');
+          },
+        },
+      }
+    );
+
+    const defaultEndpoints = buildReportingEndpoints();
+    for (const hostileOpts of [
+      revokedOpts,
+      throwingProtoProxy,
+      throwingGettersOpts,
+    ]) {
+      assert.equal(
+        buildReportOnlyCsp(
+          'n0nce',
+          hostileOpts as Parameters<typeof buildReportOnlyCsp>[1]
+        ),
+        defaultReportOnlyCsp
+      );
+      assert.equal(
+        buildReportingEndpoints(
+          hostileOpts as Parameters<typeof buildReportingEndpoints>[0]
+        ),
+        defaultEndpoints
+      );
+      assert.equal(
+        buildPageMetaCsp(hostileOpts as Parameters<typeof buildPageMetaCsp>[0]),
+        defaultMetaCsp
+      );
+      assert.equal(
+        shouldSendCspReports(hostileOpts as unknown as number),
+        false
+      );
+    }
+
+    assert.equal(
+      buildReportOnlyCsp('n0nce', {
+        scriptHashes: revokedHashes as unknown as readonly string[],
+      }),
+      defaultReportOnlyCsp
+    );
+  }
+
   console.warn('  ✅ report-only CSP with a per-request nonce (#1311)');
 }
 
