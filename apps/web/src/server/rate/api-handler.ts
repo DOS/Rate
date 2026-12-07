@@ -71,12 +71,103 @@ const UNSAFE_OBJECT_KEYS = new Set([
   'propertyIsEnumerable',
 ]);
 
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
 function isUnsafeObjectKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key);
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function stripLoneSurrogates(value: string): string {
+  return HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : value;
+}
+
+function normalizeFiniteNumber(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
+
+function hasOwnArrayItems(raw: unknown): boolean {
+  let found = false;
+  forEachOwnArrayItem(raw, () => {
+    found = true;
+    return false;
+  });
+  return found;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -91,7 +182,7 @@ function ownProp(obj: unknown, key: string): unknown {
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(key)
   ) {
     return undefined;
@@ -113,7 +204,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -144,7 +235,7 @@ function resolveObjectProp(obj: unknown, propName: string): unknown {
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(propName)
   ) {
     return undefined;
@@ -184,11 +275,12 @@ function copyOwnPlainProps(
   } catch {
     return out;
   }
-  for (const key of keys) {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
     if (isUnsafeObjectKey(key) || skipKeys?.has(key)) {
       continue;
     }
-    out[key] = ownProp(obj, key);
+    setOwnProperty(out, key, ownProp(obj, key));
   }
   return out;
 }
@@ -245,17 +337,29 @@ export function withPublicReviewRisk<
       ? rawReviewRiskScore
       : null;
 
-  return {
-    ...rest,
-    review_risk_score: reviewRiskScoreOrNull({
-      review_risk_score: safeReviewRiskScore,
-      review_risk_breakdown: safeBreakdown,
-    }),
-    dosafe_risk_score:
-      dosafeKnown === false
-        ? null
-        : (rawDosafeScore as T['dosafe_risk_score'] | null),
-  } as Omit<
+  const normalizedReviewRisk = reviewRiskScoreOrNull({
+    review_risk_score: safeReviewRiskScore,
+    review_risk_breakdown: safeBreakdown,
+  });
+  const finalReviewRisk =
+    typeof normalizedReviewRisk === 'number' &&
+    Number.isFinite(normalizedReviewRisk)
+      ? normalizeFiniteNumber(normalizedReviewRisk)
+      : null;
+  let finalDosafeScore: unknown;
+  if (dosafeKnown === false) {
+    finalDosafeScore = null;
+  } else if (typeof rawDosafeScore === 'number') {
+    finalDosafeScore = Number.isFinite(rawDosafeScore)
+      ? normalizeFiniteNumber(rawDosafeScore)
+      : null;
+  } else {
+    finalDosafeScore = rawDosafeScore;
+  }
+
+  setOwnProperty(rest, 'review_risk_score', finalReviewRisk);
+  setOwnProperty(rest, 'dosafe_risk_score', finalDosafeScore);
+  return rest as Omit<
     T,
     'review_risk_score' | 'dosafe_risk_score' | 'dosafe_risk_known'
   > & {
@@ -286,8 +390,10 @@ export function withPublicOfferReviewRisk<
     return offer;
   }
   const safeOffer = copyOwnPlainProps(offer, new Set(['merchant']));
-  safeOffer.merchant = withPublicReviewRisk(
-    rawMerchant as NonNullable<T['merchant']>
+  setOwnProperty(
+    safeOffer,
+    'merchant',
+    withPublicReviewRisk(rawMerchant as NonNullable<T['merchant']>)
   );
   return safeOffer as T;
 }
@@ -325,7 +431,7 @@ export function sanitizePublicApiError(
 ): string {
   const safeFallback =
     typeof fallbackMessage === 'string'
-      ? fallbackMessage
+      ? stripLoneSurrogates(fallbackMessage)
       : 'Internal server error';
   let isPublicError = false;
   try {
@@ -340,7 +446,7 @@ export function sanitizePublicApiError(
   if (typeof rawMessage !== 'string') {
     return safeFallback;
   }
-  const msg = rawMessage
+  const msg = stripLoneSurrogates(rawMessage)
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -362,15 +468,17 @@ function copySafeHeaderEntries(
   } catch {
     return;
   }
-  for (const key of keys) {
-    if (isUnsafeObjectKey(key)) continue;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key) || !HTTP_HEADER_NAME_RE.test(key)) continue;
     const value = ownProp(source, key);
     if (typeof value !== 'string') continue;
+    const cleanValue = stripLoneSurrogates(value).replace(/\p{Cc}+/gu, '');
     if (key.toLowerCase() === 'cache-control') {
-      onCacheControl(key, value);
+      onCacheControl(key, cleanValue);
       continue;
     }
-    target[key] = value;
+    setOwnProperty(target, key, cleanValue);
   }
 }
 
@@ -393,14 +501,27 @@ function withDefaultNoStoreHeader(
     }
     cacheControlKey = key;
     cacheControlValue = value;
-    merged[key] = value;
+    setOwnProperty(merged, key, value);
   };
   copySafeHeaderEntries(baseHeaders, merged, recordCacheControl);
   copySafeHeaderEntries(headers, merged, recordCacheControl);
   if (!cacheControlValue) {
-    merged['Cache-Control'] = 'no-store';
+    setOwnProperty(merged, 'Cache-Control', 'no-store');
   }
   return merged;
+}
+
+function toSafeHeaderTuples(
+  headers: Record<string, string>
+): [string, string][] {
+  const tuples: [string, string][] = [];
+  for (const key of Object.keys(headers)) {
+    const value = ownProp(headers, key);
+    if (typeof value === 'string') {
+      tuples.push([key, value]);
+    }
+  }
+  return tuples;
 }
 
 export function jsonApiError(
@@ -416,10 +537,12 @@ export function jsonApiError(
     status <= 599
       ? status
       : 500;
+  const cleanedFallback =
+    typeof fallbackMessage === 'string'
+      ? stripLoneSurrogates(fallbackMessage)
+      : '';
   const safeFallback =
-    typeof fallbackMessage === 'string' && fallbackMessage.trim() !== ''
-      ? fallbackMessage
-      : 'Internal server error';
+    cleanedFallback.trim() !== '' ? cleanedFallback : 'Internal server error';
   // A 5xx always answers with the fixed message: its cause is never the client's.
   const safeError =
     err && safeStatus < 500
@@ -432,7 +555,9 @@ export function jsonApiError(
     },
     {
       status: safeStatus,
-      headers: withDefaultNoStoreHeader(extraHeaders, PUBLIC_API_CORS_HEADERS),
+      headers: toSafeHeaderTuples(
+        withDefaultNoStoreHeader(extraHeaders, PUBLIC_API_CORS_HEADERS)
+      ),
     }
   );
 }
@@ -470,16 +595,17 @@ export function specFiltersOutsideCategory(
 
   const template = getCategorySpecTemplate(safeCategorySlug);
   const used: [boolean, boolean, string][] = [
-    [Boolean(Array.isArray(ramGb) && ramGb.length), template.ram, 'ramGb'],
-    [
-      Boolean(Array.isArray(storageGb) && storageGb.length),
-      template.storage,
-      'storageGb',
-    ],
+    [hasOwnArrayItems(ramGb), template.ram, 'ramGb'],
+    [hasOwnArrayItems(storageGb), template.storage, 'storageGb'],
     [has5g === true, template.has5g, 'has5g'],
-    [typeof maxScreenSizeInch === 'number', template.screen, 'compactScreen'],
     [
-      typeof minRefreshRateHz === 'number',
+      typeof maxScreenSizeInch === 'number' &&
+        Number.isFinite(maxScreenSizeInch),
+      template.screen,
+      'compactScreen',
+    ],
+    [
+      typeof minRefreshRateHz === 'number' && Number.isFinite(minRefreshRateHz),
       specFieldApplies(template, 'display', 'refresh_rate_hz'),
       'minRefreshHz',
     ],
@@ -489,12 +615,12 @@ export function specFiltersOutsideCategory(
       'hasNfc',
     ],
     [
-      typeof minBatteryMah === 'number',
+      typeof minBatteryMah === 'number' && Number.isFinite(minBatteryMah),
       specFieldApplies(template, 'battery', 'capacity_mah'),
       'minBatteryMah',
     ],
     [
-      typeof minFastChargingW === 'number',
+      typeof minFastChargingW === 'number' && Number.isFinite(minFastChargingW),
       specFieldApplies(template, 'battery', 'fast_charging_w'),
       'minFastChargeW',
     ],
@@ -519,20 +645,23 @@ const SINGLE_WS_OR_CTRL_CHAR_RE = /[\s\p{Cc}]/u;
 
 export function trimEdgeControlAndWhitespace(raw: string): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
+  const wellFormed = stripLoneSurrogates(raw);
   let start = 0;
-  let end = raw.length;
-  while (start < end && SINGLE_WS_OR_CTRL_CHAR_RE.test(raw[start]!)) {
+  let end = wellFormed.length;
+  while (start < end && SINGLE_WS_OR_CTRL_CHAR_RE.test(wellFormed[start]!)) {
     start += 1;
   }
-  while (end > start && SINGLE_WS_OR_CTRL_CHAR_RE.test(raw[end - 1]!)) {
+  while (end > start && SINGLE_WS_OR_CTRL_CHAR_RE.test(wellFormed[end - 1]!)) {
     end -= 1;
   }
-  return start === 0 && end === raw.length ? raw : raw.slice(start, end);
+  return start === 0 && end === wellFormed.length
+    ? wellFormed
+    : wellFormed.slice(start, end);
 }
 
 export function parseFiniteDecimalInput(raw: unknown): number {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : Number.NaN;
+    return Number.isFinite(raw) ? normalizeFiniteNumber(raw) : Number.NaN;
   }
   if (typeof raw === 'string') {
     const cleaned = trimEdgeControlAndWhitespace(raw);
@@ -545,7 +674,7 @@ export function parseFiniteDecimalInput(raw: unknown): number {
       return Number.NaN;
     }
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
+    return Number.isFinite(parsed) ? normalizeFiniteNumber(parsed) : Number.NaN;
   }
   return Number.NaN;
 }
@@ -557,17 +686,21 @@ export function parseBoundedIntParam(
   max: number
 ): number {
   const safeDefault = Number.isFinite(defaultValue)
-    ? Math.trunc(defaultValue)
+    ? normalizeFiniteNumber(Math.trunc(defaultValue))
     : 0;
-  const safeMin = Number.isFinite(min) ? Math.trunc(min) : 0;
+  const safeMin = Number.isFinite(min)
+    ? normalizeFiniteNumber(Math.trunc(min))
+    : 0;
   const safeMax =
-    Number.isFinite(max) && max >= safeMin ? Math.trunc(max) : safeMin;
+    Number.isFinite(max) && max >= safeMin
+      ? normalizeFiniteNumber(Math.trunc(max))
+      : safeMin;
   if (typeof raw !== 'string') return safeDefault;
   const parsed = parseFiniteDecimalInput(raw);
   if (!Number.isSafeInteger(parsed)) {
     return safeDefault;
   }
-  return Math.min(Math.max(parsed, safeMin), safeMax);
+  return normalizeFiniteNumber(Math.min(Math.max(parsed, safeMin), safeMax));
 }
 
 export function parseBoundedNumberParam(
@@ -576,16 +709,19 @@ export function parseBoundedNumberParam(
   max: number
 ): number | undefined {
   if (typeof raw !== 'string') return undefined;
-  const safeMin = Number.isFinite(min) ? min : 0;
-  const safeMax = Number.isFinite(max) && max >= safeMin ? max : safeMin;
+  const safeMin = Number.isFinite(min) ? normalizeFiniteNumber(min) : 0;
+  const safeMax =
+    Number.isFinite(max) && max >= safeMin
+      ? normalizeFiniteNumber(max)
+      : safeMin;
   const parsed = parseFiniteDecimalInput(raw);
   if (!Number.isFinite(parsed)) {
     return undefined;
   }
   if (parsed < safeMin || parsed > safeMax) {
-    return Math.min(Math.max(parsed, safeMin), safeMax);
+    return normalizeFiniteNumber(Math.min(Math.max(parsed, safeMin), safeMax));
   }
-  return parsed;
+  return normalizeFiniteNumber(parsed);
 }
 
 export function parseBoundedStringParam(
@@ -595,11 +731,13 @@ export function parseBoundedStringParam(
   if (typeof raw !== 'string') return null;
   const safeMaxLength =
     Number.isFinite(maxLength) && maxLength >= 1 ? Math.floor(maxLength) : 256;
-  const cleaned = raw.replace(/\p{Cc}+/gu, ' ').trim();
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
   if (!cleaned) return null;
   const sliced =
     cleaned.length > safeMaxLength
-      ? cleaned.slice(0, safeMaxLength).trim()
+      ? stripLoneSurrogates(cleaned.slice(0, safeMaxLength)).trim()
       : cleaned;
   return sliced || null;
 }
@@ -774,29 +912,31 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
     price_current: number;
     availability?: OfferAvailability | null;
   }[] = [];
-  if (Array.isArray(offers)) {
-    for (let i = 0; i < offers.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(offers, i)) continue;
-      const snap = sanitizeCandidateOfferSnapshot(offers[i]);
-      if (!snap) continue;
-      if (isOfferCurrent(snap)) {
-        safeOffers.push({
-          price_current: snap.price_current,
-          availability: snap.availability,
-        });
-      }
+  forEachOwnArrayItem(offers, (entry) => {
+    const snap = sanitizeCandidateOfferSnapshot(entry);
+    if (!snap) return;
+    if (isOfferCurrent(snap)) {
+      safeOffers.push({
+        price_current: snap.price_current,
+        availability: snap.availability,
+      });
     }
-  }
+  });
   const copiedMaster = safeMaster
     ? copyOwnPlainProps(safeMaster, new Set(['min_price']))
     : {};
-  return {
-    ...copiedMaster,
-    min_price: plausibleMinPrice(
-      Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
-      safeOffers
-    ),
-  } as T;
+  const computedMin = plausibleMinPrice(
+    Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
+    safeOffers
+  );
+  setOwnProperty(
+    copiedMaster,
+    'min_price',
+    typeof computedMin === 'number' && Number.isFinite(computedMin)
+      ? normalizeFiniteNumber(computedMin)
+      : 0
+  );
+  return copiedMaster as T;
 }
 
 interface SanitizedCandidateOffer {
@@ -821,32 +961,29 @@ function getPlausibleInStockOffers(
   // A sold-out or discontinued listing is never the best offer. stock is no
   // signal: the crawlers report 0 when they read no count (DOS/Rate#1171).
   const safeOffers: SanitizedCandidateOffer[] = [];
-  if (Array.isArray(offers)) {
-    for (let i = 0; i < offers.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(offers, i)) continue;
-      const snap = sanitizeCandidateOfferSnapshot(offers[i]);
-      if (!snap || !isOfferCurrent(snap)) continue;
-      const rawMerchant = ownProp(snap.source, 'merchant');
-      const safeMerchant = isPlainRecord(rawMerchant)
-        ? {
-            name: ownProp(rawMerchant, 'name'),
-            platform: ownProp(rawMerchant, 'platform'),
-            is_official: ownProp(rawMerchant, 'is_official'),
-          }
-        : null;
-      safeOffers.push({
-        id: ownProp(snap.source, 'id'),
-        title: ownProp(snap.source, 'title'),
-        price_current: snap.price_current,
-        price_original: ownProp(snap.source, 'price_original'),
-        availability: snap.availability ?? null,
-        url: ownProp(snap.source, 'url'),
-        platform: ownProp(snap.source, 'platform'),
-        observed_at: snap.observed_at ?? null,
-        merchant: safeMerchant,
-      });
-    }
-  }
+  forEachOwnArrayItem(offers, (entry) => {
+    const snap = sanitizeCandidateOfferSnapshot(entry);
+    if (!snap || !isOfferCurrent(snap)) return;
+    const rawMerchant = ownProp(snap.source, 'merchant');
+    const safeMerchant = isPlainRecord(rawMerchant)
+      ? {
+          name: ownProp(rawMerchant, 'name'),
+          platform: ownProp(rawMerchant, 'platform'),
+          is_official: ownProp(rawMerchant, 'is_official'),
+        }
+      : null;
+    safeOffers.push({
+      id: ownProp(snap.source, 'id'),
+      title: ownProp(snap.source, 'title'),
+      price_current: snap.price_current,
+      price_original: ownProp(snap.source, 'price_original'),
+      availability: snap.availability ?? null,
+      url: ownProp(snap.source, 'url'),
+      platform: ownProp(snap.source, 'platform'),
+      observed_at: snap.observed_at ?? null,
+      merchant: safeMerchant,
+    });
+  });
   // A bait-price listing is never the best offer (DOS/Rate#797).
   return plausibleOffers(safeOffers).filter((o) => {
     const price = parseFiniteDecimalInput(o.price_current);
@@ -870,7 +1007,7 @@ export function selectBestOfferFromListings(
     const offerPlatform = typeof o.platform === 'string' ? o.platform : '';
     const raw = merchantPlatform || offerPlatform || 'shopee';
     return (
-      raw
+      stripLoneSurrogates(raw)
         .replace(/\p{Cc}+/gu, '')
         .trim()
         .toLowerCase()
@@ -899,7 +1036,9 @@ export function selectBestOfferFromListings(
     bestPrice,
     Number.isFinite(rawOrig) ? rawOrig : 0
   );
-  const cleanTitle = (typeof best.title === 'string' ? best.title : '')
+  const cleanTitle = stripLoneSurrogates(
+    typeof best.title === 'string' ? best.title : ''
+  )
     .replace(/\p{Cc}+/gu, ' ')
     .trim()
     .slice(0, 320);
@@ -907,21 +1046,22 @@ export function selectBestOfferFromListings(
     typeof best.merchant?.name === 'string' && best.merchant.name.length > 0
       ? best.merchant.name
       : 'Official Store';
-  const cleanMerchantName = rawMerchantName
+  const cleanMerchantName = stripLoneSurrogates(rawMerchantName)
     .replace(/\p{Cc}+/gu, ' ')
     .trim()
     .slice(0, 120);
   const rawBestUrl =
     typeof best.url === 'string'
-      ? best.url
+      ? stripLoneSurrogates(best.url)
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .slice(0, 2048)
       : '';
   const safeBestUrl = isSafeHttpOfferUrl(rawBestUrl, 2048) ? rawBestUrl : '';
   const safeId =
-    typeof best.id === 'string' || typeof best.id === 'number'
-      ? String(best.id)
+    typeof best.id === 'string' ||
+    (typeof best.id === 'number' && Number.isFinite(best.id))
+      ? stripLoneSurrogates(String(best.id))
           .replace(/\p{Cc}+/gu, '')
           .trim()
           .slice(0, 128)
@@ -948,7 +1088,8 @@ function isSafeHttpOfferUrl(rawUrl: string, maxLength = 1024): boolean {
     !trimmed ||
     trimmed.length > maxLength ||
     /\s/.test(trimmed) ||
-    /\p{Cc}/u.test(trimmed)
+    /\p{Cc}/u.test(trimmed) ||
+    HAS_LONE_SURROGATE_RE.test(trimmed)
   ) {
     return false;
   }
@@ -1131,6 +1272,10 @@ export function parseCompareSlugsParam(
 ): string[] {
   const boundedRaw = parseBoundedStringParam(raw, 800);
   if (!boundedRaw) return [];
+  const safeMaxSlugs =
+    typeof maxSlugs === 'number' && Number.isFinite(maxSlugs) && maxSlugs >= 1
+      ? Math.min(100, Math.floor(maxSlugs))
+      : 4;
   const uniqueSlugs: string[] = [];
   const seen = new Set<string>();
   for (const part of boundedRaw.split(',')) {
@@ -1142,7 +1287,7 @@ export function parseCompareSlugsParam(
     if (seen.has(lower)) continue;
     seen.add(lower);
     uniqueSlugs.push(slug);
-    if (uniqueSlugs.length >= maxSlugs) break;
+    if (uniqueSlugs.length >= safeMaxSlugs) break;
   }
   return uniqueSlugs;
 }
@@ -1158,6 +1303,10 @@ export function parseWatchlistSlugsParam(
 ): string[] {
   const boundedRaw = parseBoundedStringParam(raw, 2600);
   if (!boundedRaw) return [];
+  const safeMaxSlugs =
+    typeof maxSlugs === 'number' && Number.isFinite(maxSlugs) && maxSlugs >= 1
+      ? Math.min(100, Math.floor(maxSlugs))
+      : 20;
   const uniqueSlugs: string[] = [];
   const seen = new Set<string>();
   for (const part of boundedRaw.split(',')) {
@@ -1168,7 +1317,7 @@ export function parseWatchlistSlugsParam(
     if (seen.has(slug)) continue;
     seen.add(slug);
     uniqueSlugs.push(slug);
-    if (uniqueSlugs.length >= maxSlugs) break;
+    if (uniqueSlugs.length >= safeMaxSlugs) break;
   }
   return uniqueSlugs;
 }
@@ -1232,7 +1381,7 @@ export class BoundedSlidingWindowRateLimiter {
       typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
     const normalizedKey =
       (typeof clientKey === 'string'
-        ? clientKey
+        ? stripLoneSurrogates(clientKey)
             .replace(/\p{Cc}+/gu, '')
             .trim()
             .slice(0, 128)
@@ -1287,7 +1436,7 @@ export function extractClientRateLimitKey(
   };
   const sanitizeIpCandidate = (raw: string | null | undefined): string => {
     if (typeof raw !== 'string') return '';
-    return raw
+    return stripLoneSurrogates(raw)
       .replace(/\p{Cc}+/gu, '')
       .replace(/\s+/g, '')
       .slice(0, 128);
@@ -1361,7 +1510,7 @@ function readRequestBodyProp(request: unknown): unknown {
     if (
       typeof request !== 'object' ||
       request === null ||
-      Array.isArray(request)
+      safeIsArray(request)
     ) {
       return undefined;
     }
@@ -1396,11 +1545,7 @@ export async function readBoundedJsonBody(
   request: Request,
   maxBytes = MAX_JSON_BODY_BYTES
 ): Promise<{ tooLarge: true } | { tooLarge: false; value: unknown }> {
-  if (
-    typeof request !== 'object' ||
-    request === null ||
-    Array.isArray(request)
-  ) {
+  if (typeof request !== 'object' || request === null || safeIsArray(request)) {
     return { tooLarge: false, value: null };
   }
   const safeMaxBytes =
@@ -1470,7 +1615,16 @@ export async function readBoundedJsonBody(
         await safeCancelReader(cancelReader);
         return { tooLarge: false, value: null };
       }
-      size += value.byteLength;
+      const chunkLen = value.byteLength;
+      if (
+        typeof chunkLen !== 'number' ||
+        !Number.isSafeInteger(chunkLen) ||
+        chunkLen < 0
+      ) {
+        await safeCancelReader(cancelReader);
+        return { tooLarge: false, value: null };
+      }
+      size += chunkLen;
       if (size > safeMaxBytes) {
         await safeCancelReader(cancelReader);
         return { tooLarge: true };
@@ -1521,7 +1675,10 @@ export function payloadTooLargeResponse(
 ): NextResponse {
   return NextResponse.json(
     { ok: false, error: 'Request body too large', code: 'PAYLOAD_TOO_LARGE' },
-    { status: 413, headers: withDefaultNoStoreHeader(headers) }
+    {
+      status: 413,
+      headers: toSafeHeaderTuples(withDefaultNoStoreHeader(headers)),
+    }
   );
 }
 
@@ -1547,10 +1704,10 @@ export function rateLimitExceededResponse(
   /** The limit's window: the longest wait before a retry can pass. */
   retryAfterSeconds = 60
 ): NextResponse {
+  const cleanedMessage =
+    typeof message === 'string' ? stripLoneSurrogates(message) : '';
   const safeMessage =
-    typeof message === 'string' && message.trim() !== ''
-      ? message
-      : 'Rate limit exceeded';
+    cleanedMessage.trim() !== '' ? cleanedMessage : 'Rate limit exceeded';
   const safeRetryAfterSeconds =
     typeof retryAfterSeconds === 'number' &&
     Number.isSafeInteger(retryAfterSeconds) &&
@@ -1564,13 +1721,13 @@ export function rateLimitExceededResponse(
       delete mergedHeaders[key];
     }
   }
-  mergedHeaders['Retry-After'] = String(safeRetryAfterSeconds);
-  mergedHeaders['Access-Control-Expose-Headers'] = 'Retry-After';
+  setOwnProperty(mergedHeaders, 'Retry-After', String(safeRetryAfterSeconds));
+  setOwnProperty(mergedHeaders, 'Access-Control-Expose-Headers', 'Retry-After');
   return NextResponse.json(
     { ok: false, error: safeMessage, code: 'RATE_LIMIT_EXCEEDED' },
     {
       status: 429,
-      headers: mergedHeaders,
+      headers: toSafeHeaderTuples(mergedHeaders),
     }
   );
 }
@@ -2124,15 +2281,15 @@ export function parseCatalogLocationSectorFilters(
 }
 
 function sanitizeStringIdList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
   const out: string[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(raw, i)) continue;
-    const item = raw[i];
-    if (typeof item === 'string' && item.length > 0) {
-      out.push(item);
+  forEachOwnArrayItem(raw, (item) => {
+    if (typeof item === 'string') {
+      const clean = stripLoneSurrogates(item);
+      if (clean.length > 0) {
+        out.push(clean);
+      }
     }
-  }
+  });
   return out;
 }
 

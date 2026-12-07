@@ -65,6 +65,119 @@ import {
 } from './panel-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
+const MAX_STANDINGS_ITEMS = 20;
+const MAX_OFFERS_ITEMS = 200;
+const MAX_QUERY_LENGTH = 500;
+const MAX_PANEL_TEXT_LENGTH = 500;
+const MAX_SPEC_TEXT_LENGTH = 200;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeFiniteNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function safeString(
+  value: unknown,
+  maxCodePoints = MAX_PANEL_TEXT_LENGTH
+): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = stripLoneSurrogates(value);
+  return maxCodePoints > 0 ? sliceCodePoints(cleaned, maxCodePoints) : cleaned;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  maxItems: number,
+  visitor: (item: unknown, index: number) => boolean | void
+): void {
+  if (!safeIsArray(raw) || maxItems <= 0) return;
+  let length = 0;
+  try {
+    const rawLen = raw.length;
+    length = Number.isSafeInteger(rawLen) && rawLen >= 0 ? rawLen : 0;
+  } catch {
+    return;
+  }
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
+    let hasOwn = false;
+    try {
+      hasOwn = Object.hasOwn(raw, key);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) continue;
+    let item: unknown;
+    try {
+      item = raw[index];
+    } catch {
+      continue;
+    }
+    visited += 1;
+    if (visitor(item, index) === false) break;
+  }
+}
+
 /** Cancels an unread Response stream so aborted/non-OK fetches do not leak sockets. */
 function releaseResponseBody(
   res: { body?: { cancel?: () => unknown } | null } | null | undefined
@@ -100,23 +213,15 @@ function formatPrice(
   });
 }
 
-function resolveStandingScore5(entry: {
-  score5?: number | null;
-  score10?: number | null;
-}): number {
-  if (
-    typeof entry.score5 === 'number' &&
-    Number.isFinite(entry.score5) &&
-    entry.score5 > 0
-  ) {
-    return Math.min(5, Math.max(0, entry.score5));
+function resolveStandingScore5(entry: unknown): number {
+  if (!isPlainRecord(entry)) return 0;
+  const score5 = safeFiniteNumber(safeGetOwn(entry, 'score5'));
+  if (score5 !== null && score5 > 0) {
+    return Math.min(5, Math.max(0, score5));
   }
-  if (
-    typeof entry.score10 === 'number' &&
-    Number.isFinite(entry.score10) &&
-    entry.score10 > 0
-  ) {
-    return Math.min(5, Math.max(0, entry.score10 / 2));
+  const score10 = safeFiniteNumber(safeGetOwn(entry, 'score10'));
+  if (score10 !== null && score10 > 0) {
+    return Math.min(5, Math.max(0, score10 / 2));
   }
   return 0;
 }
@@ -161,15 +266,15 @@ async function fetchAndRenderDealRadar(
     } = parsed;
 
     const uiLocale = t('langCode');
-    const resolveRadarCurrency = (item: {
-      currency?: string;
-      categorySlug?: string;
-    }) =>
-      typeof item.currency === 'string' && item.currency.trim()
-        ? item.currency
-        : item.categorySlug === 'bank-savings'
-          ? 'PCT'
-          : 'VND';
+    const resolveRadarCurrency = (item: unknown) => {
+      const rawCurrency = safeGetOwn(item, 'currency');
+      if (typeof rawCurrency === 'string' && rawCurrency.trim()) {
+        return safeString(rawCurrency, 16).trim();
+      }
+      return safeGetOwn(item, 'categorySlug') === 'bank-savings'
+        ? 'PCT'
+        : 'VND';
+    };
     const sections: string[] = [];
     if (deals.length > 0) {
       sections.push(`
@@ -178,20 +283,43 @@ async function fetchAndRenderDealRadar(
           .slice(0, 4)
           .map((d) => {
             const itemCurrency = resolveRadarCurrency(d);
+            const rawProductHref = safeGetOwn(d, 'productHref');
+            const productName = safeString(
+              safeGetOwn(d, 'productName'),
+              MAX_PANEL_TEXT_LENGTH
+            );
+            const platformText = safeString(
+              safeGetOwn(d, 'platform'),
+              64
+            ).toUpperCase();
+            const merchantName = safeString(
+              safeGetOwn(d, 'merchantName'),
+              MAX_SPEC_TEXT_LENGTH
+            );
+            const savingsVnd = safeFiniteNumber(
+              safeGetOwn(d, 'savingsVsMedianVnd')
+            );
+            const savingsPct = safeFiniteNumber(
+              safeGetOwn(d, 'savingsVsMedianPct')
+            );
+            const rawOfferUrl = safeGetOwn(d, 'offerUrl');
+            const priceCurrent = safeFiniteNumber(
+              safeGetOwn(d, 'priceCurrent')
+            );
             return `
             <div class="offer-item">
               <div>
                 <div class="offer-shop">
-                  <a href="${resolveSafeApiRelativeUrl(settings.apiBaseUrl, d.productHref)}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
-                    ${contentTextHtml(stripLoneSurrogates(String(d.productName ?? '')))}
+                  <a href="${resolveSafeApiRelativeUrl(settings.apiBaseUrl, typeof rawProductHref === 'string' ? rawProductHref : undefined)}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
+                    ${contentTextHtml(productName)}
                   </a>
                 </div>
                 <div class="offer-meta">
-                  ${escapeHtml(String(d.platform ?? '').toUpperCase())} (${contentTextHtml(stripLoneSurrogates(String(d.merchantName ?? '')))}) - ${escapeHtml(t('radarSavings', [formatPrice(d.savingsVsMedianVnd, itemCurrency, uiLocale), formatSafeNumber(d.savingsVsMedianPct, { min: 0, max: 100 }, uiLocale)]))}
+                  ${escapeHtml(platformText)} (${contentTextHtml(merchantName)}) - ${escapeHtml(t('radarSavings', [formatPrice(savingsVnd, itemCurrency, uiLocale), formatSafeNumber(savingsPct, { min: 0, max: 100 }, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(d.offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;">
-                ${formatPrice(d.priceCurrent, itemCurrency, uiLocale)}
+              <a href="${escapeSafeExternalHref(typeof rawOfferUrl === 'string' ? rawOfferUrl : undefined)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;">
+                ${formatPrice(priceCurrent, itemCurrency, uiLocale)}
               </a>
             </div>
           `;
@@ -206,16 +334,32 @@ async function fetchAndRenderDealRadar(
           .slice(0, 2)
           .map((s) => {
             const itemCurrency = resolveRadarCurrency(s);
+            const productName = safeString(
+              safeGetOwn(s, 'productName'),
+              MAX_PANEL_TEXT_LENGTH
+            );
+            const cheapestPlatform = safeString(
+              safeGetOwn(s, 'cheapestPlatform'),
+              64
+            ).toUpperCase();
+            const priciestPlatform = safeString(
+              safeGetOwn(s, 'priciestPlatform'),
+              64
+            ).toUpperCase();
+            const minPrice = safeFiniteNumber(safeGetOwn(s, 'minPrice'));
+            const maxPrice = safeFiniteNumber(safeGetOwn(s, 'maxPrice'));
+            const spreadVnd = safeFiniteNumber(safeGetOwn(s, 'spreadVnd'));
+            const rawCheapestOfferUrl = safeGetOwn(s, 'cheapestOfferUrl');
             return `
             <div class="offer-item">
               <div>
-                <div class="offer-shop">${contentTextHtml(stripLoneSurrogates(String(s.productName ?? '')))}</div>
+                <div class="offer-shop">${contentTextHtml(productName)}</div>
                 <div class="offer-meta" style="color:#93c5fd;">
-                  ${escapeHtml(t('radarSpreadVersus', [String(s.cheapestPlatform ?? '').toUpperCase(), formatPrice(s.minPrice, itemCurrency, uiLocale), String(s.priciestPlatform ?? '').toUpperCase(), formatPrice(s.maxPrice, itemCurrency, uiLocale)]))}
+                  ${escapeHtml(t('radarSpreadVersus', [cheapestPlatform, formatPrice(minPrice, itemCurrency, uiLocale), priciestPlatform, formatPrice(maxPrice, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(s.cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#60a5fa;">
-                ${escapeHtml(t('radarSpreadAmount', [formatPrice(s.spreadVnd, itemCurrency, uiLocale)]))}
+              <a href="${escapeSafeExternalHref(typeof rawCheapestOfferUrl === 'string' ? rawCheapestOfferUrl : undefined)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#60a5fa;">
+                ${escapeHtml(t('radarSpreadAmount', [formatPrice(spreadVnd, itemCurrency, uiLocale)]))}
               </a>
             </div>
           `;
@@ -230,15 +374,32 @@ async function fetchAndRenderDealRadar(
           .slice(0, 2)
           .map((trap) => {
             const itemCurrency = resolveRadarCurrency(trap);
+            const productName = safeString(
+              safeGetOwn(trap, 'productName'),
+              MAX_PANEL_TEXT_LENGTH
+            );
+            const platformText = safeString(
+              safeGetOwn(trap, 'platform'),
+              64
+            ).toUpperCase();
+            const fakeMarkupPct = safeFiniteNumber(
+              safeGetOwn(trap, 'fakeMarkupPct')
+            );
+            const priceOriginal = safeFiniteNumber(
+              safeGetOwn(trap, 'priceOriginal')
+            );
+            const priceCurrent = safeFiniteNumber(
+              safeGetOwn(trap, 'priceCurrent')
+            );
             return `
             <div class="offer-item">
               <div>
-                <div class="offer-shop">${contentTextHtml(stripLoneSurrogates(String(trap.productName ?? '')))}</div>
+                <div class="offer-shop">${contentTextHtml(productName)}</div>
                 <div class="offer-meta" style="color:#fca5a5;">
-                  ${escapeHtml(String(trap.platform ?? '').toUpperCase())} - ${escapeHtml(t('radarTrapMarkup', [formatSafeNumber(trap.fakeMarkupPct, { min: 0, max: 10000 }, uiLocale), formatPrice(trap.priceOriginal, itemCurrency, uiLocale)]))}
+                  ${escapeHtml(platformText)} - ${escapeHtml(t('radarTrapMarkup', [formatSafeNumber(fakeMarkupPct, { min: 0, max: 10000 }, uiLocale), formatPrice(priceOriginal, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <span class="offer-price" style="color:#f87171;">${formatPrice(trap.priceCurrent, itemCurrency, uiLocale)}</span>
+              <span class="offer-price" style="color:#f87171;">${formatPrice(priceCurrent, itemCurrency, uiLocale)}</span>
             </div>
           `;
           })
@@ -293,9 +454,10 @@ async function fetchAndRenderMerchantTrustDirectory(
         <div class="card-title"><span aria-hidden="true">🛡️ </span>${escapeHtml(t('merchantDirTitle', [formatSafeNumber(allMerchants.length, { min: 0 }, uiLocale)]))}</div>
         ${sorted
           .slice(0, 5)
-          .map((m) => {
+          .map((rawM) => {
             const merchantSegment =
-              cleanUrlSegment(m.slug, 200) || cleanUrlSegment(m.id, 200);
+              cleanUrlSegment(safeGetOwn(rawM, 'slug'), 200) ||
+              cleanUrlSegment(safeGetOwn(rawM, 'id'), 200);
             const detailHref = resolveSafeApiRelativeUrl(
               settings.apiBaseUrl,
               merchantSegment
@@ -303,21 +465,57 @@ async function fetchAndRenderMerchantTrustDirectory(
                 : '/merchants',
               '/merchants'
             );
+            const m = Object.create(null) as {
+              trust_score: number | null;
+              risk_score: number | null;
+              dosafe_risk_score: number | null;
+              review_risk_score: number | null;
+            };
+            setOwnProperty(
+              m,
+              'trust_score',
+              safeFiniteNumber(safeGetOwn(rawM, 'trust_score'))
+            );
+            setOwnProperty(
+              m,
+              'risk_score',
+              safeFiniteNumber(safeGetOwn(rawM, 'risk_score'))
+            );
+            setOwnProperty(
+              m,
+              'dosafe_risk_score',
+              safeFiniteNumber(safeGetOwn(rawM, 'dosafe_risk_score'))
+            );
+            setOwnProperty(
+              m,
+              'review_risk_score',
+              safeFiniteNumber(safeGetOwn(rawM, 'review_risk_score'))
+            );
             const trustColor =
-              m.trust_score == null || !Number.isFinite(m.trust_score)
-                ? '#9ca3af'
-                : merchantTrustColor(m);
+              m.trust_score === null ? '#9ca3af' : merchantTrustColor(m);
+            const merchantName = safeString(
+              safeGetOwn(rawM, 'name'),
+              MAX_SPEC_TEXT_LENGTH
+            );
+            const isOfficial = safeGetOwn(rawM, 'is_official') === true;
+            const platformText = safeString(
+              safeGetOwn(rawM, 'platform'),
+              64
+            ).toUpperCase();
+            const productCount = safeFiniteNumber(
+              safeGetOwn(rawM, 'product_count')
+            );
             return `
               <div class="offer-item">
                 <div>
                   <div class="offer-shop">
                     <a href="${detailHref}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
-                      ${contentTextHtml(stripLoneSurrogates(String(m.name ?? '')))}
+                      ${contentTextHtml(merchantName)}
                     </a>
-                    ${m.is_official ? officialBadgeHtml() : ''}
+                    ${isOfficial ? officialBadgeHtml() : ''}
                   </div>
                   <div class="offer-meta">
-                    ${escapeHtml(String(m.platform ?? '').toUpperCase())} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(m.product_count, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score)]))} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score)]))}
+                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score)]))} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score)]))}
                   </div>
                 </div>
                 <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:${trustColor};">
@@ -457,9 +655,9 @@ function mutatePinnedAlerts(
         typeof chrome !== 'undefined' &&
         typeof chrome.storage?.local?.set === 'function'
       ) {
-        await chrome.storage.local.set({
-          [PINNED_ALERTS_STORAGE_KEY]: nextAlerts,
-        });
+        const storagePayload: Record<string, unknown> = {};
+        setOwnProperty(storagePayload, PINNED_ALERTS_STORAGE_KEY, nextAlerts);
+        await chrome.storage.local.set(storagePayload);
       }
       lastConfirmedPinnedAlerts = nextAlerts;
       currentPinnedAlerts = nextAlerts;
@@ -569,7 +767,7 @@ async function refreshPinnedAlertsLivePrices(
           releaseResponseBody(res);
           return;
         }
-        const json: unknown = await res.json();
+        const json: unknown = await readJsonResponseSafely(res);
         const extracted = extractLivePricesFromWatchlistResponse(json);
         for (const [slugLower, price] of extracted) {
           batchUpdates.set(slugLower, price);
@@ -643,12 +841,18 @@ function renderPinnedAlertsSlot(): void {
 
 function renderPanelContent(
   root: HTMLElement,
-  signal: ExtractedPageProductSignal | null,
-  lookup: ExtensionLookupData | null,
+  rawSignal: ExtractedPageProductSignal | null,
+  rawLookup: ExtensionLookupData | null,
   settings: ExtensionSettings,
   onSelectVariant: (variantLabel: string) => void,
   options: { forceRefreshPinned?: boolean } = {}
 ): void {
+  const signal = isPlainRecord(rawSignal)
+    ? (rawSignal as unknown as ExtractedPageProductSignal)
+    : null;
+  const lookup = isPlainRecord(rawLookup)
+    ? (rawLookup as unknown as ExtensionLookupData)
+    : null;
   currentRenderedSignal = signal;
   currentRenderedLookup = lookup;
   currentRenderedSettings = settings;
@@ -679,15 +883,27 @@ function renderPanelContent(
     return;
   }
 
+  const rawSignalPlatform = safeGetOwn(signal, 'platform');
+  const signalPlatform =
+    typeof rawSignalPlatform === 'string'
+      ? safeString(rawSignalPlatform, 64)
+      : undefined;
+  const signalTitle = safeString(
+    safeGetOwn(signal, 'title'),
+    MAX_PANEL_TEXT_LENGTH
+  );
+  const signalPrice = safeFiniteNumber(safeGetOwn(signal, 'price'));
+
   // Not found or an accessory: a short state with a search link, no product
   // card and no product buttons (DOS/Rate#1299). A failed lookup never gets
   // here; it renders an error card (DOS/Rate#1300).
   if (!lookup || isLookupWithoutProduct(lookup)) {
+    const rawLookupAssessment = safeGetOwn(lookup, 'priceAssessment');
     const accessory = Boolean(
       lookup &&
-      (lookup.isAccessoryOrPart ||
-        lookup.matchStatus === 'accessory_skip' ||
-        lookup.priceAssessment?.verdict === 'accessory_skip')
+      (safeGetOwn(lookup, 'isAccessoryOrPart') === true ||
+        safeGetOwn(lookup, 'matchStatus') === 'accessory_skip' ||
+        safeGetOwn(rawLookupAssessment, 'verdict') === 'accessory_skip')
     );
     root.innerHTML = `
       ${renderNotFoundHtml(signal, settings.apiBaseUrl, accessory)}
@@ -695,13 +911,23 @@ function renderPanelContent(
       <div id="merchant-trust-slot"></div>
     `;
     void fetchAndRenderDealRadar(settings);
-    void fetchAndRenderMerchantTrustDirectory(settings, signal.platform);
+    void fetchAndRenderMerchantTrustDirectory(settings, signalPlatform);
     return;
   }
 
   const uiLocale = t('langCode');
-  const assessment = lookup.priceAssessment;
-  const lookupCurrency = resolveLookupPriceCurrency(lookup);
+  const rawAssessment = safeGetOwn(lookup, 'priceAssessment');
+  const assessment = isPlainRecord(rawAssessment)
+    ? (rawAssessment as unknown as NonNullable<
+        ExtensionLookupData['priceAssessment']
+      >)
+    : null;
+  let lookupCurrency: ReturnType<typeof resolveLookupPriceCurrency> = 'VND';
+  try {
+    lookupCurrency = resolveLookupPriceCurrency(lookup);
+  } catch {
+    lookupCurrency = 'VND';
+  }
   const categoryNameMap: Record<CanonicalCategorySlug, MessageKey> = {
     smartphones: 'categorySmartphones',
     tablets: 'categoryTablets',
@@ -742,13 +968,24 @@ function renderPanelContent(
     'hospitals-clinics': 'categoryHospitalsClinics',
     schools: 'categorySchools',
   };
-  const rawCategorySlug = lookup.categorySlug || 'smartphones';
-  const categorySlug: CanonicalCategorySlug =
-    Object.prototype.hasOwnProperty.call(categoryNameMap, rawCategorySlug)
-      ? (rawCategorySlug as CanonicalCategorySlug)
+  const rawCategorySlugVal = safeGetOwn(lookup, 'categorySlug');
+  const rawCategorySlug =
+    typeof rawCategorySlugVal === 'string' && rawCategorySlugVal
+      ? rawCategorySlugVal
       : 'smartphones';
+  const categorySlug: CanonicalCategorySlug = Object.hasOwn(
+    categoryNameMap,
+    rawCategorySlug
+  )
+    ? (rawCategorySlug as CanonicalCategorySlug)
+    : 'smartphones';
+  const rawEntityType = safeGetOwn(lookup, 'entityType');
+  const entityType =
+    typeof rawEntityType === 'string'
+      ? (rawEntityType as ExtensionLookupData['entityType'])
+      : undefined;
   const isNonRetail = isNonRetailEntity({
-    entityType: lookup.entityType,
+    entityType,
     categorySlug,
   });
   // The verdict in the extension's language (DOS/Rate#1326).
@@ -756,40 +993,95 @@ function renderPanelContent(
     isNonRetail || !assessment
       ? { label: '', explanation: '' }
       : verdictTexts(assessment, lookupCurrency);
-  const master = lookup.masterProduct;
-  const reviews = lookup.reviewSummary;
-  const merchant = lookup.merchantProfile;
+  const rawMaster = safeGetOwn(lookup, 'masterProduct');
+  const master = isPlainRecord(rawMaster)
+    ? (rawMaster as unknown as NonNullable<
+        ExtensionLookupData['masterProduct']
+      >)
+    : null;
+  const rawReviews = safeGetOwn(lookup, 'reviewSummary');
+  const reviews = isPlainRecord(rawReviews)
+    ? (rawReviews as unknown as ExtensionLookupData['reviewSummary'])
+    : null;
+  const rawMerchant = safeGetOwn(lookup, 'merchantProfile');
+  interface CleanMerchantProfile {
+    trust_score: number | null;
+    risk_score: number | null;
+    dosafe_risk_score: number | null;
+    review_risk_score: number | null;
+  }
+  let merchant: CleanMerchantProfile | null = null;
+  if (isPlainRecord(rawMerchant)) {
+    const cleanMerchant = Object.create(null) as CleanMerchantProfile;
+    setOwnProperty(
+      cleanMerchant,
+      'trust_score',
+      safeFiniteNumber(safeGetOwn(rawMerchant, 'trust_score'))
+    );
+    setOwnProperty(
+      cleanMerchant,
+      'risk_score',
+      safeFiniteNumber(safeGetOwn(rawMerchant, 'risk_score'))
+    );
+    setOwnProperty(
+      cleanMerchant,
+      'dosafe_risk_score',
+      safeFiniteNumber(safeGetOwn(rawMerchant, 'dosafe_risk_score'))
+    );
+    setOwnProperty(
+      cleanMerchant,
+      'review_risk_score',
+      safeFiniteNumber(safeGetOwn(rawMerchant, 'review_risk_score'))
+    );
+    merchant = cleanMerchant;
+  }
 
   const variantButtonsHtml = isNonRetail
     ? ''
     : renderVariantPickerHtml(lookup, uiLocale);
 
-  const keySpecs = master?.key_specs;
+  const rawKeySpecs = safeGetOwn(master, 'key_specs');
+  const keySpecs = isPlainRecord(rawKeySpecs) ? rawKeySpecs : null;
+  const specScreen = safeString(
+    safeGetOwn(keySpecs, 'screen'),
+    MAX_SPEC_TEXT_LENGTH
+  ).trim();
+  const specChip = safeString(
+    safeGetOwn(keySpecs, 'chip'),
+    MAX_SPEC_TEXT_LENGTH
+  ).trim();
+  const specCamera = safeString(
+    safeGetOwn(keySpecs, 'camera'),
+    MAX_SPEC_TEXT_LENGTH
+  ).trim();
+  const specBattery = safeString(
+    safeGetOwn(keySpecs, 'battery'),
+    MAX_SPEC_TEXT_LENGTH
+  ).trim();
   const keySpecsHtml =
-    keySpecs &&
-    (keySpecs.screen || keySpecs.chip || keySpecs.camera || keySpecs.battery)
+    specScreen || specChip || specCamera || specBattery
       ? `
       <div class="card">
         <div class="card-title">${escapeHtml(t('keySpecsTitle'))}</div>
         <div class="stats-grid">
           ${
-            keySpecs.screen
-              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specScreen'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(keySpecs.screen)}>${escapeHtml(keySpecs.screen)}</div></div>`
+            specScreen
+              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specScreen'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(specScreen)}>${escapeHtml(specScreen)}</div></div>`
               : ''
           }
           ${
-            keySpecs.chip
-              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specChip'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(keySpecs.chip)}>${escapeHtml(keySpecs.chip)}</div></div>`
+            specChip
+              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specChip'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(specChip)}>${escapeHtml(specChip)}</div></div>`
               : ''
           }
           ${
-            keySpecs.camera
-              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specCamera'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(keySpecs.camera)}>${escapeHtml(keySpecs.camera)}</div></div>`
+            specCamera
+              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specCamera'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(specCamera)}>${escapeHtml(specCamera)}</div></div>`
               : ''
           }
           ${
-            keySpecs.battery
-              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specBattery'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(keySpecs.battery)}>${escapeHtml(keySpecs.battery)}</div></div>`
+            specBattery
+              ? `<div class="stat-box"><div class="stat-label">${escapeHtml(t('specBattery'))}</div><div class="stat-val" style="font-size: 13px;"${contentLangAttr(specBattery)}>${escapeHtml(specBattery)}</div></div>`
               : ''
           }
         </div>
@@ -797,8 +1089,34 @@ function renderPanelContent(
     `
       : '';
 
+  const allOffersCollected: ExtensionLookupData['allOffers'] = [];
+  forEachOwnArrayItem(
+    safeGetOwn(lookup, 'allOffers'),
+    MAX_OFFERS_ITEMS,
+    (item) => {
+      if (isPlainRecord(item)) {
+        allOffersCollected.push(
+          item as unknown as ExtensionLookupData['allOffers'][number]
+        );
+      }
+    }
+  );
+  const topOffersCollected: ExtensionLookupData['topCheaperOffers'] = [];
+  if (allOffersCollected.length === 0) {
+    forEachOwnArrayItem(
+      safeGetOwn(lookup, 'topCheaperOffers'),
+      MAX_OFFERS_ITEMS,
+      (item) => {
+        if (isPlainRecord(item)) {
+          topOffersCollected.push(
+            item as unknown as ExtensionLookupData['topCheaperOffers'][number]
+          );
+        }
+      }
+    );
+  }
   const offersList =
-    lookup.allOffers.length > 0 ? lookup.allOffers : lookup.topCheaperOffers;
+    allOffersCollected.length > 0 ? allOffersCollected : topOffersCollected;
 
   const offersHtml = isNonRetail
     ? ''
@@ -829,20 +1147,30 @@ function renderPanelContent(
     `
       : '';
 
+  const rawPriceHistory = safeGetOwn(lookup, 'priceHistory');
+  const priceHistory = isPlainRecord(rawPriceHistory) ? rawPriceHistory : null;
+  const historyPoints = safeGetOwn(priceHistory, 'points') as
+    NonNullable<ExtensionLookupData['priceHistory']>['points'] | undefined;
+  const historyLow = safeFiniteNumber(
+    safeGetOwn(priceHistory, 'lowestEverPrice')
+  );
+  const historyHigh = safeFiniteNumber(
+    safeGetOwn(priceHistory, 'highestEverPrice')
+  );
   const historyHtml =
-    !isNonRetail && lookup.priceHistory
+    !isNonRetail && priceHistory
       ? `
       <div class="card">
         <div class="card-title">${escapeHtml(t('historyTitle'))}</div>
-        ${buildSvgSparkline(lookup.priceHistory.points)}
+        ${buildSvgSparkline(historyPoints ?? [])}
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyLow'))}</div>
-            <div class="stat-val" style="color: #34d399;">${formatPrice(lookup.priceHistory.lowestEverPrice, lookupCurrency, uiLocale)}</div>
+            <div class="stat-val" style="color: #34d399;">${formatPrice(historyLow, lookupCurrency, uiLocale)}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyHigh'))}</div>
-            <div class="stat-val">${formatPrice(lookup.priceHistory.highestEverPrice, lookupCurrency, uiLocale)}</div>
+            <div class="stat-val">${formatPrice(historyHigh, lookupCurrency, uiLocale)}</div>
           </div>
         </div>
       </div>
@@ -858,18 +1186,29 @@ function renderPanelContent(
     value: 'focusValue',
   };
   const focusLabel = (criterion: string) => {
-    const key = Object.prototype.hasOwnProperty.call(focusLabelMap, criterion)
+    const key = Object.hasOwn(focusLabelMap, criterion)
       ? focusLabelMap[criterion]
       : undefined;
     return key ? t(key) : criterion;
   };
 
-  const standings = lookup.leaderboardStandings;
+  const standings: Record<string, unknown>[] = [];
+  forEachOwnArrayItem(
+    safeGetOwn(lookup, 'leaderboardStandings'),
+    MAX_STANDINGS_ITEMS,
+    (item) => {
+      if (isPlainRecord(item)) {
+        standings.push(item);
+      }
+    }
+  );
   const overallBadge =
-    standings?.find((b) => b.criterion === 'combined') ||
-    standings?.[0] ||
+    standings.find((b) => safeGetOwn(b, 'criterion') === 'combined') ||
+    standings[0] ||
     null;
-  const subBadges = standings?.filter((b) => b.criterion !== 'combined') || [];
+  const subBadges = standings.filter(
+    (b) => safeGetOwn(b, 'criterion') !== 'combined'
+  );
   const leaderboardCardHtml = overallBadge
     ? `
       <div class="card">
@@ -877,7 +1216,7 @@ function renderPanelContent(
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardRank'))}</div>
-            <div class="stat-val" style="color: #ff6b6b;">#${formatSafeNumber(overallBadge.rank, { min: 1 }, uiLocale)} / ${formatSafeNumber(overallBadge.totalInCategory, { min: 1 }, uiLocale)}</div>
+            <div class="stat-val" style="color: #ff6b6b;">#${formatSafeNumber(safeFiniteNumber(safeGetOwn(overallBadge, 'rank')), { min: 1 }, uiLocale)} / ${formatSafeNumber(safeFiniteNumber(safeGetOwn(overallBadge, 'totalInCategory')), { min: 1 }, uiLocale)}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardScore'))}</div>
@@ -888,10 +1227,14 @@ function renderPanelContent(
           subBadges.length > 0
             ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
                 ${subBadges
-                  .map(
-                    (sr) =>
-                      `<span style="font-size: 13px;background:#181c24;border:1px solid #2a2f3a;color:#e5e7eb;padding:3px 7px;border-radius:6px;"><span aria-hidden="true">🏆 </span>#${formatSafeNumber(sr.rank, { min: 1 }, uiLocale)} ${escapeHtml(focusLabel(sr.criterion))} (★ ${formatSafeNumber(resolveStandingScore5(sr), { min: 0, max: 5, decimals: 1 }, uiLocale)})</span>`
-                  )
+                  .map((sr) => {
+                    const srRank = safeFiniteNumber(safeGetOwn(sr, 'rank'));
+                    const srCriterion = safeString(
+                      safeGetOwn(sr, 'criterion'),
+                      64
+                    );
+                    return `<span style="font-size: 13px;background:#181c24;border:1px solid #2a2f3a;color:#e5e7eb;padding:3px 7px;border-radius:6px;"><span aria-hidden="true">🏆 </span>#${formatSafeNumber(srRank, { min: 1 }, uiLocale)} ${escapeHtml(focusLabel(srCriterion))} (★ ${formatSafeNumber(resolveStandingScore5(sr), { min: 0, max: 5, decimals: 1 }, uiLocale)})</span>`;
+                  })
                   .join('')}
               </div>`
             : ''
@@ -900,33 +1243,38 @@ function renderPanelContent(
     `
     : '';
 
+  const rawDetailUrl = safeGetOwn(lookup, 'productDetailUrl');
   const detailUrl = resolveSafeApiRelativeUrl(
     settings.apiBaseUrl,
-    lookup.productDetailUrl,
+    typeof rawDetailUrl === 'string' ? rawDetailUrl : undefined,
     `/${categorySlug}`
   );
+  const rawCompareUrl = safeGetOwn(lookup, 'compareUrl');
   const compareUrl = resolveSafeApiRelativeUrl(
     settings.apiBaseUrl,
-    lookup.compareUrl,
+    typeof rawCompareUrl === 'string' ? rawCompareUrl : undefined,
     // The compare page reads `category` (DOS/Rate#1299).
     `/compare?category=${categorySlug}`
   );
+  const rawLeaderboardUrl = safeGetOwn(lookup, 'leaderboardUrl');
   const leaderboardUrl = resolveSafeApiRelativeUrl(
     settings.apiBaseUrl,
-    lookup.leaderboardUrl,
+    typeof rawLeaderboardUrl === 'string' ? rawLeaderboardUrl : undefined,
     `/leaderboard?cat=${categorySlug}`
   );
-  const versusUrl = lookup.versusUrl
-    ? resolveSafeApiRelativeUrl(
-        settings.apiBaseUrl,
-        lookup.versusUrl,
-        `/compare?category=${categorySlug}`
-      )
-    : null;
+  const rawVersusUrl = safeGetOwn(lookup, 'versusUrl');
+  const versusUrl =
+    typeof rawVersusUrl === 'string' && rawVersusUrl
+      ? resolveSafeApiRelativeUrl(
+          settings.apiBaseUrl,
+          rawVersusUrl,
+          `/compare?category=${categorySlug}`
+        )
+      : null;
   const rawInspectTarget =
-    cleanUrlSegment(signal.canonicalUrl, 2048) ||
-    cleanUrlSegment(master?.slug, 200) ||
-    cleanUrlSegment(signal.title, 500);
+    cleanUrlSegment(safeGetOwn(signal, 'canonicalUrl'), 2048) ||
+    cleanUrlSegment(safeGetOwn(master, 'slug'), 200) ||
+    cleanUrlSegment(signalTitle, 500);
   const inspectUrl = resolveSafeApiRelativeUrl(
     settings.apiBaseUrl,
     rawInspectTarget
@@ -936,8 +1284,15 @@ function renderPanelContent(
   );
   // Alerts are per size: an Item page with no stated size adds nothing until
   // a size is picked (DOS/Rate#1158).
-  const sizeUnknown = Boolean(lookup.item) && !lookup.selectedVariant;
-  const watchlistSlug = !sizeUnknown ? cleanUrlSegment(master?.slug, 200) : '';
+  const rawLookupItem = safeGetOwn(lookup, 'item');
+  const lookupItem = isPlainRecord(rawLookupItem) ? rawLookupItem : null;
+  const rawSelectedVariant = safeGetOwn(lookup, 'selectedVariant');
+  const selectedVariant =
+    typeof rawSelectedVariant === 'string' ? rawSelectedVariant : null;
+  const sizeUnknown = Boolean(lookupItem) && !selectedVariant;
+  const watchlistSlug = !sizeUnknown
+    ? cleanUrlSegment(safeGetOwn(master, 'slug'), 200)
+    : '';
   const watchlistUrl = resolveSafeApiRelativeUrl(
     settings.apiBaseUrl,
     watchlistSlug
@@ -946,8 +1301,47 @@ function renderPanelContent(
     '/watchlist'
   );
 
-  const radarSig = isNonRetail ? null : lookup.radarSignal;
-  const radarSpreadPct = Number(radarSig?.spreadPct ?? 0);
+  const rawRadarSig = isNonRetail ? null : safeGetOwn(lookup, 'radarSignal');
+  interface CleanRadarSig {
+    verdict: unknown;
+    genuineDeal: { verdict: unknown } | null;
+    savingsPct: number | null;
+    fakeMarkupPct: number | null;
+    spreadPct: number | null;
+  }
+  let radarSig: CleanRadarSig | null = null;
+  if (isPlainRecord(rawRadarSig)) {
+    const cleanRadar = Object.create(null) as CleanRadarSig;
+    const rawGenuineDeal = safeGetOwn(rawRadarSig, 'genuineDeal');
+    let cleanGenuineDeal: { verdict: unknown } | null = null;
+    if (isPlainRecord(rawGenuineDeal)) {
+      cleanGenuineDeal = Object.create(null) as { verdict: unknown };
+      setOwnProperty(
+        cleanGenuineDeal,
+        'verdict',
+        safeGetOwn(rawGenuineDeal, 'verdict')
+      );
+    }
+    setOwnProperty(cleanRadar, 'verdict', safeGetOwn(rawRadarSig, 'verdict'));
+    setOwnProperty(cleanRadar, 'genuineDeal', cleanGenuineDeal);
+    setOwnProperty(
+      cleanRadar,
+      'savingsPct',
+      safeFiniteNumber(safeGetOwn(rawRadarSig, 'savingsPct'))
+    );
+    setOwnProperty(
+      cleanRadar,
+      'fakeMarkupPct',
+      safeFiniteNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'))
+    );
+    setOwnProperty(
+      cleanRadar,
+      'spreadPct',
+      safeFiniteNumber(safeGetOwn(rawRadarSig, 'spreadPct'))
+    );
+    radarSig = cleanRadar;
+  }
+  const radarSpreadPct = radarSig?.spreadPct ?? null;
   const radarPillHtml = radarSig
     ? radarSig.verdict === 'genuine_deal'
       ? // Only a 3+ offer floor is the multi-platform floor; fewer offers are
@@ -957,8 +1351,8 @@ function renderPanelContent(
         : `<span class="verdict-pill verdict-genuine_deal" style="margin-left:6px;"><span aria-hidden="true">✅ </span>${escapeHtml(t('radarPillBelowMedian', [formatSafeNumber(radarSig.savingsPct, { min: 0, max: 100 }, uiLocale)]))}</span>`
       : radarSig.verdict === 'fake_sale_trap'
         ? `<span class="verdict-pill verdict-inflated_fake_sale" style="margin-left:6px;"><span aria-hidden="true">🚨 </span>${escapeHtml(t('radarPillTrap', [formatSafeNumber(radarSig.fakeMarkupPct, { min: 0, max: 10000 }, uiLocale)]))}</span>`
-        : Number.isFinite(radarSpreadPct) && radarSpreadPct >= 5
-          ? `<span class="verdict-pill" style="margin-left:6px;background:#1e293b;color:#38bdf8;border:1px solid #0284c7;"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarPillSpread', [formatSafeNumber(radarSig.spreadPct, { min: 0, max: 10000 }, uiLocale)]))}</span>`
+        : radarSpreadPct !== null && radarSpreadPct >= 5
+          ? `<span class="verdict-pill" style="margin-left:6px;background:#1e293b;color:#38bdf8;border:1px solid #0284c7;"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarPillSpread', [formatSafeNumber(radarSpreadPct, { min: 0, max: 10000 }, uiLocale)]))}</span>`
           : ''
     : '';
 
@@ -983,10 +1377,10 @@ function renderPanelContent(
       ];
 
   const pinSlug = resolvePinEligibleProductSlug({
-    entityType: lookup.entityType,
+    entityType,
     categorySlug,
-    item: lookup.item,
-    selectedVariant: lookup.selectedVariant,
+    item: lookupItem as unknown as ExtensionLookupData['item'],
+    selectedVariant,
     masterProduct: master,
   });
   const liveBestPrice = resolveLookupBestPriceVnd(lookup, signal);
@@ -1000,16 +1394,31 @@ function renderPanelContent(
     ? renderPinAlertButtonHtml({
         pinnedAlert: existingPin,
         defaultTargetVnd,
-        entityType: lookup.entityType,
+        entityType,
         categorySlug,
         locale: uiLocale,
       })
     : '';
 
-  const entityName =
+  const lookupItemName = safeString(
+    safeGetOwn(lookupItem, 'name'),
+    MAX_PANEL_TEXT_LENGTH
+  );
+  const entityName = safeString(
     (sizeUnknown
-      ? lookup.item?.name
-      : resolveExtensionMasterDisplayName(master)) || signal.title;
+      ? lookupItemName
+      : resolveExtensionMasterDisplayName(master)) || signalTitle,
+    MAX_PANEL_TEXT_LENGTH
+  );
+  const assessmentImplausiblyLow =
+    safeGetOwn(assessment, 'implausiblyLow') === true;
+  const rawAssessmentVerdict = safeGetOwn(assessment, 'verdict');
+  const assessmentObservedPrice = safeFiniteNumber(
+    safeGetOwn(assessment, 'observedPrice')
+  );
+  const assessmentMedianPrice = safeFiniteNumber(
+    safeGetOwn(assessment, 'marketMedianPrice')
+  );
   const summaryCardHtml =
     isNonRetail || !assessment
       ? `
@@ -1026,9 +1435,13 @@ function renderPanelContent(
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
         <span class="verdict-pill verdict-${
           // A bait price warns in amber, as the badge and pill do (#1298).
-          assessment.implausiblyLow
+          assessmentImplausiblyLow
             ? 'implausibly_low'
-            : sanitizeVerdictClassSuffix(assessment.verdict)
+            : sanitizeVerdictClassSuffix(
+                typeof rawAssessmentVerdict === 'string'
+                  ? rawAssessmentVerdict
+                  : ''
+              )
         }">${contentTextHtml(verdict.label)}</span>
         ${radarPillHtml}
       </div>
@@ -1037,11 +1450,11 @@ function renderPanelContent(
       <div class="stats-grid">
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('observedPrice'))}</div>
-          <div class="stat-val">${formatPrice(assessment.observedPrice ?? signal.price, lookupCurrency, uiLocale)}</div>
+          <div class="stat-val">${formatPrice(assessmentObservedPrice ?? signalPrice, lookupCurrency, uiLocale)}</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('marketMedian'))}</div>
-          <div class="stat-val">${formatPrice(assessment.marketMedianPrice, lookupCurrency, uiLocale)}</div>
+          <div class="stat-val">${formatPrice(assessmentMedianPrice, lookupCurrency, uiLocale)}</div>
         </div>
       </div>
       ${renderActionRowsHtml(actionLinks)}
@@ -1064,7 +1477,7 @@ function renderPanelContent(
 
   if (!isNonRetail) {
     void fetchAndRenderDealRadar(settings, categorySlug);
-    void fetchAndRenderMerchantTrustDirectory(settings, signal.platform);
+    void fetchAndRenderMerchantTrustDirectory(settings, signalPlatform);
   }
 
   if (pinSlug) {
@@ -1088,10 +1501,12 @@ function renderPanelContent(
             10_000;
           const candidate: PinnedPriceAlert = {
             slug: pinSlug,
-            productName:
+            productName: safeString(
               (sizeUnknown
-                ? lookup.item?.name
-                : resolveExtensionMasterDisplayName(master)) || signal.title,
+                ? lookupItemName
+                : resolveExtensionMasterDisplayName(master)) || signalTitle,
+              MAX_PANEL_TEXT_LENGTH
+            ),
             categorySlug,
             targetPriceVnd: targetVnd,
             bestPriceAtPinVnd: latestBest,
@@ -1188,31 +1603,30 @@ async function loadSidePanel(
   const apiSeqAtStart = apiBaseMutationSeq;
 
   try {
-    const res = (await chrome.runtime.sendMessage({
+    const rawRes: unknown = await chrome.runtime.sendMessage({
       type: 'RATE_SIDEPANEL_FETCH_FULL',
       selectedVariant: selectedVariant ?? null,
-    })) as {
-      ok?: boolean;
-      stale?: boolean;
-      settings?: ExtensionSettings;
-      signal?: ExtractedPageProductSignal | null;
-      data?: ExtensionLookupData | null;
-      status?: number | null;
-      retryAfterSeconds?: number;
-    };
+    });
     if (generation !== panelLoadGeneration) return;
-    if (res?.stale) {
+    const res = isPlainRecord(rawRes) ? rawRes : null;
+    if (safeGetOwn(res, 'stale') === true) {
       if (staleRetriesLeft > 0) {
         void loadSidePanel(undefined, staleRetriesLeft - 1, options);
       }
       return;
     }
 
-    const rawSettings = res?.settings;
+    const rawSettingsVal = safeGetOwn(res, 'settings');
+    const rawSettings = isPlainRecord(rawSettingsVal) ? rawSettingsVal : null;
+    const rawApiBase = safeGetOwn(rawSettings, 'apiBaseUrl');
+    const rawOptIn = safeGetOwn(rawSettings, 'crowdContributeOptIn');
+    const rawCheckoutGuard = safeGetOwn(rawSettings, 'checkoutGuardEnabled');
     const settings: ExtensionSettings = {
-      apiBaseUrl: normalizeAllowedApiBaseUrl(rawSettings?.apiBaseUrl),
-      crowdContributeOptIn: rawSettings?.crowdContributeOptIn === true,
-      checkoutGuardEnabled: rawSettings?.checkoutGuardEnabled !== false,
+      apiBaseUrl: normalizeAllowedApiBaseUrl(
+        typeof rawApiBase === 'string' ? rawApiBase : null
+      ),
+      crowdContributeOptIn: rawOptIn === true,
+      checkoutGuardEnabled: rawCheckoutGuard !== false,
     };
     lastLoadedPanelApiBaseUrl = settings.apiBaseUrl;
 
@@ -1248,8 +1662,8 @@ async function loadSidePanel(
       checkoutGuardMutationSeq === checkoutSeqAtStart &&
       checkoutGuardSaveInFlight === 0
     ) {
-      if (typeof rawSettings?.checkoutGuardEnabled === 'boolean') {
-        lastConfirmedCheckoutGuard = rawSettings.checkoutGuardEnabled;
+      if (typeof rawCheckoutGuard === 'boolean') {
+        lastConfirmedCheckoutGuard = rawCheckoutGuard;
         if (chkCheckoutGuard) {
           chkCheckoutGuard.checked = lastConfirmedCheckoutGuard;
         }
@@ -1259,10 +1673,7 @@ async function loadSidePanel(
     }
 
     if (apiBaseMutationSeq === apiSeqAtStart && apiBaseSaveInFlight === 0) {
-      if (
-        typeof rawSettings?.apiBaseUrl === 'string' &&
-        rawSettings.apiBaseUrl.trim()
-      ) {
+      if (typeof rawApiBase === 'string' && rawApiBase.trim()) {
         lastConfirmedApiBaseUrl = settings.apiBaseUrl;
       }
       if (inpApiBase && !inpApiBase.value.trim()) {
@@ -1270,23 +1681,37 @@ async function loadSidePanel(
       }
     }
 
-    if (res?.ok === false) {
+    const resSignalVal = safeGetOwn(res, 'signal');
+    const resSignal = isPlainRecord(resSignalVal)
+      ? (resSignalVal as unknown as ExtractedPageProductSignal)
+      : null;
+    const resDataVal = safeGetOwn(res, 'data');
+    const resData = isPlainRecord(resDataVal)
+      ? (resDataVal as unknown as ExtensionLookupData)
+      : null;
+
+    if (safeGetOwn(res, 'ok') === false) {
+      const errStatus = safeFiniteNumber(safeGetOwn(res, 'status'));
+      const errTitle = safeGetOwn(resSignal, 'title');
+      const errRetryAfter = safeFiniteNumber(
+        safeGetOwn(res, 'retryAfterSeconds')
+      );
       renderLookupError(
         root,
-        res.status,
-        res.signal?.title,
+        errStatus,
+        typeof errTitle === 'string' ? errTitle : null,
         () => {
           void loadSidePanel(selectedVariant);
         },
-        res.retryAfterSeconds
+        errRetryAfter
       );
       return;
     }
 
     renderPanelContent(
       root,
-      res?.signal || null,
-      res?.data || null,
+      resSignal,
+      resData,
       settings,
       (variantLabel) => {
         void loadSidePanel(variantLabel);
@@ -1324,63 +1749,71 @@ function renderLookupError(
 
 async function runQuickQuery(query: string): Promise<void> {
   const root = document.getElementById('panel-root');
-  if (!root || !query.trim()) return;
+  const cleanQuery = safeString(query, MAX_QUERY_LENGTH).trim();
+  if (!root || !cleanQuery) return;
   const generation = ++panelLoadGeneration;
 
   root.innerHTML = `
     <div class="card">
-      <p style="color: #9ca3af;">${escapeHtml(t('quickLookupLoading', [query.trim()]))}</p>
+      <p style="color: #9ca3af;">${escapeHtml(t('quickLookupLoading', [cleanQuery]))}</p>
     </div>
   `;
 
   try {
-    const res = (await chrome.runtime.sendMessage({
+    const rawRes: unknown = await chrome.runtime.sendMessage({
       type: 'RATE_SIDEPANEL_QUICK_QUERY',
-      query: query.trim(),
-    })) as {
-      ok?: boolean;
-      settings?: ExtensionSettings;
-      signal?: ExtractedPageProductSignal | null;
-      data?: ExtensionLookupData | null;
-      error?: string;
-      status?: number | null;
-      retryAfterSeconds?: number;
-    };
+      query: cleanQuery,
+    });
     if (generation !== panelLoadGeneration) return;
+    const res = isPlainRecord(rawRes) ? rawRes : null;
 
-    const rawSettings = res?.settings;
+    const rawSettingsVal = safeGetOwn(res, 'settings');
+    const rawSettings = isPlainRecord(rawSettingsVal) ? rawSettingsVal : null;
+    const rawApiBase = safeGetOwn(rawSettings, 'apiBaseUrl');
     const settings: ExtensionSettings = {
-      apiBaseUrl: normalizeAllowedApiBaseUrl(rawSettings?.apiBaseUrl),
-      crowdContributeOptIn: rawSettings?.crowdContributeOptIn === true,
-      checkoutGuardEnabled: rawSettings?.checkoutGuardEnabled !== false,
+      apiBaseUrl: normalizeAllowedApiBaseUrl(
+        typeof rawApiBase === 'string' ? rawApiBase : null
+      ),
+      crowdContributeOptIn:
+        safeGetOwn(rawSettings, 'crowdContributeOptIn') === true,
+      checkoutGuardEnabled:
+        safeGetOwn(rawSettings, 'checkoutGuardEnabled') !== false,
     };
 
-    if (res?.ok === false) {
+    const resSignalVal = safeGetOwn(res, 'signal');
+    const resSignal = isPlainRecord(resSignalVal)
+      ? (resSignalVal as unknown as ExtractedPageProductSignal)
+      : null;
+    const resDataVal = safeGetOwn(res, 'data');
+    const resData = isPlainRecord(resDataVal)
+      ? (resDataVal as unknown as ExtensionLookupData)
+      : null;
+
+    if (safeGetOwn(res, 'ok') === false) {
+      const errStatus = safeFiniteNumber(safeGetOwn(res, 'status'));
+      const errTitle = safeGetOwn(resSignal, 'title');
+      const errRetryAfter = safeFiniteNumber(
+        safeGetOwn(res, 'retryAfterSeconds')
+      );
       renderLookupError(
         root,
-        res.status,
-        res.signal?.title ?? query,
+        errStatus,
+        typeof errTitle === 'string' ? errTitle : cleanQuery,
         () => {
-          void runQuickQuery(query);
+          void runQuickQuery(cleanQuery);
         },
-        res.retryAfterSeconds
+        errRetryAfter
       );
       return;
     }
 
-    renderPanelContent(
-      root,
-      res?.signal || null,
-      res?.data || null,
-      settings,
-      (variantLabel) => {
-        void loadSidePanel(variantLabel);
-      }
-    );
+    renderPanelContent(root, resSignal, resData, settings, (variantLabel) => {
+      void loadSidePanel(variantLabel);
+    });
   } catch {
     if (generation !== panelLoadGeneration) return;
-    renderLookupError(root, null, query, () => {
-      void runQuickQuery(query);
+    renderLookupError(root, null, cleanQuery, () => {
+      void runQuickQuery(cleanQuery);
     });
   }
 }
@@ -1467,19 +1900,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  const finishStorageHydration = (
-    stored: Record<string, unknown> | undefined
-  ) => {
+  const finishStorageHydration = (rawStored: unknown) => {
+    const stored = isPlainRecord(rawStored) ? rawStored : null;
     if (!apiBaseHydrated) {
       apiBaseHydrated = true;
+      const storedApiBase = safeGetOwn(stored, 'apiBaseUrl');
       if (
         apiBaseMutationSeq === 0 &&
         apiBaseSaveInFlight === 0 &&
-        stored &&
-        typeof stored.apiBaseUrl === 'string' &&
-        stored.apiBaseUrl.trim()
+        typeof storedApiBase === 'string' &&
+        storedApiBase.trim()
       ) {
-        const normalized = normalizeAllowedApiBaseUrl(stored.apiBaseUrl);
+        const normalized = normalizeAllowedApiBaseUrl(storedApiBase);
         lastConfirmedApiBaseUrl = normalized;
         if (!currentRenderedLookup) {
           currentRenderedSettings = {
@@ -1496,7 +1928,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!pinnedAlertsHydrated) {
       pinnedAlertsHydrated = true;
       lastConfirmedPinnedAlerts = sanitizePinnedAlerts(
-        stored?.[PINNED_ALERTS_STORAGE_KEY]
+        safeGetOwn(stored, PINNED_ALERTS_STORAGE_KEY)
       );
       if (pinnedAlertsMutationSeq === 0 && pinnedAlertsSaveInFlight === 0) {
         currentPinnedAlerts = lastConfirmedPinnedAlerts;
@@ -1510,7 +1942,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!checkoutGuardHydrated) {
       checkoutGuardHydrated = true;
       if (checkoutGuardMutationSeq === 0 && checkoutGuardSaveInFlight === 0) {
-        lastConfirmedCheckoutGuard = stored?.checkoutGuardEnabled !== false;
+        lastConfirmedCheckoutGuard =
+          safeGetOwn(stored, 'checkoutGuardEnabled') !== false;
         if (chkCheckoutGuard) {
           chkCheckoutGuard.checked = lastConfirmedCheckoutGuard;
         }
@@ -1521,11 +1954,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const buffered = bufferedConsentUpdate;
       bufferedConsentUpdate = null;
       sawRawConsentStorage = true;
-      const baseOptIn = stored?.crowdContributeOptIn === true;
-      const baseVersion =
-        typeof stored?.crowdConsentVersion === 'number'
-          ? stored.crowdConsentVersion
-          : 0;
+      const baseOptIn = safeGetOwn(stored, 'crowdContributeOptIn') === true;
+      const rawBaseVersion = safeFiniteNumber(
+        safeGetOwn(stored, 'crowdConsentVersion')
+      );
+      const baseVersion = rawBaseVersion !== null ? rawBaseVersion : 0;
       storedOptIn = buffered?.hasOptIn ? buffered.optIn : baseOptIn;
       storedConsentVersion = buffered?.hasVersion
         ? buffered.consentVersion
@@ -1557,16 +1990,18 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
+    if (!isPlainRecord(changes)) return;
     if (areaName === 'session') {
-      if (changes.lookup_tab_latest) {
+      if (safeGetOwn(changes, 'lookup_tab_latest')) {
         void loadSidePanel();
       }
       return;
     }
     if (areaName !== 'local') return;
 
-    if (Object.prototype.hasOwnProperty.call(changes, 'apiBaseUrl')) {
-      const rawNewApiBase = changes.apiBaseUrl?.newValue;
+    const apiBaseChange = safeGetOwn(changes, 'apiBaseUrl');
+    if (apiBaseChange !== undefined) {
+      const rawNewApiBase = safeGetOwn(apiBaseChange, 'newValue');
       const nextApiBase = normalizeAllowedApiBaseUrl(
         typeof rawNewApiBase === 'string' ? rawNewApiBase : null
       );
@@ -1592,11 +2027,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    if (
-      Object.prototype.hasOwnProperty.call(changes, PINNED_ALERTS_STORAGE_KEY)
-    ) {
+    const pinnedAlertsChange = safeGetOwn(changes, PINNED_ALERTS_STORAGE_KEY);
+    if (pinnedAlertsChange !== undefined) {
       const incomingPins = sanitizePinnedAlerts(
-        changes[PINNED_ALERTS_STORAGE_KEY]?.newValue
+        safeGetOwn(pinnedAlertsChange, 'newValue')
       );
       pinnedAlertsHydrated = true;
       if (pinnedAlertsSaveInFlight === 0) {
@@ -1609,10 +2043,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    if (Object.prototype.hasOwnProperty.call(changes, 'checkoutGuardEnabled')) {
+    const checkoutGuardChange = safeGetOwn(changes, 'checkoutGuardEnabled');
+    if (checkoutGuardChange !== undefined) {
       checkoutGuardHydrated = true;
       lastConfirmedCheckoutGuard =
-        changes.checkoutGuardEnabled?.newValue !== false;
+        safeGetOwn(checkoutGuardChange, 'newValue') !== false;
       if (checkoutGuardSaveInFlight === 0) {
         checkoutGuardMutationSeq += 1;
         if (chkCheckoutGuard) {
@@ -1621,23 +2056,19 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
-    const hasOptIn = Object.prototype.hasOwnProperty.call(
-      changes,
-      'crowdContributeOptIn'
-    );
-    const hasVersion = Object.prototype.hasOwnProperty.call(
-      changes,
-      'crowdConsentVersion'
-    );
+    const optInChange = safeGetOwn(changes, 'crowdContributeOptIn');
+    const versionChange = safeGetOwn(changes, 'crowdConsentVersion');
+    const hasOptIn = optInChange !== undefined;
+    const hasVersion = versionChange !== undefined;
     if (!hasOptIn && !hasVersion) return;
 
     consentMutationSeq += 1;
     sawRawConsentStorage = true;
-    const nextOptInValue = changes.crowdContributeOptIn?.newValue === true;
-    const nextVersionValue =
-      typeof changes.crowdConsentVersion?.newValue === 'number'
-        ? changes.crowdConsentVersion.newValue
-        : 0;
+    const nextOptInValue = safeGetOwn(optInChange, 'newValue') === true;
+    const rawNextVersion = safeFiniteNumber(
+      safeGetOwn(versionChange, 'newValue')
+    );
+    const nextVersionValue = rawNextVersion !== null ? rawNextVersion : 0;
 
     if (!consentHydrated) {
       if (hasOptIn && hasVersion) {
@@ -1691,15 +2122,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const opSeq = ++optInOpCounter;
     optInSaveInFlight += 1;
     try {
-      const res = (await chrome.runtime.sendMessage({
+      const rawRes: unknown = await chrome.runtime.sendMessage({
         type: 'RATE_UPDATE_SETTINGS',
         crowdContributeOptIn: desired,
-      })) as { ok?: boolean; settings?: ExtensionSettings } | undefined;
+      });
+      const res = isPlainRecord(rawRes) ? rawRes : null;
+      const resSettings = safeGetOwn(res, 'settings');
+      const confirmedOptIn = safeGetOwn(resSettings, 'crowdContributeOptIn');
       if (
         !res ||
-        res.ok === false ||
-        typeof res.settings?.crowdContributeOptIn !== 'boolean' ||
-        res.settings.crowdContributeOptIn !== desired
+        safeGetOwn(res, 'ok') === false ||
+        typeof confirmedOptIn !== 'boolean' ||
+        confirmedOptIn !== desired
       ) {
         throw new Error('Settings update failed');
       }
@@ -1731,15 +2165,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const opSeq = ++checkoutGuardOpCounter;
     checkoutGuardSaveInFlight += 1;
     try {
-      const res = (await chrome.runtime.sendMessage({
+      const rawRes: unknown = await chrome.runtime.sendMessage({
         type: 'RATE_UPDATE_SETTINGS',
         checkoutGuardEnabled: desired,
-      })) as { ok?: boolean; settings?: ExtensionSettings } | undefined;
+      });
+      const res = isPlainRecord(rawRes) ? rawRes : null;
+      const resSettings = safeGetOwn(res, 'settings');
+      const confirmedCheckoutGuard = safeGetOwn(
+        resSettings,
+        'checkoutGuardEnabled'
+      );
       if (
         !res ||
-        res.ok === false ||
-        typeof res.settings?.checkoutGuardEnabled !== 'boolean' ||
-        res.settings.checkoutGuardEnabled !== desired
+        safeGetOwn(res, 'ok') === false ||
+        typeof confirmedCheckoutGuard !== 'boolean' ||
+        confirmedCheckoutGuard !== desired
       ) {
         throw new Error('Checkout guard settings update failed');
       }
@@ -1769,21 +2209,22 @@ document.addEventListener('DOMContentLoaded', () => {
       inpApiBase.value = DEFAULT_API_BASE_URL;
     }
     try {
-      const updated = (await chrome.runtime.sendMessage({
+      const rawUpdated: unknown = await chrome.runtime.sendMessage({
         type: 'RATE_UPDATE_SETTINGS',
         apiBaseUrl: requestedApiBase,
-      })) as { ok?: boolean; settings?: ExtensionSettings } | undefined;
+      });
+      const updated = isPlainRecord(rawUpdated) ? rawUpdated : null;
+      const updatedSettings = safeGetOwn(updated, 'settings');
+      const updatedApiBase = safeGetOwn(updatedSettings, 'apiBaseUrl');
       if (
         !updated ||
-        updated.ok === false ||
-        typeof updated.settings?.apiBaseUrl !== 'string' ||
-        !updated.settings.apiBaseUrl.trim()
+        safeGetOwn(updated, 'ok') === false ||
+        typeof updatedApiBase !== 'string' ||
+        !updatedApiBase.trim()
       ) {
         throw new Error('API base URL update failed');
       }
-      const savedApiBase = normalizeAllowedApiBaseUrl(
-        updated.settings.apiBaseUrl
-      );
+      const savedApiBase = normalizeAllowedApiBaseUrl(updatedApiBase);
       succeeded = true;
       apiBaseHydrated = true;
       if (opSeq >= lastConfirmedApiBaseSeq) {

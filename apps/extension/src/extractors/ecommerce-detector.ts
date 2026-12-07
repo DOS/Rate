@@ -5,6 +5,241 @@ import type {
 } from '../types.js';
 import { sliceCodePoints, stripLoneSurrogates } from '../surrogate-safe.js';
 
+const MAX_URL_LENGTH = 2048;
+const MAX_RAW_URL_INPUT_LENGTH = 4096;
+const MAX_PRICE_TEXT_LENGTH = 512;
+const MAX_JSON_LD_SCRIPT_COUNT = 24;
+const MAX_JSON_LD_TEXT_LENGTH = 262_144;
+const MAX_JSON_LD_ENTITIES = 100;
+const MAX_JSON_LD_OFFERS = 100;
+const MAX_JSON_LD_DEPTH = 3;
+const MAX_JSON_LD_TYPES = 32;
+const MAX_JSON_LD_AVAILABILITY_ITEMS = 32;
+const MAX_JSON_LD_PRICE_SPECS = 10;
+const MAX_DOM_NODES_PER_SELECTOR = 64;
+const MAX_VARIANT_LABELS = 16;
+const MAX_VARIANT_INPUT_LENGTH = 256;
+const MAX_VARIANT_TOKENS = 32;
+const MAX_SKU_INPUT_LENGTH = 128;
+const MAX_AVAILABILITY_LENGTH = 200;
+const MAX_RATING_STRING_LENGTH = 64;
+const MAX_PATH_SEGMENTS = 32;
+const MAX_TITLE_PIPE_SEGMENTS = 64;
+const MAX_PROTO_DEPTH = 16;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_OBJECT_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function safeArrayLength(raw: readonly unknown[]): number {
+  try {
+    const len = raw.length;
+    return Number.isSafeInteger(len) && len >= 0 ? len : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  maxItems: number,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw) || maxItems <= 0) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
+    let hasOwn = false;
+    try {
+      hasOwn = Object.hasOwn(raw, key);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) continue;
+    let item: unknown;
+    try {
+      item = raw[index];
+    } catch {
+      continue;
+    }
+    visited += 1;
+    if (visitor(item) === false) break;
+  }
+}
+
+function safeReadProp(obj: unknown, propName: string): unknown {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    UNSAFE_OBJECT_KEYS.has(propName)
+  ) {
+    return undefined;
+  }
+  try {
+    let current: object | null = obj;
+    let depth = 0;
+    while (current && current !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+      const desc = Object.getOwnPropertyDescriptor(current, propName);
+      if (desc) {
+        if ('value' in desc) return desc.value;
+        if (typeof desc.get === 'function') return desc.get.call(obj);
+        return undefined;
+      }
+      current = Object.getPrototypeOf(current) as object | null;
+      depth += 1;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function safeCallMethod(
+  obj: unknown,
+  methodName: string,
+  ...args: unknown[]
+): unknown {
+  const fn = safeReadProp(obj, methodName);
+  if (typeof fn !== 'function') return undefined;
+  try {
+    return Function.prototype.apply.call(fn, obj, args);
+  } catch {
+    return undefined;
+  }
+}
+
+function collectOwnNodes(raw: unknown, maxItems: number): unknown[] {
+  if (raw === null || typeof raw !== 'object' || maxItems <= 0) return [];
+  const out: unknown[] = [];
+  if (safeIsArray(raw)) {
+    forEachOwnArrayItem(raw, maxItems, (item) => {
+      if (item !== null && typeof item === 'object') {
+        out.push(item);
+      }
+    });
+    return out;
+  }
+
+  let keys: string[] = [];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return [];
+  }
+  const rawLength = safeReadProp(raw, 'length');
+  const validLen =
+    typeof rawLength === 'number' &&
+    Number.isSafeInteger(rawLength) &&
+    rawLength >= 0
+      ? rawLength
+      : null;
+
+  let sawNumericKey = false;
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0) continue;
+    if (validLen !== null && index >= validLen) continue;
+    sawNumericKey = true;
+    let hasOwn = false;
+    try {
+      hasOwn = Object.hasOwn(raw, key);
+    } catch {
+      continue;
+    }
+    if (!hasOwn) continue;
+    let item: unknown;
+    try {
+      item = (raw as Record<string, unknown>)[key];
+    } catch {
+      continue;
+    }
+    if (item !== null && typeof item === 'object') {
+      out.push(item);
+    }
+  }
+  if (sawNumericKey || validLen !== null) {
+    return out;
+  }
+
+  const forEachFn = safeReadProp(raw, 'forEach');
+  if (typeof forEachFn === 'function') {
+    try {
+      Function.prototype.call.call(forEachFn, raw, (item: unknown) => {
+        if (
+          out.length < maxItems &&
+          item !== null &&
+          typeof item === 'object'
+        ) {
+          out.push(item);
+        }
+      });
+    } catch {
+      return out;
+    }
+  }
+  return out;
+}
+
 /**
  * Strip all tracking query strings (sp_atk, xptdk, utm_*, fbclid, etc.) and hashes.
  */
@@ -19,9 +254,15 @@ function isValidDetectorHostname(host: string): boolean {
 }
 
 export function sanitizeProductUrl(rawUrl: string): string | null {
-  if (typeof rawUrl !== 'string') return null;
-  const cleaned = rawUrl.replace(/\p{Cc}+/gu, '').trim();
-  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return null;
+  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_RAW_URL_INPUT_LENGTH) {
+    return null;
+  }
+  const cleaned = stripLoneSurrogates(rawUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!cleaned || cleaned.length > MAX_URL_LENGTH || /\s/.test(cleaned)) {
+    return null;
+  }
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -49,9 +290,15 @@ function isDomainOrSubdomain(host: string, domain: string): boolean {
 export function detectEcommercePlatform(
   url: string
 ): SupportedEcommercePlatform | null {
-  if (typeof url !== 'string') return null;
-  const cleaned = url.replace(/\p{Cc}+/gu, '').trim();
-  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return null;
+  if (typeof url !== 'string' || url.length > MAX_RAW_URL_INPUT_LENGTH) {
+    return null;
+  }
+  const cleaned = stripLoneSurrogates(url)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!cleaned || cleaned.length > MAX_URL_LENGTH || /\s/.test(cleaned)) {
+    return null;
+  }
   let host: string;
   try {
     const parsed = new URL(cleaned);
@@ -504,6 +751,7 @@ function sha1Hex10(input: string): string {
 
 /** Linear O(n) helper trimming leading and trailing `/` without regex backtracking. */
 export function trimOuterSlashes(value: string): string {
+  if (typeof value !== 'string') return '';
   let start = 0;
   let end = value.length;
   while (start < end && value.charCodeAt(start) === 47) {
@@ -517,6 +765,7 @@ export function trimOuterSlashes(value: string): string {
 
 /** Linear O(n) helper trimming trailing `-` and `_` without regex backtracking. */
 export function trimTrailingSlugSeparators(value: string): string {
+  if (typeof value !== 'string') return '';
   let end = value.length;
   while (end > 0) {
     const code = value.charCodeAt(end - 1);
@@ -529,7 +778,10 @@ export function trimTrailingSlugSeparators(value: string): string {
 }
 
 export function sanitizeAnPhatItemId(rawKey: string): string {
-  const cleaned = trimOuterSlashes(rawKey.trim());
+  if (typeof rawKey !== 'string') return '';
+  const outerTrimmed = trimOuterSlashes(rawKey.trim());
+  if (!outerTrimmed) return '';
+  const cleaned = sliceCodePoints(stripLoneSurrogates(outerTrimmed), 1024);
   if (!cleaned) return '';
   const normalized = cleaned.toLowerCase().replace(/[^a-z0-9-]/g, (ch) => {
     const hex = ch.codePointAt(0)?.toString(16).padStart(2, '0') ?? '00';
@@ -729,61 +981,94 @@ function extractValidRetailItemSlug(
   return lastSeg.length <= 120 ? lastSeg : null;
 }
 
+function buildExtractedIds(
+  externalItemId: string | null,
+  externalShopId: string | null
+): { externalItemId: string | null; externalShopId: string | null } {
+  const out = {} as {
+    externalItemId: string | null;
+    externalShopId: string | null;
+  };
+  setOwnProperty(out, 'externalItemId', externalItemId);
+  setOwnProperty(out, 'externalShopId', externalShopId);
+  return out;
+}
+
 export function extractIdsFromUrl(
   platform: SupportedEcommercePlatform,
   canonicalUrl: string
 ): { externalItemId: string | null; externalShopId: string | null } {
-  if (typeof canonicalUrl !== 'string' || !canonicalUrl.trim()) {
-    return { externalItemId: null, externalShopId: null };
+  if (
+    typeof platform !== 'string' ||
+    typeof canonicalUrl !== 'string' ||
+    canonicalUrl.length > MAX_RAW_URL_INPUT_LENGTH
+  ) {
+    return buildExtractedIds(null, null);
+  }
+  const cleanedUrl = stripLoneSurrogates(canonicalUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!cleanedUrl || cleanedUrl.length > MAX_URL_LENGTH) {
+    return buildExtractedIds(null, null);
+  }
+  if (/^(?:javascript|data|vbscript|file|blob):/i.test(cleanedUrl)) {
+    return buildExtractedIds(null, null);
+  }
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(cleanedUrl);
+  } catch {
+    parsedUrl = null;
+  }
+  if (parsedUrl) {
+    if (
+      (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+      parsedUrl.username ||
+      parsedUrl.password ||
+      !isValidDetectorHostname(parsedUrl.hostname)
+    ) {
+      return buildExtractedIds(null, null);
+    }
   }
   const isPositiveDigits = (s: string | undefined): s is string =>
     Boolean(s && s.length <= 24 && !/^0+$/.test(s));
 
   if (platform === 'shopee') {
     const m =
-      canonicalUrl.match(/(?:a-)?i\.(\d+)\.(\d+)/i) ||
-      canonicalUrl.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/i);
+      cleanedUrl.match(/(?:a-)?i\.(\d+)\.(\d+)/i) ||
+      cleanedUrl.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/i);
     if (m && isPositiveDigits(m[1]) && isPositiveDigits(m[2])) {
-      return {
-        externalShopId: m[1],
-        externalItemId: m[2],
-      };
+      return buildExtractedIds(m[2], m[1]);
     }
-    return { externalItemId: null, externalShopId: null };
+    return buildExtractedIds(null, null);
   }
 
   if (platform === 'lazada') {
-    const m = canonicalUrl.match(/-i(\d+)(?:-s(\d+))?\.html/i);
+    const m = cleanedUrl.match(/-i(\d+)(?:-s(\d+))?\.html/i);
     if (m && isPositiveDigits(m[1])) {
-      return {
-        externalItemId: m[1],
-        externalShopId: isPositiveDigits(m[2]) ? m[2] : null,
-      };
+      return buildExtractedIds(m[1], isPositiveDigits(m[2]) ? m[2] : null);
     }
-    return { externalItemId: null, externalShopId: null };
+    return buildExtractedIds(null, null);
   }
 
   if (platform === 'tiki') {
-    const m = canonicalUrl.match(/-p(\d+)\.html/i);
+    const m = cleanedUrl.match(/-p(\d+)\.html/i);
     if (m && isPositiveDigits(m[1])) {
-      return {
-        externalItemId: m[1],
-        externalShopId: null,
-      };
+      return buildExtractedIds(m[1], null);
     }
-    return { externalItemId: null, externalShopId: null };
+    return buildExtractedIds(null, null);
   }
 
   if (platform === 'tiktok') {
-    if (/\/video\/\d+/i.test(canonicalUrl)) {
-      return { externalItemId: null, externalShopId: null };
+    if (/\/video\/\d+/i.test(cleanedUrl)) {
+      return buildExtractedIds(null, null);
     }
     const prodMatch =
-      canonicalUrl.match(/\/product\/(\d+)/i) ||
-      canonicalUrl.match(/\/view\/product\/(\d+)/i) ||
+      cleanedUrl.match(/\/product\/(\d+)/i) ||
+      cleanedUrl.match(/\/view\/product\/(\d+)/i) ||
       // TikTok Shop's newer product pages (DOS/Rate#1245).
-      canonicalUrl.match(/\/shop\/(?:[a-z]{2}\/)?pdp\/[^/]+\/(\d+)/i);
-    const shopMatch = canonicalUrl.match(/\/@([a-zA-Z0-9_.-]+)/);
+      cleanedUrl.match(/\/shop\/(?:[a-z]{2}\/)?pdp\/[^/]+\/(\d+)/i);
+    const shopMatch = cleanedUrl.match(/\/@([a-zA-Z0-9_.-]+)/);
     const itemId = isPositiveDigits(prodMatch?.[1]) ? prodMatch![1]! : null;
     const rawShop = shopMatch?.[1] || '';
     const shopId =
@@ -795,44 +1080,49 @@ export function extractIdsFromUrl(
       !rawShop.includes('..')
         ? rawShop
         : null;
-    return {
-      externalItemId: itemId,
-      externalShopId: shopId,
-    };
+    return buildExtractedIds(itemId, shopId);
   }
 
   // Validate pathname segments across all 18 Vietnamese retail chains
-  let pathname = canonicalUrl;
-  try {
-    pathname = new URL(canonicalUrl).pathname;
-  } catch {
-    // Keep raw pathname if already relative
+  const pathname = parsedUrl ? parsedUrl.pathname : cleanedUrl;
+  const rawSegments = pathname.split('/');
+  const segments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const trimmedSeg = rawSegments[i]!.trim();
+    if (!trimmedSeg) continue;
+    segments.push(trimmedSeg);
+    if (segments.length > MAX_PATH_SEGMENTS) {
+      return buildExtractedIds(null, null);
+    }
   }
-  const segments = pathname
-    .split('/')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return {
-    externalItemId: extractValidRetailItemSlug(platform, segments),
-    externalShopId: null,
-  };
+  return buildExtractedIds(
+    extractValidRetailItemSlug(platform, segments),
+    null
+  );
 }
 
 export function parseVndPriceText(
   rawText?: string | number | null
 ): number | null {
   if (typeof rawText === 'number') {
+    const normalized = normalizeZero(rawText);
     if (
-      !Number.isFinite(rawText) ||
-      rawText < 10_000 ||
-      rawText > 500_000_000
+      !Number.isFinite(normalized) ||
+      normalized < 10_000 ||
+      normalized > 500_000_000
     ) {
       return null;
     }
-    return Math.round(rawText);
+    return normalizeZero(Math.round(normalized));
   }
-  if (typeof rawText !== 'string' || !rawText) return null;
-  const trimmed = rawText
+  if (
+    typeof rawText !== 'string' ||
+    !rawText ||
+    rawText.length > MAX_PRICE_TEXT_LENGTH
+  ) {
+    return null;
+  }
+  const trimmed = stripLoneSurrogates(rawText)
     .replace(/\p{Cc}+/gu, ' ')
     .trim()
     .replace(/^~\s*/, '');
@@ -853,8 +1143,8 @@ export function parseVndPriceText(
   // Handle plain decimal string like "28990000.00" or thousand-separated decimal "28,990,000.00"
   const strippedFraction = withoutCurrency.replace(/[.,]\d{1,2}$/, '');
   const digits = strippedFraction.replace(/[^\d]/g, '');
-  if (!digits) return null;
-  const num = Number(digits);
+  if (!digits || digits.length > 15) return null;
+  const num = normalizeZero(Number(digits));
   if (!Number.isFinite(num) || num < 10_000 || num > 500_000_000) {
     return null;
   }
@@ -868,94 +1158,130 @@ const JSON_LD_PRODUCT_TYPES = new Set([
   'productmodel',
 ]);
 
-const MAX_JSON_LD_ENTITIES = 100;
-const MAX_JSON_LD_OFFERS = 100;
+function flattenJsonLdEntitiesInner(
+  raw: unknown,
+  depth: number,
+  out: Record<string, unknown>[],
+  visited: WeakSet<object>
+): void {
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    !Number.isFinite(depth) ||
+    depth < 0 ||
+    depth > MAX_JSON_LD_DEPTH ||
+    out.length >= MAX_JSON_LD_ENTITIES
+  ) {
+    return;
+  }
+  if (visited.has(raw)) return;
+  visited.add(raw);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+  if (safeIsArray(raw)) {
+    forEachOwnArrayItem(raw, MAX_JSON_LD_ENTITIES, (entry) => {
+      if (out.length >= MAX_JSON_LD_ENTITIES) return false;
+      flattenJsonLdEntitiesInner(entry, depth + 1, out, visited);
+    });
+    return;
+  }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (isPlainRecord(raw)) {
+    out.push(raw);
+    if (out.length >= MAX_JSON_LD_ENTITIES) return;
+    const graph = safeGetOwn(raw, '@graph');
+    if (safeIsArray(graph) || isPlainRecord(graph)) {
+      flattenJsonLdEntitiesInner(graph, depth + 1, out, visited);
+    }
+  }
 }
 
 export function flattenJsonLdEntities(
   raw: unknown,
   depth = 0
 ): Record<string, unknown>[] {
-  if (!raw || depth > 3) return [];
-  if (Array.isArray(raw)) {
-    const out: Record<string, unknown>[] = [];
-    for (const entry of raw) {
-      if (out.length >= MAX_JSON_LD_ENTITIES) break;
-      const nested = flattenJsonLdEntities(entry, depth + 1);
-      for (const item of nested) {
-        if (out.length >= MAX_JSON_LD_ENTITIES) break;
-        out.push(item);
-      }
-    }
-    return out;
+  if (!Number.isFinite(depth) || depth < 0 || depth > MAX_JSON_LD_DEPTH) {
+    return [];
   }
-  if (isPlainRecord(raw)) {
-    const out: Record<string, unknown>[] = [raw];
-    const graph = ownProp(raw, '@graph');
-    if (Array.isArray(graph)) {
-      const nested = flattenJsonLdEntities(graph, depth + 1);
-      for (const item of nested) {
-        if (out.length >= MAX_JSON_LD_ENTITIES) break;
-        out.push(item);
-      }
-    }
-    return out;
-  }
-  return [];
+  const out: Record<string, unknown>[] = [];
+  flattenJsonLdEntitiesInner(raw, depth, out, new WeakSet<object>());
+  return out;
+}
+
+function isJsonLdProductTypeString(candidate: unknown): boolean {
+  if (typeof candidate !== 'string' || candidate.length > 256) return false;
+  const normalized = stripLoneSurrogates(candidate)
+    .trim()
+    .replace(/^https?:\/\/schema\.org\//i, '')
+    .toLowerCase();
+  return JSON_LD_PRODUCT_TYPES.has(normalized);
 }
 
 export function isJsonLdProductEntity(item: Record<string, unknown>): boolean {
   if (!isPlainRecord(item)) return false;
-  const rawType = ownProp(item, '@type');
-  const types = Array.isArray(rawType) ? rawType : [rawType];
-  return types.some((t) => {
-    if (typeof t !== 'string') return false;
-    const normalized = t
-      .trim()
-      .replace(/^https?:\/\/schema\.org\//i, '')
-      .toLowerCase();
-    return JSON_LD_PRODUCT_TYPES.has(normalized);
-  });
+  const rawType = safeGetOwn(item, '@type');
+  if (safeIsArray(rawType)) {
+    let matched = false;
+    forEachOwnArrayItem(rawType, MAX_JSON_LD_TYPES, (entry) => {
+      if (isJsonLdProductTypeString(entry)) {
+        matched = true;
+        return false;
+      }
+    });
+    return matched;
+  }
+  return isJsonLdProductTypeString(rawType);
+}
+
+function buildJsonLdPriceResult(
+  price: number | null,
+  originalPrice: number | null
+): { price: number | null; originalPrice: number | null } {
+  const out = {} as { price: number | null; originalPrice: number | null };
+  setOwnProperty(out, 'price', price);
+  setOwnProperty(out, 'originalPrice', originalPrice);
+  return out;
+}
+
+function collectJsonLdPriceOfferCandidates(
+  entry: unknown,
+  candidates: Record<string, unknown>[]
+): void {
+  if (!isPlainRecord(entry) || candidates.length >= MAX_JSON_LD_OFFERS) {
+    return;
+  }
+  candidates.push(entry);
+  const nestedOffers = safeGetOwn(entry, 'offers');
+  if (safeIsArray(nestedOffers)) {
+    forEachOwnArrayItem(nestedOffers, MAX_JSON_LD_OFFERS, (nested) => {
+      if (candidates.length >= MAX_JSON_LD_OFFERS) return false;
+      if (isPlainRecord(nested)) {
+        candidates.push(nested);
+      }
+    });
+  } else if (
+    isPlainRecord(nestedOffers) &&
+    candidates.length < MAX_JSON_LD_OFFERS
+  ) {
+    candidates.push(nestedOffers);
+  }
 }
 
 export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
   price: number | null;
   originalPrice: number | null;
 } {
-  if (!Array.isArray(offersRaw) && !isPlainRecord(offersRaw)) {
-    return { price: null, originalPrice: null };
+  if (!safeIsArray(offersRaw) && !isPlainRecord(offersRaw)) {
+    return buildJsonLdPriceResult(null, null);
   }
   const candidates: Record<string, unknown>[] = [];
-  const pushOffer = (entry: unknown) => {
-    if (!isPlainRecord(entry) || candidates.length >= MAX_JSON_LD_OFFERS) {
-      return;
-    }
-    candidates.push(entry);
-    const nestedOffers = ownProp(entry, 'offers');
-    if (Array.isArray(nestedOffers)) {
-      for (const nested of nestedOffers) {
-        if (candidates.length >= MAX_JSON_LD_OFFERS) break;
-        if (isPlainRecord(nested)) {
-          candidates.push(nested);
-        }
-      }
-    }
-  };
 
-  if (Array.isArray(offersRaw)) {
-    for (const entry of offersRaw) {
-      if (candidates.length >= MAX_JSON_LD_OFFERS) break;
-      pushOffer(entry);
-    }
+  if (safeIsArray(offersRaw)) {
+    forEachOwnArrayItem(offersRaw, MAX_JSON_LD_OFFERS, (entry) => {
+      if (candidates.length >= MAX_JSON_LD_OFFERS) return false;
+      collectJsonLdPriceOfferCandidates(entry, candidates);
+    });
   } else {
-    pushOffer(offersRaw);
+    collectJsonLdPriceOfferCandidates(offersRaw, candidates);
   }
 
   let resolvedPrice: number | null = null;
@@ -964,8 +1290,8 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
   for (const offer of candidates) {
     if (resolvedPrice === null) {
       for (const rawCandidate of [
-        ownProp(offer, 'price'),
-        ownProp(offer, 'lowPrice'),
+        safeGetOwn(offer, 'price'),
+        safeGetOwn(offer, 'lowPrice'),
       ]) {
         if (
           typeof rawCandidate === 'string' ||
@@ -981,14 +1307,19 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
     }
 
     if (resolvedPrice === null) {
-      const rawSpec = ownProp(offer, 'priceSpecification');
-      const specCandidates = Array.isArray(rawSpec)
-        ? rawSpec.filter(isPlainRecord).slice(0, 10)
-        : isPlainRecord(rawSpec)
-          ? [rawSpec]
-          : [];
+      const rawSpec = safeGetOwn(offer, 'priceSpecification');
+      const specCandidates: Record<string, unknown>[] = [];
+      if (safeIsArray(rawSpec)) {
+        forEachOwnArrayItem(rawSpec, MAX_JSON_LD_PRICE_SPECS, (spec) => {
+          if (isPlainRecord(spec)) {
+            specCandidates.push(spec);
+          }
+        });
+      } else if (isPlainRecord(rawSpec)) {
+        specCandidates.push(rawSpec);
+      }
       for (const spec of specCandidates) {
-        const specPrice = ownProp(spec, 'price');
+        const specPrice = safeGetOwn(spec, 'price');
         if (typeof specPrice === 'string' || typeof specPrice === 'number') {
           const parsed = parseVndPriceText(specPrice);
           if (parsed) {
@@ -999,7 +1330,7 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
       }
     }
 
-    const rawHighCandidate = ownProp(offer, 'highPrice') ?? null;
+    const rawHighCandidate = safeGetOwn(offer, 'highPrice') ?? null;
     if (
       resolvedHighPrice === null &&
       (typeof rawHighCandidate === 'string' ||
@@ -1018,7 +1349,7 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
       ? resolvedHighPrice
       : null;
 
-  return { price: resolvedPrice, originalPrice: validOriginal };
+  return buildJsonLdPriceResult(resolvedPrice, validOriginal);
 }
 
 /**
@@ -1030,11 +1361,20 @@ export function extractPriceFromJsonLdOffers(offersRaw: unknown): {
 export function stockStateFromAvailability(
   raw: unknown
 ): ExtractedStockState | null {
-  const first = Array.isArray(raw)
-    ? raw.find((v): v is string => typeof v === 'string')
-    : raw;
-  if (typeof first !== 'string' || first.length > 200) return null;
-  const v = first
+  let first: unknown = raw;
+  if (safeIsArray(raw)) {
+    first = undefined;
+    forEachOwnArrayItem(raw, MAX_JSON_LD_AVAILABILITY_ITEMS, (entry) => {
+      if (typeof entry === 'string') {
+        first = entry;
+        return false;
+      }
+    });
+  }
+  if (typeof first !== 'string' || first.length > MAX_AVAILABILITY_LENGTH) {
+    return null;
+  }
+  const v = stripLoneSurrogates(first)
     .toLowerCase()
     .replace(/^(?:https?:\/\/(?:www\.)?schema\.org\/|schema:)/, '')
     .replace(/[\s_-]+/g, '');
@@ -1055,34 +1395,64 @@ export function stockStateFromAvailability(
 }
 
 function stockQtyOf(raw: unknown): number | null {
-  const value = isPlainRecord(raw) ? ownProp(raw, 'value') : raw;
+  const value = isPlainRecord(raw) ? safeGetOwn(raw, 'value') : raw;
   const n =
     typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^\d{1,7}$/.test(value.trim())
-        ? Number(value.trim())
+      ? normalizeZero(value)
+      : typeof value === 'string' &&
+          value.length <= 32 &&
+          /^\d{1,7}$/.test(value.trim())
+        ? normalizeZero(Number(value.trim()))
         : Number.NaN;
   return Number.isInteger(n) && n >= 0 && n <= 1_000_000 ? n : null;
+}
+
+function pushJsonLdOfferEntry(
+  entry: unknown,
+  offers: Record<string, unknown>[]
+): boolean | void {
+  if (offers.length >= MAX_JSON_LD_OFFERS) return false;
+  if (!isPlainRecord(entry)) return;
+  const nested = safeGetOwn(entry, 'offers');
+  if (safeIsArray(nested)) {
+    forEachOwnArrayItem(nested, MAX_JSON_LD_OFFERS, (sub) => {
+      if (offers.length >= MAX_JSON_LD_OFFERS) return false;
+      if (isPlainRecord(sub)) offers.push(sub);
+    });
+    if (!safeGetOwn(entry, 'availability')) return;
+  } else if (isPlainRecord(nested)) {
+    if (offers.length < MAX_JSON_LD_OFFERS) offers.push(nested);
+    if (!safeGetOwn(entry, 'availability')) return;
+  }
+  if (offers.length < MAX_JSON_LD_OFFERS) {
+    offers.push(entry);
+  }
 }
 
 /** The offers of a JSON-LD `offers` value, nested AggregateOffer ones too. */
 export function jsonLdOfferList(offersRaw: unknown): Record<string, unknown>[] {
   const offers: Record<string, unknown>[] = [];
-  const push = (entry: unknown) => {
-    if (isPlainRecord(entry) && offers.length < MAX_JSON_LD_OFFERS) {
-      offers.push(entry);
-    }
-  };
-  for (const entry of Array.isArray(offersRaw) ? offersRaw : [offersRaw]) {
-    if (!isPlainRecord(entry)) continue;
-    const nested = ownProp(entry, 'offers');
-    if (Array.isArray(nested) || isPlainRecord(nested)) {
-      (Array.isArray(nested) ? nested : [nested]).forEach(push);
-      if (!ownProp(entry, 'availability')) continue;
-    }
-    push(entry);
+  if (safeIsArray(offersRaw)) {
+    forEachOwnArrayItem(offersRaw, MAX_JSON_LD_OFFERS, (entry) =>
+      pushJsonLdOfferEntry(entry, offers)
+    );
+  } else {
+    pushJsonLdOfferEntry(offersRaw, offers);
   }
   return offers;
+}
+
+function buildStockResult(
+  stockState: ExtractedStockState | null,
+  stockQty: number | null
+): { stockState: ExtractedStockState | null; stockQty: number | null } {
+  const out = {} as {
+    stockState: ExtractedStockState | null;
+    stockQty: number | null;
+  };
+  setOwnProperty(out, 'stockState', stockState);
+  setOwnProperty(out, 'stockQty', stockQty);
+  return out;
 }
 
 /**
@@ -1095,16 +1465,16 @@ export function stockOfOffer(offer: Record<string, unknown> | null): {
   stockQty: number | null;
 } {
   const stockState = isPlainRecord(offer)
-    ? stockStateFromAvailability(ownProp(offer, 'availability'))
+    ? stockStateFromAvailability(safeGetOwn(offer, 'availability'))
     : null;
   if (!stockState || stockState === 'unknown') {
-    return { stockState, stockQty: null };
+    return buildStockResult(stockState, null);
   }
-  if (stockState === 'out_of_stock') return { stockState, stockQty: 0 };
+  if (stockState === 'out_of_stock') return buildStockResult(stockState, 0);
   const qty = stockQtyOf(
-    isPlainRecord(offer) ? ownProp(offer, 'inventoryLevel') : undefined
+    isPlainRecord(offer) ? safeGetOwn(offer, 'inventoryLevel') : undefined
   );
-  return { stockState, stockQty: qty === 0 ? null : qty };
+  return buildStockResult(stockState, qty === 0 ? null : qty);
 }
 
 /** Stock state and quantity from JSON-LD offers: the first offer that says. */
@@ -1116,22 +1486,38 @@ export function extractStockFromJsonLdOffers(offersRaw: unknown): {
     const stock = stockOfOffer(offer);
     if (stock.stockState) return stock;
   }
-  return { stockState: null, stockQty: null };
+  const out = {} as {
+    stockState: ExtractedStockState | null;
+    stockQty: number | null;
+  };
+  setOwnProperty(out, 'stockState', null);
+  setOwnProperty(out, 'stockQty', null);
+  return out;
 }
 
 function tokenizeVariantText(raw: string): string[] {
-  return raw
+  const bounded = sliceCodePoints(
+    stripLoneSurrogates(raw),
+    MAX_VARIANT_INPUT_LENGTH
+  );
+  return bounded
     .normalize('NFC')
     .toLowerCase()
     .replace(/(\d)\s+(gb|tb|mb|mm)\b/gu, '$1$2')
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((token) => token.length > 0);
+    .filter((token) => token.length > 0)
+    .slice(0, MAX_VARIANT_TOKENS);
 }
 
 function matchesVariantSku(rawSku: unknown, selectedVariant: string): boolean {
-  if (typeof rawSku !== 'string') return false;
-  const sku = rawSku.normalize('NFC').trim().toLowerCase();
-  const wanted = selectedVariant.normalize('NFC').trim().toLowerCase();
+  if (typeof rawSku !== 'string' || rawSku.length > MAX_VARIANT_INPUT_LENGTH) {
+    return false;
+  }
+  const sku = stripLoneSurrogates(rawSku).normalize('NFC').trim().toLowerCase();
+  const wanted = stripLoneSurrogates(selectedVariant)
+    .normalize('NFC')
+    .trim()
+    .toLowerCase();
   if (!sku || !wanted) return false;
   if (sku === wanted) return true;
   if (/^\d+$/.test(sku)) return false;
@@ -1151,12 +1537,23 @@ export function pickVariantOffer(
   offers: readonly Record<string, unknown>[],
   selectedVariant: string | null
 ): Record<string, unknown> | null {
-  if (offers.length === 1) return offers[0] ?? null;
-  if (!selectedVariant) return null;
-  const wantedTokens = tokenizeVariantText(selectedVariant);
+  if (!safeIsArray(offers)) return null;
+  const safeOffers: Record<string, unknown>[] = [];
+  forEachOwnArrayItem(offers, MAX_JSON_LD_OFFERS, (entry) => {
+    if (isPlainRecord(entry)) {
+      safeOffers.push(entry);
+    }
+  });
+  if (safeOffers.length === 1) return safeOffers[0] ?? null;
+  if (typeof selectedVariant !== 'string' || !selectedVariant) return null;
+  const boundedSelected = sliceCodePoints(
+    stripLoneSurrogates(selectedVariant),
+    MAX_VARIANT_INPUT_LENGTH
+  );
+  const wantedTokens = tokenizeVariantText(boundedSelected);
   if (wantedTokens.length === 0) return null;
   const wantedSet = new Set(wantedTokens);
-  const wantedLower = selectedVariant.normalize('NFC').trim().toLowerCase();
+  const wantedLower = boundedSelected.normalize('NFC').trim().toLowerCase();
 
   const exactMatches: Record<string, unknown>[] = [];
   const subsetCandidates: Array<{
@@ -1164,13 +1561,19 @@ export function pickVariantOffer(
     overlap: number;
   }> = [];
 
-  for (const offer of offers) {
+  for (const offer of safeOffers) {
+    const rawSku = safeGetOwn(offer, 'sku');
+    const rawName = safeGetOwn(offer, 'name');
+    const safeSku =
+      typeof rawSku === 'string' && rawSku.length <= MAX_VARIANT_INPUT_LENGTH
+        ? stripLoneSurrogates(rawSku)
+        : null;
     const isExactSku =
-      typeof offer.sku === 'string' &&
-      offer.sku.trim().length > 0 &&
-      offer.sku.normalize('NFC').trim().toLowerCase() === wantedLower;
+      safeSku !== null &&
+      safeSku.trim().length > 0 &&
+      safeSku.normalize('NFC').trim().toLowerCase() === wantedLower;
     const nameTokens =
-      typeof offer.name === 'string' ? tokenizeVariantText(offer.name) : [];
+      typeof rawName === 'string' ? tokenizeVariantText(rawName) : [];
     const nameSet = new Set(nameTokens);
     const isExactName =
       nameSet.size > 0 &&
@@ -1187,12 +1590,12 @@ export function pickVariantOffer(
       ([...nameSet].every((tok) => wantedSet.has(tok)) ||
         [...wantedSet].every((tok) => nameSet.has(tok)));
     const skuAllowed =
-      matchesVariantSku(offer.sku, selectedVariant) &&
+      matchesVariantSku(safeSku, boundedSelected) &&
       (nameSet.size === 0 || nameSubset);
     if (skuAllowed || nameSubset) {
       const candidateTokens = new Set<string>(nameSubset ? nameSet : []);
-      if (skuAllowed && typeof offer.sku === 'string') {
-        for (const tok of tokenizeVariantText(offer.sku)) {
+      if (skuAllowed && safeSku !== null) {
+        for (const tok of tokenizeVariantText(safeSku)) {
           candidateTokens.add(tok);
         }
       }
@@ -1227,26 +1630,67 @@ export function extractSkuId(
   rawUrl: string,
   jsonLdSku: unknown
 ): string | null {
-  try {
-    const url = new URL(rawUrl);
-    if (platform === 'lazada') {
-      const m = url.pathname.match(/-s(\d{1,20})\.html$/i);
-      if (m?.[1]) return m[1];
+  if (
+    typeof platform === 'string' &&
+    typeof rawUrl === 'string' &&
+    rawUrl.length <= MAX_RAW_URL_INPUT_LENGTH
+  ) {
+    const cleanedUrl = stripLoneSurrogates(rawUrl)
+      .replace(/\p{Cc}+/gu, '')
+      .trim();
+    if (cleanedUrl && cleanedUrl.length <= MAX_URL_LENGTH) {
+      try {
+        const url = new URL(cleanedUrl);
+        if (
+          (url.protocol === 'http:' || url.protocol === 'https:') &&
+          !url.username &&
+          !url.password
+        ) {
+          if (platform === 'lazada') {
+            const m = url.pathname.match(/-s(\d{1,20})\.html$/i);
+            if (m?.[1]) return m[1];
+          }
+          if (platform === 'tiki') {
+            const spid = url.searchParams.get('spid');
+            if (spid && /^\d{1,20}$/.test(spid)) return spid;
+          }
+        }
+      } catch {
+        // Fall through to the structured data.
+      }
     }
-    if (platform === 'tiki') {
-      const spid = url.searchParams.get('spid');
-      if (spid && /^\d{1,20}$/.test(spid)) return spid;
-    }
-  } catch {
-    // Fall through to the structured data.
   }
   const sku =
-    typeof jsonLdSku === 'number' && Number.isInteger(jsonLdSku)
-      ? String(jsonLdSku)
-      : typeof jsonLdSku === 'string'
-        ? jsonLdSku.trim()
+    typeof jsonLdSku === 'number' && Number.isSafeInteger(jsonLdSku)
+      ? String(normalizeZero(jsonLdSku))
+      : typeof jsonLdSku === 'string' &&
+          jsonLdSku.length <= MAX_SKU_INPUT_LENGTH
+        ? stripLoneSurrogates(jsonLdSku).trim()
         : '';
   return SKU_ID_RE.test(sku) ? sku : null;
+}
+
+function buildRatingResult(
+  ratingStar: number | null,
+  ratingCount: number | null
+): { ratingStar: number | null; ratingCount: number | null } {
+  const out = {} as {
+    ratingStar: number | null;
+    ratingCount: number | null;
+  };
+  setOwnProperty(out, 'ratingStar', ratingStar);
+  setOwnProperty(out, 'ratingCount', ratingCount);
+  return out;
+}
+
+function parseJsonLdDecimal(v: unknown): number {
+  if (typeof v === 'number') return normalizeZero(v);
+  if (typeof v === 'string' && v.length <= MAX_RATING_STRING_LENGTH) {
+    const normalized = stripLoneSurrogates(v).trim().replace(',', '.');
+    if (!normalized) return NaN;
+    return normalizeZero(Number(normalized));
+  }
+  return NaN;
 }
 
 export function extractRatingFromJsonLd(aggRaw: unknown): {
@@ -1254,25 +1698,16 @@ export function extractRatingFromJsonLd(aggRaw: unknown): {
   ratingCount: number | null;
 } {
   if (!isPlainRecord(aggRaw)) {
-    return { ratingStar: null, ratingCount: null };
+    return buildRatingResult(null, null);
   }
-  const rawVal = ownProp(aggRaw, 'ratingValue');
-  const rawBest = ownProp(aggRaw, 'bestRating');
+  const rawVal = safeGetOwn(aggRaw, 'ratingValue');
+  const rawBest = safeGetOwn(aggRaw, 'bestRating');
   const rawCnt =
-    ownProp(aggRaw, 'reviewCount') ?? ownProp(aggRaw, 'ratingCount');
-
-  const parseDecimal = (v: unknown): number => {
-    if (typeof v === 'number') return v;
-    if (typeof v === 'string') {
-      const normalized = v.trim().replace(',', '.');
-      return Number(normalized);
-    }
-    return NaN;
-  };
+    safeGetOwn(aggRaw, 'reviewCount') ?? safeGetOwn(aggRaw, 'ratingCount');
 
   let ratingStar: number | null = null;
-  const rVal = parseDecimal(rawVal);
-  const bestRating = parseDecimal(rawBest);
+  const rVal = parseJsonLdDecimal(rawVal);
+  const bestRating = parseJsonLdDecimal(rawBest);
   if (Number.isFinite(rVal) && rVal > 0) {
     let scaled = rVal;
     if (Number.isFinite(bestRating) && bestRating > 5 && rVal <= bestRating) {
@@ -1282,8 +1717,8 @@ export function extractRatingFromJsonLd(aggRaw: unknown): {
     } else if (rVal > 10 && rVal <= 100) {
       scaled = rVal / 20;
     }
-    if (scaled > 0 && scaled <= 5) {
-      ratingStar = Number(scaled.toFixed(2));
+    if (Number.isFinite(scaled) && scaled > 0 && scaled <= 5) {
+      ratingStar = normalizeZero(Number(scaled.toFixed(2)));
     }
   }
 
@@ -1294,21 +1729,26 @@ export function extractRatingFromJsonLd(aggRaw: unknown): {
     rawCnt > 0 &&
     rawCnt <= 100_000_000
   ) {
-    ratingCount = Math.round(rawCnt);
-  } else if (typeof rawCnt === 'string') {
-    const strippedFraction = rawCnt.trim().replace(/[.,]\d{1,2}$/, '');
+    ratingCount = normalizeZero(Math.round(rawCnt));
+  } else if (
+    typeof rawCnt === 'string' &&
+    rawCnt.length <= MAX_RATING_STRING_LENGTH
+  ) {
+    const strippedFraction = stripLoneSurrogates(rawCnt)
+      .trim()
+      .replace(/[.,]\d{1,2}$/, '');
     const digits = strippedFraction.replace(/[^\d]/g, '');
-    const parsedCnt = digits ? Number(digits) : NaN;
+    const parsedCnt = digits && digits.length <= 12 ? Number(digits) : NaN;
     if (
       Number.isFinite(parsedCnt) &&
       parsedCnt > 0 &&
       parsedCnt <= 100_000_000
     ) {
-      ratingCount = Math.round(parsedCnt);
+      ratingCount = normalizeZero(Math.round(parsedCnt));
     }
   }
 
-  return { ratingStar, ratingCount };
+  return buildRatingResult(ratingStar, ratingCount);
 }
 
 const TITLE_SPEC_SEGMENT_INPUT_MAX_CODE_POINTS = 128;
@@ -1396,6 +1836,7 @@ export function cleanExtractedProductTitle(rawTitle: string): string {
 
   const pipeSegments = withoutPlatformSuffix
     .split('|')
+    .slice(0, MAX_TITLE_PIPE_SEGMENTS)
     .map((s) => s.trim())
     .filter(Boolean);
   if (pipeSegments.length === 0) return '';
@@ -1509,7 +1950,7 @@ const CONCRETE_WAI_ARIA_ROLES = new Set([
  * so multi-variant listings (128GB / 256GB / 512GB / 1TB) are disambiguated.
  */
 export function extractSelectedVariantFromDom(doc: Document): string | null {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  if (!doc || typeof doc !== 'object') return null;
   const selectors = [
     // Shopee active tier variation button
     'button.product-variation--selected',
@@ -1526,16 +1967,20 @@ export function extractSelectedVariantFromDom(doc: Document): string | null {
   const pickedLabels: string[] = [];
   const seenLower = new Set<string>();
   for (const sel of selectors) {
-    const nodes = doc.querySelectorAll(sel);
-    nodes.forEach((node) => {
+    if (pickedLabels.length >= MAX_VARIANT_LABELS) break;
+    const rawNodes = safeCallMethod(doc, 'querySelectorAll', sel);
+    const nodes = collectOwnNodes(rawNodes, MAX_DOM_NODES_PER_SELECTOR);
+    for (const node of nodes) {
+      if (pickedLabels.length >= MAX_VARIANT_LABELS) break;
+      const attrRole = safeCallMethod(node, 'getAttribute', 'role');
+      const propRole = safeReadProp(node, 'role');
       const rawRole =
-        (typeof node.getAttribute === 'function'
-          ? node.getAttribute('role')
-          : null) ??
-        (typeof (node as { role?: unknown }).role === 'string'
-          ? (node as { role: string }).role
-          : null);
-      if (typeof rawRole === 'string') {
+        typeof attrRole === 'string'
+          ? attrRole
+          : typeof propRole === 'string'
+            ? propRole
+            : null;
+      if (typeof rawRole === 'string' && rawRole.length <= 128) {
         const effectiveRole =
           rawRole
             .trim()
@@ -1543,10 +1988,12 @@ export function extractSelectedVariantFromDom(doc: Document): string | null {
             .split(/\s+/)
             .find((token) => CONCRETE_WAI_ARIA_ROLES.has(token)) ?? null;
         if (effectiveRole === 'switch' || effectiveRole === 'checkbox') {
-          return;
+          continue;
         }
       }
-      const txt = stripLoneSurrogates(node.textContent || '')
+      const rawText = safeReadProp(node, 'textContent');
+      if (typeof rawText !== 'string' || !rawText) continue;
+      const txt = sliceCodePoints(stripLoneSurrogates(rawText), 256)
         .replace(/\p{Cc}+/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -1557,7 +2004,7 @@ export function extractSelectedVariantFromDom(doc: Document): string | null {
           pickedLabels.push(txt);
         }
       }
-    });
+    }
   }
 
   if (pickedLabels.length > 0) {
@@ -1569,40 +2016,31 @@ export function extractSelectedVariantFromDom(doc: Document): string | null {
 const NON_PDP_PRICE_ANCESTOR_SELECTOR =
   '[hidden], [aria-hidden="true"], .hidden, .d-none, .related-products, .product-related, .similar-products, .viewed-products, .cross-sell, .upsell, .product-list, .product-grid, .product-item, .product-card, .product-box, .p-item, .item-product, .owl-item, .swiper-slide, header, footer, nav, aside';
 
-function isExcludedDomPriceNode(el: Element | null | undefined): boolean {
-  if (!el) return true;
-  if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) {
+function isExcludedDomPriceNode(el: unknown): boolean {
+  if (!el || typeof el !== 'object') return true;
+  if (safeCallMethod(el, 'hasAttribute', 'hidden') === true) {
     return true;
   }
-  if ((el as unknown as { hidden?: boolean }).hidden === true) {
+  if (safeReadProp(el, 'hidden') === true) {
     return true;
   }
-  if (
-    typeof el.closest === 'function' &&
-    el.closest(NON_PDP_PRICE_ANCESTOR_SELECTOR)
-  ) {
+  if (safeCallMethod(el, 'closest', NON_PDP_PRICE_ANCESTOR_SELECTOR)) {
     return true;
   }
-  let ancestor = (
-    el as unknown as {
-      parentElement?: {
-        hidden?: boolean;
-        hasAttribute?: (name: string) => boolean;
-        parentElement?: unknown;
-      } | null;
-    }
-  ).parentElement;
+  let ancestor = safeReadProp(el, 'parentElement');
   let depth = 0;
-  while (ancestor && depth < 16) {
+  const seenAncestors = new WeakSet<object>();
+  while (ancestor && typeof ancestor === 'object' && depth < 16) {
+    if (seenAncestors.has(ancestor)) return true;
+    seenAncestors.add(ancestor);
     if (
-      ancestor.hidden === true ||
-      (typeof ancestor.hasAttribute === 'function' &&
-        ancestor.hasAttribute('hidden'))
+      safeReadProp(ancestor, 'hidden') === true ||
+      safeCallMethod(ancestor, 'hasAttribute', 'hidden') === true
     ) {
       return true;
     }
-    ancestor = ancestor.parentElement as typeof ancestor;
-    depth++;
+    ancestor = safeReadProp(ancestor, 'parentElement');
+    depth += 1;
   }
   return false;
 }
@@ -1611,22 +2049,19 @@ function queryFirstActivePdpPriceNode(
   doc: Document,
   selector: string
 ): Element | null {
-  if (typeof doc.querySelectorAll === 'function') {
-    const nodes = Array.from(doc.querySelectorAll(selector));
-    if (nodes.length > 0) {
-      for (const node of nodes) {
-        if (!isExcludedDomPriceNode(node)) {
-          return node;
-        }
+  const rawNodes = safeCallMethod(doc, 'querySelectorAll', selector);
+  const nodes = collectOwnNodes(rawNodes, MAX_DOM_NODES_PER_SELECTOR);
+  if (nodes.length > 0) {
+    for (const node of nodes) {
+      if (!isExcludedDomPriceNode(node)) {
+        return node as Element;
       }
-      return null;
     }
+    return null;
   }
-  if (typeof doc.querySelector === 'function') {
-    const single = doc.querySelector(selector);
-    if (single && !isExcludedDomPriceNode(single)) {
-      return single;
-    }
+  const single = safeCallMethod(doc, 'querySelector', selector);
+  if (single && typeof single === 'object' && !isExcludedDomPriceNode(single)) {
+    return single as Element;
   }
   return null;
 }
@@ -1638,8 +2073,29 @@ function queryFirstActivePdpPriceNode(
 export function extractSafePathnameFromCanonicalUrl(
   canonicalUrl: string
 ): string | null {
+  if (
+    typeof canonicalUrl !== 'string' ||
+    canonicalUrl.length > MAX_RAW_URL_INPUT_LENGTH
+  ) {
+    return null;
+  }
+  const cleaned = stripLoneSurrogates(canonicalUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!cleaned || cleaned.length > MAX_URL_LENGTH || /\s/.test(cleaned)) {
+    return null;
+  }
   try {
-    return new URL(canonicalUrl).pathname;
+    const parsed = new URL(cleaned);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password ||
+      !isValidDetectorHostname(parsed.hostname)
+    ) {
+      return null;
+    }
+    return parsed.pathname;
   } catch {
     return null;
   }
@@ -1652,6 +2108,7 @@ export function extractProductSignalFromDom(
   doc: Document,
   currentUrl: string
 ): ExtractedPageProductSignal | null {
+  if (!doc || typeof doc !== 'object') return null;
   const canonicalUrl = sanitizeProductUrl(currentUrl);
   if (!canonicalUrl) return null;
 
@@ -1681,22 +2138,37 @@ export function extractProductSignalFromDom(
   let originalFromDom = false;
 
   // 1. Try JSON-LD Product structured data first (cleanest & resilient across SPA updates)
-  const ldScripts = doc.querySelectorAll('script[type="application/ld+json"]');
-  ldScripts.forEach((script) => {
+  const rawLdScripts = safeCallMethod(
+    doc,
+    'querySelectorAll',
+    'script[type="application/ld+json"]'
+  );
+  const ldScripts = collectOwnNodes(rawLdScripts, MAX_JSON_LD_SCRIPT_COUNT);
+  for (const script of ldScripts) {
     try {
-      const raw = JSON.parse(script.textContent || '{}');
+      const rawText = safeReadProp(script, 'textContent');
+      if (
+        typeof rawText !== 'string' ||
+        rawText.length === 0 ||
+        rawText.length > MAX_JSON_LD_TEXT_LENGTH
+      ) {
+        continue;
+      }
+      const raw: unknown = JSON.parse(rawText);
       const items = flattenJsonLdEntities(raw);
       for (const item of items) {
         if (isJsonLdProductEntity(item)) {
-          if (!title && typeof item.name === 'string') {
-            title = cleanExtractedProductTitle(item.name);
+          const itemName = safeGetOwn(item, 'name');
+          if (!title && typeof itemName === 'string') {
+            title = cleanExtractedProductTitle(itemName);
           }
+          const itemOffers = safeGetOwn(item, 'offers');
           if (productOffers === null) {
-            productOffers = jsonLdOfferList(item.offers);
-            productSku = item.sku ?? null;
+            productOffers = jsonLdOfferList(itemOffers);
+            productSku = safeGetOwn(item, 'sku') ?? null;
           }
           if (!price || !originalPrice) {
-            const offerPrices = extractPriceFromJsonLdOffers(item.offers);
+            const offerPrices = extractPriceFromJsonLdOffers(itemOffers);
             if (!price && offerPrices.price) {
               price = offerPrices.price;
               priceFromJsonLd = true;
@@ -1709,8 +2181,9 @@ export function extractProductSignalFromDom(
               originalPrice = offerPrices.originalPrice;
             }
           }
-          if (item.aggregateRating && (!ratingStar || !ratingCount)) {
-            const parsedRating = extractRatingFromJsonLd(item.aggregateRating);
+          const itemAggRating = safeGetOwn(item, 'aggregateRating');
+          if (itemAggRating && (!ratingStar || !ratingCount)) {
+            const parsedRating = extractRatingFromJsonLd(itemAggRating);
             if (!ratingStar && parsedRating.ratingStar) {
               ratingStar = parsedRating.ratingStar;
             }
@@ -1723,12 +2196,20 @@ export function extractProductSignalFromDom(
     } catch {
       // Ignore malformed JSON-LD
     }
-  });
+  }
 
   // 2. Fallback to DOM H1 / document title
   if (!title) {
-    const h1 = doc.querySelector('h1');
-    title = cleanExtractedProductTitle(h1?.textContent || doc.title || '');
+    const h1 = safeCallMethod(doc, 'querySelector', 'h1');
+    const h1Text = safeReadProp(h1, 'textContent');
+    const docTitle = safeReadProp(doc, 'title');
+    title = cleanExtractedProductTitle(
+      typeof h1Text === 'string' && h1Text
+        ? h1Text
+        : typeof docTitle === 'string'
+          ? docTitle
+          : ''
+    );
   }
 
   if (!title || title.length < 3) {
@@ -1758,7 +2239,10 @@ export function extractProductSignalFromDom(
   if (!price) {
     for (const sel of priceSelectors) {
       const el = queryFirstActivePdpPriceNode(doc, sel);
-      const parsed = parseVndPriceText(el?.textContent);
+      const rawText = safeReadProp(el, 'textContent');
+      const parsed = parseVndPriceText(
+        typeof rawText === 'string' ? rawText : null
+      );
       if (parsed) {
         price = parsed;
         break;
@@ -1789,7 +2273,10 @@ export function extractProductSignalFromDom(
   if (!originalPrice) {
     for (const sel of originalPriceSelectors) {
       const el = queryFirstActivePdpPriceNode(doc, sel);
-      const parsed = parseVndPriceText(el?.textContent);
+      const rawText = safeReadProp(el, 'textContent');
+      const parsed = parseVndPriceText(
+        typeof rawText === 'string' ? rawText : null
+      );
       if (parsed && (!price || parsed > price)) {
         originalPrice = parsed;
         originalFromDom = true;
@@ -1807,15 +2294,22 @@ export function extractProductSignalFromDom(
   let { stockState, stockQty } = stockOfOffer(offer);
   const stockFromJsonLd = stockState !== null;
   if (!stockState && offers.length <= 1) {
-    const meta = doc.querySelector(
+    const meta = safeCallMethod(
+      doc,
+      'querySelector',
       'meta[property="product:availability"], meta[property="og:availability"]'
     );
-    ({ stockState, stockQty } = stockOfOffer({
-      availability: meta?.getAttribute('content'),
-    }));
+    const metaOffer = {} as Record<string, unknown>;
+    setOwnProperty(
+      metaOffer,
+      'availability',
+      safeCallMethod(meta, 'getAttribute', 'content')
+    );
+    ({ stockState, stockQty } = stockOfOffer(metaOffer));
   }
+  const offerSku = offer ? safeGetOwn(offer, 'sku') : undefined;
   const jsonLdSku =
-    offer?.sku ?? (offers.length <= 1 ? productSku : null) ?? null;
+    offerSku ?? (offers.length <= 1 ? productSku : null) ?? null;
 
   // Where the fields v1 carries came from: price, list price and stock.
   const sources = [
@@ -1823,25 +2317,32 @@ export function extractProductSignalFromDom(
     originalPrice !== null ? !originalFromDom : null,
     stockState !== null ? stockFromJsonLd : null,
   ].filter((v): v is boolean => v !== null);
-  return {
-    platform,
-    canonicalUrl,
-    externalItemId,
-    externalShopId,
-    title,
-    selectedVariant,
-    price,
-    originalPrice,
-    ratingStar,
-    ratingCount,
-    skuId: extractSkuId(platform, currentUrl, jsonLdSku),
-    stockState: stockState ?? 'unknown',
-    stockQty: stockState ? stockQty : null,
-    extractorSource:
-      sources.length > 0 && sources.every(Boolean)
-        ? 'json_ld'
-        : sources.some(Boolean)
-          ? 'mixed'
-          : 'dom',
-  };
+  const result = {} as ExtractedPageProductSignal;
+  setOwnProperty(result, 'platform', platform);
+  setOwnProperty(result, 'canonicalUrl', canonicalUrl);
+  setOwnProperty(result, 'externalItemId', externalItemId);
+  setOwnProperty(result, 'externalShopId', externalShopId);
+  setOwnProperty(result, 'title', title);
+  setOwnProperty(result, 'selectedVariant', selectedVariant);
+  setOwnProperty(result, 'price', price);
+  setOwnProperty(result, 'originalPrice', originalPrice);
+  setOwnProperty(result, 'ratingStar', ratingStar);
+  setOwnProperty(result, 'ratingCount', ratingCount);
+  setOwnProperty(
+    result,
+    'skuId',
+    extractSkuId(platform, currentUrl, jsonLdSku)
+  );
+  setOwnProperty(result, 'stockState', stockState ?? 'unknown');
+  setOwnProperty(result, 'stockQty', stockState ? stockQty : null);
+  setOwnProperty(
+    result,
+    'extractorSource',
+    sources.length > 0 && sources.every(Boolean)
+      ? 'json_ld'
+      : sources.some(Boolean)
+        ? 'mixed'
+        : 'dom'
+  );
+  return result;
 }

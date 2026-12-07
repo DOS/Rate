@@ -160,6 +160,15 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_POINT_TEXT_LENGTH = 2000;
+const MAX_POINT_BODY_INPUT_LENGTH = 4096;
+const MAX_KEY_LENGTH = 128;
+const MAX_ID_LENGTH = 256;
+const MAX_DATE_STRING_LENGTH = 128;
+const MAX_TOKENS = 256;
+const MAX_TOKEN_LENGTH = 128;
+const MAX_LINES = 5000;
 
 function isString(value: unknown): value is string {
   return typeof value === 'string';
@@ -173,6 +182,16 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0;
 }
 
+function clipCodePoints(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
 function stripLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, EMPTY);
 }
@@ -182,44 +201,115 @@ function hasLoneSurrogate(value: string): boolean {
   return LONE_SURROGATE_RE.test(value);
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value))
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
-  const proto = Object.getPrototypeOf(value) as unknown;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
   return proto === Object.prototype || proto === null;
 }
 
-function readOwnProperty(
-  record: Record<string, unknown>,
+function safeGetOwn(
+  record: unknown,
   key: string
 ): { ok: true; value: unknown } | { ok: false } {
-  if (!Object.prototype.hasOwnProperty.call(record, key))
+  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) {
     return { ok: true, value: undefined };
+  }
   try {
+    if (!Object.hasOwn(record, key)) return { ok: true, value: undefined };
     return { ok: true, value: record[key] };
   } catch {
     return { ok: false };
   }
 }
 
-function readDenseArrayElement<T>(
-  arr: readonly T[],
-  index: number
-):
-  | { ok: true; present: true; value: T }
-  | { ok: true; present: false }
-  | { ok: false } {
-  if (!Object.prototype.hasOwnProperty.call(arr, index))
-    return { ok: true, present: false };
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachDenseOwnElement(
+  values: unknown,
+  maxItems: number,
+  visitor: (item: unknown) => void
+): void {
+  if (!safeIsArray(values)) return;
+  let length: number;
   try {
-    return { ok: true, present: true, value: arr[index] as T };
+    length = values.length;
   } catch {
-    return { ok: false };
+    return;
+  }
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length <= 0
+  ) {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(values);
+  } catch {
+    return;
+  }
+  let inspected = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    if (inspected >= maxItems) break;
+    inspected += 1;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(values, key)) continue;
+      item = values[Number(key)];
+    } catch {
+      continue;
+    }
+    visitor(item);
   }
 }
 
 function safeDateMs(value: unknown): number | null {
-  if (!(value instanceof Date)) return null;
+  let isDateInstance = false;
+  try {
+    isDateInstance = value instanceof Date;
+  } catch {
+    return null;
+  }
+  if (!isDateInstance) return null;
   try {
     const ms = Date.prototype.getTime.call(value);
     return Number.isFinite(ms) ? ms : null;
@@ -230,14 +320,11 @@ function safeDateMs(value: unknown): number | null {
 
 function toTokenSet(values: unknown): Set<string> {
   const out = new Set<string>();
-  if (!Array.isArray(values)) return out;
-  for (let i = 0; i < values.length; i += 1) {
-    const entry = readDenseArrayElement(values, i);
-    if (!entry.ok || !entry.present) continue;
-    if (typeof entry.value !== 'string') continue;
-    const cleaned = stripLoneSurrogates(entry.value);
+  forEachDenseOwnElement(values, MAX_TOKENS, (item) => {
+    if (typeof item !== 'string') return;
+    const cleaned = stripLoneSurrogates(clipCodePoints(item, MAX_TOKEN_LENGTH));
     if (cleaned.length > 0) out.add(cleaned);
-  }
+  });
   return out;
 }
 
@@ -289,16 +376,19 @@ function plainWord(word: string): string {
  */
 export function pointTokens(text: string): string[] {
   if (!isString(text)) return [];
-  const words = comparablePoint(stripLoneSurrogates(text))
+  const bounded = clipCodePoints(text, MAX_POINT_TEXT_LENGTH);
+  const words = comparablePoint(stripLoneSurrogates(bounded))
     .split(SPACE)
     .filter((word) => word && !FILLER.has(word));
   const tokens: string[] = [];
-  for (let i = 0; i < words.length; i += 1) {
+  for (let i = 0; i < words.length && tokens.length < MAX_TOKENS; i += 1) {
     const word = words[i]!;
     if (NEGATION.has(word) && i + 1 < words.length) {
-      tokens.push(`${NEGATED}${words[i + 1]}`);
+      appendItem(tokens, `${NEGATED}${words[i + 1]}`);
       i += 1;
-    } else tokens.push(NEGATION.has(word) ? 'không' : word);
+    } else {
+      appendItem(tokens, NEGATION.has(word) ? 'không' : word);
+    }
   }
   return tokens;
 }
@@ -316,7 +406,8 @@ export function wordOverlap(
   if (left.size + right.size === 0) return 0;
   let shared = 0;
   for (const word of left) if (right.has(word)) shared += 1;
-  return (2 * shared) / (left.size + right.size);
+  const result = (2 * shared) / (left.size + right.size);
+  return Number.isFinite(result) && result > 0 ? result : 0;
 }
 
 // Keywords per criterion, written with diacritics. The analyzer's aspect
@@ -1246,7 +1337,9 @@ export function assignPointCriterion(
   criteriaVersion?: number | null
 ): string | null {
   const safeSlug =
-    isString(categorySlug) && !hasLoneSurrogate(categorySlug)
+    isString(categorySlug) &&
+    categorySlug.length <= MAX_KEY_LENGTH &&
+    !hasLoneSurrogate(categorySlug)
       ? categorySlug
       : undefined;
   const safeVersion = isPositiveInteger(criteriaVersion)
@@ -1254,17 +1347,23 @@ export function assignPointCriterion(
     : undefined;
   const criteria = getRatingCriteria(safeSlug, safeVersion);
   const safeCriterionKeys: string[] = [];
-  for (let i = 0; i < criteria.length; i += 1) {
-    const entry = readDenseArrayElement(criteria, i);
-    if (!entry.ok || !entry.present) continue;
-    const key = entry.value?.key;
-    if (isString(key) && key.length > 0 && !UNSAFE_KEYS.has(key)) {
-      safeCriterionKeys.push(key);
+  forEachDenseOwnElement(criteria, MAX_TOKENS, (item) => {
+    const keyRes = safeGetOwn(item, 'key');
+    if (!keyRes.ok) return;
+    const key = keyRes.value;
+    if (
+      isString(key) &&
+      key.length > 0 &&
+      key.length <= MAX_KEY_LENGTH &&
+      !UNSAFE_KEYS.has(key)
+    ) {
+      appendItem(safeCriterionKeys, key);
     }
-  }
+  });
   const safeCriterionKey =
     isString(criterionKey) &&
     criterionKey.length > 0 &&
+    criterionKey.length <= MAX_KEY_LENGTH &&
     !UNSAFE_KEYS.has(criterionKey) &&
     !hasLoneSurrogate(criterionKey)
       ? criterionKey
@@ -1272,7 +1371,8 @@ export function assignPointCriterion(
   if (safeCriterionKey !== null && safeCriterionKeys.includes(safeCriterionKey))
     return safeCriterionKey;
   if (!isString(body)) return null;
-  const compared = comparablePoint(stripLoneSurrogates(body));
+  const boundedBody = clipCodePoints(body, MAX_POINT_TEXT_LENGTH);
+  const compared = comparablePoint(stripLoneSurrogates(boundedBody));
   if (compared.length === 0) return null;
   const categoryExtras =
     safeSlug !== undefined
@@ -1318,7 +1418,9 @@ export function decayedWeight(
   const nowMs = safeDateMs(now);
   if (writtenAtMs === null || nowMs === null) return 0;
   const age = Math.max(0, nowMs - writtenAtMs);
-  return Math.min(weight, POINT_WEIGHT_CAP) * 0.5 ** (age / POINT_HALF_LIFE_MS);
+  const result =
+    Math.min(weight, POINT_WEIGHT_CAP) * 0.5 ** (age / POINT_HALF_LIFE_MS);
+  return Number.isFinite(result) && result > 0 ? result : 0;
 }
 
 interface Line {
@@ -1339,12 +1441,14 @@ interface Line {
 }
 
 function parseWrittenAt(value: unknown): Date | null {
-  if (value instanceof Date) {
-    const ms = safeDateMs(value);
-    return ms === null ? null : new Date(ms);
+  const dateMs = safeDateMs(value);
+  if (dateMs !== null) {
+    return new Date(dateMs);
   }
   if (typeof value === 'string') {
-    if (hasLoneSurrogate(value)) return null;
+    if (value.length > MAX_DATE_STRING_LENGTH || hasLoneSurrogate(value)) {
+      return null;
+    }
     const trimmed = value.trim();
     if (trimmed.length === 0) return null;
     const ms = Date.parse(trimmed);
@@ -1421,87 +1525,105 @@ function countedLines(
   nowMs: number,
   hideAiLines: boolean
 ): Line[] {
-  if (!Array.isArray(lines)) return [];
   const counted: Line[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < lines.length; i += 1) {
-    const entry = readDenseArrayElement(lines, i);
-    if (!entry.ok || !entry.present) continue;
-    const raw = entry.value;
-    if (!isPlainRecord(raw)) continue;
+  forEachDenseOwnElement(lines, MAX_LINES, (raw) => {
+    if (!isPlainRecord(raw)) return;
 
-    const idRes = readOwnProperty(raw, 'id');
-    if (!idRes.ok || typeof idRes.value !== 'string') continue;
+    const idRes = safeGetOwn(raw, 'id');
+    if (!idRes.ok || typeof idRes.value !== 'string') return;
     const id = idRes.value;
-    if (id.trim().length === 0 || hasLoneSurrogate(id)) continue;
+    if (
+      id.length > MAX_ID_LENGTH ||
+      id.trim().length === 0 ||
+      hasLoneSurrogate(id)
+    ) {
+      return;
+    }
 
     // A line read twice counts once.
-    if (seen.has(id)) continue;
+    if (seen.has(id)) return;
     seen.add(id);
 
-    const reviewIdRes = readOwnProperty(raw, 'reviewId');
-    if (!reviewIdRes.ok || typeof reviewIdRes.value !== 'string') continue;
+    const reviewIdRes = safeGetOwn(raw, 'reviewId');
+    if (!reviewIdRes.ok || typeof reviewIdRes.value !== 'string') return;
     const reviewId = reviewIdRes.value;
-    if (reviewId.trim().length === 0 || hasLoneSurrogate(reviewId)) continue;
+    if (
+      reviewId.length > MAX_ID_LENGTH ||
+      reviewId.trim().length === 0 ||
+      hasLoneSurrogate(reviewId)
+    ) {
+      return;
+    }
 
-    const methodRes = readOwnProperty(raw, 'method');
-    if (!methodRes.ok) continue;
+    const methodRes = safeGetOwn(raw, 'method');
+    if (!methodRes.ok) return;
     const isAi = methodRes.value === AI_METHOD;
-    if (hideAiLines && isAi) continue;
+    if (hideAiLines && isAi) return;
 
-    const kindRes = readOwnProperty(raw, 'kind');
-    if (!kindRes.ok || (kindRes.value !== 'pro' && kindRes.value !== 'con'))
-      continue;
+    const kindRes = safeGetOwn(raw, 'kind');
+    if (!kindRes.ok || (kindRes.value !== 'pro' && kindRes.value !== 'con')) {
+      return;
+    }
     const kind: PointKind = kindRes.value;
 
-    const weightRes = readOwnProperty(raw, 'weight');
+    const weightRes = safeGetOwn(raw, 'weight');
     if (
       !weightRes.ok ||
       typeof weightRes.value !== 'number' ||
       !Number.isFinite(weightRes.value) ||
       weightRes.value <= 0
-    )
-      continue;
+    ) {
+      return;
+    }
     const weight = weightRes.value;
 
-    const writerIdRes = readOwnProperty(raw, 'writerId');
+    const writerIdRes = safeGetOwn(raw, 'writerId');
     if (
       !writerIdRes.ok ||
       typeof writerIdRes.value !== 'string' ||
+      writerIdRes.value.length > MAX_ID_LENGTH ||
       hasLoneSurrogate(writerIdRes.value)
-    )
-      continue;
+    ) {
+      return;
+    }
     const writer = writerIdRes.value.trim();
-    if (!writer) continue;
+    if (!writer) return;
 
-    const writtenAtRes = readOwnProperty(raw, 'writtenAt');
-    if (!writtenAtRes.ok) continue;
+    const writtenAtRes = safeGetOwn(raw, 'writtenAt');
+    if (!writtenAtRes.ok) return;
     const dated = parseWrittenAt(writtenAtRes.value);
-    if (dated === null) continue;
+    if (dated === null) return;
     // A future date is now: it neither escapes decay nor keeps a point fresh.
     const writtenAt = dated.getTime() > nowMs ? new Date(nowMs) : dated;
 
-    const bodyRes = readOwnProperty(raw, 'body');
-    if (!bodyRes.ok || typeof bodyRes.value !== 'string') continue;
+    const bodyRes = safeGetOwn(raw, 'body');
+    if (
+      !bodyRes.ok ||
+      typeof bodyRes.value !== 'string' ||
+      bodyRes.value.length > MAX_POINT_BODY_INPUT_LENGTH
+    ) {
+      return;
+    }
     const body = stripLoneSurrogates(bodyRes.value).trim();
     const length = [...body.normalize('NFKC')].length;
-    if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX) continue;
-    if (!hasContent(body)) continue;
-    if (kind === 'con' && isEvasiveCon(body)) continue;
+    if (length < REVIEW_POINT_MIN || length > REVIEW_POINT_MAX) return;
+    if (!hasContent(body)) return;
+    if (kind === 'con' && isEvasiveCon(body)) return;
     const tokens = pointTokens(body);
-    if (tokens.length === 0) continue;
+    if (tokens.length === 0) return;
 
-    const isExpertRes = readOwnProperty(raw, 'isExpert');
-    if (!isExpertRes.ok) continue;
+    const isExpertRes = safeGetOwn(raw, 'isExpert');
+    if (!isExpertRes.ok) return;
     const isExpert = isExpertRes.value === true;
 
-    const criterionKeyRes = readOwnProperty(raw, 'criterionKey');
-    if (!criterionKeyRes.ok) continue;
+    const criterionKeyRes = safeGetOwn(raw, 'criterionKey');
+    if (!criterionKeyRes.ok) return;
     const rawCriterionKey =
       typeof criterionKeyRes.value === 'string' ? criterionKeyRes.value : null;
 
-    const criteriaVersionRes = readOwnProperty(raw, 'criteriaVersion');
-    if (!criteriaVersionRes.ok) continue;
+    const criteriaVersionRes = safeGetOwn(raw, 'criteriaVersion');
+    if (!criteriaVersionRes.ok) return;
     const rawCriteriaVersion =
       typeof criteriaVersionRes.value === 'number' &&
       Number.isInteger(criteriaVersionRes.value) &&
@@ -1509,7 +1631,7 @@ function countedLines(
         ? criteriaVersionRes.value
         : undefined;
 
-    counted.push({
+    appendItem(counted, {
       id,
       reviewId,
       writer,
@@ -1528,7 +1650,7 @@ function countedLines(
       form: tokens.join(SPACE),
       writtenAt,
     });
-  }
+  });
   // Oldest first, so a cluster's key and leader do not depend on read order.
   return counted.sort(
     (a, b) =>
@@ -1635,13 +1757,19 @@ function summarise(
     rawSupport += weight;
     shownSupport += Math.min(weight, POINT_WRITER_SHARE_CAP);
   }
-  const support = Math.round(rawSupport * 100) / 100;
+  const rawRounded = Math.round(rawSupport * 100) / 100;
+  const support =
+    Number.isFinite(rawRounded) && rawRounded > 0 ? rawRounded : 0;
   const firstSeen = leader.writtenAt;
   const lastSeen = lines[lines.length - 1]!.writtenAt;
   const fresh = nowMs - lastSeen.getTime() <= POINT_SILENT_MS;
   const passes =
     (writers.size >= POINT_MIN_WRITERS && shownSupport >= POINT_MIN_SUPPORT) ||
     hasExpert;
+  const lineIds: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    appendItem(lineIds, lines[i]!.id);
+  }
   return {
     key: `${leader.criterionKey ?? GENERAL_POINTS}:${leader.kind}:${leader.id}`,
     criterionKey: leader.criterionKey,
@@ -1653,7 +1781,7 @@ function summarise(
     hasExpert,
     firstSeen,
     lastSeen,
-    lineIds: lines.map((line) => line.id),
+    lineIds,
     visible: passes && fresh,
   };
 }
@@ -1679,10 +1807,17 @@ function hasOwnWords(cluster: PointCluster): boolean {
 }
 
 function sides(clusters: readonly PointCluster[], max: number): PointSides {
-  return {
-    pros: clusters.filter((cl) => cl.kind === 'pro').slice(0, max),
-    cons: clusters.filter((cl) => cl.kind === 'con').slice(0, max),
-  };
+  const pros: PointCluster[] = [];
+  const cons: PointCluster[] = [];
+  for (let i = 0; i < clusters.length; i += 1) {
+    const cl = clusters[i]!;
+    if (cl.kind === 'pro' && pros.length < max) {
+      appendItem(pros, cl);
+    } else if (cl.kind === 'con' && cons.length < max) {
+      appendItem(cons, cl);
+    }
+  }
+  return { pros, cons };
 }
 
 /** Reviews counted only through AI lines. */
@@ -1725,7 +1860,7 @@ export function aggregateProductPoints(
   const safeNow = new Date(nowMs);
   let hideAiLines = false;
   if (isPlainRecord(options)) {
-    const hideRes = readOwnProperty(options, 'hideAiLines');
+    const hideRes = safeGetOwn(options, 'hideAiLines');
     if (hideRes.ok && hideRes.value === true) hideAiLines = true;
   }
   const counted = countedLines(categorySlug, lines, nowMs, hideAiLines);
@@ -1741,9 +1876,13 @@ export function aggregateProductPoints(
     shown.map((cl) => cl.criterionKey ?? GENERAL_POINTS)
   )) {
     if (UNSAFE_KEYS.has(key)) continue;
-    byCriterion[key] = sides(
-      shown.filter((cl) => (cl.criterionKey ?? GENERAL_POINTS) === key),
-      PRODUCT_CRITERION_POINTS_MAX
+    setOwnProperty(
+      byCriterion,
+      key,
+      sides(
+        shown.filter((cl) => (cl.criterionKey ?? GENERAL_POINTS) === key),
+        PRODUCT_CRITERION_POINTS_MAX
+      )
     );
   }
   // Each side has its own five places, so a passing con is always kept in

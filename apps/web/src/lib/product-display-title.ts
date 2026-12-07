@@ -97,15 +97,92 @@ export interface FormatProductDisplayTitleOptions {
 
 export type LocalizedDisplayNames = Readonly<Record<FormatLocale, string>>;
 
-const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const MAX_TITLE_INPUT_LEN = 1_024;
+const MAX_HARDWARE_INPUT_LEN = 65_536;
+const MAX_SPEC_TOKEN_LEN = 256;
+const MAX_SLUG_INPUT_LEN = 256;
+const MAX_BRAND_INPUT_LEN = 256;
+const MAX_NUMERIC_STRING_LEN = 64;
+const MAX_BOOL_STRING_LEN = 128;
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sliceSafeUtf16(raw: string, maxLen: number): string {
+  if (raw.length <= maxLen) return raw;
+  let end = maxLen;
+  const lastCode = raw.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+function sanitizeString(raw: string, maxLen = MAX_TITLE_INPUT_LEN): string {
+  if (!raw) return '';
+  return sliceSafeUtf16(raw, maxLen).replace(LONE_SURROGATE_RE, '');
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function safeLocale(locale: unknown): FormatLocale {
+  return toFormatLocale(
+    typeof locale === 'string'
+      ? sanitizeString(locale, MAX_SLUG_INPUT_LEN)
+      : undefined
+  );
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const ownProp = safeGetOwn;
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
 }
 
 function readOwnProp(container: unknown, key: string): unknown {
-  return isPlainRecord(container) ? ownProp(container, key) : undefined;
+  return isPlainRecord(container) ? safeGetOwn(container, key) : undefined;
 }
 
 function readOwnRecord(
@@ -116,16 +193,25 @@ function readOwnRecord(
   return isPlainRecord(value) ? value : undefined;
 }
 
-function readOwnString(container: unknown, key: string): string {
+function readOwnString(
+  container: unknown,
+  key: string,
+  maxLen = MAX_TITLE_INPUT_LEN
+): string {
   const value = readOwnProp(container, key);
-  return typeof value === 'string' ? value : '';
+  return typeof value === 'string' ? sanitizeString(value, maxLen) : '';
 }
 
 function lookupOwn<T>(
   table: Readonly<Record<string, T>>,
   key: string
 ): T | undefined {
-  return Object.hasOwn(table, key) ? table[key] : undefined;
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(table, key) ? table[key] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const UNIT_SUFFIX_BLACKLIST = new Set([
@@ -330,7 +416,8 @@ function escapeRegExp(value: string): string {
 
 function normalizeCategorySlug(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return trimOuterChars(raw.trim().toLowerCase(), '/').split('/')[0] ?? '';
+  const safe = sanitizeString(raw, MAX_SLUG_INPUT_LEN);
+  return trimOuterChars(safe.trim().toLowerCase(), '/').split('/')[0] ?? '';
 }
 
 export function isConsumableDisplayCategory(
@@ -401,7 +488,7 @@ export function inferTvInchFromModelCode(
   modelOrSlug: string | null | undefined
 ): number | null {
   if (typeof modelOrSlug !== 'string') return null;
-  const trimmed = modelOrSlug.trim();
+  const trimmed = sanitizeString(modelOrSlug, MAX_TITLE_INPUT_LEN).trim();
   if (!trimmed) return null;
 
   // Explicit inch marker like `55"` or `55 inch`
@@ -445,33 +532,60 @@ export function inferTvInchFromModelCode(
   return null;
 }
 
+function copyCustomFieldsInto(
+  target: CustomFields,
+  source: CustomFields | undefined
+): void {
+  if (!source) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(source, key)) continue;
+      setOwnProperty(target, key, source[key]);
+    } catch {
+      // Ignore throwing getters on custom field entries.
+    }
+  }
+}
+
 function readMergedCustomFields(
   product: ProductDisplayTitleInput
 ): CustomFields {
-  if (!isPlainRecord(product)) return {};
+  const merged = Object.create(null) as CustomFields;
+  if (!isPlainRecord(product)) return merged;
   const specs = readOwnRecord(product, 'specifications');
   const meta = readOwnRecord(product, 'metadata');
   const specCustom = specs
-    ? sanitizeCustomFields(ownProp(specs, 'custom_fields'))
+    ? sanitizeCustomFields(safeGetOwn(specs, 'custom_fields'))
     : undefined;
   const metaCustom = meta
-    ? sanitizeCustomFields(ownProp(meta, 'custom_fields'))
+    ? sanitizeCustomFields(safeGetOwn(meta, 'custom_fields'))
     : undefined;
-  return {
-    ...(metaCustom ?? {}),
-    ...(specCustom ?? {}),
-  };
+  copyCustomFieldsInto(merged, metaCustom);
+  copyCustomFieldsInto(merged, specCustom);
+  return merged;
 }
 
 function toPositiveFinite(raw: unknown): number | null {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? raw : null;
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return normalizeZero(raw);
   }
   if (typeof raw === 'string') {
-    const clean = raw.trim().replace(',', '.');
+    const clean = sanitizeString(raw, MAX_NUMERIC_STRING_LEN)
+      .trim()
+      .replace(',', '.');
     if (!/^\d+(?:\.\d+)?$/.test(clean)) return null;
     const num = Number(clean);
-    return Number.isFinite(num) && num > 0 ? num : null;
+    if (!Number.isFinite(num) || num <= 0) return null;
+    return normalizeZero(num);
   }
   return null;
 }
@@ -479,7 +593,7 @@ function toPositiveFinite(raw: unknown): number | null {
 function toOptionalBool(raw: unknown): boolean | null {
   if (typeof raw === 'boolean') return raw;
   if (typeof raw === 'string') {
-    const norm = raw.trim().toLowerCase();
+    const norm = sanitizeString(raw, MAX_BOOL_STRING_LEN).trim().toLowerCase();
     if (['true', 'yes', 'có', 'co', 'ano', '1', 'inverter'].includes(norm)) {
       return true;
     }
@@ -492,6 +606,7 @@ function toOptionalBool(raw: unknown): boolean | null {
 
 function toTwoWayBool(raw: unknown): boolean | null {
   if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
     if (raw === 2) return true;
     if (raw === 1) return false;
     return null;
@@ -499,7 +614,7 @@ function toTwoWayBool(raw: unknown): boolean | null {
   const asBool = toOptionalBool(raw);
   if (asBool !== null) return asBool;
   if (typeof raw === 'string') {
-    const norm = raw.trim().toLowerCase();
+    const norm = sanitizeString(raw, MAX_BOOL_STRING_LEN).trim().toLowerCase();
     if (
       norm === '2' ||
       norm.includes('2 chiều') ||
@@ -581,7 +696,9 @@ function stripPromoWords(value: string, includeApplianceNoise = true): string {
 
 function cleanSpecToken(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return stripPromoWords(raw.replace(/\s+/g, ' ').trim());
+  return stripPromoWords(
+    sanitizeString(raw, MAX_SPEC_TOKEN_LEN).replace(/\s+/g, ' ').trim()
+  );
 }
 
 function normalizeTvResolution(raw: unknown): string {
@@ -1147,14 +1264,17 @@ export function inferTvPanelTechFromModelCode(
   brand: string
 ): string {
   if (typeof code !== 'string') return '';
-  const trimmed = code.trim();
+  const trimmed = sanitizeString(code, MAX_TITLE_INPUT_LEN).trim();
   if (!trimmed) return '';
 
   if (/(?:^|[^A-Z])(?:\d{2,3})?QNED\d/i.test(trimmed)) return 'QNED';
   if (/(?:^|[^A-Z])OLED\d{2,3}[A-Z]/i.test(trimmed)) return 'OLED';
   if (/(?:^|[^A-Z])\d{2,3}NANO\d/i.test(trimmed)) return 'NanoCell';
 
-  const cleanBrand = brand.trim();
+  const cleanBrand =
+    typeof brand === 'string'
+      ? sanitizeString(brand, MAX_BRAND_INPUT_LEN).trim()
+      : '';
   const prefixMatch = /^Q[AN](\d{2,3})/i.exec(trimmed);
   const isSamsungOrQaQn =
     /^samsung$/i.test(cleanBrand) ||
@@ -1704,7 +1824,7 @@ function buildConsumerTechTitle(
   trailing: readonly string[]
 ): string {
   const parts: string[] = [];
-  const prefix = prefixes[locale];
+  const prefix = lookupOwn(prefixes, locale);
   if (prefix) parts.push(prefix);
   if (brand) parts.push(brand);
   if (model && model.toLowerCase() !== brand.toLowerCase()) {
@@ -1941,9 +2061,11 @@ function stripParentheticalClauses(text: string): string {
  * remain unchanged.
  */
 function compactHardwareToken(raw: string): string {
-  const withoutParens = stripParentheticalClauses(raw)
-    .replace(/\s+/g, ' ')
-    .trim();
+  const safe = sanitizeString(raw, MAX_HARDWARE_INPUT_LEN);
+  const withoutParens = sliceSafeUtf16(
+    stripParentheticalClauses(safe).replace(/\s+/g, ' ').trim(),
+    MAX_TITLE_INPUT_LEN
+  );
   if (!withoutParens) return '';
 
   const semiIdx = withoutParens.indexOf(';');
@@ -4902,11 +5024,8 @@ function withoutVietnamese(
   // parked as a private-use marker while the words are dropped.
   const units: string[] = [];
   rest = rest.replace(VI_COUNT_UNIT_RE, (_m, count: string, unit: string) => {
-    const label = ownProp(VI_COUNT_UNIT_LABELS, unit.toLowerCase());
-    const word =
-      typeof label === 'object' && label
-        ? ((label as Record<string, string>)[lang] ?? '')
-        : '';
+    const label = safeGetOwn(VI_COUNT_UNIT_LABELS, unit.toLowerCase());
+    const word = isPlainRecord(label) ? readOwnString(label, lang) : '';
     units.push(`${count} ${word}`.trim());
     return `\uE000${units.length - 1}\uE000`;
   });
@@ -4999,7 +5118,7 @@ export function formatProductDisplayTitle(
   );
   if (!categorySlug) return rawName;
 
-  const loc = toFormatLocale(locale);
+  const loc = safeLocale(locale);
   const brand = resolveBrand(product);
   const custom = readMergedCustomFields(product);
 
@@ -5094,9 +5213,33 @@ export function withFormattedDisplayName<T extends ProductDisplayTitleInput>(
 ): T {
   if (!isPlainRecord(product)) return product;
   const formatted = formatProductDisplayTitle(product, locale, options);
-  const currentName = ownProp(product, 'name');
+  const currentName = safeGetOwn(product, 'name');
   if (!formatted || formatted === currentName) return product;
-  return { ...product, name: formatted };
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(product);
+  } catch {
+    return product;
+  }
+  const copy = (proto === null ? Object.create(null) : {}) as T;
+  let keys: string[];
+  try {
+    keys = Object.keys(product);
+  } catch {
+    return product;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key) || key === 'name') continue;
+    try {
+      if (!Object.hasOwn(product, key)) continue;
+      setOwnProperty(copy, key, (product as Record<string, unknown>)[key]);
+    } catch {
+      // Ignore throwing getters on unrelated own properties.
+    }
+  }
+  setOwnProperty(copy, 'name', formatted);
+  return copy;
 }
 
 /**
@@ -5119,11 +5262,23 @@ export function buildLocalizedDisplayNames(
     categorySlugOverride
   );
   if (!categorySlug) return undefined;
-  return {
-    vi: formatProductDisplayTitle(product, 'vi', { categorySlug }),
-    en: formatProductDisplayTitle(product, 'en', { categorySlug }),
-    cs: formatProductDisplayTitle(product, 'cs', { categorySlug }),
-  };
+  const result = {} as Record<FormatLocale, string>;
+  setOwnProperty(
+    result,
+    'vi',
+    formatProductDisplayTitle(product, 'vi', { categorySlug })
+  );
+  setOwnProperty(
+    result,
+    'en',
+    formatProductDisplayTitle(product, 'en', { categorySlug })
+  );
+  setOwnProperty(
+    result,
+    'cs',
+    formatProductDisplayTitle(product, 'cs', { categorySlug })
+  );
+  return result;
 }
 
 /**
@@ -5137,9 +5292,13 @@ export function localizedDealProductName(
   locale?: string | null
 ): string {
   if (!isPlainRecord(deal)) return '';
-  const loc = toFormatLocale(locale);
+  const loc = safeLocale(locale);
   const displayNames = readOwnRecord(deal, 'displayNames');
-  const localized = displayNames ? ownProp(displayNames, loc) : undefined;
+  const localized = displayNames ? safeGetOwn(displayNames, loc) : undefined;
+  const safeLocalized =
+    typeof localized === 'string'
+      ? sanitizeString(localized, MAX_TITLE_INPUT_LEN)
+      : '';
   const fallback = readOwnString(deal, 'productName');
-  return (typeof localized === 'string' && localized) || fallback;
+  return safeLocalized || fallback;
 }

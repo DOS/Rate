@@ -5530,6 +5530,10 @@ function main(): void {
   console.log(
     '  ✅ [24/24] Rules ReDoS hardening parity and 50k linear-time checks (DOS/Rate#2570) verified'
   );
+  testRemainingRulesGuards();
+  console.log(
+    '  ✅ [25/25] Remaining rules hardening (rating-criteria, relation-types, product-points, spec-template) verified'
+  );
   console.log('🎉 All @repo/shared-data tests passed!');
 }
 
@@ -7191,6 +7195,388 @@ function testRulesRegexRedosHardening(): void {
     },
     N
   );
+}
+
+function testRemainingRulesGuards(): void {
+  const loneSurrogateRe =
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const { proxy: revokedObj, revoke: revokeObj } = Proxy.revocable({}, {});
+  revokeObj();
+  const { proxy: revokedArr, revoke: revokeArr } = Proxy.revocable(
+    [] as string[],
+    {}
+  );
+  revokeArr();
+  const { proxy: revokedDate, revoke: revokeDate } = Proxy.revocable(
+    new Date('2026-12-01T00:00:00Z'),
+    {}
+  );
+  revokeDate();
+
+  // 1. rating-criteria hardening
+  assert.equal(rules.isRatingCriterionKey('__proto__'), false);
+  assert.equal(rules.isRatingCriterionKey('constructor'), false);
+  assert.equal(rules.isRatingCriterionKey('prototype'), false);
+  assert.equal(rules.isRatingCriterionKey('a'.repeat(500)), false);
+  assert.equal(rules.isUseCasePresetId('__proto__'), false);
+  assert.equal(rules.isUseCasePresetId('a'.repeat(500)), false);
+
+  assert.equal(rules.getRatingCriterionLabel(revokedObj as never, 'en'), '');
+  assert.equal(rules.getRatingCriterionLabel(null as never, 'vi'), '');
+  assert.equal(rules.getRatingCriterionLabel(new Date() as never, 'en'), '');
+
+  // Surrogate pair preservation when slicing long labels and locales
+  const emoji = '\uD83D\uDE00';
+  const longLabelWithBoundaryPair = `${'a'.repeat(511)}${emoji}tail`;
+  const slicedLabel = rules.getRatingCriterionLabel(
+    { label: { vi: longLabelWithBoundaryPair, en: 'en', cs: 'cs' } },
+    'vi'
+  );
+  assert.equal(loneSurrogateRe.test(slicedLabel), false);
+  assert.equal(slicedLabel.length <= 512, true);
+
+  const longLocaleWithBoundaryPair = `${'x'.repeat(31)}${emoji}-VN`;
+  assert.equal(
+    rules.getRatingCriterionLabel(
+      { label: { vi: 'V', en: 'E', cs: 'C' } },
+      longLocaleWithBoundaryPair
+    ),
+    'E'
+  );
+
+  // Oversized category slug falls back safely without throwing
+  assert.equal(rules.hasRatingCriteria(`${' '.repeat(200)}smartphones`), false);
+  assert.equal(rules.getRatingCriteria(`${'a'.repeat(200)}`).length > 0, true);
+
+  // Throwing getters, revoked Proxies, and NaN/Infinity/-0 in rating-criteria
+  const throwingRatings: Record<string, unknown> = {};
+  Object.defineProperty(throwingRatings, 'value', {
+    enumerable: true,
+    get() {
+      throw new Error('boom');
+    },
+  });
+  Object.defineProperty(throwingRatings, '__proto__', {
+    enumerable: true,
+    get() {
+      throw new Error('unsafe boom');
+    },
+  });
+  const valIssues = rules.validateCriteriaRatings(
+    'smartphones',
+    throwingRatings as never
+  );
+  assert.equal(
+    valIssues.some((i) => i.kind === 'missing_required' && i.key === 'value'),
+    true
+  );
+  assert.equal(
+    valIssues.some((i) => i.kind === 'unknown_key' && i.key === '__proto__'),
+    true
+  );
+  assert.equal(
+    rules.weightedReviewStar('smartphones', revokedObj as never),
+    null
+  );
+  assert.equal(
+    rules.weightedReviewStar('smartphones', {
+      value: Number.NaN,
+      camera: Number.POSITIVE_INFINITY,
+      battery: -0,
+    }),
+    null
+  );
+  assert.deepEqual(
+    rules.mapLegacyCriteriaRatings('smartphones', revokedObj as never),
+    {}
+  );
+
+  // 2. relation-types hardening
+  assert.equal(rules.isRelationTypeCode('__proto__'), false);
+  assert.equal(rules.isRelationTypeCode('constructor'), false);
+  assert.equal(rules.isRelationTypeCode('a'.repeat(500)), false);
+  assert.equal(rules.getRelationTypeDefinition('a'.repeat(500)), null);
+  assert.equal(rules.getRelationTypeDefinition('developed_by\uD800'), null);
+  assert.equal(
+    rules.parseRelationFilterParamName('rel_developed_by\uD800'),
+    null
+  );
+  assert.equal(
+    rules.getRelationTypeLabel(
+      'unknown_rel',
+      'forward',
+      `${'x'.repeat(31)}${emoji}`,
+      revokedObj as never
+    ),
+    'unknown_rel'
+  );
+  const throwingFallback: Record<string, unknown> = {};
+  Object.defineProperty(throwingFallback, 'vi', {
+    enumerable: true,
+    get() {
+      throw new Error('fallback boom');
+    },
+  });
+  assert.equal(
+    rules.getRelationTypeLabel(
+      'custom_rel',
+      'forward',
+      'vi',
+      throwingFallback as never
+    ),
+    'custom_rel'
+  );
+
+  // 3. product-points hardening
+  const now = new Date('2026-12-01T00:00:00Z');
+  assert.equal(rules.decayedWeight(Number.NaN, now, now), 0);
+  assert.equal(rules.decayedWeight(Number.POSITIVE_INFINITY, now, now), 0);
+  assert.equal(rules.decayedWeight(-0, now, now), 0);
+  assert.equal(Object.is(rules.decayedWeight(-0, now, now), -0), false);
+  assert.equal(rules.decayedWeight(2, revokedDate as never, now), 0);
+  assert.equal(rules.decayedWeight(2, now, revokedDate as never), 0);
+
+  // Surrogate pair preservation when slicing pointTokens input
+  const longPointWithPair = `${'a'.repeat(1999)}${emoji} pin trâu`;
+  const tokens = rules.pointTokens(longPointWithPair);
+  for (const tok of tokens) {
+    assert.equal(loneSurrogateRe.test(tok), false);
+  }
+
+  // Deterministic Proxy hole-watch assertion for wordOverlap
+  const sparseWordsA = new Array<string>(1_000_000);
+  sparseWordsA[500_000] = 'pin';
+  sparseWordsA[500_001] = 'trâu';
+  let wordHoleReadsA = 0;
+  const sparseWordsProxyA = new Proxy(sparseWordsA, {
+    get(target, prop, receiver) {
+      if (
+        typeof prop === 'string' &&
+        /^(?:0|[1-9]\d*)$/.test(prop) &&
+        !Object.hasOwn(target, prop)
+      ) {
+        wordHoleReadsA += 1;
+        throw new Error(`Unexpected wordOverlap hole read at ${prop}`);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const overlap = rules.wordOverlap(sparseWordsProxyA, ['pin', 'trâu']);
+  assert.equal(overlap, 1);
+  assert.equal(wordHoleReadsA, 0);
+  assert.equal(rules.wordOverlap(revokedArr as never, ['pin']), 0);
+  assert.equal(Object.is(rules.wordOverlap([], []), -0), false);
+
+  // Hostile array lengths in wordOverlap never read holes or throw
+  for (const badLength of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    -0,
+    -5,
+    1.5,
+  ]) {
+    let badLenReads = 0;
+    const hostileLenProxy = new Proxy([] as string[], {
+      get(target, prop, receiver) {
+        if (prop === 'length') return badLength;
+        if (typeof prop === 'string' && /^(?:0|[1-9]\d*)$/.test(prop)) {
+          badLenReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const res = rules.wordOverlap(hostileLenProxy, ['pin']);
+    assert.equal(res, 0);
+    assert.equal(Object.is(res, -0), false);
+    assert.equal(badLenReads, 0);
+  }
+
+  // Deterministic Proxy hole-watch assertion for aggregateProductPoints
+  const sparseLines = new Array<rules.PointLine>(1_000_000);
+  sparseLines[400_000] = {
+    id: 'l1',
+    reviewId: 'r1',
+    writerId: 'u1',
+    kind: 'pro',
+    criterionKey: 'battery',
+    body: 'Pin trâu dùng cả ngày',
+    weight: 1,
+    isExpert: false,
+    writtenAt: '2026-11-20T00:00:00Z',
+  };
+  sparseLines[800_000] = {
+    id: 'l2',
+    reviewId: 'r2',
+    writerId: 'u2',
+    kind: 'pro',
+    criterionKey: 'battery',
+    body: 'Pin trâu dùng cả ngày',
+    weight: 1,
+    isExpert: false,
+    writtenAt: '2026-11-21T00:00:00Z',
+  };
+  let lineHoleReads = 0;
+  const sparseLinesProxy = new Proxy(sparseLines, {
+    get(target, prop, receiver) {
+      if (
+        typeof prop === 'string' &&
+        /^(?:0|[1-9]\d*)$/.test(prop) &&
+        !Object.hasOwn(target, prop)
+      ) {
+        lineHoleReads += 1;
+        throw new Error(
+          `Unexpected aggregateProductPoints hole read at ${prop}`
+        );
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const agg = rules.aggregateProductPoints(
+    'smartphones',
+    sparseLinesProxy,
+    now
+  );
+  assert.equal(lineHoleReads, 0);
+  assert.equal(agg.reviewCount, 2);
+  assert.equal(agg.summary.pros.length, 1);
+
+  // Revoked Proxies in aggregateProductPoints never throw
+  const aggRevokedLines = rules.aggregateProductPoints(
+    'smartphones',
+    revokedArr as never,
+    now,
+    revokedObj as never
+  );
+  assert.equal(aggRevokedLines.reviewCount, 0);
+  const aggRevokedDate = rules.aggregateProductPoints(
+    'smartphones',
+    [],
+    revokedDate as never
+  );
+  assert.equal(aggRevokedDate.reviewCount, 0);
+
+  // 4. spec-template hardening
+  assert.equal(rules.getCategorySpecTemplate('a'.repeat(500)).has5g, true);
+  assert.equal(
+    rules.specFieldApplies(revokedObj as never, 'display', 'size'),
+    false
+  );
+  assert.equal(
+    rules.specFieldApplies(
+      rules.getCategorySpecTemplate('smartphones'),
+      'a'.repeat(500) as never,
+      'size'
+    ),
+    false
+  );
+
+  // Deterministic Proxy hole-watch assertion for specFieldApplies
+  const sparseGroups = new Array<string>(1_000_000);
+  sparseGroups[750_000] = 'display';
+  let groupHoleReads = 0;
+  const sparseGroupsProxy = new Proxy(sparseGroups, {
+    get(target, prop, receiver) {
+      if (
+        typeof prop === 'string' &&
+        /^(?:0|[1-9]\d*)$/.test(prop) &&
+        !Object.hasOwn(target, prop)
+      ) {
+        groupHoleReads += 1;
+        throw new Error(`Unexpected specFieldApplies hole read at ${prop}`);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const sparseHidden = new Array<string>(1_000_000);
+  sparseHidden[250_000] = 'protection';
+  let hiddenHoleReads = 0;
+  const sparseHiddenProxy = new Proxy(sparseHidden, {
+    get(target, prop, receiver) {
+      if (
+        typeof prop === 'string' &&
+        /^(?:0|[1-9]\d*)$/.test(prop) &&
+        !Object.hasOwn(target, prop)
+      ) {
+        hiddenHoleReads += 1;
+        throw new Error(`Unexpected hiddenFields hole read at ${prop}`);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const customTemplate = {
+    groups: sparseGroupsProxy,
+    hiddenFields: { display: sparseHiddenProxy },
+    displayHiddenFields: {},
+    keySpecs: [],
+    ram: false,
+    storage: false,
+    screen: true,
+    has5g: false,
+  } as unknown as rules.CategorySpecTemplate;
+  assert.equal(rules.specFieldApplies(customTemplate, 'display', 'size'), true);
+  assert.equal(
+    rules.specFieldApplies(customTemplate, 'display', 'protection'),
+    false
+  );
+  assert.equal(groupHoleReads, 0);
+  assert.equal(hiddenHoleReads, 0);
+
+  // Revoked Proxy & NaN/Infinity/-0 in applyCategorySpecTemplate
+  assert.equal(
+    rules.applyCategorySpecTemplate('smartwatches', revokedObj as never),
+    revokedObj as never
+  );
+  const watchNorm = rules.applyCategorySpecTemplate('smartwatches', {
+    ram_gb: Number.NaN,
+    storage_gb: Number.POSITIVE_INFINITY,
+    screen_size_inch: -0,
+    has_5g: true,
+  });
+  assert.equal(watchNorm.ram_gb, null);
+  assert.equal(watchNorm.storage_gb, null);
+  assert.equal(watchNorm.screen_size_inch, 0);
+  assert.equal(Object.is(watchNorm.screen_size_inch, -0), false);
+  assert.equal(watchNorm.has_5g, false);
+
+  // 5. Object.prototype pollution resilience across all four modules
+  const objProto = Object.prototype as Record<string, unknown>;
+  const pollutedKeys = ['value', 'vi', 'en', 'hideAiLines', 'forStorage'];
+  try {
+    objProto.value = 5;
+    objProto.vi = 'POLLUTED_VI';
+    objProto.en = 'POLLUTED_EN';
+    objProto.hideAiLines = true;
+    objProto.forStorage = true;
+    const zeroDesc = Object.create(null) as PropertyDescriptor;
+    zeroDesc.configurable = true;
+    zeroDesc.set = () => {
+      throw new Error('Object.prototype[0] setter invoked');
+    };
+    Object.defineProperty(objProto, '0', zeroDesc);
+
+    assert.equal(rules.weightedReviewStar('smartphones', {}), null);
+    assert.equal(
+      rules.getRatingCriterionLabel({ label: {} as never }, 'vi'),
+      ''
+    );
+    assert.equal(
+      rules.getRelationTypeLabel('unknown_rel', 'forward', 'vi', {}),
+      'unknown_rel'
+    );
+    assert.deepEqual(rules.pointTokens('Pin rất trâu'), ['pin', 'trâu']);
+    const pollutedWatch = rules.applyCategorySpecTemplate(
+      'smartwatches',
+      { has_5g: true },
+      {}
+    );
+    assert.equal(pollutedWatch.has_5g, false);
+  } finally {
+    for (const k of pollutedKeys) {
+      delete objProto[k];
+    }
+    delete objProto['0'];
+  }
 }
 
 main();
