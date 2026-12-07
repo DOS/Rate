@@ -32,15 +32,230 @@ export const MAX_WATCHLIST_ITEMS = 50;
 export const MIN_WATCHLIST_TARGET_PRICE = 10_000;
 export const MIN_WATCHLIST_TARGET_PRICE_PCT = 0.01;
 
+const WATCHLIST_CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const RESERVED_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'object.prototype',
+]);
+const WATCHLIST_CATEGORY_PATH_RE = new RegExp(
+  `^\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})(?:\\/|$)`
+);
+
+const MAX_RAW_TEXT_LEN = 16_384;
+const MAX_RAW_NUMBER_LEN = 64;
+const MAX_CATEGORY_PATH_LEN = 256;
+const MAX_THUMBNAIL_LEN = 2_048;
+const MAX_ADDED_AT_LEN = 64;
+const MAX_STORAGE_BYTES = 262_144;
+const MAX_JSON_DEPTH = 32;
+const MAX_INSPECTED_ITEMS = 1_000;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  if (RESERVED_KEYS.has(key.toLowerCase())) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function sliceUtf16Safe(value: string, maxLen: number): string {
+  if (typeof maxLen !== 'number' || !Number.isFinite(maxLen) || maxLen <= 0) {
+    return '';
+  }
+  const limit = Math.min(Math.floor(maxLen), MAX_RAW_TEXT_LEN);
+  if (value.length <= limit) return value;
+  let end = limit;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return end > 0 ? value.slice(0, end) : '';
+}
+
+function parseSafeFiniteNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : Number.NaN;
+  }
+  if (typeof value === 'string') {
+    if (
+      value.length > MAX_RAW_NUMBER_LEN ||
+      HAS_CONTROL_CHAR_RE.test(value) ||
+      HAS_LONE_SURROGATE_RE.test(value)
+    ) {
+      return Number.NaN;
+    }
+    const cleaned = value.trim();
+    if (!cleaned || RADIX_PREFIX_RE.test(cleaned)) {
+      return Number.NaN;
+    }
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? normalizeZero(num) : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+function safeCurrencyInput(currency: unknown): string | undefined {
+  if (
+    typeof currency !== 'string' ||
+    currency.length > 32 ||
+    HAS_LONE_SURROGATE_RE.test(currency)
+  ) {
+    return undefined;
+  }
+  const cleaned = currency.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim();
+  return cleaned || undefined;
+}
+
+function isSafeJsonDepth(raw: string, maxDepth: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (code === 0x5c) {
+        escaped = true;
+      } else if (code === 0x22) {
+        inString = false;
+      }
+      continue;
+    }
+    if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x5b || code === 0x7b) {
+      depth += 1;
+      if (depth > maxDepth) return false;
+    } else if (code === 0x5d || code === 0x7d) {
+      depth = depth > 0 ? depth - 1 : 0;
+    }
+  }
+  return true;
+}
+
+function parseSafeJsonArray(raw: unknown): readonly unknown[] | null {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_STORAGE_BYTES
+  ) {
+    return null;
+  }
+  if (!isSafeJsonDepth(raw, MAX_JSON_DEPTH)) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw, (key, value) => {
+      if (
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype' ||
+        key === 'Object.prototype'
+      ) {
+        return undefined;
+      }
+      return value;
+    });
+    return safeIsArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function iterateOwnArrayEntries(
+  items: readonly unknown[],
+  maxVisited: number,
+  visitor: (entry: unknown) => boolean | void
+): void {
+  let len = 0;
+  try {
+    const rawLen = items.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen <= 0
+    ) {
+      return;
+    }
+    len = rawLen;
+  } catch {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(items);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+    visited += 1;
+    if (visited > maxVisited) break;
+    let entry: unknown;
+    try {
+      entry = items[idx];
+    } catch {
+      continue;
+    }
+    if (visitor(entry) === false) break;
+  }
+}
+
 export function sanitizeWatchlistPrice(
   value: unknown,
   currency?: string | null
 ): number {
-  const num = Number(value);
+  const num = parseSafeFiniteNumber(value);
   if (!Number.isFinite(num) || num < 0 || num > MAX_VALID_VND_PRICE) {
     return 0;
   }
-  return sanitizeCurrencyPriceValue(num, currency);
+  return normalizeZero(
+    sanitizeCurrencyPriceValue(num, safeCurrencyInput(currency))
+  );
 }
 
 /**
@@ -53,11 +268,11 @@ export function computeWatchlistTargetPrice(
   discountPct = 5,
   currency?: string | null
 ): number {
-  const resolvedCurrency = normalizePriceCurrency(currency);
+  const resolvedCurrency = normalizePriceCurrency(safeCurrencyInput(currency));
   const safeBase = sanitizeWatchlistPrice(basePrice, resolvedCurrency);
   if (resolvedCurrency === 'PCT') {
     if (safeBase <= 0) return 1;
-    const rawPct = Number(discountPct);
+    const rawPct = parseSafeFiniteNumber(discountPct);
     const safePct = Number.isFinite(rawPct)
       ? Math.max(1, Math.min(90, rawPct))
       : 5;
@@ -66,13 +281,15 @@ export function computeWatchlistTargetPrice(
       safeBase > 0.05 && discounted >= safeBase
         ? Math.round((safeBase - 0.05) * 100) / 100
         : discounted;
-    return Math.max(
-      MIN_WATCHLIST_TARGET_PRICE_PCT,
-      Math.min(MAX_VALID_VND_PRICE, capped)
+    return normalizeZero(
+      Math.max(
+        MIN_WATCHLIST_TARGET_PRICE_PCT,
+        Math.min(MAX_VALID_VND_PRICE, capped)
+      )
     );
   }
   if (safeBase <= 0) return 10_000_000;
-  const rawPct = Number(discountPct);
+  const rawPct = parseSafeFiniteNumber(discountPct);
   const safePct = Number.isFinite(rawPct)
     ? Math.max(1, Math.min(90, rawPct))
     : 5;
@@ -82,9 +299,8 @@ export function computeWatchlistTargetPrice(
   if (safeBase > step && rounded >= safeBase) {
     rounded = safeBase - step;
   }
-  return Math.max(
-    MIN_WATCHLIST_TARGET_PRICE,
-    Math.min(MAX_VALID_VND_PRICE, rounded)
+  return normalizeZero(
+    Math.max(MIN_WATCHLIST_TARGET_PRICE, Math.min(MAX_VALID_VND_PRICE, rounded))
   );
 }
 
@@ -97,23 +313,27 @@ export function sanitizeWatchlistTargetPrice(
   fallbackBasePrice?: unknown,
   currency?: string | null
 ): number {
-  const resolvedCurrency = normalizePriceCurrency(currency);
-  const num = Number(customTarget);
+  const resolvedCurrency = normalizePriceCurrency(safeCurrencyInput(currency));
+  const num = parseSafeFiniteNumber(customTarget);
   if (!Number.isFinite(num) || num <= 0) {
     return computeWatchlistTargetPrice(fallbackBasePrice, 5, resolvedCurrency);
   }
   if (resolvedCurrency === 'PCT') {
-    return Math.max(
-      MIN_WATCHLIST_TARGET_PRICE_PCT,
-      Math.min(
-        MAX_VALID_VND_PRICE,
-        sanitizeCurrencyPriceValue(num, resolvedCurrency)
+    return normalizeZero(
+      Math.max(
+        MIN_WATCHLIST_TARGET_PRICE_PCT,
+        Math.min(
+          MAX_VALID_VND_PRICE,
+          sanitizeCurrencyPriceValue(num, resolvedCurrency)
+        )
       )
     );
   }
-  return Math.max(
-    MIN_WATCHLIST_TARGET_PRICE,
-    Math.min(MAX_VALID_VND_PRICE, Math.round(num))
+  return normalizeZero(
+    Math.max(
+      MIN_WATCHLIST_TARGET_PRICE,
+      Math.min(MAX_VALID_VND_PRICE, Math.round(num))
+    )
   );
 }
 
@@ -123,28 +343,33 @@ export function formatWatchlistPrice(
   locale?: string | null,
   categorySlug?: string | null
 ): string {
-  const resolvedCurrency = normalizePriceCurrency(currency);
+  const resolvedCurrency = normalizePriceCurrency(safeCurrencyInput(currency));
   const safe = sanitizeWatchlistPrice(value, resolvedCurrency);
-  return formatListingPrice(safe, resolvedCurrency, locale, { categorySlug });
-}
-
-const WATCHLIST_CONTROL_CHAR_RE = /\p{Cc}+/gu;
-const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const WATCHLIST_CATEGORY_PATH_RE = new RegExp(
-  `^\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})(?:\\/|$)`
-);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  const safeLocale =
+    typeof locale === 'string' &&
+    locale.length <= 64 &&
+    !HAS_LONE_SURROGATE_RE.test(locale)
+      ? locale.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim() || undefined
+      : undefined;
+  const safeCategorySlug =
+    typeof categorySlug === 'string' &&
+    categorySlug.length <= 128 &&
+    !HAS_LONE_SURROGATE_RE.test(categorySlug)
+      ? categorySlug.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim() || undefined
+      : undefined;
+  return formatListingPrice(safe, resolvedCurrency, safeLocale, {
+    categorySlug: safeCategorySlug,
+  });
 }
 
 function sanitizeWatchlistText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
-  return raw.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim().slice(0, maxLen);
+  const bounded =
+    raw.length > MAX_RAW_TEXT_LEN ? raw.slice(0, MAX_RAW_TEXT_LEN) : raw;
+  const cleaned = sanitizeLoneSurrogates(bounded)
+    .replace(WATCHLIST_CONTROL_CHAR_RE, '')
+    .trim();
+  return sliceUtf16Safe(cleaned, maxLen);
 }
 
 export function sanitizeWatchlistSlug(raw: unknown): string {
@@ -165,26 +390,63 @@ export function resolveWatchlistItemCurrentPrices(
     readonly metadata?: unknown;
   } | null
 ): { currentMin: number; currentMax: number } {
-  const itemCurrency =
-    item.currency ??
-    resolveListingPriceCurrency({
-      master: liveProd ?? undefined,
-      categorySlug: item.categoryPath?.replace(/^\/+/, ''),
-    });
+  const safeItem = isPlainObject(item) ? item : null;
+  const safeDeal = isPlainObject(liveDeal) ? liveDeal : null;
+  const safeProd = isPlainObject(liveProd) ? liveProd : null;
+
+  const rawCurrency = safeItem ? ownProp(safeItem, 'currency') : undefined;
+  const rawCategoryPath = safeItem
+    ? ownProp(safeItem, 'categoryPath')
+    : undefined;
+  const cleanCategorySlug =
+    typeof rawCategoryPath === 'string' &&
+    rawCategoryPath.length <= MAX_CATEGORY_PATH_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawCategoryPath)
+      ? rawCategoryPath
+          .replace(WATCHLIST_CONTROL_CHAR_RE, '')
+          .replace(/^\/+/, '')
+      : undefined;
+
+  let itemCurrency: 'VND' | 'PCT';
+  if (rawCurrency === 'VND' || rawCurrency === 'PCT') {
+    itemCurrency = rawCurrency;
+  } else {
+    const safeMetadata = safeProd ? ownProp(safeProd, 'metadata') : undefined;
+    try {
+      itemCurrency = resolveListingPriceCurrency({
+        master: safeProd
+          ? { metadata: isPlainObject(safeMetadata) ? safeMetadata : undefined }
+          : undefined,
+        categorySlug: cleanCategorySlug,
+      });
+    } catch {
+      itemCurrency = 'VND';
+    }
+  }
+
   const dealMin = sanitizeWatchlistPrice(
-    liveDeal?.current_min_price,
+    safeDeal ? ownProp(safeDeal, 'current_min_price') : undefined,
     itemCurrency
   );
-  const prodMin = sanitizeWatchlistPrice(liveProd?.min_price, itemCurrency);
-  const fallbackMin = sanitizeWatchlistPrice(item.priceWhenAdded, itemCurrency);
+  const prodMin = sanitizeWatchlistPrice(
+    safeProd ? ownProp(safeProd, 'min_price') : undefined,
+    itemCurrency
+  );
+  const fallbackMin = sanitizeWatchlistPrice(
+    safeItem ? ownProp(safeItem, 'priceWhenAdded') : undefined,
+    itemCurrency
+  );
   const currentMin =
     dealMin > 0 ? dealMin : prodMin > 0 ? prodMin : fallbackMin;
 
   const dealMax = sanitizeWatchlistPrice(
-    liveDeal?.current_max_price,
+    safeDeal ? ownProp(safeDeal, 'current_max_price') : undefined,
     itemCurrency
   );
-  const prodMax = sanitizeWatchlistPrice(liveProd?.max_price, itemCurrency);
+  const prodMax = sanitizeWatchlistPrice(
+    safeProd ? ownProp(safeProd, 'max_price') : undefined,
+    itemCurrency
+  );
   const rawMax = dealMax > 0 ? dealMax : prodMax > 0 ? prodMax : currentMin;
   const currentMax = Math.max(currentMin, rawMax);
 
@@ -192,15 +454,35 @@ export function resolveWatchlistItemCurrentPrices(
 }
 
 export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
-  const safeItem: Partial<WatchlistItem> = isPlainObject(item)
-    ? (item as Partial<WatchlistItem>)
-    : {};
-  const cleanSlug = sanitizeWatchlistSlug(safeItem.slug);
-  const cleanName = sanitizeWatchlistText(safeItem.name, 300);
-  const cleanBrand = sanitizeWatchlistText(safeItem.brand, 128);
+  const safeRecord = isPlainObject(item) ? item : null;
+  const rawSlug = safeRecord ? ownProp(safeRecord, 'slug') : undefined;
+  const rawName = safeRecord ? ownProp(safeRecord, 'name') : undefined;
+  const rawBrand = safeRecord ? ownProp(safeRecord, 'brand') : undefined;
+  const rawCategoryPath = safeRecord
+    ? ownProp(safeRecord, 'categoryPath')
+    : undefined;
+  const rawCurrency = safeRecord ? ownProp(safeRecord, 'currency') : undefined;
+  const rawPriceWhenAdded = safeRecord
+    ? ownProp(safeRecord, 'priceWhenAdded')
+    : undefined;
+  const rawTargetPrice = safeRecord
+    ? ownProp(safeRecord, 'targetPrice')
+    : undefined;
+  const rawThumbnail = safeRecord
+    ? ownProp(safeRecord, 'thumbnail')
+    : undefined;
+  const rawAddedAt = safeRecord ? ownProp(safeRecord, 'addedAt') : undefined;
+
+  const cleanSlug = sanitizeWatchlistSlug(rawSlug);
+  const cleanName = sanitizeWatchlistText(rawName, 300);
+  const cleanBrand = sanitizeWatchlistText(rawBrand, 128);
   const pathMatch =
-    typeof safeItem.categoryPath === 'string'
-      ? WATCHLIST_CATEGORY_PATH_RE.exec(safeItem.categoryPath.trim())
+    typeof rawCategoryPath === 'string' &&
+    rawCategoryPath.length <= MAX_CATEGORY_PATH_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawCategoryPath)
+      ? WATCHLIST_CATEGORY_PATH_RE.exec(
+          rawCategoryPath.replace(WATCHLIST_CONTROL_CHAR_RE, '').trim()
+        )
       : null;
   const catSlug = getMasterProductCategorySlug({
     slug: cleanSlug,
@@ -208,17 +490,22 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
     metadata: pathMatch ? { category_slug: pathMatch[1] } : undefined,
   });
   const currency: 'VND' | 'PCT' =
-    safeItem.currency === 'PCT' || catSlug === 'bank-savings' ? 'PCT' : 'VND';
-  const priceWhenAdded = sanitizeWatchlistPrice(
-    safeItem.priceWhenAdded,
-    currency
-  );
-  const targetPrice = sanitizeWatchlistPrice(safeItem.targetPrice, currency);
+    rawCurrency === 'PCT' || catSlug === 'bank-savings' ? 'PCT' : 'VND';
+  const priceWhenAdded = sanitizeWatchlistPrice(rawPriceWhenAdded, currency);
+  const targetPrice = sanitizeWatchlistPrice(rawTargetPrice, currency);
   const safeThumbnail =
-    typeof safeItem.thumbnail === 'string' ? safeItem.thumbnail : null;
+    typeof rawThumbnail === 'string' &&
+    rawThumbnail.length <= MAX_THUMBNAIL_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawThumbnail) &&
+    !HAS_CONTROL_CHAR_RE.test(rawThumbnail)
+      ? rawThumbnail
+      : null;
   const parsedAddedAt =
-    typeof safeItem.addedAt === 'string'
-      ? Date.parse(safeItem.addedAt)
+    typeof rawAddedAt === 'string' &&
+    rawAddedAt.length <= MAX_ADDED_AT_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawAddedAt) &&
+    !HAS_CONTROL_CHAR_RE.test(rawAddedAt)
+      ? Date.parse(rawAddedAt)
       : Number.NaN;
   const safeAddedAt = Number.isFinite(parsedAddedAt)
     ? new Date(parsedAddedAt).toISOString()
@@ -242,31 +529,32 @@ export function getWatchlist(): WatchlistItem[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    const parsed = parseSafeJsonArray(raw);
+    if (!parsed) return [];
     const deduped: WatchlistItem[] = [];
     const seen = new Set<string>();
-    for (const item of parsed) {
+    iterateOwnArrayEntries(parsed, MAX_INSPECTED_ITEMS, (item) => {
+      if (!isPlainObject(item)) return;
+      const rawSlug = ownProp(item, 'slug');
+      const rawName = ownProp(item, 'name');
       if (
-        !isPlainObject(item) ||
-        typeof item.slug !== 'string' ||
-        !item.slug.trim() ||
-        typeof item.name !== 'string' ||
-        !item.name.trim()
+        typeof rawSlug !== 'string' ||
+        !rawSlug.trim() ||
+        typeof rawName !== 'string' ||
+        !rawName.trim()
       ) {
-        continue;
+        return;
       }
       const normalized = normalizeWatchlistItem(
         item as unknown as WatchlistItem
       );
       if (!normalized.slug || !normalized.name || seen.has(normalized.slug)) {
-        continue;
+        return;
       }
       seen.add(normalized.slug);
       deduped.push(normalized);
-      if (deduped.length >= MAX_WATCHLIST_ITEMS) break;
-    }
+      if (deduped.length >= MAX_WATCHLIST_ITEMS) return false;
+    });
     return deduped;
   } catch {
     return [];
@@ -280,9 +568,13 @@ function saveWatchlist(items: WatchlistItem[]) {
       STORAGE_KEY,
       JSON.stringify(items.slice(0, MAX_WATCHLIST_ITEMS))
     );
+  } catch {
+    // Ignore private mode storage quota or security errors
+  }
+  try {
     window.dispatchEvent(new CustomEvent(EVENT_NAME));
   } catch {
-    // Ignore private mode storage quota errors
+    // Ignore dispatch errors in restricted environments
   }
 }
 
@@ -294,7 +586,7 @@ export function upsertWatchlistItem(item: WatchlistItem): WatchlistItem[] {
   const next = (
     idx >= 0
       ? current.map((x, i) => (i === idx ? normalized : x))
-      : [normalized, ...current]
+      : [normalized].concat(current)
   ).slice(0, MAX_WATCHLIST_ITEMS);
   saveWatchlist(next);
   return next;
@@ -309,12 +601,22 @@ export function removeWatchlistItem(slug: string): WatchlistItem[] {
 }
 
 export function subscribeWatchlist(callback: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
+  if (typeof window === 'undefined' || typeof callback !== 'function') {
+    return () => {};
+  }
   const handler = () => callback();
-  window.addEventListener(EVENT_NAME, handler);
-  window.addEventListener('storage', handler);
+  try {
+    window.addEventListener(EVENT_NAME, handler);
+    window.addEventListener('storage', handler);
+  } catch {
+    return () => {};
+  }
   return () => {
-    window.removeEventListener(EVENT_NAME, handler);
-    window.removeEventListener('storage', handler);
+    try {
+      window.removeEventListener(EVENT_NAME, handler);
+      window.removeEventListener('storage', handler);
+    } catch {
+      // Ignore cleanup errors
+    }
   };
 }
