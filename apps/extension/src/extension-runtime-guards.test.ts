@@ -1947,7 +1947,23 @@ async function testServiceWorkerGuards(): Promise<void> {
     assert.equal(throwingItemsResp.ok, true);
     assert.deepEqual(throwingItemsResp.warnings, []);
 
-    // 9. 429 with throwing headers.get still engages cooldown cleanly
+    // 9. Throwing or non-function sendResponse never crashes onMessage
+    assert.equal(
+      onMessage({ type: 'RATE_OPEN_SIDE_PANEL' }, validContentSender, (() => {
+        throw new Error('channel closed');
+      }) as unknown as (res: unknown) => void),
+      false
+    );
+    assert.equal(
+      onMessage(
+        { type: 'RATE_OPEN_SIDE_PANEL' },
+        validContentSender,
+        null as unknown as (res: unknown) => void
+      ),
+      false
+    );
+
+    // 10. 429 with throwing headers.get still engages cooldown cleanly
     fetchMode = '429_throwing';
     const rateLimitedRes = await dispatch(
       { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'iPhone 16 Pro' },
@@ -2230,6 +2246,14 @@ async function testContentScriptGuards(): Promise<void> {
     assert.equal(LONE_SURROGATE_RE.test(allText), false);
     assert.equal(/\p{Cc}/u.test(allText.replace(/\n/g, '')), false);
     assert.equal(allText.includes('-0'), false);
+    assert.equal(allText.includes('Markup Trap Item'), true);
+    const guardItems: FakeElement[] = [];
+    const collectGuardItems = (node: FakeElement) => {
+      if (node.className === 'guard-item') guardItems.push(node);
+      for (const child of node.children) collectGuardItems(child);
+    };
+    collectGuardItems(guardHost.shadowRoot);
+    assert.equal(guardItems.length, 2);
     assert.equal(links.length, 2);
     for (const link of links) {
       const parsed = new URL(link);

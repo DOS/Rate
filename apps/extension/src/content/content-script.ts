@@ -856,13 +856,21 @@ function clearShadowChildren(shadow: ShadowRoot): void {
   }
 }
 
+const MAX_CHECKOUT_WARNING_SCAN = 64;
+
 function collectSafeCheckoutWarnings(
   warnings: unknown
 ): Record<string, unknown>[] {
   const safeWarnings: Record<string, unknown>[] = [];
-  forEachOwnArrayItem(warnings, MAX_CHECKOUT_WARNINGS, (entry) => {
-    if (isPlainRecord(entry)) {
-      safeWarnings.push(entry);
+  forEachOwnArrayItem(warnings, MAX_CHECKOUT_WARNING_SCAN, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const reason = safeGetOwn(entry, 'reason');
+    if (reason !== 'cheaper_official' && reason !== 'markup_trap') {
+      return;
+    }
+    safeWarnings.push(entry);
+    if (safeWarnings.length >= MAX_CHECKOUT_WARNINGS) {
+      return false;
     }
   });
   return safeWarnings;

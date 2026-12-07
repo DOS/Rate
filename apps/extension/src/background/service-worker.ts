@@ -975,7 +975,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
     if (msgType === 'RATE_OPEN_SIDE_PANEL') {
       const senderCheck = validateContentScriptSender(sender);
       if (!senderCheck.ok) {
-        sendResponse({ ok: false, error: senderCheck.error });
+        reply({ ok: false, error: senderCheck.error });
         return false;
       }
       const senderTab = safeGetOwn(sender, 'tab');
@@ -996,14 +996,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       } catch {
         // Ignore synchronous errors if sidePanel API is unavailable
       }
-      sendResponse({ ok: true });
+      reply({ ok: true });
       return false;
     }
 
     if (msgType === 'RATE_PRODUCT_CLEARED') {
       const senderCheck = validateContentScriptSender(sender);
       if (!senderCheck.ok) {
-        sendResponse({ ok: false, error: senderCheck.error });
+        reply({ ok: false, error: senderCheck.error });
         return false;
       }
       const clearId = ++detectRequestCounter;
@@ -1027,7 +1027,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         try {
           await updateActionBadge(tabId, null, isLatestClear);
           if (!isLatestClear()) {
-            sendResponse({ ok: true, stale: true });
+            reply({ ok: true, stale: true });
             return;
           }
           const readKeys = tabId
@@ -1039,7 +1039,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             ? rawSessionData
             : null;
           if (!isLatestClear()) {
-            sendResponse({ ok: true, stale: true });
+            reply({ ok: true, stale: true });
             return;
           }
           const rawTabEntry = tabId
@@ -1094,7 +1094,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             if (ownsCurrentLatest && currentLookupLatest === undefined) {
               await sessionStorage.set({ lookup_tab_latest: null });
               if (!isLatestClear()) {
-                sendResponse({ ok: true, stale: true });
+                reply({ ok: true, stale: true });
                 return;
               }
             }
@@ -1113,7 +1113,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             if (ownsCurrentLatest && currentLookupLatest === null) {
               await sessionStorage.set({ lookup_tab_latest: false });
               if (!isLatestClear()) {
-                sendResponse({ ok: true, stale: true });
+                reply({ ok: true, stale: true });
                 return;
               }
             }
@@ -1133,7 +1133,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               await sessionStorage.set(nullPayload);
             }
           }
-          sendResponse({ ok: true });
+          reply({ ok: true });
         } catch (err) {
           reply({
             ok: false,
@@ -1151,7 +1151,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         rawSignal: rawMsgSignal,
       });
       if (!senderCheck.ok) {
-        sendResponse({ ok: false, error: senderCheck.error });
+        reply({ ok: false, error: senderCheck.error });
         return false;
       }
       const requestId = ++detectRequestCounter;
@@ -1218,12 +1218,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           // A failed lookup clears the previous product's badge (#1300).
           const lookup = outcome.ok ? outcome.data : null;
           if (!isLatest()) {
-            sendResponse({ ok: outcome.ok, data: lookup, stale: true });
+            reply({ ok: outcome.ok, data: lookup, stale: true });
             return;
           }
           await updateActionBadge(tabId, lookup, isLatest);
           if (!isLatest()) {
-            sendResponse({ ok: outcome.ok, data: lookup, stale: true });
+            reply({ ok: outcome.ok, data: lookup, stale: true });
             return;
           }
           // Always persist or clear `lookup_tab_<id>` (and `lookup_tab_latest`
@@ -1241,11 +1241,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             await chrome.storage.session.set(lookupPayload);
           }
           if (!isLatest()) {
-            sendResponse({ ok: outcome.ok, data: lookup, stale: true });
+            reply({ ok: outcome.ok, data: lookup, stale: true });
             return;
           }
           if (!outcome.ok) {
-            sendResponse({
+            reply({
               ok: false,
               status: outcome.status,
               retryAfterSeconds: outcome.retryAfterSeconds,
@@ -1254,7 +1254,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             return;
           }
 
-          sendResponse({ ok: true, data: lookup });
+          reply({ ok: true, data: lookup });
         } catch (err) {
           if (isLatest()) {
             await updateActionBadge(tabId, null, isLatest);
@@ -1287,7 +1287,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
     if (msgType === 'RATE_SIDEPANEL_FETCH_FULL') {
       if (!isPrivilegedExtensionSender(sender)) {
-        sendResponse({
+        reply({
           ok: false,
           error:
             'Full lookup can only be requested from the Rate extension sidepanel',
@@ -1345,7 +1345,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           const settings = await getSettings();
 
           if (!baseSignal) {
-            sendResponse({
+            reply({
               ok: true,
               settings,
               signal: null,
@@ -1424,7 +1424,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             settings.apiBaseUrl === pendingQuickQueryReceipt.apiBaseUrl
           ) {
             if (!isCurrentFallbackLookup()) {
-              sendResponse({
+              reply({
                 ok: true,
                 settings,
                 signal: effectiveSignal,
@@ -1435,7 +1435,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             }
             const receipt = pendingQuickQueryReceipt;
             pendingQuickQueryReceipt = null;
-            sendResponse({
+            reply({
               ok: true,
               settings,
               signal: effectiveSignal,
@@ -1465,7 +1465,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           const stale = isActiveTabPageSignal
             ? !isCurrentTabLookup()
             : !isCurrentFallbackLookup();
-          sendResponse(
+          reply(
             outcome.ok
               ? {
                   ok: true,
@@ -1496,7 +1496,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
     if (msgType === 'RATE_SIDEPANEL_QUICK_QUERY') {
       if (!isPrivilegedExtensionSender(sender)) {
-        sendResponse({
+        reply({
           ok: false,
           error:
             'Quick query can only be requested from the Rate extension sidepanel',
@@ -1515,7 +1515,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           );
           const settings = await getSettings();
           if (!rawQuery) {
-            sendResponse({
+            reply({
               ok: false,
               error: t('quickQueryEmpty'),
             });
@@ -1573,7 +1573,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           if (!outcome.ok) {
             // The panel tells a rate limit, a server error and a network
             // error apart (DOS/Rate#1300).
-            sendResponse({
+            reply({
               ok: false,
               status: outcome.status,
               retryAfterSeconds: outcome.retryAfterSeconds,
@@ -1613,7 +1613,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             await chrome.storage.session.set(quickPayload);
           }
 
-          sendResponse({
+          reply({
             ok: true,
             settings,
             signal: syntheticSignal,
@@ -1634,7 +1634,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       // The install consent page may set the opt-in and nothing else.
       const fromOnboarding = isOnboardingSender(sender);
       if (!fromOnboarding && !isPrivilegedExtensionSender(sender)) {
-        sendResponse({
+        reply({
           ok: false,
           error:
             'Settings can only be updated from the Rate extension sidepanel',
@@ -1697,7 +1697,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             void observationClient.syncServer(nextSettings.apiBaseUrl);
           }
           const updated = await getSettings();
-          sendResponse({ ok: true, settings: updated });
+          reply({ ok: true, settings: updated });
         } catch (err) {
           reply({
             ok: false,
@@ -1715,7 +1715,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
     if (msgType === 'RATE_CHECKOUT_GUARD_LOOKUP') {
       const senderCheck = validateContentScriptSender(sender);
       if (!senderCheck.ok) {
-        sendResponse({ ok: false, error: senderCheck.error });
+        reply({ ok: false, error: senderCheck.error });
         return false;
       }
       const rawMsgPageUrl = safeGetOwn(message, 'pageUrl');
@@ -1723,7 +1723,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         typeof rawMsgPageUrl === 'string' ? rawMsgPageUrl.trim() : '';
       const pagePlatform = detectCheckoutPlatform(rawPageUrl);
       if (!pagePlatform) {
-        sendResponse({
+        reply({
           ok: false,
           error: 'Page URL is not an allowed cart or checkout route',
         });
@@ -1739,7 +1739,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             ? rawSenderTabUrl.trim()
             : '';
       if (!senderUrlCandidate) {
-        sendResponse({
+        reply({
           ok: false,
           error: 'Sender URL is required for checkout lookup',
         });
@@ -1763,7 +1763,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         (rawSenderOrigin !== '' &&
           senderOriginIdentity?.origin !== pageIdentity.origin)
       ) {
-        sendResponse({
+        reply({
           ok: false,
           error: 'Sender URL does not match declared checkout page',
         });
@@ -1781,12 +1781,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         try {
           const settings = await getSettings();
           if (settings.checkoutGuardEnabled === false) {
-            sendResponse({ ok: true, enabled: false, warnings: [] });
+            reply({ ok: true, enabled: false, warnings: [] });
             return;
           }
           const initialWait = await lookupCooldown.secondsLeft();
           if (initialWait > 0) {
-            sendResponse({
+            reply({
               ok: false,
               status: 429,
               retryAfterSeconds: initialWait,
@@ -1796,7 +1796,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           }
           const items = sanitizeCartLineItems(rawMsgItems, rawPageUrl);
           if (items.length === 0) {
-            sendResponse({ ok: true, enabled: true, warnings: [] });
+            reply({ ok: true, enabled: true, warnings: [] });
             return;
           }
 
@@ -1839,7 +1839,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           );
 
           if (!isLatestCheckout()) {
-            sendResponse({ ok: true, stale: true, warnings: [] });
+            reply({ ok: true, stale: true, warnings: [] });
             return;
           }
 
@@ -1860,7 +1860,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
           if (warnings.length === 0 && anyLookupFailed) {
             const cooldownWait = await lookupCooldown.secondsLeft();
-            sendResponse({
+            reply({
               ok: false,
               status: cooldownWait > 0 ? 429 : 503,
               ...(cooldownWait > 0 ? { retryAfterSeconds: cooldownWait } : {}),
@@ -1869,7 +1869,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             return;
           }
 
-          sendResponse({
+          reply({
             ok: true,
             enabled: true,
             warnings,
