@@ -12,16 +12,60 @@ import {
 const RADAR_ENDPOINT = '/api/v1/rate/deals?category=all&limit=50';
 let radarRequest: Promise<CrossPlatformDealRadarResponse | null> | null = null;
 
+function safeIsResponseOk(res: unknown): boolean {
+  if (!res || typeof res !== 'object') return false;
+  try {
+    return (res as Response).ok === true;
+  } catch {
+    return false;
+  }
+}
+
+function safeReadJson(res: unknown): Promise<unknown> {
+  if (!res || typeof res !== 'object') return Promise.resolve(null);
+  try {
+    const jsonFn = (res as Response).json;
+    if (typeof jsonFn !== 'function') return Promise.resolve(null);
+    return Promise.resolve(jsonFn.call(res));
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+function safeCancelBody(res: Response): void {
+  if (!res || typeof res !== 'object') return;
+  try {
+    cancelUnreadResponseBody(res);
+  } catch {
+    // Ignore body cancellation errors on malformed responses
+  }
+}
+
+function normalizeInitialPayload(
+  initial: unknown
+): CrossPlatformDealRadarResponse | null {
+  if (initial == null) return null;
+  try {
+    return unwrapRadarPayload(initial);
+  } catch {
+    return null;
+  }
+}
+
 /** One network request per page load, shared by every client consumer. */
 export function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null> {
+  if (typeof fetch !== 'function') {
+    return Promise.resolve(null);
+  }
   if (!radarRequest) {
-    radarRequest = fetch(RADAR_ENDPOINT, { redirect: 'error' })
+    radarRequest = Promise.resolve()
+      .then(() => fetch(RADAR_ENDPOINT, { redirect: 'error' }))
       .then((res) => {
-        if (!res.ok) {
-          cancelUnreadResponseBody(res);
+        if (!safeIsResponseOk(res)) {
+          safeCancelBody(res);
           return null;
         }
-        return res.json();
+        return safeReadJson(res);
       })
       .then((json) => unwrapRadarPayload(json))
       .catch(() => null)
@@ -40,11 +84,18 @@ export function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null>
 export function useDealRadarPayload(
   initial?: CrossPlatformDealRadarResponse | null
 ): CrossPlatformDealRadarResponse | null {
+  const safeInitial = useMemo(
+    () => normalizeInitialPayload(initial),
+    [initial]
+  );
   const [payload, setPayload] = useState<CrossPlatformDealRadarResponse | null>(
-    initial ?? null
+    safeInitial
   );
   useEffect(() => {
-    if (initial) return;
+    if (safeInitial) {
+      setPayload(safeInitial);
+      return;
+    }
     let active = true;
     void fetchDealRadar().then((p) => {
       if (active && p) setPayload(p);
@@ -52,7 +103,7 @@ export function useDealRadarPayload(
     return () => {
       active = false;
     };
-  }, [initial]);
+  }, [safeInitial]);
   return payload;
 }
 
@@ -61,5 +112,11 @@ export function useDealRadarIndex(
   initial?: CrossPlatformDealRadarResponse | null
 ): RadarIndex {
   const payload = useDealRadarPayload(initial);
-  return useMemo(() => buildRadarIndex(payload), [payload]);
+  return useMemo(() => {
+    try {
+      return buildRadarIndex(payload);
+    } catch {
+      return new Map();
+    }
+  }, [payload]);
 }

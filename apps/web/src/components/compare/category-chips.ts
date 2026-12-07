@@ -15,6 +15,127 @@ export interface CompareCategoryChip<
   isActive: boolean;
 }
 
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const RESERVED_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'object.prototype',
+]);
+
+const MAX_TABS = 200;
+const MAX_BASKET_ITEMS = 1_000;
+const MAX_SLUG_LEN = 128;
+const MAX_LABEL_LEN = 200;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  if (RESERVED_KEYS.has(key.toLowerCase())) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function sliceUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return end > 0 ? value.slice(0, end) : '';
+}
+
+function sanitizeChipSlug(raw: unknown): string {
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
+  const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim();
+  if (!cleaned || cleaned.length > MAX_SLUG_LEN) return '';
+  return RESERVED_KEYS.has(cleaned.toLowerCase()) ? '' : cleaned;
+}
+
+function sanitizeChipLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const bounded = raw.length > 2_048 ? raw.slice(0, 2_048) : raw;
+  const cleaned = sanitizeLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_RE, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, MAX_LABEL_LEN);
+}
+
+function iterateOwnArrayEntries(
+  items: readonly unknown[],
+  maxVisited: number,
+  visitor: (entry: unknown) => void
+): void {
+  let len = 0;
+  try {
+    const rawLen = items.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen <= 0
+    ) {
+      return;
+    }
+    len = rawLen;
+  } catch {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(items);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+    visited += 1;
+    if (visited > maxVisited) break;
+    let entry: unknown;
+    try {
+      entry = items[idx];
+    } catch {
+      continue;
+    }
+    visitor(entry);
+  }
+}
+
 export function buildCompareCategoryChips<Slug extends string, Item>(
   tabs: ReadonlyArray<CompareCategoryTab<Slug>>,
   basket: ReadonlyArray<Item>,
@@ -22,13 +143,37 @@ export function buildCompareCategoryChips<Slug extends string, Item>(
   activeCategory: string | null | undefined
 ): Array<CompareCategoryChip<Slug>> {
   const counts = new Map<string, number>();
-  for (const item of basket) {
-    const slug = categoryOf(item);
-    if (slug) counts.set(slug, (counts.get(slug) ?? 0) + 1);
+  if (safeIsArray(basket) && typeof categoryOf === 'function') {
+    iterateOwnArrayEntries(basket, MAX_BASKET_ITEMS, (item) => {
+      let rawSlug: unknown;
+      try {
+        rawSlug = categoryOf(item as Item);
+      } catch {
+        return;
+      }
+      const slug = sanitizeChipSlug(rawSlug);
+      if (slug) {
+        counts.set(slug, (counts.get(slug) ?? 0) + 1);
+      }
+    });
   }
-  return tabs.map((tab) => ({
-    ...tab,
-    count: counts.get(tab.slug) ?? 0,
-    isActive: tab.slug === activeCategory,
-  }));
+
+  const safeActive = sanitizeChipSlug(activeCategory);
+  const chips: Array<CompareCategoryChip<Slug>> = [];
+  if (!safeIsArray(tabs)) return chips;
+
+  iterateOwnArrayEntries(tabs, MAX_TABS, (tab) => {
+    if (!isPlainRecord(tab)) return;
+    const slug = sanitizeChipSlug(ownProp(tab, 'slug'));
+    if (!slug) return;
+    const label = sanitizeChipLabel(ownProp(tab, 'label'));
+    chips.push({
+      slug: slug as Slug,
+      label,
+      count: counts.get(slug) ?? 0,
+      isActive: safeActive !== '' && slug === safeActive,
+    });
+  });
+
+  return chips;
 }

@@ -24,14 +24,183 @@ export interface CompareTrayItem {
 const STORAGE_KEY = 'rate_compare_tray_v1';
 const EVENT_NAME = 'rate:compare-tray-change';
 const TRAY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const RESERVED_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'object.prototype',
+]);
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+const MAX_RAW_TEXT_LEN = 16_384;
+const MAX_RAW_SLUG_LEN = 4_096;
+const MAX_RAW_PRICE_LEN = 64;
+const MAX_RAW_PATH_LEN = 512;
+const MAX_THUMBNAIL_LEN = 2_048;
+const MAX_STORAGE_BYTES = 65_536;
+const MAX_JSON_DEPTH = 32;
+const MAX_INSPECTED_ITEMS = 500;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  if (RESERVED_KEYS.has(key.toLowerCase())) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function sanitizeLoneSurrogates(value: string): string {
+  if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
+  return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
+function sliceUtf16Safe(value: string, maxLen: number): string {
+  if (typeof maxLen !== 'number' || !Number.isFinite(maxLen) || maxLen <= 0) {
+    return '';
+  }
+  const limit = Math.min(Math.floor(maxLen), MAX_RAW_TEXT_LEN);
+  if (value.length <= limit) return value;
+  let end = limit;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return end > 0 ? value.slice(0, end) : '';
+}
+
+function isSafeJsonDepth(raw: string, maxDepth: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (code === 0x5c) {
+        // backslash
+        escaped = true;
+      } else if (code === 0x22) {
+        // double quote
+        inString = false;
+      }
+      continue;
+    }
+    if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x5b || code === 0x7b) {
+      // '[' or '{'
+      depth += 1;
+      if (depth > maxDepth) return false;
+    } else if (code === 0x5d || code === 0x7d) {
+      // ']' or '}'
+      depth = depth > 0 ? depth - 1 : 0;
+    }
+  }
+  return true;
+}
+
+function parseSafeJsonArray(raw: unknown): readonly unknown[] | null {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_STORAGE_BYTES
+  ) {
+    return null;
+  }
+  if (!isSafeJsonDepth(raw, MAX_JSON_DEPTH)) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw, (key, value) => {
+      if (
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype' ||
+        key === 'Object.prototype'
+      ) {
+        return undefined;
+      }
+      return value;
+    });
+    return safeIsArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function iterateOwnArrayEntries(
+  items: readonly unknown[],
+  maxVisited: number,
+  visitor: (entry: unknown) => boolean | void
+): void {
+  let len = 0;
+  try {
+    const rawLen = items.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen <= 0
+    ) {
+      return;
+    }
+    len = rawLen;
+  } catch {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(items);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+    visited += 1;
+    if (visited > maxVisited) break;
+    let entry: unknown;
+    try {
+      entry = items[idx];
+    } catch {
+      continue;
+    }
+    if (visitor(entry) === false) break;
+  }
 }
 const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'smartphones',
@@ -78,21 +247,25 @@ export const MAX_COMPARE_ITEMS = 4;
 
 export function sanitizeTrayText(value: unknown, maxLen = 200): string {
   if (typeof value !== 'string') return '';
-  const cleaned = value
+  const bounded =
+    value.length > MAX_RAW_TEXT_LEN ? value.slice(0, MAX_RAW_TEXT_LEN) : value;
+  const cleaned = sanitizeLoneSurrogates(bounded)
     .replace(TRAY_CONTROL_CHARS_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  return sliceUtf16Safe(cleaned, maxLen);
 }
 
 export function sanitizeTraySlug(value: unknown, maxLen = 160): string {
   if (typeof value !== 'string') return '';
-  const cleaned = value
+  const bounded =
+    value.length > MAX_RAW_SLUG_LEN ? value.slice(0, MAX_RAW_SLUG_LEN) : value;
+  const cleaned = sanitizeLoneSurrogates(bounded)
     .replace(TRAY_CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '-');
-  const sliced = cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  const sliced = sliceUtf16Safe(cleaned, maxLen);
   return RESERVED_KEYS.has(sliced) ? '' : sliced;
 }
 
@@ -101,9 +274,11 @@ export function sanitizeTrayPriceVnd(
   currency?: string | null
 ): number {
   const isPct =
-    typeof currency === 'string' && currency.trim().toUpperCase() === 'PCT';
+    typeof currency === 'string' &&
+    currency.length <= 32 &&
+    currency.trim().toUpperCase() === 'PCT';
   const roundVal = (n: number) =>
-    isPct ? Math.round(n * 100) / 100 : Math.round(n);
+    normalizeZero(isPct ? Math.round(n * 100) / 100 : Math.round(n));
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value <= 0 || value > MAX_VALID_VND_PRICE) {
       return 0;
@@ -111,11 +286,15 @@ export function sanitizeTrayPriceVnd(
     return roundVal(value);
   }
   if (typeof value === 'string') {
-    if (/\p{Cc}/u.test(value)) {
+    if (
+      value.length > MAX_RAW_PRICE_LEN ||
+      /\p{Cc}/u.test(value) ||
+      HAS_LONE_SURROGATE_RE.test(value)
+    ) {
       return 0;
     }
     const cleaned = value.trim();
-    if (!cleaned || /^0[xbo]/i.test(cleaned)) {
+    if (!cleaned || RADIX_PREFIX_RE.test(cleaned)) {
       return 0;
     }
     const num = Number(cleaned);
@@ -139,7 +318,13 @@ export function isCanonicalTrayCategorySlug(
 export function parseTrayCategorySlugFromPath(
   categoryPath: unknown
 ): CanonicalCategorySlug | undefined {
-  if (typeof categoryPath !== 'string') return undefined;
+  if (
+    typeof categoryPath !== 'string' ||
+    categoryPath.length > MAX_RAW_PATH_LEN ||
+    HAS_LONE_SURROGATE_RE.test(categoryPath)
+  ) {
+    return undefined;
+  }
   const withoutQueryOrHash =
     categoryPath
       .replace(TRAY_CONTROL_CHARS_RE, '')
@@ -178,37 +363,59 @@ export function parseTrayCategorySlugFromPath(
 }
 
 export function normalizeTrayItem(item: CompareTrayItem): CompareTrayItem {
-  const safeItem: Partial<CompareTrayItem> = isPlainObject(item)
-    ? (item as Partial<CompareTrayItem>)
-    : {};
-  const safeSlug = sanitizeTraySlug(safeItem.slug, 160);
-  const safeName = sanitizeTrayText(safeItem.name, 200);
-  const safeBrand = sanitizeTrayText(safeItem.brand, 80);
+  const safeRecord = isPlainObject(item) ? item : null;
+  const rawSlug = safeRecord ? ownProp(safeRecord, 'slug') : undefined;
+  const rawName = safeRecord ? ownProp(safeRecord, 'name') : undefined;
+  const rawBrand = safeRecord ? ownProp(safeRecord, 'brand') : undefined;
+  const rawCategorySlug = safeRecord
+    ? ownProp(safeRecord, 'categorySlug')
+    : undefined;
+  const rawCategoryPath = safeRecord
+    ? ownProp(safeRecord, 'categoryPath')
+    : undefined;
+  const rawCurrencyProp = safeRecord
+    ? ownProp(safeRecord, 'currency')
+    : undefined;
+  const rawMinPrice = safeRecord ? ownProp(safeRecord, 'min_price') : undefined;
+  const rawThumbnail = safeRecord
+    ? ownProp(safeRecord, 'thumbnail')
+    : undefined;
+
+  const safeSlug = sanitizeTraySlug(rawSlug, 160);
+  const safeName = sanitizeTrayText(rawName, 200);
+  const safeBrand = sanitizeTrayText(rawBrand, 80);
   const explicitSlug =
-    typeof safeItem.categorySlug === 'string'
-      ? safeItem.categorySlug
+    typeof rawCategorySlug === 'string' && rawCategorySlug.length <= 128
+      ? sanitizeLoneSurrogates(rawCategorySlug)
           .replace(TRAY_CONTROL_CHARS_RE, '')
           .trim()
           .toLowerCase()
       : '';
   const categorySlug = isCanonicalTrayCategorySlug(explicitSlug)
     ? explicitSlug
-    : (parseTrayCategorySlugFromPath(safeItem.categoryPath) ??
+    : (parseTrayCategorySlugFromPath(rawCategoryPath) ??
       getMasterProductCategorySlug({
         slug: safeSlug,
         name: safeName,
       }));
   const rawCurrency =
-    typeof safeItem.currency === 'string' && safeItem.currency.trim()
-      ? safeItem.currency
+    typeof rawCurrencyProp === 'string' &&
+    rawCurrencyProp.length <= 32 &&
+    rawCurrencyProp.trim()
+      ? rawCurrencyProp.trim()
       : undefined;
   const resolvedCurrency = resolveListingPriceCurrency({
     categorySlug,
     currency: rawCurrency,
   });
-  const safePrice = sanitizeTrayPriceVnd(safeItem.min_price, resolvedCurrency);
+  const safePrice = sanitizeTrayPriceVnd(rawMinPrice, resolvedCurrency);
   const safeThumbnail =
-    typeof safeItem.thumbnail === 'string' ? safeItem.thumbnail : null;
+    typeof rawThumbnail === 'string' &&
+    rawThumbnail.length <= MAX_THUMBNAIL_LEN &&
+    !HAS_LONE_SURROGATE_RE.test(rawThumbnail) &&
+    !HAS_CONTROL_CHAR_RE.test(rawThumbnail)
+      ? rawThumbnail
+      : null;
   const normalized: CompareTrayItem = {
     slug: safeSlug,
     name: safeName,
@@ -222,7 +429,7 @@ export function normalizeTrayItem(item: CompareTrayItem): CompareTrayItem {
   if (rawCurrency !== undefined || resolvedCurrency === 'PCT') {
     normalized.currency = resolvedCurrency;
   }
-  if (typeof safeItem.categoryPath === 'string') {
+  if (typeof rawCategoryPath === 'string') {
     normalized.categoryPath = getCategoryRouteHref(categorySlug);
   }
   return normalized;
@@ -231,26 +438,26 @@ export function normalizeTrayItem(item: CompareTrayItem): CompareTrayItem {
 export function normalizeCompareTrayItems(
   items: readonly CompareTrayItem[]
 ): CompareTrayItem[] {
-  if (!Array.isArray(items)) return [];
+  if (!safeIsArray(items)) return [];
   const sameCategory: CompareTrayItem[] = [];
   const seen = new Set<string>();
   let primaryCategory: CanonicalCategorySlug | undefined;
-  for (const item of items) {
-    if (!isPlainObject(item)) continue;
+  iterateOwnArrayEntries(items, MAX_INSPECTED_ITEMS, (item) => {
+    if (!isPlainObject(item)) return;
     const normalized = normalizeTrayItem(item as unknown as CompareTrayItem);
     if (!normalized.slug || !normalized.name || seen.has(normalized.slug)) {
-      continue;
+      return;
     }
     const itemCategory = normalized.categorySlug || 'smartphones';
     if (!primaryCategory) {
       primaryCategory = itemCategory;
     } else if (itemCategory !== primaryCategory) {
-      continue;
+      return;
     }
     seen.add(normalized.slug);
     sameCategory.push(normalized);
-    if (sameCategory.length >= MAX_COMPARE_ITEMS) break;
-  }
+    if (sameCategory.length >= MAX_COMPARE_ITEMS) return false;
+  });
   return sameCategory;
 }
 
@@ -258,9 +465,8 @@ export function getCompareTray(): CompareTrayItem[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    const parsed = parseSafeJsonArray(raw);
+    if (!parsed) return [];
     return normalizeCompareTrayItems(parsed as CompareTrayItem[]);
   } catch {
     return [];
@@ -272,9 +478,13 @@ export function setCompareTray(items: CompareTrayItem[]): CompareTrayItem[] {
   const sameCategory = normalizeCompareTrayItems(items);
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sameCategory));
+  } catch {
+    // Ignore storage quota or security errors in private mode
+  }
+  try {
     window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: sameCategory }));
   } catch {
-    // Ignore storage quota errors in private mode
+    // Ignore dispatch errors in restricted environments
   }
   return sameCategory;
 }
@@ -318,7 +528,7 @@ export function toggleCompareTrayItem(item: CompareTrayItem): {
   if (current.length >= MAX_COMPARE_ITEMS) {
     return { items: current, added: false, limitReached: true };
   }
-  const next = setCompareTray([...current, normalizedItem]);
+  const next = setCompareTray(current.concat([normalizedItem]));
   return { items: next, added: true, limitReached: false };
 }
 
@@ -327,12 +537,22 @@ export function clearCompareTray(): void {
 }
 
 export function subscribeCompareTray(callback: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
+  if (typeof window === 'undefined' || typeof callback !== 'function') {
+    return () => {};
+  }
   const handler = () => callback();
-  window.addEventListener(EVENT_NAME, handler);
-  window.addEventListener('storage', handler);
+  try {
+    window.addEventListener(EVENT_NAME, handler);
+    window.addEventListener('storage', handler);
+  } catch {
+    return () => {};
+  }
   return () => {
-    window.removeEventListener(EVENT_NAME, handler);
-    window.removeEventListener('storage', handler);
+    try {
+      window.removeEventListener(EVENT_NAME, handler);
+      window.removeEventListener('storage', handler);
+    } catch {
+      // Ignore cleanup errors
+    }
   };
 }
