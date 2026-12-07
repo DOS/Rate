@@ -3,7 +3,7 @@ import { checkDatabase, type CheckStatus } from '@/server/health';
 
 export const dynamic = 'force-dynamic';
 
-const MAX_COMMIT_SHA_LENGTH = 128;
+const VALID_COMMIT_SHA_RE = /^[0-9a-fA-F]{7,64}$/;
 const CTRL_OR_REPLACEMENT_GLOBAL_RE = /[\p{Cc}\uFFFD]+/gu;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -31,16 +31,21 @@ function setOwnProperty<T extends object>(
 function safeReadCommitSha(): string | null {
   try {
     if (typeof process === 'undefined' || !process.env) return null;
-    if (!Object.hasOwn(process.env, 'VERCEL_GIT_COMMIT_SHA')) return null;
+    if (
+      !Object.prototype.hasOwnProperty.call(
+        process.env,
+        'VERCEL_GIT_COMMIT_SHA'
+      )
+    ) {
+      return null;
+    }
     const raw = process.env.VERCEL_GIT_COMMIT_SHA;
     if (typeof raw !== 'string') return null;
     const cleaned = sanitizeLoneSurrogates(raw)
       .replace(CTRL_OR_REPLACEMENT_GLOBAL_RE, '')
       .trim();
-    if (!cleaned) return null;
-    return cleaned.length > MAX_COMMIT_SHA_LENGTH
-      ? cleaned.slice(0, MAX_COMMIT_SHA_LENGTH)
-      : cleaned;
+    if (!VALID_COMMIT_SHA_RE.test(cleaned)) return null;
+    return cleaned;
   } catch {
     return null;
   }
@@ -48,7 +53,10 @@ function safeReadCommitSha(): string | null {
 
 function safeIsoTimestamp(): string {
   try {
-    return new Date().toISOString();
+    const iso = new Date().toISOString();
+    return typeof iso === 'string' && iso.length > 0
+      ? iso
+      : '1970-01-01T00:00:00.000Z';
   } catch {
     return '1970-01-01T00:00:00.000Z';
   }
@@ -63,10 +71,7 @@ async function safeCheckDatabase(): Promise<CheckStatus> {
   }
 }
 
-// 503 when the app cannot read its database, so an uptime monitor sees an
-// outage that only uncached pages would otherwise show (DOS/Rate#829).
-export async function GET() {
-  const database = await safeCheckDatabase();
+function buildHealthResponse(database: CheckStatus): NextResponse {
   const healthy = database === 'ok';
 
   const checks: Record<string, unknown> = {};
@@ -84,9 +89,21 @@ export async function GET() {
 
   const headers: Record<string, string> = {};
   setOwnProperty(headers, 'Cache-Control', 'no-store, max-age=0');
+  setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
 
   return NextResponse.json(payload, {
     status: healthy ? 200 : 503,
     headers,
   });
+}
+
+// 503 when the app cannot read its database, so an uptime monitor sees an
+// outage that only uncached pages would otherwise show (DOS/Rate#829).
+export async function GET() {
+  try {
+    const database = await safeCheckDatabase();
+    return buildHealthResponse(database);
+  } catch {
+    return buildHealthResponse('error');
+  }
 }
