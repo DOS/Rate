@@ -124,7 +124,11 @@ export function escapeCsvCell(value: unknown): string {
     rawStr = iso;
   }
 
-  let str = sanitizeLoneSurrogates(rawStr)
+  const boundedRaw =
+    rawStr.length > MAX_CSV_CELL_LENGTH * 4
+      ? rawStr.slice(0, MAX_CSV_CELL_LENGTH * 4)
+      : rawStr;
+  let str = sanitizeLoneSurrogates(boundedRaw)
     .replace(CRLF_RE, '\n')
     .replace(CR_RE, '\n')
     .replace(STRIP_CONTROL_RE, '');

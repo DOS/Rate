@@ -59,6 +59,7 @@ function parseDecimalSoldCount(raw: unknown): number {
     return Number.isFinite(raw) ? normalizeZero(raw) : NaN;
   }
   if (typeof raw === 'string') {
+    if (raw.length === 0 || raw.length > 512) return NaN;
     const trimmed = sanitizeLoneSurrogates(raw)
       .replace(CONTROL_CHARS_GLOBAL_RE, '')
       .trim();
@@ -77,7 +78,13 @@ function parseDecimalSoldCount(raw: unknown): number {
 }
 
 function resolveSafeSoldLocale(locale: unknown): string {
-  if (typeof locale !== 'string') return 'vi-VN';
+  if (
+    typeof locale !== 'string' ||
+    locale.length === 0 ||
+    locale.length > 128
+  ) {
+    return 'vi-VN';
+  }
   const cleaned = sanitizeLoneSurrogates(locale)
     .replace(CONTROL_CHARS_GLOBAL_RE, '')
     .trim();
@@ -110,15 +117,17 @@ export function formatSoldCount(
       : 0;
   const rawLabel =
     typeof historicalSoldDisplay === 'string'
-      ? sanitizeLoneSurrogates(historicalSoldDisplay)
-          .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
-          .replace(WHITESPACE_GLOBAL_RE, ' ')
-          .trim()
-          .slice(0, 40)
+      ? sanitizeLoneSurrogates(
+          sanitizeLoneSurrogates(historicalSoldDisplay.slice(0, 256))
+            .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+            .replace(WHITESPACE_GLOBAL_RE, ' ')
+            .trim()
+            .slice(0, 40)
+        )
       : '';
   const label =
     rawLabel &&
-    !INVALID_SOLD_LABELS.has(rawLabel.toLowerCase()) &&
+    !Set.prototype.has.call(INVALID_SOLD_LABELS, rawLabel.toLowerCase()) &&
     HAS_DIGIT_RE.test(rawLabel)
       ? rawLabel
       : '';

@@ -104,13 +104,23 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+const MAX_PRICE_STRING_LENGTH = 64;
+const MAX_AVAILABILITY_STATUS_LENGTH = 512;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+
 function readSafeFinitePrice(value: unknown): number | null {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? normalizeZero(value) : null;
   }
-  if (typeof value === 'string' && !HAS_LONE_SURROGATE_RE.test(value)) {
+  if (
+    typeof value === 'string' &&
+    value.length <= MAX_PRICE_STRING_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    !HAS_CONTROL_CHAR_RE.test(value)
+  ) {
     const trimmed = value.trim();
-    if (!trimmed) return null;
+    if (!trimmed || RADIX_PREFIX_RE.test(trimmed)) return null;
     const parsed = Number(trimmed);
     return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
   }
@@ -150,7 +160,9 @@ function resolveSaleState(
 
   const status =
     typeof availabilityStatus === 'string'
-      ? availabilityStatus.replace(LONE_SURROGATE_RE, '')
+      ? availabilityStatus
+          .slice(0, MAX_AVAILABILITY_STATUS_LENGTH)
+          .replace(LONE_SURROGATE_RE, '')
       : '';
   if (DISCONTINUED_STATUS_RE.test(status)) return 'discontinued';
   if (COMING_STATUS_RE.test(status)) return 'coming_soon';

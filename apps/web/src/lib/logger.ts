@@ -200,6 +200,40 @@ function normalizeSeen(
   return new Set<object>();
 }
 
+function seenHas(seen: Set<object> | WeakSet<object>, value: object): boolean {
+  try {
+    return seen instanceof WeakSet
+      ? WeakSet.prototype.has.call(seen, value)
+      : Set.prototype.has.call(seen, value);
+  } catch {
+    return false;
+  }
+}
+
+function seenAdd(seen: Set<object> | WeakSet<object>, value: object): void {
+  try {
+    if (seen instanceof WeakSet) {
+      WeakSet.prototype.add.call(seen, value);
+    } else {
+      Set.prototype.add.call(seen, value);
+    }
+  } catch {
+    // Ignore tampered or revoked Set/WeakSet instances.
+  }
+}
+
+function seenDelete(seen: Set<object> | WeakSet<object>, value: object): void {
+  try {
+    if (seen instanceof WeakSet) {
+      WeakSet.prototype.delete.call(seen, value);
+    } else {
+      Set.prototype.delete.call(seen, value);
+    }
+  } catch {
+    // Ignore tampered or revoked Set/WeakSet instances.
+  }
+}
+
 function normalizeDepth(depth: number): number {
   if (typeof depth !== 'number' || !Number.isFinite(depth) || depth <= 0) {
     return 0;
@@ -217,19 +251,22 @@ function serializeErrorInternal(
   seen: Set<object> | WeakSet<object>
 ): LogFields {
   if (safeIsError(err)) {
-    if (seen.has(err)) {
+    if (seenHas(seen, err)) {
       const circularOut: LogFields = {};
       setOwnProperty(circularOut, 'message', '[Circular]');
       return circularOut;
     }
-    seen.add(err);
+    seenAdd(seen, err);
     try {
       const rawName = safeReadProp(err, 'name');
       const cleanedName =
         typeof rawName === 'string' && rawName.trim()
           ? sanitizeLoneSurrogates(
               scrubText(
-                rawName.replace(CONTROL_CHARS_GLOBAL_RE, '').trim()
+                rawName
+                  .slice(0, 512)
+                  .replace(CONTROL_CHARS_GLOBAL_RE, '')
+                  .trim()
               ).slice(0, 128)
             )
           : 'Error';
@@ -254,12 +291,16 @@ function serializeErrorInternal(
         setOwnProperty(
           out,
           'stack',
-          typeof rawStack === 'string' ? scrubText(rawStack) : rawStack
+          typeof rawStack === 'string'
+            ? scrubText(rawStack)
+            : rawStack === undefined
+              ? undefined
+              : redact(rawStack, depth + 1, seen)
         );
       }
       return out;
     } finally {
-      seen.delete(err);
+      seenDelete(seen, err);
     }
   }
   if (safeIsArray(err)) {
@@ -298,7 +339,7 @@ export function redact(
   const safeDepth = normalizeDepth(depth);
   const activeSeen = normalizeSeen(seen);
   if (safeIsError(value)) {
-    if (activeSeen.has(value)) return '[Circular]';
+    if (seenHas(activeSeen, value)) return '[Circular]';
     if (safeDepth >= MAX_DEPTH) return '[truncated]';
     return serializeErrorInternal(value, safeDepth, activeSeen);
   }
@@ -315,9 +356,9 @@ export function redact(
   }
   if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return value;
-  if (activeSeen.has(value)) return '[Circular]';
+  if (seenHas(activeSeen, value)) return '[Circular]';
   if (safeDepth >= MAX_DEPTH) return '[truncated]';
-  activeSeen.add(value);
+  seenAdd(activeSeen, value);
   try {
     if (safeIsArray(value)) {
       const length = safeArrayLength(value);
@@ -355,11 +396,15 @@ export function redact(
     const limit = Math.min(keys.length, MAX_KEYS);
     for (let i = 0; i < limit; i += 1) {
       const key = keys[i]!;
-      if (UNSAFE_KEYS.has(key)) continue;
+      if (Set.prototype.has.call(UNSAFE_KEYS, key)) continue;
       const safeKey = sanitizeLoneSurrogates(
-        key.replace(CONTROL_CHARS_GLOBAL_RE, '').trim().slice(0, 120)
+        key
+          .slice(0, 512)
+          .replace(CONTROL_CHARS_GLOBAL_RE, '')
+          .trim()
+          .slice(0, 120)
       );
-      if (!safeKey || UNSAFE_KEYS.has(safeKey)) continue;
+      if (!safeKey || Set.prototype.has.call(UNSAFE_KEYS, safeKey)) continue;
       if (SECRET_KEY.test(safeKey)) {
         setOwnProperty(out, safeKey, '[redacted]');
         continue;
@@ -382,7 +427,7 @@ export function redact(
     }
     return out;
   } finally {
-    activeSeen.delete(value);
+    seenDelete(activeSeen, value);
   }
 }
 
@@ -411,7 +456,10 @@ function writeLog(
         const fieldKeys = Object.keys(redactedFields);
         for (let i = 0; i < fieldKeys.length; i += 1) {
           const key = fieldKeys[i]!;
-          if (UNSAFE_KEYS.has(key) || !Object.hasOwn(redactedFields, key)) {
+          if (
+            Set.prototype.has.call(UNSAFE_KEYS, key) ||
+            !Object.hasOwn(redactedFields, key)
+          ) {
             continue;
           }
           setOwnProperty(payload, key, redactedFields[key]);
@@ -444,7 +492,11 @@ export function createLogger(scope: string): Logger {
   const safeScope =
     (typeof scope === 'string'
       ? sanitizeLoneSurrogates(
-          scope.replace(CONTROL_CHARS_GLOBAL_RE, '').trim().slice(0, 128)
+          scope
+            .slice(0, 512)
+            .replace(CONTROL_CHARS_GLOBAL_RE, '')
+            .trim()
+            .slice(0, 128)
         )
       : '') || 'app';
   const logger = {} as Logger;
