@@ -1082,7 +1082,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, data: lookup });
       } catch (err) {
         if (isLatest()) {
-          await updateActionBadge(sender.tab?.id, null);
+          await updateActionBadge(tabId, null, isLatest);
         }
         if (isLatest()) {
           const errPayload: Record<string, unknown> = {};

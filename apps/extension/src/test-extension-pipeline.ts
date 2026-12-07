@@ -4436,7 +4436,7 @@ async function runTests() {
     );
     assert.ok(workerSource.includes('status: outcome.status'));
     assert.ok(
-      workerSource.includes('await updateActionBadge(sender.tab?.id, null)')
+      workerSource.includes('await updateActionBadge(tabId, null, isLatest)')
     );
     console.log(
       '  ✅ [Lookup error states and stale pill clearing (#1300)] Verified'
