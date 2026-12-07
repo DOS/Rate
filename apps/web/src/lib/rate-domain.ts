@@ -142,22 +142,77 @@ export {
   type ScoredLeaderboardItem,
 } from './leaderboard-engine';
 
-import type {
-  KeySpecs,
-  MasterProduct as SharedMasterProduct,
-  ProductSpecifications,
-} from '@repo/shared-data';
+import type { MasterProduct as SharedMasterProduct } from '@repo/shared-data';
+
+const DANGEROUS_PROP_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (DANGEROUS_PROP_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeGetOwnRecord(
+  obj: Record<string, unknown>,
+  key: string
+): Record<string, unknown> | null {
+  const value = safeGetOwn(obj, key);
+  return isPlainRecord(value) ? value : null;
+}
 
 function toBoundedKeySpecText(value: unknown, maxLen = 256): string {
+  const safeMaxLen =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.min(Math.trunc(maxLen), 1024)
+      : 256;
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : '';
+    return Number.isFinite(value) ? String(normalizeZero(value)) : '';
   }
   if (typeof value !== 'string') return '';
   return value
-    .replace(/\p{Cc}+/gu, ' ')
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, maxLen);
+    .slice(0, safeMaxLen);
 }
 
 /**
@@ -167,42 +222,48 @@ function toBoundedKeySpecText(value: unknown, maxLen = 256): string {
 export function productRatingScore5(
   p: Parameters<typeof resolveCompareEffectiveUserRating>[0]
 ): number | null {
+  if (!isPlainRecord(p)) return null;
   const rating = resolveCompareEffectiveUserRating(p);
-  return displayedScore5(rating) || null;
+  const shown = displayedScore5(rating);
+  return Number.isFinite(shown) && shown > 0 ? normalizeZero(shown) : null;
 }
 
 function scaleCompareExpertRating5(
   p: Pick<SharedMasterProduct, 'expert_rating'>
 ): number | null {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-  const num = parseFiniteNumericSpec(p.expert_rating);
+  if (!isPlainRecord(p)) return null;
+  const num = parseFiniteNumericSpec(safeGetOwn(p, 'expert_rating'));
   if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
   const scaled5 = num > 10 ? num / 20 : num > 5 ? num / 2 : num;
-  return scaled5 > 0 && scaled5 <= 5 ? scaled5 : null;
+  return Number.isFinite(scaled5) && scaled5 > 0 && scaled5 <= 5
+    ? normalizeZero(scaled5)
+    : null;
 }
 
 export function resolveCompareExpertRating5(
   p: Pick<SharedMasterProduct, 'expert_rating'>
 ): number | null {
   const scaled5 = scaleCompareExpertRating5(p);
-  return scaled5 != null ? roundScore(scaled5, 2) : null;
+  return scaled5 != null ? normalizeZero(roundScore(scaled5, 2)) : null;
 }
 
 export function resolveCompareExpertRating5Shown(
   p: Pick<SharedMasterProduct, 'expert_rating'>
 ): number | null {
   const scaled5 = scaleCompareExpertRating5(p);
-  return scaled5 != null ? roundScore(scaled5, 1) : null;
+  return scaled5 != null ? normalizeZero(roundScore(scaled5, 1)) : null;
 }
 
 export function resolveCompareExpertRating10(
   p: Pick<SharedMasterProduct, 'expert_rating'>
 ): number | null {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-  const num = parseFiniteNumericSpec(p.expert_rating);
+  if (!isPlainRecord(p)) return null;
+  const num = parseFiniteNumericSpec(safeGetOwn(p, 'expert_rating'));
   if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
   const scaled10 = num > 10 ? num / 10 : num > 5 ? num : num * 2;
-  return scaled10 > 0 && scaled10 <= 10 ? roundScore(scaled10, 1) : null;
+  return Number.isFinite(scaled10) && scaled10 > 0 && scaled10 <= 10
+    ? normalizeZero(roundScore(scaled10, 1))
+    : null;
 }
 
 const MAX_COMPARE_DISPLAY_INCH = 100;
@@ -216,7 +277,9 @@ function toPositiveFiniteSpec(
   maxInclusive: number
 ): number | null {
   const n = parseFiniteNumericSpec(value);
-  return Number.isFinite(n) && n > minExclusive && n <= maxInclusive ? n : null;
+  return Number.isFinite(n) && n > minExclusive && n <= maxInclusive
+    ? normalizeZero(n)
+    : null;
 }
 
 export function resolveCompareDisplaySizeInch(
@@ -225,16 +288,11 @@ export function resolveCompareDisplaySizeInch(
     'screen_size_inch' | 'specifications' | 'key_specs'
   >
 ): number | null {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-  const specs = (
-    p.specifications &&
-    typeof p.specifications === 'object' &&
-    !Array.isArray(p.specifications)
-      ? p.specifications
-      : {}
-  ) as ProductSpecifications;
+  if (!isPlainRecord(p)) return null;
+  const specs = safeGetOwnRecord(p, 'specifications');
+  const display = specs ? safeGetOwnRecord(specs, 'display') : null;
   const fromSpecs = toPositiveFiniteSpec(
-    specs.display?.size_inch,
+    display ? safeGetOwn(display, 'size_inch') : undefined,
     0.5,
     MAX_COMPARE_DISPLAY_INCH
   );
@@ -242,25 +300,19 @@ export function resolveCompareDisplaySizeInch(
     return fromSpecs;
   }
   const fromTop = toPositiveFiniteSpec(
-    p.screen_size_inch,
+    safeGetOwn(p, 'screen_size_inch'),
     0.5,
     MAX_COMPARE_DISPLAY_INCH
   );
   if (fromTop !== null) {
     return fromTop;
   }
-  const ks = (
-    p.key_specs &&
-    typeof p.key_specs === 'object' &&
-    !Array.isArray(p.key_specs)
-      ? p.key_specs
-      : {}
-  ) as KeySpecs;
+  const ks = safeGetOwnRecord(p, 'key_specs');
   // Up to two decimals ("6.78 inch"), never starting mid-number: with one
   // decimal only, "6.78" matched as 78 (DOS/Rate#546 release-gate review).
-  const m = toBoundedKeySpecText(ks.screen).match(
-    /(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:inch|in\b|")/i
-  );
+  const m = toBoundedKeySpecText(
+    ks ? safeGetOwn(ks, 'screen') : undefined
+  ).match(/(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:inch|in\b|")/i);
   if (m?.[1]) {
     const parsed = toPositiveFiniteSpec(m[1], 0.5, MAX_COMPARE_DISPLAY_INCH);
     if (parsed !== null) {
@@ -273,34 +325,29 @@ export function resolveCompareDisplaySizeInch(
 export function resolveCompareRamGb(
   p: Pick<SharedMasterProduct, 'ram_gb' | 'specifications' | 'key_specs'>
 ): number | null {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-  const fromTop = toPositiveFiniteSpec(p.ram_gb, 0, MAX_COMPARE_RAM_GB);
+  if (!isPlainRecord(p)) return null;
+  const fromTop = toPositiveFiniteSpec(
+    safeGetOwn(p, 'ram_gb'),
+    0,
+    MAX_COMPARE_RAM_GB
+  );
   if (fromTop !== null) {
     return fromTop;
   }
-  const specs = (
-    p.specifications &&
-    typeof p.specifications === 'object' &&
-    !Array.isArray(p.specifications)
-      ? p.specifications
-      : {}
-  ) as ProductSpecifications;
+  const specs = safeGetOwnRecord(p, 'specifications');
+  const hardware = specs ? safeGetOwnRecord(specs, 'hardware') : null;
   const fromSpecs = toPositiveFiniteSpec(
-    specs.hardware?.ram_gb,
+    hardware ? safeGetOwn(hardware, 'ram_gb') : undefined,
     0,
     MAX_COMPARE_RAM_GB
   );
   if (fromSpecs !== null) {
     return fromSpecs;
   }
-  const ks = (
-    p.key_specs &&
-    typeof p.key_specs === 'object' &&
-    !Array.isArray(p.key_specs)
-      ? p.key_specs
-      : {}
-  ) as KeySpecs;
-  const m = toBoundedKeySpecText(ks.ram).match(/(?<![\d.,])(\d{1,4})\s*GB/i);
+  const ks = safeGetOwnRecord(p, 'key_specs');
+  const m = toBoundedKeySpecText(ks ? safeGetOwn(ks, 'ram') : undefined).match(
+    /(?<![\d.,])(\d{1,4})\s*GB/i
+  );
   if (m?.[1]) {
     const parsed = toPositiveFiniteSpec(m[1], 0, MAX_COMPARE_RAM_GB);
     if (parsed !== null) {
@@ -313,42 +360,35 @@ export function resolveCompareRamGb(
 export function resolveCompareStorageGb(
   p: Pick<SharedMasterProduct, 'storage_gb' | 'specifications' | 'key_specs'>
 ): number | null {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-  const fromTop = toPositiveFiniteSpec(p.storage_gb, 0, MAX_COMPARE_STORAGE_GB);
+  if (!isPlainRecord(p)) return null;
+  const fromTop = toPositiveFiniteSpec(
+    safeGetOwn(p, 'storage_gb'),
+    0,
+    MAX_COMPARE_STORAGE_GB
+  );
   if (fromTop !== null) {
     return fromTop;
   }
-  const specs = (
-    p.specifications &&
-    typeof p.specifications === 'object' &&
-    !Array.isArray(p.specifications)
-      ? p.specifications
-      : {}
-  ) as ProductSpecifications;
+  const specs = safeGetOwnRecord(p, 'specifications');
+  const hardware = specs ? safeGetOwnRecord(specs, 'hardware') : null;
   const fromSpecs = toPositiveFiniteSpec(
-    specs.hardware?.storage_gb,
+    hardware ? safeGetOwn(hardware, 'storage_gb') : undefined,
     0,
     MAX_COMPARE_STORAGE_GB
   );
   if (fromSpecs !== null) {
     return fromSpecs;
   }
-  const ks = (
-    p.key_specs &&
-    typeof p.key_specs === 'object' &&
-    !Array.isArray(p.key_specs)
-      ? p.key_specs
-      : {}
-  ) as KeySpecs;
-  const m = toBoundedKeySpecText(ks.storage).match(
-    /(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(TB|GB)/i
-  );
+  const ks = safeGetOwnRecord(p, 'key_specs');
+  const m = toBoundedKeySpecText(
+    ks ? safeGetOwn(ks, 'storage') : undefined
+  ).match(/(?<![\d.,])(\d{1,6}(?:[.,]\d{1,4})?)\s*(TB|GB)/i);
   if (m?.[1] && m?.[2]) {
     const val = Number(m[1].replace(',', '.'));
     if (Number.isFinite(val) && val > 0) {
       const gb = m[2].toUpperCase() === 'TB' ? Math.round(val * 1024) : val;
-      if (gb > 0 && gb <= MAX_COMPARE_STORAGE_GB) {
-        return gb;
+      if (Number.isFinite(gb) && gb > 0 && gb <= MAX_COMPARE_STORAGE_GB) {
+        return normalizeZero(gb);
       }
     }
   }
@@ -361,24 +401,21 @@ export function resolveCompareMemoryScore(
     'ram_gb' | 'storage_gb' | 'specifications' | 'key_specs'
   >
 ): number {
+  if (!isPlainRecord(p)) return 0;
   const ram = resolveCompareRamGb(p) ?? 0;
   const rom = resolveCompareStorageGb(p) ?? 0;
-  return ram * 1000 + rom;
+  const score = ram * 1000 + rom;
+  return Number.isFinite(score) ? normalizeZero(score) : 0;
 }
 
 export function resolveCompareBatteryMah(
   p: Pick<SharedMasterProduct, 'battery_mah' | 'specifications' | 'key_specs'>
 ): number | null {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-  const specs = (
-    p.specifications &&
-    typeof p.specifications === 'object' &&
-    !Array.isArray(p.specifications)
-      ? p.specifications
-      : {}
-  ) as ProductSpecifications;
+  if (!isPlainRecord(p)) return null;
+  const specs = safeGetOwnRecord(p, 'specifications');
+  const battery = specs ? safeGetOwnRecord(specs, 'battery') : null;
   const fromSpecs = toPositiveFiniteSpec(
-    specs.battery?.capacity_mah,
+    battery ? safeGetOwn(battery, 'capacity_mah') : undefined,
     0,
     MAX_COMPARE_BATTERY_MAH
   );
@@ -386,23 +423,17 @@ export function resolveCompareBatteryMah(
     return fromSpecs;
   }
   const fromTop = toPositiveFiniteSpec(
-    p.battery_mah,
+    safeGetOwn(p, 'battery_mah'),
     0,
     MAX_COMPARE_BATTERY_MAH
   );
   if (fromTop !== null) {
     return fromTop;
   }
-  const ks = (
-    p.key_specs &&
-    typeof p.key_specs === 'object' &&
-    !Array.isArray(p.key_specs)
-      ? p.key_specs
-      : {}
-  ) as KeySpecs;
-  const m = toBoundedKeySpecText(ks.battery).match(
-    /(?<![\d.,])(\d{1,2}[.,]\d{3}|\d{2,6})\s*mAh/i
-  );
+  const ks = safeGetOwnRecord(p, 'key_specs');
+  const m = toBoundedKeySpecText(
+    ks ? safeGetOwn(ks, 'battery') : undefined
+  ).match(/(?<![\d.,])(\d{1,2}[.,]\d{3}|\d{2,6})\s*mAh/i);
   if (m?.[1]) {
     const cleaned = m[1].replace(/[.,]/g, '');
     const parsed = toPositiveFiniteSpec(cleaned, 0, MAX_COMPARE_BATTERY_MAH);
