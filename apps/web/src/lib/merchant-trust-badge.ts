@@ -7,6 +7,15 @@ import {
 const VERIFIED_SAFE_MAX_DOSAFE_RISK = 15;
 const VERIFIED_SAFE_MAX_REVIEW_RISK = 20;
 const VERIFIED_SAFE_MIN_TRUST_SCORE = 85;
+const MAX_BREAKDOWN_KEYS = 100;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 type MerchantTrustBadgeReason =
   | 'dosafe_low_risk'
@@ -56,21 +65,25 @@ export interface MerchantTrustBadgeResult {
   signals: MerchantTrustBadgeSignals;
 }
 
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
 function toBoundedScore100(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'number' && typeof raw !== 'string') return null;
   if (typeof raw === 'string') {
-    if (/[\p{Cc}]/u.test(raw)) return null;
+    if (HAS_LONE_SURROGATE_RE.test(raw) || /[\p{Cc}]/u.test(raw)) return null;
     const trimmed = raw.trim();
     if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
       return null;
     }
     const num = Number(trimmed);
     if (!Number.isFinite(num) || num < 0 || num > 100) return null;
-    return num === 0 ? 0 : num;
+    return normalizeZero(num);
   }
   if (!Number.isFinite(raw) || raw < 0 || raw > 100) return null;
-  return raw === 0 ? 0 : raw;
+  return normalizeZero(raw);
 }
 
 function hasExplicitScoreInput(raw: unknown): boolean {
@@ -83,29 +96,87 @@ function hasExplicitScoreInput(raw: unknown): boolean {
 
 function toNonNegativeCountOrNull(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  if (raw < 0 || !Number.isInteger(raw)) return null;
-  return raw === 0 ? 0 : raw;
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) return null;
+  if (raw < 0) return null;
+  return normalizeZero(raw);
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
 }
 
 function sanitizeReviewRiskBreakdown(
   raw: unknown
 ): { total_reviews?: unknown } | null {
   if (!isPlainRecord(raw)) return null;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return null;
+  }
   const sanitized: Record<string, unknown> = {};
-  for (const key of Object.keys(raw)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-      continue;
-    }
-    sanitized[key] = ownProp(raw, key);
+  const limit = Math.min(keys.length, MAX_BREAKDOWN_KEYS);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    setOwnProperty(sanitized, key, ownProp(raw, key));
   }
   return sanitized;
 }
@@ -170,16 +241,20 @@ export function evaluateMerchantTrustBadge(
     explicitRisk === null;
   let combinedTrustScore: number | null = null;
   if (explicitTrust !== null) {
-    combinedTrustScore = Math.round(explicitTrust * 100) / 100;
+    combinedTrustScore = normalizeZero(Math.round(explicitTrust * 100) / 100);
   } else if (hasInvalidExplicitTrust) {
     combinedTrustScore = null;
   } else if (explicitRisk !== null) {
-    combinedTrustScore = Math.round((100 - explicitRisk) * 100) / 100;
+    combinedTrustScore = normalizeZero(
+      Math.round((100 - explicitRisk) * 100) / 100
+    );
   } else if (hasInvalidExplicitRisk) {
     combinedTrustScore = null;
   } else if (dosafeRiskScore !== null || reviewRiskScore !== null) {
     const worstRisk = Math.max(dosafeRiskScore ?? 0, reviewRiskScore ?? 0);
-    combinedTrustScore = Math.round((100 - worstRisk) * 100) / 100;
+    combinedTrustScore = normalizeZero(
+      Math.round((100 - worstRisk) * 100) / 100
+    );
   }
 
   const isOfficial = ownProp(input, 'is_official') === true;
@@ -197,21 +272,21 @@ export function evaluateMerchantTrustBadge(
   const failedReasons: MerchantTrustBadgeReason[] = [];
 
   if (dosafeRiskScore === null) {
-    failedReasons.push('missing_dosafe_score');
+    appendItem(failedReasons, 'missing_dosafe_score');
   } else if (dosafeRiskScore > VERIFIED_SAFE_MAX_DOSAFE_RISK) {
-    failedReasons.push('dosafe_risk_too_high');
+    appendItem(failedReasons, 'dosafe_risk_too_high');
   } else {
-    passedReasons.push('dosafe_low_risk');
+    appendItem(passedReasons, 'dosafe_low_risk');
   }
 
   if (invalidReviewScore) {
-    failedReasons.push('invalid_review_score');
+    appendItem(failedReasons, 'invalid_review_score');
   } else if (reviewRiskScore === null) {
-    passedReasons.push('review_risk_unmeasured');
+    appendItem(passedReasons, 'review_risk_unmeasured');
   } else if (reviewRiskScore > VERIFIED_SAFE_MAX_REVIEW_RISK) {
-    failedReasons.push('review_risk_too_high');
+    appendItem(failedReasons, 'review_risk_too_high');
   } else {
-    passedReasons.push('review_risk_clean');
+    appendItem(passedReasons, 'review_risk_clean');
   }
 
   const meetsAuthority = isOfficial;
@@ -219,40 +294,45 @@ export function evaluateMerchantTrustBadge(
     combinedTrustScore !== null &&
     combinedTrustScore >= VERIFIED_SAFE_MIN_TRUST_SCORE;
   if (meetsAuthority || meetsCombinedTrust) {
-    if (meetsAuthority) passedReasons.push('official_store');
-    if (meetsCombinedTrust) passedReasons.push('combined_trust_high');
+    if (meetsAuthority) appendItem(passedReasons, 'official_store');
+    if (meetsCombinedTrust) appendItem(passedReasons, 'combined_trust_high');
   } else {
-    failedReasons.push('trust_score_below_threshold');
+    appendItem(failedReasons, 'trust_score_below_threshold');
   }
 
   if (offerCount > 0) {
-    passedReasons.push('active_offers_present');
+    appendItem(passedReasons, 'active_offers_present');
   } else {
-    failedReasons.push('no_active_offers');
+    appendItem(failedReasons, 'no_active_offers');
   }
 
   if (activeFakeDiscountCount === null) {
-    failedReasons.push('missing_fake_discount_audit');
+    appendItem(failedReasons, 'missing_fake_discount_audit');
   } else if (activeFakeDiscountCount > 0) {
-    failedReasons.push('active_fake_discounts_detected');
+    appendItem(failedReasons, 'active_fake_discounts_detected');
   } else {
-    passedReasons.push('no_active_fake_discounts');
+    appendItem(passedReasons, 'no_active_fake_discounts');
   }
 
   const verifiedSafe = failedReasons.length === 0;
 
-  return {
-    verifiedSafe,
-    badgeCode: verifiedSafe ? 'verified_safe' : null,
-    reasons: verifiedSafe ? passedReasons : failedReasons,
-    failedReasons,
-    signals: {
-      dosafeRiskScore,
-      reviewRiskScore,
-      combinedTrustScore,
-      isOfficial,
-      offerCount,
-      activeFakeDiscountCount,
-    },
-  };
+  const signals = {} as MerchantTrustBadgeSignals;
+  setOwnProperty(signals, 'dosafeRiskScore', dosafeRiskScore);
+  setOwnProperty(signals, 'reviewRiskScore', reviewRiskScore);
+  setOwnProperty(signals, 'combinedTrustScore', combinedTrustScore);
+  setOwnProperty(signals, 'isOfficial', isOfficial);
+  setOwnProperty(signals, 'offerCount', offerCount);
+  setOwnProperty(signals, 'activeFakeDiscountCount', activeFakeDiscountCount);
+
+  const result = {} as MerchantTrustBadgeResult;
+  setOwnProperty(result, 'verifiedSafe', verifiedSafe);
+  setOwnProperty(result, 'badgeCode', verifiedSafe ? 'verified_safe' : null);
+  setOwnProperty(
+    result,
+    'reasons',
+    verifiedSafe ? passedReasons : failedReasons
+  );
+  setOwnProperty(result, 'failedReasons', failedReasons);
+  setOwnProperty(result, 'signals', signals);
+  return result;
 }
