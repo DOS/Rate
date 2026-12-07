@@ -30,12 +30,7 @@ import {
   WAVE_E3_CATEGORY_SLUGS,
   PLACE_CATEGORY_SLUGS,
 } from './product-normalizer.js';
-import {
-  EntityMatcher,
-  sanitizeHttpUrl,
-  sanitizeHttpUrlList,
-  type ItemMatchResult,
-} from './entity-matcher.js';
+import { EntityMatcher, sanitizeHttpUrl, type ItemMatchResult } from './entity-matcher.js';
 import { effectiveProvinceCode } from './place-province.js';
 import { warnPlaceIdentityDuplicates } from './place-identity-db.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
@@ -60,20 +55,311 @@ function hashEntity(val: string): string {
   return '0x' + crypto.createHash('sha256').update(val.toLowerCase()).digest('hex');
 }
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_SAFE_URL_LENGTH = 2048;
+const MAX_PRODUCT_IMAGES = 50;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_SPEC_ARRAY_ITEMS = 500;
+const MAX_MODELS_COUNT = 500;
+const MAX_REVIEWS_COUNT = 2_000;
+const MAX_ATTRIBUTES_COUNT = 500;
+const MAX_TITLE_LENGTH = 512;
+const MAX_DESCRIPTION_LENGTH = 50_000;
+const MAX_BRAND_LENGTH = 120;
+const MAX_SHOP_NAME_LENGTH = 200;
+const MAX_SHOP_LOCATION_LENGTH = 200;
+const MAX_REVIEW_AUTHOR_LENGTH = 200;
+const MAX_REVIEW_VARIATION_LENGTH = 200;
+const MAX_REVIEW_COMMENT_LENGTH = 10_000;
+const MAX_SELLER_REPLY_LENGTH = 5_000;
+const MAX_PLAIN_TREE_DEPTH = 8;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function clipCodePoints(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(
+  record: unknown,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (!isPlainRecord(record) || isUnsafeKey(key)) {
+    return { ok: true, value: undefined };
+  }
+  try {
+    if (!Object.hasOwn(record, key)) return { ok: true, value: undefined };
+    return { ok: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function ownProp(record: unknown, key: string): unknown {
+  const res = safeGetOwn(record, key);
+  return res.ok ? res.value : undefined;
+}
+
+function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachDenseOwnElement(
+  values: unknown,
+  maxItems: number,
+  visitor: (item: unknown) => void
+): void {
+  if (!safeIsArray(values)) return;
+  let length: number;
+  try {
+    length = values.length;
+  } catch {
+    return;
+  }
+  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length <= 0) {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(values);
+  } catch {
+    return;
+  }
+  const safeCap =
+    typeof maxItems === 'number' && Number.isSafeInteger(maxItems) && maxItems > 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  let inspected = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    if (inspected >= safeCap) break;
+    inspected += 1;
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(values, key)) continue;
+      item = values[Number(key)];
+    } catch {
+      continue;
+    }
+    visitor(item);
+  }
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function normalizeFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : null;
+  }
+  if (typeof raw === 'string') {
+    if (raw.length > 64 || /\p{Cc}/u.test(raw) || hasLoneSurrogate(raw)) return null;
+    const cleaned = raw.trim();
+    if (!cleaned || /^[+-]?0[xob]/i.test(cleaned)) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+  }
+  return null;
+}
+
+function sanitizeSafeHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (raw.length > MAX_SAFE_URL_LENGTH * 2 || hasLoneSurrogate(raw)) return undefined;
+  const cleaned = sanitizeHttpUrl(raw);
+  return cleaned ?? undefined;
+}
+
+function sanitizeSafeHttpUrlList(raw: unknown, maxItems = MAX_PRODUCT_IMAGES): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const cap = Math.min(maxItems, MAX_PRODUCT_IMAGES);
+  forEachDenseOwnElement(raw, MAX_DENSE_ARRAY_ITEMS, item => {
+    if (out.length >= cap) return;
+    const valid = sanitizeSafeHttpUrl(item);
+    if (valid && !seen.has(valid)) {
+      seen.add(valid);
+      appendItem(out, valid);
+    }
+  });
+  return out;
+}
+
+function sanitizeTextValue(raw: unknown, maxUnits: number, preserveNewlines = false): string {
+  if (typeof raw !== 'string') return '';
+  const boundedRaw = clipCodePoints(stripLoneSurrogates(raw), Math.max(maxUnits * 2, 4096));
+  const cleaned = preserveNewlines
+    ? boundedRaw.replace(/\r\n?/g, '\n').replace(/[^\P{Cc}\n]+/gu, '')
+    : boundedRaw.replace(/\p{Cc}+/gu, '');
+  return clipCodePoints(cleaned, maxUnits);
+}
+
+function copySafePlainTree(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>(),
+  useNullProto = true
+): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return clipCodePoints(stripLoneSurrogates(value), MAX_DESCRIPTION_LENGTH);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : null;
+  }
+  if (typeof value === 'boolean') return value;
+  if (typeof value !== 'object' || depth >= MAX_PLAIN_TREE_DEPTH) return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (safeIsArray(value)) {
+      const out: unknown[] = [];
+      forEachDenseOwnElement(value, MAX_SPEC_ARRAY_ITEMS, item => {
+        const copied = copySafePlainTree(item, depth + 1, seen, useNullProto);
+        if (copied !== undefined) {
+          appendItem(out, copied);
+        }
+      });
+      return out;
+    }
+    if (!isPlainRecord(value)) return undefined;
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return undefined;
+    }
+    const out = (useNullProto ? Object.create(null) : {}) as Record<string, unknown>;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (isUnsafeKey(key) || hasLoneSurrogate(key)) continue;
+      const prop = safeGetOwn(value, key);
+      if (!prop.ok) continue;
+      const copied = copySafePlainTree(prop.value, depth + 1, seen, useNullProto);
+      if (copied !== undefined) {
+        setOwnProperty(out, key, copied);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function copyOwnSafeShallowRecord(
+  source: unknown,
+  omitKeys?: ReadonlySet<string>,
+  useNullProto = false
+): Record<string, unknown> {
+  const out = (useNullProto ? Object.create(null) : {}) as Record<string, unknown>;
+  if (!isPlainRecord(source)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeKey(key) || hasLoneSurrogate(key) || omitKeys?.has(key)) continue;
+    const prop = safeGetOwn(source, key);
+    if (!prop.ok) continue;
+    setOwnProperty(out, key, prop.value);
+  }
+  return out;
+}
+
 const DISALLOWED_INGEST_ID_REGEX =
   /^(?:null|undefined|nan|infinity|-infinity|true|false|none|n\/a|unknown|__proto__|constructor|prototype)$/i;
 
 export function sanitizeIngestionEntityId(raw: unknown, maxLen = 128): string | null {
+  const safeMaxLen =
+    typeof maxLen === 'number' && Number.isInteger(maxLen) && maxLen > 0
+      ? Math.min(maxLen, 512)
+      : 128;
   if (typeof raw !== 'string' && typeof raw !== 'number') return null;
   if (typeof raw === 'number' && (!Number.isFinite(raw) || raw <= 0)) return null;
-  const cleaned = String(raw)
+  if (typeof raw === 'string' && (raw.length > safeMaxLen * 4 || hasLoneSurrogate(raw))) {
+    return null;
+  }
+  const cleaned = String(typeof raw === 'number' ? normalizeZero(raw) : raw)
     .replace(/\p{Cc}+/gu, '')
     .trim();
-  if (!cleaned || cleaned.length > maxLen || /\s/.test(cleaned)) return null;
+  if (!cleaned || cleaned.length > safeMaxLen || /\s/.test(cleaned)) return null;
   if (
     /^0+$/.test(cleaned) ||
     !/[\p{L}\p{N}]/u.test(cleaned) ||
-    DISALLOWED_INGEST_ID_REGEX.test(cleaned)
+    DISALLOWED_INGEST_ID_REGEX.test(cleaned) ||
+    isUnsafeKey(cleaned)
   ) {
     return null;
   }
@@ -81,18 +367,36 @@ export function sanitizeIngestionEntityId(raw: unknown, maxLen = 128): string | 
 }
 
 export function platformReviewIdFor(r: ShopeeReview): string {
-  const safeReview =
-    r && typeof r === 'object' && !Array.isArray(r) ? r : ({} as Partial<ShopeeReview>);
-  const cleanId = sanitizeIngestionEntityId(safeReview.reviewId, 160);
+  const safeReview = isPlainRecord(r) ? r : null;
+  const cleanId = sanitizeIngestionEntityId(ownProp(safeReview, 'reviewId'), 160);
   if (cleanId) {
     return cleanId;
   }
-  const author = String(safeReview.author || '').slice(0, 200);
+  const rawAuthor = ownProp(safeReview, 'author');
+  const author =
+    typeof rawAuthor === 'string'
+      ? clipCodePoints(stripLoneSurrogates(rawAuthor), MAX_REVIEW_AUTHOR_LENGTH)
+      : '';
+  const rawRating = ownProp(safeReview, 'ratingStar');
   const rating =
-    typeof safeReview.ratingStar === 'boolean' ? '' : String(safeReview.ratingStar ?? '');
-  const variation = String(safeReview.variation || '').slice(0, 200);
-  const createdAt = String(safeReview.createdAt || '').slice(0, 64);
-  const comment = String(safeReview.comment || '').slice(0, 10_000);
+    typeof rawRating === 'number' && Number.isFinite(rawRating)
+      ? String(normalizeZero(rawRating))
+      : typeof rawRating === 'string'
+        ? clipCodePoints(stripLoneSurrogates(rawRating), 32)
+        : '';
+  const rawVariation = ownProp(safeReview, 'variation');
+  const variation =
+    typeof rawVariation === 'string'
+      ? clipCodePoints(stripLoneSurrogates(rawVariation), MAX_REVIEW_VARIATION_LENGTH)
+      : '';
+  const rawCreatedAt = ownProp(safeReview, 'createdAt');
+  const createdAt =
+    typeof rawCreatedAt === 'string' ? clipCodePoints(stripLoneSurrogates(rawCreatedAt), 64) : '';
+  const rawComment = ownProp(safeReview, 'comment');
+  const comment =
+    typeof rawComment === 'string'
+      ? clipCodePoints(stripLoneSurrogates(rawComment), MAX_REVIEW_COMMENT_LENGTH)
+      : '';
   return (
     'rv-' +
     crypto
@@ -151,8 +455,8 @@ const sizesOfToken = (list: string): number[] => {
  * stays linear in the title.
  */
 export function titleStorageSizesGb(title: string): number[] {
-  const tokens = title
-    .slice(0, MAX_TITLE_SCAN)
+  if (typeof title !== 'string') return [];
+  const tokens = clipCodePoints(stripLoneSurrogates(title), MAX_TITLE_SCAN)
     .replace(/\s+/g, ' ')
     .replace(/(\d) (GB|TB)\b/gi, '$1$2')
     .replace(/ ?([/+]) ?/g, '$1')
@@ -186,7 +490,23 @@ export function titleStorageSizesGb(title: string): number[] {
 
 /** Whether a title names a storage size, also as one of a list. */
 export function titleNamesStorage(title: string, storageGb: number): boolean {
+  if (typeof storageGb !== 'number' || !Number.isFinite(storageGb) || storageGb <= 0) {
+    return false;
+  }
   return titleStorageSizesGb(title).includes(storageGb);
+}
+
+function isPopulatedSpecLeaf(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'boolean') return true;
+  if (typeof value === 'string') {
+    const cleaned = clipCodePoints(stripLoneSurrogates(value), 4096)
+      .replace(/\p{Cc}+/gu, '')
+      .trim();
+    return cleaned !== '';
+  }
+  return false;
 }
 
 /**
@@ -194,36 +514,34 @@ export function titleNamesStorage(title: string, storageGb: number): boolean {
  * non-empty value (ignoring top-level metadata keys such as `category_slug`).
  */
 export function hasPopulatedSpecificationGroups(specs: unknown): boolean {
-  if (!specs || typeof specs !== 'object' || Array.isArray(specs)) return false;
-  const record = specs as Record<string, unknown>;
+  if (!isPlainRecord(specs)) return false;
   for (const groupKey of SPEC_FIELD_GROUP_KEYS) {
-    const group = record[groupKey];
-    if (group && typeof group === 'object' && !Array.isArray(group)) {
-      const hasValue = Object.values(group as Record<string, unknown>).some(v => {
-        if (v === undefined || v === null) return false;
-        if (typeof v === 'number') return Number.isFinite(v);
-        if (typeof v === 'boolean') return true;
-        if (Array.isArray(v)) {
-          return v.some(
-            item =>
-              item !== undefined &&
-              item !== null &&
-              (typeof item === 'number'
-                ? Number.isFinite(item)
-                : typeof item === 'boolean'
-                  ? true
-                  : String(item)
-                      .replace(/\p{Cc}+/gu, '')
-                      .trim() !== '')
-          );
-        }
-        return (
-          String(v)
-            .replace(/\p{Cc}+/gu, '')
-            .trim() !== ''
-        );
-      });
-      if (hasValue) return true;
+    const groupRes = safeGetOwn(specs, groupKey);
+    if (!groupRes.ok || !isPlainRecord(groupRes.value)) continue;
+    const group = groupRes.value;
+    let keys: string[];
+    try {
+      keys = Object.keys(group);
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const fieldKey = keys[i]!;
+      if (isUnsafeKey(fieldKey)) continue;
+      const valRes = safeGetOwn(group, fieldKey);
+      if (!valRes.ok) continue;
+      const v = valRes.value;
+      if (safeIsArray(v)) {
+        let foundInArray = false;
+        forEachDenseOwnElement(v, MAX_SPEC_ARRAY_ITEMS, item => {
+          if (!foundInArray && isPopulatedSpecLeaf(item)) {
+            foundInArray = true;
+          }
+        });
+        if (foundInArray) return true;
+      } else if (isPopulatedSpecLeaf(v)) {
+        return true;
+      }
     }
   }
   return false;
@@ -238,26 +556,26 @@ export function hasPopulatedSpecificationGroups(specs: unknown): boolean {
  */
 function cleanOptionalBrand(rawBrand: unknown): string | undefined {
   if (typeof rawBrand !== 'string') return undefined;
-  const cleaned = rawBrand
+  const cleaned = clipCodePoints(stripLoneSurrogates(rawBrand), MAX_BRAND_LENGTH * 4)
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned.length > 0 ? cleaned : undefined;
+  return cleaned.length > 0
+    ? clipCodePoints(cleaned, MAX_BRAND_LENGTH).trim() || undefined
+    : undefined;
 }
 
 function cleanOptionalSellerReply(rawReply: unknown): string | null {
   if (typeof rawReply !== 'string') return null;
-  const cleaned = rawReply
-    .replace(/\r\n?/g, '\n')
-    .replace(/[^\P{Cc}\n]+/gu, '')
-    .trim()
-    .slice(0, 5000)
-    .trim();
+  const cleaned = clipCodePoints(
+    sanitizeTextValue(rawReply, MAX_SELLER_REPLY_LENGTH, true).trim(),
+    MAX_SELLER_REPLY_LENGTH
+  ).trim();
   return cleaned.length > 0 ? cleaned : null;
 }
 
 function cleanOptionalTimestamp(rawTs: unknown): string | null {
-  if (typeof rawTs !== 'string') return null;
+  if (typeof rawTs !== 'string' || rawTs.length > 128 || hasLoneSurrogate(rawTs)) return null;
   const cleaned = rawTs.replace(/\p{Cc}+/gu, '').trim();
   if (!cleaned || cleaned.length > 64) return null;
   const parsedMs = Date.parse(cleaned);
@@ -285,29 +603,36 @@ function sellerReplyChanged(
   return storedMs !== Date.parse(incoming.seller_reply_at);
 }
 
+const PREPARE_OMIT_KEYS: ReadonlySet<string> = new Set(['brand']);
+
 function prepareRawScrapedProduct(rawProduct: unknown): unknown {
-  if (!rawProduct || typeof rawProduct !== 'object' || Array.isArray(rawProduct)) {
+  if (!isPlainRecord(rawProduct)) {
     return rawProduct;
   }
-  const rawObj = rawProduct as Record<string, unknown>;
-  const { brand: rawBrand, ...rest } = rawObj;
+  const out = copyOwnSafeShallowRecord(rawProduct, PREPARE_OMIT_KEYS, false);
+  const brandRes = safeGetOwn(rawProduct, 'brand');
+  const rawBrand = brandRes.ok ? brandRes.value : undefined;
   const cleanedBrand = cleanOptionalBrand(rawBrand);
   const preserveNonStringBrand = rawBrand !== undefined && typeof rawBrand !== 'string';
-  return {
-    ...rest,
-    ...(cleanedBrand !== undefined
-      ? { brand: cleanedBrand }
-      : preserveNonStringBrand
-        ? { brand: rawBrand }
-        : {}),
-    ...(rawObj.category_slug === undefined && rawObj.categorySlug !== undefined
-      ? { category_slug: rawObj.categorySlug }
-      : {}),
-    ...(rawObj.entity_type === undefined && rawObj.entityType !== undefined
-      ? { entity_type: rawObj.entityType }
-      : {}),
-  };
+  if (cleanedBrand !== undefined) {
+    setOwnProperty(out, 'brand', cleanedBrand);
+  } else if (preserveNonStringBrand) {
+    setOwnProperty(out, 'brand', rawBrand);
+  }
+  const rawCatSnake = ownProp(rawProduct, 'category_slug');
+  const rawCatCamel = ownProp(rawProduct, 'categorySlug');
+  if (rawCatSnake === undefined && rawCatCamel !== undefined) {
+    setOwnProperty(out, 'category_slug', rawCatCamel);
+  }
+  const rawEntitySnake = ownProp(rawProduct, 'entity_type');
+  const rawEntityCamel = ownProp(rawProduct, 'entityType');
+  if (rawEntitySnake === undefined && rawEntityCamel !== undefined) {
+    setOwnProperty(out, 'entity_type', rawEntityCamel);
+  }
+  return out;
 }
+
+const NORMALIZE_OMIT_KEYS: ReadonlySet<string> = new Set(['brand']);
 
 export function normalizeScrapedProductPrices(
   product: Omit<ValidatedScrapedProduct, 'currency'> & {
@@ -316,119 +641,218 @@ export function normalizeScrapedProductPrices(
     entityType?: 'product' | 'service' | 'place' | 'organization';
   }
 ): ValidatedScrapedProduct {
-  if (!product || typeof product !== 'object' || Array.isArray(product)) {
+  if (!isPlainRecord(product)) {
     throw new Error('normalizeScrapedProductPrices requires a non-null product object');
   }
+  const rawCurrency = ownProp(product, 'currency');
   const normalizedCurrency =
-    String(product.currency || 'VND')
-      .trim()
-      .toUpperCase() === 'PCT'
+    typeof rawCurrency === 'string' &&
+    !hasLoneSurrogate(rawCurrency) &&
+    rawCurrency.trim().toUpperCase() === 'PCT'
       ? 'PCT'
       : 'VND';
   const isPercentCurrency = normalizedCurrency === 'PCT';
-  const roundPriceValue = (value: number): number =>
-    isPercentCurrency ? Math.round(value * 100) / 100 : Math.round(value);
-  const rawPriceMin = typeof product.priceMin === 'boolean' ? 0 : Number(product.priceMin);
+  const roundPriceValue = (value: number): number => {
+    const rounded = isPercentCurrency ? Math.round(value * 100) / 100 : Math.round(value);
+    return normalizeZero(rounded);
+  };
+  const rawPriceMin = normalizeFiniteNumber(ownProp(product, 'priceMin'));
   const priceMin =
-    Number.isFinite(rawPriceMin) && rawPriceMin > 0
+    rawPriceMin !== null && rawPriceMin > 0
       ? Math.min(roundPriceValue(rawPriceMin), MAX_VALID_VND_PRICE)
       : 0;
-  const rawPriceMax = typeof product.priceMax === 'boolean' ? Number.NaN : Number(product.priceMax);
-  const roundedPriceMax = Number.isFinite(rawPriceMax) ? roundPriceValue(rawPriceMax) : Number.NaN;
+  const rawPriceMax = normalizeFiniteNumber(ownProp(product, 'priceMax'));
+  const roundedPriceMax = rawPriceMax !== null ? roundPriceValue(rawPriceMax) : Number.NaN;
   const priceMax =
     Number.isFinite(roundedPriceMax) &&
     roundedPriceMax >= priceMin &&
     roundedPriceMax <= MAX_VALID_VND_PRICE
-      ? roundedPriceMax
+      ? normalizeZero(roundedPriceMax)
       : priceMin;
-  const rawBefore =
-    product.priceBeforeDiscount !== undefined &&
-    product.priceBeforeDiscount !== null &&
-    typeof product.priceBeforeDiscount !== 'boolean'
-      ? roundPriceValue(Number(product.priceBeforeDiscount))
-      : undefined;
+  const rawBeforeNum = normalizeFiniteNumber(ownProp(product, 'priceBeforeDiscount'));
+  const rawBefore = rawBeforeNum !== null ? roundPriceValue(rawBeforeNum) : undefined;
   const validBeforeDiscount =
     rawBefore !== undefined &&
     Number.isFinite(rawBefore) &&
     rawBefore > 0 &&
     rawBefore >= priceMin &&
     rawBefore <= MAX_VALID_VND_PRICE
-      ? rawBefore
+      ? normalizeZero(rawBefore)
       : undefined;
-  const models = Array.isArray(product.models)
-    ? product.models
-        .filter(m => {
-          if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.price === 'boolean')
-            return false;
-          const p = roundPriceValue(Number(m.price));
-          return Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE;
-        })
-        .map(m => ({
-          ...m,
-          price: roundPriceValue(Number(m.price)),
-        }))
-    : [];
-  const rawSold =
-    typeof product.historicalSold === 'boolean' ? Number.NaN : Number(product.historicalSold);
+  const models: ValidatedScrapedProduct['models'] = [];
+  forEachDenseOwnElement(ownProp(product, 'models'), MAX_MODELS_COUNT, rawModel => {
+    if (!isPlainRecord(rawModel)) return;
+    const priceNum = normalizeFiniteNumber(ownProp(rawModel, 'price'));
+    if (priceNum === null) return;
+    const p = roundPriceValue(priceNum);
+    if (!Number.isFinite(p) || p <= 0 || p > MAX_VALID_VND_PRICE) return;
+    const safeModel = copyOwnSafeShallowRecord(rawModel);
+    const rawName = ownProp(rawModel, 'name');
+    if (typeof rawName === 'string') {
+      setOwnProperty(safeModel, 'name', clipCodePoints(stripLoneSurrogates(rawName), 256));
+    }
+    setOwnProperty(safeModel, 'price', p);
+    appendItem(models, safeModel as ValidatedScrapedProduct['models'][number]);
+  });
+  const rawSold = normalizeFiniteNumber(ownProp(product, 'historicalSold'));
   const historicalSold =
-    Number.isFinite(rawSold) && rawSold >= 0 ? Math.min(Math.floor(rawSold), 1_000_000_000) : 0;
-  const rawRatingStar =
-    typeof product.ratingStar === 'boolean' ? Number.NaN : Number(product.ratingStar);
-  const ratingStar =
-    Number.isFinite(rawRatingStar) && rawRatingStar >= 0 && rawRatingStar <= 5 ? rawRatingStar : 0;
-  const rawRatingCount =
-    typeof product.ratingCount === 'boolean' ? Number.NaN : Number(product.ratingCount);
-  const ratingCount =
-    Number.isFinite(rawRatingCount) && rawRatingCount >= 0
-      ? Math.min(Math.floor(rawRatingCount), 100_000_000)
+    rawSold !== null && rawSold >= 0
+      ? normalizeZero(Math.min(Math.floor(rawSold), 1_000_000_000))
       : 0;
-  const images = sanitizeHttpUrlList(product.images);
-  const safeShop =
-    product.shop && typeof product.shop === 'object' && !Array.isArray(product.shop)
-      ? product.shop
-      : ({} as ValidatedScrapedProduct['shop']);
-  const shopUrl = sanitizeHttpUrl(safeShop.url) ?? undefined;
-  const reviews = Array.isArray(product.reviews)
-    ? product.reviews
-        .filter((r): r is ShopeeReview => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
-        .map(r => ({
-          ...r,
-          authorAvatar: sanitizeHttpUrl(r.authorAvatar) ?? undefined,
-          images: sanitizeHttpUrlList(r.images),
-          ...(r.videos !== undefined ? { videos: sanitizeHttpUrlList(r.videos) } : {}),
-          reviewer:
-            r.reviewer && typeof r.reviewer === 'object' && !Array.isArray(r.reviewer)
-              ? {
-                  ...r.reviewer,
-                  profileUrl: sanitizeHttpUrl(r.reviewer.profileUrl) ?? undefined,
-                }
-              : undefined,
-        }))
-    : [];
-  const resolvedCategorySlug = product.category_slug ?? product.categorySlug;
-  const resolvedEntityType = product.entity_type ?? product.entityType;
-  const { brand: rawBrand, ...productRest } = product;
-  const normalizedBrand = cleanOptionalBrand(rawBrand)?.slice(0, 120).trim();
-  return {
-    ...productRest,
-    ...(normalizedBrand ? { brand: normalizedBrand } : {}),
-    ...(resolvedCategorySlug !== undefined ? { category_slug: resolvedCategorySlug } : {}),
-    ...(resolvedEntityType !== undefined ? { entity_type: resolvedEntityType } : {}),
-    currency: normalizedCurrency,
-    priceMin,
-    priceMax,
-    priceBeforeDiscount: validBeforeDiscount,
-    historicalSold,
-    ratingStar,
-    ratingCount,
-    images,
-    models,
-    shop: {
-      ...safeShop,
-      url: shopUrl,
-    },
-    reviews,
-  };
+  const rawRatingStar = normalizeFiniteNumber(ownProp(product, 'ratingStar'));
+  const ratingStar =
+    rawRatingStar !== null && rawRatingStar >= 0 && rawRatingStar <= 5
+      ? normalizeZero(rawRatingStar)
+      : 0;
+  const rawRatingCount = normalizeFiniteNumber(ownProp(product, 'ratingCount'));
+  const ratingCount =
+    rawRatingCount !== null && rawRatingCount >= 0
+      ? normalizeZero(Math.min(Math.floor(rawRatingCount), 100_000_000))
+      : 0;
+  const images = sanitizeSafeHttpUrlList(ownProp(product, 'images'));
+  const rawShop = ownProp(product, 'shop');
+  const safeShop = copyOwnSafeShallowRecord(rawShop);
+  const rawShopName = ownProp(rawShop, 'name');
+  if (typeof rawShopName === 'string') {
+    setOwnProperty(
+      safeShop,
+      'name',
+      clipCodePoints(stripLoneSurrogates(rawShopName), MAX_SHOP_NAME_LENGTH)
+    );
+  }
+  const rawShopLocation = ownProp(rawShop, 'location');
+  if (typeof rawShopLocation === 'string') {
+    setOwnProperty(
+      safeShop,
+      'location',
+      clipCodePoints(stripLoneSurrogates(rawShopLocation), MAX_SHOP_LOCATION_LENGTH)
+    );
+  }
+  const shopUrl = sanitizeSafeHttpUrl(ownProp(rawShop, 'url'));
+  setOwnProperty(safeShop, 'url', shopUrl);
+
+  const reviews: ShopeeReview[] = [];
+  forEachDenseOwnElement(ownProp(product, 'reviews'), MAX_REVIEWS_COUNT, rawReview => {
+    if (!isPlainRecord(rawReview)) return;
+    const safeReview = copyOwnSafeShallowRecord(rawReview);
+    const rawAuthor = ownProp(rawReview, 'author');
+    if (typeof rawAuthor === 'string') {
+      setOwnProperty(
+        safeReview,
+        'author',
+        clipCodePoints(stripLoneSurrogates(rawAuthor), MAX_REVIEW_AUTHOR_LENGTH)
+      );
+    }
+    const rawComment = ownProp(rawReview, 'comment');
+    if (typeof rawComment === 'string') {
+      setOwnProperty(
+        safeReview,
+        'comment',
+        clipCodePoints(stripLoneSurrogates(rawComment), MAX_REVIEW_COMMENT_LENGTH)
+      );
+    }
+    const rawVariation = ownProp(rawReview, 'variation');
+    if (typeof rawVariation === 'string') {
+      setOwnProperty(
+        safeReview,
+        'variation',
+        clipCodePoints(stripLoneSurrogates(rawVariation), MAX_REVIEW_VARIATION_LENGTH)
+      );
+    }
+    const rawRevRating = normalizeFiniteNumber(ownProp(rawReview, 'ratingStar'));
+    if (rawRevRating !== null) {
+      setOwnProperty(safeReview, 'ratingStar', normalizeZero(rawRevRating));
+    }
+    setOwnProperty(
+      safeReview,
+      'authorAvatar',
+      sanitizeSafeHttpUrl(ownProp(rawReview, 'authorAvatar'))
+    );
+    setOwnProperty(safeReview, 'images', sanitizeSafeHttpUrlList(ownProp(rawReview, 'images')));
+    const rawVideos = ownProp(rawReview, 'videos');
+    if (rawVideos !== undefined) {
+      setOwnProperty(safeReview, 'videos', sanitizeSafeHttpUrlList(rawVideos));
+    }
+    const rawReviewer = ownProp(rawReview, 'reviewer');
+    if (isPlainRecord(rawReviewer)) {
+      const safeReviewer = copyOwnSafeShallowRecord(rawReviewer);
+      setOwnProperty(
+        safeReviewer,
+        'profileUrl',
+        sanitizeSafeHttpUrl(ownProp(rawReviewer, 'profileUrl'))
+      );
+      setOwnProperty(safeReview, 'reviewer', safeReviewer);
+    } else {
+      setOwnProperty(safeReview, 'reviewer', undefined);
+    }
+    appendItem(reviews, safeReview as unknown as ShopeeReview);
+  });
+
+  const resolvedCategorySlug =
+    ownProp(product, 'category_slug') ?? ownProp(product, 'categorySlug');
+  const resolvedEntityType = ownProp(product, 'entity_type') ?? ownProp(product, 'entityType');
+  const normalizedBrand = cleanOptionalBrand(ownProp(product, 'brand'));
+  const out = copyOwnSafeShallowRecord(product, NORMALIZE_OMIT_KEYS);
+  const rawTitle = ownProp(product, 'title');
+  if (typeof rawTitle === 'string') {
+    setOwnProperty(out, 'title', clipCodePoints(stripLoneSurrogates(rawTitle), MAX_TITLE_LENGTH));
+  }
+  const rawDescription = ownProp(product, 'description');
+  if (typeof rawDescription === 'string') {
+    setOwnProperty(
+      out,
+      'description',
+      clipCodePoints(stripLoneSurrogates(rawDescription), MAX_DESCRIPTION_LENGTH)
+    );
+  }
+  const rawUrl = ownProp(product, 'url');
+  if (typeof rawUrl === 'string') {
+    const safeUrl = sanitizeSafeHttpUrl(rawUrl);
+    if (safeUrl !== undefined) {
+      setOwnProperty(out, 'url', safeUrl);
+    } else {
+      setOwnProperty(out, 'url', clipCodePoints(stripLoneSurrogates(rawUrl), MAX_SAFE_URL_LENGTH));
+    }
+  }
+  if (normalizedBrand) {
+    setOwnProperty(out, 'brand', normalizedBrand);
+  }
+  if (resolvedCategorySlug !== undefined) {
+    setOwnProperty(out, 'category_slug', resolvedCategorySlug);
+  }
+  if (resolvedEntityType !== undefined) {
+    setOwnProperty(out, 'entity_type', resolvedEntityType);
+  }
+  const rawMetadata = ownProp(product, 'metadata');
+  if (isPlainRecord(rawMetadata)) {
+    const cleanMetadata = copySafePlainTree(rawMetadata, 0, new WeakSet<object>(), false);
+    if (isPlainRecord(cleanMetadata)) {
+      setOwnProperty(out, 'metadata', cleanMetadata);
+    }
+  }
+  const rawAttributes = ownProp(product, 'attributes');
+  if (safeIsArray(rawAttributes)) {
+    const safeAttrs: unknown[] = [];
+    forEachDenseOwnElement(rawAttributes, MAX_ATTRIBUTES_COUNT, attr => {
+      const copied = copySafePlainTree(attr, 0, new WeakSet<object>(), false);
+      if (copied !== undefined) {
+        appendItem(safeAttrs, copied);
+      }
+    });
+    setOwnProperty(out, 'attributes', safeAttrs);
+  }
+  setOwnProperty(out, 'currency', normalizedCurrency);
+  setOwnProperty(out, 'priceMin', priceMin);
+  setOwnProperty(out, 'priceMax', priceMax);
+  setOwnProperty(out, 'priceBeforeDiscount', validBeforeDiscount);
+  setOwnProperty(out, 'historicalSold', historicalSold);
+  setOwnProperty(out, 'ratingStar', ratingStar);
+  setOwnProperty(out, 'ratingCount', ratingCount);
+  setOwnProperty(out, 'images', images);
+  setOwnProperty(out, 'models', models);
+  setOwnProperty(out, 'shop', safeShop);
+  setOwnProperty(out, 'reviews', reviews);
+  return out as unknown as ValidatedScrapedProduct;
 }
 
 export {
@@ -488,8 +912,12 @@ export class ShopeeIngestionPipeline {
   private categoryIdBySlug = new Map<string, string>();
 
   constructor(aiConfig?: ShopeeIngestionPipelineConfig) {
-    if (aiConfig?.supabaseClient) {
-      this.supabase = aiConfig.supabaseClient;
+    const safeAiConfig = isPlainRecord(aiConfig) ? aiConfig : undefined;
+    const injectedClient = safeAiConfig
+      ? (ownProp(safeAiConfig, 'supabaseClient') as RateSupabaseClient | undefined)
+      : undefined;
+    if (injectedClient) {
+      this.supabase = injectedClient;
     } else {
       const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
       const key = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || '').trim();
@@ -507,10 +935,15 @@ export class ShopeeIngestionPipeline {
       this.supabase = scopeSupabaseToRate(admin);
     }
     this.normalizer = new ProductNormalizer();
-    this.enricher = new AiSpecEnricher(aiConfig);
-    this.reviewAnalyzer = new AiReviewAnalyzer(aiConfig);
+    this.enricher = new AiSpecEnricher(safeAiConfig as ShopeeIngestionPipelineConfig | undefined);
+    this.reviewAnalyzer = new AiReviewAnalyzer(
+      safeAiConfig as ShopeeIngestionPipelineConfig | undefined
+    );
+    const rawItemModel = safeAiConfig
+      ? (ownProp(safeAiConfig, 'itemModel') as ItemModelMode | undefined)
+      : undefined;
     this.matcher = new EntityMatcher(this.supabase, this.enricher, {
-      itemModel: aiConfig?.itemModel,
+      itemModel: rawItemModel,
       imageProbe: url => probeImageUrl(url),
     });
   }
@@ -530,12 +963,19 @@ export class ShopeeIngestionPipeline {
     reviews: readonly ShopeeReview[]
   ): Promise<void> {
     const keyByPlatformId = new Map<string, string>();
-    for (const r of reviews) {
-      const platformId = platformReviewIdFor(r);
-      if (platformId && typeof r.authorKey === 'string' && r.authorKey) {
-        keyByPlatformId.set(platformId, r.authorKey);
+    forEachDenseOwnElement(reviews, MAX_REVIEWS_COUNT, rawReview => {
+      if (!isPlainRecord(rawReview)) return;
+      const platformId = platformReviewIdFor(rawReview as unknown as ShopeeReview);
+      const authorKey = ownProp(rawReview, 'authorKey');
+      if (
+        platformId &&
+        typeof authorKey === 'string' &&
+        authorKey &&
+        !hasLoneSurrogate(authorKey)
+      ) {
+        keyByPlatformId.set(platformId, clipCodePoints(authorKey, 256));
       }
-    }
+    });
     if (keyByPlatformId.size === 0) return;
     try {
       const platformIds = [...keyByPlatformId.keys()];
@@ -547,12 +987,17 @@ export class ShopeeIngestionPipeline {
           .eq('product_id', productId)
           .in('platform_review_id', chunk);
         if (lookupErr) throw new Error(lookupErr.message);
-        const payload = (rows || [])
-          .map(row => ({
-            review_id: row.id as string,
-            author_key: keyByPlatformId.get(row.platform_review_id as string),
-          }))
-          .filter(p => Boolean(p.review_id && p.author_key));
+        const payload: Array<{ review_id: string; author_key: string }> = [];
+        forEachDenseOwnElement(rows, MAX_REVIEWS_COUNT, row => {
+          if (!isPlainRecord(row)) return;
+          const reviewId = ownProp(row, 'id');
+          const platformReviewId = ownProp(row, 'platform_review_id');
+          if (typeof reviewId !== 'string' || typeof platformReviewId !== 'string') return;
+          const authorKey = keyByPlatformId.get(platformReviewId);
+          if (reviewId && authorKey) {
+            appendItem(payload, { review_id: reviewId, author_key: authorKey });
+          }
+        });
         if (payload.length === 0) continue;
         const { error: upsertErr } = await this.supabase
           .from('review_author_keys')
@@ -574,7 +1019,12 @@ export class ShopeeIngestionPipeline {
     reviewIds: readonly string[]
   ): Promise<Map<string, string>> {
     let out = new Map<string, string>();
-    const ids = reviewIds.filter(Boolean);
+    const ids: string[] = [];
+    forEachDenseOwnElement(reviewIds, MAX_REVIEWS_COUNT, id => {
+      if (typeof id === 'string' && id.trim().length > 0 && !hasLoneSurrogate(id)) {
+        appendItem(ids, id);
+      }
+    });
     try {
       for (let i = 0; i < ids.length; i += 100) {
         const { data, error } = await this.supabase
@@ -582,10 +1032,19 @@ export class ShopeeIngestionPipeline {
           .select('review_id, author_key')
           .in('review_id', ids.slice(i, i + 100));
         if (error) throw new Error(error.message);
-        for (const row of data || []) {
-          if (row.review_id && row.author_key)
-            out.set(String(row.review_id), String(row.author_key));
-        }
+        forEachDenseOwnElement(data, MAX_REVIEWS_COUNT, row => {
+          if (!isPlainRecord(row)) return;
+          const reviewId = ownProp(row, 'review_id');
+          const authorKey = ownProp(row, 'author_key');
+          if (
+            typeof reviewId === 'string' &&
+            reviewId &&
+            typeof authorKey === 'string' &&
+            authorKey
+          ) {
+            out.set(reviewId, authorKey);
+          }
+        });
       }
     } catch (err) {
       // All or nothing: a partial map would mix key and name identities in one analysis.
@@ -610,12 +1069,18 @@ export class ShopeeIngestionPipeline {
   ): Promise<Map<string, StoredSellerReply>> {
     const found = new Map<string, StoredSellerReply>();
     const safeProductId = sanitizeIngestionEntityId(productId, 128) ?? '';
-    if (!safeProductId || !Array.isArray(ids) || ids.length === 0) return found;
-    const unique = [
-      ...new Set(
-        ids.map(id => sanitizeIngestionEntityId(id, 160)).filter((id): id is string => id !== null)
-      ),
-    ].slice(0, 1_000);
+    if (!safeProductId || !safeIsArray(ids)) return found;
+    const uniqueSet = new Set<string>();
+    const unique: string[] = [];
+    forEachDenseOwnElement(ids, MAX_REVIEWS_COUNT, id => {
+      if (unique.length >= 1_000) return;
+      const clean = sanitizeIngestionEntityId(id, 160);
+      if (clean && !uniqueSet.has(clean)) {
+        uniqueSet.add(clean);
+        appendItem(unique, clean);
+      }
+    });
+    if (unique.length === 0) return found;
     type StoredReviewRow = {
       platform_review_id: string;
       seller_reply?: string | null;
@@ -639,16 +1104,18 @@ export class ShopeeIngestionPipeline {
           ? await eqBuilder.in('platform_review_id', chunk)
           : await eqBuilder.not('platform_review_id', 'is', null);
       if (error) throw new Error(`${errorPrefix}: ${error.message}`);
-      for (const r of (data || []) as StoredReviewRow[]) {
-        if (!r || typeof r !== 'object') continue;
-        const cleanRevId = sanitizeIngestionEntityId(r.platform_review_id, 160);
+      forEachDenseOwnElement(data, MAX_REVIEWS_COUNT, r => {
+        if (!isPlainRecord(r)) return;
+        const cleanRevId = sanitizeIngestionEntityId(ownProp(r, 'platform_review_id'), 160);
         if (cleanRevId) {
+          const sellerReply = ownProp(r, 'seller_reply');
+          const sellerReplyAt = ownProp(r, 'seller_reply_at');
           found.set(cleanRevId, {
-            sellerReply: typeof r.seller_reply === 'string' ? r.seller_reply : null,
-            sellerReplyAt: typeof r.seller_reply_at === 'string' ? r.seller_reply_at : null,
+            sellerReply: typeof sellerReply === 'string' ? sellerReply : null,
+            sellerReplyAt: typeof sellerReplyAt === 'string' ? sellerReplyAt : null,
           });
         }
-      }
+      });
       if (typeof eqBuilder.in !== 'function') break;
     }
     return found;
@@ -665,16 +1132,17 @@ export class ShopeeIngestionPipeline {
       throw new Error(`Failed to initialize categories: ${catsErr.message}`);
     }
 
-    for (const c of cats || []) {
-      if (!c || typeof c !== 'object') continue;
-      const safeSlug = sanitizeIngestionEntityId(c.slug, 120) ?? '';
+    forEachDenseOwnElement(cats, MAX_DENSE_ARRAY_ITEMS, c => {
+      if (!isPlainRecord(c)) return;
+      const safeSlug = sanitizeIngestionEntityId(ownProp(c, 'slug'), 120) ?? '';
+      const rawId = ownProp(c, 'id');
       const safeId =
-        typeof c.id === 'string' && !/[\s\p{Cc}]/u.test(c.id.trim())
-          ? (sanitizeIngestionEntityId(c.id.trim(), 128) ?? '')
+        typeof rawId === 'string' && !/[\s\p{Cc}]/u.test(rawId.trim())
+          ? (sanitizeIngestionEntityId(rawId.trim(), 128) ?? '')
           : '';
-      if (!safeSlug || !safeId) continue;
+      if (!safeSlug || !safeId) return;
       this.categoryIdBySlug.set(safeSlug, safeId);
-    }
+    });
 
     const aiInfo = this.enricher.getProviderInfo();
     logger.info(
@@ -714,22 +1182,16 @@ export class ShopeeIngestionPipeline {
       .eq('platform_item_id', product.itemId)
       .maybeSingle();
     if (error) throw new Error(`Failed to read the stored formula pack: ${error.message}`);
-    const stored = (data as { metadata?: unknown } | null)?.metadata;
+    const stored = isPlainRecord(data) ? ownProp(data, 'metadata') : undefined;
     const pack = storedFormulaPack(stored);
     if (!pack) return product;
-    const own =
-      product.metadata && typeof product.metadata === 'object' && !Array.isArray(product.metadata)
-        ? (product.metadata as Record<string, unknown>)
-        : {};
-    const ownCustom =
-      own.custom_fields &&
-      typeof own.custom_fields === 'object' &&
-      !Array.isArray(own.custom_fields)
-        ? (own.custom_fields as Record<string, unknown>)
-        : {};
+    const own = copyOwnSafeShallowRecord(product.metadata);
+    const ownCustom = copyOwnSafeShallowRecord(ownProp(product.metadata, 'custom_fields'));
+    setOwnProperty(ownCustom, 'weight_or_size', pack);
+    setOwnProperty(own, 'custom_fields', ownCustom);
     return {
       ...product,
-      metadata: { ...own, custom_fields: { ...ownCustom, weight_or_size: pack } },
+      metadata: own,
     };
   }
 
@@ -750,29 +1212,37 @@ export class ShopeeIngestionPipeline {
     itemId: string | null;
     platform: SupportedPlatform;
   }> {
-    if (!options || typeof options !== 'object' || Array.isArray(options)) options = {};
+    const safeOptions = isPlainRecord(options) ? options : {};
+    const optExplicitModelKey = ownProp(safeOptions, 'explicitModelKey');
+    const optExplicitVariantName = ownProp(safeOptions, 'explicitVariantName');
+    const optExplicitSortOrder = ownProp(safeOptions, 'explicitSortOrder');
+    const optExplicitItemName = ownProp(safeOptions, 'explicitItemName');
+    const optMasterIdHint = ownProp(safeOptions, 'masterIdHint');
+    const optItemIdHint = ownProp(safeOptions, 'itemIdHint');
+    const optSkipReviewAnalysis = ownProp(safeOptions, 'skipReviewAnalysis');
+    const optPricesOnly = ownProp(safeOptions, 'pricesOnly');
+
     const rawWithExplicitOverrides =
-      options.explicitModelKey !== undefined ||
-      options.explicitVariantName !== undefined ||
-      options.explicitSortOrder !== undefined ||
-      options.explicitItemName !== undefined
-        ? {
-            ...(rawProduct && typeof rawProduct === 'object' && !Array.isArray(rawProduct)
-              ? rawProduct
-              : {}),
-            ...(options.explicitModelKey !== undefined
-              ? { explicitModelKey: options.explicitModelKey }
-              : {}),
-            ...(options.explicitVariantName !== undefined
-              ? { explicitVariantName: options.explicitVariantName }
-              : {}),
-            ...(options.explicitSortOrder !== undefined
-              ? { explicitSortOrder: options.explicitSortOrder }
-              : {}),
-            ...(options.explicitItemName !== undefined
-              ? { explicitItemName: options.explicitItemName }
-              : {}),
-          }
+      optExplicitModelKey !== undefined ||
+      optExplicitVariantName !== undefined ||
+      optExplicitSortOrder !== undefined ||
+      optExplicitItemName !== undefined
+        ? (() => {
+            const merged = copyOwnSafeShallowRecord(rawProduct);
+            if (optExplicitModelKey !== undefined) {
+              setOwnProperty(merged, 'explicitModelKey', optExplicitModelKey);
+            }
+            if (optExplicitVariantName !== undefined) {
+              setOwnProperty(merged, 'explicitVariantName', optExplicitVariantName);
+            }
+            if (optExplicitSortOrder !== undefined) {
+              setOwnProperty(merged, 'explicitSortOrder', optExplicitSortOrder);
+            }
+            if (optExplicitItemName !== undefined) {
+              setOwnProperty(merged, 'explicitItemName', optExplicitItemName);
+            }
+            return merged;
+          })()
         : rawProduct;
     const scrapedProduct = normalizeScrapedProductPrices(
       ScrapedProductSchema.parse(prepareRawScrapedProduct(rawWithExplicitOverrides))
@@ -846,7 +1316,7 @@ export class ShopeeIngestionPipeline {
     // hint: a crawl for a device's master also finds its cases (DOS/Rate#1505).
     if (
       candidate.keyable === false &&
-      (!options.masterIdHint || isAccessoryTitle(product.title, candidate.category_slug))
+      (!optMasterIdHint || isAccessoryTitle(product.title, candidate.category_slug))
     ) {
       throw new UnkeyableProductTitleError(product.title);
     }
@@ -881,13 +1351,13 @@ export class ShopeeIngestionPipeline {
       .select('id')
       .single();
 
-    if (merchantErr || !merchant) {
+    const merchantId = isPlainRecord(merchant) ? ownProp(merchant, 'id') : undefined;
+    if (merchantErr || typeof merchantId !== 'string' || !merchantId) {
       throw new Error(
         `Failed to upsert merchant (shop ${product.shop.shopId}, item ${product.itemId})${errorDetail(merchantErr)}`
       );
     }
 
-    const merchantId = merchant.id;
     platLogger.info(
       'ingest.merchant_resolved',
       `Merchant resolved: ${product.shop.name} -> ID: ${merchantId}`,
@@ -902,7 +1372,7 @@ export class ShopeeIngestionPipeline {
       !resolvedCategoryId &&
       this.categoryIdBySlug.size > 0 &&
       targetCategorySlug !== 'smartphones' &&
-      !options.masterIdHint
+      !optMasterIdHint
     ) {
       throw new Error(
         `Missing category_id for canonical slug "${targetCategorySlug}" in rate.categories`
@@ -932,12 +1402,12 @@ export class ShopeeIngestionPipeline {
     // the stored listing row does not carry a different previous cluster.
     let ignoredHintMasterId: string | null = null;
     let safeItemIdHint =
-      typeof options.itemIdHint === 'string'
-        ? (sanitizeIngestionEntityId(options.itemIdHint, 128) ?? '')
+      typeof optItemIdHint === 'string'
+        ? (sanitizeIngestionEntityId(optItemIdHint, 128) ?? '')
         : '';
     const safeMasterIdHint =
-      typeof options.masterIdHint === 'string'
-        ? (sanitizeIngestionEntityId(options.masterIdHint, 128) ?? '')
+      typeof optMasterIdHint === 'string'
+        ? (sanitizeIngestionEntityId(optMasterIdHint, 128) ?? '')
         : '';
     if (safeMasterIdHint) {
       const { data: hintData, error: hintErr } = await this.supabase
@@ -950,19 +1420,12 @@ export class ShopeeIngestionPipeline {
           `Failed to verify masterIdHint (${safeMasterIdHint})${errorDetail(hintErr)}`
         );
       }
-      const hintRow = hintData as {
-        id?: string;
-        specifications?: Record<string, unknown> | null;
-      } | null;
-      const hintMeta = hintData as {
-        status?: unknown;
-        item_id?: unknown;
-        variant_key?: unknown;
-        storage_gb?: unknown;
-      } | null;
+      const hintRow = isPlainRecord(hintData) ? hintData : null;
+      const hintRowId = hintRow ? ownProp(hintRow, 'id') : undefined;
+      const safeHintId = typeof hintRowId === 'string' && hintRowId ? hintRowId : null;
       // A hint to a master that no longer exists is dropped: log it so a stale
       // caller is found (DOS/Rate#1432).
-      if (!hintRow?.id) {
+      if (!safeHintId) {
         platLogger.warn(
           'ingest.master_hint_missing',
           `masterIdHint ${safeMasterIdHint} matches no master: matching from the title`,
@@ -975,7 +1438,7 @@ export class ShopeeIngestionPipeline {
       // a title that also names the hinted size ("256/512GB") and a title too
       // bare to match keep the hint. A size the model is not sold in ("iPhone 17e 128GB",
       // keyed ':unknown') is stated too, and conflicts the same way (DOS/Rate#1739).
-      const hintStorageGb = Number(hintMeta?.storage_gb);
+      const hintStorageGb = normalizeFiniteNumber(ownProp(hintRow, 'storage_gb')) ?? Number.NaN;
       const pageStorageGb =
         candidate.variant_source === 'title' && typeof candidate.storage_gb === 'number'
           ? candidate.storage_gb
@@ -990,47 +1453,46 @@ export class ShopeeIngestionPipeline {
         hintStorageGb > 0 &&
         pageStorageGb !== hintStorageGb &&
         !titleNamesStorage(product.title, hintStorageGb);
-      const hintItemId = sanitizeIngestionEntityId(hintMeta?.item_id, 128);
-      if (hintRow?.id && storageConflict) {
+      const hintItemId = sanitizeIngestionEntityId(ownProp(hintRow, 'item_id'), 128);
+      if (safeHintId && storageConflict) {
         platLogger.warn(
           'ingest.master_hint_storage_conflict',
-          `masterIdHint ${hintRow.id} ignored: the page states ${pageStorageGb}GB, the master is ${hintStorageGb}GB`,
+          `masterIdHint ${safeHintId} ignored: the page states ${pageStorageGb}GB, the master is ${hintStorageGb}GB`,
           {
-            masterId: hintRow.id,
+            masterId: safeHintId,
             pageStorageGb,
             hintStorageGb,
           }
         );
-        ignoredHintMasterId = hintRow.id;
+        ignoredHintMasterId = safeHintId;
         // The hinted variant's Item still holds the listing's model.
         if (hintItemId && !safeItemIdHint) safeItemIdHint = hintItemId;
-      } else if (hintRow?.id && hintMeta?.status === 'archived') {
+      } else if (safeHintId && ownProp(hintRow, 'status') === 'archived') {
         // A retired master (an Item's `unknown` variant after M3) must not take the
         // listing back: the hint maps to its Item, and the variant comes from the title.
         platLogger.info(
           'ingest.master_hint_archived',
-          `masterIdHint ${hintRow.id} is archived: matching under its Item ${hintItemId ?? '(none)'}`,
-          { masterId: hintRow.id, itemId: hintItemId }
+          `masterIdHint ${safeHintId} is archived: matching under its Item ${hintItemId ?? '(none)'}`,
+          { masterId: safeHintId, itemId: hintItemId }
         );
         if (hintItemId) safeItemIdHint = hintItemId;
-      } else if (hintRow?.id) {
-        hinted = { masterId: hintRow.id, itemId: hintItemId, isNew: false, variantSource: null };
+      } else if (safeHintId) {
+        hinted = { masterId: safeHintId, itemId: hintItemId, isNew: false, variantSource: null };
         // The title's variant source holds only when it names the hinted variant.
         hintedVariantSource =
-          candidate.variant_known && candidate.variant_key === hintMeta?.variant_key
+          candidate.variant_known && candidate.variant_key === ownProp(hintRow, 'variant_key')
             ? (candidate.variant_source ?? null)
             : undefined;
-        const existingSpecs = (hintRow as { specifications?: Record<string, unknown> | null })
-          .specifications;
+        const existingSpecs = ownProp(hintRow, 'specifications');
         if (existingSpecs !== undefined && !hasPopulatedSpecificationGroups(existingSpecs)) {
           try {
-            await this.matcher.enrichMasterProductById(hintRow.id);
+            await this.matcher.enrichMasterProductById(safeHintId);
           } catch (enrichErr: unknown) {
             const msg = enrichErr instanceof Error ? enrichErr.message : String(enrichErr);
             platLogger.warn(
               'ingest.master_hint_enrich_warn',
-              `Could not enrich hinted master ${hintRow.id}: ${msg}`,
-              { masterId: hintRow.id }
+              `Could not enrich hinted master ${safeHintId}: ${msg}`,
+              { masterId: safeHintId }
             );
           }
         }
@@ -1065,13 +1527,13 @@ export class ShopeeIngestionPipeline {
     if (storedErr) {
       throw new Error(`Failed to read the stored listing variant: ${storedErr.message}`);
     }
-    const storedClusterId = sanitizeIngestionEntityId(stored?.cluster_id, 128);
+    const storedClusterId = sanitizeIngestionEntityId(ownProp(stored, 'cluster_id'), 128);
     previousClusterId = storedClusterId ?? ignoredHintMasterId;
-    previousItemId = sanitizeIngestionEntityId(stored?.item_id, 128);
+    previousItemId = sanitizeIngestionEntityId(ownProp(stored, 'item_id'), 128);
     // A hand-set variant always stays. A variant backed by listing evidence stays
     // when this crawl has none; a `legacy` or NULL-source link (e.g. a #1105
     // fuzzy link) does not. A caller hint is not overridden.
-    const storedSource = stored?.variant_source;
+    const storedSource = ownProp(stored, 'variant_source');
     const keepStored =
       !hinted &&
       (storedSource === 'manual' ||
@@ -1090,10 +1552,7 @@ export class ShopeeIngestionPipeline {
       if (keptErr) {
         throw new Error(`Failed to read the kept variant's Item: ${keptErr.message}`);
       }
-      const keptItemId = sanitizeIngestionEntityId(
-        (keptVariant as { item_id?: unknown } | null)?.item_id,
-        128
-      );
+      const keptItemId = sanitizeIngestionEntityId(ownProp(keptVariant, 'item_id'), 128);
       if (keptItemId !== itemId) {
         platLogger.info(
           'ingest.kept_variant_item',
@@ -1116,6 +1575,9 @@ export class ShopeeIngestionPipeline {
     if (itemId || itemIdFromKeptVariant) itemColumns.item_id = itemId;
     if (variantSourceToWrite !== undefined) itemColumns.variant_source = variantSourceToWrite;
 
+    const cleanProductMetadata = isPlainRecord(product.metadata)
+      ? copySafePlainTree(product.metadata, 0, new WeakSet<object>(), false)
+      : undefined;
     // 3. Upsert product listing into rate.products (linked via cluster_id)
     const { data: savedProduct, error: productErr } = await this.supabase
       .from('products')
@@ -1143,11 +1605,7 @@ export class ShopeeIngestionPipeline {
           images: product.images || [],
           models: product.models || [],
           attributes: product.attributes || [],
-          ...(product.metadata &&
-          typeof product.metadata === 'object' &&
-          !Array.isArray(product.metadata)
-            ? { metadata: product.metadata }
-            : {}),
+          ...(isPlainRecord(cleanProductMetadata) ? { metadata: cleanProductMetadata } : {}),
           url: product.url,
           updated_at: new Date().toISOString(),
         },
@@ -1156,13 +1614,12 @@ export class ShopeeIngestionPipeline {
       .select('id')
       .single();
 
-    if (productErr || !savedProduct) {
+    const productId = isPlainRecord(savedProduct) ? ownProp(savedProduct, 'id') : undefined;
+    if (productErr || typeof productId !== 'string' || !productId) {
       throw new Error(
         `Failed to upsert product listing (item ${product.itemId}, model_key ${candidate.model_key}, master ${masterId ?? 'none'})${errorDetail(productErr)}`
       );
     }
-
-    const productId = savedProduct.id;
     platLogger.info('ingest.listing_upserted', `Listing upserted -> ID: ${productId}`, {
       productId,
       masterId,
@@ -1282,17 +1739,24 @@ export class ShopeeIngestionPipeline {
           );
         }
 
-        const latestObs = Array.isArray(latestObsRows)
-          ? (latestObsRows.find(row => row && typeof row === 'object' && !Array.isArray(row)) ??
-            null)
-          : null;
-        const currentPrice = Number(product.priceMin);
-        const currentOriginal = Number(product.priceBeforeDiscount || 0);
-        const prevPrice = latestObs ? Number(latestObs.price) : -1;
-        const prevOriginal = latestObs ? Number(latestObs.price_original || 0) : -1;
+        let latestObs: Record<string, unknown> | null = null;
+        forEachDenseOwnElement(latestObsRows, 10, row => {
+          if (!latestObs && isPlainRecord(row)) {
+            latestObs = row;
+          }
+        });
+        const currentPrice = normalizeZero(Number(product.priceMin));
+        const currentOriginal = normalizeZero(Number(product.priceBeforeDiscount || 0));
+        const prevPrice = latestObs
+          ? (normalizeFiniteNumber(ownProp(latestObs, 'price')) ?? -1)
+          : -1;
+        const prevOriginal = latestObs
+          ? (normalizeFiniteNumber(ownProp(latestObs, 'price_original')) ?? 0)
+          : -1;
+        const latestRecordedAt = latestObs ? ownProp(latestObs, 'recorded_at') : undefined;
         const ageMs =
-          latestObs && latestObs.recorded_at
-            ? Date.now() - new Date(latestObs.recorded_at).getTime()
+          typeof latestRecordedAt === 'string' && latestRecordedAt
+            ? Date.now() - new Date(latestRecordedAt).getTime()
             : Number.POSITIVE_INFINITY;
         const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 
@@ -1304,7 +1768,7 @@ export class ShopeeIngestionPipeline {
         ) {
           platLogger.info(
             'ingest.price_delta_unchanged_client',
-            `Delta Price Compression: price unchanged (${currentPrice.toLocaleString('vi-VN')}₫, last anchor ${String(latestObs.recorded_at).slice(0, 10)}), skipping redundant history row.`,
+            `Delta Price Compression: price unchanged (${currentPrice.toLocaleString('vi-VN')}₫, last anchor ${String(latestRecordedAt ?? '').slice(0, 10)}), skipping redundant history row.`,
             { productId, observationId }
           );
         } else {
@@ -1318,7 +1782,11 @@ export class ShopeeIngestionPipeline {
               `Failed to check existing price observation: ${priceLookupErr.message}`
             );
           }
-          if (Array.isArray(existingPrice) && existingPrice.length > 0) {
+          let hasExistingPrice = false;
+          forEachDenseOwnElement(existingPrice, 1, () => {
+            hasExistingPrice = true;
+          });
+          if (hasExistingPrice) {
             platLogger.info(
               'ingest.price_deduped_client',
               `Price observation already recorded (${observationId}), skipping.`,
@@ -1502,7 +1970,7 @@ export class ShopeeIngestionPipeline {
 
     // 6. Review analysis + JReviews-style weighted rating + merchant risk score
     const shouldSkipReviewAnalysis = Boolean(
-      options.skipReviewAnalysis || options.pricesOnly || product.pricesOnly
+      optSkipReviewAnalysis || optPricesOnly || product.pricesOnly
     );
     if (shouldSkipReviewAnalysis) {
       platLogger.info(
@@ -1522,26 +1990,43 @@ export class ShopeeIngestionPipeline {
           .limit(200);
 
         // Reviewer metadata is not persisted yet; attach what this scrape saw so the analyzer can use it.
-        const reviewerByPlatformId = new Map(
-          (product.reviews || [])
-            .filter(r => r.reviewer)
-            .map(r => [platformReviewIdFor(r), r.reviewer] as const)
-        );
+        const reviewerByPlatformId = new Map<string, ShopeeReview['reviewer']>();
+        forEachDenseOwnElement(product.reviews, MAX_REVIEWS_COUNT, rawRev => {
+          if (!isPlainRecord(rawRev)) return;
+          const reviewer = ownProp(rawRev, 'reviewer');
+          if (isPlainRecord(reviewer)) {
+            reviewerByPlatformId.set(
+              platformReviewIdFor(rawRev as unknown as ShopeeReview),
+              reviewer as unknown as ShopeeReview['reviewer']
+            );
+          }
+        });
+        const storedReviewRows: Array<Record<string, unknown>> = [];
+        forEachDenseOwnElement(storedReviews, MAX_REVIEWS_COUNT, row => {
+          if (isPlainRecord(row)) {
+            appendItem(storedReviewRows, row);
+          }
+        });
         const authorKeyByReviewId = storedErr
           ? new Map<string, string>()
           : await this.loadAuthorKeys(
               productId,
-              (storedReviews || []).map(r => String(r?.id ?? ''))
+              storedReviewRows.map(r => String(ownProp(r, 'id') ?? ''))
             );
-        const analysisInput: ReviewInputItem[] = (storedReviews || [])
-          .filter(row => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
-          .map((row: ReviewInputItem & { platform_review_id?: string | null }) => ({
-            ...row,
-            author_key: authorKeyByReviewId.get(String(row.id)) ?? null,
-            reviewer: row.platform_review_id
-              ? reviewerByPlatformId.get(row.platform_review_id)
-              : undefined,
-          }));
+        const analysisInput: ReviewInputItem[] = storedReviewRows.map(row => {
+          const safeRow = copyOwnSafeShallowRecord(row);
+          const rowId = String(ownProp(row, 'id') ?? '');
+          const platformReviewId = ownProp(row, 'platform_review_id');
+          setOwnProperty(safeRow, 'author_key', authorKeyByReviewId.get(rowId) ?? null);
+          setOwnProperty(
+            safeRow,
+            'reviewer',
+            typeof platformReviewId === 'string' && platformReviewId
+              ? reviewerByPlatformId.get(platformReviewId)
+              : undefined
+          );
+          return safeRow as unknown as ReviewInputItem;
+        });
 
         if (storedErr) {
           platLogger.warn(
@@ -1594,18 +2079,19 @@ export class ShopeeIngestionPipeline {
               );
             }
           }
-          const rawMasterMinPrice = masterRow?.min_price;
-          const parsedMasterMinPrice =
-            typeof rawMasterMinPrice === 'number'
-              ? rawMasterMinPrice
-              : typeof rawMasterMinPrice === 'string'
-                ? (() => {
-                    const cleaned = rawMasterMinPrice.replace(/\p{Cc}+/gu, '').trim();
-                    return cleaned && !/^0[xob]/i.test(cleaned) ? Number(cleaned) : Number.NaN;
-                  })()
-                : Number.NaN;
+          const rawMasterMinPrice = ownProp(masterRow, 'min_price');
+          const parsedMasterMinPrice = normalizeFiniteNumber(rawMasterMinPrice) ?? Number.NaN;
+          const safePeerRows: ClusterPeerPriceCandidate[] = [];
+          forEachDenseOwnElement(peerRows, MAX_DENSE_ARRAY_ITEMS, row => {
+            if (isPlainRecord(row)) {
+              appendItem(
+                safePeerRows,
+                copyOwnSafeShallowRecord(row) as unknown as ClusterPeerPriceCandidate
+              );
+            }
+          });
           const canonicalMinPrice = resolveClusterPeerFloorPrice(
-            Array.isArray(peerRows) ? (peerRows as ClusterPeerPriceCandidate[]) : [],
+            safePeerRows,
             productId,
             Number.isFinite(parsedMasterMinPrice) &&
               parsedMasterMinPrice > 0 &&
@@ -1713,36 +2199,95 @@ export async function upsertPlaceDetails(
   supabase: RateSupabaseClient,
   rawDetails: PlaceDetailInput
 ): Promise<{ masterId: string; placeKey: string }> {
-  const parsed = PlaceDetailSchema.parse(rawDetails);
-  if (!supabase || typeof supabase.from !== 'function') {
+  if (!isPlainRecord(rawDetails)) {
+    throw new Error('upsertPlaceDetails requires a plain details object');
+  }
+  const safeInput = copyOwnSafeShallowRecord(rawDetails);
+  const rawWebsite = ownProp(safeInput, 'website');
+  if (typeof rawWebsite === 'string') {
+    const cleanSite = sanitizeSafeHttpUrl(rawWebsite);
+    setOwnProperty(safeInput, 'website', cleanSite ?? rawWebsite);
+  }
+  const parsed = PlaceDetailSchema.parse(safeInput);
+  if (
+    !supabase ||
+    typeof supabase !== 'object' ||
+    typeof (supabase as unknown as { from?: unknown }).from !== 'function'
+  ) {
     throw new Error('upsertPlaceDetails requires a configured RateSupabaseClient');
   }
   const rateClient =
     typeof (supabase as unknown as { schema?: unknown }).schema === 'function'
       ? scopeSupabaseToRate(supabase)
       : supabase;
+  const cleanOpeningHours =
+    typeof parsed.openingHours === 'string'
+      ? clipCodePoints(stripLoneSurrogates(parsed.openingHours), 500)
+      : null;
+  const cleanSourceIds = isPlainRecord(parsed.sourceIds)
+    ? (copySafePlainTree(parsed.sourceIds, 0, new WeakSet<object>(), false) as Json)
+    : (parsed.sourceIds as Json);
+  const safeAddress =
+    typeof parsed.address === 'string'
+      ? clipCodePoints(stripLoneSurrogates(parsed.address), 500)
+      : null;
+  const safePhone =
+    typeof parsed.phone === 'string' ? clipCodePoints(stripLoneSurrogates(parsed.phone), 64) : null;
+  const safeCuisine =
+    typeof parsed.cuisine === 'string'
+      ? clipCodePoints(stripLoneSurrogates(parsed.cuisine), 200)
+      : null;
+  const safeWebsite =
+    typeof parsed.website === 'string' ? (sanitizeSafeHttpUrl(parsed.website) ?? null) : null;
   const row: PlaceDetailsInsertRow = {
     master_id: parsed.masterId,
-    place_key: parsed.placeKey,
-    branch_group_key: parsed.branchGroupKey,
-    geo_lat: parsed.geoLat ?? null,
-    geo_lng: parsed.geoLng ?? null,
-    geohash7: parsed.geohash7 ?? null,
-    address: parsed.address ?? null,
+    place_key: clipCodePoints(stripLoneSurrogates(parsed.placeKey), 256),
+    branch_group_key: clipCodePoints(stripLoneSurrogates(parsed.branchGroupKey), 256),
+    geo_lat:
+      typeof parsed.geoLat === 'number' && Number.isFinite(parsed.geoLat)
+        ? normalizeZero(parsed.geoLat)
+        : null,
+    geo_lng:
+      typeof parsed.geoLng === 'number' && Number.isFinite(parsed.geoLng)
+        ? normalizeZero(parsed.geoLng)
+        : null,
+    geohash7:
+      typeof parsed.geohash7 === 'string'
+        ? clipCodePoints(stripLoneSurrogates(parsed.geohash7), 16)
+        : null,
+    address: safeAddress,
     // DOS/Rate#2534: an unresolved province ("vn") is resolved from the address when it names one.
-    province_code: effectiveProvinceCode(parsed.provinceCode, parsed.address),
-    district_code: parsed.districtCode ?? null,
-    price_min: parsed.priceMin ?? null,
-    price_max: parsed.priceMax ?? null,
+    province_code: effectiveProvinceCode(parsed.provinceCode, safeAddress),
+    district_code:
+      typeof parsed.districtCode === 'string'
+        ? clipCodePoints(stripLoneSurrogates(parsed.districtCode), 64)
+        : null,
+    price_min:
+      typeof parsed.priceMin === 'number' && Number.isFinite(parsed.priceMin)
+        ? normalizeZero(parsed.priceMin)
+        : null,
+    price_max:
+      typeof parsed.priceMax === 'number' && Number.isFinite(parsed.priceMax)
+        ? normalizeZero(parsed.priceMax)
+        : null,
     price_tier: parsed.priceTier ?? null,
-    price_unit: parsed.priceUnit ?? null,
-    opening_hours: parsed.openingHours ?? null,
-    phone: parsed.phone ?? null,
-    website: parsed.website ?? null,
-    cuisine: parsed.cuisine ?? null,
-    star_rating: parsed.starRating ?? null,
-    source_ids: parsed.sourceIds as Json,
-    overture_confidence: parsed.overtureConfidence ?? null,
+    price_unit:
+      typeof parsed.priceUnit === 'string'
+        ? clipCodePoints(stripLoneSurrogates(parsed.priceUnit), 64)
+        : null,
+    opening_hours: cleanOpeningHours,
+    phone: safePhone,
+    website: safeWebsite,
+    cuisine: safeCuisine,
+    star_rating:
+      typeof parsed.starRating === 'number' && Number.isFinite(parsed.starRating)
+        ? normalizeZero(parsed.starRating)
+        : null,
+    source_ids: cleanSourceIds,
+    overture_confidence:
+      typeof parsed.overtureConfidence === 'number' && Number.isFinite(parsed.overtureConfidence)
+        ? normalizeZero(parsed.overtureConfidence)
+        : null,
     updated_at: new Date().toISOString(),
   };
   const { error } = await rateClient.from('place_details').upsert(row, { onConflict: 'master_id' });
@@ -1753,7 +2298,7 @@ export async function upsertPlaceDetails(
   }
   // DOS/Rate#2533: the key carries the province, so a place keyed twice shows up here as a
   // second master with the same name and address. Warn only; jobs/plan-place-merges.ts merges.
-  await warnPlaceIdentityDuplicates(rateClient, parsed.masterId, parsed.address);
+  await warnPlaceIdentityDuplicates(rateClient, parsed.masterId, safeAddress);
   return {
     masterId: parsed.masterId,
     placeKey: parsed.placeKey,
