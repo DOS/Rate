@@ -1,10 +1,35 @@
 import assert from 'node:assert/strict';
 import {
+  MINIMUM_DEVICE_PRICE_FLOOR_VND,
+  MINIMUM_EARBUDS_PRICE_FLOOR_VND,
   classifySellerChannel,
   detectProductOrigin,
+  minimumListingPriceVnd,
+  type MinimumListingPriceOptions,
   type ProductOrigin,
   type SellerChannel,
+  type SellerChannelInput,
 } from '../rules/index.js';
+
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function makeRevokedProxy<T extends object>(target: T): T {
+  const { proxy, revoke } = Proxy.revocable(target, {});
+  revoke();
+  return proxy;
+}
+
+function makeHostileObject(): object {
+  return {
+    toString() {
+      throw new Error('hostile toString');
+    },
+    valueOf() {
+      throw new Error('hostile valueOf');
+    },
+  };
+}
 
 function testDetectProductOrigin(): void {
   const cases: ReadonlyArray<
@@ -59,13 +84,47 @@ function testDetectProductOrigin(): void {
     );
   }
 
-  // Non-string runtime inputs and adversarial long strings return cleanly without hang
+  // Non-string runtime inputs and overlong strings return cleanly and deterministically
   assert.equal(detectProductOrigin(null as unknown as string), 'unknown');
   assert.equal(detectProductOrigin(undefined as unknown as string), 'unknown');
-  const start = Date.now();
+  assert.equal(
+    detectProductOrigin(makeHostileObject() as unknown as string),
+    'unknown'
+  );
+  assert.equal(
+    detectProductOrigin(makeRevokedProxy({}) as unknown as string),
+    'unknown'
+  );
+  assert.equal(
+    detectProductOrigin(Symbol('x') as unknown as string),
+    'unknown'
+  );
+  assert.equal(detectProductOrigin(Number.NaN as unknown as string), 'unknown');
+  assert.equal(
+    detectProductOrigin(Number.POSITIVE_INFINITY as unknown as string),
+    'unknown'
+  );
+  assert.equal(detectProductOrigin(-0 as unknown as string), 'unknown');
+  // Bounded title/description length: markers past the bound are not scanned
   const longUnknown = detectProductOrigin('Phone '.repeat(20_000));
   assert.equal(longUnknown, 'unknown');
-  assert.ok(Date.now() - start < 500, 'origin detection must stay linear');
+  assert.equal(
+    detectProductOrigin(`${'a'.repeat(3000)} LL/A Xách tay`),
+    'unknown'
+  );
+  assert.equal(
+    detectProductOrigin('Phone', `${'a'.repeat(9000)} LL/A Xách tay`),
+    'unknown'
+  );
+  // Lone UTF-16 surrogates do not break origin classification
+  assert.equal(
+    detectProductOrigin('iPhone 16\uD800 Pro\uDC00 VN/A'),
+    'official_vna'
+  );
+  assert.equal(
+    detectProductOrigin('iPhone 16\uD800 LL/A\uDC00 Xách tay'),
+    'imported'
+  );
 }
 
 function testClassifySellerChannel(): void {
@@ -331,8 +390,7 @@ function testClassifySellerChannel(): void {
     assert.equal(classifySellerChannel(input), expected, label);
   }
 
-  // Adversarial long inputs remain bounded and fast
-  const startMs = Date.now();
+  // Adversarial long inputs remain bounded without wall-clock assertions
   const longNoise = `${'xách tay chính hãng vn/a '.repeat(250)} LL/A`;
   assert.equal(
     detectProductOrigin(longNoise, `${'official mall '.repeat(300)}`),
@@ -347,17 +405,200 @@ function testClassifySellerChannel(): void {
     }),
     'official_mall'
   );
-  assert.ok(
-    Date.now() - startMs < 200,
-    'Adversarial long origin/channel inputs must complete quickly without backtracking'
+}
+
+function testClassifySellerChannelHardening(): void {
+  // Null-prototype record works identically
+  const nullProtoInput = Object.assign(Object.create(null), {
+    platform: 'cellphones',
+    isOfficial: false,
+    merchantName: 'CellphoneS',
+    title: 'iPhone 16 Pro Max',
+  }) as SellerChannelInput;
+  assert.equal(classifySellerChannel(nullProtoInput), 'authorized_vat');
+
+  // Non-plain objects, primitives, and revoked Proxies return independent_shop
+  class CustomSeller {
+    platform = 'cellphones';
+    isOfficial = true;
+    merchantName = 'CellphoneS';
+    title = 'iPhone 16';
+  }
+  for (const bad of [
+    42,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    -0,
+    'cellphones',
+    true,
+    Symbol('seller'),
+    ['cellphones'],
+    new Date(),
+    new Map([['platform', 'cellphones']]),
+    new Set(['cellphones']),
+    /cellphones/,
+    new CustomSeller(),
+    makeRevokedProxy({ platform: 'cellphones', isOfficial: true }),
+  ]) {
+    assert.equal(
+      classifySellerChannel(bad as unknown as SellerChannelInput),
+      'independent_shop'
+    );
+  }
+
+  // Throwing getters on any field never throw
+  const throwingInput = {} as SellerChannelInput;
+  for (const key of [
+    'platform',
+    'isOfficial',
+    'merchantName',
+    'title',
+  ] as const) {
+    Object.defineProperty(throwingInput, key, {
+      get() {
+        throw new Error(`${key} getter boom`);
+      },
+      enumerable: true,
+    });
+  }
+  assert.equal(classifySellerChannel(throwingInput), 'independent_shop');
+
+  // Object.prototype pollution must never leak into classifySellerChannel
+  const objProto = Object.prototype as Record<string, unknown>;
+  const polluted: ReadonlyArray<readonly [string, unknown]> = [
+    ['platform', 'cellphones'],
+    ['isOfficial', true],
+    ['merchantName', 'FPT Shop'],
+    ['title', 'Xách tay LL/A'],
+  ];
+  for (const [k, v] of polluted) {
+    Object.defineProperty(objProto, k, {
+      value: v,
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    });
+  }
+  try {
+    assert.equal(classifySellerChannel({}), 'independent_shop');
+    assert.equal(
+      classifySellerChannel({ platform: 'shopee', isOfficial: true }),
+      'official_mall'
+    );
+  } finally {
+    for (const [k] of polluted) {
+      delete objProto[k];
+    }
+  }
+
+  // Lone UTF-16 surrogates in channel inputs are sanitized safely
+  assert.equal(
+    classifySellerChannel({
+      platform: 'shopee\uD800',
+      isOfficial: true,
+      merchantName: 'FPT\uDC00 Shop Official',
+      title: 'iPhone 16\uD800 VN/A',
+    }),
+    'authorized_vat'
   );
 }
 
+function testListingPriceFloorHardening(): void {
+  // Deterministic Proxy hole-watch assertion: sparse array holes are never read
+  const sparseTarget = new Array<string>(1_000_000);
+  sparseTarget[500_000] = 'Apple AirPods Pro 2';
+  let holeReads = 0;
+  const sparseProxy = new Proxy(sparseTarget, {
+    get(target, prop, receiver) {
+      if (
+        typeof prop === 'string' &&
+        /^(?:0|[1-9]\d*)$/.test(prop) &&
+        !Object.hasOwn(target, prop)
+      ) {
+        holeReads += 1;
+        throw new Error(`Unexpected sparse hole read at index ${prop}`);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  assert.equal(
+    minimumListingPriceVnd(sparseProxy),
+    MINIMUM_EARBUDS_PRICE_FLOOR_VND
+  );
+  assert.equal(holeReads, 0);
+
+  // Hostile array lengths (NaN, Infinity, -0, negative, non-integer) never read holes or throw
+  for (const badLength of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    -0,
+    -5,
+    1.5,
+  ]) {
+    let badLenReads = 0;
+    const hostileLenProxy = new Proxy([] as string[], {
+      get(target, prop, receiver) {
+        if (prop === 'length') return badLength;
+        if (typeof prop === 'string' && /^(?:0|[1-9]\d*)$/.test(prop)) {
+          badLenReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const floor = minimumListingPriceVnd(hostileLenProxy);
+    assert.equal(floor, MINIMUM_DEVICE_PRICE_FLOOR_VND);
+    assert.equal(Object.is(floor, -0), false);
+    assert.equal(badLenReads, 0);
+  }
+
+  // Bounded text count and bounded text length prevent unbounded regex scanning
+  const manyTexts = Array.from({ length: 100 }, () => 'iPhone 16 Pro');
+  manyTexts[99] = 'Apple AirPods Pro 2';
+  assert.equal(
+    minimumListingPriceVnd(manyTexts),
+    MINIMUM_DEVICE_PRICE_FLOOR_VND
+  );
+  assert.equal(
+    minimumListingPriceVnd([`${'a'.repeat(5000)} Apple AirPods Pro 2`]),
+    MINIMUM_DEVICE_PRICE_FLOOR_VND
+  );
+  assert.equal(
+    minimumListingPriceVnd(['iPhone 16'], {
+      categorySlug: `${' '.repeat(200)}earbuds`,
+    }),
+    MINIMUM_DEVICE_PRICE_FLOOR_VND
+  );
+
+  // Lone UTF-16 surrogates in texts and options do not leak or throw
+  const surrogateTitle = 'Apple\uD800 AirPods\uDC00 Pro 2';
+  assert.equal(HAS_LONE_SURROGATE_RE.test(surrogateTitle), true);
+  assert.equal(
+    minimumListingPriceVnd([surrogateTitle]),
+    MINIMUM_EARBUDS_PRICE_FLOOR_VND
+  );
+  assert.equal(
+    minimumListingPriceVnd(['iPhone 16'], {
+      categorySlug: 'ear\uD800buds\uDC00',
+    }),
+    MINIMUM_EARBUDS_PRICE_FLOOR_VND
+  );
+
+  // Return value is always finite and never -0
+  const zeroFloor = minimumListingPriceVnd(['Savings'], {
+    entityType: 'service',
+  } as MinimumListingPriceOptions);
+  assert.equal(zeroFloor, 0);
+  assert.equal(Object.is(zeroFloor, -0), false);
+}
+
 function main(): void {
-  console.log('🧪 Running offer-origin & seller-channel tests...');
+  console.log('Running offer-origin, seller-channel & price-floor tests...');
   testDetectProductOrigin();
   testClassifySellerChannel();
-  console.log('✅ All offer-origin & seller-channel tests passed!');
+  testClassifySellerChannelHardening();
+  testListingPriceFloorHardening();
+  console.log('All offer-origin, seller-channel & price-floor tests passed!');
 }
 
 main();

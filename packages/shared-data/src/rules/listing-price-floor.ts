@@ -40,6 +40,10 @@ const INTERNAL_EARBUDS_TITLE_REGEX = new RegExp(
 /** Keeps a word boundary between the joined title and URL. */
 const TEXT_SEPARATOR = ' ';
 const EMPTY = '';
+const MAX_TEXT_ITEMS = 64;
+const MAX_TEXT_ITEM_LENGTH = 2000;
+const MAX_JOINED_TEXT_LENGTH = 4000;
+const MAX_OPTION_STRING_LENGTH = 128;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -109,7 +113,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function safeOwnValue(record: unknown, key: string): unknown {
+function safeGetOwn(record: unknown, key: string): unknown {
   if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
   try {
     return Object.hasOwn(record, key) ? record[key] : undefined;
@@ -124,17 +128,32 @@ function isArrayIndexKey(key: string, length: number): boolean {
   return Number.isSafeInteger(index) && index >= 0 && index < length;
 }
 
-function appendItem<T>(list: T[], item: T): void {
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
   const desc = Object.create(null) as PropertyDescriptor;
-  desc.value = item;
+  desc.value = value;
   desc.writable = true;
   desc.enumerable = true;
   desc.configurable = true;
-  Object.defineProperty(list, list.length, desc);
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
 }
 
 function stripLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, EMPTY);
+}
+
+function normalizePriceFloor(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value;
 }
 
 function joinOwnTexts(texts: unknown): string {
@@ -145,7 +164,13 @@ function joinOwnTexts(texts: unknown): string {
   } catch {
     return EMPTY;
   }
-  if (!Number.isSafeInteger(length) || length <= 0) return EMPTY;
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length <= 0
+  ) {
+    return EMPTY;
+  }
   let keys: string[];
   try {
     keys = Object.keys(texts);
@@ -153,14 +178,23 @@ function joinOwnTexts(texts: unknown): string {
     return EMPTY;
   }
   const parts: string[] = [];
+  let inspectedIndices = 0;
+  let joinedLength = 0;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    if (inspectedIndices >= MAX_TEXT_ITEMS) break;
+    inspectedIndices += 1;
     try {
       if (!Object.hasOwn(texts, key)) continue;
       const value = texts[Number(key)];
       if (typeof value === 'string') {
-        appendItem(parts, stripLoneSurrogates(value));
+        const remaining = MAX_JOINED_TEXT_LENGTH - joinedLength;
+        if (remaining <= 0) break;
+        const limit = Math.min(MAX_TEXT_ITEM_LENGTH, remaining);
+        const cleaned = stripLoneSurrogates(value.slice(0, limit));
+        appendItem(parts, cleaned);
+        joinedLength += cleaned.length + TEXT_SEPARATOR.length;
       }
     } catch {
       // Ignore throwing getters on individual array slots.
@@ -190,17 +224,25 @@ export function minimumListingPriceVnd(
   texts: readonly string[],
   options?: MinimumListingPriceOptions | null
 ): number {
-  const rawEntityType = safeOwnValue(options, ENTITY_TYPE_KEY);
-  const entityType = typeof rawEntityType === 'string' ? rawEntityType : null;
-  const rawCurrency = safeOwnValue(options, CURRENCY_KEY);
+  const rawEntityType = safeGetOwn(options, ENTITY_TYPE_KEY);
+  const entityType =
+    typeof rawEntityType === 'string' &&
+    rawEntityType.length <= MAX_OPTION_STRING_LENGTH
+      ? rawEntityType
+      : null;
+  const rawCurrency = safeGetOwn(options, CURRENCY_KEY);
   const currency =
     typeof rawCurrency === 'string'
-      ? stripLoneSurrogates(rawCurrency).trim().toUpperCase()
+      ? stripLoneSurrogates(rawCurrency.slice(0, MAX_OPTION_STRING_LENGTH))
+          .trim()
+          .toUpperCase()
       : null;
-  const rawCategorySlug = safeOwnValue(options, CATEGORY_SLUG_KEY);
+  const rawCategorySlug = safeGetOwn(options, CATEGORY_SLUG_KEY);
   const categorySlug =
     typeof rawCategorySlug === 'string'
-      ? stripLoneSurrogates(rawCategorySlug).trim().toLowerCase() || null
+      ? stripLoneSurrogates(rawCategorySlug.slice(0, MAX_OPTION_STRING_LENGTH))
+          .trim()
+          .toLowerCase() || null
       : null;
 
   if (
@@ -213,32 +255,34 @@ export function minimumListingPriceVnd(
         PLACE_CATEGORY_SLUGS.has(categorySlug) ||
         ORGANIZATION_CATEGORY_SLUGS.has(categorySlug)))
   ) {
-    return 0;
+    return normalizePriceFloor(0);
   }
 
   if (categorySlug === 'earbuds') {
-    return MINIMUM_EARBUDS_PRICE_FLOOR_VND;
+    return normalizePriceFloor(MINIMUM_EARBUDS_PRICE_FLOOR_VND);
   }
 
   if (
     categorySlug !== null &&
     SMALL_APPLIANCE_CATEGORY_SLUGS.has(categorySlug)
   ) {
-    return MINIMUM_APPLIANCE_PRICE_FLOOR_VND;
+    return normalizePriceFloor(MINIMUM_APPLIANCE_PRICE_FLOOR_VND);
   }
 
   if (
     categorySlug !== null &&
     RETAIL_CONSUMABLE_CATEGORY_SLUGS.has(categorySlug)
   ) {
-    return MINIMUM_RETAIL_CONSUMABLE_PRICE_FLOOR_VND;
+    return normalizePriceFloor(MINIMUM_RETAIL_CONSUMABLE_PRICE_FLOOR_VND);
   }
 
   if (categorySlug !== null) {
-    return MINIMUM_DEVICE_PRICE_FLOOR_VND;
+    return normalizePriceFloor(MINIMUM_DEVICE_PRICE_FLOOR_VND);
   }
 
-  return INTERNAL_EARBUDS_TITLE_REGEX.test(joinOwnTexts(texts))
-    ? MINIMUM_EARBUDS_PRICE_FLOOR_VND
-    : MINIMUM_DEVICE_PRICE_FLOOR_VND;
+  return normalizePriceFloor(
+    INTERNAL_EARBUDS_TITLE_REGEX.test(joinOwnTexts(texts))
+      ? MINIMUM_EARBUDS_PRICE_FLOOR_VND
+      : MINIMUM_DEVICE_PRICE_FLOOR_VND
+  );
 }

@@ -35,6 +35,9 @@ const TRAILING_SEPARATOR_CHARS = new Set([
   ']',
 ]);
 const SINGLE_WHITESPACE_RE = /^\s$/u;
+const MAX_PLACE_BRAND_LENGTH = 512;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Strips trailing Unicode whitespace and punctuation separators in O(n) time. */
 function trimTrailingSeparators(value: string): string {
@@ -53,9 +56,16 @@ function collapse(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-/** The brand as collapsed NFC text, or null for a non-string. */
+/** The brand as bounded, lone-surrogate-free, collapsed NFC text, or null for a non-string. */
 function brandText(brand: unknown): string | null {
-  return typeof brand === 'string' ? collapse(brand.normalize('NFC')) : null;
+  if (typeof brand !== 'string') return null;
+  return collapse(
+    brand
+      .slice(0, MAX_PLACE_BRAND_LENGTH)
+      .replace(LONE_SURROGATE_RE, '')
+      .replace(/\p{Cc}+/gu, ' ')
+      .normalize('NFC')
+  );
 }
 
 /**

@@ -4,7 +4,26 @@ import {
   cleanPlaceBrand,
   foreignBranchLabelInBrand,
 } from '../rules/index.js';
-import { assertLinearTime } from './timing.js';
+
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function makeRevokedProxy<T extends object>(target: T): T {
+  const { proxy, revoke } = Proxy.revocable(target, {});
+  revoke();
+  return proxy;
+}
+
+function makeHostileObject(): object {
+  return {
+    toString() {
+      throw new Error('hostile toString');
+    },
+    valueOf() {
+      throw new Error('hostile valueOf');
+    },
+  };
+}
 
 function testCleansTheReportedBrand(): void {
   // DOS/Rate#2200: a Thu Duc gym carried another branch's name.
@@ -87,15 +106,30 @@ function testNeverEmptiesABrand(): void {
   assert.equal(cleanPlaceBrand(''), '');
 }
 
-function testNonStrings(): void {
-  assert.equal(cleanPlaceBrand(null), null);
-  assert.equal(cleanPlaceBrand(undefined), null);
-  assert.equal(foreignBranchLabelInBrand(null), null);
-  assert.equal(brandHasForeignBranchLabel(undefined), false);
-  assert.equal(brandHasForeignBranchLabel(42 as unknown as string), false);
+function testNonStringsAndHostileInputs(): void {
+  for (const bad of [
+    null,
+    undefined,
+    42,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    -0,
+    true,
+    Symbol('brand'),
+    Object.create(null),
+    new Date(),
+    new Map(),
+    ['Anytime Fitness Sec-7 Dwarka'],
+    makeHostileObject(),
+    makeRevokedProxy({}),
+  ]) {
+    assert.equal(cleanPlaceBrand(bad as unknown as string), null);
+    assert.equal(foreignBranchLabelInBrand(bad as unknown as string), null);
+    assert.equal(brandHasForeignBranchLabel(bad as unknown as string), false);
+  }
 }
 
-function testTrailingSeparatorsParityAndAdversarialTiming(): void {
+function testTrailingSeparatorsSurrogatesAndBounds(): void {
   const separatorCases: ReadonlyArray<readonly [string, string]> = [
     [
       'Anytime Fitness ,;:|/\\-\u2013\u2014()[]\u00a0\u2003\u3000 Sec-7 Dwarka',
@@ -109,22 +143,41 @@ function testTrailingSeparatorsParityAndAdversarialTiming(): void {
     assert.equal(cleanPlaceBrand(input), expected, input);
   }
 
-  assertLinearTime(
-    'cleanPlaceBrand adversarial input',
-    (count) => {
-      const adversarialMatch =
-        'Anytime Fitness' +
-        ',;:|/\\-\u2013\u2014()[] \u00a0'.repeat(Math.floor(count / 14)) +
-        ' Sec-7 Dwarka Delhi';
-      const adversarialMiss =
-        'Anytime Fitness' + ', '.repeat(Math.floor(count / 2)) + '!';
-      return () => {
-        assert.equal(cleanPlaceBrand(adversarialMatch), 'Anytime Fitness');
-        assert.equal(cleanPlaceBrand(adversarialMiss), adversarialMiss);
-      };
-    },
-    50_000
+  // Lone UTF-16 surrogates and control chars are sanitized while valid emoji stay intact
+  const cleanedSurrogate = cleanPlaceBrand(
+    'Anytime\uD800\u0007 Fitness\uDC00 Sec-7 Dwarka\uD800'
   );
+  assert.equal(cleanedSurrogate, 'Anytime Fitness');
+  assert.equal(HAS_LONE_SURROGATE_RE.test(cleanedSurrogate), false);
+  const labelSurrogate = foreignBranchLabelInBrand(
+    'Anytime Fitness Sec-7 Dwarka\uDC00'
+  );
+  assert.equal(labelSurrogate, 'Sec-7 Dwarka');
+  assert.equal(HAS_LONE_SURROGATE_RE.test(labelSurrogate ?? ''), false);
+
+  // Overlong strings are deterministically bounded (zero wall-clock assertions)
+  const overlongMiss = `Anytime Fitness ${', '.repeat(25_000)}!`;
+  const boundedMiss = cleanPlaceBrand(overlongMiss);
+  assert.ok(boundedMiss.length <= 512);
+  assert.equal(HAS_LONE_SURROGATE_RE.test(boundedMiss), false);
+  const overlongLateLabel = `${'Anytime Fitness '.repeat(60)}Sec-7 Dwarka Delhi`;
+  assert.equal(brandHasForeignBranchLabel(overlongLateLabel), false);
+  assert.equal(foreignBranchLabelInBrand(overlongLateLabel), null);
+
+  // Object.prototype pollution does not affect brand cleaning
+  const objProto = Object.prototype as Record<string, unknown>;
+  Object.defineProperty(objProto, 'brand', {
+    value: 'Anytime Fitness Sec-7 Dwarka Delhi',
+    configurable: true,
+    writable: true,
+    enumerable: false,
+  });
+  try {
+    assert.equal(cleanPlaceBrand('Highlands Coffee'), 'Highlands Coffee');
+    assert.equal(brandHasForeignBranchLabel('Highlands Coffee'), false);
+  } finally {
+    delete objProto.brand;
+  }
 }
 
 testCleansTheReportedBrand();
@@ -132,6 +185,6 @@ testSectorMarkerVariants();
 testRealVietnamVenuesAreNeverTouched();
 testCleanBrandsAndLookalikesAreLeftAlone();
 testNeverEmptiesABrand();
-testNonStrings();
-testTrailingSeparatorsParityAndAdversarialTiming();
+testNonStringsAndHostileInputs();
+testTrailingSeparatorsSurrogatesAndBounds();
 console.log('place-brand tests passed');
