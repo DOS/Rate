@@ -164,6 +164,239 @@ export type {
 const log = createLogger('rate-api');
 export type { MasterProduct };
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_ARRAY_INDEX = 0xffffffff - 1;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeGetOwnRecord(
+  obj: Record<string, unknown>,
+  key: string
+): Record<string, unknown> | null {
+  const value = safeGetOwn(obj, key);
+  return isPlainRecord(value) ? value : null;
+}
+
+function setOwnProperty<T>(
+  target: Record<string, T>,
+  key: string,
+  value: T
+): void {
+  if (UNSAFE_KEYS.has(key)) return;
+  const descriptor = Object.create(null) as PropertyDescriptor;
+  descriptor.value = value;
+  descriptor.writable = true;
+  descriptor.enumerable = true;
+  descriptor.configurable = true;
+  Object.defineProperty(target, key, descriptor);
+}
+
+function cloneSafePlainRecord(raw: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(raw)) return null;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return null;
+  }
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      setOwnProperty(out, key, raw[key]);
+    } catch {
+      // Isolate throwing getters on untrusted records.
+    }
+  }
+  return out;
+}
+
+function hasSafeOwnKeys(raw: unknown): boolean {
+  if (!isPlainRecord(raw)) return false;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!UNSAFE_KEYS.has(keys[i]!)) return true;
+  }
+  return false;
+}
+
+function denseArrayValues<T>(raw: unknown, maxItems?: number): T[] {
+  if (!safeIsArray(raw)) return [];
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(raw);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx > MAX_ARRAY_INDEX) {
+      continue;
+    }
+    indices.push(idx);
+  }
+  indices.sort((a, b) => a - b);
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.floor(maxItems)
+      : indices.length;
+  const out: T[] = [];
+  for (let i = 0; i < indices.length && out.length < cap; i += 1) {
+    const key = String(indices[i]);
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      out.push((raw as unknown as Record<string, unknown>)[key] as T);
+    } catch {
+      // Isolate throwing element getters or revoked proxies.
+    }
+  }
+  return out;
+}
+
+function safeFirstArrayElement(raw: unknown): unknown {
+  if (!safeIsArray(raw)) return undefined;
+  try {
+    return Object.hasOwn(raw, '0')
+      ? (raw as unknown as Record<string, unknown>)['0']
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function appendAllItems<T>(target: T[], items: readonly T[]): void {
+  for (let i = 0; i < items.length; i += 1) {
+    target.push(items[i] as T);
+  }
+}
+
+function minFiniteNumber(values: readonly number[]): number | null {
+  let min: number | null = null;
+  for (let i = 0; i < values.length; i += 1) {
+    const value = values[i];
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    const normalized = normalizeZero(value);
+    if (min === null || normalized < min) {
+      min = normalized;
+    }
+  }
+  return min;
+}
+
+function maxFiniteNumber(values: readonly number[]): number | null {
+  let max: number | null = null;
+  for (let i = 0; i < values.length; i += 1) {
+    const value = values[i];
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    const normalized = normalizeZero(value);
+    if (max === null || normalized > max) {
+      max = normalized;
+    }
+  }
+  return max;
+}
+
+function sanitizeBoundedText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const safeMax =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.floor(maxLen)
+      : 512;
+  const scanCap = Math.max(safeMax * 4, 4096);
+  return raw
+    .slice(0, scanCap)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .slice(0, safeMax);
+}
+
+function safeFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeZero(raw) : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed.length > 64) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+  }
+  return null;
+}
+
+function safeIsMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function safeMapGet<K, V>(
+  map: ReadonlyMap<K, V> | null | undefined,
+  key: K
+): V | undefined {
+  if (!safeIsMap(map)) return undefined;
+  try {
+    return map.get(key);
+  } catch {
+    return undefined;
+  }
+}
+
 const createRateSchemaClient = (url: string, anonKey: string) =>
   createClient<Database>(url, anonKey, {
     auth: { persistSession: false },
@@ -227,35 +460,60 @@ export async function fetchAllRows<T>(
   /** False for a speculative read whose caller logs a failure if it uses it. */
   logFailure = true
 ): Promise<T[]> {
+  if (typeof buildPage !== 'function') return [];
+  const safeLabel = sanitizeBoundedText(label, 120) || 'unknown';
+  const parsedPageSize = safeFiniteNumber(pageSize);
+  const safePageSize =
+    parsedPageSize !== null && parsedPageSize >= 1
+      ? Math.min(10_000, Math.floor(parsedPageSize))
+      : 1000;
+  const shouldLogFailure = Boolean(logFailure);
   const rows: T[] = [];
-  for (let from = 0, pages = 0; ;) {
-    const { data, error, count } = await buildPage(from, from + pageSize - 1);
+  for (let from = 0, pages = 0; ; ) {
+    const rawResult = await buildPage(from, from + safePageSize - 1);
+    const result = isPlainRecord(rawResult) ? rawResult : null;
+    const rawError = result ? safeGetOwn(result, 'error') : null;
+    const error = isPlainRecord(rawError)
+      ? ({
+          message:
+            sanitizeBoundedText(safeGetOwn(rawError, 'message'), 500) ||
+            'unknown error',
+          ...(typeof safeGetOwn(rawError, 'code') === 'string'
+            ? { code: sanitizeBoundedText(safeGetOwn(rawError, 'code'), 64) }
+            : {}),
+        } as { message: string; code?: string })
+      : null;
+    const rawCount = result ? safeGetOwn(result, 'count') : null;
+    const count =
+      typeof rawCount === 'number' && Number.isFinite(rawCount)
+        ? normalizeZero(rawCount)
+        : null;
     // With a count, PostgREST answers 416 rather than an empty page once the
     // offset is past the end (rows left the filter mid-read): the read ends
     // there, as an empty page would end it.
     if (error?.code === 'PGRST103' && from > 0) return rows;
     if (error) {
-      if (logFailure) {
+      if (shouldLogFailure) {
         log.error('paged read failed', {
-          table: label,
+          table: safeLabel,
           row: from,
           message: error.message,
         });
       }
-      throw new RateDataUnavailableError(label, error);
+      throw new RateDataUnavailableError(safeLabel, error);
     }
-    const page = data ?? [];
+    const page = result ? denseArrayValues<T>(safeGetOwn(result, 'data')) : [];
     if (page.length === 0) return rows;
     // Up to FETCH_ALL_MAX_PAGES non-empty pages; one more means no end.
     if (++pages > FETCH_ALL_MAX_PAGES) {
       const message = `exceeded ${FETCH_ALL_MAX_PAGES} pages at row ${from}`;
-      log.error('paged read did not end', { table: label, row: from });
-      throw new RateDataUnavailableError(label, { message });
+      log.error('paged read did not end', { table: safeLabel, row: from });
+      throw new RateDataUnavailableError(safeLabel, { message });
     }
-    rows.push(...page);
+    appendAllItems(rows, page);
     from += page.length;
     // The server said how many rows match: no request for an empty page.
-    if (typeof count === 'number' && rows.length >= count) return rows;
+    if (count !== null && rows.length >= count) return rows;
   }
 }
 
@@ -364,13 +622,7 @@ export async function getCategoryDirectoryFacets(
   categorySlug: string = 'smartphones'
 ): Promise<CategoryDirectoryFacets> {
   const cleanCategorySlug =
-    typeof categorySlug === 'string'
-      ? categorySlug
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-          .slice(0, 64)
-      : 'smartphones';
+    sanitizeBoundedText(categorySlug, 64).toLowerCase() || 'smartphones';
   const supabase = getRateClient();
 
   const { data: catRows, error: catErr } = await supabase
@@ -386,9 +638,11 @@ export async function getCategoryDirectoryFacets(
     throw new RateDataUnavailableError('categories', catErr);
   }
 
-  const categories = (catRows as RateCategoryItem[]) || [];
+  const categories = denseArrayValues<RateCategoryItem>(catRows);
   const currentCategory =
-    categories.find((c) => c.slug === cleanCategorySlug) || null;
+    categories.find(
+      (c) => isPlainRecord(c) && safeGetOwn(c, 'slug') === cleanCategorySlug
+    ) || null;
 
   if (!currentCategory) {
     return {
@@ -400,11 +654,12 @@ export async function getCategoryDirectoryFacets(
   }
 
   const aggregateBrandFacets = (
-    rawItems: { brand: string; count?: number }[]
+    rawItems: unknown
   ): { name: string; count: number }[] => {
     const byLower = new Map<string, { name: string; count: number }>();
-    for (const r of rawItems) {
-      const trimmed = typeof r.brand === 'string' ? r.brand.trim() : '';
+    for (const raw of denseArrayValues<unknown>(rawItems)) {
+      if (!isPlainRecord(raw)) continue;
+      const trimmed = sanitizeBoundedText(safeGetOwn(raw, 'brand'), 120);
       if (!trimmed) continue;
       // A place brand carrying a foreign branch label is left out (DOS/Rate#2200).
       if (
@@ -413,7 +668,10 @@ export async function getCategoryDirectoryFacets(
       ) {
         continue;
       }
-      const delta = typeof r.count === 'number' ? Number(r.count) || 0 : 1;
+      const rawCount = safeGetOwn(raw, 'count');
+      const parsedCount =
+        rawCount === undefined ? 1 : (safeFiniteNumber(rawCount) ?? 0);
+      const delta = parsedCount > 0 ? Math.floor(parsedCount) : 0;
       if (delta <= 0) continue;
       const lower = trimmed.toLowerCase();
       const existing = byLower.get(lower);
@@ -490,16 +748,13 @@ let searchRpcFallbackLoggedAt = Number.NEGATIVE_INFINITY;
 export async function getMasterProducts(
   params?: MasterProductFilterParams
 ): Promise<MasterProduct[]> {
+  const safeParams = isPlainRecord(params) ? params : undefined;
   const supabase = getRateClient();
   let resolvedCategoryId: string | null = null;
-  const cleanCategorySlug =
-    typeof params?.categorySlug === 'string'
-      ? params.categorySlug
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-          .slice(0, 64)
-      : '';
+  const cleanCategorySlug = sanitizeBoundedText(
+    safeParams ? safeGetOwn(safeParams, 'categorySlug') : undefined,
+    64
+  ).toLowerCase();
 
   if (cleanCategorySlug && cleanCategorySlug !== 'all') {
     const { data: catRow, error: catErr } = await timeStep('category', () =>
@@ -525,41 +780,113 @@ export async function getMasterProducts(
   }
 
   const sanitizeBrandToken = (raw: unknown): string =>
-    typeof raw === 'string'
-      ? raw
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .slice(0, 80)
-      : '';
-  const cleanedMultiBrands = Array.isArray(params?.brands)
-    ? params.brands.map(sanitizeBrandToken).filter(Boolean).slice(0, 50)
+    sanitizeBoundedText(raw, 80);
+  const rawBrands = safeParams ? safeGetOwn(safeParams, 'brands') : undefined;
+  const cleanedMultiBrands = safeIsArray(rawBrands)
+    ? denseArrayValues<unknown>(rawBrands)
+        .map(sanitizeBrandToken)
+        .filter(Boolean)
+        .slice(0, 50)
     : [];
-  const cleanedSingleBrand = sanitizeBrandToken(params?.brand);
+  const cleanedSingleBrand = sanitizeBrandToken(
+    safeParams ? safeGetOwn(safeParams, 'brand') : undefined
+  );
   const brandList =
     cleanedMultiBrands.length > 0
       ? cleanedMultiBrands
       : cleanedSingleBrand
         ? [cleanedSingleBrand]
         : null;
-  const cleanSearch =
-    typeof params?.search === 'string'
-      ? params.search
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .slice(0, 120)
-      : '';
+  const cleanSearch = sanitizeBoundedText(
+    safeParams ? safeGetOwn(safeParams, 'search') : undefined,
+    120
+  );
+  const rawLimit = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'limit'))
+    : null;
   const boundedLimit =
-    typeof params?.limit === 'number' &&
-    Number.isFinite(params.limit) &&
-    params.limit >= 1
-      ? Math.min(Math.floor(params.limit), 500)
+    rawLimit !== null && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), 500)
       : 200;
+  const rawOffset = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'offset'))
+    : null;
   const boundedOffset =
-    typeof params?.offset === 'number' &&
-    Number.isFinite(params.offset) &&
-    params.offset > 0
-      ? Math.min(Math.floor(params.offset), 100_000)
+    rawOffset !== null && rawOffset > 0
+      ? Math.min(Math.floor(rawOffset), 100_000)
       : 0;
+  const rawMinPrice = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'minPrice'))
+    : null;
+  const minPrice = rawMinPrice !== null && rawMinPrice > 0 ? rawMinPrice : undefined;
+  const rawMaxPrice = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'maxPrice'))
+    : null;
+  const maxPrice = rawMaxPrice !== null && rawMaxPrice > 0 ? rawMaxPrice : undefined;
+  const rawMinRating = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'minRating'))
+    : null;
+  const minRating =
+    rawMinRating !== null && rawMinRating > 0 ? rawMinRating : undefined;
+  const rawRamGb = safeParams ? safeGetOwn(safeParams, 'ramGb') : undefined;
+  const ramGb = safeIsArray(rawRamGb)
+    ? denseArrayValues<unknown>(rawRamGb, 32)
+        .map(safeFiniteNumber)
+        .filter((v): v is number => v !== null && v > 0)
+    : [];
+  const rawStorageGb = safeParams
+    ? safeGetOwn(safeParams, 'storageGb')
+    : undefined;
+  const storageGb = safeIsArray(rawStorageGb)
+    ? denseArrayValues<unknown>(rawStorageGb, 32)
+        .map(safeFiniteNumber)
+        .filter((v): v is number => v !== null && v > 0)
+    : [];
+  const rawMinBatteryMah = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'minBatteryMah'))
+    : null;
+  const minBatteryMah =
+    rawMinBatteryMah !== null && rawMinBatteryMah > 0
+      ? rawMinBatteryMah
+      : undefined;
+  const rawMinRefreshRateHz = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'minRefreshRateHz'))
+    : null;
+  const minRefreshRateHz =
+    rawMinRefreshRateHz !== null && rawMinRefreshRateHz > 0
+      ? rawMinRefreshRateHz
+      : undefined;
+  const rawMinFastChargingW = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'minFastChargingW'))
+    : null;
+  const minFastChargingW =
+    rawMinFastChargingW !== null && rawMinFastChargingW > 0
+      ? rawMinFastChargingW
+      : undefined;
+  const has5g =
+    (safeParams ? safeGetOwn(safeParams, 'has5g') : undefined) === true
+      ? true
+      : undefined;
+  const hasNfc =
+    (safeParams ? safeGetOwn(safeParams, 'hasNfc') : undefined) === true
+      ? true
+      : undefined;
+  const rawMaxScreenSizeInch = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'maxScreenSizeInch'))
+    : null;
+  const maxScreenSizeInch =
+    rawMaxScreenSizeInch !== null && rawMaxScreenSizeInch > 0
+      ? rawMaxScreenSizeInch
+      : undefined;
+  const rawSort = safeParams ? safeGetOwn(safeParams, 'sort') : undefined;
+  const sort: NonNullable<MasterProductFilterParams['sort']> =
+    rawSort === 'price_asc' ||
+    rawSort === 'price_desc' ||
+    rawSort === 'rating_desc' ||
+    rawSort === 'merchants_desc' ||
+    rawSort === 'newest'
+      ? rawSort
+      : 'default';
 
   const categoryHint: CanonicalCategorySlug | null = isCanonicalCategorySlug(
     cleanCategorySlug
@@ -567,11 +894,12 @@ export async function getMasterProducts(
     ? cleanCategorySlug
     : null;
 
-  const hasItemIdsFilter = Array.isArray(params?.itemIds);
+  const rawItemIds = safeParams ? safeGetOwn(safeParams, 'itemIds') : undefined;
+  const hasItemIdsFilter = safeIsArray(rawItemIds);
   const cleanedItemIds = hasItemIdsFilter
     ? Array.from(
         new Set(
-          (params?.itemIds ?? [])
+          denseArrayValues<unknown>(rawItemIds)
             .map((id) => sanitizeRateEntityId(id).toLowerCase())
             .filter(Boolean)
         )
@@ -594,29 +922,25 @@ export async function getMasterProducts(
         p_category_id: resolvedCategoryId ?? undefined,
         p_brands: brandList && brandList.length > 0 ? brandList : undefined,
         p_search: cleanSearch || undefined,
-        p_min_price: params?.minPrice,
-        p_max_price: params?.maxPrice,
-        p_min_rating: params?.minRating,
-        p_ram_gb:
-          params?.ramGb && params.ramGb.length > 0 ? params.ramGb : undefined,
-        p_storage_gb:
-          params?.storageGb && params.storageGb.length > 0
-            ? params.storageGb
-            : undefined,
-        p_min_battery_mah: params?.minBatteryMah,
-        p_min_refresh_rate_hz: params?.minRefreshRateHz,
-        p_min_fast_charging_w: params?.minFastChargingW,
-        p_has_5g: params?.has5g,
-        p_has_nfc: params?.hasNfc,
-        p_max_screen_size_inch: params?.maxScreenSizeInch,
-        p_sort: params?.sort || 'default',
+        p_min_price: minPrice,
+        p_max_price: maxPrice,
+        p_min_rating: minRating,
+        p_ram_gb: ramGb.length > 0 ? ramGb : undefined,
+        p_storage_gb: storageGb.length > 0 ? storageGb : undefined,
+        p_min_battery_mah: minBatteryMah,
+        p_min_refresh_rate_hz: minRefreshRateHz,
+        p_min_fast_charging_w: minFastChargingW,
+        p_has_5g: has5g,
+        p_has_nfc: hasNfc,
+        p_max_screen_size_inch: maxScreenSizeInch,
+        p_sort: sort,
         p_limit: boundedLimit,
         p_offset: boundedOffset,
       })
     );
-    if (!rpcErr && Array.isArray(rpcRows)) {
+    if (!rpcErr && safeIsArray(rpcRows)) {
       const categorySlugById = await categorySlugMapRead;
-      return (rpcRows as MasterProduct[]).map((r) =>
+      return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
         normalizeMasterProductRow(r, categoryHint, categorySlugById)
       );
     }
@@ -641,16 +965,13 @@ export async function getMasterProducts(
     hasItemIdsFilter ||
     hasMultiBrands ||
     cleanSearch.length > 0 ||
-    (typeof params?.minRating === 'number' && params.minRating > 0) ||
-    (typeof params?.minBatteryMah === 'number' && params.minBatteryMah > 0) ||
-    (typeof params?.minRefreshRateHz === 'number' &&
-      params.minRefreshRateHz > 0) ||
-    (typeof params?.minFastChargingW === 'number' &&
-      params.minFastChargingW > 0) ||
-    params?.hasNfc === true ||
-    (typeof params?.maxScreenSizeInch === 'number' &&
-      params.maxScreenSizeInch > 0) ||
-    params?.sort === 'rating_desc'
+    minRating !== undefined ||
+    minBatteryMah !== undefined ||
+    minRefreshRateHz !== undefined ||
+    minFastChargingW !== undefined ||
+    hasNfc === true ||
+    maxScreenSizeInch !== undefined ||
+    sort === 'rating_desc'
   );
 
   const safeSingleBrandIlike = sanitizePostgrestFilterToken(cleanedSingleBrand);
@@ -668,28 +989,28 @@ export async function getMasterProducts(
       query = query.ilike('brand', `%${safeSingleBrandIlike}%`);
     }
 
-    if (typeof params?.minPrice === 'number' && params.minPrice > 0) {
-      query = query.gte('min_price', params.minPrice);
+    if (minPrice !== undefined) {
+      query = query.gte('min_price', minPrice);
     }
 
-    if (typeof params?.maxPrice === 'number' && params.maxPrice > 0) {
-      query = query.lte('min_price', params.maxPrice);
+    if (maxPrice !== undefined) {
+      query = query.lte('min_price', maxPrice);
     }
 
-    if (params?.ramGb && params.ramGb.length > 0) {
-      query = query.in('ram_gb', params.ramGb);
+    if (ramGb.length > 0) {
+      query = query.in('ram_gb', ramGb);
     }
 
-    if (params?.storageGb && params.storageGb.length > 0) {
-      query = query.in('storage_gb', params.storageGb);
+    if (storageGb.length > 0) {
+      query = query.in('storage_gb', storageGb);
     }
 
-    if (params?.has5g === true) {
+    if (has5g === true) {
       query = query.eq('has_5g', true);
     }
 
     // Server-side sort where directly supported by top-level columns
-    switch (params?.sort) {
+    switch (sort) {
       case 'price_asc':
         query = query.order('min_price', { ascending: true });
         break;
@@ -730,12 +1051,12 @@ export async function getMasterProducts(
     );
     if (error) {
       log.error('master products fallback query failed', {
-        categorySlug: params?.categorySlug || 'all',
+        categorySlug: cleanCategorySlug || 'all',
         message: error.message,
       });
       throw new RateDataUnavailableError('master_products', error);
     }
-    items = ((data as MasterProduct[]) || []).slice();
+    items = denseArrayValues<MasterProduct>(data);
   }
 
   // Related-item filter (DOS/Rate#2082)
@@ -797,16 +1118,15 @@ export async function getMasterProducts(
   // Minimum rating, compared at one decimal with the rounding the pages show
   // and search_master_products uses: a stored 4.46 shows 4.5 and passes 4.5,
   // a stored 4.350 shows 4.4 and passes 4.4.
-  if (typeof params?.minRating === 'number' && params.minRating > 0) {
-    const minRating = params.minRating;
+  if (minRating !== undefined) {
     items = items.filter(
       (item) => displayedScore5(getEffectiveRating(item)) >= minRating
     );
   }
 
   // Battery: capacity_mah >= minBatteryMah (top-level -> specifications.battery.capacity_mah -> key_specs.battery "<N> mAh")
-  if (typeof params?.minBatteryMah === 'number' && params.minBatteryMah > 0) {
-    const minMah = params.minBatteryMah;
+  if (minBatteryMah !== undefined) {
+    const minMah = minBatteryMah;
     items = items.filter((item) => {
       const topMah = Number(item.battery_mah || 0);
       if (topMah >= minMah) return true;
@@ -820,11 +1140,8 @@ export async function getMasterProducts(
 
   // 10 Field Groups JSONB filters:
   // Display: refresh_rate_hz >= minRefreshRateHz
-  if (
-    typeof params?.minRefreshRateHz === 'number' &&
-    params.minRefreshRateHz > 0
-  ) {
-    const minHz = params.minRefreshRateHz;
+  if (minRefreshRateHz !== undefined) {
+    const minHz = minRefreshRateHz;
     items = items.filter((item) => {
       const hz = Number(item.specifications?.display?.refresh_rate_hz || 0);
       if (hz >= minHz) return true;
@@ -835,11 +1152,8 @@ export async function getMasterProducts(
   }
 
   // Battery: fast_charging_w >= minFastChargingW
-  if (
-    typeof params?.minFastChargingW === 'number' &&
-    params.minFastChargingW > 0
-  ) {
-    const minW = params.minFastChargingW;
+  if (minFastChargingW !== undefined) {
+    const minW = minFastChargingW;
     items = items.filter((item) => {
       const w = Number(item.specifications?.battery?.fast_charging_w || 0);
       if (w >= minW) return true;
@@ -850,18 +1164,15 @@ export async function getMasterProducts(
   }
 
   // Connectivity: nfc === true
-  if (params?.hasNfc === true) {
+  if (hasNfc === true) {
     items = items.filter(
       (item) => item.specifications?.connectivity?.nfc === true
     );
   }
 
   // Display: compact screen <= maxScreenSizeInch (top-level -> specifications.display.size_inch -> key_specs.screen)
-  if (
-    typeof params?.maxScreenSizeInch === 'number' &&
-    params.maxScreenSizeInch > 0
-  ) {
-    const maxInch = params.maxScreenSizeInch;
+  if (maxScreenSizeInch !== undefined) {
+    const maxInch = maxScreenSizeInch;
     items = items.filter((item) => {
       const topSize = Number(item.screen_size_inch || 0);
       const specSize = Number(item.specifications?.display?.size_inch || 0);
@@ -880,7 +1191,7 @@ export async function getMasterProducts(
   }
 
   // Sort by effective rating if requested
-  if (params?.sort === 'rating_desc') {
+  if (sort === 'rating_desc') {
     items.sort((a, b) => {
       const ratingDiff = getEffectiveRating(b) - getEffectiveRating(a);
       if (ratingDiff !== 0) return ratingDiff;
@@ -909,11 +1220,25 @@ export async function getMasterProducts(
  */
 export class RateDataUnavailableError extends Error {
   constructor(what: string, cause: { message?: string } | null) {
+    const safeWhat = sanitizeBoundedText(what, 120) || 'data';
+    let causeMessage = 'unknown error';
+    const rawCause: unknown = cause;
+    if (isPlainRecord(rawCause)) {
+      const msg = sanitizeBoundedText(safeGetOwn(rawCause, 'message'), 500);
+      if (msg) causeMessage = msg;
+    } else {
+      try {
+        if (rawCause instanceof Error) {
+          const msg = sanitizeBoundedText(rawCause.message, 500);
+          if (msg) causeMessage = msg;
+        }
+      } catch {
+        // Isolate revoked proxy or throwing cause getter.
+      }
+    }
     // "rate-api: failed to" is masked by sanitizePublicApiError (audit T9), so
     // the PostgREST detail reaches the logs but never an API response.
-    super(
-      `rate-api: failed to look up ${what}: ${cause?.message ?? 'unknown error'}`
-    );
+    super(`rate-api: failed to look up ${safeWhat}: ${causeMessage}`);
     this.name = 'RateDataUnavailableError';
   }
 }
@@ -937,13 +1262,12 @@ const SENTINEL_RATE_API_TOKENS = new Set([
 
 function sanitizeRateEntityId(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, 120);
+  const cleaned = sanitizeBoundedText(raw, 120);
+  const lower = cleaned.toLowerCase();
   if (
     !cleaned ||
-    SENTINEL_RATE_API_TOKENS.has(cleaned.toLowerCase()) ||
+    SENTINEL_RATE_API_TOKENS.has(lower) ||
+    UNSAFE_KEYS.has(lower) ||
     !/[\p{L}\p{N}]/u.test(cleaned)
   ) {
     return '';
@@ -955,7 +1279,8 @@ function isStrictOfferOfficialFlag(raw: unknown): boolean {
   return (
     raw === true ||
     raw === 1 ||
-    (typeof raw === 'string' && raw.trim().toLowerCase() === 'true')
+    (typeof raw === 'string' &&
+      sanitizeBoundedText(raw, 16).toLowerCase() === 'true')
   );
 }
 
@@ -966,12 +1291,12 @@ function isStrictOfferOfficialFlag(raw: unknown): boolean {
 export async function getMasterProductBySlug(
   slug: string
 ): Promise<MasterProduct | null> {
-  const cleanSlug =
-    typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
+  const cleanSlug = sanitizeBoundedText(slug, 128);
   if (
     !PRODUCT_SLUG_REGEX.test(cleanSlug) ||
     cleanSlug.includes('..') ||
-    SENTINEL_RATE_API_TOKENS.has(cleanSlug.toLowerCase())
+    SENTINEL_RATE_API_TOKENS.has(cleanSlug.toLowerCase()) ||
+    UNSAFE_KEYS.has(cleanSlug.toLowerCase())
   ) {
     return null;
   }
@@ -984,7 +1309,10 @@ export async function getMasterProductBySlug(
     .maybeSingle();
 
   if (error) {
-    log.error('master product lookup failed', { slug, message: error.message });
+    log.error('master product lookup failed', {
+      slug: cleanSlug,
+      message: error.message,
+    });
     throw new RateDataUnavailableError('master product', error);
   }
   if (!data) {
@@ -1029,7 +1357,9 @@ export { masterSiblingKeyPrefix };
 export async function getMasterProductSiblings(
   keyPrefix: string
 ): Promise<MasterProductSibling[]> {
-  if (masterSiblingKeyPrefix(`${keyPrefix}x`) !== keyPrefix) return [];
+  const cleanPrefix = sanitizeBoundedText(keyPrefix, 128);
+  if (!cleanPrefix || masterSiblingKeyPrefix(`${cleanPrefix}x`) !== cleanPrefix)
+    return [];
   const supabase = getRateClient();
   const { data, error } = await supabase
     .from('master_products')
@@ -1037,14 +1367,14 @@ export async function getMasterProductSiblings(
       'id, slug, name, model, category_id, meta_category_slug:metadata->>category_slug, spec_category_slug:specifications->>category_slug, variant_name, model_key, storage_gb, min_price, max_price, merchant_count'
     )
     // The prefix holds only [a-z0-9.:-], so it has no LIKE wildcard to escape.
-    .like('model_key', `${keyPrefix}%`)
+    .like('model_key', `${cleanPrefix}%`)
     .eq('status', 'published')
     .order('storage_gb', { ascending: true, nullsFirst: false })
     .order('slug', { ascending: true })
     .limit(MAX_MASTER_PRODUCT_SIBLINGS);
   if (error) {
     log.error('master product siblings lookup failed', {
-      keyPrefix,
+      keyPrefix: cleanPrefix,
       message: error.message,
     });
     throw new RateDataUnavailableError('master product siblings', error);
@@ -1053,14 +1383,18 @@ export async function getMasterProductSiblings(
     meta_category_slug?: string | null;
     spec_category_slug?: string | null;
   };
-  return ((data ?? []) as unknown as Row[])
-    .filter(
-      (row) =>
-        typeof row?.slug === 'string' &&
-        PRODUCT_SLUG_REGEX.test(row.slug) &&
-        typeof row.model_key === 'string' &&
-        row.model_key.startsWith(keyPrefix)
-    )
+  return denseArrayValues<unknown>(data)
+    .filter((raw): raw is Row => {
+      if (!isPlainRecord(raw)) return false;
+      const slug = safeGetOwn(raw, 'slug');
+      const modelKey = safeGetOwn(raw, 'model_key');
+      return (
+        typeof slug === 'string' &&
+        PRODUCT_SLUG_REGEX.test(slug) &&
+        typeof modelKey === 'string' &&
+        modelKey.startsWith(cleanPrefix)
+      );
+    })
     .map(({ meta_category_slug, spec_category_slug, ...row }) => ({
       ...row,
       metadata: meta_category_slug
@@ -1105,16 +1439,19 @@ export function normalizeOfferOriginalPrice(
   rawOriginal: unknown,
   currency?: string | null
 ): number | null {
-  if (typeof rawOriginal !== 'number' && typeof rawOriginal !== 'string') {
+  const parsedOriginal = safeFiniteNumber(rawOriginal);
+  if (parsedOriginal === null) {
     return null;
   }
-  if (typeof rawOriginal === 'string' && rawOriginal.trim() === '') {
-    return null;
-  }
-  const orig = sanitizeCurrencyPriceValue(Number(rawOriginal), currency);
+  const safeCurrency =
+    typeof currency === 'string' ? sanitizeBoundedText(currency, 16) : null;
+  const orig = normalizeZero(
+    sanitizeCurrencyPriceValue(parsedOriginal, safeCurrency)
+  );
+  const parsedCurrent = safeFiniteNumber(priceCurrent);
   const safeCurrent =
-    typeof priceCurrent === 'number' && Number.isFinite(priceCurrent)
-      ? sanitizeCurrencyPriceValue(priceCurrent, currency)
+    parsedCurrent !== null
+      ? normalizeZero(sanitizeCurrencyPriceValue(parsedCurrent, safeCurrency))
       : 0;
   if (
     !Number.isFinite(orig) ||
@@ -1158,41 +1495,40 @@ export interface RawOfferRow {
 }
 
 function toSafeRiskScore100(raw: unknown, fallback = 0): number {
-  if (typeof raw !== 'number' && typeof raw !== 'string') return fallback;
-  if (typeof raw === 'string' && raw.trim() === '') return fallback;
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(0, Math.min(100, num));
+  const num = safeFiniteNumber(raw);
+  if (num === null) return normalizeZero(fallback);
+  return normalizeZero(Math.max(0, Math.min(100, num)));
 }
 
 /** A clamped 0-100 score, or `null` when the value is missing or not a number. */
 function toOptionalRiskScore100(raw: unknown): number | null {
-  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
-  if (typeof raw === 'string' && raw.trim() === '') return null;
-  const num = Number(raw);
-  return Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : null;
+  const num = safeFiniteNumber(raw);
+  return num !== null ? normalizeZero(Math.max(0, Math.min(100, num))) : null;
 }
 
 function toSafeOfferPrice(raw: unknown, currency?: string | null): number {
-  if (typeof raw !== 'number' && typeof raw !== 'string') return 0;
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) return 0;
-  return sanitizeCurrencyPriceValue(num, currency);
+  const num = safeFiniteNumber(raw);
+  if (num === null || num <= 0 || num > MAX_VALID_VND_PRICE) return 0;
+  const safeCurrency =
+    typeof currency === 'string' ? sanitizeBoundedText(currency, 16) : null;
+  const sanitized = sanitizeCurrencyPriceValue(num, safeCurrency);
+  return Number.isFinite(sanitized) && sanitized > 0
+    ? normalizeZero(sanitized)
+    : 0;
 }
 
 function toSafeStarRating5(raw: unknown): number {
-  if (typeof raw !== 'number' && typeof raw !== 'string') return 0;
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.min(5, num);
+  const num = safeFiniteNumber(raw);
+  if (num === null || num <= 0) return 0;
+  return normalizeZero(Math.min(5, num));
 }
 
-function sanitizeOfferString(raw: unknown): string {
-  return typeof raw === 'string' ? raw.replace(/\p{Cc}+/gu, '').trim() : '';
+function sanitizeOfferString(raw: unknown, maxLen = 512): string {
+  return sanitizeBoundedText(raw, maxLen);
 }
 
 function sanitizeOfferUrl(raw: unknown): string {
-  const cleaned = sanitizeOfferString(raw);
+  const cleaned = sanitizeOfferString(raw, 2048);
   if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return '';
   try {
     const parsed = new URL(cleaned);
@@ -1215,10 +1551,12 @@ function sanitizeOfferUrl(raw: unknown): string {
 }
 
 /** True when the view row's seller has no stored review risk (Rate Services' auditor writes it). */
-function isUnscoredTrustViewRow(row: RawTrustViewRow): boolean {
+function isUnscoredTrustViewRow(row: unknown): boolean {
+  const safeRow = isPlainRecord(row) ? row : null;
+  if (!safeRow) return true;
   return !hasPersistedReviewRisk(
-    toSafeRiskScore100(row.review_risk_score, 0),
-    row.review_risk_breakdown
+    toSafeRiskScore100(safeGetOwn(safeRow, 'review_risk_score'), 0),
+    safeGetOwn(safeRow, 'review_risk_breakdown')
   );
 }
 
@@ -1228,9 +1566,14 @@ function isUnscoredTrustViewRow(row: RawTrustViewRow): boolean {
  * default 0): that is a missing score (#1099). threat_intel.source is NOT
  * NULL, so any string, even a blank one, marks a joined row (#1108).
  */
-function trustViewDosafeRisk(row: RawTrustViewRow): number | null {
-  const viewDosafeRisk = toOptionalRiskScore100(row.dosafe_risk_score);
-  return viewDosafeRisk === 0 && typeof row.threat_source !== 'string'
+function trustViewDosafeRisk(row: unknown): number | null {
+  const safeRow = isPlainRecord(row) ? row : null;
+  if (!safeRow) return null;
+  const viewDosafeRisk = toOptionalRiskScore100(
+    safeGetOwn(safeRow, 'dosafe_risk_score')
+  );
+  return viewDosafeRisk === 0 &&
+    typeof safeGetOwn(safeRow, 'threat_source') !== 'string'
     ? null
     : viewDosafeRisk;
 }
@@ -1335,11 +1678,27 @@ export function mapTrustViewRowToMerchantOffer(
   followerCount?: number,
   metadataDosafeRisk?: number | null
 ): MerchantOffer {
-  const safeRow =
-    row && typeof row === 'object' && !Array.isArray(row)
-      ? row
-      : ({} as RawTrustViewRow);
-  const combinedRisk = toSafeRiskScore100(safeRow.threat_risk_score, 0);
+  const safeRow: Record<string, unknown> = isPlainRecord(row) ? row : {};
+  const rawThreatRisk = safeGetOwn(safeRow, 'threat_risk_score');
+  const rawReviewRiskScore = safeGetOwn(safeRow, 'review_risk_score');
+  const rawReviewBreakdown = safeGetOwn(safeRow, 'review_risk_breakdown');
+  const safeClonedBreakdown = cloneSafePlainRecord(rawReviewBreakdown);
+  const rawPlatform = safeGetOwn(safeRow, 'platform');
+  const rawCurrency = safeGetOwn(safeRow, 'currency');
+  const rawPriceCurrent = safeGetOwn(safeRow, 'price_current');
+  const rawPriceOriginal = safeGetOwn(safeRow, 'price_original');
+  const rawMerchantId = safeGetOwn(safeRow, 'merchant_id');
+  const rawMerchantName = safeGetOwn(safeRow, 'merchant_name');
+  const rawMerchantOfficial = safeGetOwn(safeRow, 'merchant_is_official');
+  const rawMerchantLocation = safeGetOwn(safeRow, 'merchant_location');
+  const rawId = safeGetOwn(safeRow, 'id');
+  const rawTitle = safeGetOwn(safeRow, 'title');
+  const rawStock = safeGetOwn(safeRow, 'stock');
+  const rawRatingStar = safeGetOwn(safeRow, 'rating_star');
+  const rawRatingCount = safeGetOwn(safeRow, 'rating_count');
+  const rawUrl = safeGetOwn(safeRow, 'url');
+
+  const combinedRisk = toSafeRiskScore100(rawThreatRisk, 0);
   // merchants.metadata only fills a missing view score, as on the fallback
   // path where metadata is read when no column score exists (#1108).
   const dosafeRisk =
@@ -1347,80 +1706,85 @@ export function mapTrustViewRowToMerchantOffer(
     (typeof metadataDosafeRisk === 'number'
       ? toOptionalRiskScore100(metadataDosafeRisk)
       : null);
-  const persistedReviewRisk = toSafeRiskScore100(safeRow.review_risk_score, 0);
-  const isOfficial = isStrictOfferOfficialFlag(safeRow.merchant_is_official);
-  const hasSeller = sanitizeOfferString(safeRow.merchant_id) !== '';
+  const persistedReviewRisk = toSafeRiskScore100(rawReviewRiskScore, 0);
+  const isOfficial = isStrictOfferOfficialFlag(rawMerchantOfficial);
+  const cleanMerchantId = sanitizeOfferString(rawMerchantId, 128);
+  const hasSeller = cleanMerchantId !== '';
+  const safeFollowerCount = safeFiniteNumber(followerCount) ?? undefined;
   // The view reads 0 for a seller the importer never scored; use the same
   // baseline as the merchant pages (#685).
   // RS#708: the column is the combined risk; the review-only part counts
   // only with analysed reviews (DOS/Rate#1268).
   const riskSplit = storedRiskSplit(
-    safeRow.review_risk_breakdown,
+    safeClonedBreakdown,
     undefined,
-    safeRow.review_risk_score
+    rawReviewRiskScore
   );
+  const unscored = isUnscoredTrustViewRow(safeRow);
+  const cleanPlatform = sanitizeOfferString(rawPlatform, 64).toLowerCase();
   const reviewRisk = riskSplit
-    ? (riskSplit.reviewOnly ?? 0)
-    : !isUnscoredTrustViewRow(safeRow)
+    ? normalizeZero(riskSplit.reviewOnly ?? 0)
+    : !unscored
       ? persistedReviewRisk
       : hasSeller
         ? baselineReviewRisk({
             isOfficial,
-            platform: safeRow.platform,
-            followerCount,
+            platform: cleanPlatform,
+            followerCount: safeFollowerCount,
           })
         : null;
-  const offerCurrency = normalizePriceCurrency(safeRow.currency);
-  const priceCurrent = toSafeOfferPrice(safeRow.price_current, offerCurrency);
-  const cleanPlatform = sanitizeOfferString(safeRow.platform).toLowerCase();
-  const cleanLocation = sanitizeOfferString(safeRow.merchant_location);
+  const offerCurrency = normalizePriceCurrency(
+    typeof rawCurrency === 'string' ? sanitizeOfferString(rawCurrency, 16) : null
+  );
+  const priceCurrent = toSafeOfferPrice(rawPriceCurrent, offerCurrency);
+  const cleanLocation = sanitizeOfferString(rawMerchantLocation, 200);
   // A baseline seller carries a breakdown counting no review, so every
   // surface reads its score as "not enough data" (DOS/Rate#1258).
   const safeBreakdown =
-    isUnscoredTrustViewRow(safeRow) && hasSeller
+    unscored && hasSeller
       ? { ...NO_ANALYSED_REVIEWS_BREAKDOWN }
-      : safeRow.review_risk_breakdown &&
-          typeof safeRow.review_risk_breakdown === 'object' &&
-          !Array.isArray(safeRow.review_risk_breakdown)
-        ? safeRow.review_risk_breakdown
-        : null;
+      : safeClonedBreakdown;
   return {
-    id: sanitizeOfferString(safeRow.id),
+    id: sanitizeOfferString(rawId, 128),
     platform: cleanPlatform,
-    title: sanitizeOfferString(safeRow.title),
+    title: sanitizeOfferString(rawTitle, 512),
     price_current: priceCurrent,
     price_original: normalizeOfferOriginalPrice(
       priceCurrent,
-      safeRow.price_original,
+      rawPriceOriginal,
       offerCurrency
     ),
     currency: offerCurrency,
-    stock: toSafeNonNegativeVoteCount(safeRow.stock, 100_000_000),
-    rating_star: toSafeStarRating5(safeRow.rating_star),
-    rating_count: toSafeNonNegativeVoteCount(safeRow.rating_count, 100_000_000),
-    url: sanitizeOfferUrl(safeRow.url),
+    stock: toSafeNonNegativeVoteCount(rawStock, 100_000_000),
+    rating_star: toSafeStarRating5(rawRatingStar),
+    rating_count: toSafeNonNegativeVoteCount(rawRatingCount, 100_000_000),
+    url: sanitizeOfferUrl(rawUrl),
     merchant: {
-      id: sanitizeOfferString(safeRow.merchant_id),
-      name: sanitizeOfferString(safeRow.merchant_name) || 'Gian hàng',
+      id: cleanMerchantId,
+      name: sanitizeOfferString(rawMerchantName, 200) || 'Gian hàng',
       platform: cleanPlatform,
       is_official: isOfficial,
       rating_star: null,
-      follower_count: toSafeNonNegativeVoteCount(followerCount, 100_000_000),
+      follower_count: toSafeNonNegativeVoteCount(
+        safeFollowerCount,
+        100_000_000
+      ),
       location: cleanLocation || null,
       // No DOSafe score, no stored review score and no view score: no risk
       // number, so no "trust 100%" either (DOS/Rate#1484).
       risk_score:
-        dosafeRisk == null &&
-        !riskSplit &&
-        isUnscoredTrustViewRow(safeRow) &&
-        combinedRisk === 0
+        dosafeRisk == null && !riskSplit && unscored && combinedRisk === 0
           ? null
           : riskSplit
-            ? Math.max(combinedRisk, dosafeRisk ?? 0, riskSplit.combined)
-            : Math.max(
-                combinedRisk,
-                dosafeRisk ?? 0,
-                reviewRisk ?? baselineReviewRisk({ platform: safeRow.platform })
+            ? normalizeZero(
+                Math.max(combinedRisk, dosafeRisk ?? 0, riskSplit.combined)
+              )
+            : normalizeZero(
+                Math.max(
+                  combinedRisk,
+                  dosafeRisk ?? 0,
+                  reviewRisk ?? baselineReviewRisk({ platform: cleanPlatform })
+                )
               ),
       dosafe_risk_score: dosafeRisk,
       review_risk_score: reviewRisk,
@@ -1430,165 +1794,189 @@ export function mapTrustViewRowToMerchantOffer(
 }
 
 export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
-  const safeItem =
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? item
-      : ({} as RawOfferRow);
-  const rawMerchant = Array.isArray(safeItem.merchants)
-    ? safeItem.merchants[0]
-    : safeItem.merchants;
-  const merchantObj =
-    rawMerchant &&
-    typeof rawMerchant === 'object' &&
-    !Array.isArray(rawMerchant)
-      ? rawMerchant
-      : undefined;
-  const meta =
-    merchantObj?.metadata &&
-    typeof merchantObj.metadata === 'object' &&
-    !Array.isArray(merchantObj.metadata)
-      ? merchantObj.metadata
-      : null;
-  const isOfficial = isStrictOfferOfficialFlag(merchantObj?.is_official);
-  const baseRisk = toSafeRiskScore100(merchantObj?.risk_score, 0);
+  const safeItem: Record<string, unknown> = isPlainRecord(item) ? item : {};
+  const rawMerchantsField = safeGetOwn(safeItem, 'merchants');
+  const rawMerchant = safeIsArray(rawMerchantsField)
+    ? safeFirstArrayElement(rawMerchantsField)
+    : rawMerchantsField;
+  const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : undefined;
+  const meta = merchantObj
+    ? cloneSafePlainRecord(safeGetOwn(merchantObj, 'metadata'))
+    : null;
+  const rawItemPlatform = safeGetOwn(safeItem, 'platform');
+  const cleanItemPlatform = sanitizeOfferString(
+    rawItemPlatform,
+    64
+  ).toLowerCase();
+  const rawMerchantPlatform = merchantObj
+    ? safeGetOwn(merchantObj, 'platform')
+    : undefined;
+  const cleanMerchantPlatform =
+    sanitizeOfferString(rawMerchantPlatform, 64).toLowerCase() ||
+    cleanItemPlatform;
+
+  const isOfficial = isStrictOfferOfficialFlag(
+    merchantObj ? safeGetOwn(merchantObj, 'is_official') : undefined
+  );
+  const baseRisk = toSafeRiskScore100(
+    merchantObj ? safeGetOwn(merchantObj, 'risk_score') : undefined,
+    0
+  );
+  const rawMetaDosafe = meta ? safeGetOwn(meta, 'dosafe_risk_score') : undefined;
   // Column, then metadata, then a synced merchants.risk_score; the column
   // defaults to 0, so a bare 0 there is a missing DOSafe risk (#1099).
   const dosafeRisk =
-    toOptionalRiskScore100(merchantObj?.dosafe_risk_score) ??
-    (typeof meta?.dosafe_risk_score === 'number'
-      ? toOptionalRiskScore100(meta.dosafe_risk_score)
+    toOptionalRiskScore100(
+      merchantObj ? safeGetOwn(merchantObj, 'dosafe_risk_score') : undefined
+    ) ??
+    (typeof rawMetaDosafe === 'number'
+      ? toOptionalRiskScore100(rawMetaDosafe)
       : null) ??
     (baseRisk > 0 ? baseRisk : null);
+
+  const rawMerchantReviewRiskScore = merchantObj
+    ? safeGetOwn(merchantObj, 'review_risk_score')
+    : undefined;
+  const rawMerchantBreakdown = merchantObj
+    ? safeGetOwn(merchantObj, 'review_risk_breakdown')
+    : undefined;
+  const safeMerchantBreakdown = cloneSafePlainRecord(rawMerchantBreakdown);
   // Without a stored score (column, then metadata) the seller gets the merchant
   // pages' baseline (#685). A never-scored column (0 / {}) is not a score.
-  const columnReviewRisk = toSafeRiskScore100(
-    merchantObj?.review_risk_score,
-    0
-  );
+  const columnReviewRisk = toSafeRiskScore100(rawMerchantReviewRiskScore, 0);
   // RS#708: the column is the combined risk; the review-only part counts
   // only with analysed reviews (DOS/Rate#1268).
   const riskSplit = storedRiskSplit(
-    merchantObj?.review_risk_breakdown,
+    safeMerchantBreakdown,
     meta,
-    merchantObj?.review_risk_score
+    rawMerchantReviewRiskScore
   );
+  const rawMetaReviewRisk = meta
+    ? safeGetOwn(meta, 'review_risk_score')
+    : undefined;
+  const hasMetaReviewRisk =
+    typeof rawMetaReviewRisk === 'number' && Number.isFinite(rawMetaReviewRisk);
   // An offer with no merchant row has no seller to give a baseline (#1099).
   const hasStoredScore =
     riskSplit != null ||
-    (merchantObj?.review_risk_score != null &&
-      hasPersistedReviewRisk(
-        columnReviewRisk,
-        merchantObj.review_risk_breakdown
-      )) ||
-    typeof meta?.review_risk_score === 'number';
+    (rawMerchantReviewRiskScore != null &&
+      hasPersistedReviewRisk(columnReviewRisk, safeMerchantBreakdown)) ||
+    hasMetaReviewRisk;
+  const rawFollowerCount = merchantObj
+    ? safeGetOwn(merchantObj, 'follower_count')
+    : undefined;
   const reviewRisk = riskSplit
-    ? (riskSplit.reviewOnly ?? 0)
-    : merchantObj?.review_risk_score != null &&
-        hasPersistedReviewRisk(
-          columnReviewRisk,
-          merchantObj.review_risk_breakdown
-        )
+    ? normalizeZero(riskSplit.reviewOnly ?? 0)
+    : rawMerchantReviewRiskScore != null &&
+        hasPersistedReviewRisk(columnReviewRisk, safeMerchantBreakdown)
       ? columnReviewRisk
-      : typeof meta?.review_risk_score === 'number'
-        ? toSafeRiskScore100(meta.review_risk_score, 0)
+      : hasMetaReviewRisk
+        ? toSafeRiskScore100(rawMetaReviewRisk, 0)
         : merchantObj
           ? baselineReviewRisk({
               isOfficial,
-              platform: merchantObj.platform ?? safeItem.platform,
-              followerCount: Number(merchantObj.follower_count) || 0,
+              platform: cleanMerchantPlatform,
+              followerCount: safeFiniteNumber(rawFollowerCount) ?? 0,
             })
           : null;
+  const rawMetaCombined = meta
+    ? safeGetOwn(meta, 'combined_risk_score')
+    : undefined;
+  const hasMetaCombined =
+    typeof rawMetaCombined === 'number' && Number.isFinite(rawMetaCombined);
   // The split's combined score when there is one; older metadata otherwise.
   const metaCombined = riskSplit
-    ? riskSplit.combined
-    : typeof meta?.combined_risk_score === 'number'
-      ? toSafeRiskScore100(meta.combined_risk_score, 0)
+    ? normalizeZero(riskSplit.combined)
+    : hasMetaCombined
+      ? toSafeRiskScore100(rawMetaCombined, 0)
       : 0;
   // An unknown seller is never safer than the baseline in trust and sorting.
-  const scoredRisk = Math.max(
-    baseRisk,
-    dosafeRisk ?? 0,
-    reviewRisk ?? baselineReviewRisk({ platform: safeItem.platform }),
-    metaCombined
+  const scoredRisk = normalizeZero(
+    Math.max(
+      baseRisk,
+      dosafeRisk ?? 0,
+      reviewRisk ?? baselineReviewRisk({ platform: cleanItemPlatform }),
+      metaCombined
+    )
   );
   // No DOSafe score and no stored review or combined score: no risk number,
   // so no "trust 100%" either (DOS/Rate#1484).
   const combinedRisk =
-    dosafeRisk == null &&
-    !hasStoredScore &&
-    typeof meta?.combined_risk_score !== 'number'
+    dosafeRisk == null && !hasStoredScore && !hasMetaCombined
       ? null
       : scoredRisk;
   const topLevelBreakdown =
-    merchantObj?.review_risk_breakdown &&
-    typeof merchantObj.review_risk_breakdown === 'object' &&
-    !Array.isArray(merchantObj.review_risk_breakdown) &&
-    Object.keys(merchantObj.review_risk_breakdown).length > 0
-      ? merchantObj.review_risk_breakdown
+    safeMerchantBreakdown && hasSafeOwnKeys(safeMerchantBreakdown)
+      ? safeMerchantBreakdown
       : null;
+  const metaBreakdown = meta
+    ? cloneSafePlainRecord(safeGetOwn(meta, 'review_risk_breakdown'))
+    : null;
   // A baseline seller carries a breakdown counting no review (#1258).
   const breakdown =
     merchantObj && !hasStoredScore
       ? { ...NO_ANALYSED_REVIEWS_BREAKDOWN }
       : (topLevelBreakdown ??
-        (meta?.review_risk_breakdown &&
-        typeof meta.review_risk_breakdown === 'object' &&
-        !Array.isArray(meta.review_risk_breakdown) &&
-        Object.keys(meta.review_risk_breakdown as Record<string, unknown>)
-          .length > 0
-          ? (meta.review_risk_breakdown as Record<string, unknown>)
+        (metaBreakdown && hasSafeOwnKeys(metaBreakdown)
+          ? metaBreakdown
           : meta &&
-              ('review_risk_score' in meta || 'seeding_spam_ratio_pct' in meta)
+              (Object.hasOwn(meta, 'review_risk_score') ||
+                Object.hasOwn(meta, 'seeding_spam_ratio_pct'))
             ? meta
             : null));
-  const offerCurrency = normalizePriceCurrency(safeItem.currency);
-  const priceCurrent = toSafeOfferPrice(safeItem.price_current, offerCurrency);
-  const rawMerchantRating =
-    typeof merchantObj?.rating_star === 'number' ||
-    (typeof merchantObj?.rating_star === 'string' &&
-      merchantObj.rating_star.trim() !== '')
-      ? Number(merchantObj.rating_star)
-      : null;
-  const cleanItemPlatform = sanitizeOfferString(
-    safeItem.platform
-  ).toLowerCase();
-  const cleanMerchantPlatform =
-    sanitizeOfferString(merchantObj?.platform).toLowerCase() ||
-    cleanItemPlatform;
-  const cleanMerchantLocation = sanitizeOfferString(merchantObj?.location);
+  const rawCurrency = safeGetOwn(safeItem, 'currency');
+  const offerCurrency = normalizePriceCurrency(
+    typeof rawCurrency === 'string' ? sanitizeOfferString(rawCurrency, 16) : null
+  );
+  const priceCurrent = toSafeOfferPrice(
+    safeGetOwn(safeItem, 'price_current'),
+    offerCurrency
+  );
+  const rawMerchantRating = safeFiniteNumber(
+    merchantObj ? safeGetOwn(merchantObj, 'rating_star') : undefined
+  );
+  const cleanMerchantLocation = sanitizeOfferString(
+    merchantObj ? safeGetOwn(merchantObj, 'location') : undefined,
+    200
+  );
   return {
-    id: sanitizeOfferString(safeItem.id),
+    id: sanitizeOfferString(safeGetOwn(safeItem, 'id'), 128),
     platform: cleanItemPlatform,
-    title: sanitizeOfferString(safeItem.title),
+    title: sanitizeOfferString(safeGetOwn(safeItem, 'title'), 512),
     price_current: priceCurrent,
     price_original: normalizeOfferOriginalPrice(
       priceCurrent,
-      safeItem.price_original,
+      safeGetOwn(safeItem, 'price_original'),
       offerCurrency
     ),
     currency: offerCurrency,
-    stock: toSafeNonNegativeVoteCount(safeItem.stock, 100_000_000),
-    rating_star: toSafeStarRating5(safeItem.rating_star),
-    rating_count: toSafeNonNegativeVoteCount(
-      safeItem.rating_count,
+    stock: toSafeNonNegativeVoteCount(
+      safeGetOwn(safeItem, 'stock'),
       100_000_000
     ),
-    url: sanitizeOfferUrl(safeItem.url),
+    rating_star: toSafeStarRating5(safeGetOwn(safeItem, 'rating_star')),
+    rating_count: toSafeNonNegativeVoteCount(
+      safeGetOwn(safeItem, 'rating_count'),
+      100_000_000
+    ),
+    url: sanitizeOfferUrl(safeGetOwn(safeItem, 'url')),
     merchant: {
-      id: sanitizeOfferString(merchantObj?.id),
-      name: sanitizeOfferString(merchantObj?.name) || 'Gian hàng',
+      id: sanitizeOfferString(
+        merchantObj ? safeGetOwn(merchantObj, 'id') : undefined,
+        128
+      ),
+      name:
+        sanitizeOfferString(
+          merchantObj ? safeGetOwn(merchantObj, 'name') : undefined,
+          200
+        ) || 'Gian hàng',
       platform: cleanMerchantPlatform,
       is_official: isOfficial,
       rating_star:
-        rawMerchantRating !== null &&
-        Number.isFinite(rawMerchantRating) &&
-        rawMerchantRating > 0
-          ? Math.min(5, rawMerchantRating)
+        rawMerchantRating !== null && rawMerchantRating > 0
+          ? normalizeZero(Math.min(5, rawMerchantRating))
           : null,
-      follower_count: toSafeNonNegativeVoteCount(
-        merchantObj?.follower_count,
-        100_000_000
-      ),
+      follower_count: toSafeNonNegativeVoteCount(rawFollowerCount, 100_000_000),
       location: cleanMerchantLocation || null,
       risk_score: combinedRisk,
       dosafe_risk_score: dosafeRisk,
@@ -1745,11 +2133,12 @@ function withOfferAvailability(
 export async function getMasterProductOffersBatch(
   masterIds: readonly string[]
 ): Promise<Map<string, MerchantOffer[]>> {
-  if (!Array.isArray(masterIds) || masterIds.length === 0) {
+  const denseIds = denseArrayValues<unknown>(masterIds);
+  if (denseIds.length === 0) {
     return new Map();
   }
   const uniqueIds = Array.from(
-    new Set(masterIds.map(sanitizeRateEntityId).filter(Boolean))
+    new Set(denseIds.map(sanitizeRateEntityId).filter(Boolean))
   );
   const offersByMaster = new Map<string, MerchantOffer[]>(
     uniqueIds.map((id) => [id, []])
@@ -1973,9 +2362,11 @@ export function resolveIncludeInRating(
   verdict: string | null
 ): boolean {
   if (typeof rawInclude === 'boolean') return rawInclude;
-  if (typeof rawInclude === 'number') return rawInclude === 1;
+  if (typeof rawInclude === 'number') {
+    return Number.isFinite(rawInclude) && rawInclude === 1;
+  }
   if (typeof rawInclude === 'string') {
-    const lower = rawInclude.trim().toLowerCase();
+    const lower = sanitizeBoundedText(rawInclude, 16).toLowerCase();
     if (lower === 'true' || lower === '1') return true;
     if (lower === 'false' || lower === '0') return false;
   }
@@ -1994,16 +2385,18 @@ export function resolveIncludeInRating(
 export async function isPublishedMasterProduct(
   masterId: string
 ): Promise<boolean> {
+  const cleanMasterId = sanitizeRateEntityId(masterId);
+  if (!cleanMasterId) return false;
   const supabase = getRateClient();
   const { data, error } = await supabase
     .from('master_products')
     .select('id')
-    .eq('id', masterId)
+    .eq('id', cleanMasterId)
     .eq('status', 'published')
     .maybeSingle();
   if (error) {
     log.error('master product status lookup failed', {
-      masterId,
+      masterId: cleanMasterId,
       message: error.message,
     });
     throw new RateDataUnavailableError('master product', error);
@@ -2021,26 +2414,37 @@ export async function isPublishedMasterProduct(
 export async function getPublishedMasterProductCategorySlug(
   masterId: string
 ): Promise<{ published: boolean; category: string | null }> {
+  const cleanMasterId = sanitizeRateEntityId(masterId);
+  if (!cleanMasterId) return { published: false, category: null };
   const supabase = getRateClient();
   const { data, error } = await supabase
     .from('master_products')
     .select('id, category_id')
-    .eq('id', masterId)
+    .eq('id', cleanMasterId)
     .eq('status', 'published')
     .maybeSingle();
   if (error) {
     log.error('master product category lookup failed', {
-      masterId,
+      masterId: cleanMasterId,
       message: error.message,
     });
     throw new RateDataUnavailableError('master product', error);
   }
   if (!data) return { published: false, category: null };
-  const categoryId = (data as { category_id?: string | null }).category_id;
-  const categorySlugById = categoryId ? await getCategorySlugMap() : null;
+  const categoryId = isPlainRecord(data)
+    ? (safeGetOwn(data, 'category_id') as string | null | undefined)
+    : undefined;
+  const categorySlugById =
+    typeof categoryId === 'string' && categoryId
+      ? await getCategorySlugMap()
+      : null;
   return {
     published: true,
-    category: (categoryId && categorySlugById?.get(categoryId)) || null,
+    category:
+      (typeof categoryId === 'string' &&
+        categoryId &&
+        safeMapGet(categorySlugById, categoryId)) ||
+      null,
   };
 }
 
@@ -2374,31 +2778,42 @@ export async function getMasterProductReviewsPage(
   masterId: string,
   options?: GetMasterProductReviewsOptions
 ): Promise<MasterProductReviewsPage> {
-  const rawLimit = options?.limit ?? REVIEWS_PAGE_DEFAULT_LIMIT;
+  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const rawLimit = safeOptions
+    ? safeFiniteNumber(safeGetOwn(safeOptions, 'limit'))
+    : null;
   const limit =
-    typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+    rawLimit !== null
       ? Math.max(1, Math.min(REVIEWS_PAGE_MAX_LIMIT, Math.floor(rawLimit)))
       : REVIEWS_PAGE_DEFAULT_LIMIT;
-  const initialCursor = options?.cursor ?? null;
-  const hideFake = Boolean(options?.hideFake);
+  const rawCursor = safeOptions ? safeGetOwn(safeOptions, 'cursor') : null;
+  const initialCursor = isPlainRecord(rawCursor)
+    ? (rawCursor as unknown as ReviewKeysetCursor)
+    : null;
+  const hideFake = Boolean(
+    safeOptions ? safeGetOwn(safeOptions, 'hideFake') : false
+  );
+  const rawStar = safeOptions ? safeGetOwn(safeOptions, 'star') : null;
   const star: ReviewStarTier | null =
-    options?.star === 1 ||
-    options?.star === 2 ||
-    options?.star === 3 ||
-    options?.star === 4 ||
-    options?.star === 5
-      ? options.star
+    rawStar === 1 ||
+    rawStar === 2 ||
+    rawStar === 3 ||
+    rawStar === 4 ||
+    rawStar === 5
+      ? rawStar
       : null;
-  const rawMaxBatches = options?.maxHideFakeBatches;
+  const rawMaxBatches = safeOptions
+    ? safeFiniteNumber(safeGetOwn(safeOptions, 'maxHideFakeBatches'))
+    : null;
   const maxHideFakeBatches =
-    typeof rawMaxBatches === 'number' && Number.isFinite(rawMaxBatches)
+    rawMaxBatches !== null
       ? Math.max(1, Math.min(HIDE_FAKE_MAX_BATCHES, Math.floor(rawMaxBatches)))
       : HIDE_FAKE_MAX_BATCHES;
-  const rawTotalHint = options?.totalCountHint;
+  const rawTotalHint = safeOptions
+    ? safeFiniteNumber(safeGetOwn(safeOptions, 'totalCountHint'))
+    : null;
   const totalCountHint =
-    typeof rawTotalHint === 'number' &&
-    Number.isFinite(rawTotalHint) &&
-    rawTotalHint >= 0
+    rawTotalHint !== null && rawTotalHint >= 0
       ? Math.floor(rawTotalHint)
       : null;
 
@@ -2587,11 +3002,9 @@ export async function getMasterProductReviewSummary(
 ): Promise<ReviewAnalysisSummary> {
   // Unanalyzed community reviews are neither authentic nor suspicious yet, so
   // they stay out of every percentage.
-  const safeFallback = Array.isArray(reviewsFallback)
-    ? reviewsFallback.filter((r): r is ReviewItem =>
-        Boolean(r && typeof r === 'object' && !Array.isArray(r))
-      )
-    : [];
+  const safeFallback = denseArrayValues<unknown>(reviewsFallback).filter(
+    (r): r is ReviewItem => isPlainRecord(r)
+  );
   const analyzedReviews = safeFallback.filter((r) => !isPendingReview(r));
   const totalFromReviews = analyzedReviews.length;
   const authenticFromReviews = analyzedReviews.filter(
@@ -2725,18 +3138,18 @@ export async function getMasterProductReviewSummary(
 export async function compareMasterProducts(
   slugs: string[]
 ): Promise<MasterProduct[]> {
-  if (!Array.isArray(slugs) || slugs.length === 0) return [];
+  const denseSlugs = denseArrayValues<unknown>(slugs);
+  if (denseSlugs.length === 0) return [];
   const uniqueSlugs = Array.from(
     new Set(
-      slugs
-        .map((s) =>
-          typeof s === 'string' ? s.replace(/\p{Cc}+/gu, '').trim() : ''
-        )
+      denseSlugs
+        .map((s) => sanitizeBoundedText(s, 128))
         .filter(
           (s) =>
             PRODUCT_SLUG_REGEX.test(s) &&
             !s.includes('..') &&
-            !SENTINEL_RATE_API_TOKENS.has(s.toLowerCase())
+            !SENTINEL_RATE_API_TOKENS.has(s.toLowerCase()) &&
+            !UNSAFE_KEYS.has(s.toLowerCase())
         )
     )
   ).slice(0, 4);
@@ -2831,15 +3244,20 @@ interface RawPriceHistoryRow {
 }
 
 function computeMedian(values: number[], currency?: string | null): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
+  const finiteValues = values.filter(
+    (v) => typeof v === 'number' && Number.isFinite(v)
+  );
+  if (finiteValues.length === 0) return 0;
+  const sorted = [...finiteValues].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   if (sorted.length % 2 === 1) {
-    return sorted[mid] ?? 0;
+    return normalizeZero(sorted[mid] ?? 0);
   }
-  return sanitizeCurrencyPriceValue(
-    ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2,
-    currency
+  return normalizeZero(
+    sanitizeCurrencyPriceValue(
+      ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2,
+      currency
+    )
   );
 }
 
@@ -2860,8 +3278,9 @@ async function fetchAllRowsInChunks<T>(
   const rows: T[] = [];
   for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
     const chunk = ids.slice(i, i + IN_FILTER_CHUNK_SIZE);
-    rows.push(
-      ...(await fetchAllRows(label, (from, to) => buildPage(chunk, from, to)))
+    appendAllItems(
+      rows,
+      await fetchAllRows(label, (from, to) => buildPage(chunk, from, to))
     );
   }
   return rows;
@@ -2881,19 +3300,18 @@ export async function getMasterProductPriceHistory(
    */
   options: { allTime?: boolean; skipPoints?: boolean } = {}
 ): Promise<MasterProductPriceHistorySummary> {
-  const safeOptions =
-    options && typeof options === 'object' && !Array.isArray(options)
-      ? options
-      : {};
-  const allTime = safeOptions.allTime ?? true;
-  const skipPoints = safeOptions.skipPoints ?? false;
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const rawAllTime = safeGetOwn(safeOptions, 'allTime');
+  const allTime = typeof rawAllTime === 'boolean' ? rawAllTime : true;
+  const rawSkipPoints = safeGetOwn(safeOptions, 'skipPoints');
+  const skipPoints = typeof rawSkipPoints === 'boolean' ? rawSkipPoints : false;
   const cleanMasterId = sanitizeRateEntityId(masterId);
   // Bait-price listings far below every other store take no part: no chart
   // points, no market median, no current or all-time low, and no discount
   // verdict (DOS/Rate#797). The highest offer is never flagged, so a
   // non-empty list stays non-empty.
-  const rawOffers = Array.isArray(existingOffers)
-    ? existingOffers
+  const rawOffers = safeIsArray(existingOffers)
+    ? denseArrayValues<unknown>(existingOffers)
     : cleanMasterId
       ? await getMasterProductOffers(cleanMasterId)
       : [];
@@ -2901,7 +3319,7 @@ export async function getMasterProductPriceHistory(
   // min_price is; a sold-out listing keeps its chart unless it is itself a
   // bait listing (DOS/Rate#1141, #1697).
   const safeRawOffers = rawOffers.filter((o): o is MerchantOffer =>
-    Boolean(o && typeof o === 'object' && !Array.isArray(o))
+    isPlainRecord(o)
   );
   const inStockOffers = safeRawOffers.filter((o) => isOfferCurrent(o));
   const baitIds = implausiblyLowOfferIds(inStockOffers);
@@ -3122,8 +3540,8 @@ export async function getMasterProductPriceHistory(
     );
     if (allSamples.length === 0) continue;
 
-    const histMin = Math.min(...allSamples);
-    const histMax = Math.max(...allSamples);
+    const histMin = minFiniteNumber(allSamples) ?? off.price_current;
+    const histMax = maxFiniteNumber(allSamples) ?? off.price_current;
     const histMedian = computeMedian(allSamples, off.currency);
     const referenceBasePrice =
       histPrices.length >= 2
@@ -3200,7 +3618,7 @@ export async function getMasterProductPriceHistory(
       genuineDealCount += 1;
     }
 
-    byOffer[off.id] = {
+    setOwnProperty(byOffer, off.id, {
       product_id: off.id,
       merchant_name: off.merchant.name,
       platform: off.platform,
@@ -3217,7 +3635,7 @@ export async function getMasterProductPriceHistory(
       badge_label: badgeLabel,
       explanation,
       ...(offerAvailability ? { availability: offerAvailability } : {}),
-    };
+    });
   }
 
   let lowestPoint: Pick<
@@ -3290,8 +3708,7 @@ export async function getMasterProductPriceHistory(
     .filter((o) => isOfferCurrent(o, nowMs))
     .map((o) => o.price_current)
     .filter((p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE);
-  const currentMinPrice =
-    inStockOfferPrices.length > 0 ? Math.min(...inStockOfferPrices) : null;
+  const currentMinPrice = minFiniteNumber(inStockOfferPrices);
 
   return {
     points,
@@ -3362,8 +3779,16 @@ export function resolveMerchantReviewProductTitle(
   },
   locale?: string | null
 ): string {
-  const loc = toFormatLocale(locale);
-  return rev.product_display_names?.[loc]?.trim() || rev.product_title;
+  if (!isPlainRecord(rev)) return '';
+  const loc = toFormatLocale(
+    typeof locale === 'string' ? sanitizeBoundedText(locale, 32) : locale
+  );
+  const displayNames = safeGetOwnRecord(rev, 'product_display_names');
+  const localized = displayNames
+    ? sanitizeBoundedText(safeGetOwn(displayNames, loc), 512)
+    : '';
+  if (localized) return localized;
+  return sanitizeBoundedText(safeGetOwn(rev, 'product_title'), 512);
 }
 
 export interface RatePlatformStats {
@@ -3404,8 +3829,16 @@ export function resolveRecentReviewProductTitle(
   },
   locale?: string | null
 ): string {
-  const loc = toFormatLocale(locale);
-  return rev.productDisplayNames?.[loc]?.trim() || rev.productTitle;
+  if (!isPlainRecord(rev)) return '';
+  const loc = toFormatLocale(
+    typeof locale === 'string' ? sanitizeBoundedText(locale, 32) : locale
+  );
+  const displayNames = safeGetOwnRecord(rev, 'productDisplayNames');
+  const localized = displayNames
+    ? sanitizeBoundedText(safeGetOwn(displayNames, loc), 512)
+    : '';
+  if (localized) return localized;
+  return sanitizeBoundedText(safeGetOwn(rev, 'productTitle'), 512);
 }
 
 interface RawProductRow {
@@ -3516,77 +3949,82 @@ export function normalizeMasterProductRow(
   categorySlugHint?: CanonicalCategorySlug | null,
   categorySlugById?: ReadonlyMap<string, string> | null
 ): MasterProduct {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
-  const cleanSlug =
-    typeof row.slug === 'string'
-      ? row.slug.replace(/\p{Cc}+/gu, '').trim()
-      : '';
+  if (!isPlainRecord(row)) return row;
+  const rawSlug = safeGetOwn(row, 'slug');
+  const cleanSlug = sanitizeBoundedText(rawSlug, 128);
   if (
     !cleanSlug ||
     !PRODUCT_SLUG_REGEX.test(cleanSlug) ||
     cleanSlug.includes('..') ||
-    SENTINEL_RATE_API_TOKENS.has(cleanSlug.toLowerCase())
+    SENTINEL_RATE_API_TOKENS.has(cleanSlug.toLowerCase()) ||
+    UNSAFE_KEYS.has(cleanSlug.toLowerCase())
   ) {
     return row;
   }
-  let normalized = cleanSlug === row.slug ? row : { ...row, slug: cleanSlug };
+  const cloned = cloneSafePlainRecord(row);
+  if (!cloned) return row;
+  if (cleanSlug !== rawSlug) {
+    setOwnProperty(cloned, 'slug', cleanSlug);
+  }
   if (KNOWN_LOCAL_DEVICE_IMAGES.has(cleanSlug)) {
     const localImg = `/img/devices/${cleanSlug}.jpg`;
-    normalized = {
-      ...normalized,
-      thumbnail: localImg,
-      images: [localImg],
-    };
+    setOwnProperty(cloned, 'thumbnail', localImg);
+    setOwnProperty(cloned, 'images', [localImg]);
   }
-  const specCatSlug =
-    normalized.specifications &&
-    typeof normalized.specifications === 'object' &&
-    !Array.isArray(normalized.specifications)
-      ? (normalized.specifications as { category_slug?: unknown }).category_slug
-      : undefined;
-  const validHint = isCanonicalCategorySlug(categorySlugHint)
-    ? categorySlugHint
-    : null;
+  const specsObj = safeGetOwnRecord(cloned, 'specifications');
+  const specCatSlug = specsObj
+    ? safeGetOwn(specsObj, 'category_slug')
+    : undefined;
+  const cleanHint =
+    typeof categorySlugHint === 'string'
+      ? sanitizeBoundedText(categorySlugHint, 64).toLowerCase()
+      : categorySlugHint;
+  const validHint = isCanonicalCategorySlug(cleanHint) ? cleanHint : null;
+  const cleanSpecCatSlug =
+    typeof specCatSlug === 'string'
+      ? sanitizeBoundedText(specCatSlug, 64).toLowerCase()
+      : specCatSlug;
   const effectiveCatHint: CanonicalCategorySlug | null =
-    validHint ?? (isCanonicalCategorySlug(specCatSlug) ? specCatSlug : null);
+    validHint ??
+    (isCanonicalCategorySlug(cleanSpecCatSlug) ? cleanSpecCatSlug : null);
 
-  const existingMetaObj =
-    normalized.metadata &&
-    typeof normalized.metadata === 'object' &&
-    !Array.isArray(normalized.metadata)
-      ? normalized.metadata
-      : null;
+  const existingMetaObj = cloneSafePlainRecord(safeGetOwn(cloned, 'metadata'));
+  if (existingMetaObj) {
+    setOwnProperty(cloned, 'metadata', existingMetaObj);
+  }
 
   // The category row wins: links built without the category map then name
   // the category the sitemap and the category-path redirect use (#1380).
+  const rawCategoryId = safeGetOwn(cloned, 'category_id');
+  const rawIdCatSlug =
+    typeof rawCategoryId === 'string'
+      ? safeMapGet(categorySlugById, rawCategoryId)
+      : undefined;
   const idCatSlug =
-    typeof normalized.category_id === 'string'
-      ? categorySlugById
-          ?.get(normalized.category_id)
-          ?.replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
+    typeof rawIdCatSlug === 'string'
+      ? sanitizeBoundedText(rawIdCatSlug, 64).toLowerCase()
       : undefined;
   if (isCanonicalCategorySlug(idCatSlug)) {
-    if (existingMetaObj?.category_slug !== idCatSlug) {
-      normalized = {
-        ...normalized,
-        metadata: { ...(existingMetaObj ?? {}), category_slug: idCatSlug },
-      };
+    const currentMetaSlug = existingMetaObj
+      ? safeGetOwn(existingMetaObj, 'category_slug')
+      : undefined;
+    if (currentMetaSlug !== idCatSlug) {
+      const nextMeta = existingMetaObj ? { ...existingMetaObj } : {};
+      setOwnProperty(nextMeta, 'category_slug', idCatSlug);
+      setOwnProperty(cloned, 'metadata', nextMeta);
     }
-    return normalized;
+    return cloned as unknown as MasterProduct;
   }
 
-  if (effectiveCatHint && typeof existingMetaObj?.category_slug !== 'string') {
-    normalized = {
-      ...normalized,
-      metadata: {
-        ...(existingMetaObj ?? {}),
-        category_slug: effectiveCatHint,
-      },
-    };
+  const currentMetaSlug = existingMetaObj
+    ? safeGetOwn(existingMetaObj, 'category_slug')
+    : undefined;
+  if (effectiveCatHint && typeof currentMetaSlug !== 'string') {
+    const nextMeta = existingMetaObj ? { ...existingMetaObj } : {};
+    setOwnProperty(nextMeta, 'category_slug', effectiveCatHint);
+    setOwnProperty(cloned, 'metadata', nextMeta);
   }
-  return normalized;
+  return cloned as unknown as MasterProduct;
 }
 
 export interface SitemapRows {
@@ -3668,7 +4106,8 @@ const RATING_ONLY_LABEL_RE =
   /^(?:(?:cực\s*k[ìỳ]|rất)\s+)?(?:không\s+)?hài\s+lòng$|^bình\s+thường$/i;
 
 function isRatingOnlyText(comment: string | null | undefined): boolean {
-  const text = (comment || '')
+  if (typeof comment !== 'string') return true;
+  const text = sanitizeBoundedText(comment, 512)
     .normalize('NFC')
     .replace(/[\s.!,]+$/u, '')
     .trim();
@@ -3683,22 +4122,22 @@ export interface DynamicReviewRiskMerchant {
 
 /** The importer's seller adjustments: official -15, free channels +10, 50k+ followers -5. */
 function merchantRiskAdjustment(merchant: DynamicReviewRiskMerchant): number {
-  if (!merchant || typeof merchant !== 'object' || Array.isArray(merchant))
-    return 0;
+  if (!isPlainRecord(merchant)) return 0;
   let delta = 0;
-  const cleanPlatform =
-    typeof merchant.platform === 'string'
-      ? merchant.platform.trim().toLowerCase()
-      : '';
-  if (isStrictOfferOfficialFlag(merchant.isOfficial)) delta -= 15;
+  const cleanPlatform = sanitizeBoundedText(
+    safeGetOwn(merchant, 'platform'),
+    64
+  ).toLowerCase();
+  if (isStrictOfferOfficialFlag(safeGetOwn(merchant, 'isOfficial')))
+    delta -= 15;
   else if (cleanPlatform === 'facebook' || cleanPlatform === 'website')
     delta += 10;
   const followers = toSafeNonNegativeVoteCount(
-    merchant.followerCount,
+    safeGetOwn(merchant, 'followerCount'),
     100_000_000
   );
   if (followers >= 50000) delta -= 5;
-  return delta;
+  return normalizeZero(delta);
 }
 
 /**
@@ -3709,7 +4148,9 @@ function merchantRiskAdjustment(merchant: DynamicReviewRiskMerchant): number {
 export function baselineReviewRisk(
   merchant: DynamicReviewRiskMerchant
 ): number {
-  return Math.max(0, Math.min(100, 15 + merchantRiskAdjustment(merchant)));
+  return normalizeZero(
+    Math.max(0, Math.min(100, 15 + merchantRiskAdjustment(merchant)))
+  );
 }
 
 /** A persisted review risk exists once the importer wrote a score or breakdown. */
@@ -3723,25 +4164,23 @@ export function persistedReviewRiskOf(row: {
   review_risk_breakdown?: unknown;
   metadata?: unknown;
 }): number {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return 0;
+  if (!isPlainRecord(row)) return 0;
+  const rawBreakdown = safeGetOwn(row, 'review_risk_breakdown');
+  const rawMetadata = safeGetOwn(row, 'metadata');
+  const rawScore = safeGetOwn(row, 'review_risk_score');
+  const safeBreakdown = cloneSafePlainRecord(rawBreakdown);
+  const safeMeta = cloneSafePlainRecord(rawMetadata);
   // RS#708: the column is the combined risk, not the review-only part.
-  const split = storedRiskSplit(row.review_risk_breakdown, row.metadata);
-  if (split) return split.reviewOnly ?? 0;
-  const column = toSafeRiskScore100(row.review_risk_score, 0);
-  if (
-    row.review_risk_score != null &&
-    hasPersistedReviewRisk(column, row.review_risk_breakdown)
-  )
+  const split = storedRiskSplit(safeBreakdown, safeMeta);
+  if (split) return normalizeZero(split.reviewOnly ?? 0);
+  const column = toSafeRiskScore100(rawScore, 0);
+  if (rawScore != null && hasPersistedReviewRisk(column, safeBreakdown))
     return column;
-  const meta =
-    row.metadata &&
-    typeof row.metadata === 'object' &&
-    !Array.isArray(row.metadata)
-      ? (row.metadata as Record<string, unknown>)
-      : {};
-  return typeof meta.review_risk_score === 'number' &&
-    Number.isFinite(meta.review_risk_score)
-    ? toSafeRiskScore100(meta.review_risk_score, 0)
+  const metaScore = safeMeta
+    ? safeGetOwn(safeMeta, 'review_risk_score')
+    : undefined;
+  return typeof metaScore === 'number' && Number.isFinite(metaScore)
+    ? toSafeRiskScore100(metaScore, 0)
     : 0;
 }
 
@@ -3755,37 +4194,30 @@ export function hasStoredReviewRisk(row: {
   review_risk_breakdown?: unknown;
   metadata?: unknown;
 }): boolean {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
-  if (storedRiskSplit(row.review_risk_breakdown, row.metadata)) return true;
+  if (!isPlainRecord(row)) return false;
+  const rawBreakdown = safeGetOwn(row, 'review_risk_breakdown');
+  const rawMetadata = safeGetOwn(row, 'metadata');
+  const rawScore = safeGetOwn(row, 'review_risk_score');
+  const safeBreakdown = cloneSafePlainRecord(rawBreakdown);
+  const safeMeta = cloneSafePlainRecord(rawMetadata);
+  if (storedRiskSplit(safeBreakdown, safeMeta)) return true;
   if (
-    row.review_risk_score != null &&
-    hasPersistedReviewRisk(
-      toSafeRiskScore100(row.review_risk_score, 0),
-      row.review_risk_breakdown
-    )
+    rawScore != null &&
+    hasPersistedReviewRisk(toSafeRiskScore100(rawScore, 0), safeBreakdown)
   )
     return true;
-  const meta =
-    row.metadata &&
-    typeof row.metadata === 'object' &&
-    !Array.isArray(row.metadata)
-      ? (row.metadata as Record<string, unknown>)
-      : {};
+  const metaScore = safeMeta
+    ? safeGetOwn(safeMeta, 'review_risk_score')
+    : undefined;
   return (
-    typeof meta.review_risk_score === 'number' &&
-    Number.isFinite(meta.review_risk_score) &&
-    meta.review_risk_score >= 0
+    typeof metaScore === 'number' &&
+    Number.isFinite(metaScore) &&
+    metaScore >= 0
   );
 }
 
 function hasPersistedReviewRisk(score: number, breakdown: unknown): boolean {
-  return (
-    score > 0 ||
-    (!!breakdown &&
-      typeof breakdown === 'object' &&
-      !Array.isArray(breakdown) &&
-      Object.keys(breakdown).length > 0)
-  );
+  return score > 0 || hasSafeOwnKeys(breakdown);
 }
 
 /**
@@ -3804,12 +4236,35 @@ export function computeDynamicReviewRisk(
   breakdown: MerchantRiskBreakdown;
 } {
   // Unanalyzed community reviews carry no risk signal yet.
-  const safeReviews = Array.isArray(allReviews)
-    ? allReviews.filter((r): r is ReviewItem =>
-        Boolean(r && typeof r === 'object' && !Array.isArray(r))
-      )
-    : [];
-  const reviews = safeReviews.filter((r) => !isPendingReview(r));
+  const safeReviews = denseArrayValues<unknown>(allReviews).filter(
+    (r): r is Record<string, unknown> => isPlainRecord(r)
+  );
+  const reviews: Array<{
+    flag_category: unknown;
+    verdict: unknown;
+    include_in_rating: unknown;
+    rating_star: unknown;
+    comment: unknown;
+  }> = [];
+  for (let i = 0; i < safeReviews.length; i += 1) {
+    const r = safeReviews[i]!;
+    const verdict = safeGetOwn(r, 'verdict');
+    const flagCategory = safeGetOwn(r, 'flag_category');
+    if (
+      isPendingReview({
+        verdict: typeof verdict === 'string' ? verdict : null,
+      } as ReviewItem)
+    ) {
+      continue;
+    }
+    reviews.push({
+      flag_category: flagCategory,
+      verdict,
+      include_in_rating: safeGetOwn(r, 'include_in_rating'),
+      rating_star: safeGetOwn(r, 'rating_star'),
+      comment: safeGetOwn(r, 'comment'),
+    });
+  }
   const total = reviews.length;
 
   let authentic = 0;
@@ -3839,7 +4294,9 @@ export function computeDynamicReviewRisk(
 
   const flaggedTotal = coinSpam + seedingFake + sabotageOrBombing;
   const suspiciousRatioPct =
-    total > 0 ? Math.round((flaggedTotal / total) * 1000) / 10 : 0;
+    total > 0
+      ? normalizeZero(Math.round((flaggedTotal / total) * 1000) / 10)
+      : 0;
 
   // Coin-farming comments, sabotage and review bombing are filtered out but
   // add no risk (DOS/Rate#645, #654).
@@ -3853,13 +4310,9 @@ export function computeDynamicReviewRisk(
   // Genuine complaints; a star-only low rating counts at a quarter.
   let lowStar = 0;
   for (const r of reviews) {
-    const star =
-      typeof r.rating_star === 'number' ||
-      (typeof r.rating_star === 'string' && String(r.rating_star).trim() !== '')
-        ? Number(r.rating_star)
-        : NaN;
+    const star = safeFiniteNumber(r.rating_star);
     if (
-      Number.isFinite(star) &&
+      star !== null &&
       star > 0 &&
       star <= 2 &&
       r.flag_category === 'authentic' &&
@@ -3867,13 +4320,17 @@ export function computeDynamicReviewRisk(
       r.verdict !== 'fake' &&
       r.include_in_rating
     ) {
-      lowStar += isRatingOnlyText(r.comment) ? 0.25 : 1;
+      lowStar += isRatingOnlyText(
+        typeof r.comment === 'string' ? r.comment : null
+      )
+        ? 0.25
+        : 1;
     }
   }
   const lowStarRatio = lowStar / divisor;
   if (lowStarRatio >= 0.2) risk += Math.min(25, Math.round(lowStarRatio * 45));
   risk += merchantRiskAdjustment(merchant);
-  const reviewRiskScore = Math.max(0, Math.min(100, risk));
+  const reviewRiskScore = normalizeZero(Math.max(0, Math.min(100, risk)));
 
   return {
     reviewRiskScore,
@@ -3895,22 +4352,25 @@ export function computeDynamicReviewRisk(
 export async function getMerchantsList(
   params?: MerchantListFilterParams
 ): Promise<MerchantSummary[]> {
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params)
-      ? params
-      : undefined;
+  const safeParams = isPlainRecord(params) ? params : undefined;
 
-  const sanitizedIds = Array.isArray(safeParams?.ids)
+  const rawIds = safeParams ? safeGetOwn(safeParams, 'ids') : undefined;
+  const sanitizedIds = safeIsArray(rawIds)
     ? Array.from(
         new Set(
-          safeParams.ids.map((id) => sanitizeRateEntityId(id)).filter(Boolean)
+          denseArrayValues<unknown>(rawIds)
+            .map((id) => sanitizeRateEntityId(id))
+            .filter(Boolean)
         )
       )
     : undefined;
-  const sanitizedPlatformShopIds = Array.isArray(safeParams?.platformShopIds)
+  const rawPlatformShopIds = safeParams
+    ? safeGetOwn(safeParams, 'platformShopIds')
+    : undefined;
+  const sanitizedPlatformShopIds = safeIsArray(rawPlatformShopIds)
     ? Array.from(
         new Set(
-          safeParams.platformShopIds
+          denseArrayValues<unknown>(rawPlatformShopIds)
             .map((id) => sanitizeRateEntityId(id))
             .filter(Boolean)
         )
@@ -3924,23 +4384,27 @@ export async function getMerchantsList(
     return [];
   }
   const supabase = getRateClient();
-  const cleanPlatform =
-    typeof safeParams?.platform === 'string'
-      ? safeParams.platform
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toLowerCase()
-          .slice(0, 64)
-      : '';
-  const cleanNameContains =
-    typeof safeParams?.nameContains === 'string'
-      ? safeParams.nameContains
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .slice(0, 200)
-          .replace(/[\\%_]/g, (c) => `\\${c}`)
-          .replace(/\*/g, '')
-      : '';
+  const cleanPlatform = sanitizeBoundedText(
+    safeParams ? safeGetOwn(safeParams, 'platform') : undefined,
+    64
+  ).toLowerCase();
+  const cleanNameContains = sanitizeBoundedText(
+    safeParams ? safeGetOwn(safeParams, 'nameContains') : undefined,
+    200
+  )
+    .replace(/[\\%_]/g, (c) => `\\${c}`)
+    .replace(/\*/g, '');
+  const officialOnly = isStrictOfferOfficialFlag(
+    safeParams ? safeGetOwn(safeParams, 'officialOnly') : undefined
+  );
+  const rawQ = safeParams ? safeGetOwn(safeParams, 'q') : undefined;
+  const rawMinTrust = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'minTrust'))
+    : null;
+  const rawSort = safeParams ? safeGetOwn(safeParams, 'sort') : undefined;
+  const rawLimit = safeParams
+    ? safeFiniteNumber(safeGetOwn(safeParams, 'limit'))
+    : null;
 
   const merchantsQuery = () => {
     let q = supabase
@@ -3955,7 +4419,7 @@ export async function getMerchantsList(
     if (cleanPlatform && cleanPlatform !== 'all') {
       q = q.eq('platform', cleanPlatform);
     }
-    if (isStrictOfferOfficialFlag(safeParams?.officialOnly)) {
+    if (officialOnly) {
       q = q.eq('is_official', true);
     }
     if (sanitizedIds) q = q.in('id', sanitizedIds);
@@ -3968,17 +4432,13 @@ export async function getMerchantsList(
     return q;
   };
   const hasPostQueryFilterOrSort = Boolean(
-    (typeof safeParams?.q === 'string' && safeParams.q.trim()) ||
-    (typeof safeParams?.minTrust === 'number' &&
-      !Number.isNaN(safeParams.minTrust)) ||
-    safeParams?.sort
+    (typeof rawQ === 'string' && rawQ.trim()) ||
+      rawMinTrust !== null ||
+      rawSort
   );
   const directLimit =
-    !hasPostQueryFilterOrSort &&
-    typeof safeParams?.limit === 'number' &&
-    Number.isFinite(safeParams.limit) &&
-    safeParams.limit >= 1
-      ? Math.min(Math.floor(safeParams.limit), 5000)
+    !hasPostQueryFilterOrSort && rawLimit !== null && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), 5000)
       : null;
 
   // Every merchant unless only the top `limit` is needed: one request is
@@ -4230,14 +4690,17 @@ export async function getMerchantsList(
       risk_score: combinedRisk,
       trust_score: trustScore,
       product_count: prices.length,
-      min_price: livePrices.length > 0 ? Math.min(...livePrices) : null,
-      max_price: livePrices.length > 0 ? Math.max(...livePrices) : null,
+      min_price: minFiniteNumber(livePrices),
+      max_price: maxFiniteNumber(livePrices),
       review_risk_breakdown: breakdown,
       updated_at: m.updated_at || m.created_at || null,
     };
   });
 
-  return filterAndSortMerchants(results, safeParams);
+  return filterAndSortMerchants(
+    results,
+    safeParams as MerchantListFilterParams | undefined
+  );
 }
 
 // Ids per in.() filter: a merchant can list hundreds of products, and one
@@ -4255,17 +4718,19 @@ export async function forEachWithConcurrency<T>(
   limit: number,
   task: (item: T) => Promise<void>
 ): Promise<void> {
-  if (!Array.isArray(items) || items.length === 0 || typeof task !== 'function')
-    return;
+  if (typeof task !== 'function') return;
+  const denseItems = denseArrayValues<T>(items);
+  if (denseItems.length === 0) return;
+  const parsedLimit = safeFiniteNumber(limit);
   const safeLimit =
-    typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
-      ? Math.min(50, Math.floor(limit))
+    parsedLimit !== null && parsedLimit >= 1
+      ? Math.min(50, Math.floor(parsedLimit))
       : 1;
   let next = 0;
   let failed = false;
   const worker = async () => {
-    while (!failed && next < items.length) {
-      const item = items[next++] as T;
+    while (!failed && next < denseItems.length) {
+      const item = denseItems[next++] as T;
       try {
         await task(item);
       } catch (err) {
@@ -4275,7 +4740,7 @@ export async function forEachWithConcurrency<T>(
     }
   };
   await Promise.all(
-    Array.from({ length: Math.min(safeLimit, items.length) }, worker)
+    Array.from({ length: Math.min(safeLimit, denseItems.length) }, worker)
   );
 }
 
@@ -4292,7 +4757,7 @@ async function readInChunks(
   for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
     const { data, error } = await read(ids.slice(i, i + IN_FILTER_CHUNK_SIZE));
     if (error) throw new RateDataUnavailableError(what, error);
-    rows.push(...(data ?? []));
+    appendAllItems(rows, denseArrayValues<unknown>(data));
   }
   return rows;
 }
@@ -4398,8 +4863,8 @@ export async function attachMerchantDiscountAnalysis(
     .filter((p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE);
   return {
     ...base.profile,
-    min_price: prices.length > 0 ? Math.min(...prices) : null,
-    max_price: prices.length > 0 ? Math.max(...prices) : null,
+    min_price: minFiniteNumber(prices),
+    max_price: maxFiniteNumber(prices),
     listings,
   };
 }
@@ -4410,14 +4875,16 @@ const MERCHANT_IDENTIFIER_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 
 function sanitizeMerchantLookupIdentifier(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw.trim();
+  const cleaned = sanitizeBoundedText(raw, 120);
+  const lower = cleaned.toLowerCase();
   if (
     cleaned.length === 0 ||
     cleaned.length > 120 ||
     !MERCHANT_IDENTIFIER_REGEX.test(cleaned) ||
     cleaned.endsWith('.') ||
     cleaned.includes('..') ||
-    SENTINEL_RATE_API_TOKENS.has(cleaned.toLowerCase())
+    SENTINEL_RATE_API_TOKENS.has(lower) ||
+    UNSAFE_KEYS.has(lower)
   ) {
     return '';
   }
@@ -4820,8 +5287,8 @@ export async function getMerchantProfileBase(
     risk_score: combinedRisk,
     trust_score: trustScore,
     product_count: listings.length,
-    min_price: prices.length > 0 ? Math.min(...prices) : null,
-    max_price: prices.length > 0 ? Math.max(...prices) : null,
+    min_price: minFiniteNumber(prices),
+    max_price: maxFiniteNumber(prices),
     review_risk_breakdown: breakdown,
     updated_at: merchantRow.updated_at || merchantRow.created_at || null,
     listings,
@@ -4830,7 +5297,7 @@ export async function getMerchantProfileBase(
 
   const listingMasterIds: Record<string, string> = {};
   for (const p of rawProducts) {
-    if (p.cluster_id) listingMasterIds[p.id] = p.cluster_id;
+    if (p.cluster_id) setOwnProperty(listingMasterIds, p.id, p.cluster_id);
   }
   return { profile, listingMasterIds };
 }
@@ -4930,8 +5397,9 @@ export async function getFilteredReviewCountsByMaster(): Promise<
   const counts: Record<string, number> = {};
   for (const r of reviewRows) {
     const masterId = masterByProduct.get(String(r.product_id ?? ''));
-    if (!masterId) continue;
-    counts[masterId] = (counts[masterId] ?? 0) + 1;
+    if (!masterId || UNSAFE_KEYS.has(masterId)) continue;
+    const prev = Object.hasOwn(counts, masterId) ? (counts[masterId] ?? 0) : 0;
+    setOwnProperty(counts, masterId, prev + 1);
   }
   return counts;
 }
@@ -5408,15 +5876,19 @@ function lookupOfferDiscountAnalysis(
   byOffer: Record<string, OfferDiscountAnalysis> | null | undefined,
   rawId: unknown
 ): OfferDiscountAnalysis | null {
-  if (!byOffer || typeof byOffer !== 'object' || typeof rawId !== 'string') {
+  if (!isPlainRecord(byOffer) || typeof rawId !== 'string') {
     return null;
   }
-  if (Object.hasOwn(byOffer, rawId)) {
-    return byOffer[rawId] ?? null;
+  const direct = safeGetOwn(byOffer, rawId);
+  if (direct !== undefined) {
+    return (direct as OfferDiscountAnalysis | null) ?? null;
   }
   const canonicalId = normalizeOfferId(rawId);
-  if (canonicalId && Object.hasOwn(byOffer, canonicalId)) {
-    return byOffer[canonicalId] ?? null;
+  if (canonicalId) {
+    const canonical = safeGetOwn(byOffer, canonicalId);
+    if (canonical !== undefined) {
+      return (canonical as OfferDiscountAnalysis | null) ?? null;
+    }
   }
   return null;
 }
@@ -5424,18 +5896,49 @@ function lookupOfferDiscountAnalysis(
 export function selectOfferForUrlInspection(
   offers: readonly MerchantOffer[],
   matchedMerchantByShopId:
-    Pick<MerchantSummary, 'id' | 'platform_shop_id'> | null | undefined
+    | Pick<MerchantSummary, 'id' | 'platform_shop_id'>
+    | null
+    | undefined
 ): MerchantOffer | null {
-  const safeOffers = Array.isArray(offers) ? offers : [];
+  const safeOffers = denseArrayValues<unknown>(offers).filter(
+    (o): o is MerchantOffer => {
+      if (!isPlainRecord(o)) return false;
+      const merchant = safeGetOwnRecord(o, 'merchant');
+      return merchant !== null;
+    }
+  );
+  if (safeOffers.length === 0) return null;
   const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
   const plausibleInStock = plausibleOffers(inStockOffers);
-  if (matchedMerchantByShopId) {
-    const isShopOffer = (o: MerchantOffer) =>
-      o.merchant.id === matchedMerchantByShopId.id ||
-      Boolean(
-        matchedMerchantByShopId.platform_shop_id &&
-        o.merchant.id === matchedMerchantByShopId.platform_shop_id
+  const safeMatchedMerchant = isPlainRecord(matchedMerchantByShopId)
+    ? matchedMerchantByShopId
+    : null;
+  const matchedId = safeMatchedMerchant
+    ? safeGetOwn(safeMatchedMerchant, 'id')
+    : undefined;
+  const matchedShopId = safeMatchedMerchant
+    ? safeGetOwn(safeMatchedMerchant, 'platform_shop_id')
+    : undefined;
+  if (
+    safeMatchedMerchant &&
+    ((typeof matchedId === 'string' && matchedId.length > 0) ||
+      (typeof matchedShopId === 'string' && matchedShopId.length > 0))
+  ) {
+    const isShopOffer = (o: MerchantOffer) => {
+      const merchant = safeGetOwnRecord(
+        o as unknown as Record<string, unknown>,
+        'merchant'
       );
+      if (!merchant) return false;
+      const offerMerchantId = safeGetOwn(merchant, 'id');
+      if (typeof offerMerchantId !== 'string' || !offerMerchantId) return false;
+      return (
+        (typeof matchedId === 'string' && offerMerchantId === matchedId) ||
+        (typeof matchedShopId === 'string' &&
+          matchedShopId.length > 0 &&
+          offerMerchantId === matchedShopId)
+      );
+    };
     const plausibleShopInStock = plausibleInStock.find(isShopOffer);
     if (plausibleShopInStock) return plausibleShopInStock;
     const inStockBaitIds = implausiblyLowOfferIds(inStockOffers);
@@ -5467,14 +5970,21 @@ export function selectOfferForUrlInspection(
  * leading or trailing hyphens.
  */
 export function slugifyUrlKeyword(urlProductKeyword: string): string {
-  if (!urlProductKeyword) return '';
-  const normalized = urlProductKeyword
+  if (typeof urlProductKeyword !== 'string' || !urlProductKeyword) return '';
+  const trimmedOuter = trimOuterChars(urlProductKeyword.trim(), '-');
+  if (!trimmedOuter) return '';
+  const bounded = trimmedOuter
+    .slice(0, 2048)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '');
+  if (!bounded) return '';
+  const normalized = bounded
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/[^a-z0-9]+/g, '-');
-  return trimOuterChars(normalized, '-');
+  return trimOuterChars(trimOuterChars(normalized, '-').slice(0, 200), '-');
 }
 
 /**
@@ -5487,13 +5997,7 @@ export function slugifyUrlKeyword(urlProductKeyword: string): string {
 export async function inspectProductOrShopUrl(
   rawQuery: string
 ): Promise<UrlInspectionResult> {
-  const query =
-    typeof rawQuery === 'string'
-      ? rawQuery
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .slice(0, 2048)
-      : '';
+  const query = sanitizeBoundedText(rawQuery, 2048);
   const parsedUrl = parseEcommerceUrlOrQuery(query);
 
   if (!query) {
@@ -6144,71 +6648,78 @@ const untypedRate = (): { from: (table: string) => UntypedRateQuery } =>
   getRateClient() as unknown as { from: (table: string) => UntypedRateQuery };
 
 const toNonNegative = (raw: unknown): number => {
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  const n = safeFiniteNumber(raw);
+  return n !== null && n > 0 ? normalizeZero(n) : 0;
 };
 
 function mapItemRow(raw: unknown): RateItem | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  const id = sanitizeRateEntityId(r.id);
-  const slug = typeof r.slug === 'string' ? r.slug : '';
+  if (!isPlainRecord(raw)) return null;
+  const id = sanitizeRateEntityId(safeGetOwn(raw, 'id'));
+  const slug = sanitizeBoundedText(safeGetOwn(raw, 'slug'), 128);
   if (!id || !slug) return null;
-  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const str = (v: unknown, maxLen = 512): string =>
+    sanitizeBoundedText(v, maxLen);
+  const rawBrand = str(safeGetOwn(raw, 'brand'), 200);
+  const entityType = safeGetOwn(raw, 'entity_type');
+  const updatedAtRaw = safeGetOwn(raw, 'updated_at');
   return {
     id,
-    item_key: str(r.item_key),
+    item_key: str(safeGetOwn(raw, 'item_key'), 256),
     slug,
-    name: str(r.name),
-    brand:
-      r.entity_type === 'place'
-        ? displayPlaceBrand(str(r.brand))
-        : str(r.brand),
-    model: str(r.model),
-    category_id: sanitizeRateEntityId(r.category_id) || null,
-    default_variant_id: sanitizeRateEntityId(r.default_variant_id) || null,
-    min_price: toNonNegative(r.min_price),
-    max_price: toNonNegative(r.max_price),
-    price_variant_count: toNonNegative(r.price_variant_count),
-    merchant_count: toNonNegative(r.merchant_count),
-    listing_count: toNonNegative(r.listing_count),
+    name: str(safeGetOwn(raw, 'name'), 512),
+    brand: entityType === 'place' ? displayPlaceBrand(rawBrand) : rawBrand,
+    model: str(safeGetOwn(raw, 'model'), 256),
+    category_id: sanitizeRateEntityId(safeGetOwn(raw, 'category_id')) || null,
+    default_variant_id:
+      sanitizeRateEntityId(safeGetOwn(raw, 'default_variant_id')) || null,
+    min_price: toNonNegative(safeGetOwn(raw, 'min_price')),
+    max_price: toNonNegative(safeGetOwn(raw, 'max_price')),
+    price_variant_count: toNonNegative(safeGetOwn(raw, 'price_variant_count')),
+    merchant_count: toNonNegative(safeGetOwn(raw, 'merchant_count')),
+    listing_count: toNonNegative(safeGetOwn(raw, 'listing_count')),
     unknown_variant_listing_count: toNonNegative(
-      r.unknown_variant_listing_count
+      safeGetOwn(raw, 'unknown_variant_listing_count')
     ),
-    updated_at: typeof r.updated_at === 'string' ? r.updated_at : null,
+    updated_at:
+      typeof updatedAtRaw === 'string'
+        ? sanitizeBoundedText(updatedAtRaw, 64) || null
+        : null,
   };
 }
 
 function mapItemVariantRow(raw: unknown): RateItemVariant | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  const id = sanitizeRateEntityId(r.id);
-  const itemId = sanitizeRateEntityId(r.item_id);
-  const slug = typeof r.slug === 'string' ? r.slug : '';
-  const variantKey = typeof r.variant_key === 'string' ? r.variant_key : '';
+  if (!isPlainRecord(raw)) return null;
+  const id = sanitizeRateEntityId(safeGetOwn(raw, 'id'));
+  const itemId = sanitizeRateEntityId(safeGetOwn(raw, 'item_id'));
+  const slug = sanitizeBoundedText(safeGetOwn(raw, 'slug'), 128);
+  const variantKey = sanitizeBoundedText(safeGetOwn(raw, 'variant_key'), 128);
   if (!id || !itemId || !slug || !variantKey) return null;
-  const sortOrder = Number(r.sort_order);
-  const storage = Number(r.storage_gb);
+  const sortOrder = safeFiniteNumber(safeGetOwn(raw, 'sort_order'));
+  const storage = safeFiniteNumber(safeGetOwn(raw, 'storage_gb'));
+  const variantNameRaw = safeGetOwn(raw, 'variant_name');
   return {
     id,
     item_id: itemId,
     slug,
-    name: typeof r.name === 'string' ? r.name : '',
+    name: sanitizeBoundedText(safeGetOwn(raw, 'name'), 512),
     variant_key: variantKey,
-    variant_name: typeof r.variant_name === 'string' ? r.variant_name : null,
-    sort_order:
-      r.sort_order != null && Number.isFinite(sortOrder) ? sortOrder : null,
-    storage_gb: Number.isFinite(storage) && storage > 0 ? storage : null,
-    min_price: toNonNegative(r.min_price),
-    max_price: toNonNegative(r.max_price),
-    merchant_count: toNonNegative(r.merchant_count),
+    variant_name:
+      typeof variantNameRaw === 'string'
+        ? sanitizeBoundedText(variantNameRaw, 256)
+        : null,
+    sort_order: sortOrder,
+    storage_gb: storage !== null && storage > 0 ? storage : null,
+    min_price: toNonNegative(safeGetOwn(raw, 'min_price')),
+    max_price: toNonNegative(safeGetOwn(raw, 'max_price')),
+    merchant_count: toNonNegative(safeGetOwn(raw, 'merchant_count')),
   };
 }
 
 const isSafeCatalogSlug = (slug: string): boolean =>
   PRODUCT_SLUG_REGEX.test(slug) &&
   !slug.includes('..') &&
-  !SENTINEL_RATE_API_TOKENS.has(slug.toLowerCase());
+  !SENTINEL_RATE_API_TOKENS.has(slug.toLowerCase()) &&
+  !UNSAFE_KEYS.has(slug.toLowerCase());
 
 async function readItem(
   column: 'slug' | 'id',
@@ -6229,8 +6740,7 @@ async function readItem(
 
 /** A published Item by its own slug. Needs M1+M2 (#1150). */
 export async function getItemBySlug(slug: string): Promise<RateItem | null> {
-  const clean =
-    typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
+  const clean = sanitizeBoundedText(slug, 128);
   if (!isSafeCatalogSlug(clean)) return null;
   return readItem('slug', clean);
 }
@@ -6245,8 +6755,7 @@ export async function getItemBySlug(slug: string): Promise<RateItem | null> {
 export async function getItemByPreviousSlug(
   slug: string
 ): Promise<RateItem | null> {
-  const clean =
-    typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
+  const clean = sanitizeBoundedText(slug, 128);
   if (!isSafeCatalogSlug(clean)) return null;
   const { data, error } = await untypedRate()
     .from('items')
@@ -6310,14 +6819,29 @@ export async function getItemVariants(
 export function sortItemVariants(
   variants: readonly RateItemVariant[]
 ): RateItemVariant[] {
-  return [...variants].sort((a, b) => {
-    const ao = a.sort_order ?? Number.MAX_SAFE_INTEGER;
-    const bo = b.sort_order ?? Number.MAX_SAFE_INTEGER;
+  const safeVariants = denseArrayValues<unknown>(variants).filter(
+    (v): v is RateItemVariant => isPlainRecord(v)
+  );
+  return safeVariants.sort((a, b) => {
+    const aRec = a as unknown as Record<string, unknown>;
+    const bRec = b as unknown as Record<string, unknown>;
+    const ao =
+      safeFiniteNumber(safeGetOwn(aRec, 'sort_order')) ??
+      Number.MAX_SAFE_INTEGER;
+    const bo =
+      safeFiniteNumber(safeGetOwn(bRec, 'sort_order')) ??
+      Number.MAX_SAFE_INTEGER;
     if (ao !== bo) return ao - bo;
-    const as = a.storage_gb ?? Number.MAX_SAFE_INTEGER;
-    const bs = b.storage_gb ?? Number.MAX_SAFE_INTEGER;
+    const as =
+      safeFiniteNumber(safeGetOwn(aRec, 'storage_gb')) ??
+      Number.MAX_SAFE_INTEGER;
+    const bs =
+      safeFiniteNumber(safeGetOwn(bRec, 'storage_gb')) ??
+      Number.MAX_SAFE_INTEGER;
     if (as !== bs) return as - bs;
-    return a.variant_key.localeCompare(b.variant_key);
+    const ak = sanitizeBoundedText(safeGetOwn(aRec, 'variant_key'), 128);
+    const bk = sanitizeBoundedText(safeGetOwn(bRec, 'variant_key'), 128);
+    return ak.localeCompare(bk);
   });
 }
 
@@ -6407,8 +6931,11 @@ export async function getItemOffers(
 ): Promise<RateItemOffers> {
   const clean = sanitizeRateEntityId(itemId);
   if (!clean) return { byVariant: new Map(), unknownVariant: [] };
+  const variantIds = denseArrayValues<unknown>(variants)
+    .map((v) => (isPlainRecord(v) ? safeGetOwn(v, 'id') : undefined))
+    .filter((id): id is string => typeof id === 'string');
   const [byVariant, unknownVariant] = await Promise.all([
-    getMasterProductOffersBatch(variants.map((v) => v.id)),
+    getMasterProductOffersBatch(variantIds),
     getItemUnknownVariantOffers(clean),
   ]);
   return { byVariant, unknownVariant };
@@ -6434,8 +6961,7 @@ export async function resolveCatalogSlug(
 async function resolveCurrentCatalogSlug(
   slug: string
 ): Promise<CatalogSlugResolution | null> {
-  const clean =
-    typeof slug === 'string' ? slug.replace(/\p{Cc}+/gu, '').trim() : '';
+  const clean = sanitizeBoundedText(slug, 128);
   if (!isSafeCatalogSlug(clean)) return null;
   const item = await readItem('slug', clean);
   if (item) {
@@ -6501,7 +7027,11 @@ export async function getItemLinksForMasters(
   masterIds: readonly string[]
 ): Promise<Map<string, MasterItemLink>> {
   const ids = Array.from(
-    new Set(masterIds.map((id) => sanitizeRateEntityId(id)).filter(Boolean))
+    new Set(
+      denseArrayValues<unknown>(masterIds)
+        .map((id) => sanitizeRateEntityId(id))
+        .filter(Boolean)
+    )
   );
   const links = new Map<string, MasterItemLink>();
   if (ids.length === 0) return links;
@@ -6728,35 +7258,48 @@ export interface ItemListParams {
  * Needs M1+M2 (#1150).
  */
 export async function listItems(params: ItemListParams): Promise<RateItem[]> {
+  const safeParams = isPlainRecord(params) ? params : {};
   let query = untypedRate()
     .from('items')
     .select(ITEM_SELECT)
     .eq('status', 'published');
-  const categoryId = params.categoryId
-    ? sanitizeRateEntityId(params.categoryId)
-    : '';
+  const categoryId = sanitizeRateEntityId(
+    safeGetOwn(safeParams, 'categoryId')
+  );
   if (categoryId) query = query.eq('category_id', categoryId);
-  if (params.brands && params.brands.length > 0) {
-    query = query.in('brand', params.brands.slice(0, 50));
+  const rawBrands = safeGetOwn(safeParams, 'brands');
+  const brands = safeIsArray(rawBrands)
+    ? denseArrayValues<unknown>(rawBrands)
+        .map((b) => sanitizeBoundedText(b, 80))
+        .filter(Boolean)
+        .slice(0, 50)
+    : [];
+  if (brands.length > 0) {
+    query = query.in('brand', brands);
   }
-  const search = (params.search ?? '')
-    .replace(/\p{Cc}+/gu, ' ')
+  const search = sanitizeBoundedText(safeGetOwn(safeParams, 'search'), 160)
     // LIKE wildcards, escapes and PostgREST filter syntax are no search text.
     .replace(/[%_*\\,()]/g, ' ')
     .trim()
     .slice(0, 160);
   if (search) query = query.ilike('name', `%${search}%`);
+  const minPrice = safeFiniteNumber(safeGetOwn(safeParams, 'minPrice'));
+  const maxPrice = safeFiniteNumber(safeGetOwn(safeParams, 'maxPrice'));
   // A price filter means a price: an Item with none (0) is no match.
-  if (
-    typeof params.minPrice === 'number' ||
-    typeof params.maxPrice === 'number'
-  ) {
-    query = query.gte('min_price', Math.max(1, params.minPrice ?? 1));
+  if (minPrice !== null || maxPrice !== null) {
+    query = query.gte('min_price', Math.max(1, minPrice ?? 1));
   }
-  if (typeof params.maxPrice === 'number') {
-    query = query.lte('min_price', params.maxPrice);
+  if (maxPrice !== null) {
+    query = query.lte('min_price', maxPrice);
   }
-  const sort = params.sort ?? 'default';
+  const rawSort = safeGetOwn(safeParams, 'sort');
+  const sort =
+    rawSort === 'price_asc' ||
+    rawSort === 'price_desc' ||
+    rawSort === 'merchants_desc' ||
+    rawSort === 'newest'
+      ? rawSort
+      : 'default';
   query =
     sort === 'price_asc'
       ? query.order('min_price', { ascending: true })
@@ -6767,14 +7310,26 @@ export async function listItems(params: ItemListParams): Promise<RateItem[]> {
           : sort === 'newest'
             ? query.order('updated_at', { ascending: false })
             : query.order('listing_count', { ascending: false });
+  const rawOffset = safeFiniteNumber(safeGetOwn(safeParams, 'offset'));
+  const safeOffset =
+    rawOffset !== null && rawOffset >= 0
+      ? Math.min(Math.floor(rawOffset), 100_000)
+      : 0;
+  const rawLimit = safeFiniteNumber(safeGetOwn(safeParams, 'limit'));
+  const safeLimit =
+    rawLimit !== null && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), 500)
+      : 50;
   const { data, error } = await query
     .order('id')
-    .range(params.offset, params.offset + params.limit - 1);
+    .range(safeOffset, safeOffset + safeLimit - 1);
   if (error) {
     log.error('item list failed', { message: error.message });
     throw itemReadError('items', error as { message: string; code?: string });
   }
-  return (data ?? []).map(mapItemRow).filter((i): i is RateItem => i !== null);
+  return denseArrayValues<unknown>(data)
+    .map(mapItemRow)
+    .filter((i): i is RateItem => i !== null);
 }
 
 /**
@@ -6786,7 +7341,11 @@ export async function getItemVariantsBatch(
   itemIds: readonly string[]
 ): Promise<Map<string, RateItemVariant[]>> {
   const ids = Array.from(
-    new Set(itemIds.map((id) => sanitizeRateEntityId(id)).filter(Boolean))
+    new Set(
+      denseArrayValues<unknown>(itemIds)
+        .map((id) => sanitizeRateEntityId(id))
+        .filter(Boolean)
+    )
   );
   const byItem = new Map<string, RateItemVariant[]>(ids.map((id) => [id, []]));
   if (ids.length === 0) return byItem;
@@ -6842,17 +7401,11 @@ export type PlaceListingSummary = Pick<
 >;
 
 function parsePlacePriceInt(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  const num =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && value.trim() !== ''
-        ? Number(value.trim())
-        : Number.NaN;
-  if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) {
+  const num = safeFiniteNumber(value);
+  if (num === null || num <= 0 || num > MAX_VALID_VND_PRICE) {
     return null;
   }
-  return Math.round(num);
+  return normalizeZero(Math.round(num));
 }
 
 function parsePlaceFiniteRange(
@@ -6860,35 +7413,33 @@ function parsePlaceFiniteRange(
   min: number,
   max: number
 ): number | null {
-  if (value === null || value === undefined) return null;
-  const num =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && value.trim() !== ''
-        ? Number(value.trim())
-        : Number.NaN;
-  if (!Number.isFinite(num) || num < min || num > max) return null;
-  return num;
+  const num = safeFiniteNumber(value);
+  if (num === null || num < min || num > max) return null;
+  return normalizeZero(num);
 }
 
 function normalizePlaceDetailRow(row: unknown): PlaceDetail | null {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-  const r = row as Record<string, unknown>;
-  const masterId = sanitizeRateEntityId(r.master_id);
-  const placeKey = sanitizePlaceText(r.place_key, 350);
-  const branchGroupKey = sanitizePlaceBranchGroupKey(r.branch_group_key);
-  const provinceCode = sanitizePlaceAdminCode(r.province_code);
+  if (!isPlainRecord(row)) return null;
+  const masterId = sanitizeRateEntityId(safeGetOwn(row, 'master_id'));
+  const placeKey = sanitizePlaceText(safeGetOwn(row, 'place_key'), 350);
+  const branchGroupKey = sanitizePlaceBranchGroupKey(
+    safeGetOwn(row, 'branch_group_key')
+  );
+  const provinceCode = sanitizePlaceAdminCode(safeGetOwn(row, 'province_code'));
   if (!masterId || !placeKey || !branchGroupKey || !provinceCode) return null;
 
-  const coords = sanitizePlaceCoordinates(r.geo_lat, r.geo_lng);
-  const priceMin = parsePlacePriceInt(r.price_min);
-  const priceMaxRaw = parsePlacePriceInt(r.price_max);
+  const coords = sanitizePlaceCoordinates(
+    safeGetOwn(row, 'geo_lat'),
+    safeGetOwn(row, 'geo_lng')
+  );
+  const priceMin = parsePlacePriceInt(safeGetOwn(row, 'price_min'));
+  const priceMaxRaw = parsePlacePriceInt(safeGetOwn(row, 'price_max'));
   const priceMax =
     priceMin !== null && priceMaxRaw !== null && priceMaxRaw < priceMin
       ? priceMin
       : priceMaxRaw;
 
-  const geohashRaw = sanitizePlaceText(r.geohash7, 16);
+  const geohashRaw = sanitizePlaceText(safeGetOwn(row, 'geohash7'), 16);
   const geohash7 =
     geohashRaw && /^[0-9bcdefghjkmnpqrstuvwxyz]{7}$/.test(geohashRaw)
       ? geohashRaw
@@ -6901,27 +7452,25 @@ function normalizePlaceDetailRow(row: unknown): PlaceDetail | null {
     geo_lat: coords?.lat ?? null,
     geo_lng: coords?.lng ?? null,
     geohash7,
-    address: sanitizePlaceText(r.address, 500),
+    address: sanitizePlaceText(safeGetOwn(row, 'address'), 500),
     province_code: provinceCode,
-    district_code: sanitizePlaceAdminCode(r.district_code),
+    district_code: sanitizePlaceAdminCode(safeGetOwn(row, 'district_code')),
     price_min: priceMin,
     price_max: priceMax,
-    price_tier: sanitizePlacePriceTier(r.price_tier),
-    price_unit: sanitizePlacePriceUnit(r.price_unit),
-    opening_hours: sanitizePlaceText(r.opening_hours, 500),
-    phone: sanitizePlaceText(r.phone, 64),
-    website: sanitizePlaceWebsiteUrl(r.website),
-    cuisine: sanitizePlaceText(r.cuisine, 200),
-    star_rating: parsePlaceFiniteRange(r.star_rating, 1, 5),
-    overture_confidence: parsePlaceFiniteRange(r.overture_confidence, 0, 1),
-    created_at:
-      typeof r.created_at === 'string' && r.created_at.trim()
-        ? r.created_at
-        : '',
-    updated_at:
-      typeof r.updated_at === 'string' && r.updated_at.trim()
-        ? r.updated_at
-        : '',
+    price_tier: sanitizePlacePriceTier(safeGetOwn(row, 'price_tier')),
+    price_unit: sanitizePlacePriceUnit(safeGetOwn(row, 'price_unit')),
+    opening_hours: sanitizePlaceText(safeGetOwn(row, 'opening_hours'), 500),
+    phone: sanitizePlaceText(safeGetOwn(row, 'phone'), 64),
+    website: sanitizePlaceWebsiteUrl(safeGetOwn(row, 'website')),
+    cuisine: sanitizePlaceText(safeGetOwn(row, 'cuisine'), 200),
+    star_rating: parsePlaceFiniteRange(safeGetOwn(row, 'star_rating'), 1, 5),
+    overture_confidence: parsePlaceFiniteRange(
+      safeGetOwn(row, 'overture_confidence'),
+      0,
+      1
+    ),
+    created_at: sanitizeBoundedText(safeGetOwn(row, 'created_at'), 64),
+    updated_at: sanitizeBoundedText(safeGetOwn(row, 'updated_at'), 64),
   };
 }
 
@@ -6935,7 +7484,11 @@ export async function getMasterPlaceDetail(
   const cleanMasterId = sanitizeRateEntityId(masterId);
   if (!cleanMasterId) return null;
 
-  const client = options?.client ?? getRateClient();
+  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const client =
+    (safeOptions
+      ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
+      : undefined) ?? getRateClient();
   const { data, error } = await client
     .from('place_details')
     .select(PLACE_DETAIL_SELECT)
@@ -6968,7 +7521,14 @@ export async function getPlaceBranchSiblings(
   const cleanExcludeId = sanitizeRateEntityId(excludeMasterId);
   if (!cleanGroupKey || !cleanExcludeId) return [];
 
-  const client = options?.client ?? getRateClient();
+  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const client =
+    (safeOptions
+      ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
+      : undefined) ?? getRateClient();
+  const optCategorySlugById = safeOptions
+    ? safeGetOwn(safeOptions, 'categorySlugById')
+    : undefined;
   const [{ data, error }, catSlugById] = await Promise.all([
     client
       .from('place_details')
@@ -6978,8 +7538,8 @@ export async function getPlaceBranchSiblings(
       .eq('master_products.entity_type', 'place')
       .neq('master_id', cleanExcludeId)
       .limit(24),
-    options?.categorySlugById
-      ? Promise.resolve(options.categorySlugById)
+    safeIsMap(optCategorySlugById)
+      ? Promise.resolve(optCategorySlugById as Map<string, string>)
       : getCategorySlugMap().catch(() => new Map<string, string>()),
   ]);
 
@@ -7070,7 +7630,7 @@ export async function getMasterPlaceDetailsBatch(
 ): Promise<Map<string, PlaceListingSummary>> {
   const cleanIds = Array.from(
     new Set(
-      masterIds
+      denseArrayValues<unknown>(masterIds)
         .map((id) => sanitizeRateEntityId(id))
         .filter((id) => id.length > 0)
     )
@@ -7078,7 +7638,11 @@ export async function getMasterPlaceDetailsBatch(
   const map = new Map<string, PlaceListingSummary>();
   if (cleanIds.length === 0) return map;
 
-  const client = options?.client ?? getRateClient();
+  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const client =
+    (safeOptions
+      ? (safeGetOwn(safeOptions, 'client') as RateSchemaClient | undefined)
+      : undefined) ?? getRateClient();
   const { data, error } = await client
     .from('place_details')
     .select(PLACE_BATCH_SUMMARY_SELECT)
@@ -7141,15 +7705,17 @@ function sanitizeExpertCitationUuid(raw: unknown): string {
  * `RateDataUnavailableError` on genuine DB outages so `unstable_cache` never
  * caches transient failures.
  */
-export async function getMasterProductExpertCitations({
-  itemId,
-  masterProductId,
-}: {
-  itemId?: string | null;
-  masterProductId: string;
-}): Promise<ExpertCitationItem[]> {
-  const cleanMasterId = sanitizeExpertCitationUuid(masterProductId);
-  const cleanItemId = sanitizeExpertCitationUuid(itemId);
+export async function getMasterProductExpertCitations(
+  params: {
+    itemId?: string | null;
+    masterProductId: string;
+  }
+): Promise<ExpertCitationItem[]> {
+  if (!isPlainRecord(params)) return [];
+  const cleanMasterId = sanitizeExpertCitationUuid(
+    safeGetOwn(params, 'masterProductId')
+  );
+  const cleanItemId = sanitizeExpertCitationUuid(safeGetOwn(params, 'itemId'));
   if (!cleanMasterId && !cleanItemId) return [];
 
   let query = untypedRate()
