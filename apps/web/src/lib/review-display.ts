@@ -35,6 +35,7 @@ const MAX_MERGED_REVIEWS = 10_000;
 const MAX_REVIEW_IMAGES = 100;
 const MAX_WRITER_POINT_ROWS = 2_000;
 const MAX_CRITERION_BUCKETS = 100;
+const MAX_PLAIN_RECORD_KEYS = 500;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -165,7 +166,8 @@ function copySafePlainRecord(
   } catch {
     return copy;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  const limit = Math.min(keys.length, MAX_PLAIN_RECORD_KEYS);
+  for (let i = 0; i < limit; i += 1) {
     const key = keys[i]!;
     if (UNSAFE_KEYS.has(key)) continue;
     try {
@@ -186,7 +188,8 @@ function countSafeOwnKeys(source: Record<string, unknown>): number {
     return 0;
   }
   let count = 0;
-  for (let i = 0; i < keys.length; i += 1) {
+  const limit = Math.min(keys.length, MAX_PLAIN_RECORD_KEYS);
+  for (let i = 0; i < limit; i += 1) {
     const key = keys[i]!;
     if (!UNSAFE_KEYS.has(key)) count += 1;
   }
@@ -304,7 +307,8 @@ export function weightExplanationCopy(
   },
   locale?: string | null
 ): WeightExplanationCopy {
-  const safeLocale = typeof locale === 'string' ? locale : null;
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : null;
   if (!isPlainRecord(breakdown)) {
     const empty = {} as { text: string };
     setOwnProperty(empty, 'text', '');

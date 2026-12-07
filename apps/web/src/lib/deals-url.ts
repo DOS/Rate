@@ -284,8 +284,10 @@ function toFirstParamMap(search: DealsSearchInput): Map<string, string> {
   }
   if (isNativeURLSearchParams(search)) {
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(search, (value, key) => {
         if (
+          count >= MAX_SEARCH_RECORD_KEYS ||
           UNSAFE_KEYS.has(key) ||
           HAS_LONE_SURROGATE_RE.test(key) ||
           map.has(key)
@@ -296,6 +298,7 @@ function toFirstParamMap(search: DealsSearchInput): Map<string, string> {
           key,
           key === 'q' ? value.replace(LONE_SURROGATE_RE, '') : value
         );
+        count += 1;
       });
     } catch {
       return new Map<string, string>();
@@ -347,9 +350,21 @@ function toSearchParams(search: DealsSearchInput): URLSearchParams {
       return params;
     }
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(parsed, (value, key) => {
-        if (UNSAFE_KEYS.has(key)) return;
-        URLSearchParams.prototype.append.call(params, key, value);
+        if (
+          count >= MAX_SEARCH_RECORD_KEYS ||
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return;
+        }
+        URLSearchParams.prototype.append.call(
+          params,
+          key,
+          key === 'q' ? value.replace(LONE_SURROGATE_RE, '') : value
+        );
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -358,9 +373,21 @@ function toSearchParams(search: DealsSearchInput): URLSearchParams {
   }
   if (isNativeURLSearchParams(search)) {
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(search, (value, key) => {
-        if (UNSAFE_KEYS.has(key)) return;
-        URLSearchParams.prototype.append.call(params, key, value);
+        if (
+          count >= MAX_SEARCH_RECORD_KEYS ||
+          UNSAFE_KEYS.has(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return;
+        }
+        URLSearchParams.prototype.append.call(
+          params,
+          key,
+          key === 'q' ? value.replace(LONE_SURROGATE_RE, '') : value
+        );
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
