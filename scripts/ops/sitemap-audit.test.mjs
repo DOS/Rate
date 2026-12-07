@@ -5,6 +5,11 @@ import {
   auditPage,
   failing,
   findings,
+  normalizeTimeoutMs,
+  parseBaseUrl,
+  parseBoundedInt,
+  parseCliArgs,
+  parseHttpUrl,
   readHead,
   report,
   sitemapEntries,
@@ -159,4 +164,190 @@ test('linear on a long head and many entries', () => {
   sitemapEntries('<url><loc>'.repeat(20_000));
   sitemapEntries('<url><loc>x</loc></url>'.repeat(20_000));
   assert.ok(performance.now() - t0 < 500);
+});
+
+test('parseBoundedInt, normalizeTimeoutMs, parseHttpUrl, parseBaseUrl, and parseCliArgs enforce strict guards', () => {
+  assert.equal(parseBoundedInt('1', 1, 4), 1);
+  assert.equal(parseBoundedInt('4', 1, 4), 4);
+  for (const bad of [
+    -0,
+    '-0',
+    '-1',
+    -1,
+    '0',
+    '01',
+    '+1',
+    ' 1 ',
+    '1.5',
+    1.5,
+    '1e1',
+    NaN,
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    '9007199254740993',
+    null,
+    undefined,
+  ]) {
+    assert.equal(parseBoundedInt(bad, 1, 120), null);
+  }
+
+  assert.equal(normalizeTimeoutMs(-0, 5000), 5000);
+  assert.equal(normalizeTimeoutMs(NaN, 5000), 5000);
+  assert.equal(normalizeTimeoutMs(Infinity, 5000), 5000);
+  assert.equal(normalizeTimeoutMs(999_999), 120_000);
+
+  assert.equal(parseBaseUrl(`${U}/sitemap.xml`)?.origin, U);
+  assert.equal(parseBaseUrl('http://rate.vn'), null);
+  assert.equal(parseHttpUrl('http://localhost:3000/a')?.origin, 'http://localhost:3000');
+  for (const bad of [
+    'javascript:alert(1)',
+    'data:text/html,x',
+    'https://u:p@rate.vn/',
+    `${U}/\u0000`,
+    `${U}/\ud800`,
+  ]) {
+    assert.equal(parseHttpUrl(bad), null);
+    assert.equal(parseBaseUrl(bad), null);
+  }
+
+  const ok = parseCliArgs(['--base-url', U, '--concurrency', '2', '--timeout', '45', '--json', 'report.json']);
+  assert.equal(ok.error, undefined);
+  assert.equal(ok.base.origin, U);
+  assert.equal(ok.concurrency, 2);
+  assert.equal(ok.timeoutS, 45);
+  assert.equal(ok.json, 'report.json');
+
+  for (const badArgs of [
+    [],
+    ['--base-url', 'http://rate.vn'],
+    ['--base-url', 'https://u:p@rate.vn'],
+    ['--base-url', `${U}/\ud800`],
+    ['--base-url', U, '--concurrency', '01'],
+    ['--base-url', U, '--concurrency', '-0'],
+    ['--base-url', U, '--concurrency', '5'],
+    ['--base-url', U, '--timeout', '0'],
+    ['--base-url', U, '--timeout', '01'],
+    ['--base-url', U, '--timeout', '121'],
+    ['--base-url', U, '--json', ''],
+    ['--base-url', U, '--json', 'bad\u0000.json'],
+  ]) {
+    const parsed = parseCliArgs(badArgs);
+    assert.ok(typeof parsed.error === 'string' && parsed.error.length > 0);
+  }
+});
+
+test('readHead and sitemapEntries handle lone surrogates, control chars, out-of-range entities, and double-encoding', () => {
+  const head = readHead(
+    '<head><title>Safe &amp;lt; &#x26;quot; &#x110000;&#xd800;\u0007\ud800</title><meta name="robots" content="noindex\u0000\udfff"/><link rel="canonical" href="https://rate.vn/a?x=1&amp;y=2"/></head>'
+  );
+  assert.equal(head.title, 'Safe &lt; &quot;');
+  assert.equal(head.robots, 'noindex');
+  assert.equal(head.canonical, `${U}/a?x=1&y=2`);
+
+  const badCan = readHead(
+    '<head><link rel="canonical" href="https://rate.vn/bad&#xd800;"/></head>'
+  );
+  assert.equal(badCan.canonical, null);
+  assert.deepEqual(readHead(null), { canonical: null, robots: null, title: null });
+
+  const xml = [
+    `<url><loc>${U}/ok</loc><lastmod>2026-12-01T00:00:00Z</lastmod></url>`,
+    `<url><loc>${U}/bad-ctrl\u0000</loc></url>`,
+    `<url><loc>${U}/bad-surr\ud800</loc></url>`,
+    `<url><loc>${U}/bad-entity&#xd800;</loc></url>`,
+    `<url><loc>${U}/bad-oob&#x110000;</loc></url>`,
+    `<url><loc>${U}/bad-lm</loc><lastmod>2026-12-01\u0007</lastmod></url>`,
+  ].join('');
+  assert.deepEqual(sitemapEntries(xml), [
+    { loc: `${U}/ok`, lastmod: '2026-12-01T00:00:00Z' },
+    { loc: `${U}/bad-lm`, lastmod: null },
+  ]);
+  assert.deepEqual(sitemapEntries(undefined), []);
+});
+
+test('auditPage, findings, failing, and report resist revoked proxies, throwing getters, and prototype keys', async () => {
+  const badUrl = await auditPage({ loc: 'javascript:alert(1)', lastmod: null }, { timeoutMs: 1000 });
+  assert.equal(badUrl.error, 'invalid url');
+
+  const credUrl = await auditPage({ loc: 'https://u:p@rate.vn/a', lastmod: null }, { timeoutMs: 1000 });
+  assert.equal(credUrl.error, 'invalid url');
+
+  const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+  revoke();
+
+  const revokedEntry = await auditPage(revoked, revoked);
+  assert.equal(revokedEntry.error, 'invalid url');
+
+  const nullRes = await auditPage(
+    { loc: `${U}/a`, lastmod: null },
+    { timeoutMs: 1000, fetchImpl: async () => null }
+  );
+  assert.equal(nullRes.error, 'invalid response');
+
+  const throwingErr = Object.defineProperty({}, 'message', {
+    get() {
+      throw new Error('getter boom');
+    },
+  });
+  const errRes = await auditPage(
+    { loc: `${U}/a`, lastmod: null },
+    {
+      timeoutMs: 1000,
+      fetchImpl: async () => {
+        throw throwingErr;
+      },
+    }
+  );
+  assert.equal(errRes.error, 'error');
+
+  assert.equal(failing(revoked), false);
+  assert.equal(failing(Object.create({ notOk: ['x'] })), false);
+
+  const throwingPage = Object.defineProperty({}, 'url', {
+    enumerable: true,
+    get() {
+      throw new Error('boom');
+    },
+  });
+  const f = findings([
+    revoked,
+    throwingPage,
+    null,
+    page({ url: `${U}/p1`, title: '__proto__' }),
+    page({ url: `${U}/p2`, canonical: `${U}/p2`, title: '__proto__' }),
+    page({ url: `${U}/p3`, canonical: 'javascript:alert(1)', title: 'constructor' }),
+  ]);
+  assert.equal(f.sharedTitle.length, 1);
+  assert.equal(f.sharedTitle[0].title, '__proto__');
+  assert.deepEqual(f.canonicalMismatch, [`${U}/p3 -> javascript:alert(1)`]);
+
+  const out = report(
+    {
+      notOk: [`${U}/bad\u0000\ud800 (500\r\nInjected)`],
+      sharedTitle: [{ title: 'T\u0007\udfff', urls: [`${U}/a`, `${U}/b`] }],
+    },
+    -0
+  );
+  assert.equal(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\uD800-\uDFFF]/.test(out), false);
+  assert.match(out, /^0 URLs audited/);
+
+  const fWithRevokedNow = findings(
+    [page({ url: `${U}/ok`, lastmod: '2026-12-01T00:00:00Z' })],
+    revoked
+  );
+  assert.equal(failing(fWithRevokedNow), false);
+});
+
+test('sanitizeText truncation does not split UTF-16 surrogate pairs at maxLen', () => {
+  const head = readHead(
+    `<head><title>${'a'.repeat(999)}\uD83D\uDE00</title><meta name="robots" content="${'b'.repeat(499)}\uD83D\uDE00"/></head>`
+  );
+  assert.equal(head.title, 'a'.repeat(999));
+  assert.equal(head.robots, 'b'.repeat(499));
+  assert.equal(head.title.isWellFormed(), true);
+  assert.equal(head.robots.isWellFormed(), true);
+
+  const out = report({ notOk: [`${'c'.repeat(511)}\uD83D\uDE00`] }, 1);
+  assert.equal(out.isWellFormed(), true);
 });

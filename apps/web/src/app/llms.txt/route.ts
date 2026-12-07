@@ -9,7 +9,7 @@ export const dynamic = 'force-static';
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function assembleDiscoveryHeaders(): Record<string, string> {
+function assembleCorsHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   if (
     MCP_DISCOVERY_CORS_HEADERS &&
@@ -30,11 +30,23 @@ function assembleDiscoveryHeaders(): Record<string, string> {
       }
     }
   }
+  headers['X-Content-Type-Options'] = 'nosniff';
+  return headers;
+}
+
+function assembleDiscoveryHeaders(): Record<string, string> {
+  const headers = assembleCorsHeaders();
   headers['Content-Type'] = 'text/plain; charset=utf-8';
   headers['Cache-Control'] =
     'public, s-maxage=3600, stale-while-revalidate=86400';
-  headers['X-Content-Type-Options'] = 'nosniff';
   return headers;
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: assembleCorsHeaders(),
+  });
 }
 
 function buildErrorResponse(): NextResponse {

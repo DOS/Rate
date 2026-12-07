@@ -27,8 +27,15 @@ export function stripLoneSurrogates(value: unknown): string {
  */
 export function sliceCodePoints(value: unknown, maxCodePoints: number): string {
   if (typeof value !== 'string' || value.length === 0) return '';
-  if (!Number.isFinite(maxCodePoints) || maxCodePoints <= 0) return '';
-  const limit = Math.floor(maxCodePoints);
+  if (
+    typeof maxCodePoints !== 'number' ||
+    !Number.isSafeInteger(maxCodePoints) ||
+    Object.is(maxCodePoints, -0) ||
+    maxCodePoints <= 0
+  ) {
+    return '';
+  }
+  const limit = maxCodePoints;
   let out = '';
   let count = 0;
   for (let i = 0; i < value.length && count < limit; i++) {
@@ -61,7 +68,7 @@ export function encodeSurrogateSafeUriComponent(
   maxCodePoints?: number
 ): string {
   const safe =
-    typeof maxCodePoints === 'number'
+    maxCodePoints !== undefined
       ? sliceCodePoints(value, maxCodePoints)
       : stripLoneSurrogates(value);
   return encodeURIComponent(safe);

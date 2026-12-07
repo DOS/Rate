@@ -2,9 +2,16 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   completionMarker,
   discoverUnitTests,
+  filterTestFiles,
+  isMainModule,
+  parseNumericBound,
+  parseRunnerArgs,
+  sanitizeOutputText,
+  sharedDataStaleReason,
 } from '../../../scripts/run-unit-tests.mjs';
 import {
   completionLine,
@@ -16,8 +23,33 @@ import { assertLinearTime } from './timing';
 // DOS/Rate#2909: a test whose last promise never settles makes Node exit with
 // code 0 before the later assertions run. The runner reads the line the file
 // prints at the end from its source and fails the file when it is missing.
-const marker = completionMarker as (source: string) => string | null;
-const discover = discoverUnitTests as () => string[];
+const marker = completionMarker as (source: unknown) => string | null;
+const discover = discoverUnitTests as (root?: unknown) => string[];
+const staleReason = sharedDataStaleReason as (root?: unknown) => string | null;
+const parseArgs = parseRunnerArgs as (argv: unknown) => {
+  ok: boolean;
+  list?: boolean;
+  filters?: string[];
+  concurrency?: number;
+  timeoutMs?: number | null;
+  error?: string;
+};
+const parseBound = parseNumericBound as (
+  raw: unknown,
+  options: unknown
+) => { ok: boolean; value?: number | null; error?: string };
+const filterFiles = filterTestFiles as (
+  files: unknown,
+  filters: unknown
+) => string[];
+const sanitizeText = sanitizeOutputText as (
+  value: unknown,
+  maxLen?: unknown
+) => string;
+const checkMain = isMainModule as (
+  argv1?: unknown,
+  moduleUrl?: unknown
+) => boolean;
 const line = completionLine as (
   source: string
 ) => { text: string; regex: RegExp; ambiguous: boolean } | null;
@@ -196,6 +228,235 @@ function main() {
       },
       n
     );
+  }
+
+  // DOS/Rate#3336: CLI arg, numeric bound, filter, sanitization, path, and entrypoint guards.
+  assert.deepEqual(parseArgs([]), {
+    ok: true,
+    list: false,
+    filters: [],
+    concurrency: 1,
+    timeoutMs: null,
+  });
+  assert.deepEqual(parseArgs(['--list', 'seo', 'plural']), {
+    ok: true,
+    list: true,
+    filters: ['seo', 'plural'],
+    concurrency: 1,
+    timeoutMs: null,
+  });
+  assert.deepEqual(
+    parseArgs(['--concurrency=4', '--timeout', '5000', '--', '--literal']),
+    {
+      ok: true,
+      list: false,
+      filters: ['--literal'],
+      concurrency: 4,
+      timeoutMs: 5000,
+    }
+  );
+  // Leading pnpm `--` separator still allows option parsing; a second `--` ends options
+  assert.deepEqual(parseArgs(['--', '--list']), {
+    ok: true,
+    list: true,
+    filters: [],
+    concurrency: 1,
+    timeoutMs: null,
+  });
+  assert.deepEqual(parseArgs(['--', '--timeout=5000', 'seo']), {
+    ok: true,
+    list: false,
+    filters: ['seo'],
+    concurrency: 1,
+    timeoutMs: 5000,
+  });
+  assert.deepEqual(parseArgs(['--', '--', '--literal']), {
+    ok: true,
+    list: false,
+    filters: ['--literal'],
+    concurrency: 1,
+    timeoutMs: null,
+  });
+
+  const revokedArr = Proxy.revocable<unknown[]>([], {});
+  revokedArr.revoke();
+  const revokedObj = Proxy.revocable<Record<string, unknown>>({}, {});
+  revokedObj.revoke();
+
+  for (const badArgv of [null, undefined, 'seo', 42, {}, revokedArr.proxy]) {
+    assert.equal(parseArgs(badArgv).ok, false);
+  }
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const polluted = ['seo'];
+    Object.defineProperty(polluted, key, { value: {}, enumerable: true });
+    assert.equal(parseArgs(polluted).ok, false, `rejects own ${key} on argv`);
+  }
+  const throwingArgv = ['seo'];
+  Object.defineProperty(throwingArgv, 1, {
+    enumerable: true,
+    get() {
+      throw new Error('boom');
+    },
+  });
+  assert.equal(parseArgs(throwingArgv).ok, false);
+
+  for (const badArg of [
+    '',
+    123,
+    null,
+    'foo\u0000bar',
+    'foo\nbar',
+    'foo\u001b[31mbar',
+    'bad\ud800surrogate',
+    'bad\udc00surrogate',
+    '--unknown',
+    '--concurrency',
+    '--timeout',
+    '--concurrency=0',
+    '--concurrency=-0',
+    '--concurrency=-1',
+    '--concurrency=999',
+    '--timeout=NaN',
+    '--timeout=Infinity',
+    '--timeout=1.5',
+    'a'.repeat(257),
+  ]) {
+    assert.equal(parseArgs([badArg]).ok, false, `rejects ${String(badArg)}`);
+  }
+  assert.equal(
+    parseArgs(Array.from({ length: 65 }, (_, i) => `f${i}`)).ok,
+    false
+  );
+
+  // parseNumericBound guards
+  const boundOpts = { name: 'concurrency', min: 1, max: 32, fallback: 1 };
+  assert.deepEqual(parseBound(undefined, boundOpts), { ok: true, value: 1 });
+  assert.deepEqual(parseBound(8, boundOpts), { ok: true, value: 8 });
+  assert.deepEqual(parseBound('16', boundOpts), { ok: true, value: 16 });
+  const zeroBoundOpts = { name: 'count', min: 0, max: 100, fallback: 0 };
+  assert.deepEqual(parseBound(0, zeroBoundOpts), { ok: true, value: 0 });
+  assert.equal(parseBound(-0, zeroBoundOpts).ok, false, 'rejects -0');
+
+  for (const badNum of [
+    -0,
+    -1,
+    0,
+    33,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+    '-0',
+    '-1',
+    '0x10',
+    '1e2',
+    ' 4 ',
+    '4\u0000',
+    '4\ud800',
+    true,
+    null,
+    {},
+    revokedObj.proxy,
+  ]) {
+    assert.equal(parseBound(badNum, boundOpts).ok, false);
+  }
+  assert.equal(parseBound(1, null).ok, false);
+  assert.equal(parseBound(1, revokedObj.proxy).ok, false);
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const polluted = { name: 'x', min: 0, max: 5, fallback: 0 };
+    Object.defineProperty(polluted, key, { value: {}, enumerable: true });
+    assert.equal(parseBound(1, polluted).ok, false);
+  }
+  const throwingOpts: Record<string, unknown> = { name: 'x', min: 0, max: 5 };
+  Object.defineProperty(throwingOpts, 'fallback', {
+    get() {
+      throw new Error('boom');
+    },
+  });
+  assert.equal(parseBound(1, throwingOpts).ok, false);
+  assert.equal(
+    parseBound(1, { name: 'x', min: -0, max: 5, fallback: 1 }).ok,
+    false
+  );
+  assert.equal(
+    parseBound(1, { name: 'x', min: 5, max: 2, fallback: 1 }).ok,
+    false
+  );
+
+  // filterTestFiles guards
+  assert.deepEqual(
+    filterFiles(['src/a.test.ts', 'src/b.test.ts'], ['b.test']),
+    ['src/b.test.ts']
+  );
+  assert.throws(() => filterFiles(revokedArr.proxy, []), TypeError);
+  assert.throws(
+    () => filterFiles(['src/a.test.ts'], revokedArr.proxy),
+    TypeError
+  );
+  assert.throws(() => filterFiles(['src/a.test.ts'], ['bad\u0000']), TypeError);
+  assert.throws(() => filterFiles(['src/a\ud800.test.ts'], []), TypeError);
+  const throwingFilesArr: string[] = [];
+  Object.defineProperty(throwingFilesArr, 0, {
+    enumerable: true,
+    get() {
+      throw new RangeError('hostile file element');
+    },
+  });
+  assert.throws(() => filterFiles(throwingFilesArr, []), TypeError);
+  const throwingFiltersArr: string[] = [];
+  Object.defineProperty(throwingFiltersArr, 0, {
+    enumerable: true,
+    get() {
+      throw new RangeError('hostile filter element');
+    },
+  });
+  assert.throws(
+    () => filterFiles(['src/a.test.ts'], throwingFiltersArr),
+    TypeError
+  );
+
+  // sanitizeOutputText surrogate-pair-safe truncation & hostile object guards
+  assert.equal(sanitizeText('ok\u0000\u0007\n\u007f!'), 'ok!');
+  assert.equal(sanitizeText('a\ud800b\udc00c'), 'abc');
+  assert.equal(sanitizeText('a🎉b', 2), 'a');
+  assert.equal(sanitizeText('a🎉b', 3), 'a🎉');
+  assert.equal(sanitizeText(new Error('boom\u0000\ud800')), 'boom');
+  const throwingErr: Record<string, unknown> = {};
+  Object.defineProperty(throwingErr, 'message', {
+    get() {
+      throw new Error('hostile');
+    },
+  });
+  assert.equal(sanitizeText(throwingErr), '');
+  assert.equal(sanitizeText(revokedObj.proxy), '');
+  for (const badLen of [-0, -1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    assert.throws(() => sanitizeText('abc', badLen), RangeError);
+  }
+
+  // completionMarker, discoverUnitTests, sharedDataStaleReason, and isMainModule guards
+  assert.equal(marker(null), null);
+  assert.equal(marker(revokedObj.proxy), null);
+  assert.throws(() => discover('bad\u0000path'), TypeError);
+  assert.throws(() => discover('bad\ud800path'), TypeError);
+  assert.throws(() => staleReason('bad\u0000path'), TypeError);
+  assert.throws(() => staleReason(revokedObj.proxy), TypeError);
+
+  const selfPath = fileURLToPath(import.meta.url);
+  assert.equal(checkMain(selfPath, pathToFileURL(selfPath).href), true);
+  assert.equal(
+    checkMain('/some/other/file.mjs', pathToFileURL(selfPath).href),
+    false
+  );
+  for (const badMain of [
+    null,
+    undefined,
+    '',
+    'bad\u0000',
+    'bad\ud800',
+    revokedObj.proxy,
+  ]) {
+    assert.equal(checkMain(badMain, pathToFileURL(selfPath).href), false);
   }
 
   console.log('✅ unit runner completion marker suite passed (DOS/Rate#2909)');

@@ -18,7 +18,7 @@ Object.assign(globalThis, { AsyncLocalStorage });
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://abc.supabase.co';
 
 async function main() {
-  const { NextRequest } = await import('next/server');
+  const { NextRequest, NextResponse } = await import('next/server');
   const { pathToRegexp } = await import(
     'next/dist/compiled/path-to-regexp' as string
   );
@@ -38,10 +38,16 @@ async function main() {
     verifyMarkdownNegotiationProof,
   } = await import('../markdown-view');
   const {
+    appendLinkHeader,
+    appendVaryHeader,
+    applySupabaseSessionUpdates,
     config: proxyConfig,
     isDirectNonLocalePath,
+    isHttpsForwardedProto,
+    isLocalHostHeader,
     localeProxy,
     proxy,
+    sanitizeHostHeader,
   } = await import('../../proxy');
 
   const nextConfigSrc = fs.readFileSync(
@@ -1024,6 +1030,7 @@ async function main() {
       '/.well-known/api-catalog',
       '/api/mcp',
       '/api/v1/rate/openapi.json',
+      '/manifest.webmanifest',
     ];
     const expectedDisallow = [
       '/login',
@@ -1045,6 +1052,8 @@ async function main() {
       'Claude-SearchBot',
       'Claude-User',
       'PerplexityBot',
+      'Perplexity-User',
+      'MistralAI-User',
       'Google-Extended',
       'Applebot-Extended',
     ];
@@ -1090,6 +1099,336 @@ async function main() {
     } else {
       process.env.VERCEL_ENV = prevVercelEnv;
     }
+  }
+
+  // DOS/Rate#3335: proxy hardening guards (lone surrogates, control chars,
+  // prototype-pollution keys, -0/invalid ports, revoked Proxies & throwing getters).
+  for (const validHost of [
+    'rate.vn',
+    'rate.vn:443',
+    'sub.rate.vn:8443',
+    'localhost',
+    'localhost:3000',
+    '127.0.0.1:8080',
+    '[::1]',
+    '[::1]:3000',
+  ]) {
+    assert.equal(sanitizeHostHeader(validHost), validHost);
+  }
+  for (const badHost of [
+    '',
+    'rate.vn\uD800',
+    '\uDC00rate.vn',
+    'rate\uD800.vn',
+    'rate.vn\r\nX-Evil: 1',
+    'rate.vn\0',
+    'rate.vn\t',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'CONSTRUCTOR',
+    'PROTOTYPE',
+    'constructor:443',
+    'prototype:8080',
+    'rate.vn:-0',
+    'rate.vn:0',
+    'rate.vn:080',
+    'rate.vn:65536',
+    'rate.vn:99999',
+    '[::1]:-0',
+    '[::1]:0',
+    '[::1]:080',
+    '[::1]:65536',
+    'user:pass@rate.vn',
+    'rate.vn/path',
+    'rate.vn?q=1',
+    'rate.vn#frag',
+    null,
+    undefined,
+    123,
+    {},
+  ]) {
+    assert.equal(
+      sanitizeHostHeader(badHost),
+      null,
+      `sanitizeHostHeader must reject ${String(badHost)}`
+    );
+  }
+
+  for (const validLocal of [
+    'localhost',
+    'LOCALHOST:3000',
+    '127.0.0.1',
+    '127.0.0.1:8080',
+    '[::1]',
+    '[::1]:3000',
+  ]) {
+    assert.equal(isLocalHostHeader(validLocal), true);
+  }
+  for (const badLocal of [
+    '',
+    'rate.vn',
+    'localhost\uD800',
+    '\uDC00localhost',
+    'localhost\r\n',
+    'localhost\0',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'localhost:-0',
+    'localhost:0',
+    'localhost:080',
+    'localhost:65536',
+    '127.0.0.1:0',
+    '127.0.0.1:-0',
+    '[::1]:0',
+    '[::1]:080',
+    '[::1]:-0',
+    null,
+    undefined,
+    3000,
+  ]) {
+    assert.equal(
+      isLocalHostHeader(badLocal),
+      false,
+      `isLocalHostHeader must reject ${String(badLocal)}`
+    );
+  }
+
+  for (const validProto of [
+    'https',
+    'HTTPS',
+    'https, http',
+    ' https , http ',
+  ]) {
+    assert.equal(isHttpsForwardedProto(validProto), true);
+  }
+  for (const badProto of [
+    null,
+    '',
+    'http',
+    'https\uD800',
+    'https, \uDC00',
+    'https\r\nX-Evil: 1',
+    'https, \0',
+    'https\t',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'https, __proto__',
+    'https, constructor',
+    'https, PROTOTYPE',
+    123 as unknown as string,
+  ]) {
+    assert.equal(
+      isHttpsForwardedProto(badProto),
+      false,
+      `isHttpsForwardedProto must reject ${String(badProto)}`
+    );
+  }
+
+  for (const badDirectPath of [
+    '',
+    '/api/health\uD800',
+    '/.well-known/mcp.json\uDC00',
+    '/llms.txt\uD800',
+    '/api/health\r\nX-Evil: 1',
+    '/api/health\0',
+    '/.well-known/mcp.json\t',
+    '/api/__proto__',
+    '/api/constructor',
+    '/api/prototype',
+    '/api/v1/CONSTRUCTOR',
+    '/.well-known/__proto__',
+    '/.well-known/prototype',
+    `/${'a'.repeat(2100)}`,
+    null as unknown as string,
+  ]) {
+    assert.equal(
+      isDirectNonLocalePath(badDirectPath),
+      false,
+      `isDirectNonLocalePath must reject ${String(badDirectPath)}`
+    );
+  }
+
+  // applySupabaseSessionUpdates: revoked Proxies, throwing getters, lone surrogates,
+  // control chars, prototype-pollution keys, and -0 cookie options.
+  {
+    const req = new NextRequest('https://rate.vn/smartphones');
+    const res = NextResponse.next();
+
+    const { proxy: revokedCookies, revoke: revokeCookies } = Proxy.revocable(
+      [] as unknown[],
+      {}
+    );
+    revokeCookies();
+    const { proxy: revokedHeaders, revoke: revokeHeaders } = Proxy.revocable(
+      {} as Record<string, string>,
+      {}
+    );
+    revokeHeaders();
+    assert.doesNotThrow(() => {
+      applySupabaseSessionUpdates(req, res, revokedCookies, revokedHeaders);
+    });
+
+    const { proxy: revokedEntry, revoke: revokeEntry } = Proxy.revocable(
+      { name: 'sb-revoked', value: 'v' },
+      {}
+    );
+    revokeEntry();
+    const { proxy: revokedOptions, revoke: revokeOptions } = Proxy.revocable(
+      { path: '/' },
+      {}
+    );
+    revokeOptions();
+
+    const throwingNameEntry = Object.defineProperty({ value: 'ok' }, 'name', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-name');
+      },
+    });
+    const throwingOptionsEntry = {
+      name: 'sb-valid-with-bad-opts',
+      value: 'tok-1',
+      options: Object.defineProperties(
+        { path: '/', maxAge: -0, httpOnly: true },
+        {
+          domain: {
+            enumerable: true,
+            get() {
+              throw new Error('boom-domain');
+            },
+          },
+        }
+      ),
+    };
+    const throwingHeaders = Object.defineProperties(
+      {
+        'Cache-Control': 'private, no-store',
+        __proto__: 'evil',
+        constructor: 'evil',
+        prototype: 'evil',
+        'X-Bad-Ctrl': 'val\r\nX-Injected: 1',
+        'X-Bad-Surrogate': 'val\uD800',
+        'X-Bad-Key\uDC00': 'ok',
+      },
+      {
+        'X-Throw': {
+          enumerable: true,
+          get() {
+            throw new Error('boom-header');
+          },
+        },
+      }
+    );
+
+    assert.doesNotThrow(() => {
+      applySupabaseSessionUpdates(
+        req,
+        res,
+        [
+          revokedEntry,
+          throwingNameEntry,
+          { name: '__proto__', value: 'bad' },
+          { name: 'constructor', value: 'bad' },
+          { name: 'prototype', value: 'bad' },
+          { name: 'sb-ctrl\r\n', value: 'bad' },
+          { name: 'sb-surrogate\uD800', value: 'bad' },
+          { name: 'sb-bad-val', value: 'bad\0' },
+          { name: 'sb-bad-val-surr', value: 'bad\uDC00' },
+          {
+            name: 'sb-revoked-opts',
+            value: 'tok-revoked-opts',
+            options: revokedOptions,
+          },
+          throwingOptionsEntry,
+          {
+            name: 'sb-good',
+            value: 'tok-good',
+            options: { path: '/', maxAge: 3600, sameSite: 'lax' as const },
+          },
+        ],
+        throwingHeaders
+      );
+    });
+
+    assert.equal(req.cookies.get('sb-good')?.value, 'tok-good');
+    assert.equal(res.cookies.get('sb-good')?.value, 'tok-good');
+    assert.equal(req.cookies.get('sb-revoked-opts')?.value, 'tok-revoked-opts');
+    assert.equal(req.cookies.get('sb-valid-with-bad-opts')?.value, 'tok-1');
+    assert.equal(res.cookies.get('sb-valid-with-bad-opts')?.maxAge, undefined);
+    assert.equal(req.cookies.get('constructor'), undefined);
+    assert.equal(req.cookies.get('prototype'), undefined);
+    assert.equal(req.cookies.get('sb-bad-val'), undefined);
+    assert.equal(req.cookies.get('sb-bad-val-surr'), undefined);
+    assert.equal(res.headers.get('cache-control'), 'private, no-store');
+    assert.equal(res.headers.get('constructor'), null);
+    assert.equal(res.headers.get('prototype'), null);
+    assert.equal(res.headers.get('x-bad-ctrl'), null);
+    assert.equal(res.headers.get('x-bad-surrogate'), null);
+    assert.equal(res.headers.get('x-throw'), null);
+  }
+
+  // appendVaryHeader / appendLinkHeader guards.
+  {
+    const res = NextResponse.next();
+    appendVaryHeader(res, 'Accept');
+    appendVaryHeader(res, 'accept');
+    appendVaryHeader(res, 'Accept-Language');
+    for (const badToken of [
+      '',
+      '   ',
+      'Accept, Cookie',
+      'Accept\r\nX-Evil: 1',
+      'Accept\0',
+      'Accept\uD800',
+      '\uDC00Accept',
+      '__proto__',
+      'constructor',
+      'prototype',
+      null as unknown as string,
+    ]) {
+      appendVaryHeader(res, badToken);
+    }
+    assert.equal(res.headers.get('vary'), 'Accept, Accept-Language');
+
+    appendLinkHeader(res, '</llms.txt>; rel="alternate"');
+    for (const badLink of [
+      '',
+      '   ',
+      '</bad>\r\nX-Evil: 1',
+      '</bad>\0',
+      '</bad>\uD800',
+      '\uDC00</bad>',
+      '__proto__',
+      'constructor',
+      'prototype',
+      null as unknown as string,
+    ]) {
+      appendLinkHeader(res, badLink);
+    }
+    assert.equal(res.headers.get('link'), '</llms.txt>; rel="alternate"');
+
+    const { proxy: revokedRes, revoke: revokeRes } = Proxy.revocable(
+      { headers: new Headers() },
+      {}
+    );
+    revokeRes();
+    assert.doesNotThrow(() => {
+      appendVaryHeader(revokedRes, 'Accept');
+      appendLinkHeader(revokedRes, '</llms.txt>; rel="alternate"');
+    });
+
+    const throwingHeadersRes = {
+      get headers(): Headers {
+        throw new Error('boom-headers');
+      },
+    };
+    assert.doesNotThrow(() => {
+      appendVaryHeader(throwingHeadersRes, 'Accept');
+      appendLinkHeader(throwingHeadersRes, '</llms.txt>; rel="alternate"');
+    });
   }
 
   console.warn(

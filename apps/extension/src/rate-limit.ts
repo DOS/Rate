@@ -5,16 +5,44 @@
  * lookups, with or without the code (a CDN's too), for its Retry-After or the default.
  */
 
+const MAX_KEY_LENGTH = 256;
+const MAX_STORED_KEYS = 256;
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) || value === 0 ? 0 : value;
+}
+
+function isSafeTimestampMs(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    if (Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? obj[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function defineOwnDataProp(target: object, key: string, value: unknown): void {
@@ -50,39 +78,39 @@ export function parseRetryAfterSeconds(
 ): number | null {
   const safeOptions = isPlainRecord(options) ? options : null;
   const rawMin = safeOptions ? ownProp(safeOptions, 'minSeconds') : undefined;
-  const minSeconds =
-    typeof rawMin === 'number' && Number.isFinite(rawMin) && rawMin >= 0
-      ? rawMin
-      : 0;
+  const minSeconds = isSafeNonNegativeInt(rawMin) ? normalizeZero(rawMin) : 0;
   const rawMax = safeOptions ? ownProp(safeOptions, 'maxSeconds') : undefined;
-  const maxSeconds =
-    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0
-      ? Math.max(minSeconds, rawMax)
-      : Math.max(minSeconds, MAX_RATE_LIMIT_COOLDOWN_SECONDS);
+  const maxSeconds = isSafeNonNegativeInt(rawMax)
+    ? normalizeZero(Math.max(minSeconds, normalizeZero(rawMax)))
+    : normalizeZero(Math.max(minSeconds, MAX_RATE_LIMIT_COOLDOWN_SECONDS));
   const rawMaxLength = safeOptions
     ? ownProp(safeOptions, 'maxLength')
     : undefined;
-  const maxLength =
-    typeof rawMaxLength === 'number' &&
-    Number.isFinite(rawMaxLength) &&
-    rawMaxLength >= 0
-      ? rawMaxLength
-      : undefined;
+  const maxLength = isSafeNonNegativeInt(rawMaxLength)
+    ? normalizeZero(rawMaxLength)
+    : undefined;
   if (typeof header !== 'string') return null;
   const value = header.trim();
-  if (!value || (maxLength !== undefined && value.length > maxLength)) {
+  if (
+    !value ||
+    (maxLength !== undefined && value.length > maxLength) ||
+    /\p{Cc}/u.test(value)
+  ) {
     return null;
   }
   if (/^\d+$/.test(value)) {
-    return Math.min(Math.max(Number(value), minSeconds), maxSeconds);
+    return normalizeZero(
+      Math.min(Math.max(Number(value), minSeconds), maxSeconds)
+    );
   }
   // An HTTP date names its weekday and month; a bare "-5" or "1.5" is no date.
   if (!/[a-z]/i.test(value)) return null;
-  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
+  if (!isSafeTimestampMs(nowMs)) return null;
+  const safeNowMs = normalizeZero(nowMs);
   const dateMs = Date.parse(value);
   if (!Number.isFinite(dateMs)) return null;
-  const seconds = Math.ceil((dateMs - nowMs) / 1000);
-  return Math.min(Math.max(seconds, minSeconds), maxSeconds);
+  const seconds = Math.ceil((dateMs - safeNowMs) / 1000);
+  return normalizeZero(Math.min(Math.max(seconds, minSeconds), maxSeconds));
 }
 
 /** When lookups may resume after a 429: now plus the asked (or default) wait. */
@@ -90,27 +118,38 @@ export function rateLimitedUntilMs(
   retryAfterHeader: string | null | undefined,
   nowMs: number
 ): number {
-  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+  if (!isSafeTimestampMs(nowMs)) {
     return 0;
   }
+  const safeNowMs = normalizeZero(nowMs);
   const seconds =
-    parseRetryAfterSeconds(retryAfterHeader, nowMs) ??
+    parseRetryAfterSeconds(retryAfterHeader, safeNowMs) ??
     DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS;
-  return nowMs + seconds * 1000;
+  const deltaMs = seconds * 1000;
+  if (
+    !Number.isSafeInteger(deltaMs) ||
+    deltaMs < 0 ||
+    deltaMs > Number.MAX_SAFE_INTEGER - safeNowMs
+  ) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return normalizeZero(safeNowMs + deltaMs);
 }
 
 /** Whole seconds left before `untilMs`, or 0 once it has passed. */
 export function cooldownSecondsLeft(untilMs: unknown, nowMs: number): number {
-  if (
-    typeof untilMs !== 'number' ||
-    !Number.isFinite(untilMs) ||
-    typeof nowMs !== 'number' ||
-    !Number.isFinite(nowMs)
-  ) {
+  if (!isSafeTimestampMs(untilMs) || !isSafeTimestampMs(nowMs)) {
     return 0;
   }
-  const left = Math.ceil((untilMs - nowMs) / 1000);
-  return left > 0 ? Math.min(left, MAX_RATE_LIMIT_COOLDOWN_SECONDS) : 0;
+  const safeUntilMs = normalizeZero(untilMs);
+  const safeNowMs = normalizeZero(nowMs);
+  if (safeUntilMs <= safeNowMs) {
+    return 0;
+  }
+  const left = Math.ceil((safeUntilMs - safeNowMs) / 1000);
+  return left > 0
+    ? normalizeZero(Math.min(left, MAX_RATE_LIMIT_COOLDOWN_SECONDS))
+    : 0;
 }
 
 /** A product's pill retries on its own this many times in a row after a 429. */
@@ -170,6 +209,8 @@ export class RateLimitRetry {
     if (this.handle != null) {
       try {
         this.timers.clear(this.handle);
+      } catch {
+        // Ignore timer cleanup failures on broken/revoked mocks.
       } finally {
         this.handle = null;
       }
@@ -209,16 +250,22 @@ export class RateLimitRetry {
     if (this.attempts >= MAX_RATE_LIMIT_AUTO_RETRIES) return null;
     this.attempts += 1;
     const wait = ownProp(response, 'retryAfterSeconds');
-    const seconds =
-      typeof wait === 'number' && Number.isFinite(wait) && wait >= 0
-        ? Math.min(wait, MAX_RATE_LIMIT_COOLDOWN_SECONDS)
-        : DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS;
+    const seconds = isSafeNonNegativeInt(wait)
+      ? normalizeZero(
+          Math.min(normalizeZero(wait), MAX_RATE_LIMIT_COOLDOWN_SECONDS)
+        )
+      : DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS;
     // One second past the wait, so a wait of 0 still retries.
     const delayMs = (seconds + 1) * 1000;
-    this.handle = this.timers.set(() => {
+    try {
+      this.handle = this.timers.set(() => {
+        this.handle = null;
+        if (this.signature === signature) retry();
+      }, delayMs);
+    } catch {
       this.handle = null;
-      if (this.signature === signature) retry();
-    }, delayMs);
+      return null;
+    }
     return delayMs;
   }
 }
@@ -252,9 +299,7 @@ export class LookupCooldown {
   private currentNowMs(): number {
     try {
       const value = this.now();
-      return typeof value === 'number' && Number.isFinite(value)
-        ? value
-        : Date.now();
+      return isSafeTimestampMs(value) ? normalizeZero(value) : Date.now();
     } catch {
       return Date.now();
     }
@@ -263,13 +308,25 @@ export class LookupCooldown {
   private normalizeKey(key: unknown): string | null {
     if (typeof key !== 'string') return null;
     const trimmed = key.trim();
-    return trimmed.length > 0 ? trimmed : null;
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_KEY_LENGTH ||
+      /\p{Cc}/u.test(trimmed)
+    ) {
+      return null;
+    }
+    return trimmed;
   }
 
   private sane(untilMs: number, nowMs: number): number {
-    return Number.isFinite(untilMs) &&
-      untilMs - nowMs <= MAX_RATE_LIMIT_COOLDOWN_SECONDS * 1000
-      ? untilMs
+    if (!isSafeTimestampMs(untilMs) || !isSafeTimestampMs(nowMs)) {
+      return 0;
+    }
+    const safeUntil = normalizeZero(untilMs);
+    const safeNow = normalizeZero(nowMs);
+    if (safeUntil <= safeNow) return 0;
+    return safeUntil - safeNow <= MAX_RATE_LIMIT_COOLDOWN_SECONDS * 1000
+      ? safeUntil
       : 0;
   }
 
@@ -335,8 +392,16 @@ export class LookupCooldown {
     excludeKey?: string
   ): Record<string, number> {
     const out = Object.create(null) as Record<string, number>;
+    let count = 0;
     if (isPlainRecord(stored)) {
-      for (const rawKey of Object.keys(stored)) {
+      let storedKeys: string[] = [];
+      try {
+        storedKeys = Object.keys(stored);
+      } catch {
+        storedKeys = [];
+      }
+      for (const rawKey of storedKeys) {
+        if (count >= MAX_STORED_KEYS) break;
         const key = this.normalizeKey(rawKey);
         if (!key || key === excludeKey) continue;
         if (
@@ -349,6 +414,9 @@ export class LookupCooldown {
         if (typeof val === 'number') {
           const saneVal = this.sane(val, nowMs);
           if (saneVal > nowMs) {
+            if (!Object.prototype.hasOwnProperty.call(out, key)) {
+              count += 1;
+            }
             defineOwnDataProp(out, key, saneVal);
           }
         }
@@ -359,6 +427,8 @@ export class LookupCooldown {
       const saneVal = this.sane(val, nowMs);
       if (saneVal > nowMs) {
         const existing = ownProp(out, key);
+        if (existing === undefined && count >= MAX_STORED_KEYS) continue;
+        if (existing === undefined) count += 1;
         const merged =
           typeof existing === 'number' ? Math.max(existing, saneVal) : saneVal;
         defineOwnDataProp(out, key, merged);

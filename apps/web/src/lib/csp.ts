@@ -13,13 +13,36 @@ const QUOTED_CSP_HASH_RE = /^'(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})'$/;
 const UNQUOTED_CSP_HASH_RE = /^(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})$/;
 const CSP_REPORT_GROUP_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const CSP_SAMPLE_RATE_DECIMAL_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
 const UNSAFE_CSP_CHARS_RE = /[\p{Cc}\s;,'"`\\]/u;
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  return CONTROL_CHAR_RE.test(value) || hasLoneSurrogate(value);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
   try {
+    if (Array.isArray(value)) {
+      return false;
+    }
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
   } catch {
@@ -42,8 +65,21 @@ function hasOwnIndex(arr: readonly unknown[], index: number): boolean {
 }
 
 function denseArrayElements(value: unknown, maxItems: number): unknown[] {
-  if (!Array.isArray(value)) return [];
-  const limit = Math.min(value.length, maxItems);
+  let limit = 0;
+  try {
+    if (!Array.isArray(value)) return [];
+    const rawLength = value.length;
+    if (
+      typeof rawLength !== 'number' ||
+      !Number.isFinite(rawLength) ||
+      rawLength <= 0
+    ) {
+      return [];
+    }
+    limit = Math.min(Math.floor(rawLength), maxItems);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
   for (let i = 0; i < limit; i += 1) {
     try {
@@ -81,7 +117,7 @@ function sanitizeCspNonce(value: unknown): string | null {
   if (value.length === 0 || value.length > MAX_CSP_NONCE_LENGTH) {
     return null;
   }
-  if (UNSAFE_CSP_CHARS_RE.test(value)) {
+  if (hasControlOrLoneSurrogate(value) || UNSAFE_CSP_CHARS_RE.test(value)) {
     return null;
   }
   return CSP_NONCE_RE.test(value) ? value : null;
@@ -92,7 +128,7 @@ function sanitizeCspScriptHash(value: unknown): string | null {
   if (value.length === 0 || value.length > MAX_CSP_HASH_LENGTH) {
     return null;
   }
-  if (/[\p{Cc}\s;,"`\\]/u.test(value)) {
+  if (hasControlOrLoneSurrogate(value) || /[\p{Cc}\s;,"`\\]/u.test(value)) {
     return null;
   }
   const quotedMatch = QUOTED_CSP_HASH_RE.exec(value);
@@ -111,7 +147,7 @@ function sanitizeCspReportGroup(value: unknown): string | null {
   if (value.length === 0 || value.length > MAX_CSP_REPORT_GROUP_LENGTH) {
     return null;
   }
-  if (UNSAFE_CSP_CHARS_RE.test(value)) {
+  if (hasControlOrLoneSurrogate(value) || UNSAFE_CSP_CHARS_RE.test(value)) {
     return null;
   }
   return CSP_REPORT_GROUP_RE.test(value) ? value : null;
@@ -122,7 +158,7 @@ function sanitizeCspReportUri(value: unknown): string | null {
   if (value.length === 0 || value.length > MAX_CSP_REPORT_URI_LENGTH) {
     return null;
   }
-  if (UNSAFE_CSP_CHARS_RE.test(value)) {
+  if (hasControlOrLoneSurrogate(value) || UNSAFE_CSP_CHARS_RE.test(value)) {
     return null;
   }
   if (value.startsWith('/') && !value.startsWith('//')) {
@@ -133,7 +169,8 @@ function sanitizeCspReportUri(value: unknown): string | null {
     if (
       (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
       !parsed.username &&
-      !parsed.password
+      !parsed.password &&
+      parsed.origin !== 'null'
     ) {
       return value;
     }
@@ -277,7 +314,7 @@ export function cspReportSampleRate(raw?: string | undefined): number {
   ) {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
-  if (/\p{Cc}/u.test(raw)) {
+  if (hasControlOrLoneSurrogate(raw)) {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
   const trimmed = raw.trim();
@@ -285,7 +322,10 @@ export function cspReportSampleRate(raw?: string | undefined): number {
     return DEFAULT_CSP_REPORT_SAMPLE_RATE;
   }
   const value = Number(trimmed);
-  return Number.isFinite(value) && value >= 0 && value <= 1
+  return Number.isFinite(value) &&
+    !Object.is(value, -0) &&
+    value >= 0 &&
+    value <= 1
     ? value
     : DEFAULT_CSP_REPORT_SAMPLE_RATE;
 }
@@ -375,7 +415,7 @@ function originOf(url: unknown): string | null {
   ) {
     return null;
   }
-  if (UNSAFE_CSP_CHARS_RE.test(url)) {
+  if (hasControlOrLoneSurrogate(url) || UNSAFE_CSP_CHARS_RE.test(url)) {
     return null;
   }
   try {
@@ -388,7 +428,10 @@ function originOf(url: unknown): string | null {
     ) {
       return null;
     }
-    if (UNSAFE_CSP_CHARS_RE.test(parsed.origin)) {
+    if (
+      hasControlOrLoneSurrogate(parsed.origin) ||
+      UNSAFE_CSP_CHARS_RE.test(parsed.origin)
+    ) {
       return null;
     }
     return parsed.origin;

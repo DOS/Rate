@@ -70,6 +70,7 @@ const MAX_OFFERS_ITEMS = 200;
 const MAX_QUERY_LENGTH = 500;
 const MAX_PANEL_TEXT_LENGTH = 500;
 const MAX_SPEC_TEXT_LENGTH = 200;
+const MAX_RETRY_AFTER_SECONDS = 86_400;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -110,6 +111,9 @@ function setOwnProperty<T extends object>(
   key: PropertyKey,
   value: unknown
 ): void {
+  if (typeof key === 'string' && UNSAFE_OBJECT_KEYS.has(key)) {
+    return;
+  }
   const desc = Object.create(null) as PropertyDescriptor;
   desc.value = value;
   desc.writable = true;
@@ -119,10 +123,99 @@ function setOwnProperty<T extends object>(
 }
 
 function safeFiniteNumber(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    Object.is(value, -0)
+  ) {
     return null;
   }
-  return value === 0 ? 0 : value;
+  return value;
+}
+
+function safeBoundedNumber(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  const n = safeFiniteNumber(value);
+  if (n === null || n < min || n > max) {
+    return null;
+  }
+  return n;
+}
+
+function safeNonNegativePrice(value: unknown): number | null {
+  return safeBoundedNumber(value, 0, Number.MAX_SAFE_INTEGER);
+}
+
+function safePositivePrice(value: unknown): number | null {
+  const n = safeFiniteNumber(value);
+  if (n === null || n <= 0 || n > Number.MAX_SAFE_INTEGER) {
+    return null;
+  }
+  return n;
+}
+
+function safeNonNegativeSafeInt(
+  value: unknown,
+  max = Number.MAX_SAFE_INTEGER
+): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 0 ||
+    value > max
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function safePositiveSafeInt(
+  value: unknown,
+  max = Number.MAX_SAFE_INTEGER
+): number | null {
+  const n = safeNonNegativeSafeInt(value, max);
+  return n !== null && n >= 1 ? n : null;
+}
+
+function safeHttpStatus(value: unknown): number | null {
+  const n = safePositiveSafeInt(value, 599);
+  return n !== null && n >= 100 ? n : null;
+}
+
+function safeRetryAfterSeconds(value: unknown): number | null {
+  const n = safeFiniteNumber(value);
+  if (n === null || n <= 0 || n > MAX_RETRY_AFTER_SECONDS) {
+    return null;
+  }
+  return n;
+}
+
+function safeTimestampMs(): number | null {
+  try {
+    return safeNonNegativeSafeInt(Date.now());
+  } catch {
+    return null;
+  }
+}
+
+function safeAbortTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
+  const safeTimeout = safePositiveSafeInt(timeoutMs);
+  if (safeTimeout === null) return undefined;
+  try {
+    if (
+      typeof AbortSignal !== 'undefined' &&
+      typeof AbortSignal.timeout === 'function'
+    ) {
+      return AbortSignal.timeout(safeTimeout);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 function safeString(
@@ -130,8 +223,103 @@ function safeString(
   maxCodePoints = MAX_PANEL_TEXT_LENGTH
 ): string {
   if (typeof value !== 'string') return '';
-  const cleaned = stripLoneSurrogates(value);
-  return maxCodePoints > 0 ? sliceCodePoints(cleaned, maxCodePoints) : cleaned;
+  const cleaned = stripLoneSurrogates(value).replace(/\p{Cc}+/gu, '');
+  const safeLimit = safePositiveSafeInt(maxCodePoints) ?? MAX_PANEL_TEXT_LENGTH;
+  return sliceCodePoints(cleaned, safeLimit);
+}
+
+function sanitizeSafeHttpUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  const cleaned = stripLoneSurrogates(rawUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    if (parsed.username || parsed.password) {
+      return '';
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host.startsWith('.') ||
+      host.endsWith('.') ||
+      host.includes('..')
+    ) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+function normalizeExtensionSettings(raw: unknown): ExtensionSettings {
+  const rec = isPlainRecord(raw) ? raw : null;
+  const rawApiBase = safeGetOwn(rec, 'apiBaseUrl');
+  return {
+    apiBaseUrl: normalizeAllowedApiBaseUrl(
+      typeof rawApiBase === 'string' ? rawApiBase : null
+    ),
+    crowdContributeOptIn: safeGetOwn(rec, 'crowdContributeOptIn') === true,
+    checkoutGuardEnabled: safeGetOwn(rec, 'checkoutGuardEnabled') !== false,
+  };
+}
+
+function safeGetElementById(id: string): HTMLElement | null {
+  try {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.getElementById !== 'function'
+    ) {
+      return null;
+    }
+    return document.getElementById(id);
+  } catch {
+    return null;
+  }
+}
+
+function safeQuerySelectorAll<T extends Element>(
+  root: ParentNode | null | undefined,
+  selector: string
+): T[] {
+  if (!root) return [];
+  try {
+    if (typeof root.querySelectorAll !== 'function') return [];
+    const rawList = root.querySelectorAll<T>(selector);
+    if (!rawList) return [];
+    const results: T[] = [];
+    const len = safeNonNegativeSafeInt(rawList.length, 500) ?? 0;
+    for (let i = 0; i < len; i += 1) {
+      try {
+        const item = rawList[i];
+        if (item) results.push(item);
+      } catch {
+        // Ignore throwing element getters in poisoned NodeLists.
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+function safeGetAttribute(
+  el: Element | null | undefined,
+  attr: string
+): string | null {
+  if (!el) return null;
+  try {
+    if (typeof el.getAttribute !== 'function') return null;
+    const val = el.getAttribute(attr);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
 }
 
 function forEachOwnArrayItem(
@@ -139,11 +327,12 @@ function forEachOwnArrayItem(
   maxItems: number,
   visitor: (item: unknown, index: number) => boolean | void
 ): void {
-  if (!safeIsArray(raw) || maxItems <= 0) return;
+  const safeMaxItems = safePositiveSafeInt(maxItems);
+  if (!safeIsArray(raw) || safeMaxItems === null) return;
   let length = 0;
   try {
     const rawLen = raw.length;
-    length = Number.isSafeInteger(rawLen) && rawLen >= 0 ? rawLen : 0;
+    length = safeNonNegativeSafeInt(rawLen) ?? 0;
   } catch {
     return;
   }
@@ -155,7 +344,7 @@ function forEachOwnArrayItem(
     return;
   }
   let visited = 0;
-  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
+  for (let i = 0; i < keys.length && visited < safeMaxItems; i += 1) {
     const key = keys[i]!;
     if (!ARRAY_INDEX_RE.test(key)) continue;
     const index = Number(key);
@@ -228,17 +417,31 @@ function resolveStandingScore5(entry: unknown): number {
 
 function cleanUrlSegment(raw: unknown, maxCodePoints: number): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = stripLoneSurrogates(raw).trim();
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
   if (!cleaned) return '';
-  return sliceCodePoints(cleaned, maxCodePoints).trim();
+  const safeLimit = safePositiveSafeInt(maxCodePoints) ?? MAX_SPEC_TEXT_LENGTH;
+  const truncated = sliceCodePoints(cleaned, safeLimit).trim();
+  if (
+    !truncated ||
+    UNSAFE_OBJECT_KEYS.has(truncated.toLowerCase()) ||
+    truncated === '.' ||
+    truncated === '..' ||
+    /[\\/]/.test(truncated)
+  ) {
+    return '';
+  }
+  return truncated;
 }
 
 async function fetchAndRenderDealRadar(
   settings: ExtensionSettings,
   categorySlug?: string
 ): Promise<void> {
-  const slot = document.getElementById('deal-radar-slot');
+  const slot = safeGetElementById('deal-radar-slot');
   if (!slot) return;
+  const safeSettings = normalizeExtensionSettings(settings);
   const generationAtStart = panelLoadGeneration;
   slot.innerHTML = '';
 
@@ -247,9 +450,10 @@ async function fetchAndRenderDealRadar(
     const catParam = safeCategory
       ? `&category=${encodeSurrogateSafeUriComponent(safeCategory)}`
       : '';
+    const signal = safeAbortTimeoutSignal(8_000);
     const res = await fetch(
-      `${settings.apiBaseUrl}/api/v1/rate/deals?limit=4${catParam}`,
-      { redirect: 'error', signal: AbortSignal.timeout(8_000) }
+      `${safeSettings.apiBaseUrl}/api/v1/rate/deals?limit=4${catParam}`,
+      signal ? { redirect: 'error', signal } : { redirect: 'error' }
     );
     if (!res.ok) {
       releaseResponseBody(res);
@@ -268,8 +472,9 @@ async function fetchAndRenderDealRadar(
     const uiLocale = t('langCode');
     const resolveRadarCurrency = (item: unknown) => {
       const rawCurrency = safeGetOwn(item, 'currency');
-      if (typeof rawCurrency === 'string' && rawCurrency.trim()) {
-        return safeString(rawCurrency, 16).trim();
+      if (typeof rawCurrency === 'string') {
+        const cleaned = safeString(rawCurrency, 16).trim();
+        if (cleaned) return cleaned;
       }
       return safeGetOwn(item, 'categorySlug') === 'bank-savings'
         ? 'PCT'
@@ -284,6 +489,10 @@ async function fetchAndRenderDealRadar(
           .map((d) => {
             const itemCurrency = resolveRadarCurrency(d);
             const rawProductHref = safeGetOwn(d, 'productHref');
+            const productHref =
+              typeof rawProductHref === 'string'
+                ? safeString(rawProductHref, 2048).trim()
+                : undefined;
             const productName = safeString(
               safeGetOwn(d, 'productName'),
               MAX_PANEL_TEXT_LENGTH
@@ -296,21 +505,27 @@ async function fetchAndRenderDealRadar(
               safeGetOwn(d, 'merchantName'),
               MAX_SPEC_TEXT_LENGTH
             );
-            const savingsVnd = safeFiniteNumber(
+            const savingsVnd = safeNonNegativePrice(
               safeGetOwn(d, 'savingsVsMedianVnd')
             );
-            const savingsPct = safeFiniteNumber(
-              safeGetOwn(d, 'savingsVsMedianPct')
+            const savingsPct = safeBoundedNumber(
+              safeGetOwn(d, 'savingsVsMedianPct'),
+              0,
+              100
             );
             const rawOfferUrl = safeGetOwn(d, 'offerUrl');
-            const priceCurrent = safeFiniteNumber(
+            const offerUrl =
+              typeof rawOfferUrl === 'string'
+                ? safeString(rawOfferUrl, 2048).trim()
+                : undefined;
+            const priceCurrent = safeNonNegativePrice(
               safeGetOwn(d, 'priceCurrent')
             );
             return `
             <div class="offer-item">
               <div>
                 <div class="offer-shop">
-                  <a href="${resolveSafeApiRelativeUrl(settings.apiBaseUrl, typeof rawProductHref === 'string' ? rawProductHref : undefined)}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
+                  <a href="${resolveSafeApiRelativeUrl(safeSettings.apiBaseUrl, productHref)}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
                     ${contentTextHtml(productName)}
                   </a>
                 </div>
@@ -318,7 +533,7 @@ async function fetchAndRenderDealRadar(
                   ${escapeHtml(platformText)} (${contentTextHtml(merchantName)}) - ${escapeHtml(t('radarSavings', [formatPrice(savingsVnd, itemCurrency, uiLocale), formatSafeNumber(savingsPct, { min: 0, max: 100 }, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(typeof rawOfferUrl === 'string' ? rawOfferUrl : undefined)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;">
+              <a href="${escapeSafeExternalHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;">
                 ${formatPrice(priceCurrent, itemCurrency, uiLocale)}
               </a>
             </div>
@@ -346,10 +561,14 @@ async function fetchAndRenderDealRadar(
               safeGetOwn(s, 'priciestPlatform'),
               64
             ).toUpperCase();
-            const minPrice = safeFiniteNumber(safeGetOwn(s, 'minPrice'));
-            const maxPrice = safeFiniteNumber(safeGetOwn(s, 'maxPrice'));
-            const spreadVnd = safeFiniteNumber(safeGetOwn(s, 'spreadVnd'));
+            const minPrice = safeNonNegativePrice(safeGetOwn(s, 'minPrice'));
+            const maxPrice = safeNonNegativePrice(safeGetOwn(s, 'maxPrice'));
+            const spreadVnd = safeNonNegativePrice(safeGetOwn(s, 'spreadVnd'));
             const rawCheapestOfferUrl = safeGetOwn(s, 'cheapestOfferUrl');
+            const cheapestOfferUrl =
+              typeof rawCheapestOfferUrl === 'string'
+                ? safeString(rawCheapestOfferUrl, 2048).trim()
+                : undefined;
             return `
             <div class="offer-item">
               <div>
@@ -358,7 +577,7 @@ async function fetchAndRenderDealRadar(
                   ${escapeHtml(t('radarSpreadVersus', [cheapestPlatform, formatPrice(minPrice, itemCurrency, uiLocale), priciestPlatform, formatPrice(maxPrice, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(typeof rawCheapestOfferUrl === 'string' ? rawCheapestOfferUrl : undefined)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#60a5fa;">
+              <a href="${escapeSafeExternalHref(cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#60a5fa;">
                 ${escapeHtml(t('radarSpreadAmount', [formatPrice(spreadVnd, itemCurrency, uiLocale)]))}
               </a>
             </div>
@@ -382,13 +601,15 @@ async function fetchAndRenderDealRadar(
               safeGetOwn(trap, 'platform'),
               64
             ).toUpperCase();
-            const fakeMarkupPct = safeFiniteNumber(
-              safeGetOwn(trap, 'fakeMarkupPct')
+            const fakeMarkupPct = safeBoundedNumber(
+              safeGetOwn(trap, 'fakeMarkupPct'),
+              0,
+              10_000
             );
-            const priceOriginal = safeFiniteNumber(
+            const priceOriginal = safeNonNegativePrice(
               safeGetOwn(trap, 'priceOriginal')
             );
-            const priceCurrent = safeFiniteNumber(
+            const priceCurrent = safeNonNegativePrice(
               safeGetOwn(trap, 'priceCurrent')
             );
             return `
@@ -427,15 +648,17 @@ async function fetchAndRenderMerchantTrustDirectory(
   settings: ExtensionSettings,
   platform?: string
 ): Promise<void> {
-  const slot = document.getElementById('merchant-trust-slot');
+  const slot = safeGetElementById('merchant-trust-slot');
   if (!slot) return;
+  const safeSettings = normalizeExtensionSettings(settings);
   const generationAtStart = panelLoadGeneration;
   slot.innerHTML = '';
 
   try {
+    const signal = safeAbortTimeoutSignal(8_000);
     const res = await fetch(
-      `${settings.apiBaseUrl}/api/v1/rate/merchants?sort=trust_desc&limit=18`,
-      { redirect: 'error', signal: AbortSignal.timeout(8_000) }
+      `${safeSettings.apiBaseUrl}/api/v1/rate/merchants?sort=trust_desc&limit=18`,
+      signal ? { redirect: 'error', signal } : { redirect: 'error' }
     );
     if (!res.ok) {
       releaseResponseBody(res);
@@ -459,7 +682,7 @@ async function fetchAndRenderMerchantTrustDirectory(
               cleanUrlSegment(safeGetOwn(rawM, 'slug'), 200) ||
               cleanUrlSegment(safeGetOwn(rawM, 'id'), 200);
             const detailHref = resolveSafeApiRelativeUrl(
-              settings.apiBaseUrl,
+              safeSettings.apiBaseUrl,
               merchantSegment
                 ? `/merchants/${encodeSurrogateSafeUriComponent(merchantSegment)}`
                 : '/merchants',
@@ -474,22 +697,22 @@ async function fetchAndRenderMerchantTrustDirectory(
             setOwnProperty(
               m,
               'trust_score',
-              safeFiniteNumber(safeGetOwn(rawM, 'trust_score'))
+              safeBoundedNumber(safeGetOwn(rawM, 'trust_score'), 0, 100)
             );
             setOwnProperty(
               m,
               'risk_score',
-              safeFiniteNumber(safeGetOwn(rawM, 'risk_score'))
+              safeBoundedNumber(safeGetOwn(rawM, 'risk_score'), 0, 100)
             );
             setOwnProperty(
               m,
               'dosafe_risk_score',
-              safeFiniteNumber(safeGetOwn(rawM, 'dosafe_risk_score'))
+              safeBoundedNumber(safeGetOwn(rawM, 'dosafe_risk_score'), 0, 100)
             );
             setOwnProperty(
               m,
               'review_risk_score',
-              safeFiniteNumber(safeGetOwn(rawM, 'review_risk_score'))
+              safeBoundedNumber(safeGetOwn(rawM, 'review_risk_score'), 0, 100)
             );
             const trustColor =
               m.trust_score === null ? '#9ca3af' : merchantTrustColor(m);
@@ -502,7 +725,7 @@ async function fetchAndRenderMerchantTrustDirectory(
               safeGetOwn(rawM, 'platform'),
               64
             ).toUpperCase();
-            const productCount = safeFiniteNumber(
+            const productCount = safeNonNegativeSafeInt(
               safeGetOwn(rawM, 'product_count')
             );
             return `
@@ -581,11 +804,16 @@ function syncPinToggleButtonElement(
   pinSlug: string,
   defaultTargetVnd: number | null
 ): void {
+  if (!btn) return;
+  const cleanSlug = cleanUrlSegment(pinSlug, 200);
+  if (!cleanSlug) return;
   const existing =
     currentPinnedAlerts.find(
-      (a) => a.slug.toLowerCase() === pinSlug.toLowerCase()
+      (a) => a.slug.toLowerCase() === cleanSlug.toLowerCase()
     ) ?? null;
-  const displayTarget = existing?.targetPriceVnd ?? defaultTargetVnd;
+  const displayTarget = safePositivePrice(
+    existing?.targetPriceVnd ?? defaultTargetVnd
+  );
   if (displayTarget === null) return;
   const uiLocale = t('langCode');
   const formattedTarget = formatSafeExtensionVnd(
@@ -597,27 +825,32 @@ function syncPinToggleButtonElement(
   const label = isPinned
     ? t('unpinAlertBtn', [formattedTarget])
     : t('pinAlertBtn', [formattedTarget]);
-  btn.className = `btn-pin-alert${isPinned ? ' active' : ''}`;
-  if (typeof btn.setAttribute === 'function') {
-    btn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+  try {
+    btn.className = `btn-pin-alert${isPinned ? ' active' : ''}`;
+    if (typeof btn.setAttribute === 'function') {
+      btn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+    }
+    btn.innerHTML = `<span aria-hidden="true">📌 </span>${escapeHtml(label)}`;
+  } catch {
+    // Ignore detached or poisoned DOM nodes.
   }
-  btn.innerHTML = `<span aria-hidden="true">📌 </span>${escapeHtml(label)}`;
 }
 
 function refreshActivePinButtonInRoot(): void {
-  const root = document.getElementById('panel-root');
-  if (!root || typeof root.querySelectorAll !== 'function') return;
+  const root = safeGetElementById('panel-root');
+  if (!root) return;
   const lookup = currentRenderedLookup;
   if (!lookup || isLookupWithoutProduct(lookup)) return;
   const rawSlug = resolvePinEligibleProductSlug(lookup);
   if (!rawSlug) return;
   const liveBest = resolveLookupBestPriceVnd(lookup, currentRenderedSignal);
   const defaultTargetVnd = computeDefaultAlertTargetVnd(liveBest);
-  root
-    .querySelectorAll<HTMLButtonElement>('[data-pin-alert-toggle="true"]')
-    .forEach((btn) => {
-      syncPinToggleButtonElement(btn, rawSlug, defaultTargetVnd);
-    });
+  for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
+    root,
+    '[data-pin-alert-toggle="true"]'
+  )) {
+    syncPinToggleButtonElement(btn, rawSlug, defaultTargetVnd);
+  }
 }
 
 function mutatePinnedAlerts(
@@ -702,6 +935,8 @@ async function refreshPinnedAlertsLivePrices(
   ) {
     return;
   }
+  const forceRefresh =
+    isPlainRecord(options) && safeGetOwn(options, 'force') === true;
   const activeSlugLower =
     currentRenderedLookup && !isLookupWithoutProduct(currentRenderedLookup)
       ? resolvePinEligibleProductSlug(currentRenderedLookup).toLowerCase()
@@ -717,29 +952,35 @@ async function refreshPinnedAlertsLivePrices(
     ) {
       continue;
     }
-    const lower = alert.slug.toLowerCase();
+    const cleanSlug = cleanUrlSegment(alert.slug, 200);
+    if (!cleanSlug) continue;
+    const lower = cleanSlug.toLowerCase();
     if (seenLower.has(lower)) continue;
     if (hasFreshActiveLookup && lower === activeSlugLower) continue;
     seenLower.add(lower);
-    candidateSlugs.push(alert.slug);
+    candidateSlugs.push(cleanSlug);
   }
   if (candidateSlugs.length === 0) return;
 
-  const apiBaseAtStart = currentRenderedSettings.apiBaseUrl;
+  const apiBaseAtStart = normalizeAllowedApiBaseUrl(
+    currentRenderedSettings.apiBaseUrl
+  );
   const refreshKey = `${apiBaseAtStart}|${candidateSlugs
     .map((s) => s.toLowerCase())
     .sort()
     .join(',')}`;
-  const now = Date.now();
+  const now = safeTimestampMs();
   if (
-    !options.force &&
+    !forceRefresh &&
+    now !== null &&
     refreshKey === lastWatchlistRefreshKey &&
+    now >= lastWatchlistRefreshAt &&
     now - lastWatchlistRefreshAt < WATCHLIST_REFRESH_COOLDOWN_MS
   ) {
     return;
   }
   lastWatchlistRefreshKey = refreshKey;
-  lastWatchlistRefreshAt = now;
+  lastWatchlistRefreshAt = now ?? 0;
   const refreshSeq = ++pinnedLiveRefreshSeq;
 
   const chunks: string[][] = [];
@@ -748,11 +989,7 @@ async function refreshPinnedAlertsLivePrices(
   }
 
   try {
-    const signal =
-      typeof AbortSignal !== 'undefined' &&
-      typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(8_000)
-        : undefined;
+    const signal = safeAbortTimeoutSignal(8_000);
     const batchUpdates = new Map<string, number | null>();
     await Promise.all(
       chunks.map(async (chunk) => {
@@ -770,13 +1007,17 @@ async function refreshPinnedAlertsLivePrices(
         const json: unknown = await readJsonResponseSafely(res);
         const extracted = extractLivePricesFromWatchlistResponse(json);
         for (const [slugLower, price] of extracted) {
-          batchUpdates.set(slugLower, price);
+          const safeSlugLower = cleanUrlSegment(slugLower, 200).toLowerCase();
+          if (!safeSlugLower) continue;
+          const safePrice = price === null ? null : safePositivePrice(price);
+          batchUpdates.set(safeSlugLower, safePrice);
         }
       })
     );
     if (
       refreshSeq !== pinnedLiveRefreshSeq ||
-      currentRenderedSettings.apiBaseUrl !== apiBaseAtStart ||
+      normalizeAllowedApiBaseUrl(currentRenderedSettings.apiBaseUrl) !==
+        apiBaseAtStart ||
       batchUpdates.size === 0
     ) {
       return;
@@ -803,7 +1044,7 @@ async function refreshPinnedAlertsLivePrices(
 }
 
 function renderPinnedAlertsSlot(): void {
-  const slot = document.getElementById('pinned-alerts-slot');
+  const slot = safeGetElementById('pinned-alerts-slot');
   if (!slot) return;
 
   const livePriceBySlug = new Map<string, number | null>(pinnedLivePriceCache);
@@ -819,23 +1060,29 @@ function renderPinnedAlertsSlot(): void {
   }
 
   slot.innerHTML = renderPinnedAlertsCardHtml(currentPinnedAlerts, {
-    apiBaseUrl: currentRenderedSettings.apiBaseUrl,
+    apiBaseUrl: normalizeAllowedApiBaseUrl(currentRenderedSettings.apiBaseUrl),
     livePriceBySlug,
     locale: t('langCode'),
   });
 
-  if (typeof slot.querySelectorAll === 'function') {
-    slot
-      .querySelectorAll<HTMLButtonElement>('[data-unpin-slug]')
-      .forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const slugToRemove = btn.getAttribute('data-unpin-slug');
-          if (!slugToRemove) return;
-          void mutatePinnedAlerts((base) =>
-            removePinnedAlertBySlug(base, slugToRemove)
-          );
-        });
+  for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
+    slot,
+    '[data-unpin-slug]'
+  )) {
+    try {
+      btn.addEventListener('click', () => {
+        const slugToRemove = cleanUrlSegment(
+          safeGetAttribute(btn, 'data-unpin-slug'),
+          200
+        );
+        if (!slugToRemove) return;
+        void mutatePinnedAlerts((base) =>
+          removePinnedAlertBySlug(base, slugToRemove)
+        );
       });
+    } catch {
+      // Ignore poisoned button nodes.
+    }
   }
 }
 
@@ -843,7 +1090,7 @@ function renderPanelContent(
   root: HTMLElement,
   rawSignal: ExtractedPageProductSignal | null,
   rawLookup: ExtensionLookupData | null,
-  settings: ExtensionSettings,
+  rawSettings: ExtensionSettings,
   onSelectVariant: (variantLabel: string) => void,
   options: { forceRefreshPinned?: boolean } = {}
 ): void {
@@ -853,12 +1100,16 @@ function renderPanelContent(
   const lookup = isPlainRecord(rawLookup)
     ? (rawLookup as unknown as ExtensionLookupData)
     : null;
+  const settings = normalizeExtensionSettings(rawSettings);
+  const forceRefreshPinned =
+    isPlainRecord(options) &&
+    safeGetOwn(options, 'forceRefreshPinned') === true;
   currentRenderedSignal = signal;
   currentRenderedLookup = lookup;
   currentRenderedSettings = settings;
   syncPinnedAlertsFromCurrentLookup();
   renderPinnedAlertsSlot();
-  void refreshPinnedAlertsLivePrices({ force: options.forceRefreshPinned });
+  void refreshPinnedAlertsLivePrices({ force: forceRefreshPinned });
 
   if (!signal) {
     root.innerHTML = `
@@ -892,7 +1143,7 @@ function renderPanelContent(
     safeGetOwn(signal, 'title'),
     MAX_PANEL_TEXT_LENGTH
   );
-  const signalPrice = safeFiniteNumber(safeGetOwn(signal, 'price'));
+  const signalPrice = safeNonNegativePrice(safeGetOwn(signal, 'price'));
 
   // Not found or an accessory: a short state with a search link, no product
   // card and no product buttons (DOS/Rate#1299). A failed lookup never gets
@@ -970,15 +1221,14 @@ function renderPanelContent(
   };
   const rawCategorySlugVal = safeGetOwn(lookup, 'categorySlug');
   const rawCategorySlug =
-    typeof rawCategorySlugVal === 'string' && rawCategorySlugVal
-      ? rawCategorySlugVal
+    typeof rawCategorySlugVal === 'string'
+      ? safeString(rawCategorySlugVal, 64).trim() || 'smartphones'
       : 'smartphones';
-  const categorySlug: CanonicalCategorySlug = Object.hasOwn(
-    categoryNameMap,
-    rawCategorySlug
-  )
-    ? (rawCategorySlug as CanonicalCategorySlug)
-    : 'smartphones';
+  const categorySlug: CanonicalCategorySlug =
+    !UNSAFE_OBJECT_KEYS.has(rawCategorySlug) &&
+    Object.hasOwn(categoryNameMap, rawCategorySlug)
+      ? (rawCategorySlug as CanonicalCategorySlug)
+      : 'smartphones';
   const rawEntityType = safeGetOwn(lookup, 'entityType');
   const entityType =
     typeof rawEntityType === 'string'
@@ -1016,22 +1266,22 @@ function renderPanelContent(
     setOwnProperty(
       cleanMerchant,
       'trust_score',
-      safeFiniteNumber(safeGetOwn(rawMerchant, 'trust_score'))
+      safeBoundedNumber(safeGetOwn(rawMerchant, 'trust_score'), 0, 100)
     );
     setOwnProperty(
       cleanMerchant,
       'risk_score',
-      safeFiniteNumber(safeGetOwn(rawMerchant, 'risk_score'))
+      safeBoundedNumber(safeGetOwn(rawMerchant, 'risk_score'), 0, 100)
     );
     setOwnProperty(
       cleanMerchant,
       'dosafe_risk_score',
-      safeFiniteNumber(safeGetOwn(rawMerchant, 'dosafe_risk_score'))
+      safeBoundedNumber(safeGetOwn(rawMerchant, 'dosafe_risk_score'), 0, 100)
     );
     setOwnProperty(
       cleanMerchant,
       'review_risk_score',
-      safeFiniteNumber(safeGetOwn(rawMerchant, 'review_risk_score'))
+      safeBoundedNumber(safeGetOwn(rawMerchant, 'review_risk_score'), 0, 100)
     );
     merchant = cleanMerchant;
   }
@@ -1151,10 +1401,10 @@ function renderPanelContent(
   const priceHistory = isPlainRecord(rawPriceHistory) ? rawPriceHistory : null;
   const historyPoints = safeGetOwn(priceHistory, 'points') as
     NonNullable<ExtensionLookupData['priceHistory']>['points'] | undefined;
-  const historyLow = safeFiniteNumber(
+  const historyLow = safeNonNegativePrice(
     safeGetOwn(priceHistory, 'lowestEverPrice')
   );
-  const historyHigh = safeFiniteNumber(
+  const historyHigh = safeNonNegativePrice(
     safeGetOwn(priceHistory, 'highestEverPrice')
   );
   const historyHtml =
@@ -1186,10 +1436,14 @@ function renderPanelContent(
     value: 'focusValue',
   };
   const focusLabel = (criterion: string) => {
-    const key = Object.hasOwn(focusLabelMap, criterion)
-      ? focusLabelMap[criterion]
+    const safeCriterion = safeString(criterion, 64).trim();
+    if (!safeCriterion || UNSAFE_OBJECT_KEYS.has(safeCriterion)) {
+      return '';
+    }
+    const key = Object.hasOwn(focusLabelMap, safeCriterion)
+      ? focusLabelMap[safeCriterion]
       : undefined;
-    return key ? t(key) : criterion;
+    return key ? t(key) : safeCriterion;
   };
 
   const standings: Record<string, unknown>[] = [];
@@ -1216,7 +1470,7 @@ function renderPanelContent(
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardRank'))}</div>
-            <div class="stat-val" style="color: #ff6b6b;">#${formatSafeNumber(safeFiniteNumber(safeGetOwn(overallBadge, 'rank')), { min: 1 }, uiLocale)} / ${formatSafeNumber(safeFiniteNumber(safeGetOwn(overallBadge, 'totalInCategory')), { min: 1 }, uiLocale)}</div>
+            <div class="stat-val" style="color: #ff6b6b;">#${formatSafeNumber(safePositiveSafeInt(safeGetOwn(overallBadge, 'rank')), { min: 1 }, uiLocale)} / ${formatSafeNumber(safePositiveSafeInt(safeGetOwn(overallBadge, 'totalInCategory')), { min: 1 }, uiLocale)}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardScore'))}</div>
@@ -1228,7 +1482,7 @@ function renderPanelContent(
             ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
                 ${subBadges
                   .map((sr) => {
-                    const srRank = safeFiniteNumber(safeGetOwn(sr, 'rank'));
+                    const srRank = safePositiveSafeInt(safeGetOwn(sr, 'rank'));
                     const srCriterion = safeString(
                       safeGetOwn(sr, 'criterion'),
                       64
@@ -1272,9 +1526,9 @@ function renderPanelContent(
         )
       : null;
   const rawInspectTarget =
-    cleanUrlSegment(safeGetOwn(signal, 'canonicalUrl'), 2048) ||
+    sanitizeSafeHttpUrl(safeGetOwn(signal, 'canonicalUrl')) ||
     cleanUrlSegment(safeGetOwn(master, 'slug'), 200) ||
-    cleanUrlSegment(signalTitle, 500);
+    safeString(signalTitle, 500).trim();
   const inspectUrl = resolveSafeApiRelativeUrl(
     settings.apiBaseUrl,
     rawInspectTarget
@@ -1288,7 +1542,9 @@ function renderPanelContent(
   const lookupItem = isPlainRecord(rawLookupItem) ? rawLookupItem : null;
   const rawSelectedVariant = safeGetOwn(lookup, 'selectedVariant');
   const selectedVariant =
-    typeof rawSelectedVariant === 'string' ? rawSelectedVariant : null;
+    typeof rawSelectedVariant === 'string'
+      ? safeString(rawSelectedVariant, 200).trim() || null
+      : null;
   const sizeUnknown = Boolean(lookupItem) && !selectedVariant;
   const watchlistSlug = !sizeUnknown
     ? cleanUrlSegment(safeGetOwn(master, 'slug'), 200)
@@ -1327,17 +1583,17 @@ function renderPanelContent(
     setOwnProperty(
       cleanRadar,
       'savingsPct',
-      safeFiniteNumber(safeGetOwn(rawRadarSig, 'savingsPct'))
+      safeBoundedNumber(safeGetOwn(rawRadarSig, 'savingsPct'), 0, 100)
     );
     setOwnProperty(
       cleanRadar,
       'fakeMarkupPct',
-      safeFiniteNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'))
+      safeBoundedNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'), 0, 10_000)
     );
     setOwnProperty(
       cleanRadar,
       'spreadPct',
-      safeFiniteNumber(safeGetOwn(rawRadarSig, 'spreadPct'))
+      safeBoundedNumber(safeGetOwn(rawRadarSig, 'spreadPct'), 0, 10_000)
     );
     radarSig = cleanRadar;
   }
@@ -1413,10 +1669,10 @@ function renderPanelContent(
   const assessmentImplausiblyLow =
     safeGetOwn(assessment, 'implausiblyLow') === true;
   const rawAssessmentVerdict = safeGetOwn(assessment, 'verdict');
-  const assessmentObservedPrice = safeFiniteNumber(
+  const assessmentObservedPrice = safeNonNegativePrice(
     safeGetOwn(assessment, 'observedPrice')
   );
-  const assessmentMedianPrice = safeFiniteNumber(
+  const assessmentMedianPrice = safeNonNegativePrice(
     safeGetOwn(assessment, 'marketMedianPrice')
   );
   const summaryCardHtml =
@@ -1481,23 +1737,25 @@ function renderPanelContent(
   }
 
   if (pinSlug) {
-    root
-      .querySelectorAll<HTMLButtonElement>('[data-pin-alert-toggle="true"]')
-      .forEach((btn) => {
+    for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
+      root,
+      '[data-pin-alert-toggle="true"]'
+    )) {
+      try {
         btn.addEventListener('click', () => {
           const existingNow =
             currentPinnedAlerts.find(
               (a) => a.slug.toLowerCase() === pinSlug.toLowerCase()
             ) ?? null;
           const latestBest =
-            resolveLookupBestPriceVnd(lookup, signal) ??
-            existingNow?.bestPriceAtPinVnd ??
-            defaultTargetVnd ??
+            safePositivePrice(resolveLookupBestPriceVnd(lookup, signal)) ??
+            safePositivePrice(existingNow?.bestPriceAtPinVnd) ??
+            safePositivePrice(defaultTargetVnd) ??
             10_000;
           const targetVnd =
-            computeDefaultAlertTargetVnd(latestBest) ??
-            defaultTargetVnd ??
-            existingNow?.targetPriceVnd ??
+            safePositivePrice(computeDefaultAlertTargetVnd(latestBest)) ??
+            safePositivePrice(defaultTargetVnd) ??
+            safePositivePrice(existingNow?.targetPriceVnd) ??
             10_000;
           const candidate: PinnedPriceAlert = {
             slug: pinSlug,
@@ -1518,17 +1776,30 @@ function renderPanelContent(
           );
           syncPinToggleButtonElement(btn, pinSlug, targetVnd);
         });
-      });
+      } catch {
+        // Ignore poisoned button nodes.
+      }
+    }
   }
 
-  root.querySelectorAll<HTMLButtonElement>('.variant-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const selected = btn.getAttribute('data-variant');
-      if (selected) {
-        onSelectVariant(selected);
-      }
-    });
-  });
+  for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
+    root,
+    '.variant-btn'
+  )) {
+    try {
+      btn.addEventListener('click', () => {
+        const selected = safeString(
+          safeGetAttribute(btn, 'data-variant'),
+          200
+        ).trim();
+        if (selected) {
+          onSelectVariant(selected);
+        }
+      });
+    } catch {
+      // Ignore poisoned button nodes.
+    }
+  }
 }
 
 const OPT_IN_CONSENT_VERSION = 2;
@@ -1586,14 +1857,14 @@ async function loadSidePanel(
   staleRetriesLeft = STALE_FULL_LOOKUP_RETRIES,
   options: { forceRefreshPinned?: boolean } = {}
 ): Promise<void> {
-  const root = document.getElementById('panel-root');
-  const chkOptIn = document.getElementById(
+  const root = safeGetElementById('panel-root');
+  const chkOptIn = safeGetElementById(
     'chk-crowd-optin'
   ) as HTMLInputElement | null;
-  const chkCheckoutGuard = document.getElementById(
+  const chkCheckoutGuard = safeGetElementById(
     'chk-checkout-guard'
   ) as HTMLInputElement | null;
-  const inpApiBase = document.getElementById(
+  const inpApiBase = safeGetElementById(
     'inp-api-base'
   ) as HTMLInputElement | null;
   if (!root) return;
@@ -1601,17 +1872,25 @@ async function loadSidePanel(
   const consentSeqAtStart = consentMutationSeq;
   const checkoutSeqAtStart = checkoutGuardMutationSeq;
   const apiSeqAtStart = apiBaseMutationSeq;
+  const cleanSelectedVariant =
+    typeof selectedVariant === 'string'
+      ? safeString(selectedVariant, 200).trim() || null
+      : null;
+  const safeRetriesLeft = Math.min(
+    STALE_FULL_LOOKUP_RETRIES,
+    safeNonNegativeSafeInt(staleRetriesLeft) ?? 0
+  );
 
   try {
     const rawRes: unknown = await chrome.runtime.sendMessage({
       type: 'RATE_SIDEPANEL_FETCH_FULL',
-      selectedVariant: selectedVariant ?? null,
+      selectedVariant: cleanSelectedVariant,
     });
     if (generation !== panelLoadGeneration) return;
     const res = isPlainRecord(rawRes) ? rawRes : null;
     if (safeGetOwn(res, 'stale') === true) {
-      if (staleRetriesLeft > 0) {
-        void loadSidePanel(undefined, staleRetriesLeft - 1, options);
+      if (safeRetriesLeft > 0) {
+        void loadSidePanel(undefined, safeRetriesLeft - 1, options);
       }
       return;
     }
@@ -1619,15 +1898,8 @@ async function loadSidePanel(
     const rawSettingsVal = safeGetOwn(res, 'settings');
     const rawSettings = isPlainRecord(rawSettingsVal) ? rawSettingsVal : null;
     const rawApiBase = safeGetOwn(rawSettings, 'apiBaseUrl');
-    const rawOptIn = safeGetOwn(rawSettings, 'crowdContributeOptIn');
     const rawCheckoutGuard = safeGetOwn(rawSettings, 'checkoutGuardEnabled');
-    const settings: ExtensionSettings = {
-      apiBaseUrl: normalizeAllowedApiBaseUrl(
-        typeof rawApiBase === 'string' ? rawApiBase : null
-      ),
-      crowdContributeOptIn: rawOptIn === true,
-      checkoutGuardEnabled: rawCheckoutGuard !== false,
-    };
+    const settings = normalizeExtensionSettings(rawSettings);
     lastLoadedPanelApiBaseUrl = settings.apiBaseUrl;
 
     if (
@@ -1691,17 +1963,21 @@ async function loadSidePanel(
       : null;
 
     if (safeGetOwn(res, 'ok') === false) {
-      const errStatus = safeFiniteNumber(safeGetOwn(res, 'status'));
-      const errTitle = safeGetOwn(resSignal, 'title');
-      const errRetryAfter = safeFiniteNumber(
+      const errStatus = safeHttpStatus(safeGetOwn(res, 'status'));
+      const rawErrTitle = safeGetOwn(resSignal, 'title');
+      const errTitle =
+        typeof rawErrTitle === 'string'
+          ? safeString(rawErrTitle, MAX_PANEL_TEXT_LENGTH).trim() || null
+          : null;
+      const errRetryAfter = safeRetryAfterSeconds(
         safeGetOwn(res, 'retryAfterSeconds')
       );
       renderLookupError(
         root,
         errStatus,
-        typeof errTitle === 'string' ? errTitle : null,
+        errTitle,
         () => {
-          void loadSidePanel(selectedVariant);
+          void loadSidePanel(cleanSelectedVariant ?? undefined);
         },
         errRetryAfter
       );
@@ -1737,18 +2013,28 @@ function renderLookupError(
   retry: () => void,
   retryAfterSeconds?: number | null
 ): void {
+  const safeStatus = safeHttpStatus(status);
+  const safeTitle =
+    typeof productTitle === 'string'
+      ? safeString(productTitle, MAX_PANEL_TEXT_LENGTH).trim() || null
+      : null;
+  const safeRetryAfter = safeRetryAfterSeconds(retryAfterSeconds);
   root.innerHTML = renderLookupErrorHtml(
-    classifyLookupFailure(status),
-    productTitle,
-    retryAfterSeconds
+    classifyLookupFailure(safeStatus),
+    safeTitle,
+    safeRetryAfter
   );
-  root
-    .querySelector<HTMLButtonElement>('[data-action="retry"]')
-    ?.addEventListener('click', retry);
+  try {
+    root
+      .querySelector<HTMLButtonElement>('[data-action="retry"]')
+      ?.addEventListener('click', retry);
+  } catch {
+    // Ignore poisoned DOM querySelector implementations.
+  }
 }
 
 async function runQuickQuery(query: string): Promise<void> {
-  const root = document.getElementById('panel-root');
+  const root = safeGetElementById('panel-root');
   const cleanQuery = safeString(query, MAX_QUERY_LENGTH).trim();
   if (!root || !cleanQuery) return;
   const generation = ++panelLoadGeneration;
@@ -1769,16 +2055,7 @@ async function runQuickQuery(query: string): Promise<void> {
 
     const rawSettingsVal = safeGetOwn(res, 'settings');
     const rawSettings = isPlainRecord(rawSettingsVal) ? rawSettingsVal : null;
-    const rawApiBase = safeGetOwn(rawSettings, 'apiBaseUrl');
-    const settings: ExtensionSettings = {
-      apiBaseUrl: normalizeAllowedApiBaseUrl(
-        typeof rawApiBase === 'string' ? rawApiBase : null
-      ),
-      crowdContributeOptIn:
-        safeGetOwn(rawSettings, 'crowdContributeOptIn') === true,
-      checkoutGuardEnabled:
-        safeGetOwn(rawSettings, 'checkoutGuardEnabled') !== false,
-    };
+    const settings = normalizeExtensionSettings(rawSettings);
 
     const resSignalVal = safeGetOwn(res, 'signal');
     const resSignal = isPlainRecord(resSignalVal)
@@ -1790,15 +2067,19 @@ async function runQuickQuery(query: string): Promise<void> {
       : null;
 
     if (safeGetOwn(res, 'ok') === false) {
-      const errStatus = safeFiniteNumber(safeGetOwn(res, 'status'));
-      const errTitle = safeGetOwn(resSignal, 'title');
-      const errRetryAfter = safeFiniteNumber(
+      const errStatus = safeHttpStatus(safeGetOwn(res, 'status'));
+      const rawErrTitle = safeGetOwn(resSignal, 'title');
+      const errTitle =
+        typeof rawErrTitle === 'string'
+          ? safeString(rawErrTitle, MAX_PANEL_TEXT_LENGTH).trim() || cleanQuery
+          : cleanQuery;
+      const errRetryAfter = safeRetryAfterSeconds(
         safeGetOwn(res, 'retryAfterSeconds')
       );
       renderLookupError(
         root,
         errStatus,
-        typeof errTitle === 'string' ? errTitle : cleanQuery,
+        errTitle,
         () => {
           void runQuickQuery(cleanQuery);
         },
@@ -1895,8 +2176,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   formQuickInspect?.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (inpQuickQuery?.value.trim()) {
-      void runQuickQuery(inpQuickQuery.value.trim());
+    const submitted = safeString(inpQuickQuery?.value, MAX_QUERY_LENGTH).trim();
+    if (submitted) {
+      void runQuickQuery(submitted);
     }
   });
 
@@ -1955,7 +2237,7 @@ document.addEventListener('DOMContentLoaded', () => {
       bufferedConsentUpdate = null;
       sawRawConsentStorage = true;
       const baseOptIn = safeGetOwn(stored, 'crowdContributeOptIn') === true;
-      const rawBaseVersion = safeFiniteNumber(
+      const rawBaseVersion = safeNonNegativeSafeInt(
         safeGetOwn(stored, 'crowdConsentVersion')
       );
       const baseVersion = rawBaseVersion !== null ? rawBaseVersion : 0;
@@ -1972,15 +2254,21 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   if (hasLocalStorageGet) {
-    pinnedAlertsHydrationPromise = Promise.resolve(
-      chrome.storage.local.get([
-        'crowdContributeOptIn',
-        'crowdConsentVersion',
-        'checkoutGuardEnabled',
-        'apiBaseUrl',
-        PINNED_ALERTS_STORAGE_KEY,
-      ])
-    )
+    let storageGetPromise: Promise<unknown>;
+    try {
+      storageGetPromise = Promise.resolve(
+        chrome.storage.local.get([
+          'crowdContributeOptIn',
+          'crowdConsentVersion',
+          'checkoutGuardEnabled',
+          'apiBaseUrl',
+          PINNED_ALERTS_STORAGE_KEY,
+        ])
+      );
+    } catch {
+      storageGetPromise = Promise.resolve(undefined);
+    }
+    pinnedAlertsHydrationPromise = storageGetPromise
       .then((stored) => {
         finishStorageHydration(stored);
       })
@@ -1990,7 +2278,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
-    if (!isPlainRecord(changes)) return;
+    if (!isPlainRecord(changes) || typeof areaName !== 'string') return;
     if (areaName === 'session') {
       if (safeGetOwn(changes, 'lookup_tab_latest')) {
         void loadSidePanel();
@@ -2065,7 +2353,7 @@ document.addEventListener('DOMContentLoaded', () => {
     consentMutationSeq += 1;
     sawRawConsentStorage = true;
     const nextOptInValue = safeGetOwn(optInChange, 'newValue') === true;
-    const rawNextVersion = safeFiniteNumber(
+    const rawNextVersion = safeNonNegativeSafeInt(
       safeGetOwn(versionChange, 'newValue')
     );
     const nextVersionValue = rawNextVersion !== null ? rawNextVersion : 0;
@@ -2199,7 +2487,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   inpApiBase?.addEventListener('change', async () => {
-    const rawInput = inpApiBase.value.trim();
+    const rawInput = safeString(inpApiBase.value, 2048).trim();
     const requestedApiBase = rawInput || DEFAULT_API_BASE_URL;
     apiBaseMutationSeq += 1;
     const opSeq = ++apiBaseOpCounter;
