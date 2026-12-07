@@ -42,12 +42,65 @@ export type EntityClassificationInput =
   | null
   | undefined;
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    // Reject revoked Proxies (getPrototypeOf throws) and built-in non-record objects.
+    // Custom prototype records (`Object.create(proto)`) remain allowed while
+    // ownProp() ignores inherited and prototype-pollution keys.
+    Object.getPrototypeOf(value);
+    if (
+      value instanceof Date ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof WeakMap ||
+      value instanceof WeakSet ||
+      value instanceof RegExp ||
+      value instanceof Error ||
+      value instanceof Promise ||
+      value instanceof ArrayBuffer ||
+      ArrayBuffer.isView(value) ||
+      value instanceof String ||
+      value instanceof Number ||
+      value instanceof Boolean
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  if (UNSAFE_OBJECT_KEYS.has(key)) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? obj[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadArrayItem(arr: readonly unknown[], index: number): unknown {
+  try {
+    return arr[index];
+  } catch {
+    return undefined;
+  }
 }
 
 function readOwnNormalizedField(
@@ -55,7 +108,12 @@ function readOwnNormalizedField(
   key: string
 ): string {
   const val = ownProp(obj, key);
-  return typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return typeof val === 'string'
+    ? stripLoneSurrogates(val)
+        .replace(/\p{Cc}+/gu, '')
+        .trim()
+        .toLowerCase()
+    : '';
 }
 
 function hasEntityOrCategoryMatch(
@@ -144,6 +202,7 @@ export function normalizeAllowedApiBaseUrl(
   rawUrl: string | null | undefined
 ): string {
   if (typeof rawUrl !== 'string') return DEFAULT_API_BASE_URL;
+  if (stripLoneSurrogates(rawUrl) !== rawUrl) return DEFAULT_API_BASE_URL;
   let trimmed = rawUrl.trim();
   while (trimmed.endsWith('/')) {
     trimmed = trimmed.slice(0, -1);
@@ -179,6 +238,29 @@ export function normalizeAllowedApiBaseUrl(
 /** The consent page opened once at install (DOS/Rate#1603). */
 export const ONBOARDING_PAGE_PATH = 'onboarding/onboarding.html';
 
+function isValidRuntimeId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    stripLoneSurrogates(value) === value &&
+    !/[\s\p{Cc}/?#@]/u.test(value)
+  );
+}
+
+function readRuntimeIdFromGlobal(): string | undefined {
+  try {
+    if (typeof globalThis === 'undefined') return undefined;
+    const chromeObj = (
+      globalThis as { chrome?: { runtime?: { id?: unknown } } }
+    ).chrome;
+    const id = chromeObj?.runtime?.id;
+    return isValidRuntimeId(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The install consent page, an extension page in a tab: exactly its URL in
  * this extension, never a content script (whose url is the web page). It may
@@ -192,8 +274,11 @@ export function isOnboardingSender(
     return false;
   }
   const runtimeId =
-    expectedRuntimeId ??
-    (typeof chrome !== 'undefined' ? chrome.runtime?.id : undefined);
+    expectedRuntimeId !== undefined
+      ? isValidRuntimeId(expectedRuntimeId)
+        ? expectedRuntimeId
+        : undefined
+      : readRuntimeIdFromGlobal();
   if (!runtimeId) return false;
   const senderId = ownProp(sender, 'id');
   if (typeof senderId === 'string' && senderId !== runtimeId) return false;
@@ -214,22 +299,36 @@ export function isPrivilegedExtensionSender(
   if (!isPlainRecord(sender)) {
     return false;
   }
+  if (expectedRuntimeId !== undefined && !isValidRuntimeId(expectedRuntimeId)) {
+    return false;
+  }
   const runtimeId =
-    expectedRuntimeId ??
-    (typeof globalThis !== 'undefined' &&
-    typeof (globalThis as { chrome?: { runtime?: { id?: string } } }).chrome
-      ?.runtime?.id === 'string' &&
-    (globalThis as { chrome?: { runtime?: { id?: string } } }).chrome!.runtime!
-      .id!.length > 0
-      ? (globalThis as { chrome?: { runtime?: { id?: string } } }).chrome!
-          .runtime!.id
-      : undefined);
+    expectedRuntimeId !== undefined
+      ? expectedRuntimeId
+      : readRuntimeIdFromGlobal();
 
-  if (ownProp(sender, 'tab') != null) {
+  // Fail closed if inspecting any sender property throws (e.g. throwing getters).
+  let senderTab: unknown;
+  let senderId: unknown;
+  let senderUrl: unknown;
+  try {
+    senderTab = Object.prototype.hasOwnProperty.call(sender, 'tab')
+      ? sender.tab
+      : undefined;
+    senderId = Object.prototype.hasOwnProperty.call(sender, 'id')
+      ? sender.id
+      : undefined;
+    senderUrl = Object.prototype.hasOwnProperty.call(sender, 'url')
+      ? sender.url
+      : undefined;
+  } catch {
     return false;
   }
 
-  const senderId = ownProp(sender, 'id');
+  if (senderTab != null) {
+    return false;
+  }
+
   if (
     runtimeId &&
     typeof senderId === 'string' &&
@@ -239,8 +338,13 @@ export function isPrivilegedExtensionSender(
     return false;
   }
 
-  const senderUrl = ownProp(sender, 'url');
   if (typeof senderUrl === 'string' && senderUrl.length > 0) {
+    if (
+      stripLoneSurrogates(senderUrl) !== senderUrl ||
+      /[\s\p{Cc}]/u.test(senderUrl)
+    ) {
+      return false;
+    }
     if (!senderUrl.startsWith('chrome-extension://')) {
       return false;
     }
@@ -256,18 +360,30 @@ export function isPrivilegedExtensionSender(
 }
 
 function parseDecimalNumber(val: unknown): number {
-  if (typeof val === 'number') return val;
+  if (typeof val === 'number') {
+    return Object.is(val, -0) ? 0 : val;
+  }
   if (typeof val !== 'string') return NaN;
+  if (stripLoneSurrogates(val) !== val) return NaN;
   const cleaned = val.replace(/\p{Cc}+/gu, '').trim();
   if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
     return NaN;
   }
-  return Number(cleaned.replace(',', '.'));
+  const parsed = Number(cleaned.replace(',', '.'));
+  return Object.is(parsed, -0) ? 0 : parsed;
 }
 
 export function roundHalfUpDecimal(value: number, decimals: number): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
-  const d = Math.max(0, Math.min(6, Math.floor(decimals)));
+  if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) {
+    return 0;
+  }
+  const d =
+    typeof decimals === 'number' &&
+    Number.isFinite(decimals) &&
+    !Object.is(decimals, -0) &&
+    decimals > 0
+      ? Math.min(6, Math.floor(decimals))
+      : 0;
   if (d === 0) {
     return (value < 0 ? -Math.round(-value) : Math.round(value)) || 0;
   }
@@ -276,7 +392,7 @@ export function roundHalfUpDecimal(value: number, decimals: number): number {
   const shifted = Number(`${coef}e${Number(exp) + d}`);
   if (!Number.isFinite(shifted) || shifted >= 1e15) return value;
   const rounded = Math.round(shifted);
-  return rounded === 0 ? 0 : sign * Number(`${rounded}e-${d}`);
+  return rounded === 0 ? 0 : sign * Number(`${rounded}e-${d}`) || 0;
 }
 
 export function normalizeFiveStarRating(val: unknown): number | null {
@@ -348,21 +464,36 @@ export function selectFreshestSessionSignal<T extends SessionSignalEntry>(
 ): ExtractedPageProductSignal | null {
   const tabRecord = isPlainRecord(tabEntry) ? tabEntry : null;
   const latestRecord = isPlainRecord(latestEntry) ? latestEntry : null;
-  const tabSignal =
-    (tabRecord
-      ? (ownProp(tabRecord, 'signal') as ExtractedPageProductSignal | undefined)
-      : undefined) ?? null;
-  const latestSignal =
-    (latestRecord
-      ? (ownProp(latestRecord, 'signal') as
-          ExtractedPageProductSignal | undefined)
-      : undefined) ?? null;
+  const rawTabSignal = tabRecord ? ownProp(tabRecord, 'signal') : undefined;
+  const tabSignal = isPlainRecord(rawTabSignal)
+    ? (rawTabSignal as unknown as ExtractedPageProductSignal)
+    : null;
+  const rawLatestSignal = latestRecord
+    ? ownProp(latestRecord, 'signal')
+    : undefined;
+  const latestSignal = isPlainRecord(rawLatestSignal)
+    ? (rawLatestSignal as unknown as ExtractedPageProductSignal)
+    : null;
   if (tabSignal && latestSignal) {
     if (latestRecord && ownProp(latestRecord, 'source') === 'quick_query') {
       const rawTabTs = tabRecord ? ownProp(tabRecord, 'updatedAt') : undefined;
       const rawLatestTs = ownProp(latestRecord, 'updatedAt');
-      const tabTs = typeof rawTabTs === 'number' ? rawTabTs : 0;
-      const latestTs = typeof rawLatestTs === 'number' ? rawLatestTs : 0;
+      const tabTs =
+        typeof rawTabTs === 'number' &&
+        Number.isFinite(rawTabTs) &&
+        !Object.is(rawTabTs, -0) &&
+        rawTabTs >= 0 &&
+        rawTabTs <= Number.MAX_SAFE_INTEGER
+          ? rawTabTs
+          : 0;
+      const latestTs =
+        typeof rawLatestTs === 'number' &&
+        Number.isFinite(rawLatestTs) &&
+        !Object.is(rawLatestTs, -0) &&
+        rawLatestTs >= 0 &&
+        rawLatestTs <= Number.MAX_SAFE_INTEGER
+          ? rawLatestTs
+          : 0;
       return latestTs > tabTs ? latestSignal : tabSignal;
     }
     return tabSignal;
@@ -376,6 +507,8 @@ const RESERVED_EXTERNAL_ID_REGEX =
 
 function sanitizeExternalIdentifier(val: unknown, maxLen = 120): string | null {
   if (typeof val !== 'string') return null;
+  if (!Number.isSafeInteger(maxLen) || maxLen <= 0) return null;
+  if (stripLoneSurrogates(val) !== val) return null;
   const cleaned = val.replace(/\p{Cc}+/gu, '').trim();
   if (
     !cleaned ||
@@ -385,7 +518,8 @@ function sanitizeExternalIdentifier(val: unknown, maxLen = 120): string | null {
     cleaned.startsWith('.') ||
     cleaned.endsWith('.') ||
     cleaned.includes('..') ||
-    RESERVED_EXTERNAL_ID_REGEX.test(cleaned)
+    RESERVED_EXTERNAL_ID_REGEX.test(cleaned) ||
+    UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())
   ) {
     return null;
   }
@@ -404,7 +538,9 @@ function isValidHttpUrlHostname(host: string): boolean {
 
 function sanitizeCanonicalSignalUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return '';
-  const cleaned = rawUrl.replace(/\p{Cc}+/gu, '').trim();
+  const cleaned = stripLoneSurrogates(rawUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
   if (!cleaned || cleaned.length > 2048 || /\s/.test(cleaned)) return '';
   try {
     const parsed = new URL(cleaned);
@@ -436,34 +572,46 @@ export function sanitizeExtensionProductSignal(
   const rawPlatformVal = read('platform');
   const rawPlatform =
     typeof rawPlatformVal === 'string'
-      ? (rawPlatformVal.trim().toLowerCase() as SupportedEcommercePlatform)
+      ? (stripLoneSurrogates(rawPlatformVal)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .toLowerCase() as SupportedEcommercePlatform)
       : 'shopee';
   const validPlatform: SupportedEcommercePlatform =
     ALLOWED_EXTENSION_PLATFORMS.has(rawPlatform) ? rawPlatform : 'shopee';
 
   const rawPrice = read('price');
-  const validPrice =
+  const roundedPrice =
     typeof rawPrice === 'number' &&
     Number.isFinite(rawPrice) &&
+    !Object.is(rawPrice, -0) &&
     rawPrice > 0 &&
     rawPrice <= MAX_VALID_EXTENSION_VND_PRICE
       ? Math.round(rawPrice)
       : null;
+  const validPrice =
+    roundedPrice !== null && roundedPrice > 0 ? roundedPrice : null;
 
   const rawOriginalPrice = read('originalPrice');
-  const validOriginalPrice =
+  const roundedOriginalPrice =
     typeof rawOriginalPrice === 'number' &&
     Number.isFinite(rawOriginalPrice) &&
+    !Object.is(rawOriginalPrice, -0) &&
     rawOriginalPrice > 0 &&
     rawOriginalPrice <= MAX_VALID_EXTENSION_VND_PRICE &&
     (validPrice === null || rawOriginalPrice >= validPrice)
       ? Math.round(rawOriginalPrice)
+      : null;
+  const validOriginalPrice =
+    roundedOriginalPrice !== null && roundedOriginalPrice > 0
+      ? roundedOriginalPrice
       : null;
 
   const rawRatingStar = read('ratingStar');
   const validRatingStar =
     typeof rawRatingStar === 'number' &&
     Number.isFinite(rawRatingStar) &&
+    !Object.is(rawRatingStar, -0) &&
     rawRatingStar >= 0 &&
     rawRatingStar <= 5
       ? Number(rawRatingStar.toFixed(2))
@@ -473,6 +621,7 @@ export function sanitizeExtensionProductSignal(
   const validRatingCount =
     typeof rawRatingCount === 'number' &&
     Number.isFinite(rawRatingCount) &&
+    !Object.is(rawRatingCount, -0) &&
     rawRatingCount >= 0 &&
     rawRatingCount <= 100_000_000
       ? Math.round(rawRatingCount)
@@ -517,7 +666,8 @@ export function sanitizeExtensionProductSignal(
   const validStockQty =
     ['in_stock', 'low_stock', 'out_of_stock'].includes(validStockState) &&
     typeof rawStockQty === 'number' &&
-    Number.isInteger(rawStockQty) &&
+    Number.isSafeInteger(rawStockQty) &&
+    !Object.is(rawStockQty, -0) &&
     rawStockQty >= 0 &&
     rawStockQty <= 1_000_000
       ? rawStockQty
@@ -591,11 +741,12 @@ export function buildLookupParams(
   mode: 'pill' | 'full'
 ): URLSearchParams {
   const signal = sanitizeExtensionProductSignal(rawSignal);
+  const safeMode = mode === 'pill' || mode === 'full' ? mode : 'pill';
   const params = new URLSearchParams();
   params.set('platform', signal.platform);
   params.set('url', signal.canonicalUrl);
   params.set('title', signal.title);
-  params.set('mode', mode);
+  params.set('mode', safeMode);
   if (signal.externalItemId) params.set('externalId', signal.externalItemId);
   if (signal.externalShopId) params.set('shopId', signal.externalShopId);
   if (signal.selectedVariant) {
@@ -620,6 +771,27 @@ export function buildExtensionObservationV1(
   observedAt: Date,
   extensionVersion: string
 ): ExtensionObservationV1 | null {
+  let observedAtMs: number;
+  let observedAtIso: string;
+  try {
+    if (!(observedAt instanceof Date)) return null;
+    observedAtMs = observedAt.getTime();
+    if (!Number.isFinite(observedAtMs)) return null;
+    observedAtIso = observedAt.toISOString();
+  } catch {
+    return null;
+  }
+  const safeVersion =
+    typeof extensionVersion === 'string'
+      ? sliceCodePoints(
+          stripLoneSurrogates(extensionVersion)
+            .replace(/\p{Cc}+/gu, '')
+            .trim(),
+          64
+        )
+      : '';
+  if (!safeVersion) return null;
+
   const signal = sanitizeExtensionProductSignal(rawSignal);
   const parsed = parseExtensionObservationV1(
     {
@@ -638,65 +810,107 @@ export function buildExtensionObservationV1(
       list_price_vnd: signal.originalPrice,
       stock_state: signal.stockState ?? 'unknown',
       stock_qty: signal.stockQty ?? null,
-      observed_at: observedAt.toISOString(),
+      observed_at: observedAtIso,
       extractor: {
         source: signal.extractorSource ?? 'dom',
-        extension_version: extensionVersion,
+        extension_version: safeVersion,
       },
     },
-    observedAt.getTime()
+    observedAtMs
   );
   return parsed.ok ? parsed.value : null;
+}
+
+function escapeHrefAttribute(href: string): string {
+  return href
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveSafeFallbackHref(fallbackUrl: unknown): string {
+  if (fallbackUrl === DEFAULT_API_BASE_URL) return DEFAULT_API_BASE_URL;
+  if (typeof fallbackUrl !== 'string') return DEFAULT_API_BASE_URL;
+  if (stripLoneSurrogates(fallbackUrl) !== fallbackUrl) {
+    return DEFAULT_API_BASE_URL;
+  }
+  const trimmed = fallbackUrl.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\s\p{Cc}]/u.test(trimmed)) {
+    return DEFAULT_API_BASE_URL;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password ||
+      !isValidHttpUrlHostname(parsed.hostname)
+    ) {
+      return DEFAULT_API_BASE_URL;
+    }
+    return escapeHrefAttribute(trimmed);
+  } catch {
+    return DEFAULT_API_BASE_URL;
+  }
 }
 
 export function escapeSafeExternalHref(
   rawUrl: string | null | undefined,
   fallbackUrl = 'https://rate.vn'
 ): string {
-  if (typeof rawUrl !== 'string') return fallbackUrl;
-  const trimmed = rawUrl.replace(/\p{Cc}+/gu, '').trim();
-  if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed))
-    return fallbackUrl;
+  const safeFallback = resolveSafeFallbackHref(fallbackUrl);
+  if (typeof rawUrl !== 'string') return safeFallback;
+  const trimmed = stripLoneSurrogates(rawUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) {
+    return safeFallback;
+  }
   try {
     const parsed = new URL(trimmed, 'https://rate.vn');
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return fallbackUrl;
+      return safeFallback;
     }
     if (parsed.username || parsed.password) {
-      return fallbackUrl;
+      return safeFallback;
     }
     if (!isValidHttpUrlHostname(parsed.hostname)) {
-      return fallbackUrl;
+      return safeFallback;
     }
-    return parsed.href
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return escapeHrefAttribute(parsed.href);
   } catch {
-    return fallbackUrl;
+    return safeFallback;
   }
 }
 
 const CZECH_NBSP = '\u00A0';
 
+function readPrimaryExtensionLocale(locale: unknown): string {
+  if (typeof locale !== 'string') return '';
+  return (
+    sliceCodePoints(
+      stripLoneSurrogates(locale)
+        .replace(/\p{Cc}+/gu, '')
+        .trim(),
+      32
+    )
+      .toLowerCase()
+      .split(/[-_]/)[0] ?? ''
+  );
+}
+
 function isCzechExtensionLocale(locale: unknown): boolean {
-  if (typeof locale !== 'string') return false;
-  const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
-  return primary === 'cs';
+  return readPrimaryExtensionLocale(locale) === 'cs';
 }
 
 function isEnglishExtensionLocale(locale: unknown): boolean {
-  if (typeof locale !== 'string') return false;
-  const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
-  return primary === 'en';
+  return readPrimaryExtensionLocale(locale) === 'en';
 }
 
 function isVietnameseExtensionLocale(locale: unknown): boolean {
-  if (typeof locale !== 'string') return false;
-  const primary = locale.trim().slice(0, 32).toLowerCase().split(/[-_]/)[0];
-  return primary === 'vi';
+  return readPrimaryExtensionLocale(locale) === 'vi';
 }
 
 /** Vietnamese writes the decimal sign as a comma: `4,8`, `17,6%` (DOS/Rate#2425). */
@@ -707,7 +921,10 @@ function formatVietnameseDecimalString(fixedAscii: string): string {
 }
 
 export function groupCzechIntegerString(intStr: string): string {
-  if (!/^-?\d+$/.test(intStr)) return intStr;
+  if (typeof intStr !== 'string') return '';
+  if (!/^-?\d+$/.test(intStr)) {
+    return stripLoneSurrogates(intStr).replace(/\p{Cc}+/gu, '');
+  }
   const negative = intStr.startsWith('-');
   const digits = negative ? intStr.slice(1) : intStr;
   if (digits.length <= 3) return intStr;
@@ -730,7 +947,11 @@ function formatCzechDecimalString(fixedAscii: string): string {
 export function normalizeExtensionPriceCurrency(
   currency?: string | null
 ): ExtensionPriceCurrency {
-  return typeof currency === 'string' && currency.trim().toUpperCase() === 'PCT'
+  return typeof currency === 'string' &&
+    stripLoneSurrogates(currency)
+      .replace(/\p{Cc}+/gu, '')
+      .trim()
+      .toUpperCase() === 'PCT'
     ? 'PCT'
     : 'VND';
 }
@@ -755,9 +976,11 @@ export function resolveLookupPriceCurrency(
   const rawMatchedOffer = ownProp(lookup, 'matchedOffer');
   const rawAllOffers = ownProp(lookup, 'allOffers');
   const rawTopCheaperOffers = ownProp(lookup, 'topCheaperOffers');
-  const firstAllOffer = Array.isArray(rawAllOffers) ? rawAllOffers[0] : null;
-  const firstCheaperOffer = Array.isArray(rawTopCheaperOffers)
-    ? rawTopCheaperOffers[0]
+  const firstAllOffer = safeIsArray(rawAllOffers)
+    ? safeReadArrayItem(rawAllOffers, 0)
+    : null;
+  const firstCheaperOffer = safeIsArray(rawTopCheaperOffers)
+    ? safeReadArrayItem(rawTopCheaperOffers, 0)
     : null;
   const explicitCandidates = [
     ownProp(lookup, 'currency'),
@@ -775,12 +998,23 @@ export function resolveLookupPriceCurrency(
       : undefined,
   ];
   for (const raw of explicitCandidates) {
-    if (typeof raw === 'string' && raw.trim()) {
+    if (
+      typeof raw === 'string' &&
+      stripLoneSurrogates(raw)
+        .replace(/\p{Cc}+/gu, '')
+        .trim()
+    ) {
       return normalizeExtensionPriceCurrency(raw);
     }
   }
   const rawCat = ownProp(lookup, 'categorySlug');
-  const cat = typeof rawCat === 'string' ? rawCat.trim().toLowerCase() : '';
+  const cat =
+    typeof rawCat === 'string'
+      ? stripLoneSurrogates(rawCat)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+          .toLowerCase()
+      : '';
   return cat === 'bank-savings' ? 'PCT' : 'VND';
 }
 
@@ -788,7 +1022,12 @@ export function isValidExtensionPrice(
   val: unknown,
   currency?: string | null
 ): val is number {
-  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+  if (
+    typeof val !== 'number' ||
+    !Number.isFinite(val) ||
+    Object.is(val, -0) ||
+    val <= 0
+  ) {
     return false;
   }
   if (normalizeExtensionPriceCurrency(currency) === 'PCT') {
@@ -810,7 +1049,9 @@ export function formatSafeExtensionPrice(
     ? ownProp(safeOpts, 'fallbackText')
     : undefined;
   const fallbackText =
-    typeof rawFallbackText === 'string' ? rawFallbackText : t('notAvailable');
+    typeof rawFallbackText === 'string'
+      ? stripLoneSurrogates(rawFallbackText).replace(/\p{Cc}+/gu, '')
+      : t('notAvailable');
   const rawCurrency = safeOpts ? ownProp(safeOpts, 'currency') : undefined;
   const currency =
     typeof rawCurrency === 'string' || rawCurrency === null
@@ -840,17 +1081,22 @@ export function formatSafeExtensionVnd(
   fallbackText = t('notAvailable'),
   locale?: string
 ): string {
+  const safeFallback =
+    typeof fallbackText === 'string'
+      ? stripLoneSurrogates(fallbackText).replace(/\p{Cc}+/gu, '')
+      : t('notAvailable');
   if (
     typeof val !== 'number' ||
     !Number.isFinite(val) ||
+    Object.is(val, -0) ||
     val <= 0 ||
     val > MAX_VALID_EXTENSION_VND_PRICE
   ) {
-    return fallbackText;
+    return safeFallback;
   }
   const rounded = Math.round(val);
   if (rounded <= 0) {
-    return fallbackText;
+    return safeFallback;
   }
   if (isCzechExtensionLocale(locale)) {
     return `${groupCzechIntegerString(String(rounded))}${CZECH_NBSP}₫`;
@@ -865,12 +1111,20 @@ export function resolveSafeApiRelativeUrl(
   fallbackPath = '/'
 ): string {
   const safeBase = normalizeAllowedApiBaseUrl(apiBaseUrl);
+  const cleanedFallbackPath =
+    typeof fallbackPath === 'string'
+      ? stripLoneSurrogates(fallbackPath)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()
+      : '';
   const safeFallbackPath =
-    typeof fallbackPath === 'string' &&
-    fallbackPath.startsWith('/') &&
-    !fallbackPath.startsWith('//') &&
-    !fallbackPath.startsWith('/\\')
-      ? fallbackPath
+    cleanedFallbackPath.length > 0 &&
+    cleanedFallbackPath.length <= 2048 &&
+    !/\s/.test(cleanedFallbackPath) &&
+    cleanedFallbackPath.startsWith('/') &&
+    !cleanedFallbackPath.startsWith('//') &&
+    !cleanedFallbackPath.startsWith('/\\')
+      ? cleanedFallbackPath
       : '/';
   const fallbackHref = escapeSafeExternalHref(
     `${safeBase}${safeFallbackPath}`,
@@ -878,8 +1132,12 @@ export function resolveSafeApiRelativeUrl(
   );
 
   if (typeof pathOrUrl !== 'string') return fallbackHref;
-  const trimmed = pathOrUrl.trim();
-  if (!trimmed) return fallbackHref;
+  const trimmed = stripLoneSurrogates(pathOrUrl)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) {
+    return fallbackHref;
+  }
 
   try {
     if (trimmed.startsWith('/')) {
@@ -927,16 +1185,24 @@ export function formatSafeNumber(
     typeof optFallback === 'number'
       ? optFallback
       : typeof optFallback === 'string' && optFallback.trim() !== ''
-        ? Number(optFallback)
+        ? parseDecimalNumber(optFallback)
         : 0;
-  const fallback = Number.isFinite(rawFallback) ? rawFallback : 0;
+  const fallback = Number.isFinite(rawFallback)
+    ? Object.is(rawFallback, -0)
+      ? 0
+      : rawFallback
+    : 0;
   const num =
     typeof val === 'number'
       ? val
       : typeof val === 'string' && val.trim() !== ''
-        ? Number(val)
+        ? parseDecimalNumber(val)
         : NaN;
-  const resolved = Number.isFinite(num) ? num : fallback;
+  const resolved = Number.isFinite(num)
+    ? Object.is(num, -0)
+      ? 0
+      : num
+    : fallback;
   const optMin = safeOpts ? ownProp(safeOpts, 'min') : undefined;
   const min =
     typeof optMin === 'number' && Number.isFinite(optMin) ? optMin : -Infinity;
@@ -945,11 +1211,13 @@ export function formatSafeNumber(
     typeof optMax === 'number' && Number.isFinite(optMax) ? optMax : Infinity;
   const low = Math.min(min, max);
   const high = Math.max(min, max);
-  const clamped = Math.min(high, Math.max(low, resolved));
+  const rawClamped = Math.min(high, Math.max(low, resolved));
+  const clamped = Object.is(rawClamped, -0) ? 0 : rawClamped;
   const optDecimals = safeOpts ? ownProp(safeOpts, 'decimals') : undefined;
   if (
     typeof optDecimals === 'number' &&
     Number.isFinite(optDecimals) &&
+    !Object.is(optDecimals, -0) &&
     optDecimals >= 0
   ) {
     const decimals = Math.min(6, Math.floor(optDecimals));
@@ -988,7 +1256,10 @@ export function sanitizeVerdictClassSuffix(
   verdict: string | null | undefined
 ): string {
   if (typeof verdict !== 'string') return 'insufficient_data';
-  const cleaned = verdict.trim().toLowerCase();
+  const cleaned = stripLoneSurrogates(verdict)
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toLowerCase();
   return ALLOWED_VERDICT_CLASS_SUFFIXES.has(cleaned)
     ? cleaned
     : 'insufficient_data';
@@ -999,13 +1270,33 @@ export const MAX_SPARKLINE_POINTS = 365;
 export function filterValidSparklinePrices(
   points: ReadonlyArray<{ price: number }> | null | undefined
 ): number[] {
-  if (!Array.isArray(points)) return [];
-  const valid = points
-    .filter((p) => isPlainRecord(p) && typeof ownProp(p, 'price') !== 'boolean')
-    .map((p) => Number(ownProp(p as Record<string, unknown>, 'price')))
-    .filter(
-      (p) => Number.isFinite(p) && p > 0 && p <= MAX_VALID_EXTENSION_VND_PRICE
-    );
+  if (!safeIsArray(points)) return [];
+  let len = 0;
+  try {
+    len = points.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(len) || len <= 0) return [];
+  const valid: number[] = [];
+  for (let i = 0; i < len; i++) {
+    const item = safeReadArrayItem(points, i);
+    if (!isPlainRecord(item)) continue;
+    const rawPrice = ownProp(item, 'price');
+    if (typeof rawPrice !== 'number' && typeof rawPrice !== 'string') {
+      continue;
+    }
+    const num =
+      typeof rawPrice === 'number' ? rawPrice : parseDecimalNumber(rawPrice);
+    if (
+      Number.isFinite(num) &&
+      !Object.is(num, -0) &&
+      num > 0 &&
+      num <= MAX_VALID_EXTENSION_VND_PRICE
+    ) {
+      valid.push(num);
+    }
+  }
   return valid.length > MAX_SPARKLINE_POINTS
     ? valid.slice(-MAX_SPARKLINE_POINTS)
     : valid;
@@ -1087,17 +1378,18 @@ export function buildCrowdIngestPayload(
 ): Record<keyof typeof CROWD_INGEST_FIELD_LABELS, unknown> & {
   userConsentOptIn: true;
 } {
+  const safe = sanitizeExtensionProductSignal(signal);
   return {
-    platform: signal.platform,
-    externalItemId: signal.externalItemId,
-    externalShopId: signal.externalShopId,
-    url: signal.canonicalUrl,
-    title: signal.title,
-    selectedVariant: signal.selectedVariant,
-    price: signal.price,
-    originalPrice: signal.originalPrice,
-    ratingStar: signal.ratingStar,
-    ratingCount: signal.ratingCount,
+    platform: safe.platform,
+    externalItemId: safe.externalItemId,
+    externalShopId: safe.externalShopId,
+    url: safe.canonicalUrl,
+    title: safe.title,
+    selectedVariant: safe.selectedVariant,
+    price: safe.price,
+    originalPrice: safe.originalPrice,
+    ratingStar: safe.ratingStar,
+    ratingCount: safe.ratingCount,
     userConsentOptIn: true,
   };
 }
@@ -1113,11 +1405,19 @@ export function parseLookupJsonPayload(
   if (!isPlainRecord(raw)) {
     return { ok: false };
   }
-  const ok = ownProp(raw, 'ok');
+  let ok: unknown;
+  let data: unknown;
+  try {
+    ok = Object.prototype.hasOwnProperty.call(raw, 'ok') ? raw.ok : undefined;
+    data = Object.prototype.hasOwnProperty.call(raw, 'data')
+      ? raw.data
+      : undefined;
+  } catch {
+    return { ok: false };
+  }
   if (ok === false) {
     return { ok: false };
   }
-  const data = ownProp(raw, 'data');
   if (data === undefined || data === null) {
     return { ok: true, data: null };
   }
