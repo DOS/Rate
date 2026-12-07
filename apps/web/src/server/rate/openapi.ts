@@ -455,30 +455,92 @@ export interface RateOpenApiDocument {
   };
 }
 
+const DEFAULT_OPENAPI_ORIGIN = 'https://rate.vn';
+const MAX_RAW_OPENAPI_ORIGIN_LENGTH = 512;
+const MAX_TRIMMED_OPENAPI_ORIGIN_LENGTH = 256;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function ownRecordProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
 export function normalizeOpenApiServerOrigin(
   rawBaseUrl?: string | null
 ): string {
-  if (typeof rawBaseUrl !== 'string') return 'https://rate.vn';
+  if (typeof rawBaseUrl !== 'string') return DEFAULT_OPENAPI_ORIGIN;
+  if (
+    rawBaseUrl.length > MAX_RAW_OPENAPI_ORIGIN_LENGTH ||
+    /\p{Cc}/u.test(rawBaseUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawBaseUrl)
+  ) {
+    return DEFAULT_OPENAPI_ORIGIN;
+  }
   const trimmed = rawBaseUrl.trim();
-  if (!trimmed || trimmed.length > 256 || /[\s\p{Cc}]/u.test(trimmed)) {
-    return 'https://rate.vn';
+  if (
+    !trimmed ||
+    trimmed.length > MAX_TRIMMED_OPENAPI_ORIGIN_LENGTH ||
+    /[\s\p{Cc}]/u.test(trimmed)
+  ) {
+    return DEFAULT_OPENAPI_ORIGIN;
+  }
+  const schemeSep = trimmed.indexOf('://');
+  if (schemeSep <= 0) {
+    return DEFAULT_OPENAPI_ORIGIN;
+  }
+  const afterScheme = trimmed.slice(schemeSep + 3);
+  const pathStart = afterScheme.search(/[/?#]/);
+  const authority =
+    pathStart >= 0 ? afterScheme.slice(0, pathStart) : afterScheme;
+  if (!authority || authority.includes('@')) {
+    return DEFAULT_OPENAPI_ORIGIN;
   }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return 'https://rate.vn';
+      return DEFAULT_OPENAPI_ORIGIN;
     }
     if (parsed.username || parsed.password) {
-      return 'https://rate.vn';
+      return DEFAULT_OPENAPI_ORIGIN;
     }
     const host = parsed.hostname.toLowerCase();
     if (
       !host ||
       host.startsWith('.') ||
       host.endsWith('.') ||
-      host.includes('..')
+      host.includes('..') ||
+      /[\s\p{Cc}]/u.test(host) ||
+      HAS_LONE_SURROGATE_RE.test(host)
     ) {
-      return 'https://rate.vn';
+      return DEFAULT_OPENAPI_ORIGIN;
     }
     const isLoopback =
       host === 'localhost' ||
@@ -491,7 +553,7 @@ export function normalizeOpenApiServerOrigin(
       parsed.port !== '80' &&
       parsed.port !== '443'
     ) {
-      return 'https://rate.vn';
+      return DEFAULT_OPENAPI_ORIGIN;
     }
     if (
       !isLoopback &&
@@ -502,14 +564,20 @@ export function normalizeOpenApiServerOrigin(
         host.endsWith('.internal') ||
         /^\d+(?:\.\d+){3}$/.test(host))
     ) {
-      return 'https://rate.vn';
+      return DEFAULT_OPENAPI_ORIGIN;
     }
-    if (!parsed.origin || parsed.origin === 'null') {
-      return 'https://rate.vn';
+    const normalizedOrigin = stripTrailingSlashes(parsed.origin);
+    if (
+      !normalizedOrigin ||
+      normalizedOrigin === 'null' ||
+      /[\s\p{Cc}]/u.test(normalizedOrigin) ||
+      HAS_LONE_SURROGATE_RE.test(normalizedOrigin)
+    ) {
+      return DEFAULT_OPENAPI_ORIGIN;
     }
-    return parsed.origin;
+    return normalizedOrigin;
   } catch {
-    return 'https://rate.vn';
+    return DEFAULT_OPENAPI_ORIGIN;
   }
 }
 
@@ -5193,20 +5261,35 @@ export function buildRateOpenApiSpec(
 
 type JsonObject = Record<string, unknown>;
 
-const responseSchema = (op: OpenApiOperation | undefined): JsonObject | null =>
-  (op?.responses['200']?.content?.['application/json']?.schema as
-    JsonObject | undefined) ?? null;
-
-const propertiesOf = (schema: JsonObject | null): JsonObject | null =>
-  schema && typeof schema.properties === 'object' && schema.properties
-    ? (schema.properties as JsonObject)
+const responseSchema = (
+  op: OpenApiOperation | undefined
+): JsonObject | null => {
+  const responses = ownRecordProp(op, 'responses');
+  const ok = ownRecordProp(responses, '200');
+  const content = ownRecordProp(ok, 'content');
+  const json = ownRecordProp(content, 'application/json');
+  const schema = ownRecordProp(json, 'schema');
+  return typeof schema === 'object' && schema !== null
+    ? (schema as JsonObject)
     : null;
+};
+
+const propertiesOf = (schema: JsonObject | null): JsonObject | null => {
+  const props = ownRecordProp(schema, 'properties');
+  return typeof props === 'object' && props !== null
+    ? (props as JsonObject)
+    : null;
+};
 
 /** Adds the Item model's API v1 surface to the document (design doc 5.2). */
 function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
-  const list = spec.paths['/api/v1/rate/products']?.get;
+  const listPath = ownRecordProp(spec.paths, '/api/v1/rate/products');
+  const list = ownRecordProp(listPath, 'get') as OpenApiOperation | undefined;
   if (list) {
-    const params = list.parameters ?? [];
+    const existingParams = ownRecordProp(list, 'parameters');
+    const params = Array.isArray(existingParams)
+      ? [...(existingParams as OpenApiParameter[])]
+      : [];
     const at = params.findIndex((p) => p.name === 'sort');
     params.splice(at < 0 ? params.length : at, 0, {
       name: 'group',
@@ -5215,22 +5298,38 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         'Set to `item` to list Items (one row per product line, with its size variants) instead of variants. Takes `category`, `brands`, `q`, `minPrice`, `maxPrice` (on the Item "from" price) and the price, merchant and newest sorts; spec filters and `rating_desc` answer 400. The default stays `variant`.',
       schema: { type: 'string', enum: ['variant', 'item'], default: 'variant' },
     });
-    list.parameters = params;
-    const ok = list.responses['200'];
+    setOwnProperty(list, 'parameters', params);
+    const ok = ownRecordProp(list.responses, '200') as
+      | OpenApiResponse
+      | undefined;
     if (ok) {
-      ok.description = `${ok.description} With \`group=item\`: \`group\` is \`item\` and \`data\` holds \`RateItem\` rows, each with \`variants\` (\`RateItemVariant[]\`).`;
+      setOwnProperty(
+        ok,
+        'description',
+        `${ok.description} With \`group=item\`: \`group\` is \`item\` and \`data\` holds \`RateItem\` rows, each with \`variants\` (\`RateItemVariant[]\`).`
+      );
     }
   }
 
-  const detail = spec.paths['/api/v1/rate/products/{slug}']?.get;
+  const detailPath = ownRecordProp(spec.paths, '/api/v1/rate/products/{slug}');
+  const detail = ownRecordProp(detailPath, 'get') as
+    | OpenApiOperation
+    | undefined;
   if (detail) {
-    const slug = detail.parameters?.find((p) => p.name === 'slug');
+    const existingDetailParams = ownRecordProp(detail, 'parameters');
+    const detailParams = Array.isArray(existingDetailParams)
+      ? [...(existingDetailParams as OpenApiParameter[])]
+      : [];
+    const slug = detailParams.find((p) => p.name === 'slug');
     if (slug) {
-      slug.description =
-        'Product slug (e.g. apple-iphone-16-128gb) or Item slug (e.g. apple-iphone-16).';
+      setOwnProperty(
+        slug,
+        'description',
+        'Product slug (e.g. apple-iphone-16-128gb) or Item slug (e.g. apple-iphone-16).'
+      );
     }
-    detail.parameters = [
-      ...(detail.parameters ?? []),
+    setOwnProperty(detail, 'parameters', [
+      ...detailParams,
       {
         name: 'v',
         in: 'query',
@@ -5238,43 +5337,61 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
           'The variant key to answer with (e.g. `256gb`). Without it, an old variant slug answers its own size and an Item slug its default variant.',
         schema: { type: 'string' },
       },
-    ];
+    ]);
+    const detailDataSchema = ownRecordProp(
+      propertiesOf(responseSchema(detail)),
+      'data'
+    );
     const data = propertiesOf(
-      (propertiesOf(responseSchema(detail))?.data as JsonObject) ?? null
+      typeof detailDataSchema === 'object' && detailDataSchema !== null
+        ? (detailDataSchema as JsonObject)
+        : null
     );
     if (data) {
-      const product = data.product as JsonObject | undefined;
+      const product = ownRecordProp(data, 'product') as JsonObject | undefined;
       if (product) {
-        product.description =
-          "The selected variant (`?v=`, the slug's own size, else the Item's default).";
+        setOwnProperty(
+          product,
+          'description',
+          "The selected variant (`?v=`, the slug's own size, else the Item's default)."
+        );
       }
-      data.item = { $ref: '#/components/schemas/RateItem' };
-      data.variants = {
+      setOwnProperty(data, 'item', { $ref: '#/components/schemas/RateItem' });
+      setOwnProperty(data, 'variants', {
         type: 'array',
         description: 'Every published size of the Item.',
         items: { $ref: '#/components/schemas/RateItemVariant' },
-      };
-      data.selected_variant = {
+      });
+      setOwnProperty(data, 'selected_variant', {
         type: 'string',
         description: 'The variant key `product` is.',
-      };
-      data.unknown_variant_offers = {
+      });
+      setOwnProperty(data, 'unknown_variant_offers', {
         type: 'array',
         description:
           'Offers of the Item whose listing states no size, in the same shape as `offers`. They never feed a variant price.',
         items: { $ref: '#/components/schemas/MerchantOffer' },
-      };
+      });
     }
   }
 
-  const reviews = spec.paths['/api/v1/rate/reviews']?.get;
+  const reviewsPath = ownRecordProp(spec.paths, '/api/v1/rate/reviews');
+  const reviews = ownRecordProp(reviewsPath, 'get') as
+    | OpenApiOperation
+    | undefined;
   if (reviews) {
-    const slug = reviews.parameters?.find((p) => p.name === 'slug');
+    const existingReviewsParams = ownRecordProp(reviews, 'parameters');
+    const params = Array.isArray(existingReviewsParams)
+      ? [...(existingReviewsParams as OpenApiParameter[])]
+      : [];
+    const slug = params.find((p) => p.name === 'slug');
     if (slug) {
-      slug.description =
-        'Master product slug (e.g. apple-iphone-16-128gb) or Item slug (e.g. apple-iphone-16).';
+      setOwnProperty(
+        slug,
+        'description',
+        'Master product slug (e.g. apple-iphone-16-128gb) or Item slug (e.g. apple-iphone-16).'
+      );
     }
-    const params = [...(reviews.parameters ?? [])];
     const slugAt = params.findIndex((p) => p.name === 'slug');
     params.splice(slugAt < 0 ? params.length : slugAt + 1, 0, {
       name: 'v',
@@ -5284,24 +5401,35 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         'Optional variant size slug (`variant_key`, e.g. `256gb`) when resolving `slug`. Without it, an old variant slug answers its own size and an Item slug answers its default variant. Ignored when `masterProductId` is provided.',
       schema: { type: 'string' },
     });
-    reviews.parameters = params;
+    setOwnProperty(reviews, 'parameters', params);
   }
 
-  const lookup = spec.paths['/api/v1/rate/extension/lookup']?.get;
+  const lookupPath = ownRecordProp(spec.paths, '/api/v1/rate/extension/lookup');
+  const lookup = ownRecordProp(lookupPath, 'get') as
+    | OpenApiOperation
+    | undefined;
   // The lookup fields sit under `data`, as the route answers them.
+  const lookupDataSchema = ownRecordProp(
+    propertiesOf(responseSchema(lookup)),
+    'data'
+  );
   const lookupProps = propertiesOf(
-    (propertiesOf(responseSchema(lookup))?.data as JsonObject) ?? null
+    typeof lookupDataSchema === 'object' && lookupDataSchema !== null
+      ? (lookupDataSchema as JsonObject)
+      : null
   );
   if (lookupProps) {
-    lookupProps.item = { $ref: '#/components/schemas/RateItem' };
-    lookupProps.selectedVariant = {
+    setOwnProperty(lookupProps, 'item', {
+      $ref: '#/components/schemas/RateItem',
+    });
+    setOwnProperty(lookupProps, 'selectedVariant', {
       type: ['string', 'null'],
       description:
         "The variant key of the size the listing or page states, or of the Item's only variant; null when it is not known (`matchStatus` is then `ambiguous_variant` when the Item has several sizes). `variantCandidates` lists the Item's sized variants, empty for a category without storage.",
-    };
+    });
   }
 
-  spec.components.schemas.ItemSizePanelData = {
+  setOwnProperty(spec.components.schemas, 'ItemSizePanelData', {
     type: 'object',
     description:
       'On-demand variant size panel payload returned by GET /api/v1/rate/item-size/{slug}.',
@@ -5352,8 +5480,8 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       saleState: { $ref: '#/components/schemas/ProductSaleState' },
       saleStateKey: { type: ['string', 'null'] },
     },
-  };
-  spec.components.schemas.ExtensionObservationV1 = {
+  });
+  setOwnProperty(spec.components.schemas, 'ExtensionObservationV1', {
     type: 'object',
     additionalProperties: false,
     description:
@@ -5451,8 +5579,8 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         },
       },
     },
-  };
-  spec.components.schemas.RateItem = {
+  });
+  setOwnProperty(spec.components.schemas, 'RateItem', {
     type: 'object',
     description:
       'A product line across its sizes. Prices are "from" prices over its published variants; counts include listings with no stated size.',
@@ -5472,8 +5600,8 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       listing_count: { type: 'integer' },
       unknown_variant_listing_count: { type: 'integer' },
     },
-  };
-  spec.components.schemas.RateItemVariant = {
+  });
+  setOwnProperty(spec.components.schemas, 'RateItemVariant', {
     type: 'object',
     description: 'One size of an Item.',
     properties: {
@@ -5487,8 +5615,8 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       max_price: { type: 'number' },
       merchant_count: { type: 'integer' },
     },
-  };
-  spec.components.schemas.ChainBranchSummary = {
+  });
+  setOwnProperty(spec.components.schemas, 'ChainBranchSummary', {
     type: 'object',
     description:
       'Published Place branch summary linked via `part_of_chain` to a `chains` or `banks` Item.',
@@ -5547,8 +5675,8 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       phone: { type: ['string', 'null'] },
       star_rating: { type: ['number', 'null'], minimum: 0, maximum: 5 },
     },
-  };
-  spec.components.schemas.ChainBranchesPayload = {
+  });
+  setOwnProperty(spec.components.schemas, 'ChainBranchesPayload', {
     type: 'object',
     description:
       'Paginated chain or bank branch directory payload returned under `data` by GET /api/v1/rate/chains/{slug}/branches.',
@@ -5594,6 +5722,6 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         items: { $ref: '#/components/schemas/ChainBranchSummary' },
       },
     },
-  };
+  });
   return spec;
 }

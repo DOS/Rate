@@ -1,3 +1,4 @@
+import 'server-only';
 import { NextResponse } from 'next/server';
 import {
   combineChunks,
@@ -38,65 +39,389 @@ export interface RejectedRateRequest {
 }
 
 const MAX_BEARER_TOKEN_LENGTH = 4096;
+const MAX_AUTH_HEADER_LENGTH = 8192;
+const MAX_COOKIE_HEADER_LENGTH = 65_536;
+const MAX_COOKIE_RECORDS = 256;
+const MAX_ACTION_LABEL_LENGTH = 120;
+const MAX_ENV_VALUE_LENGTH = 4096;
+const MAX_HEADER_VALUE_LENGTH = 2048;
+const MAX_URL_LENGTH = 8192;
+const MAX_USER_ID_LENGTH = 256;
+const MAX_RPC_CODE_LENGTH = 64;
+const MAX_LOG_MESSAGE_LENGTH = 1024;
+const MAX_PROTO_DEPTH = 32;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'toLocaleString',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+]);
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+type HeaderGetter = (name: string) => unknown;
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function hasLoneSurrogate(value: string): boolean {
+  return HAS_LONE_SURROGATE_RE.test(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isObjectLike(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !safeIsArray(value);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isObjectLike(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (!isObjectLike(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(
+  target: T,
+  key: PropertyKey,
+  value: unknown
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0
+      ? len
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachOwnArrayItem(
+  raw: unknown,
+  visitor: (item: unknown) => boolean | void
+): void {
+  if (!safeIsArray(raw)) return;
+  const length = safeArrayLength(raw);
+  if (length === 0) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    let item: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+      item = raw[Number(key)];
+    } catch {
+      continue;
+    }
+    if (visitor(item) === false) break;
+  }
+}
+
+function resolveObjectProp(obj: unknown, propName: string): unknown {
+  if (!isObjectLike(obj) || isUnsafeObjectKey(propName)) {
+    return undefined;
+  }
+  try {
+    let cur: object | null = obj;
+    for (
+      let depth = 0;
+      cur && cur !== Object.prototype && depth < MAX_PROTO_DEPTH;
+      depth += 1
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(cur, propName);
+      if (desc) {
+        if (Object.prototype.hasOwnProperty.call(desc, 'value')) {
+          return desc.value;
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(desc, 'get') &&
+          typeof desc.get === 'function'
+        ) {
+          // Read through the receiver so Proxy-wrapped Request/Headers keep their
+          // native target binding via the Proxy `get` trap.
+          return Reflect.get(obj, propName, obj);
+        }
+        return undefined;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (!isObjectLike(obj) || isUnsafeObjectKey(methodName)) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    for (
+      let depth = 0;
+      cur && cur !== Object.prototype && depth < MAX_PROTO_DEPTH;
+      depth += 1
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+      if (desc) {
+        if (
+          Object.prototype.hasOwnProperty.call(desc, 'value') &&
+          typeof desc.value === 'function'
+        ) {
+          // Read through the receiver so Proxy-wrapped Headers keep their target
+          // binding from the Proxy `get` trap instead of throwing ERR_INVALID_THIS.
+          const fn = obj[methodName];
+          return typeof fn === 'function' ? (fn.bind(obj) as T) : null;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resolveRequestHeadersGet(request: unknown): HeaderGetter | null {
+  const headers = resolveObjectProp(request, 'headers');
+  return resolveObjectMethod<HeaderGetter>(headers, 'get');
+}
+
+function readRawHeader(getHeader: HeaderGetter, name: string): string | null {
+  try {
+    const raw = getHeader(name);
+    return typeof raw === 'string' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSafeEnv(key: string): string {
+  if (typeof process !== 'object' || process === null) return '';
+  let env: unknown;
+  try {
+    env = process.env;
+  } catch {
+    return '';
+  }
+  const raw = ownProp(env, key);
+  if (typeof raw !== 'string') return '';
+  if (
+    raw.length > MAX_ENV_VALUE_LENGTH ||
+    /\p{Cc}/u.test(raw) ||
+    hasLoneSurrogate(raw)
+  ) {
+    return '';
+  }
+  return raw.trim();
+}
+
+function isValidSupabaseUrl(rawUrl: string): boolean {
+  if (
+    !rawUrl ||
+    rawUrl.length > MAX_HEADER_VALUE_LENGTH ||
+    /[\s\p{Cc}]/u.test(rawUrl) ||
+    hasLoneSurrogate(rawUrl)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      return false;
+    }
+    return Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeCorsHeaders(corsHeaders: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(PUBLIC_API_CORS_HEADERS)) {
+    setOwnProperty(out, key, value);
+  }
+  if (!isPlainRecord(corsHeaders)) {
+    return out;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(corsHeaders);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key) || !HTTP_HEADER_NAME_RE.test(key)) {
+      continue;
+    }
+    const rawValue = ownProp(corsHeaders, key);
+    if (
+      typeof rawValue !== 'string' ||
+      rawValue.length > MAX_HEADER_VALUE_LENGTH ||
+      /[\r\n\p{Cc}]/u.test(rawValue) ||
+      hasLoneSurrogate(rawValue)
+    ) {
+      continue;
+    }
+    setOwnProperty(out, key, rawValue);
+  }
+  return out;
+}
+
+function sanitizeActionLabel(action: unknown): string {
+  if (typeof action !== 'string') return 'perform this action';
+  const cleaned = stripLoneSurrogates(action)
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .slice(0, MAX_ACTION_LABEL_LENGTH);
+  return cleaned || 'perform this action';
+}
+
+function isValidAccessToken(token: string): boolean {
+  return (
+    token.length > 0 &&
+    token.length <= MAX_BEARER_TOKEN_LENGTH &&
+    !/[\s\p{Cc}]/u.test(token) &&
+    !hasLoneSurrogate(token) &&
+    !/^(?:null|undefined|nan|true|false|0+)$/i.test(token)
+  );
 }
 
 export function readBearerToken(request: Request): string {
+  const getHeader = resolveRequestHeadersGet(request);
+  if (!getHeader) {
+    return '';
+  }
+  const rawHeader = readRawHeader(getHeader, 'authorization');
   if (
-    !isPlainRecord(request) ||
-    !isPlainRecord(request.headers) ||
-    typeof request.headers.get !== 'function'
+    rawHeader === null ||
+    rawHeader.length > MAX_AUTH_HEADER_LENGTH ||
+    /\p{Cc}/u.test(rawHeader) ||
+    hasLoneSurrogate(rawHeader)
   ) {
     return '';
   }
-  const rawHeader = request.headers.get('authorization');
-  if (typeof rawHeader !== 'string' || /\p{Cc}/u.test(rawHeader)) return '';
   const header = rawHeader.trim();
-  const match = /^Bearer\s+(.+)$/i.exec(header);
-  if (!match || !match[1]) return '';
-  const token = match[1].trim();
-  if (
-    !token ||
-    token.length > MAX_BEARER_TOKEN_LENGTH ||
-    /[\s\p{Cc}]/u.test(token) ||
-    /^(?:null|undefined|nan|true|false|0+)$/i.test(token)
-  ) {
+  if (header.length <= 7 || header.slice(0, 6).toLowerCase() !== 'bearer') {
     return '';
   }
-  return token;
+  const sep = header[6];
+  if (!sep || !/\s/.test(sep)) {
+    return '';
+  }
+  const token = header.slice(7).trim();
+  return isValidAccessToken(token) ? token : '';
 }
 
 function readCookies(request: Request): CookieRecord[] {
+  const getHeader = resolveRequestHeadersGet(request);
+  if (!getHeader) {
+    return [];
+  }
+  const rawCookieHeader = readRawHeader(getHeader, 'cookie');
   if (
-    !isPlainRecord(request) ||
-    !isPlainRecord(request.headers) ||
-    typeof request.headers.get !== 'function'
+    !rawCookieHeader ||
+    rawCookieHeader.length > MAX_COOKIE_HEADER_LENGTH ||
+    hasLoneSurrogate(rawCookieHeader)
   ) {
     return [];
   }
-  const rawCookieHeader = request.headers.get('cookie');
-  if (typeof rawCookieHeader !== 'string' || !rawCookieHeader) {
+  let parsed: unknown;
+  try {
+    parsed = parseCookieHeader(rawCookieHeader);
+  } catch {
     return [];
   }
-  const parsed = parseCookieHeader(rawCookieHeader);
-  if (!Array.isArray(parsed)) return [];
   const safeCookies: CookieRecord[] = [];
-  for (const item of parsed) {
-    if (!isPlainRecord(item)) continue;
+  forEachOwnArrayItem(parsed, (item) => {
+    if (safeCookies.length >= MAX_COOKIE_RECORDS) return false;
+    if (!isPlainRecord(item)) return;
     const name = ownProp(item, 'name');
-    if (typeof name !== 'string' || !name) continue;
+    if (
+      typeof name !== 'string' ||
+      !name ||
+      /\p{Cc}/u.test(name) ||
+      hasLoneSurrogate(name)
+    ) {
+      return;
+    }
     const rawValue = ownProp(item, 'value');
-    safeCookies.push({
-      name,
-      value: typeof rawValue === 'string' ? rawValue : '',
-    });
-  }
+    const value =
+      typeof rawValue === 'string' && !hasLoneSurrogate(rawValue)
+        ? rawValue
+        : '';
+    safeCookies.push({ name, value });
+  });
   return safeCookies;
 }
 
@@ -112,29 +437,53 @@ const MAX_COOKIE_SESSION_LENGTH = 16_384;
 export async function readCookieAccessToken(
   cookies: CookieRecord[]
 ): Promise<string | null> {
-  if (!Array.isArray(cookies)) return null;
   const safeCookies: CookieRecord[] = [];
-  for (const c of cookies) {
-    if (!isPlainRecord(c)) continue;
+  forEachOwnArrayItem(cookies, (c) => {
+    if (safeCookies.length >= MAX_COOKIE_RECORDS) return false;
+    if (!isPlainRecord(c)) return;
     const name = ownProp(c, 'name');
     const value = ownProp(c, 'value');
-    if (typeof name === 'string' && typeof value === 'string') {
+    if (
+      typeof name === 'string' &&
+      typeof value === 'string' &&
+      !hasLoneSurrogate(name) &&
+      !hasLoneSurrogate(value)
+    ) {
       safeCookies.push({ name, value });
     }
-  }
+  });
   if (safeCookies.length === 0) return null;
   const byName = new Map(safeCookies.map((c) => [c.name, c.value]));
   const key = safeCookies
     .map((c) => AUTH_COOKIE_RE.exec(c.name)?.[1])
     .find((k): k is string => Boolean(k));
   if (!key) return null;
-  const raw = await combineChunks(key, (name) => byName.get(name));
-  if (!raw || raw.length > MAX_COOKIE_SESSION_LENGTH) return null;
+  let raw: string | null | undefined;
+  try {
+    raw = await combineChunks(key, (name) => byName.get(name));
+  } catch {
+    return null;
+  }
+  if (
+    typeof raw !== 'string' ||
+    !raw ||
+    raw.length > MAX_COOKIE_SESSION_LENGTH ||
+    hasLoneSurrogate(raw)
+  ) {
+    return null;
+  }
   try {
     const json = raw.startsWith(BASE64_PREFIX)
       ? stringFromBase64URL(raw.slice(BASE64_PREFIX.length))
       : raw;
-    if (!json || json.length > MAX_COOKIE_SESSION_LENGTH) return null;
+    if (
+      typeof json !== 'string' ||
+      !json ||
+      json.length > MAX_COOKIE_SESSION_LENGTH ||
+      hasLoneSurrogate(json)
+    ) {
+      return null;
+    }
     const session: unknown = JSON.parse(json);
     if (!isPlainRecord(session)) {
       return null;
@@ -144,15 +493,7 @@ export async function readCookieAccessToken(
       return null;
     }
     const token = rawAccessToken.trim();
-    if (
-      !token ||
-      token.length > MAX_BEARER_TOKEN_LENGTH ||
-      /[\s\p{Cc}]/u.test(token) ||
-      /^(?:null|undefined|nan|true|false|0+)$/i.test(token)
-    ) {
-      return null;
-    }
-    return token;
+    return isValidAccessToken(token) ? token : null;
   } catch {
     return null;
   }
@@ -163,43 +504,53 @@ export async function readCookieAccessToken(
  * come from this site. Browsers send Origin on every POST fetch.
  */
 export function isSameOriginRequest(request: Request): boolean {
-  if (
-    !isPlainRecord(request) ||
-    !isPlainRecord(request.headers) ||
-    typeof request.headers.get !== 'function'
-  ) {
+  const getHeader = resolveRequestHeadersGet(request);
+  if (!getHeader) {
     return false;
   }
-  const rawOrigin = request.headers.get('origin');
+  const rawOrigin = readRawHeader(getHeader, 'origin');
   if (
-    typeof rawOrigin !== 'string' ||
     !rawOrigin ||
-    rawOrigin.length > 2048 ||
+    rawOrigin.length > MAX_HEADER_VALUE_LENGTH ||
     /[\s\p{Cc}]/u.test(rawOrigin) ||
+    hasLoneSurrogate(rawOrigin) ||
     rawOrigin.trim().toLowerCase() === 'null'
   ) {
     return false;
   }
-  const forwardedHost = request.headers
-    .get('x-forwarded-host')
-    ?.split(',')[0]
-    ?.trim();
+  const rawForwardedHost = readRawHeader(getHeader, 'x-forwarded-host');
+  const forwardedHost =
+    rawForwardedHost &&
+    rawForwardedHost.length <= MAX_HEADER_VALUE_LENGTH &&
+    !hasLoneSurrogate(rawForwardedHost)
+      ? rawForwardedHost.split(',')[0]?.trim()
+      : '';
+  const rawHostHeader = readRawHeader(getHeader, 'host');
+  const hostHeader =
+    rawHostHeader &&
+    rawHostHeader.length <= MAX_HEADER_VALUE_LENGTH &&
+    !hasLoneSurrogate(rawHostHeader)
+      ? rawHostHeader.trim()
+      : '';
   let fallbackHost = '';
-  try {
-    fallbackHost =
-      typeof request.url === 'string' ? new URL(request.url).host : '';
-  } catch {
-    fallbackHost = '';
+  const rawRequestUrl = resolveObjectProp(request, 'url');
+  if (
+    typeof rawRequestUrl === 'string' &&
+    rawRequestUrl.length <= MAX_URL_LENGTH &&
+    !hasLoneSurrogate(rawRequestUrl)
+  ) {
+    try {
+      fallbackHost = new URL(rawRequestUrl).host;
+    } catch {
+      fallbackHost = '';
+    }
   }
-  const host = (
-    forwardedHost ||
-    request.headers.get('host')?.trim() ||
-    fallbackHost
-  ).toLowerCase();
+  const host = (forwardedHost || hostHeader || fallbackHost).toLowerCase();
   if (
     !host ||
     host.length > 255 ||
     /[\s\p{Cc}/\\@]/u.test(host) ||
+    hasLoneSurrogate(host) ||
     host.startsWith('.') ||
     host.endsWith('.') ||
     host.includes('..')
@@ -237,17 +588,13 @@ export async function authenticateRateRequest(
   action: string,
   corsHeaders?: Record<string, string>
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
-  const responseHeaders = {
-    ...PUBLIC_API_CORS_HEADERS,
-    ...(isPlainRecord(corsHeaders) ? corsHeaders : undefined),
-  };
+  const responseHeaders = sanitizeCorsHeaders(corsHeaders);
   const supabaseUrl =
-    process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || '';
+    readSafeEnv('NEXT_PUBLIC_SUPABASE_URL') || readSafeEnv('SUPABASE_URL');
   const anonKey =
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    '';
-  if (!supabaseUrl || !anonKey) {
+    readSafeEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY') ||
+    readSafeEnv('SUPABASE_ANON_KEY');
+  if (!isValidSupabaseUrl(supabaseUrl) || !anonKey) {
     return rejected(
       500,
       'CONFIG_MISSING',
@@ -280,13 +627,15 @@ async function authenticateAccessToken(
   anonKey: string,
   responseHeaders: Record<string, string>
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
-  const baseClient = createClient<Database>(supabaseUrl, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: `Bearer ${token}` } },
-  });
-  const { data, error } = await baseClient.auth.getUser(token);
-  const user = data?.user;
-  if (error || !user?.id) {
+  let baseClient: SupabaseClient<Database>;
+  let result: unknown;
+  try {
+    baseClient = createClient<Database>(supabaseUrl, anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    });
+    result = await baseClient.auth.getUser(token);
+  } catch {
     return rejected(
       401,
       'AUTH_INVALID',
@@ -294,13 +643,52 @@ async function authenticateAccessToken(
       responseHeaders
     );
   }
+  const error = ownProp(result, 'error');
+  const data = ownProp(result, 'data');
+  const user = ownProp(data, 'user');
+  const rawUserId = ownProp(user, 'id');
+  const userId =
+    typeof rawUserId === 'string' &&
+    rawUserId.length <= MAX_USER_ID_LENGTH &&
+    !/\p{Cc}/u.test(rawUserId) &&
+    !hasLoneSurrogate(rawUserId)
+      ? rawUserId.trim()
+      : '';
+  if (error || !userId || !isObjectLike(user)) {
+    return rejected(
+      401,
+      'AUTH_INVALID',
+      'Invalid or expired authentication token',
+      responseHeaders
+    );
+  }
+  const rawEmail = ownProp(user, 'email');
+  const email =
+    typeof rawEmail === 'string' &&
+    rawEmail.length <= MAX_HEADER_VALUE_LENGTH &&
+    !/[\r\n\p{Cc}]/u.test(rawEmail) &&
+    !hasLoneSurrogate(rawEmail)
+      ? rawEmail
+      : null;
+
+  let rateClient: RateSchemaClient;
+  try {
+    rateClient = rateSchemaOf(baseClient);
+  } catch {
+    return rejected(
+      500,
+      'CONFIG_MISSING',
+      'Missing Supabase configuration',
+      responseHeaders
+    );
+  }
 
   return {
     ok: true,
-    userId: user.id,
-    email: user.email ?? null,
-    user,
-    rateClient: rateSchemaOf(baseClient),
+    userId,
+    email,
+    user: user as unknown as User,
+    rateClient,
   };
 }
 
@@ -312,30 +700,59 @@ export interface RpcRejection {
   error: string;
 }
 
+function normalizeRpcCode(error: unknown): string {
+  const rawCode = ownProp(error, 'code');
+  if (typeof rawCode !== 'string' || hasLoneSurrogate(rawCode)) {
+    return '';
+  }
+  const code = rawCode
+    .replace(/\p{Cc}+/gu, '')
+    .trim()
+    .toUpperCase();
+  if (!code || code.length > MAX_RPC_CODE_LENGTH || isUnsafeObjectKey(code)) {
+    return '';
+  }
+  return code;
+}
+
+function isValidRpcRejection(value: unknown): value is RpcRejection {
+  if (!isPlainRecord(value)) return false;
+  const status = ownProp(value, 'status');
+  const code = ownProp(value, 'code');
+  const error = ownProp(value, 'error');
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    !Object.is(status, -0) &&
+    status >= 100 &&
+    status <= 599 &&
+    typeof code === 'string' &&
+    code.length > 0 &&
+    !hasLoneSurrogate(code) &&
+    typeof error === 'string' &&
+    error.length > 0 &&
+    !hasLoneSurrogate(error)
+  );
+}
+
 /** Maps a deliberate RPC SQLSTATE to an HTTP rejection, or null for other errors. */
 export function mapRpcRejection(
   error: { code?: string } | null | undefined,
   table: Record<string, RpcRejection>
 ): RpcRejection | null {
-  const safeError = isPlainRecord(error) ? error : null;
-  const rawCode = safeError ? ownProp(safeError, 'code') : undefined;
-  const code =
-    typeof rawCode === 'string'
-      ? rawCode
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toUpperCase()
-      : '';
-  const rejection =
-    code && isPlainRecord(table)
-      ? ((ownProp(table, code) as RpcRejection | undefined) ?? null)
-      : null;
+  const code = normalizeRpcCode(error);
+  const candidate =
+    code && isPlainRecord(table) ? ownProp(table, code) : undefined;
+  const rejection = isValidRpcRejection(candidate) ? candidate : null;
   if (rejection) {
-    const rawMessage = safeError ? ownProp(safeError, 'message') : undefined;
+    const rawMessage = ownProp(error, 'message');
     // Native Postgres errors can share these SQLSTATEs; keep the real text in logs.
     log.warn('rpc rejected', {
       code,
-      message: typeof rawMessage === 'string' ? rawMessage : undefined,
+      message:
+        typeof rawMessage === 'string'
+          ? stripLoneSurrogates(rawMessage).slice(0, MAX_LOG_MESSAGE_LENGTH)
+          : undefined,
     });
   }
   return rejection;
@@ -368,7 +785,7 @@ async function authenticateCookieSession(
     return rejected(
       401,
       'AUTH_REQUIRED',
-      `Authentication required to ${action}`,
+      `Authentication required to ${sanitizeActionLabel(action)}`,
       responseHeaders
     );
   }
@@ -400,14 +817,5 @@ async function authenticateCookieSession(
 export function isMissingRpcError(
   error: { code?: string } | null | undefined
 ): boolean {
-  const safeError = isPlainRecord(error) ? error : null;
-  const rawCode = safeError ? ownProp(safeError, 'code') : undefined;
-  const code =
-    typeof rawCode === 'string'
-      ? rawCode
-          .replace(/\p{Cc}+/gu, '')
-          .trim()
-          .toUpperCase()
-      : '';
-  return code === 'PGRST202';
+  return normalizeRpcCode(error) === 'PGRST202';
 }
