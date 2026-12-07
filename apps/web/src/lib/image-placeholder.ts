@@ -50,8 +50,13 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const LEADING_SLASHES_RE = /^\/+/;
 const PATH_DELIM_RE = /[/?#]/;
 const HTTP_URL_RE = /^https?:\/\/\S+$/i;
-const ROOT_REL_URL_RE = /^\/\S+$/;
+const ROOT_REL_URL_RE = /^\/(?!\/)\S+$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_CATEGORY_LEN = 512;
+const MAX_URL_LEN = 2_048;
+const MAX_IMAGE_CANDIDATES = 100;
+const MAX_ARRAY_SCAN = 5_000;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -132,6 +137,17 @@ function appendItem<T>(list: T[], item: T): void {
   setOwnProperty(list, list.length, item);
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
@@ -156,7 +172,8 @@ function safeArrayLength(arr: readonly unknown[]): number {
 
 function forEachOwnArrayItem(
   raw: unknown,
-  visitor: (item: unknown) => boolean | void
+  visitor: (item: unknown) => boolean | void,
+  maxItems = MAX_ARRAY_SCAN
 ): void {
   if (!safeIsArray(raw)) return;
   const length = safeArrayLength(raw);
@@ -167,9 +184,11 @@ function forEachOwnArrayItem(
   } catch {
     return;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let visited = 0;
+  for (let i = 0; i < keys.length && visited < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    visited += 1;
     let item: unknown;
     try {
       if (!Object.hasOwn(raw, key)) continue;
@@ -184,7 +203,10 @@ function forEachOwnArrayItem(
 /** The category slug of a slug, a catalogue path ("/cafes", "/cafes/slug") or a URL path. */
 export function categoryKeyOf(value: string | null | undefined): string {
   if (typeof value !== 'string') return '';
-  const stripped = sanitizeLoneSurrogates(value)
+  const stripped = truncateUtf16Safe(
+    sanitizeLoneSurrogates(value),
+    MAX_CATEGORY_LEN
+  )
     .trim()
     .replace(LEADING_SLASHES_RE, '');
   if (!stripped) return '';
@@ -208,7 +230,9 @@ export function imagePlaceholderKind(
   }
   const type =
     typeof entityType === 'string'
-      ? sanitizeLoneSurrogates(entityType).trim().toLowerCase()
+      ? truncateUtf16Safe(sanitizeLoneSurrogates(entityType), MAX_CATEGORY_LEN)
+          .trim()
+          .toLowerCase()
       : '';
   if (type && !UNSAFE_KEYS.has(type)) {
     const byType = KIND_BY_ENTITY_TYPE_MAP.get(type);
@@ -222,8 +246,16 @@ function considerImageCandidate(
   seen: Set<string>,
   out: string[]
 ): void {
-  if (typeof value !== 'string') return;
+  if (out.length >= MAX_IMAGE_CANDIDATES || typeof value !== 'string') return;
+  if (value.length > MAX_URL_LEN * 2) return;
   const url = sanitizeLoneSurrogates(value).trim();
+  if (
+    url.length === 0 ||
+    url.length > MAX_URL_LEN ||
+    CONTROL_CHAR_RE.test(url)
+  ) {
+    return;
+  }
   if (!HTTP_URL_RE.test(url) && !ROOT_REL_URL_RE.test(url)) return;
   if (!seen.has(url)) {
     seen.add(url);

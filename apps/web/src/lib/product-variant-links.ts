@@ -13,6 +13,9 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_ARRAY_SCAN = 5_000;
+const MAX_TEXT_LEN = 512;
+const MAX_MODEL_KEY_LEN = 256;
 const MASTER_SIBLING_KEY_RE =
   /^([a-z0-9][a-z0-9-]{0,59}):([a-z0-9][a-z0-9.-]{0,119}):[a-z0-9.-]{1,60}$/;
 const HAS_LONE_SURROGATE_RE =
@@ -84,7 +87,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems<T>(raw: unknown): T[] {
+function readOwnArrayItems<T>(raw: unknown, maxItems = MAX_ARRAY_SCAN): T[] {
   const out: T[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -95,7 +98,7 @@ function readOwnArrayItems<T>(raw: unknown): T[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -112,24 +115,48 @@ function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function sanitizeLoneSurrogates(value: string): string {
   if (!HAS_LONE_SURROGATE_RE.test(value)) return value;
   return value.replace(LONE_SURROGATE_RE, '');
 }
 
-function ownString(obj: unknown, key: string): string {
+function ownString(obj: unknown, key: string, maxLen = MAX_TEXT_LEN): string {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
+  return typeof value === 'string'
+    ? truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen)
+    : '';
 }
 
-function ownOptionalString(obj: unknown, key: string): string | null {
+function ownOptionalString(
+  obj: unknown,
+  key: string,
+  maxLen = MAX_TEXT_LEN
+): string | null {
   const value = ownProp(obj, key);
-  return typeof value === 'string' ? sanitizeLoneSurrogates(value) : null;
+  return typeof value === 'string'
+    ? truncateUtf16Safe(sanitizeLoneSurrogates(value), maxLen)
+    : null;
 }
 
 function ownFiniteNonNegativeNumber(obj: unknown, key: string): number | null {
   const value = ownProp(obj, key);
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
     return null;
   }
   return normalizeZero(value);
@@ -152,7 +179,12 @@ function isSafeMap(value: unknown): value is ReadonlyMap<string, string> {
  * (DOS/Rate#1436).
  */
 export function masterSiblingKeyPrefix(modelKey: unknown): string {
-  if (typeof modelKey !== 'string' || HAS_LONE_SURROGATE_RE.test(modelKey)) {
+  if (
+    typeof modelKey !== 'string' ||
+    modelKey.length === 0 ||
+    modelKey.length > MAX_MODEL_KEY_LEN ||
+    HAS_LONE_SURROGATE_RE.test(modelKey)
+  ) {
     return '';
   }
   const match = MASTER_SIBLING_KEY_RE.exec(modelKey);
@@ -193,11 +225,14 @@ function isUnknownModelKey(modelKey: string): boolean {
 }
 
 function safeMinPrice(row: Record<string, unknown>): number {
-  const snapshot = {
-    min_price: ownProp(row, 'min_price'),
-    max_price: ownProp(row, 'max_price'),
-    merchant_count: ownProp(row, 'merchant_count'),
+  const snapshot = Object.create(null) as {
+    min_price?: unknown;
+    max_price?: unknown;
+    merchant_count?: unknown;
   };
+  setOwnProperty(snapshot, 'min_price', ownProp(row, 'min_price'));
+  setOwnProperty(snapshot, 'max_price', ownProp(row, 'max_price'));
+  setOwnProperty(snapshot, 'merchant_count', ownProp(row, 'merchant_count'));
   try {
     const stats = productMarketStats(snapshot);
     const minPrice = stats.minPrice;
@@ -242,7 +277,10 @@ export function siblingsInCategory<
   categorySlugById: ReadonlyMap<string, string>
 ): T[] {
   if (typeof categorySlug !== 'string') return [];
-  const targetSlug = sanitizeLoneSurrogates(categorySlug);
+  const targetSlug = truncateUtf16Safe(
+    sanitizeLoneSurrogates(categorySlug),
+    MAX_TEXT_LEN
+  );
   if (!targetSlug) return [];
 
   const safeMap: ReadonlyMap<string, string> = isSafeMap(categorySlugById)
