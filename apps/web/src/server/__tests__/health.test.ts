@@ -2,15 +2,22 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { resetRateClientForTests } from '@/lib/rate-api';
 import {
+  DATABASE_CHECK_TIMEOUT_MS,
   DATABASE_CHECK_TTL_MS,
   checkDatabase,
   extractSafeErrorMessage,
   isPlainRecord,
+  isSafeHeaderValue,
+  isSafeHttpUrl,
+  normalizeTimeoutMs,
   ownProp,
   resetHealthCacheForTests,
   resolveObjectMethod,
+  sanitizeHealthText,
+  validateDefaultSupabaseEnv,
   type HealthCheckDeps,
 } from '../health';
+import { GET as healthRouteGET } from '@/app/api/health/route';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -520,4 +527,381 @@ test('backwards compatibility when deps is omitted and helper edge cases', async
 
   assert.equal(resolveObjectMethod(null, 'from'), null);
   assert.equal(resolveObjectMethod({ from: 'not-a-fn' }, 'from'), null);
+});
+
+function makeRevokedProxy<T extends object>(): T {
+  const { proxy, revoke } = Proxy.revocable({} as T, {});
+  revoke();
+  return proxy;
+}
+
+test('normalizeTimeoutMs rejects -0, negatives, floats, non-finite, and non-safe integers', () => {
+  assert.equal(normalizeTimeoutMs(1), 1);
+  assert.equal(normalizeTimeoutMs(250), 250);
+  assert.equal(normalizeTimeoutMs(60_000), 60_000);
+  assert.equal(normalizeTimeoutMs(120_000), 60_000);
+  assert.equal(normalizeTimeoutMs(Number.MAX_SAFE_INTEGER), 60_000);
+
+  for (const bad of [
+    -0,
+    0,
+    -1,
+    -500,
+    0.5,
+    12.34,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+    1e20,
+    '3000',
+    null,
+    undefined,
+    {},
+  ]) {
+    assert.equal(normalizeTimeoutMs(bad), DATABASE_CHECK_TIMEOUT_MS);
+  }
+});
+
+test('sanitizeHealthText, isSafeHttpUrl, and isSafeHeaderValue enforce strict boundary hygiene', () => {
+  assert.equal(
+    sanitizeHealthText('  db fail \uD800\uDC00\u0007\r\n\uFFFD ok  '),
+    'db fail \uD800\uDC00 ok'
+  );
+  assert.equal(sanitizeHealthText('hello \uD800 world \uDC00'), 'hello  world');
+  assert.equal(sanitizeHealthText('abcdef', 3), 'abc');
+  assert.equal(sanitizeHealthText(12345), '');
+  assert.equal(sanitizeHealthText(null), '');
+
+  assert.equal(isSafeHttpUrl('https://stub.supabase.test'), true);
+  assert.equal(isSafeHttpUrl('http://127.0.0.1:54321'), true);
+  for (const badUrl of [
+    '',
+    null,
+    undefined,
+    123,
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'https://user:pass@stub.supabase.test',
+    'https://stub.supabase.test/path with spaces',
+    'https://stub.supabase.test\uD800',
+    'https://stub.supabase.test\r\n',
+    'https://stub.supabase.test\u0000',
+    `https://stub.supabase.test/${'a'.repeat(2100)}`,
+  ]) {
+    assert.equal(isSafeHttpUrl(badUrl), false);
+  }
+
+  assert.equal(isSafeHeaderValue('anon-test-key.123_456'), true);
+  for (const badHeader of [
+    '',
+    ' leading-space',
+    'trailing-space ',
+    'bad\r\nX-Injected: 1',
+    'bad\u0007key',
+    'bad\uD800key',
+    'bad\uFFFDkey',
+    123,
+    null,
+    undefined,
+    'a'.repeat(5000),
+  ]) {
+    assert.equal(isSafeHeaderValue(badHeader), false);
+  }
+});
+
+test('validateDefaultSupabaseEnv blocks malformed, non-string, polluted, and revoked-proxy env values', async () => {
+  assert.deepEqual(
+    validateDefaultSupabaseEnv({
+      NEXT_PUBLIC_SUPABASE_URL: 'https://stub.supabase.test',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
+    }),
+    {
+      ok: true,
+      url: 'https://stub.supabase.test',
+      anonKey: 'anon-key',
+    }
+  );
+
+  assert.deepEqual(
+    validateDefaultSupabaseEnv({
+      SUPABASE_URL: 'https://fallback.supabase.test',
+      SUPABASE_ANON_KEY: 'fallback-key',
+    }),
+    {
+      ok: true,
+      url: 'https://fallback.supabase.test',
+      anonKey: 'fallback-key',
+    }
+  );
+
+  assert.equal(validateDefaultSupabaseEnv(null).ok, false);
+  assert.equal(validateDefaultSupabaseEnv(makeRevokedProxy()).ok, false);
+  assert.equal(
+    validateDefaultSupabaseEnv({
+      get NEXT_PUBLIC_SUPABASE_URL(): string {
+        throw new Error('env getter boom');
+      },
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateDefaultSupabaseEnv({
+      NEXT_PUBLIC_SUPABASE_URL: 'javascript:alert(1)',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateDefaultSupabaseEnv({
+      NEXT_PUBLIC_SUPABASE_URL: 'https://stub.supabase.test',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key\r\nX-Evil: 1',
+    }).ok,
+    false
+  );
+
+  await withPollutedObjectProto(
+    {
+      NEXT_PUBLIC_SUPABASE_URL: 'https://polluted.supabase.test',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'polluted-key',
+    },
+    () => {
+      assert.equal(validateDefaultSupabaseEnv({}).ok, false);
+    }
+  );
+
+  // End-to-end checkDatabase rejects malformed env before invoking fetch.
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const prevFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify([{ id: 'cat-1' }]), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test\uD800';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+    resetHealthCacheForTests();
+    resetRateClientForTests();
+    await captureConsoleErrors(async () => {
+      assert.equal(await checkDatabase(700_000), 'error');
+    });
+    assert.equal(fetchCalls, 0);
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'bad\r\nkey';
+    resetHealthCacheForTests();
+    resetRateClientForTests();
+    await captureConsoleErrors(async () => {
+      assert.equal(await checkDatabase(700_001), 'error');
+    });
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    if (prevAnon === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevAnon;
+    }
+    resetRateClientForTests();
+  }
+});
+
+test('blocks prototype-pollution keys and handles revoked proxies and throwing error getters safely', async () => {
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  nullProto['__proto__'] = () => 'evil';
+  nullProto['constructor'] = () => 'evil';
+  nullProto['prototype'] = () => 'evil';
+
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    assert.equal(ownProp(nullProto, key), undefined);
+    assert.equal(resolveObjectMethod(nullProto, key), null);
+  }
+
+  const revoked = makeRevokedProxy<Record<string, unknown>>();
+  assert.equal(isPlainRecord(revoked), false);
+  assert.equal(ownProp(revoked, 'error'), undefined);
+  assert.equal(resolveObjectMethod(revoked, 'from'), null);
+  assert.equal(extractSafeErrorMessage(revoked), 'Unreadable error');
+  assert.equal(extractSafeErrorMessage('bad\uD800\u0007\r\nmsg'), 'badmsg');
+  assert.equal(extractSafeErrorMessage(new Error('boom\uDC00\u001b')), 'boom');
+
+  await captureConsoleErrors(async () => {
+    // 1. Revoked Proxy client
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(800_000, {
+        getClient: () => makeRevokedProxy(),
+      }),
+      'error'
+    );
+
+    // 2. Revoked Proxy query result must NEVER be treated as 'ok'
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(800_001, {
+        getClient: () => makePlainOkClient(() => makeRevokedProxy()),
+      }),
+      'error'
+    );
+
+    // 3. Throwing error getter on query result must NEVER be treated as 'ok'
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(800_002, {
+        getClient: () =>
+          makePlainOkClient(() => ({
+            get error(): unknown {
+              throw new Error('throwing error getter');
+            },
+          })),
+      }),
+      'error'
+    );
+
+    // 4. Revoked Proxy inside result.error
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(800_003, {
+        getClient: () =>
+          makePlainOkClient(() => ({
+            data: null,
+            error: makeRevokedProxy(),
+          })),
+      }),
+      'error'
+    );
+
+    // 5. Rejected promise with revoked Proxy
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(800_004, {
+        getClient: () =>
+          makePlainOkClient(() => Promise.reject(makeRevokedProxy())),
+      }),
+      'error'
+    );
+
+    // 6. Non-safe / -0 now timestamp falls back to Date.now() cleanly
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(-0, {
+        getClient: () => makePlainOkClient(),
+      }),
+      'ok'
+    );
+    resetHealthCacheForTests();
+    assert.equal(
+      await checkDatabase(Number.MAX_SAFE_INTEGER + 1, {
+        getClient: () => makePlainOkClient(),
+      }),
+      'ok'
+    );
+  });
+});
+
+test('/api/health route sanitizes commit SHA, sets security headers, and returns 503 degraded on throwing fetch', async () => {
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const prevCommit = process.env.VERCEL_GIT_COMMIT_SHA;
+  const prevFetch = globalThis.fetch;
+
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+  resetRateClientForTests();
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify([{ id: 'cat-1' }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    // 1. Valid short hex commit SHA + required security headers
+    resetHealthCacheForTests();
+    process.env.VERCEL_GIT_COMMIT_SHA = 'a1b2c3d';
+    const okRes = await healthRouteGET();
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('cache-control'), 'no-store, max-age=0');
+    assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
+    const okBody = (await okRes.json()) as {
+      status: string;
+      commit: string | null;
+      checks: { database: string };
+    };
+    assert.equal(okBody.status, 'ok');
+    assert.equal(okBody.commit, 'a1b2c3d');
+    assert.equal(okBody.checks.database, 'ok');
+
+    // 2. Invalid / non-hex / too-short / too-long / control-only commit SHAs become null
+    for (const badSha of [
+      'not-a-sha!',
+      '__proto__',
+      '../etc/passwd',
+      'abc12',
+      'a'.repeat(65),
+      '   \uD800\u0007\uFFFD  ',
+    ]) {
+      resetHealthCacheForTests();
+      process.env.VERCEL_GIT_COMMIT_SHA = badSha;
+      const res = await healthRouteGET();
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      const body = (await res.json()) as { commit: string | null };
+      assert.equal(body.commit, null, `expected null for badSha=${badSha}`);
+    }
+
+    // 3. Throwing fetch / revoked Proxy rejection -> guaranteed clean 503 degraded
+    globalThis.fetch = (() => {
+      throw makeRevokedProxy();
+    }) as typeof fetch;
+    resetHealthCacheForTests();
+    resetRateClientForTests();
+    process.env.VERCEL_GIT_COMMIT_SHA =
+      '0123456789abcdef0123456789abcdef01234567';
+    await captureConsoleErrors(async () => {
+      const degradedRes = await healthRouteGET();
+      assert.equal(degradedRes.status, 503);
+      assert.equal(
+        degradedRes.headers.get('cache-control'),
+        'no-store, max-age=0'
+      );
+      assert.equal(
+        degradedRes.headers.get('x-content-type-options'),
+        'nosniff'
+      );
+      const degradedBody = (await degradedRes.json()) as {
+        status: string;
+        service: string;
+        version: string;
+        commit: string | null;
+        checks: { database: string };
+      };
+      assert.equal(degradedBody.status, 'degraded');
+      assert.equal(degradedBody.service, 'rate-web');
+      assert.equal(degradedBody.version, '2.0.0');
+      assert.equal(
+        degradedBody.commit,
+        '0123456789abcdef0123456789abcdef01234567'
+      );
+      assert.equal(degradedBody.checks.database, 'error');
+    });
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    if (prevAnon === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevAnon;
+    }
+    if (prevCommit === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+    else process.env.VERCEL_GIT_COMMIT_SHA = prevCommit;
+    resetHealthCacheForTests();
+    resetRateClientForTests();
+  }
 });
