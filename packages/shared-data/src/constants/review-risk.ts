@@ -30,8 +30,12 @@ export function seedingRiskPenalty(
     return 0;
   }
   const ratio = Number((Math.min(seedingCount, total) / total).toFixed(3));
-  return Math.min(
+  if (!Number.isFinite(ratio) || ratio <= 0) {
+    return 0;
+  }
+  const penalty = Math.min(
     SEEDING_RISK_MAX_PENALTY,
-    Math.round(ratio * SEEDING_RISK_SLOPE)
+    Math.max(0, Math.round(ratio * SEEDING_RISK_SLOPE))
   );
+  return Number.isFinite(penalty) && penalty > 0 ? penalty : 0;
 }
