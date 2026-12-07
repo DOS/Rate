@@ -4,9 +4,12 @@ import test from 'node:test';
 import {
   codeSpan,
   decide,
+  failingJobs,
   failureBody,
+  incidentTitle,
   isCurrentHead,
   readPending,
+  recoveredBody,
   unverifiedBody,
   writePending,
 } from './incident-report.mjs';
@@ -236,4 +239,129 @@ test('the failure body keeps its run, commit and failing jobs', () => {
   assert.match(body, /- Commit: `abcdef12` `fix: thing @someone #12`/);
   assert.match(body, /- Failing jobs: E2E \(Playwright\)/);
   assert.match(failureBody(run, []), /- Failing jobs: unknown/);
+});
+
+test('sanitizes CRLF, control chars, lone surrogates and em/en dashes across titles and bodies', () => {
+  const dirtyRun = {
+    workflow: 'Verify \u2014 CI\u0000\uD800\r\ninjected-line',
+    branch: 'dev\u001B\uDC00\u2013test`injected`',
+    conclusion: 'failure\r\nfake',
+    url: 'https://github.com/DOS/Rate/actions/runs/99',
+    sha: '1234567890abcdef',
+    commitTitle: 'fix\u2014thing \u2013 ok\u0007\uD800\uDC01\uD800\r\nsecond line',
+  };
+  const title = incidentTitle(dirtyRun);
+  assert.equal(title, 'incident: Verify - CI failing on dev-test`injected`');
+  assert.equal(/[\u0000-\u001F\u007F-\u009F\u2013\u2014]/.test(title), false);
+
+  const span = codeSpan(dirtyRun.commitTitle);
+  assert.equal(span, '`fix-thing - ok\uD800\uDC01`');
+  assert.equal(/[\u0000-\u001F\u007F-\u009F\u2013\u2014]/.test(span), false);
+
+  const body = failureBody(dirtyRun, ['Build \u2014 Web\r\n\u0000\uDC00']);
+  assert.equal(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2013\u2014]/.test(body), false);
+  assert.match(body, /- Failing jobs: Build - Web/);
+
+  const recovered = recoveredBody({
+    ...dirtyRun,
+    url: 'javascript:alert(1)',
+  });
+  assert.match(recovered, /^Recovered: unknown passed on `12345678`/);
+  assert.equal(/[\u2013\u2014]/.test(recovered), false);
+
+  const unverified = unverifiedBody(
+    { ...dirtyRun, url: 'https://user:pw@github.com/DOS/Rate' },
+    [{ name: 'E2E \u2014 Test', conclusion: 'skipped\r\n' }],
+    { pending: ['E2E \u2014 Test'], unverified: ['E2E \u2014 Test'] }
+  );
+  assert.match(unverified, /^unknown passed on `12345678`/);
+  assert.match(unverified, /E2E - Test \(skipped\)/);
+  assert.equal(/[\u2013\u2014]/.test(unverified), false);
+});
+
+test('bounds oversized markers and pending job lists', () => {
+  const hugeMarker = `<!-- incident-pending: ${JSON.stringify(
+    Array.from({ length: 150 }, (_, i) => `job-${i}`)
+  )} -->`;
+  assert.equal(readPending(hugeMarker), null);
+
+  const oversizedName = `<!-- incident-pending: ${JSON.stringify(['x'.repeat(200)])} -->`;
+  assert.equal(readPending(oversizedName), null);
+
+  const manyJobs = Array.from({ length: 150 }, (_, i) => `job-${i}`);
+  const written = writePending('Body', manyJobs);
+  assert.equal(readPending(written).length, 100);
+});
+
+test('incident-report helpers handle sparse arrays, throwing getters, non-plain objects and revoked Proxies', () => {
+  const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+  const { proxy: revokedArr, revoke: revokeArr } = Proxy.revocable([], {});
+  revoke();
+  revokeArr();
+
+  const throwingObj = {
+    get name() {
+      throw new Error('boom');
+    },
+    get conclusion() {
+      throw new Error('boom');
+    },
+    get body() {
+      throw new Error('boom');
+    },
+    get workflow() {
+      throw new Error('boom');
+    },
+    get branch() {
+      throw new Error('boom');
+    },
+    get sha() {
+      throw new Error('boom');
+    },
+    get url() {
+      throw new Error('boom');
+    },
+    get commitTitle() {
+      throw new Error('boom');
+    },
+    toString() {
+      throw new Error('boom');
+    },
+  };
+
+  assert.equal(codeSpan(revoked), '``');
+  assert.equal(codeSpan(throwingObj), '``');
+  assert.equal(isCurrentHead(undefined, undefined), false);
+  assert.equal(isCurrentHead('', ''), false);
+  assert.equal(isCurrentHead(revoked, revoked), false);
+
+  const sparseJobs = new Array(4);
+  sparseJobs[0] = throwingObj;
+  sparseJobs[1] = revoked;
+  sparseJobs[2] = Object.create({ name: 'Inherited', conclusion: 'failure' });
+  sparseJobs[3] = { name: 'Real Job', conclusion: 'failure' };
+  assert.deepEqual(failingJobs(sparseJobs), ['Real Job']);
+  assert.deepEqual(failingJobs(revokedArr), []);
+
+  assert.deepEqual(decide(revoked), {
+    action: 'create',
+    pending: null,
+    failing: [],
+  });
+  assert.deepEqual(
+    decide({
+      conclusion: 'failure',
+      jobs: sparseJobs,
+      open: throwingObj,
+    }),
+    { action: 'update', pending: null, failing: ['Real Job'] }
+  );
+
+  assert.equal(incidentTitle(revoked), 'incident: unknown failing on unknown');
+  assert.match(failureBody(revoked, revokedArr), /- Failing jobs: unknown/);
+  assert.match(recoveredBody(throwingObj), /^Recovered: unknown passed on `unknown` \(``\)\.$/);
+  assert.match(
+    unverifiedBody(revoked, revokedArr, revoked),
+    /^unknown passed on `unknown` \(``\)/
+  );
 });
