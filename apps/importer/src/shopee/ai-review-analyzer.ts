@@ -14,6 +14,238 @@ import type { ItemModelMode } from './item-model-flag.js';
 export { computeRetryDelayMs, sanitizeAiGeneratedText } from './logger.js';
 export { releaseResponseBody } from './ai-spec-enricher.js';
 
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_COMMENT_SCAN_CHARS = 16_384;
+const MAX_SHINGLE_WORDS = 1_000;
+const MAX_SHINGLE_COMPARE_ITEMS = 500;
+const MAX_JSON_SANITIZE_DEPTH = 12;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || isUnsafeKey(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], value: T): void {
+  setOwnProperty(list, list.length, value);
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
+function forEachDenseOwnElement(
+  values: unknown,
+  maxItems: number,
+  visitor: (item: unknown, index: number) => void
+): void {
+  if (!safeIsArray(values)) return;
+  let length: number;
+  try {
+    length = values.length;
+  } catch {
+    return;
+  }
+  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length <= 0) {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(values);
+  } catch {
+    return;
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  let inspected = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, length)) continue;
+    if (inspected >= safeMax) break;
+    inspected += 1;
+    const index = Number(key);
+    let item: unknown;
+    try {
+      if (!Object.hasOwn(values, key)) continue;
+      item = values[index];
+    } catch {
+      continue;
+    }
+    visitor(item, index);
+  }
+}
+
+function safeGetOwnIndex(values: unknown, index: number): unknown {
+  if (!safeIsArray(values) || !Number.isSafeInteger(index) || index < 0) {
+    return undefined;
+  }
+  const key = String(index);
+  try {
+    return Object.hasOwn(values, key) ? values[index] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function sliceCodePoints(value: string, maxUnits: number): string {
+  const wellFormed = toWellFormedUtf16(value);
+  if (maxUnits <= 0) return '';
+  if (wellFormed.length <= maxUnits) return wellFormed;
+  let end = maxUnits;
+  const lastCode = wellFormed.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return wellFormed.slice(0, end);
+}
+
+function cleanCommentText(raw: unknown, maxLen = MAX_COMMENT_SCAN_CHARS): string {
+  if (typeof raw !== 'string') return '';
+  return sliceCodePoints(raw, maxLen)
+    .normalize('NFC')
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+}
+
+function safeReviewIdString(raw: unknown): string {
+  if (typeof raw === 'string') {
+    return sliceCodePoints(raw, 256);
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return String(normalizeZero(raw));
+  }
+  return '';
+}
+
+function stripUnsafeKeysDeep(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_JSON_SANITIZE_DEPTH || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (safeIsArray(value)) {
+    const out: unknown[] = [];
+    forEachDenseOwnElement(value, MAX_DENSE_ARRAY_ITEMS, item => {
+      appendItem(out, stripUnsafeKeysDeep(item, depth + 1));
+    });
+    return out;
+  }
+  if (!isPlainRecord(value)) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeKey(key)) continue;
+    const prop = safeGetOwn(value, key);
+    if (prop !== undefined) {
+      setOwnProperty(out, key, stripUnsafeKeysDeep(prop, depth + 1));
+    }
+  }
+  return out;
+}
+
+function hasAnyRealMedia(images: unknown): boolean {
+  let found = false;
+  forEachDenseOwnElement(images, 50, img => {
+    if (!found && typeof img === 'string' && toWellFormedUtf16(img).trim().length > 0) {
+      found = true;
+    }
+  });
+  return found;
+}
+
 /**
  * 5-Category Classification for Reviews across Products & Services
  * (Shopee, Lazada, Tiki, TikTok Shop, Facebook Seller, Website, Rate.vn)
@@ -164,13 +396,22 @@ export function reviewAuthorIdentity(
   r: Pick<ReviewInputItem, 'author_key' | 'author_name'>,
   reviewId: string
 ): string {
-  if (typeof r.author_key === 'string' && r.author_key.trim()) {
-    return `key:${r.author_key.trim()}`;
+  const rawKey = safeGetOwn(r, 'author_key');
+  if (typeof rawKey === 'string') {
+    const trimmedKey = sliceCodePoints(rawKey, 256).trim();
+    if (trimmedKey) {
+      return `key:${trimmedKey}`;
+    }
   }
-  if (typeof r.author_name === 'string' && r.author_name.trim()) {
-    return `name:${r.author_name.toLowerCase()}`;
+  const rawName = safeGetOwn(r, 'author_name');
+  if (typeof rawName === 'string') {
+    const safeName = sliceCodePoints(rawName, 256);
+    if (safeName.trim()) {
+      return `name:${safeName.toLowerCase()}`;
+    }
   }
-  return `id:${reviewId}`;
+  const safeId = typeof reviewId === 'string' ? sliceCodePoints(reviewId, 256) : '';
+  return `id:${safeId}`;
 }
 
 export interface AnalyzedReviewResult {
@@ -230,7 +471,7 @@ function clampNonNegativeInt(n: unknown, max = 1_000_000_000): number {
         ? Number(n)
         : Number.NaN;
   if (!Number.isFinite(num) || num < 0) return 0;
-  return Math.min(max, Math.floor(num));
+  return normalizeZero(Math.min(max, Math.floor(num)));
 }
 
 type ExactDecimal = { m: bigint; s: number };
@@ -361,8 +602,8 @@ function clamp0to100(n: unknown, fallback = 0): number {
       : typeof n === 'string' && n.trim().length > 0
         ? Number(n)
         : Number.NaN;
-  if (!Number.isFinite(num)) return fallback;
-  return roundDecimalHalfUp(Math.min(100, Math.max(0, num)), 2);
+  if (!Number.isFinite(num)) return normalizeZero(fallback);
+  return normalizeZero(roundDecimalHalfUp(Math.min(100, Math.max(0, num)), 2));
 }
 
 function isStrictRiskBoolean(val: unknown): boolean {
@@ -378,7 +619,14 @@ function isStrictRiskBoolean(val: unknown): boolean {
 function normalizeSafeDbId(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 128 || /\p{Cc}/u.test(trimmed)) return '';
+  if (
+    !trimmed ||
+    trimmed.length > 128 ||
+    /\p{Cc}/u.test(trimmed) ||
+    LONE_SURROGATE_RE.test(trimmed)
+  ) {
+    return '';
+  }
   return trimmed;
 }
 
@@ -388,38 +636,39 @@ function normalizeSafeDbId(raw: unknown): string {
  * on rate.merchants in its own shape (DOS/Rate#1341).
  */
 export function merchantRiskBreakdown(risk: MerchantRiskEvaluation) {
-  const safeRisk =
-    risk && typeof risk === 'object' && !Array.isArray(risk)
-      ? risk
-      : ({} as Partial<MerchantRiskEvaluation>);
-  const riskLevel: MerchantRiskEvaluation['risk_level'] = VALID_MERCHANT_RISK_LEVELS.has(
-    safeRisk.risk_level as MerchantRiskEvaluation['risk_level']
-  )
-    ? (safeRisk.risk_level as MerchantRiskEvaluation['risk_level'])
-    : 'low';
-  const reasons = Array.isArray(safeRisk.reasons)
-    ? safeRisk.reasons
-        .map(r => (typeof r === 'string' ? sanitizeAiGeneratedText(r, 400) : ''))
-        .filter(Boolean)
-        .slice(0, 20)
-    : [];
-  const toRatio = (v: unknown) =>
-    typeof v === 'boolean' || (typeof v === 'string' && v.trim().length === 0)
-      ? 0
-      : clamp01(Number(v ?? 0));
+  const rawRiskLevel = safeGetOwn(risk, 'risk_level');
+  const riskLevel: MerchantRiskEvaluation['risk_level'] =
+    typeof rawRiskLevel === 'string' &&
+    VALID_MERCHANT_RISK_LEVELS.has(rawRiskLevel as MerchantRiskEvaluation['risk_level'])
+      ? (rawRiskLevel as MerchantRiskEvaluation['risk_level'])
+      : 'low';
+  const reasons: string[] = [];
+  forEachDenseOwnElement(safeGetOwn(risk, 'reasons'), 20, r => {
+    if (typeof r === 'string') {
+      const cleaned = sanitizeAiGeneratedText(toWellFormedUtf16(r), 400);
+      if (cleaned) {
+        appendItem(reasons, cleaned);
+      }
+    }
+  });
+  const toRatio = (v: unknown) => {
+    if (typeof v === 'number') return clamp01(v);
+    if (typeof v === 'string' && v.trim().length > 0) return clamp01(Number(v));
+    return 0;
+  };
   return {
     risk_level: riskLevel,
-    trust_score: clamp0to100(safeRisk.trust_score, 85),
-    seeding_ratio: toRatio(safeRisk.seeding_ratio),
-    coin_spam_ratio: toRatio(safeRisk.coin_spam_ratio),
-    sabotage_ratio: toRatio(safeRisk.sabotage_ratio),
-    total_reviews: clampNonNegativeInt(safeRisk.total_reviews),
-    authentic_count: clampNonNegativeInt(safeRisk.authentic_count),
-    coin_spam_count: clampNonNegativeInt(safeRisk.coin_spam_count),
-    seeding_fake_count: clampNonNegativeInt(safeRisk.seeding_fake_count),
-    sabotage_or_bombing_count: clampNonNegativeInt(safeRisk.sabotage_or_bombing_count),
-    suspicious_ratio_pct: clamp0to100(safeRisk.suspicious_ratio_pct, 0),
-    price_anomaly_detected: isStrictRiskBoolean(safeRisk.price_anomaly_detected),
+    trust_score: clamp0to100(safeGetOwn(risk, 'trust_score'), 85),
+    seeding_ratio: toRatio(safeGetOwn(risk, 'seeding_ratio')),
+    coin_spam_ratio: toRatio(safeGetOwn(risk, 'coin_spam_ratio')),
+    sabotage_ratio: toRatio(safeGetOwn(risk, 'sabotage_ratio')),
+    total_reviews: clampNonNegativeInt(safeGetOwn(risk, 'total_reviews')),
+    authentic_count: clampNonNegativeInt(safeGetOwn(risk, 'authentic_count')),
+    coin_spam_count: clampNonNegativeInt(safeGetOwn(risk, 'coin_spam_count')),
+    seeding_fake_count: clampNonNegativeInt(safeGetOwn(risk, 'seeding_fake_count')),
+    sabotage_or_bombing_count: clampNonNegativeInt(safeGetOwn(risk, 'sabotage_or_bombing_count')),
+    suspicious_ratio_pct: clamp0to100(safeGetOwn(risk, 'suspicious_ratio_pct'), 0),
+    price_anomaly_detected: isStrictRiskBoolean(safeGetOwn(risk, 'price_anomaly_detected')),
     reasons,
   };
 }
@@ -483,8 +732,8 @@ const PROVIDER_DEFAULTS: Record<
 };
 
 function clamp01(n: number): number {
-  if (!Number.isFinite(n)) return 0;
-  return roundDecimalHalfUp(Math.max(0, Math.min(1, n)), 3);
+  if (typeof n !== 'number' || !Number.isFinite(n)) return 0;
+  return normalizeZero(roundDecimalHalfUp(Math.max(0, Math.min(1, n)), 3));
 }
 
 /**
@@ -532,19 +781,25 @@ export function compute6AxisWeightBreakdown(params: {
   downvotes?: number;
   reportCount?: number;
 }): WeightBreakdown {
-  const {
-    authenticity,
-    independence,
-    depth,
-    hasRealMedia = false,
-    hasLongTermUsage = false,
-    reviewerMultiplier = 1.0,
-    contextMultiplier = 1.0,
-    gateOverrideReason,
-    upvotes = 0,
-    downvotes = 0,
-    reportCount = 0,
-  } = params ?? ({} as typeof params);
+  const rawAuthenticity = safeGetOwn(params, 'authenticity');
+  const rawIndependence = safeGetOwn(params, 'independence');
+  const rawDepth = safeGetOwn(params, 'depth');
+  const authenticity = (typeof rawAuthenticity === 'string' ? rawAuthenticity : '') as Authenticity;
+  const independence = (typeof rawIndependence === 'string' ? rawIndependence : '') as Independence;
+  const depth = (typeof rawDepth === 'string' ? rawDepth : '') as Depth;
+  const hasRealMedia = safeGetOwn(params, 'hasRealMedia') === true;
+  const hasLongTermUsage = safeGetOwn(params, 'hasLongTermUsage') === true;
+  const rawReviewer = safeGetOwn(params, 'reviewerMultiplier');
+  const rawContext = safeGetOwn(params, 'contextMultiplier');
+  const gateOverrideReason = safeGetOwn(params, 'gateOverrideReason');
+  const rawUpvotes = safeGetOwn(params, 'upvotes');
+  const rawDownvotes = safeGetOwn(params, 'downvotes');
+  const rawReportCount = safeGetOwn(params, 'reportCount');
+  const reviewerMultiplier = typeof rawReviewer === 'number' ? rawReviewer : 1.0;
+  const contextMultiplier = typeof rawContext === 'number' ? rawContext : 1.0;
+  const upvotes = typeof rawUpvotes === 'number' ? rawUpvotes : 0;
+  const downvotes = typeof rawDownvotes === 'number' ? rawDownvotes : 0;
+  const reportCount = typeof rawReportCount === 'number' ? rawReportCount : 0;
 
   const authenticityMap: Record<Authenticity, number> = {
     genuine: 1.0,
@@ -615,10 +870,12 @@ export function compute6AxisWeightBreakdown(params: {
 
   const cleanGateOverride =
     typeof gateOverrideReason === 'string'
-      ? gateOverrideReason
-          .replace(/\p{Cc}+/gu, ' ')
-          .trim()
-          .slice(0, 120)
+      ? sliceCodePoints(
+          toWellFormedUtf16(gateOverrideReason)
+            .replace(/\p{Cc}+/gu, ' ')
+            .trim(),
+          120
+        )
       : '';
   let gate: 0 | 1 = 1;
   let gateReason: string | undefined = cleanGateOverride || undefined;
@@ -675,18 +932,20 @@ export function computeBayesianProductRating(
   items: Array<{ rating_star: number; weight: number }>,
   options: { priorMean?: number; priorStrength?: number } = {}
 ): BayesianRatingResult {
+  const rawPriorMean = safeGetOwn(options, 'priorMean');
+  const rawPriorStrength = safeGetOwn(options, 'priorStrength');
   const mu =
-    typeof options.priorMean === 'number' &&
-    Number.isFinite(options.priorMean) &&
-    options.priorMean >= 1 &&
-    options.priorMean <= 5
-      ? options.priorMean
+    typeof rawPriorMean === 'number' &&
+    Number.isFinite(rawPriorMean) &&
+    rawPriorMean >= 1 &&
+    rawPriorMean <= 5
+      ? normalizeZero(rawPriorMean)
       : 4.2;
   const k =
-    typeof options.priorStrength === 'number' &&
-    Number.isFinite(options.priorStrength) &&
-    options.priorStrength > 0
-      ? options.priorStrength
+    typeof rawPriorStrength === 'number' &&
+    Number.isFinite(rawPriorStrength) &&
+    rawPriorStrength > 0
+      ? normalizeZero(rawPriorStrength)
       : 3;
 
   let weightSum = 0;
@@ -694,27 +953,21 @@ export function computeBayesianProductRating(
   let exactWeightSum = ZERO_DECIMAL;
   let exactWeightedRatingSum = ZERO_DECIMAL;
   let exactValid = true;
-  const safeItems = Array.isArray(items) ? items : [];
-  for (const item of safeItems) {
-    if (!item || typeof item !== 'object') continue;
+  forEachDenseOwnElement(items, MAX_DENSE_ARRAY_ITEMS, item => {
+    if (!isPlainRecord(item)) return;
+    const rawWeight = safeGetOwn(item, 'weight');
     const w =
-      typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight > 0
-        ? item.weight
-        : 0;
-    if (w <= 0) continue;
-    if (
-      typeof item.rating_star !== 'number' ||
-      !Number.isFinite(item.rating_star) ||
-      item.rating_star < 1 ||
-      item.rating_star > 5
-    ) {
-      continue;
+      typeof rawWeight === 'number' && Number.isFinite(rawWeight) && rawWeight > 0 ? rawWeight : 0;
+    if (w <= 0) return;
+    const rawStar = safeGetOwn(item, 'rating_star');
+    if (typeof rawStar !== 'number' || !Number.isFinite(rawStar) || rawStar < 1 || rawStar > 5) {
+      return;
     }
     weightSum += w;
-    weightedRatingSum += w * item.rating_star;
+    weightedRatingSum += w * rawStar;
     if (exactValid) {
       const wDec = toExactDecimal(w);
-      const rDec = toExactDecimal(item.rating_star);
+      const rDec = toExactDecimal(rawStar);
       if (wDec && rDec) {
         exactWeightSum = addExactDecimal(exactWeightSum, wDec);
         exactWeightedRatingSum = addExactDecimal(
@@ -725,7 +978,7 @@ export function computeBayesianProductRating(
         exactValid = false;
       }
     }
-  }
+  });
 
   const kDec = exactValid ? toExactDecimal(k) : null;
   const muDec = exactValid ? toExactDecimal(mu) : null;
@@ -793,16 +1046,29 @@ export function computeReviewWeight(params: {
   flagCategory: ReviewFlagCategory;
   verdict: ReviewVerdict;
 }): number {
-  if (!params || typeof params !== 'object') return 0;
-  const { upvotes = 0, downvotes = 0, reportCount = 0, flagCategory, verdict } = params;
+  if (!isPlainRecord(params)) return 0;
+  const flagCategory = safeGetOwn(params, 'flagCategory');
+  const verdict = safeGetOwn(params, 'verdict');
 
   if (flagCategory !== 'authentic' || (verdict !== 'authentic' && verdict !== 'suspicious')) {
     return 0;
   }
 
-  const safeUpvotes = Number.isFinite(upvotes) && upvotes > 0 ? upvotes : 0;
-  const safeDownvotes = Number.isFinite(downvotes) && downvotes > 0 ? downvotes : 0;
-  const safeReportCount = Number.isFinite(reportCount) && reportCount > 0 ? reportCount : 0;
+  const rawUpvotes = safeGetOwn(params, 'upvotes');
+  const rawDownvotes = safeGetOwn(params, 'downvotes');
+  const rawReportCount = safeGetOwn(params, 'reportCount');
+  const safeUpvotes =
+    typeof rawUpvotes === 'number' && Number.isFinite(rawUpvotes) && rawUpvotes > 0
+      ? rawUpvotes
+      : 0;
+  const safeDownvotes =
+    typeof rawDownvotes === 'number' && Number.isFinite(rawDownvotes) && rawDownvotes > 0
+      ? rawDownvotes
+      : 0;
+  const safeReportCount =
+    typeof rawReportCount === 'number' && Number.isFinite(rawReportCount) && rawReportCount > 0
+      ? rawReportCount
+      : 0;
 
   const base = verdict === 'suspicious' ? 0.25 : 1.0;
   const netVotes = safeUpvotes - safeDownvotes;
@@ -839,16 +1105,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Age of the reviewer's account when the review was written, in days. */
 function accountAgeDays(r: ReviewInputItem): number | null {
-  if (!r || typeof r !== 'object') return null;
-  const rawJoined = typeof r.reviewer?.joinedAt === 'string' ? r.reviewer.joinedAt.trim() : '';
+  if (!isPlainRecord(r)) return null;
+  const reviewer = safeGetOwn(r, 'reviewer');
+  const joinedVal = safeGetOwn(reviewer, 'joinedAt');
+  const rawJoined = typeof joinedVal === 'string' ? sliceCodePoints(joinedVal, 64).trim() : '';
   const joined = rawJoined ? Date.parse(rawJoined) : Number.NaN;
   if (!Number.isFinite(joined)) return null;
   // Age at the time of writing; without a review date we would be measuring today's age.
-  const rawWritten = typeof r.platform_created_at === 'string' ? r.platform_created_at.trim() : '';
+  const createdVal = safeGetOwn(r, 'platform_created_at');
+  const rawWritten = typeof createdVal === 'string' ? sliceCodePoints(createdVal, 64).trim() : '';
   const written = rawWritten ? Date.parse(rawWritten) : Number.NaN;
   if (!Number.isFinite(written)) return null;
   const days = (written - joined) / DAY_MS;
-  return days >= 0 ? days : null;
+  return days >= 0 ? normalizeZero(days) : null;
 }
 
 /** `unknown` when the platform does not expose the join date. */
@@ -865,9 +1134,10 @@ export function accountAgeBucket(r: ReviewInputItem): ReviewSignals['account_age
  * count (0 -> 0, 9 -> 0.5, 99+ -> 1). Falls back to the old neutral prior when unknown.
  */
 export function reviewerHistoryScore(r: ReviewInputItem): number {
-  if (!r || typeof r !== 'object') return 0.7;
-  if (r.reviewer_type === 'expert') return 1.0;
-  const total = r.reviewer?.totalReviews;
+  if (!isPlainRecord(r)) return 0.7;
+  if (safeGetOwn(r, 'reviewer_type') === 'expert') return 1.0;
+  const reviewer = safeGetOwn(r, 'reviewer');
+  const total = safeGetOwn(reviewer, 'totalReviews');
   if (typeof total !== 'number' || !Number.isFinite(total) || total < 0) return 0.7;
   return clamp01(Math.log10(1 + total) / 2);
 }
@@ -908,11 +1178,12 @@ function trimTrailingSentencePunctuation(value: string): string {
 }
 
 export function isRatingOnlyComment(comment: string | null | undefined): boolean {
-  const normalized = (typeof comment === 'string' ? comment : '')
-    .normalize('NFC')
-    .replace(/\p{Cc}+/gu, '');
-  const text = trimTrailingSentencePunctuation(normalized).trim();
-  return text.length === 0 || RATING_LABEL_RE.test(text);
+  if (typeof comment !== 'string') return true;
+  const cleaned = toWellFormedUtf16(comment).replace(/\p{Cc}+/gu, '');
+  const text = trimTrailingSentencePunctuation(cleaned).trim();
+  if (text.length === 0) return true;
+  if (text.length > 64) return false;
+  return RATING_LABEL_RE.test(text.normalize('NFC'));
 }
 
 const SHIPPING_ASPECT_RE =
@@ -1125,22 +1396,25 @@ export interface ShippingCommentContext {
 
 function hasDomainSubstance(text: string, context?: ShippingCommentContext): boolean {
   if (PRODUCT_MENTION_RE.test(text)) return true;
-  const category = context?.categorySlug?.trim().toLowerCase() || null;
+  const rawCategory = safeGetOwn(context, 'categorySlug');
+  const categoryTrimmed =
+    typeof rawCategory === 'string' ? sliceCodePoints(rawCategory, 128).trim().toLowerCase() : '';
+  const category = categoryTrimmed && !isUnsafeKey(categoryTrimmed) ? categoryTrimmed : null;
+  const entityType = safeGetOwn(context, 'entityType');
   if (
-    (context?.entityType === 'place' || (category !== null && PLACE_CATEGORIES.has(category))) &&
+    (entityType === 'place' || (category !== null && PLACE_CATEGORIES.has(category))) &&
     PLACE_DOMAIN_MENTION_RE.test(text)
   ) {
     return true;
   }
   if (
-    (context?.entityType === 'service' ||
-      (category !== null && SERVICE_CATEGORIES.has(category))) &&
+    (entityType === 'service' || (category !== null && SERVICE_CATEGORIES.has(category))) &&
     SERVICE_DOMAIN_MENTION_RE.test(text)
   ) {
     return true;
   }
   if (
-    context?.entityType === 'organization' &&
+    entityType === 'organization' &&
     category === null &&
     (REAL_ESTATE_DEVELOPER_MENTION_RE.test(text) ||
       REAL_ESTATE_CONTRACTOR_MENTION_RE.test(text) ||
@@ -1177,10 +1451,7 @@ export function isShippingOnlyComment(
   comment: string | null | undefined,
   context?: ShippingCommentContext
 ): boolean {
-  const text = (typeof comment === 'string' ? comment : '')
-    .normalize('NFC')
-    .replace(/\p{Cc}+/gu, '')
-    .trim();
+  const text = cleanCommentText(comment);
   if (text.length < 6 || isRatingOnlyComment(text)) return false;
   return SHIPPING_ASPECT_RE.test(text) && !hasDomainSubstance(text, context);
 }
@@ -1194,10 +1465,7 @@ export function hasStarSentimentContradiction(
   comment: string | null | undefined
 ): boolean {
   if (typeof ratingStar !== 'number' || !Number.isFinite(ratingStar)) return false;
-  const text = (typeof comment === 'string' ? comment : '')
-    .normalize('NFC')
-    .replace(/\p{Cc}+/gu, '')
-    .trim();
+  const text = cleanCommentText(comment);
   if (text.length < 10 || isRatingOnlyComment(text)) return false;
 
   if (ratingStar >= 5) {
@@ -1248,10 +1516,13 @@ export function computeVoterWeight(params: {
   trustScore?: number | null;
   isVerifiedContact?: boolean;
 }): number {
-  const safeParams =
-    params && typeof params === 'object' && !Array.isArray(params) ? params : ({} as typeof params);
-  const { accountAgeDays, verifiedReviewCount, trustScore, isVerifiedContact = true } = safeParams;
+  if (!isPlainRecord(params)) return 0.1;
+  const rawVerified = safeGetOwn(params, 'isVerifiedContact');
+  const isVerifiedContact = rawVerified === undefined ? true : Boolean(rawVerified);
   if (!isVerifiedContact) return 0;
+  const accountAgeDays = safeGetOwn(params, 'accountAgeDays');
+  const verifiedReviewCount = safeGetOwn(params, 'verifiedReviewCount');
+  const trustScore = safeGetOwn(params, 'trustScore');
   const validAge =
     typeof accountAgeDays === 'number' && Number.isFinite(accountAgeDays) && accountAgeDays >= 0
       ? accountAgeDays
@@ -1265,7 +1536,7 @@ export function computeVoterWeight(params: {
     return 0.1;
   }
   const rawT = typeof trustScore === 'number' && Number.isFinite(trustScore) ? trustScore : 0.5;
-  return roundDecimalHalfUp(Math.max(0.1, Math.min(1.0, rawT)), 3);
+  return normalizeZero(roundDecimalHalfUp(Math.max(0.1, Math.min(1.0, rawT)), 3));
 }
 
 /**
@@ -1278,8 +1549,14 @@ export function computeWilsonLowerBound(
   unhelpfulWeight: number,
   z = 1.96
 ): number {
-  const pos = Number.isFinite(helpfulWeight) && helpfulWeight > 0 ? helpfulWeight : 0;
-  const neg = Number.isFinite(unhelpfulWeight) && unhelpfulWeight > 0 ? unhelpfulWeight : 0;
+  const pos =
+    typeof helpfulWeight === 'number' && Number.isFinite(helpfulWeight) && helpfulWeight > 0
+      ? helpfulWeight
+      : 0;
+  const neg =
+    typeof unhelpfulWeight === 'number' && Number.isFinite(unhelpfulWeight) && unhelpfulWeight > 0
+      ? unhelpfulWeight
+      : 0;
   const n = pos + neg;
   if (n <= 0) return 0;
   const safeZ = typeof z === 'number' && Number.isFinite(z) && z > 0 && z <= 10 ? z : 1.96;
@@ -1287,13 +1564,12 @@ export function computeWilsonLowerBound(
   const z2 = safeZ * safeZ;
   const numerator = pHat + z2 / (2 * n) - safeZ * Math.sqrt((pHat * (1 - pHat) + z2 / (4 * n)) / n);
   const denominator = 1 + z2 / n;
-  return roundDecimalHalfUp(Math.max(0, Math.min(1, numerator / denominator)), 4);
+  return normalizeZero(roundDecimalHalfUp(Math.max(0, Math.min(1, numerator / denominator)), 4));
 }
 
 function normalizeTextForDedupe(text: string): string {
   if (typeof text !== 'string') return '';
-  return text
-    .slice(0, 4000)
+  return sliceCodePoints(text, 4000)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -1311,8 +1587,8 @@ export function computeTextShingleSimilarity(textA: string, textB: string, k = 3
   if (!normA || !normB) return 0;
   if (normA === normB) return 1;
 
-  const wordsA = normA.split(' ').filter(Boolean);
-  const wordsB = normB.split(' ').filter(Boolean);
+  const wordsA = normA.split(' ').filter(Boolean).slice(0, MAX_SHINGLE_WORDS);
+  const wordsB = normB.split(' ').filter(Boolean).slice(0, MAX_SHINGLE_WORDS);
   if (wordsA.length < safeK || wordsB.length < safeK) {
     return 0;
   }
@@ -1351,27 +1627,41 @@ export function assessReview6Axes(
     categorySlug?: string | null;
   } = {}
 ): ReviewAssessment {
-  const safeReview =
-    review && typeof review === 'object' ? review : ({ id: '', rating_star: 0 } as ReviewInputItem);
-  const comment = (typeof safeReview.comment === 'string' ? safeReview.comment : '')
-    .normalize('NFC')
-    .replace(/\p{Cc}+/gu, '')
-    .trim();
+  const safeReview = isPlainRecord(review)
+    ? (review as unknown as ReviewInputItem)
+    : ({ id: '', rating_star: 0 } as ReviewInputItem);
+  const rawRating = safeGetOwn(safeReview, 'rating_star');
+  const ratingStar =
+    typeof rawRating === 'number' && Number.isFinite(rawRating) ? rawRating : Number.NaN;
+  const comment = cleanCommentText(safeGetOwn(safeReview, 'comment'));
+  const evidenceSnippet = sliceCodePoints(comment, 120);
 
   // 1. Extract aspects & routing
   const aspects: Record<string, ReviewAspectSignal> = {};
-  const defaultSentiment: -1 | 0 | 1 =
-    safeReview.rating_star >= 4 ? 1 : safeReview.rating_star <= 2 ? -1 : 0;
+  const defaultSentiment: -1 | 0 | 1 = ratingStar >= 4 ? 1 : ratingStar <= 2 ? -1 : 0;
+
+  const optEntityType = safeGetOwn(options, 'entityType');
+  const optCategorySlug = safeGetOwn(options, 'categorySlug');
+  const entityType =
+    optEntityType === 'product' ||
+    optEntityType === 'service' ||
+    optEntityType === 'place' ||
+    optEntityType === 'organization'
+      ? optEntityType
+      : null;
+  const categorySlug =
+    typeof optCategorySlug === 'string' ? sliceCodePoints(optCategorySlug, 128) : null;
 
   const shippingContext: ShippingCommentContext = {
-    entityType: options.entityType,
-    categorySlug: options.categorySlug,
+    entityType,
+    categorySlug,
   };
-  const category = options.categorySlug?.trim().toLowerCase() || null;
+  const categoryTrimmed = categorySlug ? categorySlug.trim().toLowerCase() : '';
+  const category = categoryTrimmed && !isUnsafeKey(categoryTrimmed) ? categoryTrimmed : null;
   const isNonHardwareEntity =
-    options.entityType === 'place' ||
-    options.entityType === 'service' ||
-    options.entityType === 'organization' ||
+    entityType === 'place' ||
+    entityType === 'service' ||
+    entityType === 'organization' ||
     (category !== null &&
       (PLACE_CATEGORIES.has(category) ||
         SERVICE_CATEGORIES.has(category) ||
@@ -1379,22 +1669,22 @@ export function assessReview6Axes(
   const allowCategoryAspect = (allowedCategories: ReadonlySet<string>) =>
     category === null ? !isNonHardwareEntity : allowedCategories.has(category);
 
+  const setAspect = (key: string, routesTo: 'product' | 'merchant') => {
+    const signal = {} as ReviewAspectSignal;
+    setOwnProperty(signal, 'sentiment', defaultSentiment);
+    setOwnProperty(signal, 'evidence', evidenceSnippet);
+    setOwnProperty(signal, 'routesTo', routesTo);
+    setOwnProperty(aspects, key, signal);
+  };
+
   if (SHIPPING_ASPECT_RE.test(comment)) {
-    aspects.shipping = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'merchant',
-    };
+    setAspect('shipping', 'merchant');
   }
   if (
     allowCategoryAspect(BATTERY_ASPECT_CATEGORIES) &&
     /(?<![\p{L}\p{N}])(?:pin|sạc|mah|on\s*screen)(?![\p{L}\p{N}])/iu.test(comment)
   ) {
-    aspects.battery = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'product',
-    };
+    setAspect('battery', 'product');
   }
   if (
     allowCategoryAspect(DISPLAY_ASPECT_CATEGORIES) &&
@@ -1402,11 +1692,7 @@ export function assessReview6Axes(
       comment
     )
   ) {
-    aspects.display = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'product',
-    };
+    setAspect('display', 'product');
   }
   if (
     allowCategoryAspect(CAMERA_ASPECT_CATEGORIES) &&
@@ -1414,11 +1700,7 @@ export function assessReview6Axes(
       comment
     )
   ) {
-    aspects.camera = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'product',
-    };
+    setAspect('camera', 'product');
   }
   if (
     allowCategoryAspect(AUDIO_ASPECT_CATEGORIES) &&
@@ -1426,11 +1708,7 @@ export function assessReview6Axes(
       comment
     )
   ) {
-    aspects.audio = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'product',
-    };
+    setAspect('audio', 'product');
   }
   if (
     allowCategoryAspect(PERFORMANCE_ASPECT_CATEGORIES) &&
@@ -1438,36 +1716,28 @@ export function assessReview6Axes(
       comment
     )
   ) {
-    aspects.performance = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'product',
-    };
+    setAspect('performance', 'product');
   }
   if (
     Object.keys(aspects).filter(k => aspects[k]?.routesTo === 'product').length === 0 &&
     hasDomainSubstance(comment, shippingContext)
   ) {
-    aspects.domain = {
-      sentiment: defaultSentiment,
-      evidence: comment.slice(0, 120),
-      routesTo: 'product',
-    };
+    setAspect('domain', 'product');
   }
 
   const productAspectCount = Object.values(aspects).filter(a => a.routesTo === 'product').length;
   const shippingOnly = isShippingOnlyComment(comment, shippingContext);
-  const contradiction = hasStarSentimentContradiction(safeReview.rating_star, comment);
+  const contradiction = hasStarSentimentContradiction(ratingStar, comment);
 
   // 2. Axis A: Authenticity
   let authenticity: Authenticity = 'genuine';
-  if (options.isCompetitorSabotage) {
+  if (safeGetOwn(options, 'isCompetitorSabotage') === true) {
     authenticity = 'sabotage';
-  } else if (options.isReviewBombing) {
+  } else if (safeGetOwn(options, 'isReviewBombing') === true) {
     authenticity = 'bombing';
-  } else if (options.isDuplicateSeeding) {
+  } else if (safeGetOwn(options, 'isDuplicateSeeding') === true) {
     authenticity = 'fabricated';
-  } else if (options.isCopiedSeeding) {
+  } else if (safeGetOwn(options, 'isCopiedSeeding') === true) {
     authenticity = 'copied';
   } else if (contradiction) {
     authenticity = 'doubtful';
@@ -1475,7 +1745,7 @@ export function assessReview6Axes(
 
   // 3. Axis B: Independence
   let independence: Independence = 'organic';
-  if (options.isConflictOfInterest) {
+  if (safeGetOwn(options, 'isConflictOfInterest') === true) {
     independence = 'conflict_of_interest';
   } else if (SPONSORED_DISCLOSURE_RE.test(comment)) {
     const hasBalancedCriticism = /(?:nhưng|tuy\s*nhiên|nhược\s*điểm|điểm\s*trừ|hơi\s*tiếc)/i.test(
@@ -1490,30 +1760,36 @@ export function assessReview6Axes(
 
   // 4. Axis C: Depth, the classifier the web and the review value job use
   // (@repo/shared-data/rules, DOS/Rate#1583). Coin spam is filler.
+  const rawReviewerType = safeGetOwn(safeReview, 'reviewer_type');
+  const reviewerType =
+    rawReviewerType === 'expert' || rawReviewerType === 'user' ? rawReviewerType : undefined;
   const depth: Depth = reviewDepth({
     comment,
-    reviewerType: safeReview.reviewer_type,
-    flagCategory: options.isCoinSpam ? 'low_value_coin_spam' : null,
+    reviewerType,
+    flagCategory: safeGetOwn(options, 'isCoinSpam') === true ? 'low_value_coin_spam' : null,
   });
 
-  const hasRealMedia =
-    Array.isArray(safeReview.images) &&
-    safeReview.images.some(img => typeof img === 'string' && img.trim().length > 0);
+  const hasRealMedia = hasAnyRealMedia(safeGetOwn(safeReview, 'images'));
   const hasLongTermUsage = LONG_TERM_USAGE_RE.test(comment);
 
   // 5. Axis D: Reviewer credibility
   let reviewerMultiplier = 1.0;
   const ageBucket = accountAgeBucket(safeReview);
-  const totalReviews = safeReview.reviewer?.totalReviews;
-  if (safeReview.reviewer_type === 'expert') {
+  const reviewerObj = safeGetOwn(safeReview, 'reviewer');
+  const rawTotalReviews = safeGetOwn(reviewerObj, 'totalReviews');
+  const totalReviews =
+    typeof rawTotalReviews === 'number' && Number.isFinite(rawTotalReviews)
+      ? rawTotalReviews
+      : undefined;
+  if (reviewerType === 'expert') {
     reviewerMultiplier = 1.3;
   } else if (ageBucket === 'low' && (totalReviews === undefined || totalReviews <= 2)) {
     reviewerMultiplier = 0.5;
-  } else if (typeof totalReviews === 'number' && totalReviews >= 10) {
+  } else if (totalReviews !== undefined && totalReviews >= 10) {
     reviewerMultiplier = 1.1;
   } else if (
-    safeReview.is_verified_buyer === false &&
-    safeReview.reviewer?.verifiedPurchase === false
+    safeGetOwn(safeReview, 'is_verified_buyer') === false &&
+    safeGetOwn(reviewerObj, 'verifiedPurchase') === false
   ) {
     reviewerMultiplier = 0.8;
   }
@@ -1532,6 +1808,9 @@ export function assessReview6Axes(
     relevance = 1.0;
   }
 
+  const rawUpvotes = safeGetOwn(safeReview, 'upvotes');
+  const rawDownvotes = safeGetOwn(safeReview, 'downvotes');
+  const rawReportCount = safeGetOwn(safeReview, 'report_count');
   const breakdown = compute6AxisWeightBreakdown({
     authenticity,
     independence,
@@ -1540,9 +1819,9 @@ export function assessReview6Axes(
     hasLongTermUsage,
     reviewerMultiplier,
     contextMultiplier,
-    upvotes: safeReview.upvotes ?? 0,
-    downvotes: safeReview.downvotes ?? 0,
-    reportCount: safeReview.report_count ?? 0,
+    upvotes: typeof rawUpvotes === 'number' ? rawUpvotes : 0,
+    downvotes: typeof rawDownvotes === 'number' ? rawDownvotes : 0,
+    reportCount: typeof rawReportCount === 'number' ? rawReportCount : 0,
   });
 
   return {
@@ -1612,26 +1891,20 @@ export function getAiReviewBatchJsonSchema(): Record<string, unknown> {
   return z.toJSONSchema(AiReviewBatchResponseSchema) as Record<string, unknown>;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 /**
  * Extracts a non-empty `choices[0].message.content` string from an AI chat-completion
  * response payload, returning `null` if any structural invariant fails.
  */
 export function extractAiChatCompletionContent(payload: unknown): string | null {
-  if (!isPlainObject(payload) || !Object.hasOwn(payload, 'choices')) return null;
-  if (!Array.isArray(payload.choices) || payload.choices.length === 0) return null;
-  const firstChoice = payload.choices[0];
-  if (!isPlainObject(firstChoice) || !Object.hasOwn(firstChoice, 'message')) return null;
-  const message = firstChoice.message;
-  if (!isPlainObject(message) || !Object.hasOwn(message, 'content')) return null;
-  const content = message.content;
-  if (typeof content !== 'string' || content.trim().length === 0) return null;
-  return content;
+  const choices = safeGetOwn(payload, 'choices');
+  if (!safeIsArray(choices)) return null;
+  const firstChoice = safeGetOwnIndex(choices, 0);
+  const message = safeGetOwn(firstChoice, 'message');
+  const content = safeGetOwn(message, 'content');
+  if (typeof content !== 'string') return null;
+  const wellFormed = toWellFormedUtf16(content);
+  if (wellFormed.trim().length === 0) return null;
+  return wellFormed;
 }
 
 /**
@@ -1646,18 +1919,23 @@ export class AiReviewAnalyzer {
   private timeoutMs: number;
 
   constructor(config: AiSpecEnricherConfig = {}) {
-    const safeConfig = config && typeof config === 'object' ? config : {};
-    this.provider = this.resolveProvider(safeConfig.provider);
+    const rawProvider = safeGetOwn(config, 'provider');
+    this.provider = this.resolveProvider(
+      typeof rawProvider === 'string' ? (rawProvider as SupportedAiProvider) : undefined
+    );
     const defaults = PROVIDER_DEFAULTS[this.provider];
 
-    const rawApiKey =
-      typeof safeConfig.apiKey === 'string' ? safeConfig.apiKey : this.resolveApiKey(this.provider);
-    this.apiKey = rawApiKey
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .slice(0, 512);
+    const cfgApiKey = safeGetOwn(config, 'apiKey');
+    const rawApiKey = typeof cfgApiKey === 'string' ? cfgApiKey : this.resolveApiKey(this.provider);
+    this.apiKey = sliceCodePoints(
+      toWellFormedUtf16(rawApiKey)
+        .replace(/\p{Cc}+/gu, '')
+        .trim(),
+      512
+    );
+    const cfgBaseUrl = safeGetOwn(config, 'baseUrl');
     this.baseUrl = resolveValidHttpBaseUrl(
-      safeConfig.baseUrl ||
+      (typeof cfgBaseUrl === 'string' && cfgBaseUrl) ||
         process.env.AI_BASE_URL ||
         process.env.DOS_AI_BASE_URL ||
         process.env.OPENAI_BASE_URL ||
@@ -1665,17 +1943,24 @@ export class AiReviewAnalyzer {
       defaults.baseUrl
     );
 
+    const cfgModel = safeGetOwn(config, 'model');
     const rawModelCandidate =
-      (typeof safeConfig.model === 'string' && safeConfig.model.replace(/\p{Cc}+/gu, '').trim()) ||
+      (typeof cfgModel === 'string' &&
+        toWellFormedUtf16(cfgModel)
+          .replace(/\p{Cc}+/gu, '')
+          .trim()) ||
       (process.env.AI_MODEL || '').replace(/\p{Cc}+/gu, '').trim() ||
       (process.env.OPENAI_MODEL || '').replace(/\p{Cc}+/gu, '').trim() ||
       '';
-    this.model = rawModelCandidate.slice(0, 128) || defaults.defaultModel;
+    this.model = sliceCodePoints(rawModelCandidate, 128) || defaults.defaultModel;
 
+    const cfgTimeout = safeGetOwn(config, 'timeoutMs');
     const rawTimeout =
-      typeof safeConfig.timeoutMs === 'boolean'
-        ? Number.NaN
-        : (safeConfig.timeoutMs ?? Number(process.env.AI_TIMEOUT_MS || 25000));
+      typeof cfgTimeout === 'number'
+        ? cfgTimeout
+        : cfgTimeout === undefined
+          ? Number(process.env.AI_TIMEOUT_MS || 25000)
+          : Number.NaN;
     this.timeoutMs =
       Number.isFinite(rawTimeout) && rawTimeout > 0
         ? Math.min(Math.max(Math.round(rawTimeout), 1000), 120000)
@@ -1683,11 +1968,15 @@ export class AiReviewAnalyzer {
   }
 
   private resolveProvider(explicit?: SupportedAiProvider): SupportedAiProvider {
-    if (typeof explicit === 'string' && Object.hasOwn(PROVIDER_DEFAULTS, explicit)) {
+    if (
+      typeof explicit === 'string' &&
+      !isUnsafeKey(explicit) &&
+      Object.hasOwn(PROVIDER_DEFAULTS, explicit)
+    ) {
       return explicit as SupportedAiProvider;
     }
     const envProvider = (process.env.AI_PROVIDER || '').trim().toLowerCase();
-    if (envProvider && Object.hasOwn(PROVIDER_DEFAULTS, envProvider)) {
+    if (envProvider && !isUnsafeKey(envProvider) && Object.hasOwn(PROVIDER_DEFAULTS, envProvider)) {
       return envProvider as SupportedAiProvider;
     }
 
@@ -1729,34 +2018,56 @@ export class AiReviewAnalyzer {
     reviews: ReviewInputItem[],
     context?: ShippingCommentContext
   ): AnalyzedReviewResult[] {
-    if (!Array.isArray(reviews)) return [];
-    const safeReviews = reviews.filter((r): r is ReviewInputItem =>
-      Boolean(r && typeof r === 'object' && !Array.isArray(r))
-    );
+    const safeReviews: ReviewInputItem[] = [];
+    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, item => {
+      if (isPlainRecord(item)) {
+        appendItem(safeReviews, item as unknown as ReviewInputItem);
+      }
+    });
+    if (safeReviews.length === 0) return [];
+
+    const ctxEntityRaw = safeGetOwn(context, 'entityType');
+    const ctxCatRaw = safeGetOwn(context, 'categorySlug');
+    const safeContext: ShippingCommentContext | undefined = isPlainRecord(context)
+      ? {
+          entityType:
+            ctxEntityRaw === 'product' ||
+            ctxEntityRaw === 'service' ||
+            ctxEntityRaw === 'place' ||
+            ctxEntityRaw === 'organization'
+              ? ctxEntityRaw
+              : null,
+          categorySlug: typeof ctxCatRaw === 'string' ? sliceCodePoints(ctxCatRaw, 128) : null,
+        }
+      : undefined;
+
     // 1. Pre-compute duplicate comment frequency across distinct authors
     const commentCounts = new Map<string, Set<string>>();
     const substantiveByAuthor: Array<{ id: string; authorKey: string; norm: string }> = [];
-    for (const r of safeReviews) {
-      const reviewId = String(r.id ?? '');
-      const norm = normalizeTextForDedupe(r.comment || '');
+    for (let i = 0; i < safeReviews.length; i += 1) {
+      const r = safeReviews[i]!;
+      const reviewId = safeReviewIdString(safeGetOwn(r, 'id'));
+      const rawComment = safeGetOwn(r, 'comment');
+      const commentStr = typeof rawComment === 'string' ? rawComment : '';
+      const norm = normalizeTextForDedupe(commentStr);
       // Rating labels repeat across buyers because the platform writes them, not because of seeding.
-      if (norm.length >= 15 && !isRatingOnlyComment(r.comment)) {
+      if (norm.length >= 15 && !isRatingOnlyComment(commentStr)) {
         const authorKey = reviewAuthorIdentity(r, reviewId);
         const authors = commentCounts.get(norm) || new Set<string>();
         authors.add(authorKey);
         commentCounts.set(norm, authors);
-        if (norm.length >= 25) {
-          substantiveByAuthor.push({ id: reviewId, authorKey, norm });
+        if (norm.length >= 25 && substantiveByAuthor.length < MAX_SHINGLE_COMPARE_ITEMS) {
+          appendItem(substantiveByAuthor, { id: reviewId, authorKey, norm });
         }
       }
     }
 
     // 1b. Near-duplicate shingle similarity across distinct authors (Section 10 L2 / P3)
     const maxShingleSimByReviewId = new Map<string, number>();
-    for (let i = 0; i < substantiveByAuthor.length; i++) {
-      const a = substantiveByAuthor[i];
-      for (let j = i + 1; j < substantiveByAuthor.length; j++) {
-        const b = substantiveByAuthor[j];
+    for (let i = 0; i < substantiveByAuthor.length; i += 1) {
+      const a = substantiveByAuthor[i]!;
+      for (let j = i + 1; j < substantiveByAuthor.length; j += 1) {
+        const b = substantiveByAuthor[j]!;
         if (a.authorKey === b.authorKey || a.norm === b.norm) continue;
         const sim = computeTextShingleSimilarity(a.norm, b.norm, 3);
         if (sim >= 0.65) {
@@ -1766,16 +2077,14 @@ export class AiReviewAnalyzer {
       }
     }
 
-    return safeReviews.map(r => {
-      const reviewId = String(r.id ?? '');
+    const out: AnalyzedReviewResult[] = [];
+    for (let i = 0; i < safeReviews.length; i += 1) {
+      const r = safeReviews[i]!;
+      const reviewId = safeReviewIdString(safeGetOwn(r, 'id'));
+      const rawStar = safeGetOwn(r, 'rating_star');
       const safeRatingStar =
-        typeof r.rating_star === 'number' && Number.isFinite(r.rating_star)
-          ? r.rating_star
-          : Number.NaN;
-      const comment = (typeof r.comment === 'string' ? r.comment : '')
-        .normalize('NFC')
-        .replace(/\p{Cc}+/gu, '')
-        .trim();
+        typeof rawStar === 'number' && Number.isFinite(rawStar) ? rawStar : Number.NaN;
+      const comment = cleanCommentText(safeGetOwn(r, 'comment'));
       const norm = normalizeTextForDedupe(comment);
       const distinctAuthorsWithSameText = commentCounts.get(norm)?.size ?? 1;
       const maxShingleSim = maxShingleSimByReviewId.get(reviewId) ?? 0;
@@ -1813,7 +2122,7 @@ export class AiReviewAnalyzer {
         (/(?:qua\s*shop\s+\S+(?:\s+\S+){0,5}\s+mua|mua\s*bên\s+\S+(?:\s+\S+){0,5}\s+rẻ\s*hơn|đừng\s*mua\s*shop\s*này\s*qua\s*bên|ib\s*mình\s*bán\s*rẻ\s*hơn|liên\s*hệ\s*zalo\s*\d{8,})/i.test(
           comment
         ) ||
-          (r.is_verified_buyer === false &&
+          (safeGetOwn(r, 'is_verified_buyer') === false &&
             /lừa\s*đảo|hàng\s*đểu|phốt/i.test(comment) &&
             comment.length < 30));
 
@@ -1839,7 +2148,7 @@ export class AiReviewAnalyzer {
         ) &&
         distinctAuthorsWithSameText >= 2;
 
-      const isShippingOnly = isShippingOnlyComment(comment, context);
+      const isShippingOnly = isShippingOnlyComment(comment, safeContext);
       const hasContradiction = hasStarSentimentContradiction(safeRatingStar, comment);
 
       if (isCompetitorSabotage) {
@@ -1907,16 +2216,19 @@ export class AiReviewAnalyzer {
         isReviewBombing,
         isDuplicateSeeding: isDuplicateSeeding || isScriptedPraise,
         isCopiedSeeding,
-        entityType: context?.entityType,
-        categorySlug: context?.categorySlug,
+        entityType: safeContext?.entityType,
+        categorySlug: safeContext?.categorySlug,
       });
 
+      const rawUpvotes = safeGetOwn(r, 'upvotes');
+      const rawDownvotes = safeGetOwn(r, 'downvotes');
+      const rawReportCount = safeGetOwn(r, 'report_count');
       const helpfulnessWeight = isShippingOnly
         ? 0
         : computeReviewWeight({
-            upvotes: r.upvotes ?? 0,
-            downvotes: r.downvotes ?? 0,
-            reportCount: r.report_count ?? 0,
+            upvotes: typeof rawUpvotes === 'number' ? rawUpvotes : 0,
+            downvotes: typeof rawDownvotes === 'number' ? rawDownvotes : 0,
+            reportCount: typeof rawReportCount === 'number' ? rawReportCount : 0,
             flagCategory,
             verdict,
           });
@@ -1926,7 +2238,7 @@ export class AiReviewAnalyzer {
         reason = 'Đánh giá bị cộng đồng Vote Down / Báo cáo nhiều nên giảm trọng số về 0.';
       }
 
-      return {
+      appendItem(out, {
         review_id: reviewId,
         verdict,
         flag_category: flagCategory,
@@ -1942,8 +2254,9 @@ export class AiReviewAnalyzer {
           language_marker_score: clamp01(languageMarker),
         },
         assessment,
-      };
-    });
+      });
+    }
+    return out;
   }
 
   /**
@@ -1962,11 +2275,22 @@ export class AiReviewAnalyzer {
     results: AnalyzedReviewResult[];
     summary: JReviewsProductSummary;
   }> {
-    const raw = await this.analyzeReviewsRaw(reviews, context);
+    const denseReviews: ReviewInputItem[] = [];
+    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, item => {
+      if (isPlainRecord(item)) {
+        appendItem(denseReviews, item as unknown as ReviewInputItem);
+      }
+    });
+    const raw = await this.analyzeReviewsRaw(denseReviews, context);
+    const rawExpertRating = safeGetOwn(context, 'expertRating');
+    const expertRating =
+      typeof rawExpertRating === 'number' && Number.isFinite(rawExpertRating)
+        ? rawExpertRating
+        : null;
     const summary = this.computeJReviewsSummary(
-      reviews,
+      denseReviews,
       raw.results,
-      context?.expertRating ?? null,
+      expertRating,
       raw.aiPros,
       raw.aiCons,
       raw.aiSummaryText
@@ -1994,14 +2318,20 @@ export class AiReviewAnalyzer {
     aiCons: string[];
     aiSummaryText: string;
   }> {
-    const heuristicResults = this.analyzeWithHeuristics(reviews, context);
+    const denseReviews: ReviewInputItem[] = [];
+    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, item => {
+      if (isPlainRecord(item)) {
+        appendItem(denseReviews, item as unknown as ReviewInputItem);
+      }
+    });
+    const heuristicResults = this.analyzeWithHeuristics(denseReviews, context);
     let finalResults = heuristicResults;
     let aiPros: string[] = [];
     let aiCons: string[] = [];
     let aiSummaryText = '';
 
-    if (this.isConfigured() && reviews.length > 0) {
-      const llmRefinement = await this.refineBatchWithAi(reviews, heuristicResults, context);
+    if (this.isConfigured() && denseReviews.length > 0) {
+      const llmRefinement = await this.refineBatchWithAi(denseReviews, heuristicResults, context);
       if (llmRefinement) {
         finalResults = llmRefinement.results;
         aiPros = llmRefinement.pros;
@@ -2028,16 +2358,18 @@ export class AiReviewAnalyzer {
     cons: string[];
     aiSummary: string;
   } | null> {
-    const sanitizePromptText = (raw: string | null | undefined, maxLen = 1500): string => {
-      if (!raw) return '';
-      return raw
-        .replace(/\p{Cc}+/gu, ' ')
-        .trim()
-        .slice(0, maxLen);
+    const sanitizePromptText = (raw: unknown, maxLen = 1500): string => {
+      if (typeof raw !== 'string') return '';
+      return sliceCodePoints(
+        toWellFormedUtf16(raw)
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim(),
+        maxLen
+      );
     };
 
     const sanitizeOutputText = (raw: unknown, maxLen = 400): string =>
-      sanitizeAiGeneratedText(raw, maxLen);
+      typeof raw === 'string' ? sanitizeAiGeneratedText(toWellFormedUtf16(raw), maxLen) : '';
 
     try {
       const systemPrompt = `You are an expert multi-category review fraud auditor for Rate.vn covering consumer products, financial/telecom/hosting services, local places, real estate projects, and organizations including retail chains, banks, hosting/cloud providers, and telecom operators (inspired by JReviews).
@@ -2086,12 +2418,6 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         ai_generated_prob?: number;
         reason?: string;
       }
-      interface RawAiReviewBatch {
-        reviews?: RawAiReviewItem[];
-        pros?: unknown[];
-        cons?: unknown[];
-        ai_summary?: unknown;
-      }
 
       const aiMap = new Map<string, RawAiReviewItem>();
       const collectedPros: string[] = [];
@@ -2114,38 +2440,59 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         },
       };
 
-      const safeCategorySlug = sanitizePromptText(context?.categorySlug || '', 80) || null;
-      const defaultPlatform =
-        context?.entityType && context.entityType !== 'product' ? 'rate' : 'shopee';
-      const safePlatform =
-        sanitizePromptText(context?.platform || defaultPlatform, 64) || defaultPlatform;
+      const rawCtxCategory = safeGetOwn(context, 'categorySlug');
+      const rawCtxEntityType = safeGetOwn(context, 'entityType');
+      const rawCtxEntityName = safeGetOwn(context, 'entityName');
+      const rawCtxPlatform = safeGetOwn(context, 'platform');
+      const safeEntityType =
+        rawCtxEntityType === 'product' ||
+        rawCtxEntityType === 'service' ||
+        rawCtxEntityType === 'place' ||
+        rawCtxEntityType === 'organization'
+          ? rawCtxEntityType
+          : 'product';
+      const safeCategorySlug = sanitizePromptText(rawCtxCategory, 80) || null;
+      const defaultPlatform = safeEntityType !== 'product' ? 'rate' : 'shopee';
+      const safePlatform = sanitizePromptText(rawCtxPlatform, 64) || defaultPlatform;
 
       for (let offset = 0; offset < reviews.length; offset += 25) {
         const batch = reviews.slice(offset, offset + 25);
         const batchBaseline = baseline.slice(offset, offset + 25);
         const userPrompt = JSON.stringify({
-          entity_name: sanitizePromptText(
-            context?.entityName || 'Sản phẩm / Dịch vụ / Địa điểm / Tổ chức',
-            200
-          ),
-          entity_type: context?.entityType || 'product',
+          entity_name:
+            sanitizePromptText(rawCtxEntityName, 200) || 'Sản phẩm / Dịch vụ / Địa điểm / Tổ chức',
+          entity_type: safeEntityType,
           category_slug: safeCategorySlug,
           platform: safePlatform,
-          reviews: batch.map((r, idx) => ({
-            review_id: r.id,
-            author: sanitizePromptText(r.author_name, 80),
-            rating_star: r.rating_star,
-            comment: sanitizePromptText(r.comment, 1500),
-            verified_purchase: r.reviewer?.verifiedPurchase ?? r.is_verified_buyer ?? null,
-            reviewer_anonymous: r.reviewer?.isAnonymous ?? null,
-            reviewer_account_age_days: (() => {
-              const days = accountAgeDays(r);
-              return days === null ? null : Math.round(days);
-            })(),
-            reviewer_total_reviews: r.reviewer?.totalReviews ?? null,
-            repeat_purchase: r.reviewer?.repeatPurchase ?? null,
-            heuristic_hint: batchBaseline[idx]?.flag_category,
-          })),
+          reviews: batch.map((r, idx) => {
+            const reviewer = safeGetOwn(r, 'reviewer');
+            const verifiedPurchase =
+              safeGetOwn(reviewer, 'verifiedPurchase') ??
+              safeGetOwn(r, 'is_verified_buyer') ??
+              null;
+            const reviewerAnonymous = safeGetOwn(reviewer, 'isAnonymous') ?? null;
+            const reviewerTotalReviews = safeGetOwn(reviewer, 'totalReviews') ?? null;
+            const repeatPurchase = safeGetOwn(reviewer, 'repeatPurchase') ?? null;
+            const rawStar = safeGetOwn(r, 'rating_star');
+            return {
+              review_id: safeReviewIdString(safeGetOwn(r, 'id')),
+              author: sanitizePromptText(safeGetOwn(r, 'author_name'), 80),
+              rating_star: typeof rawStar === 'number' && Number.isFinite(rawStar) ? rawStar : 0,
+              comment: sanitizePromptText(safeGetOwn(r, 'comment'), 1500),
+              verified_purchase: typeof verifiedPurchase === 'boolean' ? verifiedPurchase : null,
+              reviewer_anonymous: typeof reviewerAnonymous === 'boolean' ? reviewerAnonymous : null,
+              reviewer_account_age_days: (() => {
+                const days = accountAgeDays(r);
+                return days === null ? null : Math.round(days);
+              })(),
+              reviewer_total_reviews:
+                typeof reviewerTotalReviews === 'number' && Number.isFinite(reviewerTotalReviews)
+                  ? reviewerTotalReviews
+                  : null,
+              repeat_purchase: typeof repeatPurchase === 'boolean' ? repeatPurchase : null,
+              heuristic_hint: batchBaseline[idx]?.flag_category,
+            };
+          }),
         });
 
         let response: Response | null = null;
@@ -2212,49 +2559,41 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         const rawContent = extractAiChatCompletionContent(data);
         if (!rawContent) continue;
 
-        let parsed: RawAiReviewBatch;
+        let parsedRaw: unknown;
         try {
-          parsed = JSON.parse(extractJsonObjectString(rawContent)) as RawAiReviewBatch;
+          parsedRaw = JSON.parse(extractJsonObjectString(rawContent));
         } catch {
           continue;
         }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const sanitizedParsed = stripUnsafeKeysDeep(parsedRaw);
+        if (!isPlainRecord(sanitizedParsed)) {
           continue;
         }
 
-        const validatedBatch = AiReviewBatchResponseSchema.safeParse(parsed);
-        const batchData: RawAiReviewBatch = validatedBatch.success ? validatedBatch.data : parsed;
+        const validatedBatch = AiReviewBatchResponseSchema.safeParse(sanitizedParsed);
+        const batchData: unknown = validatedBatch.success ? validatedBatch.data : sanitizedParsed;
 
         anyBatchSucceeded = true;
-        if (Array.isArray(batchData?.reviews)) {
-          for (const rawItem of batchData.reviews) {
-            if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
-            const parsedItem = AiReviewBatchItemSchema.safeParse(rawItem);
-            const item: RawAiReviewItem = parsedItem.success ? parsedItem.data : rawItem;
-            const revId =
-              typeof item?.review_id === 'string' || typeof item?.review_id === 'number'
-                ? String(item.review_id).trim()
-                : '';
-            if (revId) aiMap.set(revId, item);
+        forEachDenseOwnElement(safeGetOwn(batchData, 'reviews'), 100, rawItem => {
+          if (!isPlainRecord(rawItem)) return;
+          const parsedItem = AiReviewBatchItemSchema.safeParse(rawItem);
+          const item: unknown = parsedItem.success ? parsedItem.data : rawItem;
+          const revId = safeReviewIdString(safeGetOwn(item, 'review_id')).trim();
+          if (revId) aiMap.set(revId, item as RawAiReviewItem);
+        });
+        forEachDenseOwnElement(safeGetOwn(batchData, 'pros'), 20, p => {
+          const cleanP = sanitizeOutputText(p, 160);
+          if (cleanP && !collectedPros.includes(cleanP)) {
+            appendItem(collectedPros, cleanP);
           }
-        }
-        if (Array.isArray(batchData?.pros)) {
-          for (const p of batchData.pros) {
-            const cleanP = sanitizeOutputText(p, 160);
-            if (cleanP && !collectedPros.includes(cleanP)) {
-              collectedPros.push(cleanP);
-            }
+        });
+        forEachDenseOwnElement(safeGetOwn(batchData, 'cons'), 20, c => {
+          const cleanC = sanitizeOutputText(c, 160);
+          if (cleanC && !collectedCons.includes(cleanC)) {
+            appendItem(collectedCons, cleanC);
           }
-        }
-        if (Array.isArray(batchData?.cons)) {
-          for (const c of batchData.cons) {
-            const cleanC = sanitizeOutputText(c, 160);
-            if (cleanC && !collectedCons.includes(cleanC)) {
-              collectedCons.push(cleanC);
-            }
-          }
-        }
-        const cleanSummary = sanitizeOutputText(batchData?.ai_summary, 600);
+        });
+        const cleanSummary = sanitizeOutputText(safeGetOwn(batchData, 'ai_summary'), 600);
         if (!firstSummary && cleanSummary) {
           firstSummary = cleanSummary;
         }
@@ -2300,42 +2639,57 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       const mergedResults = baseline.map((base, idx) => {
         const aiItem = aiMap.get(base.review_id);
         const srcReview = reviews[idx];
+        const srcCommentRaw = safeGetOwn(srcReview, 'comment');
+        const srcComment = typeof srcCommentRaw === 'string' ? srcCommentRaw : '';
         // Stars without text or shipping-only comments are deterministic L1 rules:
         // LLM must never override them (Section 10).
         if (
           !aiItem ||
-          isRatingOnlyComment(srcReview?.comment) ||
-          isShippingOnlyComment(srcReview?.comment, context)
+          isRatingOnlyComment(srcComment) ||
+          isShippingOnlyComment(srcComment, context)
         ) {
           return { ...base, detector: 'heuristic:v2-jreviews' };
         }
 
         const heuristicLocked = base.flag_category !== 'authentic';
         let updatedAssessment = base.assessment;
+        const srcUpvotesRaw = safeGetOwn(srcReview, 'upvotes');
+        const srcDownvotesRaw = safeGetOwn(srcReview, 'downvotes');
+        const srcReportCountRaw = safeGetOwn(srcReview, 'report_count');
+        const srcUpvotes = typeof srcUpvotesRaw === 'number' ? srcUpvotesRaw : 0;
+        const srcDownvotes = typeof srcDownvotesRaw === 'number' ? srcDownvotesRaw : 0;
+        const srcReportCount = typeof srcReportCountRaw === 'number' ? srcReportCountRaw : 0;
+
         if (updatedAssessment && !heuristicLocked) {
-          const nextAuth: Authenticity = validAuthenticity.has(aiItem.authenticity as Authenticity)
-            ? (aiItem.authenticity as Authenticity)
-            : updatedAssessment.authenticity;
-          const nextInd: Independence = validIndependence.has(aiItem.independence as Independence)
-            ? (aiItem.independence as Independence)
-            : updatedAssessment.independence;
-          const nextDepth: Depth = validDepth.has(aiItem.depth as Depth)
-            ? (aiItem.depth as Depth)
-            : updatedAssessment.depth;
+          const aiAuth = safeGetOwn(aiItem, 'authenticity');
+          const aiInd = safeGetOwn(aiItem, 'independence');
+          const aiDepth = safeGetOwn(aiItem, 'depth');
+          const aiRel = safeGetOwn(aiItem, 'relevance');
+          const aiGenProb = safeGetOwn(aiItem, 'ai_generated_prob');
+
+          const nextAuth: Authenticity =
+            typeof aiAuth === 'string' && validAuthenticity.has(aiAuth as Authenticity)
+              ? (aiAuth as Authenticity)
+              : updatedAssessment.authenticity;
+          const nextInd: Independence =
+            typeof aiInd === 'string' && validIndependence.has(aiInd as Independence)
+              ? (aiInd as Independence)
+              : updatedAssessment.independence;
+          const nextDepth: Depth =
+            typeof aiDepth === 'string' && validDepth.has(aiDepth as Depth)
+              ? (aiDepth as Depth)
+              : updatedAssessment.depth;
           const nextRel =
-            typeof aiItem.relevance === 'number' && Number.isFinite(aiItem.relevance)
-              ? clamp01(aiItem.relevance)
+            typeof aiRel === 'number' && Number.isFinite(aiRel)
+              ? clamp01(aiRel)
               : updatedAssessment.relevance;
           const nextAiProb =
-            typeof aiItem.ai_generated_prob === 'number' &&
-            Number.isFinite(aiItem.ai_generated_prob)
-              ? clamp01(aiItem.ai_generated_prob)
+            typeof aiGenProb === 'number' && Number.isFinite(aiGenProb)
+              ? clamp01(aiGenProb)
               : updatedAssessment.aiGeneratedProb;
 
-          const hasRealMedia =
-            Array.isArray(srcReview?.images) &&
-            srcReview.images.some(img => typeof img === 'string' && img.trim().length > 0);
-          const hasLongTermUsage = LONG_TERM_USAGE_RE.test(srcReview?.comment || '');
+          const hasRealMedia = hasAnyRealMedia(safeGetOwn(srcReview, 'images'));
+          const hasLongTermUsage = LONG_TERM_USAGE_RE.test(cleanCommentText(srcComment));
           const nextBreakdown = compute6AxisWeightBreakdown({
             authenticity: nextAuth,
             independence: nextInd,
@@ -2344,9 +2698,9 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
             hasLongTermUsage,
             reviewerMultiplier: updatedAssessment.breakdown.reviewer,
             contextMultiplier: updatedAssessment.breakdown.context,
-            upvotes: srcReview?.upvotes ?? 0,
-            downvotes: srcReview?.downvotes ?? 0,
-            reportCount: srcReview?.report_count ?? 0,
+            upvotes: srcUpvotes,
+            downvotes: srcDownvotes,
+            reportCount: srcReportCount,
           });
           updatedAssessment = {
             ...updatedAssessment,
@@ -2371,7 +2725,8 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
                 updatedAssessment.depth
               )
             : 'authentic';
-        const aiCat = aiItem.flag_category as ReviewFlagCategory;
+        const rawAiCat = safeGetOwn(aiItem, 'flag_category');
+        const aiCat = (typeof rawAiCat === 'string' ? rawAiCat : '') as ReviewFlagCategory;
         const cat: ReviewFlagCategory = heuristicLocked
           ? base.flag_category
           : validCategories.has(aiCat) && aiCat !== 'authentic'
@@ -2390,19 +2745,24 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
               : 'authentic';
 
         const weight = computeReviewWeight({
-          upvotes: srcReview?.upvotes ?? 0,
-          downvotes: srcReview?.downvotes ?? 0,
-          reportCount: srcReview?.report_count ?? 0,
+          upvotes: srcUpvotes,
+          downvotes: srcDownvotes,
+          reportCount: srcReportCount,
           flagCategory: cat,
           verdict,
         });
 
-        const cleanReason = sanitizeOutputText(aiItem.reason, 300);
+        const cleanReason = sanitizeOutputText(safeGetOwn(aiItem, 'reason'), 300);
+        const rawFakeProb = safeGetOwn(aiItem, 'fake_probability');
+        const nextFakeProb =
+          typeof rawFakeProb === 'number' && Number.isFinite(rawFakeProb)
+            ? clamp01(rawFakeProb)
+            : clamp01(base.fake_probability);
         return {
           ...base,
           flag_category: cat,
           verdict,
-          fake_probability: clamp01(Number(aiItem.fake_probability ?? base.fake_probability)),
+          fake_probability: nextFakeProb,
           include_in_rating: weight > 0,
           helpfulness_weight: weight,
           reason: cleanReason || base.reason,
@@ -2433,16 +2793,14 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     aiCons: string[] = [],
     aiSummaryText = ''
   ): JReviewsProductSummary {
-    const safeReviews = Array.isArray(reviews) ? reviews : [];
-    const safeResults = Array.isArray(results) ? results : [];
-    const breakdown: Record<ReviewFlagCategory, number> = {
-      authentic: 0,
-      low_value_coin_spam: 0,
-      seeding_fake: 0,
-      competitor_sabotage: 0,
-      review_bombing: 0,
-    };
+    const breakdown: Record<ReviewFlagCategory, number> = {} as Record<ReviewFlagCategory, number>;
+    setOwnProperty(breakdown, 'authentic', 0);
+    setOwnProperty(breakdown, 'low_value_coin_spam', 0);
+    setOwnProperty(breakdown, 'seeding_fake', 0);
+    setOwnProperty(breakdown, 'competitor_sabotage', 0);
+    setOwnProperty(breakdown, 'review_bombing', 0);
 
+    let totalAnalyzed = 0;
     let rawSum = 0;
     let weightedUserSum = 0;
     let totalUserWeight = 0;
@@ -2459,21 +2817,24 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     let positiveAuthenticCount = 0;
     const bayesianInputs: Array<{ rating_star: number; weight: number }> = [];
 
-    for (let i = 0; i < safeReviews.length; i++) {
-      const r = safeReviews[i];
-      const res = safeResults[i];
-      if (!r || typeof r !== 'object') {
-        ignoredCount++;
-        continue;
+    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, (r, i) => {
+      totalAnalyzed += 1;
+      const res = safeGetOwnIndex(results, i);
+      if (!isPlainRecord(r)) {
+        ignoredCount += 1;
+        return;
       }
-      const rawCat = res?.flag_category;
+      const rawCat = safeGetOwn(res, 'flag_category');
       const cat: ReviewFlagCategory =
-        rawCat && Object.hasOwn(breakdown, rawCat) ? rawCat : 'authentic';
-      breakdown[cat] = (breakdown[cat] || 0) + 1;
+        typeof rawCat === 'string' && !isUnsafeKey(rawCat) && Object.hasOwn(breakdown, rawCat)
+          ? (rawCat as ReviewFlagCategory)
+          : 'authentic';
+      setOwnProperty(breakdown, cat, (breakdown[cat] || 0) + 1);
 
+      const rawStar = safeGetOwn(r, 'rating_star');
       const safeStar =
-        typeof r.rating_star === 'number' && Number.isFinite(r.rating_star)
-          ? Math.max(1, Math.min(5, r.rating_star))
+        typeof rawStar === 'number' && Number.isFinite(rawStar)
+          ? Math.max(1, Math.min(5, rawStar))
           : 0;
       rawSum += safeStar;
       const starDec = exactSummaryValid ? toExactDecimal(safeStar) : null;
@@ -2485,20 +2846,21 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         }
       }
 
+      const rawWeight = safeGetOwn(res, 'helpfulness_weight');
       const weight =
-        res && Number.isFinite(res.helpfulness_weight) && res.helpfulness_weight > 0
-          ? res.helpfulness_weight
+        typeof rawWeight === 'number' && Number.isFinite(rawWeight) && rawWeight > 0
+          ? rawWeight
           : 0;
-      if (!res?.include_in_rating || weight <= 0 || safeStar === 0) {
-        ignoredCount++;
-        continue;
+      if (safeGetOwn(res, 'include_in_rating') !== true || weight <= 0 || safeStar === 0) {
+        ignoredCount += 1;
+        return;
       }
 
-      authenticCount++;
-      if (safeStar >= 4) positiveAuthenticCount++;
+      authenticCount += 1;
+      if (safeStar >= 4) positiveAuthenticCount += 1;
 
       const wDec = exactSummaryValid ? toExactDecimal(weight) : null;
-      if (r.reviewer_type === 'expert') {
+      if (safeGetOwn(r, 'reviewer_type') === 'expert') {
         expertSum += safeStar * weight;
         expertWeight += weight;
         if (exactSummaryValid) {
@@ -2523,20 +2885,18 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
             exactSummaryValid = false;
           }
         }
-        bayesianInputs.push({
+        appendItem(bayesianInputs, {
           rating_star: safeStar,
           weight,
         });
       }
-    }
+    });
 
     const rawAvg =
-      safeReviews.length > 0
+      totalAnalyzed > 0
         ? exactSummaryValid
-          ? Number(
-              formatExactFractionHalfUp(exactRawSum, { m: BigInt(safeReviews.length), s: 0 }, 2)
-            )
-          : divideDecimalsHalfUp(rawSum, safeReviews.length, 2)
+          ? Number(formatExactFractionHalfUp(exactRawSum, { m: BigInt(totalAnalyzed), s: 0 }, 2))
+          : divideDecimalsHalfUp(rawSum, totalAnalyzed, 2)
         : 0;
     // No user review carries weight: there is no weighted rating (0, as refresh_master_product_rating
     // writes), not the raw average of the reviews that were just excluded.
@@ -2589,7 +2949,7 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     // Authenticity score penalizes seeding_fake, but treats coin_spam mildly
     const seedingCount = breakdown.seeding_fake;
     const coinSpamCount = breakdown.low_value_coin_spam;
-    const total = Math.max(1, safeReviews.length);
+    const total = Math.max(1, totalAnalyzed);
     const authenticityNumerator = Math.max(
       0,
       Math.min(total * 100, total * 100 - seedingCount * 85 - coinSpamCount * 25)
@@ -2606,37 +2966,44 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     // apps/web/src/lib/analyzer-copy.ts reads these sentences.
     const defaultSummary =
       authenticCount > 0
-        ? `Lần phân tích gần nhất (một nơi bán) đã xét ${safeReviews.length} đánh giá: giữ lại ${authenticCount} đánh giá thực chất và loại bỏ ${ignoredCount} đánh giá rác, nhận xu, ảo hoặc bom hàng.`
+        ? `Lần phân tích gần nhất (một nơi bán) đã xét ${totalAnalyzed} đánh giá: giữ lại ${authenticCount} đánh giá thực chất và loại bỏ ${ignoredCount} đánh giá rác, nhận xu, ảo hoặc bom hàng.`
         : `Lần phân tích gần nhất (một nơi bán) chưa thấy đánh giá thực chất sau khi lọc ${ignoredCount} bình luận rác/nhận xu.`;
 
-    const cleanPros = Array.from(
-      new Set(
-        (Array.isArray(aiPros) ? aiPros : [])
-          .map(p => sanitizeAiGeneratedText(p, 160))
-          .filter(Boolean)
-      )
-    ).slice(0, 6);
-    const cleanCons = Array.from(
-      new Set(
-        (Array.isArray(aiCons) ? aiCons : [])
-          .map(c => sanitizeAiGeneratedText(c, 160))
-          .filter(Boolean)
-      )
-    ).slice(0, 6);
+    const seenPros = new Set<string>();
+    const cleanPros: string[] = [];
+    forEachDenseOwnElement(aiPros, 50, p => {
+      if (cleanPros.length >= 6 || typeof p !== 'string') return;
+      const cleaned = sanitizeAiGeneratedText(toWellFormedUtf16(p), 160);
+      if (cleaned && !seenPros.has(cleaned)) {
+        seenPros.add(cleaned);
+        appendItem(cleanPros, cleaned);
+      }
+    });
+    const seenCons = new Set<string>();
+    const cleanCons: string[] = [];
+    forEachDenseOwnElement(aiCons, 50, c => {
+      if (cleanCons.length >= 6 || typeof c !== 'string') return;
+      const cleaned = sanitizeAiGeneratedText(toWellFormedUtf16(c), 160);
+      if (cleaned && !seenCons.has(cleaned)) {
+        seenCons.add(cleaned);
+        appendItem(cleanCons, cleaned);
+      }
+    });
     // LLM text covers the same one-listing batch: stored after a scope prefix, and
     // dropped for the templated sentence when it quotes a score or count (DOS/Rate#1244).
-    const cleanSummaryText = scopeLlmReviewSummary(sanitizeAiGeneratedText(aiSummaryText, 600));
+    const safeAiSummary = typeof aiSummaryText === 'string' ? toWellFormedUtf16(aiSummaryText) : '';
+    const cleanSummaryText = scopeLlmReviewSummary(sanitizeAiGeneratedText(safeAiSummary, 600));
 
     return {
-      total_reviews_analyzed: safeReviews.length,
+      total_reviews_analyzed: totalAnalyzed,
       authentic_review_count: authenticCount,
       ignored_review_count: ignoredCount,
-      raw_average_rating: rawAvg,
-      user_rating_weighted: weightedUserRating,
-      expert_rating: computedExpertRating,
-      overall_rating: overallRating,
-      authenticity_score: authenticityScore,
-      sentiment_positive_ratio: sentimentPositiveRatio,
+      raw_average_rating: normalizeZero(rawAvg),
+      user_rating_weighted: normalizeZero(weightedUserRating),
+      expert_rating: computedExpertRating !== null ? normalizeZero(computedExpertRating) : null,
+      overall_rating: normalizeZero(overallRating),
+      authenticity_score: normalizeZero(authenticityScore),
+      sentiment_positive_ratio: normalizeZero(sentimentPositiveRatio),
       pros:
         cleanPros.length > 0
           ? cleanPros
@@ -2656,29 +3023,31 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
    * - Does NOT penalize the merchant for `low_value_coin_spam`, `competitor_sabotage`, or `review_bombing`!
    */
   public evaluateMerchantRisk(input: MerchantRiskInput): MerchantRiskEvaluation {
-    const safeInput =
-      input && typeof input === 'object'
-        ? input
-        : ({ platform: 'shopee', isOfficial: false, reviewResults: [] } as MerchantRiskInput);
-    const safeReviewResults = Array.isArray(safeInput.reviewResults)
-      ? safeInput.reviewResults.filter((r): r is AnalyzedReviewResult =>
-          Boolean(r && typeof r === 'object')
-        )
-      : [];
+    const rawReviewResults = safeGetOwn(input, 'reviewResults');
+    const safeReviewResults: AnalyzedReviewResult[] = [];
+    forEachDenseOwnElement(rawReviewResults, MAX_DENSE_ARRAY_ITEMS, item => {
+      if (isPlainRecord(item)) {
+        appendItem(safeReviewResults, item as unknown as AnalyzedReviewResult);
+      }
+    });
+
     const totalReviews = safeReviewResults.length;
     const total = Math.max(1, totalReviews);
-    const seedingCount = safeReviewResults.filter(r => r.flag_category === 'seeding_fake').length;
-    const coinSpamCategoryCount = safeReviewResults.filter(
-      r => r.flag_category === 'low_value_coin_spam'
-    ).length;
-    const sabotageCount = safeReviewResults.filter(
-      r => r.flag_category === 'competitor_sabotage' || r.flag_category === 'review_bombing'
-    ).length;
-    const coinSpamOrExcludedCount = safeReviewResults.filter(
-      r =>
-        r.flag_category === 'low_value_coin_spam' ||
-        (!r.include_in_rating && r.flag_category === 'authentic')
-    ).length;
+    let seedingCount = 0;
+    let coinSpamCategoryCount = 0;
+    let sabotageCount = 0;
+    let coinSpamOrExcludedCount = 0;
+    for (let i = 0; i < safeReviewResults.length; i += 1) {
+      const r = safeReviewResults[i]!;
+      const cat = safeGetOwn(r, 'flag_category');
+      const included = safeGetOwn(r, 'include_in_rating') === true;
+      if (cat === 'seeding_fake') seedingCount += 1;
+      if (cat === 'low_value_coin_spam') coinSpamCategoryCount += 1;
+      if (cat === 'competitor_sabotage' || cat === 'review_bombing') sabotageCount += 1;
+      if (cat === 'low_value_coin_spam' || (!included && cat === 'authentic')) {
+        coinSpamOrExcludedCount += 1;
+      }
+    }
     const authenticCount = Math.max(
       0,
       totalReviews - seedingCount - coinSpamOrExcludedCount - sabotageCount
@@ -2699,21 +3068,24 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       // Shared with the web's dynamic review risk (DOS/Rate#671).
       const seedingPenalty = seedingRiskPenalty(seedingCount, total);
       risk += seedingPenalty;
-      reasons.push(
+      appendItem(
+        reasons,
         `Phát hiện ${formatDecimalHalfUp(multiplyDecimalsHalfUp([seedingRatio, 100], 0), 0)}% đánh giá có dấu hiệu Seeding/Buff đơn ảo (+${seedingPenalty} điểm rủi ro).`
       );
     }
 
     // 2. Price Anomaly Detection (Scam / Counterfeit dump pricing)
     let priceAnomaly = false;
+    const rawListingPrice = safeGetOwn(input, 'listingPrice');
+    const rawCanonicalMinPrice = safeGetOwn(input, 'canonicalMinPrice');
+    const isOfficial = safeGetOwn(input, 'isOfficial') === true;
     const roundedListingPrice =
-      typeof safeInput.listingPrice === 'number' && Number.isFinite(safeInput.listingPrice)
-        ? Math.round(safeInput.listingPrice)
+      typeof rawListingPrice === 'number' && Number.isFinite(rawListingPrice)
+        ? Math.round(rawListingPrice)
         : 0;
     const roundedCanonicalMinPrice =
-      typeof safeInput.canonicalMinPrice === 'number' &&
-      Number.isFinite(safeInput.canonicalMinPrice)
-        ? Math.round(safeInput.canonicalMinPrice)
+      typeof rawCanonicalMinPrice === 'number' && Number.isFinite(rawCanonicalMinPrice)
+        ? Math.round(rawCanonicalMinPrice)
         : 0;
     if (
       roundedListingPrice > 0 &&
@@ -2721,34 +3093,44 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       roundedCanonicalMinPrice > 2_000_000 &&
       roundedCanonicalMinPrice <= MAX_VALID_VND_PRICE &&
       roundedListingPrice < roundedCanonicalMinPrice * 0.58 &&
-      !safeInput.isOfficial
+      !isOfficial
     ) {
       priceAnomaly = true;
       risk += 45;
-      reasons.push(
+      appendItem(
+        reasons,
         `Giá bán (${roundedListingPrice.toLocaleString('vi-VN')}₫) thấp bất thường so với giá sàn chuẩn (${roundedCanonicalMinPrice.toLocaleString('vi-VN')}₫) -> Cảnh báo hàng dựng/nhái hoặc lừa đảo (+45 điểm rủi ro).`
       );
     }
 
     // 3. Authentic 1-2 Star Scam/Defect Reports (exclude competitor_sabotage & review_bombing!)
-    if (Array.isArray(safeInput.rawReviews) && safeInput.rawReviews.length > 0) {
-      let authenticLowStarCount = 0;
-      for (let i = 0; i < safeInput.rawReviews.length; i++) {
-        const rev = safeInput.rawReviews[i];
-        const flag = safeInput.reviewResults?.[i];
-        if (
-          rev &&
-          typeof rev.rating_star === 'number' &&
-          rev.rating_star <= 2 &&
-          flag?.flag_category === 'authentic' &&
-          flag.include_in_rating
-        ) {
-          // A review left out of the rating (e.g. voted down to weight 0) is no complaint either.
-          // A low star with no text describes no defect: it counts at the same reduced weight
-          // as in the rating, not as a full complaint.
-          authenticLowStarCount += isRatingOnlyComment(rev.comment) ? 0.25 : 1;
-        }
+    const rawReviewsVal = safeGetOwn(input, 'rawReviews');
+    let authenticLowStarCount = 0;
+    let hasRawReviews = false;
+    forEachDenseOwnElement(rawReviewsVal, MAX_DENSE_ARRAY_ITEMS, (rev, i) => {
+      hasRawReviews = true;
+      if (!isPlainRecord(rev)) return;
+      const flag = safeGetOwnIndex(rawReviewResults, i);
+      const revStar = safeGetOwn(rev, 'rating_star');
+      if (
+        typeof revStar === 'number' &&
+        Number.isFinite(revStar) &&
+        revStar <= 2 &&
+        safeGetOwn(flag, 'flag_category') === 'authentic' &&
+        safeGetOwn(flag, 'include_in_rating') === true
+      ) {
+        // A review left out of the rating (e.g. voted down to weight 0) is no complaint either.
+        // A low star with no text describes no defect: it counts at the same reduced weight
+        // as in the rating, not as a full complaint.
+        const revComment = safeGetOwn(rev, 'comment');
+        authenticLowStarCount += isRatingOnlyComment(
+          typeof revComment === 'string' ? revComment : ''
+        )
+          ? 0.25
+          : 1;
       }
+    });
+    if (hasRawReviews) {
       const lowStarRatio = authenticLowStarCount / total;
       if (lowStarRatio >= 0.2) {
         const defectPenalty = Math.min(
@@ -2756,39 +3138,45 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           divideDecimalsHalfUp(authenticLowStarCount * 45, total, 0)
         );
         risk += defectPenalty;
-        reasons.push(
+        appendItem(
+          reasons,
           `Tỷ lệ phàn nàn thực tế 1-2 sao cao (${formatDecimalHalfUp(divideDecimalsHalfUp(authenticLowStarCount * 100, total, 0), 0)}%) (+${defectPenalty} điểm rủi ro).`
         );
       }
     }
 
     // 4. Platform & Official Mall Trust Bonus
-    if (safeInput.isOfficial) {
+    const rawPlatform = safeGetOwn(input, 'platform');
+    const platform = typeof rawPlatform === 'string' ? rawPlatform : 'shopee';
+    if (isOfficial) {
       risk -= 15;
-      reasons.push('Gian hàng Chính hãng (Mall / Official Store) (-15 điểm rủi ro).');
-    } else if (safeInput.platform === 'facebook' || safeInput.platform === 'website') {
+      appendItem(reasons, 'Gian hàng Chính hãng (Mall / Official Store) (-15 điểm rủi ro).');
+    } else if (platform === 'facebook' || platform === 'website') {
       risk += 10;
-      reasons.push(
-        `Giao dịch qua kênh tự do (${safeInput.platform}) cần kiểm tra kỹ thông tin thanh toán (+10 điểm rủi ro).`
+      appendItem(
+        reasons,
+        `Giao dịch qua kênh tự do (${platform}) cần kiểm tra kỹ thông tin thanh toán (+10 điểm rủi ro).`
       );
     }
 
+    const rawFollowerCount = safeGetOwn(input, 'followerCount');
     if (
-      typeof safeInput.followerCount === 'number' &&
-      Number.isFinite(safeInput.followerCount) &&
-      safeInput.followerCount >= 50000
+      typeof rawFollowerCount === 'number' &&
+      Number.isFinite(rawFollowerCount) &&
+      rawFollowerCount >= 50000
     ) {
       risk -= 5;
     }
 
     if (sabotageCount > 0) {
-      reasons.push(
+      appendItem(
+        reasons,
         `Hệ thống đã bảo vệ gian hàng bằng cách loại bỏ ${sabotageCount} đánh giá chơi xấu/bom hàng khỏi điểm uy tín.`
       );
     }
 
-    const finalRisk = Math.max(0, Math.min(100, risk));
-    const trustScore = 100 - finalRisk;
+    const finalRisk = normalizeZero(Math.max(0, Math.min(100, risk)));
+    const trustScore = normalizeZero(100 - finalRisk);
     const riskLevel: MerchantRiskEvaluation['risk_level'] =
       finalRisk >= 70
         ? 'critical'
@@ -2802,15 +3190,15 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       risk_score: finalRisk,
       trust_score: trustScore,
       risk_level: riskLevel,
-      seeding_ratio: seedingRatio,
-      coin_spam_ratio: coinSpamRatio,
-      sabotage_ratio: sabotageRatio,
+      seeding_ratio: normalizeZero(seedingRatio),
+      coin_spam_ratio: normalizeZero(coinSpamRatio),
+      sabotage_ratio: normalizeZero(sabotageRatio),
       total_reviews: totalReviews,
       authentic_count: authenticCount,
       coin_spam_count: coinSpamOrExcludedCount,
       seeding_fake_count: seedingCount,
       sabotage_or_bombing_count: sabotageCount,
-      suspicious_ratio_pct: suspiciousRatioPct,
+      suspicious_ratio_pct: normalizeZero(suspiciousRatioPct),
       price_anomaly_detected: priceAnomaly,
       reasons,
     };
@@ -2825,9 +3213,12 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     reviewIds: readonly string[]
   ): Promise<Map<string, PreservedReviewFlag>> {
     const preserved = new Map<string, PreservedReviewFlag>();
-    const uniqueIds = Array.from(
-      new Set((Array.isArray(reviewIds) ? reviewIds : []).map(normalizeSafeDbId).filter(Boolean))
-    );
+    const uniqueSet = new Set<string>();
+    forEachDenseOwnElement(reviewIds, MAX_DENSE_ARRAY_ITEMS, id => {
+      const normalized = normalizeSafeDbId(id);
+      if (normalized) uniqueSet.add(normalized);
+    });
+    const uniqueIds = Array.from(uniqueSet);
     // Chunked so a large batch never exceeds the PostgREST URL length.
     for (let i = 0; i < uniqueIds.length; i += 150) {
       const { data, error } = await supabase
@@ -2853,18 +3244,26 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         'competitor_sabotage',
         'review_bombing',
       ]);
-      for (const row of (data || []) as Array<Record<string, unknown>>) {
-        const revId = normalizeSafeDbId(row?.review_id);
-        if (!revId) continue;
-        const rawVerdict = row.verdict as ReviewVerdict;
-        const rawFlagCat = row.flag_category as ReviewFlagCategory;
+      forEachDenseOwnElement(data, MAX_DENSE_ARRAY_ITEMS, row => {
+        if (!isPlainRecord(row)) return;
+        const revId = normalizeSafeDbId(safeGetOwn(row, 'review_id'));
+        if (!revId) return;
+        const rawVerdict = safeGetOwn(row, 'verdict');
+        const rawFlagCat = safeGetOwn(row, 'flag_category');
+        const rawFakeProb = safeGetOwn(row, 'fake_probability');
         preserved.set(revId, {
-          verdict: validVerdicts.has(rawVerdict) ? rawVerdict : 'fake',
-          flag_category: validCategories.has(rawFlagCat) ? rawFlagCat : 'seeding_fake',
-          include_in_rating: Boolean(row.include_in_rating),
-          fake_probability: clamp01(Number(row.fake_probability ?? 0)),
+          verdict:
+            typeof rawVerdict === 'string' && validVerdicts.has(rawVerdict as ReviewVerdict)
+              ? (rawVerdict as ReviewVerdict)
+              : 'fake',
+          flag_category:
+            typeof rawFlagCat === 'string' && validCategories.has(rawFlagCat as ReviewFlagCategory)
+              ? (rawFlagCat as ReviewFlagCategory)
+              : 'seeding_fake',
+          include_in_rating: Boolean(safeGetOwn(row, 'include_in_rating')),
+          fake_probability: clamp01(typeof rawFakeProb === 'number' ? rawFakeProb : 0),
         });
-      }
+      });
     }
     return preserved;
   }
@@ -2902,27 +3301,44 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     summary: JReviewsProductSummary;
     merchantRisk?: MerchantRiskEvaluation;
   }> {
-    const safeProductId = normalizeSafeDbId(params?.productId);
+    const safeProductId = normalizeSafeDbId(safeGetOwn(params, 'productId'));
     if (!safeProductId) {
       throw new Error('[AiReviewAnalyzer] productId must be a valid non-empty string');
     }
-    const safeMasterId = normalizeSafeDbId(params?.masterId);
-    const safeItemId = normalizeSafeDbId(params?.itemId);
-    const safeMerchantId = normalizeSafeDbId(params?.merchantId);
+    const safeMasterId = normalizeSafeDbId(safeGetOwn(params, 'masterId'));
+    const safeItemId = normalizeSafeDbId(safeGetOwn(params, 'itemId'));
+    const safeMerchantId = normalizeSafeDbId(safeGetOwn(params, 'merchantId'));
+    const rawPlatform = safeGetOwn(params, 'platform');
     const safePlatform =
-      typeof params?.platform === 'string'
-        ? params.platform
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .toLowerCase()
-            .slice(0, 32) || 'shopee'
+      typeof rawPlatform === 'string'
+        ? sliceCodePoints(
+            toWellFormedUtf16(rawPlatform)
+              .replace(/\p{Cc}+/gu, '')
+              .trim()
+              .toLowerCase(),
+            32
+          ) || 'shopee'
         : 'shopee';
-    const safeReviews = Array.isArray(params?.reviews) ? params.reviews : [];
+    const safeReviews: ReviewInputItem[] = [];
+    forEachDenseOwnElement(safeGetOwn(params, 'reviews'), MAX_DENSE_ARRAY_ITEMS, item => {
+      if (isPlainRecord(item)) {
+        appendItem(safeReviews, item as unknown as ReviewInputItem);
+      }
+    });
 
+    const rawEntityName = safeGetOwn(params, 'entityName');
+    const rawEntityType = safeGetOwn(params, 'entityType');
+    const rawCategorySlug = safeGetOwn(params, 'categorySlug');
     const analysis = await this.analyzeReviewsRaw(safeReviews, {
-      entityName: params?.entityName,
-      entityType: params?.entityType,
-      categorySlug: params?.categorySlug,
+      entityName: typeof rawEntityName === 'string' ? rawEntityName : undefined,
+      entityType:
+        rawEntityType === 'product' ||
+        rawEntityType === 'service' ||
+        rawEntityType === 'place' ||
+        rawEntityType === 'organization'
+          ? rawEntityType
+          : undefined,
+      categorySlug: typeof rawCategorySlug === 'string' ? rawCategorySlug : null,
       platform: safePlatform,
     });
 
@@ -2943,12 +3359,15 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
             const stored = preservedFlags.get(normalizeSafeDbId(r.review_id));
             if (!stored) return r;
             const srcReview = safeReviews[idx];
+            const srcUpvotes = safeGetOwn(srcReview, 'upvotes');
+            const srcDownvotes = safeGetOwn(srcReview, 'downvotes');
+            const srcReportCount = safeGetOwn(srcReview, 'report_count');
             const helpfulness_weight = !stored.include_in_rating
               ? 0
               : computeReviewWeight({
-                  upvotes: srcReview?.upvotes ?? 0,
-                  downvotes: srcReview?.downvotes ?? 0,
-                  reportCount: srcReview?.report_count ?? 0,
+                  upvotes: typeof srcUpvotes === 'number' ? srcUpvotes : 0,
+                  downvotes: typeof srcDownvotes === 'number' ? srcDownvotes : 0,
+                  reportCount: typeof srcReportCount === 'number' ? srcReportCount : 0,
                   flagCategory: stored.flag_category,
                   verdict: stored.verdict,
                 });
@@ -2969,6 +3388,8 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         .map((r, i) => {
           const safeRevId = normalizeSafeDbId(r.review_id);
           if (!safeRevId) return null;
+          const srcComment = safeGetOwn(safeReviews[i], 'comment');
+          const safeComment = typeof srcComment === 'string' ? toWellFormedUtf16(srcComment) : '';
           return {
             review_id: safeRevId,
             fake_probability: clamp01(r.fake_probability),
@@ -2988,10 +3409,7 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
             detector_version: '2.0.0',
             input_hash:
               '0x' +
-              crypto
-                .createHash('sha256')
-                .update(`${safeRevId}|${safeReviews[i]?.comment || ''}`)
-                .digest('hex'),
+              crypto.createHash('sha256').update(`${safeRevId}|${safeComment}`).digest('hex'),
             analyzed_at: new Date().toISOString(),
           };
         })
@@ -3094,13 +3512,17 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     // merchants.metadata (DOS/Rate#1341, DOS/Rate-Services#724).
     let merchantRisk: MerchantRiskEvaluation | undefined;
     if (safeMerchantId) {
+      const rawFollowerCount = safeGetOwn(params, 'followerCount');
+      const rawListingPrice = safeGetOwn(params, 'listingPrice');
+      const rawCanonicalMinPrice = safeGetOwn(params, 'canonicalMinPrice');
       merchantRisk = this.evaluateMerchantRisk({
         merchantId: safeMerchantId,
         platform: safePlatform,
-        isOfficial: Boolean(params.isOfficial),
-        followerCount: params.followerCount,
-        listingPrice: params.listingPrice,
-        canonicalMinPrice: params.canonicalMinPrice,
+        isOfficial: safeGetOwn(params, 'isOfficial') === true,
+        followerCount: typeof rawFollowerCount === 'number' ? rawFollowerCount : undefined,
+        listingPrice: typeof rawListingPrice === 'number' ? rawListingPrice : undefined,
+        canonicalMinPrice:
+          typeof rawCanonicalMinPrice === 'number' ? rawCanonicalMinPrice : undefined,
         reviewResults: results,
         rawReviews: safeReviews,
       });
@@ -3125,17 +3547,19 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       reportReason?: 'spam' | 'fake' | 'offensive' | 'off_topic' | 'other' | null;
     }
   ): Promise<{ action: 'upserted' | 'deleted' }> {
-    const reviewId = normalizeSafeDbId(params?.reviewId);
-    const voterId = normalizeSafeDbId(params?.voterId);
+    const reviewId = normalizeSafeDbId(safeGetOwn(params, 'reviewId'));
+    const voterId = normalizeSafeDbId(safeGetOwn(params, 'voterId'));
     if (!reviewId || !voterId) {
       throw new Error('[AiReviewAnalyzer] reviewId and voterId must be non-empty strings');
     }
-    const vote = params.vote === 'up' || params.vote === 'down' ? params.vote : null;
-    const reported = Boolean(params.reported);
+    const rawVote = safeGetOwn(params, 'vote');
+    const vote = rawVote === 'up' || rawVote === 'down' ? rawVote : null;
+    const reported = Boolean(safeGetOwn(params, 'reported'));
     const validReasons = new Set(['spam', 'fake', 'offensive', 'off_topic', 'other']);
+    const rawReportReason = safeGetOwn(params, 'reportReason');
     const reportReason = reported
-      ? params.reportReason && validReasons.has(params.reportReason)
-        ? params.reportReason
+      ? typeof rawReportReason === 'string' && validReasons.has(rawReportReason)
+        ? rawReportReason
         : 'other'
       : null;
 
