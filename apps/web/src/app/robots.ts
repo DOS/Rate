@@ -6,6 +6,9 @@ import { isProduction } from '@/lib/general-helpers';
 
 const DEFAULT_PUBLIC_BASE_URL = 'https://rate.vn';
 const MAX_PUBLIC_URL_LENGTH = 2048;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}\uFFFD]/u;
 
 const PUBLIC_ALLOW_PATHS = [
   '/',
@@ -15,6 +18,7 @@ const PUBLIC_ALLOW_PATHS = [
   '/.well-known/api-catalog',
   '/api/mcp',
   '/api/v1/rate/openapi.json',
+  '/manifest.webmanifest',
 ];
 
 const PRIVATE_DISALLOW_PATHS = [
@@ -38,6 +42,8 @@ const AI_SEARCH_AND_CITATION_CRAWLERS = [
   'Claude-SearchBot',
   'Claude-User',
   'PerplexityBot',
+  'Perplexity-User',
+  'MistralAI-User',
   'Google-Extended',
   'Applebot-Extended',
 ] as const;
@@ -52,12 +58,15 @@ function stripTrailingSlashes(value: string): string {
 
 function resolveSafeRobotsBaseUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return DEFAULT_PUBLIC_BASE_URL;
-  const trimmed = rawUrl.trim();
   if (
-    !trimmed ||
-    trimmed.length > MAX_PUBLIC_URL_LENGTH ||
-    /[\s\p{Cc}\p{Cf}]/u.test(trimmed)
+    rawUrl.length > MAX_PUBLIC_URL_LENGTH ||
+    LONE_SURROGATE_RE.test(rawUrl) ||
+    CONTROL_OR_FORMAT_RE.test(rawUrl)
   ) {
+    return DEFAULT_PUBLIC_BASE_URL;
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /\s/u.test(trimmed)) {
     return DEFAULT_PUBLIC_BASE_URL;
   }
   try {
@@ -65,13 +74,26 @@ function resolveSafeRobotsBaseUrl(rawUrl: unknown): string {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return DEFAULT_PUBLIC_BASE_URL;
     }
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    if (
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
       return DEFAULT_PUBLIC_BASE_URL;
     }
     const normalized = stripTrailingSlashes(
       `${parsed.origin}${parsed.pathname}`
     );
-    return normalized || DEFAULT_PUBLIC_BASE_URL;
+    if (
+      !normalized ||
+      normalized.length > MAX_PUBLIC_URL_LENGTH ||
+      LONE_SURROGATE_RE.test(normalized)
+    ) {
+      return DEFAULT_PUBLIC_BASE_URL;
+    }
+    return normalized;
   } catch {
     return DEFAULT_PUBLIC_BASE_URL;
   }
