@@ -140,7 +140,7 @@ function safeArrayLength(arr: readonly unknown[]): number {
   }
 }
 
-function readOwnArrayItems(raw: unknown): unknown[] {
+function readOwnArrayItems(raw: unknown, maxItems = 500): unknown[] {
   const out: unknown[] = [];
   if (!safeIsArray(raw)) return out;
   const length = safeArrayLength(raw);
@@ -151,7 +151,12 @@ function readOwnArrayItems(raw: unknown): unknown[] {
   } catch {
     return out;
   }
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.floor(maxItems)
+      : 500;
   for (let i = 0; i < keys.length; i += 1) {
+    if (out.length >= cap) break;
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     try {
@@ -173,11 +178,22 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_RE, '');
 }
 
-function cleanText(raw: unknown): string {
+function truncateCodePoints(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out.trimEnd();
+}
+
+function cleanText(raw: unknown, maxLength = 500): string {
   if (typeof raw !== 'string') return '';
-  return sanitizeLoneSurrogates(raw)
+  const cleaned = sanitizeLoneSurrogates(raw)
     .replace(CONTROL_CHARS_GLOBAL_REGEX, ' ')
     .trim();
+  return truncateCodePoints(cleaned, maxLength);
 }
 
 function extractEmbeddedSource(
@@ -244,7 +260,9 @@ export function isExpertCitationsMissingSchemaError(
 export function sanitizeCitationUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = sanitizeLoneSurrogates(raw).trim();
-  if (!trimmed || CONTROL_CHAR_REGEX.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 2048 || CONTROL_CHAR_REGEX.test(trimmed)) {
+    return null;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
@@ -315,13 +333,16 @@ export function formatCitationRawScore(
 export function formatCitationMonthYear(publishedAt: string): string {
   if (typeof publishedAt !== 'string') return '';
   const cleaned = sanitizeLoneSurrogates(publishedAt).trim();
-  if (!cleaned || CONTROL_CHAR_REGEX.test(cleaned)) return '';
+  if (!cleaned || cleaned.length > 64 || CONTROL_CHAR_REGEX.test(cleaned)) {
+    return '';
+  }
   const ms = Date.parse(cleaned);
   if (!Number.isFinite(ms)) return '';
   const date = new Date(ms);
   if (!Number.isFinite(date.getTime())) return '';
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
   const year = date.getUTCFullYear();
+  if (year < 1900 || year > 9999) return '';
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
   return `${month}/${year}`;
 }
 
@@ -354,14 +375,19 @@ export function normalizeExpertCitationRows(
     if (!source) continue;
     if (ownProp(source, 'is_active') !== true) continue;
 
-    const sourceSlug = cleanText(ownProp(source, 'slug')).toLowerCase();
-    const sourceName = cleanText(ownProp(source, 'name'));
-    const sourceDomain = cleanText(ownProp(source, 'domain')).toLowerCase();
+    const sourceSlug = cleanText(ownProp(source, 'slug'), 120).toLowerCase();
+    const sourceName = cleanText(ownProp(source, 'name'), 200);
+    const sourceDomain = cleanText(
+      ownProp(source, 'domain'),
+      253
+    ).toLowerCase();
     const rawKind = cleanText(
-      ownProp(source, 'source_kind')
+      ownProp(source, 'source_kind'),
+      64
     ) as ExpertSourceKind;
     if (
       !sourceSlug ||
+      UNSAFE_KEYS.has(sourceSlug) ||
       !sourceName ||
       !sourceDomain ||
       !VALID_SOURCE_KINDS.has(rawKind)
@@ -389,7 +415,7 @@ export function normalizeExpertCitationRows(
       continue;
     }
 
-    const publishedAt = cleanText(ownProp(raw, 'published_at'));
+    const publishedAt = cleanText(ownProp(raw, 'published_at'), 64);
     const publishedMs = publishedAt ? Date.parse(publishedAt) : Number.NaN;
     if (!publishedAt || !Number.isFinite(publishedMs)) continue;
 
@@ -423,11 +449,11 @@ export function normalizeExpertCitationRows(
   for (const entry of dedupedBySlug.values()) {
     appendItem(entries, entry);
   }
-  entries.sort(
-    (a, b) =>
-      b.publishedMs - a.publishedMs ||
-      a.item.sourceSlug.localeCompare(b.item.sourceSlug)
-  );
+  entries.sort((a, b) => {
+    if (b.publishedMs > a.publishedMs) return 1;
+    if (b.publishedMs < a.publishedMs) return -1;
+    return a.item.sourceSlug.localeCompare(b.item.sourceSlug);
+  });
 
   const result: ExpertCitationItem[] = [];
   for (let i = 0; i < entries.length; i += 1) {

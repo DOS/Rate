@@ -85,6 +85,16 @@ function sanitizeLoneSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_GLOBAL_RE, '');
 }
 
+function truncateCodePoints(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out;
+}
+
 function createLocalizedSpecResult(
   text: string,
   lang?: 'en' | 'vi'
@@ -670,7 +680,7 @@ const UNTRANSLATED_TOKENS = new Set([
  */
 export function untranslatedViWords(text: string): string[] {
   if (typeof text !== 'string') return [];
-  let rest = sanitizeLoneSurrogates(text);
+  let rest = truncateCodePoints(sanitizeLoneSurrogates(text), 10_000);
   for (let i = 0; i < VI_SPEC_REPLACEMENTS.length; i += 1) {
     const entry = VI_SPEC_REPLACEMENTS[i];
     if (!entry) continue;
@@ -781,15 +791,16 @@ export function localizeSpecValue(
     return '-';
   }
 
-  let text = collapseWhitespace(
-    stripSourceMarkup(sanitizeLoneSurrogates(raw)).replace(
-      CONTROL_CHARS_GLOBAL_RE,
-      ' '
-    ),
-    lang
-  )
-    .trim()
-    .slice(0, 2_000);
+  let text = truncateCodePoints(
+    collapseWhitespace(
+      stripSourceMarkup(sanitizeLoneSurrogates(raw)).replace(
+        CONTROL_CHARS_GLOBAL_RE,
+        ' '
+      ),
+      lang
+    ).trim(),
+    2_000
+  );
   if (!text || text === '-' || DISALLOWED_SPEC_TEXT_REGEX.test(text)) {
     return '-';
   }
