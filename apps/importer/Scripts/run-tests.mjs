@@ -25,36 +25,464 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { importsNodeTest, incompleteReason } from '../../../scripts/lib/test-completion.mjs';
+import {
+  importsNodeTest,
+  incompleteReason,
+  truncateSafe,
+} from '../../../scripts/lib/test-completion.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+const UNSIGNED_INT_RE = /^[0-9]+$/;
+
+const MAX_ARGS = 128;
+const MAX_FILTER_COUNT = 64;
+const MAX_FILTER_LENGTH = 256;
+const MAX_PATH_LENGTH = 4096;
+const MAX_WALK_DEPTH = 32;
+const MAX_ERROR_TEXT_LENGTH = 512;
+const MAX_CONCURRENCY = 32;
+const MAX_TIMEOUT_MS = 3_600_000;
+const DEFAULT_MAX_BUFFER = 512 * 1024 * 1024;
+
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(value) {
+  let result = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        result += value[i] + value[i + 1];
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      result += value[i];
+    }
+  }
+  return result;
+}
+
+function isSafeIntInRange(value, min, max) {
+  return (
+    typeof value === 'number' &&
+    !Object.is(value, -0) &&
+    Number.isSafeInteger(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+
+function isPlainObjectSafe(value) {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasForbiddenOwnKey(value) {
+  try {
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key === 'string' && FORBIDDEN_KEYS.has(key)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function readOwnPropSafe(obj, key) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return { ok: true, value: undefined };
+    }
+    return { ok: true, value: obj[key] };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
+function isSafeStringValue(value, maxLen) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maxLen &&
+    !CONTROL_CHAR_RE.test(value) &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function validateSafePath(value, label) {
+  if (!isSafeStringValue(value, MAX_PATH_LENGTH)) {
+    throw new TypeError(
+      `${label} must be a non-empty string without control chars or lone surrogates`
+    );
+  }
+}
+
+/** Sanitize arbitrary error or output text for logging with surrogate-pair-safe truncation. */
+export function sanitizeOutputText(value, maxLen = MAX_ERROR_TEXT_LENGTH) {
+  if (!isSafeIntInRange(maxLen, 0, Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError(
+      'sanitizeOutputText maxLen must be a safe non-negative integer'
+    );
+  }
+  let raw = '';
+  if (typeof value === 'string') {
+    raw = value;
+  } else if (value !== null && typeof value === 'object') {
+    const msg = readOwnPropSafe(value, 'message');
+    if (msg.ok && typeof msg.value === 'string') {
+      raw = msg.value;
+    }
+  }
+  if (!raw || maxLen === 0) return '';
+  const cleaned = stripLoneSurrogates(raw).replace(CONTROL_CHAR_GLOBAL_RE, '');
+  return truncateSafe(cleaned, maxLen);
+}
+
+/**
+ * Validate a numeric CLI or runtime bound (concurrency, timeout, count).
+ * Rejects -0, negative numbers, NaN, Infinity, floats, non-safe integers,
+ * control chars, lone surrogates, prototype-pollution keys, and hostile objects.
+ */
+export function parseNumericBound(raw, options) {
+  if (!isPlainObjectSafe(options) || hasForbiddenOwnKey(options)) {
+    return { ok: false, error: 'invalid numeric bound options' };
+  }
+  const nameProp = readOwnPropSafe(options, 'name');
+  const minProp = readOwnPropSafe(options, 'min');
+  const maxProp = readOwnPropSafe(options, 'max');
+  const fallbackProp = readOwnPropSafe(options, 'fallback');
+  if (!nameProp.ok || !minProp.ok || !maxProp.ok || !fallbackProp.ok) {
+    return { ok: false, error: 'numeric bound option getter threw' };
+  }
+  const name = isSafeStringValue(nameProp.value, 64) ? nameProp.value : 'value';
+  const min = minProp.value;
+  const max = maxProp.value;
+  const fallback = fallbackProp.value;
+  if (
+    !isSafeIntInRange(min, 0, Number.MAX_SAFE_INTEGER) ||
+    !isSafeIntInRange(max, min, Number.MAX_SAFE_INTEGER)
+  ) {
+    return { ok: false, error: `${name} bounds must be valid safe integers` };
+  }
+  if (raw === undefined) {
+    if (fallback === null || isSafeIntInRange(fallback, min, max)) {
+      return { ok: true, value: fallback };
+    }
+    return { ok: false, error: `${name} fallback is out of bounds` };
+  }
+  if (typeof raw === 'number') {
+    if (!isSafeIntInRange(raw, min, max)) {
+      return {
+        ok: false,
+        error: `${name} must be a safe integer between ${min} and ${max}`,
+      };
+    }
+    return { ok: true, value: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      !isSafeStringValue(raw, 32) ||
+      !UNSIGNED_INT_RE.test(raw) ||
+      raw.length > 16
+    ) {
+      return {
+        ok: false,
+        error: `${name} must be a base-10 integer between ${min} and ${max}`,
+      };
+    }
+    const parsed = Number(raw);
+    if (!isSafeIntInRange(parsed, min, max)) {
+      return {
+        ok: false,
+        error: `${name} must be a safe integer between ${min} and ${max}`,
+      };
+    }
+    return { ok: true, value: parsed };
+  }
+  return {
+    ok: false,
+    error: `${name} must be a safe integer between ${min} and ${max}`,
+  };
+}
+
+/**
+ * Parse and validate CLI arguments for the importer test runner.
+ * Preserves `--list` and substring filters while rejecting malformed values,
+ * control chars, null bytes, lone surrogates, and out-of-bounds numeric flags.
+ */
+export function parseRunnerArgs(argv) {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(argv);
+  } catch {
+    return { ok: false, error: 'argv must be an array' };
+  }
+  if (!isArr || hasForbiddenOwnKey(argv)) {
+    return { ok: false, error: 'argv must be a clean array' };
+  }
+  let len;
+  try {
+    len = argv.length;
+  } catch {
+    return { ok: false, error: 'argv length getter threw' };
+  }
+  if (!isSafeIntInRange(len, 0, MAX_ARGS)) {
+    return {
+      ok: false,
+      error: `argv length must be a safe integer between 0 and ${MAX_ARGS}`,
+    };
+  }
+
+  let list = false;
+  let concurrency = 1;
+  let timeoutMs = null;
+  let optionsEnded = false;
+  const filters = [];
+
+  for (let i = 0; i < len; i += 1) {
+    let arg;
+    try {
+      arg = argv[i];
+    } catch {
+      return { ok: false, error: `argv[${i}] getter threw` };
+    }
+    if (!isSafeStringValue(arg, MAX_FILTER_LENGTH)) {
+      return {
+        ok: false,
+        error: `invalid CLI argument at index ${i}: expected non-empty string without control chars or lone surrogates`,
+      };
+    }
+    if (!optionsEnded && arg === '--') {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && arg === '--list') {
+      list = true;
+      continue;
+    }
+    if (
+      !optionsEnded &&
+      (arg === '--concurrency' || arg.startsWith('--concurrency='))
+    ) {
+      let rawValue;
+      if (arg === '--concurrency') {
+        if (i + 1 >= len) {
+          return { ok: false, error: '--concurrency requires a value' };
+        }
+        i += 1;
+        try {
+          rawValue = argv[i];
+        } catch {
+          return { ok: false, error: `argv[${i}] getter threw` };
+        }
+      } else {
+        rawValue = arg.slice('--concurrency='.length);
+      }
+      const bound = parseNumericBound(rawValue, {
+        name: 'concurrency',
+        min: 1,
+        max: MAX_CONCURRENCY,
+        fallback: 1,
+      });
+      if (!bound.ok) return bound;
+      concurrency = bound.value;
+      continue;
+    }
+    if (!optionsEnded && (arg === '--timeout' || arg.startsWith('--timeout='))) {
+      let rawValue;
+      if (arg === '--timeout') {
+        if (i + 1 >= len) {
+          return { ok: false, error: '--timeout requires a value' };
+        }
+        i += 1;
+        try {
+          rawValue = argv[i];
+        } catch {
+          return { ok: false, error: `argv[${i}] getter threw` };
+        }
+      } else {
+        rawValue = arg.slice('--timeout='.length);
+      }
+      const bound = parseNumericBound(rawValue, {
+        name: 'timeout',
+        min: 1,
+        max: MAX_TIMEOUT_MS,
+        fallback: null,
+      });
+      if (!bound.ok) return bound;
+      timeoutMs = bound.value;
+      continue;
+    }
+    if (!optionsEnded && arg.startsWith('--')) {
+      return {
+        ok: false,
+        error: `unknown option: ${sanitizeOutputText(arg, 64)}`,
+      };
+    }
+    if (filters.length >= MAX_FILTER_COUNT) {
+      return {
+        ok: false,
+        error: `too many filters (maximum ${MAX_FILTER_COUNT})`,
+      };
+    }
+    filters.push(arg);
+  }
+
+  return { ok: true, list, filters, concurrency, timeoutMs };
+}
+
+/** Filter a run plan safely against validated substring filters. */
+export function filterPlan(plan, filters) {
+  let planIsArr = false;
+  let filtersIsArr = false;
+  try {
+    planIsArr = Array.isArray(plan);
+    filtersIsArr = Array.isArray(filters);
+  } catch {
+    throw new TypeError('plan and filters must be arrays');
+  }
+  if (
+    !planIsArr ||
+    !filtersIsArr ||
+    hasForbiddenOwnKey(plan) ||
+    hasForbiddenOwnKey(filters)
+  ) {
+    throw new TypeError('plan and filters must be clean arrays');
+  }
+  let planLen;
+  let filtersLen;
+  try {
+    planLen = plan.length;
+    filtersLen = filters.length;
+  } catch {
+    throw new TypeError('plan or filters length getter threw');
+  }
+  if (
+    !isSafeIntInRange(planLen, 0, 100_000) ||
+    !isSafeIntInRange(filtersLen, 0, MAX_FILTER_COUNT)
+  ) {
+    throw new RangeError('plan or filters length out of bounds');
+  }
+
+  const safeFilters = [];
+  for (let i = 0; i < filtersLen; i += 1) {
+    const word = filters[i];
+    if (!isSafeStringValue(word, MAX_FILTER_LENGTH)) {
+      throw new TypeError(`invalid filter at index ${i}`);
+    }
+    safeFilters.push(word);
+  }
+
+  const matched = [];
+  for (let i = 0; i < planLen; i += 1) {
+    const step = plan[i];
+    if (!isPlainObjectSafe(step) || hasForbiddenOwnKey(step)) {
+      throw new TypeError(`invalid plan step at index ${i}`);
+    }
+    const fileProp = readOwnPropSafe(step, 'file');
+    if (!fileProp.ok || !isSafeStringValue(fileProp.value, MAX_PATH_LENGTH)) {
+      throw new TypeError(`invalid plan step file at index ${i}`);
+    }
+    if (
+      safeFilters.length === 0 ||
+      safeFilters.some(f => fileProp.value.includes(f))
+    ) {
+      matched.push(step);
+    }
+  }
+  return matched;
+}
+
+/** Safely check whether this module was invoked directly as the CLI entrypoint. */
+export function isMainModule(argv1, moduleUrl) {
+  const targetArgv1 = arguments.length === 0 ? process.argv[1] : argv1;
+  const targetModuleUrl = arguments.length < 2 ? import.meta.url : moduleUrl;
+  if (
+    !isSafeStringValue(targetArgv1, MAX_PATH_LENGTH) ||
+    !isSafeStringValue(targetModuleUrl, MAX_PATH_LENGTH)
+  ) {
+    return false;
+  }
+  try {
+    return pathToFileURL(path.resolve(targetArgv1)).href === targetModuleUrl;
+  } catch {
+    return false;
+  }
+}
+
 /** Suites that are not named `*.test.ts` (script style, run under plain `tsx`). */
-export const EXTRA_SCRIPTS = [
+export const EXTRA_SCRIPTS = Object.freeze([
   'src/shopee/test-review-analyzer.ts',
   'src/shopee/test-ai-enricher.ts',
-];
+]);
 
 /** The runner's own test, run with `node --test`. */
-const SELF_TESTS = ['Scripts/run-tests.test.mjs'];
+const SELF_TESTS = Object.freeze(['Scripts/run-tests.test.mjs']);
 
 /** Every `*.test.ts` under `dir`, as sorted POSIX paths relative to `base`. */
 export function discoverTests(base = root, dir = 'src') {
+  validateSafePath(base, 'base');
+  validateSafePath(dir, 'dir');
+  if (path.isAbsolute(dir)) {
+    throw new RangeError('dir must be a relative path within base');
+  }
+  const resolvedBase = path.resolve(base);
+  const resolvedDir = path.resolve(resolvedBase, dir);
+  if (
+    resolvedDir !== resolvedBase &&
+    !resolvedDir.startsWith(`${resolvedBase}${path.sep}`)
+  ) {
+    throw new RangeError('dir must stay within base');
+  }
   const found = [];
-  const walk = rel => {
+  const walk = (rel, depth) => {
+    if (depth > MAX_WALK_DEPTH) {
+      throw new RangeError(`directory depth exceeded ${MAX_WALK_DEPTH}`);
+    }
     for (const entry of readdirSync(path.join(base, rel), { withFileTypes: true })) {
+      if (!isSafeStringValue(entry.name, MAX_FILTER_LENGTH)) continue;
       if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
       const next = `${rel}/${entry.name}`;
-      if (entry.isDirectory()) walk(next);
+      if (entry.isDirectory()) walk(next, depth + 1);
       else if (entry.name.endsWith('.test.ts')) found.push(next);
     }
   };
-  walk(dir);
+  walk(dir, 0);
   return found.sort();
 }
 
 /** `node-test` when the source imports `node:test`, else `script`. */
 export function modeOf(source) {
+  if (typeof source !== 'string') return 'script';
   return /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s+)['"]node:test['"]/.test(source)
     ? 'node-test'
     : 'script';
@@ -62,6 +490,7 @@ export function modeOf(source) {
 
 /** The ordered run plan: `{ file, command, args }` for each suite. */
 export function buildPlan(base = root) {
+  validateSafePath(base, 'base');
   const plan = discoverTests(base).map(file => ({
     file,
     mode: modeOf(readFileSync(path.join(base, file), 'utf8')),
@@ -76,11 +505,13 @@ export function buildPlan(base = root) {
 }
 
 function main(argv) {
-  const list = argv.includes('--list');
-  const filters = argv.filter(arg => !arg.startsWith('--'));
-  const plan = buildPlan().filter(
-    step => filters.length === 0 || filters.some(f => step.file.includes(f))
-  );
+  const parsed = parseRunnerArgs(argv);
+  if (!parsed.ok) {
+    console.error(`invalid arguments: ${sanitizeOutputText(parsed.error)}`);
+    return 1;
+  }
+  const { list, filters, timeoutMs } = parsed;
+  const plan = filterPlan(buildPlan(), filters);
   if (plan.length === 0) {
     console.error(`no test file matches ${JSON.stringify(filters)}`);
     return 1;
@@ -94,18 +525,20 @@ function main(argv) {
   plan.forEach((step, index) => {
     console.log(`\n==> [${index + 1}/${plan.length}] ${step.file}`);
     // Piped and relayed, not inherited: the output is read for the completion line below.
-    const result = spawnSync(step.command, step.args, {
+    const spawnOptions = {
       cwd: root,
       stdio: ['inherit', 'pipe', 'pipe'],
       encoding: 'utf8',
-      maxBuffer: 512 * 1024 * 1024,
-    });
+      maxBuffer: DEFAULT_MAX_BUFFER,
+      ...(timeoutMs !== null ? { timeout: timeoutMs } : {}),
+    };
+    const result = spawnSync(step.command, step.args, spawnOptions);
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);
     if (result.status !== 0) {
       failed.push(step.file);
       console.error(
-        `==> FAIL ${step.file}${result.error ? ` (${result.error.message})` : ` (exit ${result.status ?? result.signal})`}`
+        `==> FAIL ${step.file}${result.error ? ` (${sanitizeOutputText(result.error)})` : ` (exit ${result.status ?? result.signal})`}`
       );
       return;
     }
@@ -130,6 +563,6 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule()) {
   process.exit(main(process.argv.slice(2)));
 }

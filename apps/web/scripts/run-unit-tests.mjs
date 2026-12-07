@@ -17,12 +17,13 @@
 // e2e specs live in `e2e/` (Playwright) and are never picked up here.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   completionLine,
   importsNodeTest,
   incompleteReason,
+  truncateSafe,
 } from '../../../scripts/lib/test-completion.mjs';
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,21 +32,429 @@ const sharedDataRoot = join(webRoot, '..', '..', 'packages', 'shared-data');
 const TEST_FILE_RE = /\.test\.tsx?$/;
 const out = (text) => process.stdout.write(`${text}\n`);
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
+const UNSIGNED_INT_RE = /^[0-9]+$/;
+
+const MAX_ARGS = 128;
+const MAX_FILTER_COUNT = 64;
+const MAX_FILTER_LENGTH = 256;
+const MAX_PATH_LENGTH = 4096;
+const MAX_WALK_DEPTH = 32;
+const MAX_ERROR_TEXT_LENGTH = 512;
+const MAX_CONCURRENCY = 32;
+const MAX_TIMEOUT_MS = 3_600_000;
+const DEFAULT_MAX_BUFFER = 512 * 1024 * 1024;
+const MAX_ALLOWED_BUFFER = 1024 * 1024 * 1024;
+
+function hasLoneSurrogate(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLoneSurrogates(value) {
+  let result = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        result += value[i] + value[i + 1];
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      result += value[i];
+    }
+  }
+  return result;
+}
+
+function isSafeIntInRange(value, min, max) {
+  return (
+    typeof value === 'number' &&
+    !Object.is(value, -0) &&
+    Number.isSafeInteger(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+
+function isPlainObjectSafe(value) {
+  try {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasForbiddenOwnKey(value) {
+  try {
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key === 'string' && FORBIDDEN_KEYS.has(key)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function readOwnPropSafe(obj, key) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return { ok: true, value: undefined };
+    }
+    return { ok: true, value: obj[key] };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
+function isSafeStringValue(value, maxLen) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maxLen &&
+    !CONTROL_CHAR_RE.test(value) &&
+    !hasLoneSurrogate(value)
+  );
+}
+
+function validateSafePath(value, label) {
+  if (!isSafeStringValue(value, MAX_PATH_LENGTH)) {
+    throw new TypeError(
+      `${label} must be a non-empty string without control chars or lone surrogates`
+    );
+  }
+}
+
+/** Sanitize arbitrary error or output text for logging with surrogate-pair-safe truncation. */
+export function sanitizeOutputText(value, maxLen = MAX_ERROR_TEXT_LENGTH) {
+  if (!isSafeIntInRange(maxLen, 0, Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError(
+      'sanitizeOutputText maxLen must be a safe non-negative integer'
+    );
+  }
+  let raw = '';
+  if (typeof value === 'string') {
+    raw = value;
+  } else if (value !== null && typeof value === 'object') {
+    const msg = readOwnPropSafe(value, 'message');
+    if (msg.ok && typeof msg.value === 'string') {
+      raw = msg.value;
+    }
+  }
+  if (!raw || maxLen === 0) return '';
+  const cleaned = stripLoneSurrogates(raw).replace(CONTROL_CHAR_GLOBAL_RE, '');
+  return truncateSafe(cleaned, maxLen);
+}
+
+/**
+ * Validate a numeric CLI or runtime bound (concurrency, timeout, count, buffer).
+ * Rejects -0, negative numbers, NaN, Infinity, floats, non-safe integers,
+ * control chars, lone surrogates, prototype-pollution keys, and hostile objects.
+ */
+export function parseNumericBound(raw, options) {
+  if (!isPlainObjectSafe(options) || hasForbiddenOwnKey(options)) {
+    return { ok: false, error: 'invalid numeric bound options' };
+  }
+  const nameProp = readOwnPropSafe(options, 'name');
+  const minProp = readOwnPropSafe(options, 'min');
+  const maxProp = readOwnPropSafe(options, 'max');
+  const fallbackProp = readOwnPropSafe(options, 'fallback');
+  if (!nameProp.ok || !minProp.ok || !maxProp.ok || !fallbackProp.ok) {
+    return { ok: false, error: 'numeric bound option getter threw' };
+  }
+  const name = isSafeStringValue(nameProp.value, 64) ? nameProp.value : 'value';
+  const min = minProp.value;
+  const max = maxProp.value;
+  const fallback = fallbackProp.value;
+  if (
+    !isSafeIntInRange(min, 0, Number.MAX_SAFE_INTEGER) ||
+    !isSafeIntInRange(max, min, Number.MAX_SAFE_INTEGER)
+  ) {
+    return { ok: false, error: `${name} bounds must be valid safe integers` };
+  }
+  if (raw === undefined) {
+    if (fallback === null || isSafeIntInRange(fallback, min, max)) {
+      return { ok: true, value: fallback };
+    }
+    return { ok: false, error: `${name} fallback is out of bounds` };
+  }
+  if (typeof raw === 'number') {
+    if (!isSafeIntInRange(raw, min, max)) {
+      return {
+        ok: false,
+        error: `${name} must be a safe integer between ${min} and ${max}`,
+      };
+    }
+    return { ok: true, value: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      !isSafeStringValue(raw, 32) ||
+      !UNSIGNED_INT_RE.test(raw) ||
+      raw.length > 16
+    ) {
+      return {
+        ok: false,
+        error: `${name} must be a base-10 integer between ${min} and ${max}`,
+      };
+    }
+    const parsed = Number(raw);
+    if (!isSafeIntInRange(parsed, min, max)) {
+      return {
+        ok: false,
+        error: `${name} must be a safe integer between ${min} and ${max}`,
+      };
+    }
+    return { ok: true, value: parsed };
+  }
+  return {
+    ok: false,
+    error: `${name} must be a safe integer between ${min} and ${max}`,
+  };
+}
+
+/**
+ * Parse and validate CLI arguments for the web unit-test runner.
+ * Preserves `--list` and substring filters while rejecting malformed values,
+ * control chars, null bytes, lone surrogates, and out-of-bounds numeric flags.
+ */
+export function parseRunnerArgs(argv) {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(argv);
+  } catch {
+    return { ok: false, error: 'argv must be an array' };
+  }
+  if (!isArr || hasForbiddenOwnKey(argv)) {
+    return { ok: false, error: 'argv must be a clean array' };
+  }
+  let len;
+  try {
+    len = argv.length;
+  } catch {
+    return { ok: false, error: 'argv length getter threw' };
+  }
+  if (!isSafeIntInRange(len, 0, MAX_ARGS)) {
+    return {
+      ok: false,
+      error: `argv length must be a safe integer between 0 and ${MAX_ARGS}`,
+    };
+  }
+
+  let list = false;
+  let concurrency = 1;
+  let timeoutMs = null;
+  let optionsEnded = false;
+  const filters = [];
+
+  for (let i = 0; i < len; i += 1) {
+    let arg;
+    try {
+      arg = argv[i];
+    } catch {
+      return { ok: false, error: `argv[${i}] getter threw` };
+    }
+    if (!isSafeStringValue(arg, MAX_FILTER_LENGTH)) {
+      return {
+        ok: false,
+        error: `invalid CLI argument at index ${i}: expected non-empty string without control chars or lone surrogates`,
+      };
+    }
+    if (!optionsEnded && arg === '--') {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && arg === '--list') {
+      list = true;
+      continue;
+    }
+    if (
+      !optionsEnded &&
+      (arg === '--concurrency' || arg.startsWith('--concurrency='))
+    ) {
+      let rawValue;
+      if (arg === '--concurrency') {
+        if (i + 1 >= len) {
+          return { ok: false, error: '--concurrency requires a value' };
+        }
+        i += 1;
+        try {
+          rawValue = argv[i];
+        } catch {
+          return { ok: false, error: `argv[${i}] getter threw` };
+        }
+      } else {
+        rawValue = arg.slice('--concurrency='.length);
+      }
+      const bound = parseNumericBound(rawValue, {
+        name: 'concurrency',
+        min: 1,
+        max: MAX_CONCURRENCY,
+        fallback: 1,
+      });
+      if (!bound.ok) return bound;
+      concurrency = bound.value;
+      continue;
+    }
+    if (!optionsEnded && (arg === '--timeout' || arg.startsWith('--timeout='))) {
+      let rawValue;
+      if (arg === '--timeout') {
+        if (i + 1 >= len) {
+          return { ok: false, error: '--timeout requires a value' };
+        }
+        i += 1;
+        try {
+          rawValue = argv[i];
+        } catch {
+          return { ok: false, error: `argv[${i}] getter threw` };
+        }
+      } else {
+        rawValue = arg.slice('--timeout='.length);
+      }
+      const bound = parseNumericBound(rawValue, {
+        name: 'timeout',
+        min: 1,
+        max: MAX_TIMEOUT_MS,
+        fallback: null,
+      });
+      if (!bound.ok) return bound;
+      timeoutMs = bound.value;
+      continue;
+    }
+    if (!optionsEnded && arg.startsWith('--')) {
+      return {
+        ok: false,
+        error: `unknown option: ${sanitizeOutputText(arg, 64)}`,
+      };
+    }
+    if (filters.length >= MAX_FILTER_COUNT) {
+      return {
+        ok: false,
+        error: `too many filters (maximum ${MAX_FILTER_COUNT})`,
+      };
+    }
+    filters.push(arg);
+  }
+
+  return { ok: true, list, filters, concurrency, timeoutMs };
+}
+
+/** Filter discovered test paths safely against validated substring filters. */
+export function filterTestFiles(files, filters) {
+  let filesIsArr = false;
+  let filtersIsArr = false;
+  try {
+    filesIsArr = Array.isArray(files);
+    filtersIsArr = Array.isArray(filters);
+  } catch {
+    throw new TypeError('files and filters must be arrays');
+  }
+  if (
+    !filesIsArr ||
+    !filtersIsArr ||
+    hasForbiddenOwnKey(files) ||
+    hasForbiddenOwnKey(filters)
+  ) {
+    throw new TypeError('files and filters must be clean arrays');
+  }
+  let filesLen;
+  let filtersLen;
+  try {
+    filesLen = files.length;
+    filtersLen = filters.length;
+  } catch {
+    throw new TypeError('files or filters length getter threw');
+  }
+  if (
+    !isSafeIntInRange(filesLen, 0, 100_000) ||
+    !isSafeIntInRange(filtersLen, 0, MAX_FILTER_COUNT)
+  ) {
+    throw new RangeError('files or filters length out of bounds');
+  }
+
+  const safeFilters = [];
+  for (let i = 0; i < filtersLen; i += 1) {
+    const word = filters[i];
+    if (!isSafeStringValue(word, MAX_FILTER_LENGTH)) {
+      throw new TypeError(`invalid filter at index ${i}`);
+    }
+    safeFilters.push(word);
+  }
+
+  const matched = [];
+  for (let i = 0; i < filesLen; i += 1) {
+    const file = files[i];
+    if (!isSafeStringValue(file, MAX_PATH_LENGTH)) {
+      throw new TypeError(`invalid test file path at index ${i}`);
+    }
+    if (
+      safeFilters.length === 0 ||
+      safeFilters.some((word) => file.includes(word))
+    ) {
+      matched.push(file);
+    }
+  }
+  return matched;
+}
+
+/** Safely check whether this module was invoked directly as the CLI entrypoint. */
+export function isMainModule(argv1, moduleUrl) {
+  const targetArgv1 = arguments.length === 0 ? process.argv[1] : argv1;
+  const targetModuleUrl = arguments.length < 2 ? import.meta.url : moduleUrl;
+  if (
+    !isSafeStringValue(targetArgv1, MAX_PATH_LENGTH) ||
+    !isSafeStringValue(targetModuleUrl, MAX_PATH_LENGTH)
+  ) {
+    return false;
+  }
+  try {
+    return pathToFileURL(resolve(targetArgv1)).href === targetModuleUrl;
+  } catch {
+    return false;
+  }
+}
+
 /** `src/**\/__tests__/*.test.ts(x)` under apps/web, as sorted posix paths. */
 export function discoverUnitTests(root = srcRoot) {
+  validateSafePath(root, 'root');
   const found = [];
-  const walk = (dir, inTests) => {
+  const walk = (dir, inTests, depth) => {
+    if (depth > MAX_WALK_DEPTH) {
+      throw new RangeError(`directory depth exceeded ${MAX_WALK_DEPTH}`);
+    }
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!isSafeStringValue(entry.name, MAX_FILTER_LENGTH)) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (entry.name === 'node_modules') continue;
-        walk(full, inTests || entry.name === '__tests__');
+        walk(full, inTests || entry.name === '__tests__', depth + 1);
       } else if (inTests && TEST_FILE_RE.test(entry.name)) {
         found.push(relative(webRoot, full).split(sep).join('/'));
       }
     }
   };
-  walk(root, false);
+  walk(root, false, 0);
   return found.sort();
 }
 
@@ -55,6 +464,7 @@ export function discoverUnitTests(root = srcRoot) {
  * source has no such line.
  */
 export function completionMarker(source) {
+  if (typeof source !== 'string') return null;
   return completionLine(source)?.text ?? null;
 }
 
@@ -67,22 +477,30 @@ export function completionMarker(source) {
  * A stat walk: milliseconds when fresh.
  */
 export function sharedDataStaleReason(root = sharedDataRoot) {
+  validateSafePath(root, 'root');
   const marker = join(root, 'dist', 'index.js');
   if (!existsSync(marker)) return 'dist/index.js is missing';
   const builtAt = statSync(marker).mtimeMs;
+  if (!Number.isFinite(builtAt)) return 'dist/index.js has invalid mtime';
   let newest = null;
   const consider = (file) => {
     const at = statSync(file).mtimeMs;
-    if (at > builtAt && (!newest || at > newest.at)) newest = { file, at };
+    if (Number.isFinite(at) && at > builtAt && (!newest || at > newest.at)) {
+      newest = { file, at };
+    }
   };
-  const walk = (dir) => {
+  const walk = (dir, depth) => {
+    if (depth > MAX_WALK_DEPTH) {
+      throw new RangeError(`directory depth exceeded ${MAX_WALK_DEPTH}`);
+    }
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!isSafeStringValue(entry.name, MAX_FILTER_LENGTH)) continue;
       const full = join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
+      if (entry.isDirectory()) walk(full, depth + 1);
       else consider(full);
     }
   };
-  if (existsSync(join(root, 'src'))) walk(join(root, 'src'));
+  if (existsSync(join(root, 'src'))) walk(join(root, 'src'), 0);
   for (const name of ['tsconfig.json', 'package.json']) {
     if (existsSync(join(root, name))) consider(join(root, name));
   }
@@ -95,7 +513,37 @@ export function sharedDataStaleReason(root = sharedDataRoot) {
  * `pnpm` on PATH is used, through `sh` when it is a shim without a shebang
  * (ENOEXEC when spawned directly).
  */
-function runPnpm(args, { piped = false } = {}) {
+function runPnpm(args, rawOptions = {}) {
+  const opts =
+    isPlainObjectSafe(rawOptions) && !hasForbiddenOwnKey(rawOptions)
+      ? rawOptions
+      : {};
+  const pipedProp = readOwnPropSafe(opts, 'piped');
+  const timeoutProp = readOwnPropSafe(opts, 'timeoutMs');
+  const bufferProp = readOwnPropSafe(opts, 'maxBuffer');
+  const piped = pipedProp.ok && pipedProp.value === true;
+  const timeoutBound = parseNumericBound(
+    timeoutProp.ok ? timeoutProp.value : undefined,
+    {
+      name: 'timeout',
+      min: 1,
+      max: MAX_TIMEOUT_MS,
+      fallback: null,
+    }
+  );
+  const bufferBound = parseNumericBound(
+    bufferProp.ok ? bufferProp.value : undefined,
+    {
+      name: 'maxBuffer',
+      min: 1,
+      max: MAX_ALLOWED_BUFFER,
+      fallback: DEFAULT_MAX_BUFFER,
+    }
+  );
+  const timeoutOption =
+    timeoutBound.ok && timeoutBound.value !== null
+      ? { timeout: timeoutBound.value }
+      : {};
   // `piped`: the child writes to pipes this process relays, never straight to
   // our stdout/stderr. When those are files (`npm test > log`, nohup, a CI
   // redirect) Node writes them with `fs.writeSync`, which reads `error` off an
@@ -105,11 +553,16 @@ function runPnpm(args, { piped = false } = {}) {
     ? {
         cwd: webRoot,
         stdio: ['inherit', 'pipe', 'pipe'],
-        maxBuffer: 512 * 1024 * 1024,
+        maxBuffer: bufferBound.ok ? bufferBound.value : DEFAULT_MAX_BUFFER,
+        ...timeoutOption,
       }
-    : { cwd: webRoot, stdio: 'inherit' };
+    : { cwd: webRoot, stdio: 'inherit', ...timeoutOption };
   const entry = process.env.npm_execpath;
-  if (entry && /pnpm/i.test(entry) && /\.[cm]?js$/.test(entry)) {
+  if (
+    isSafeStringValue(entry, MAX_PATH_LENGTH) &&
+    /pnpm/i.test(entry) &&
+    /\.[cm]?js$/.test(entry)
+  ) {
     return spawnSync(process.execPath, [entry, ...args], options);
   }
   const direct = spawnSync('pnpm', args, options);
@@ -119,17 +572,18 @@ function runPnpm(args, { piped = false } = {}) {
 }
 
 function main(argv) {
-  const list = argv.includes('--list');
-  const filters = argv.filter((a) => !a.startsWith('--'));
+  const parsed = parseRunnerArgs(argv);
+  if (!parsed.ok) {
+    console.error(`Invalid arguments: ${sanitizeOutputText(parsed.error)}`);
+    return 1;
+  }
+  const { list, filters, timeoutMs } = parsed;
   const all = discoverUnitTests();
   if (all.length === 0) {
     console.error('No unit tests found under src/**/__tests__.');
     return 1;
   }
-  const files =
-    filters.length > 0
-      ? all.filter((f) => filters.some((word) => f.includes(word)))
-      : all;
+  const files = filterTestFiles(all, filters);
   if (list) {
     out(files.join('\n'));
     return 0;
@@ -142,7 +596,9 @@ function main(argv) {
   const stale = sharedDataStaleReason();
   if (stale) {
     out(`@repo/shared-data dist is stale (${stale}); rebuilding it first.`);
-    const build = runPnpm(['--filter', '@repo/shared-data', 'build']);
+    const build = runPnpm(['--filter', '@repo/shared-data', 'build'], {
+      timeoutMs: timeoutMs ?? undefined,
+    });
     if (build.status !== 0) {
       console.error(
         'Could not rebuild @repo/shared-data; fix the build above or run ' +
@@ -166,12 +622,14 @@ function main(argv) {
         '../web/tsconfig.test.json',
         `../web/${file}`,
       ],
-      { piped: true }
+      { piped: true, timeoutMs: timeoutMs ?? undefined }
     );
     if (result.stdout?.length) process.stdout.write(result.stdout);
     if (result.stderr?.length) process.stderr.write(result.stderr);
     if (result.error)
-      console.error(`could not start pnpm: ${result.error.message}`);
+      console.error(
+        `could not start pnpm: ${sanitizeOutputText(result.error)}`
+      );
     if (result.status !== 0) {
       failed.push(file);
       continue;
@@ -197,6 +655,6 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMainModule()) {
   process.exit(main(process.argv.slice(2)));
 }
