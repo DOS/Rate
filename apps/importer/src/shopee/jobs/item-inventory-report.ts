@@ -27,6 +27,8 @@ const logger = createImporterLogger('ItemInventoryReport');
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_CLI_ARG_LENGTH = 1024;
+const MAX_TITLE_LENGTH = 4096;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
@@ -42,13 +44,73 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isValidArrayIndex(key: string): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const n = Number(key);
+  return Number.isSafeInteger(n) && n >= 0 && n < 0xffff_ffff;
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeUtf16(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function safeTruncateUtf16(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function isUnsafeObjectKey(key: unknown): boolean {
   if (typeof key !== 'string') return true;
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -63,11 +125,15 @@ function isEnvRecord(value: unknown): value is Record<string, string | undefined
   if (isPlainRecord(value)) {
     return true;
   }
-  return typeof process !== 'undefined' && value === process.env;
+  try {
+    return typeof process !== 'undefined' && value === process.env;
+  } catch {
+    return false;
+  }
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -89,13 +155,16 @@ function readOwnString(obj: unknown, key: string): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-function readOwnNonEmptyId(obj: unknown, key: string): string | null {
-  const value = ownProp(obj, key);
+function asNonEmptyId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  if (!value || /\p{Cc}/u.test(value) || isUnsafeObjectKey(value)) {
+  if (!value || /\p{Cc}/u.test(value) || hasLoneSurrogate(value) || isUnsafeObjectKey(value)) {
     return null;
   }
   return value;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  return asNonEmptyId(ownProp(obj, key));
 }
 
 function readEnvString(env: unknown, key: string): string {
@@ -105,19 +174,23 @@ function readEnvString(env: unknown, key: string): string {
 }
 
 function parseFiniteNumber(raw: unknown): number | null {
+  let parsed: number;
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : null;
-  }
-  if (typeof raw === 'string') {
-    if (/\p{Cc}/u.test(raw)) return null;
+    parsed = raw;
+  } else if (typeof raw === 'string') {
+    if (/\p{Cc}/u.test(raw) || hasLoneSurrogate(raw)) return null;
     const cleaned = raw.trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return null;
     }
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : null;
+    parsed = Number(cleaned);
+  } else {
+    return null;
   }
-  return null;
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > Number.MAX_SAFE_INTEGER) {
+    return null;
+  }
+  return Object.is(parsed, -0) ? 0 : parsed;
 }
 
 function denseArrayElements<T = unknown>(
@@ -125,7 +198,7 @@ function denseArrayElements<T = unknown>(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): T[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -141,16 +214,23 @@ function denseArrayElements<T = unknown>(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  for (const key of rawKeys) {
+    if (out.length >= safeMax) break;
+    if (!isValidArrayIndex(key)) continue;
+    const idx = Number(key);
+    if (idx >= rawLength) continue;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i] as T);
-      }
+      out.push(value[idx] as T);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -165,7 +245,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -215,21 +295,25 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (rawError === undefined || rawError === null || rawError === false) return null;
   if (rawError === OWN_PROP_THREW) return 'unknown error';
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = safeTruncateUtf16(
+      sanitizeUtf16(rawError)
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = safeTruncateUtf16(
+      sanitizeUtf16(msg)
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -239,7 +323,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const rawError = readOwnPropStrict(raw, 'error');
@@ -289,26 +373,28 @@ const SIZELESS_CATEGORIES: ReadonlySet<string> = SIZELESS_CATEGORY_SLUGS;
 /** `split_part(k, ':', 1) || ':' || split_part(k, ':', 2)`, as the M2 backfill groups. */
 export const itemKeyOf = (modelKey: string): string => {
   if (typeof modelKey !== 'string') return ':';
-  const firstColon = modelKey.indexOf(':');
-  if (firstColon === -1) return `${modelKey}:`;
-  const secondColon = modelKey.indexOf(':', firstColon + 1);
-  return secondColon === -1 ? modelKey : modelKey.slice(0, secondColon);
+  const clean = sanitizeUtf16(modelKey);
+  const firstColon = clean.indexOf(':');
+  if (firstColon === -1) return `${clean}:`;
+  const secondColon = clean.indexOf(':', firstColon + 1);
+  return secondColon === -1 ? clean : clean.slice(0, secondColon);
 };
 export const variantKeyOf = (modelKey: string): string => {
   if (typeof modelKey !== 'string') return '';
-  const firstColon = modelKey.indexOf(':');
+  const clean = sanitizeUtf16(modelKey);
+  const firstColon = clean.indexOf(':');
   if (firstColon === -1) return '';
-  const secondColon = modelKey.indexOf(':', firstColon + 1);
+  const secondColon = clean.indexOf(':', firstColon + 1);
   if (secondColon === -1) return '';
-  const thirdColon = modelKey.indexOf(':', secondColon + 1);
+  const thirdColon = clean.indexOf(':', secondColon + 1);
   return thirdColon === -1
-    ? modelKey.slice(secondColon + 1)
-    : modelKey.slice(secondColon + 1, thirdColon);
+    ? clean.slice(secondColon + 1)
+    : clean.slice(secondColon + 1, thirdColon);
 };
 export const itemSlugOf = (slug: string): string =>
-  typeof slug === 'string' ? slug.replace(VARIANT_SLUG_SUFFIX, '') : '';
+  typeof slug === 'string' ? sanitizeUtf16(slug).replace(VARIANT_SLUG_SUFFIX, '') : '';
 export const itemNameOf = (name: string): string =>
-  typeof name === 'string' ? name.replace(VARIANT_NAME_SUFFIX, '') : '';
+  typeof name === 'string' ? sanitizeUtf16(name).replace(VARIANT_NAME_SUFFIX, '') : '';
 
 /** What the normalizer keys a bare title as, with no marketplace SKUs to help it. */
 export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): string {
@@ -319,7 +405,8 @@ export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): s
   if (!normalizeFn) {
     throw new Error('ProductNormalizer.normalize is not available');
   }
-  const safeTitle = typeof title === 'string' ? title : '';
+  const safeTitle =
+    typeof title === 'string' ? safeTruncateUtf16(sanitizeUtf16(title), MAX_TITLE_LENGTH) : '';
   const shop = Object.assign(Object.create(null) as object, {
     shopId: 'inventory',
     name: 'inventory',
@@ -344,7 +431,7 @@ export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): s
   }) as ShopeeProduct;
   const result = normalizeFn(raw);
   const modelKey = readOwnString(result, 'model_key');
-  return modelKey ?? '';
+  return modelKey !== null ? sanitizeUtf16(modelKey) : '';
 }
 
 function sanitizeCategories(raw: unknown): InventoryCategory[] {
@@ -385,17 +472,25 @@ function sanitizeMasters(raw: unknown): InventoryMaster[] {
     ) {
       continue;
     }
-    const categoryId = readOwnNonEmptyId(row, 'category_id');
+    const categoryId = asNonEmptyId(rawCategoryId);
+    const safeStorageGb =
+      typeof rawStorageGb === 'number' &&
+      Number.isFinite(rawStorageGb) &&
+      rawStorageGb >= 0 &&
+      rawStorageGb <= Number.MAX_SAFE_INTEGER
+        ? Object.is(rawStorageGb, -0)
+          ? 0
+          : rawStorageGb
+        : null;
     out.push({
       id,
       model_key: modelKey,
-      slug: rawSlug,
-      name: rawName,
-      brand: typeof rawBrand === 'string' ? rawBrand : null,
-      status: typeof rawStatus === 'string' ? rawStatus : null,
+      slug: sanitizeUtf16(rawSlug),
+      name: sanitizeUtf16(rawName),
+      brand: typeof rawBrand === 'string' ? sanitizeUtf16(rawBrand) : null,
+      status: typeof rawStatus === 'string' ? sanitizeUtf16(rawStatus) : null,
       category_id: categoryId,
-      storage_gb:
-        typeof rawStorageGb === 'number' && Number.isFinite(rawStorageGb) ? rawStorageGb : null,
+      storage_gb: safeStorageGb,
     });
   }
   return out;
@@ -435,10 +530,11 @@ function sanitizeListings(raw: unknown): SanitizedListing[] {
     }
     out.push({
       id,
-      cluster_id: readOwnNonEmptyId(row, 'cluster_id'),
-      title: typeof rawTitle === 'string' ? rawTitle : null,
-      platform: typeof rawPlatform === 'string' ? rawPlatform : null,
-      platform_item_id: typeof rawPlatformItemId === 'string' ? rawPlatformItemId : null,
+      cluster_id: asNonEmptyId(rawClusterId),
+      title: typeof rawTitle === 'string' ? sanitizeUtf16(rawTitle) : null,
+      platform: typeof rawPlatform === 'string' ? sanitizeUtf16(rawPlatform) : null,
+      platform_item_id:
+        typeof rawPlatformItemId === 'string' ? sanitizeUtf16(rawPlatformItemId) : null,
       price_min: parseFiniteNumber(rawPriceMin),
       price_max: parseFiniteNumber(rawPriceMax),
     });
@@ -511,6 +607,11 @@ export function buildInventoryReport(input: {
     items.set(itemKeyOf(m.model_key), list);
   }
 
+  let multiVariantItems = 0;
+  for (const v of items.values()) {
+    if (v.length > 1) multiVariantItems += 1;
+  }
+
   const counts = {
     total: masters.length,
     published: masters.filter(m => m.status === 'published').length,
@@ -522,24 +623,29 @@ export function buildInventoryReport(input: {
     unknown_masters: masters.filter(m => variantKeyOf(m.model_key) === 'unknown').length,
     standard_masters: masters.filter(m => variantKeyOf(m.model_key) === 'standard').length,
     items: items.size,
-    multi_variant_items: [...items.values()].filter(v => v.length > 1).length,
+    multi_variant_items: multiVariantItems,
     listings: listings.length,
     listings_without_master: listings.filter(p => !p.cluster_id).length,
-    listings_on_missing_master: listings.filter(p => p.cluster_id && !byId.has(p.cluster_id)).length,
+    listings_on_missing_master: listings.filter(p => p.cluster_id && !byId.has(p.cluster_id))
+      .length,
   };
 
   const legacyKeys = masters
     .filter(m => !KEY_SHAPE.test(m.model_key) || m.model_key.startsWith('khc:'))
     .map(m => ({ model_key: m.model_key, status: m.status }));
 
-  const itemConflicts = [...items.entries()]
-    .filter(
-      ([, v]) =>
-        // count(DISTINCT ...) ignores NULLs, so a missing brand or category is not a conflict.
-        new Set(v.map(m => m.brand).filter(b => b !== null)).size > 1 ||
-        new Set(v.map(m => m.category_id).filter(c => c !== null)).size > 1
-    )
-    .map(([item_key, v]) => ({ item_key, variants: v.map(m => m.model_key) }));
+  const itemConflicts: Array<{ item_key: string; variants: string[] }> = [];
+  for (const [item_key, v] of items.entries()) {
+    const brands = new Set<string>();
+    const cats = new Set<string>();
+    for (const m of v) {
+      if (m.brand !== null) brands.add(m.brand);
+      if (m.category_id !== null) cats.add(m.category_id);
+    }
+    if (brands.size > 1 || cats.size > 1) {
+      itemConflicts.push({ item_key, variants: v.map(m => m.model_key) });
+    }
+  }
 
   const sizelessWithSize = masters
     .filter(
@@ -589,7 +695,7 @@ export function buildInventoryReport(input: {
         normalized_key: normalized,
         platform: p.platform,
         platform_item_id: p.platform_item_id,
-        title: p.title.slice(0, 120),
+        title: safeTruncateUtf16(sanitizeUtf16(p.title), 120),
       },
     ];
   });
@@ -610,17 +716,22 @@ export function buildInventoryReport(input: {
     slugs.add(slug);
     itemSlugsByItem.set(itemKeyOf(m.model_key), slugs);
   }
-  const slugCollisions = [
-    ...[...itemSlugOwners.entries()]
-      .filter(([, owners]) => owners.size > 1)
-      .map(([slug, owners]) => ({ kind: 'two_items', slugs: [slug], items: [...owners] })),
-    ...[...itemSlugsByItem.entries()]
-      .filter(([, slugs]) => slugs.size > 1)
-      .map(([item, slugs]) => ({ kind: 'item_slug_differs', slugs: [...slugs], items: [item] })),
-    ...[...itemSlugOwners.entries()]
-      .filter(([slug]) => /-\d+(gb|tb)$/.test(slug))
-      .map(([slug, owners]) => ({ kind: 'still_sized', slugs: [slug], items: [...owners] })),
-  ];
+  const slugCollisions: Array<{ kind: string; slugs: string[]; items: string[] }> = [];
+  for (const [slug, owners] of itemSlugOwners.entries()) {
+    if (owners.size > 1) {
+      slugCollisions.push({ kind: 'two_items', slugs: [slug], items: Array.from(owners) });
+    }
+  }
+  for (const [item, slugs] of itemSlugsByItem.entries()) {
+    if (slugs.size > 1) {
+      slugCollisions.push({ kind: 'item_slug_differs', slugs: Array.from(slugs), items: [item] });
+    }
+  }
+  for (const [slug, owners] of itemSlugOwners.entries()) {
+    if (/-\d+(gb|tb)$/.test(slug)) {
+      slugCollisions.push({ kind: 'still_sized', slugs: [slug], items: Array.from(owners) });
+    }
+  }
 
   // Broader than the section 7.3 check (a size anywhere, not only at the end), so a name such as
   // "12GB RAM" is flagged too; those rows are read by hand.
@@ -634,7 +745,9 @@ export function buildInventoryReport(input: {
       // `1tb` and suffixed keys such as `256gb-cellular` (section 4.2) are sized too.
       const sized = /^(\d+)(gb|tb)(?:-|$)/.exec(v);
       if (!sized) return m.storage_gb !== null;
-      return Number(sized[1]) * (sized[2] === 'tb' ? 1024 : 1) !== m.storage_gb;
+      const expectedGb = Number(sized[1]) * (sized[2] === 'tb' ? 1024 : 1);
+      if (!Number.isSafeInteger(expectedGb)) return true;
+      return expectedGb !== m.storage_gb;
     })
     .map(m => ({ model_key: m.model_key, storage_gb: m.storage_gb }));
 
@@ -664,7 +777,7 @@ export function buildInventoryReport(input: {
 }
 
 export function parseItemInventoryArgs(argv: readonly string[]): void {
-  if (!Array.isArray(argv)) {
+  if (!safeIsArray(argv)) {
     throw new Error('CLI arguments must be an array.');
   }
   let rawLength = 0;
@@ -677,10 +790,23 @@ export function parseItemInventoryArgs(argv: readonly string[]): void {
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
 
-  for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
-      throw new Error('CLI arguments must not contain sparse holes.');
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.keys(argv);
+  } catch {
+    throw new Error('CLI arguments could not be enumerated.');
+  }
+  let ownIndexCount = 0;
+  for (const key of ownKeys) {
+    if (isValidArrayIndex(key) && Number(key) < rawLength) {
+      ownIndexCount += 1;
     }
+  }
+  if (ownIndexCount !== rawLength) {
+    throw new Error('CLI arguments must not contain sparse holes.');
+  }
+
+  for (let i = 0; i < rawLength; i += 1) {
     let item: unknown;
     try {
       item = argv[i];
@@ -690,7 +816,7 @@ export function parseItemInventoryArgs(argv: readonly string[]): void {
     if (typeof item !== 'string') {
       throw new Error('CLI argument must be a string.');
     }
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
     throw new Error(`Unknown CLI argument: ${JSON.stringify(item)}.`);
@@ -768,7 +894,9 @@ async function fetchCatalogByKey<T>(
       throw new Error(`${rawTable}: missing key "${safeKey}" on page tail row`);
     }
     if (seenCursors.has(nextCursor)) {
-      throw new Error(`${rawTable}: keyset cursor "${safeKey}" did not advance past "${nextCursor}"`);
+      throw new Error(
+        `${rawTable}: keyset cursor "${safeKey}" did not advance past "${nextCursor}"`
+      );
     }
     seenCursors.add(nextCursor);
     last = nextCursor;
@@ -819,7 +947,7 @@ async function createRateSupabaseClientFromEnv(
 
 const entryArg =
   typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
+  safeIsArray(process.argv) &&
   Object.prototype.hasOwnProperty.call(process.argv, 1)
     ? process.argv[1]
     : undefined;
@@ -832,7 +960,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const rawArgv = Array.isArray(process.argv) ? process.argv : [];
+    const rawArgv = safeIsArray(process.argv) ? process.argv : [];
     parseItemInventoryArgs(rawArgv.slice(2));
     const { supabase, host } = await createRateSupabaseClientFromEnv(process.env);
     // stderr, so stdout stays one JSON document.
@@ -841,7 +969,10 @@ if (isDirectExecution) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   })().catch((err: unknown) => {
     const rawMsg = err instanceof Error ? err.message : String(err);
-    const safeMsg = rawMsg.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 500);
+    const safeMsg = rawMsg
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
     logger.error('inventory.fatal', `Item inventory report failed: ${safeMsg}`);
     process.exit(1);
   });
