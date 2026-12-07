@@ -4,7 +4,7 @@
 
 export const ROOT_PAGE_PATH = '/' as const;
 
-export const RATE_ROUTES = {
+export const RATE_ROUTES = Object.freeze({
   HOME: ROOT_PAGE_PATH,
   SMARTPHONES: '/smartphones',
   LAPTOPS: '/laptops',
@@ -55,7 +55,7 @@ export const RATE_ROUTES = {
   FAQ: '/faq',
   PRIVACY_POLICY: '/privacy-policy',
   CONTACT_US: '/contact-us',
-} as const;
+} as const);
 
 // Unpaired UTF-16 surrogates cause encodeURIComponent to throw URIError.
 const LONE_SURROGATE_RE =
@@ -83,7 +83,7 @@ function sanitizePathSegment(raw: unknown, maxLen: number): string {
   return cleaned;
 }
 
-export const RATE_API_V1_ENDPOINTS = {
+export const RATE_API_V1_ENDPOINTS = Object.freeze({
   BASE: '/api/v1/rate',
   PRODUCTS: '/api/v1/rate/products',
   PRODUCT_DETAIL: (slug: string) =>
@@ -110,9 +110,9 @@ export const RATE_API_V1_ENDPOINTS = {
   REVIEW_VOTE: (reviewId: string) =>
     `/api/reviews/${encodeURIComponent(sanitizePathSegment(reviewId, 128))}/vote`,
   HEALTH: '/api/health',
-} as const;
+} as const);
 
-export const ROUTES = {
+export const ROUTES = Object.freeze({
   HOME: ROOT_PAGE_PATH,
   LOGIN: '/login',
   REGISTER: '/register',
@@ -121,12 +121,12 @@ export const ROUTES = {
   SETTINGS: '/settings',
   ADMIN: '/admin',
   RATE: RATE_ROUTES,
-  API: {
+  API: Object.freeze({
     BASE: '/api',
     AUTH: '/api/auth',
     USERS: '/api/users',
     LISTINGS: '/api/v1/rate/products',
     REVIEWS: '/api/reviews',
     RATE_V1: RATE_API_V1_ENDPOINTS,
-  },
-} as const;
+  } as const),
+} as const);
