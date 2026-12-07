@@ -16,6 +16,39 @@ import { Button } from '@/components/ui/button';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain';
 import { cn } from '@/lib/utils';
 
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function cleanQuickToggleText(value: unknown, maxLen = 300): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = value
+    .slice(0, 4_096)
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\p{Cc}+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  let end = maxLen;
+  const code = cleaned.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return end > 0 ? cleaned.slice(0, end) : '';
+}
+
+function readItemProp<K extends keyof WatchlistQuickItem>(
+  item: WatchlistQuickItem | null | undefined,
+  key: K
+): unknown {
+  if (!item || typeof item !== 'object') return undefined;
+  try {
+    return Object.hasOwn(item, key)
+      ? (item as unknown as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function normalizeQuickWatchlistSlug(value: unknown): string {
   return sanitizeWatchlistSlug(value);
 }
@@ -34,19 +67,8 @@ export function formatWatchlistQuickToggleAriaLabel(
   visibleLabel: string,
   itemName: unknown
 ): string {
-  const label = visibleLabel
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\p{Cc}+/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const name =
-    typeof itemName === 'string'
-      ? itemName
-          .replace(/[\r\n\t]+/g, ' ')
-          .replace(/\p{Cc}+/gu, '')
-          .replace(/\s+/g, ' ')
-          .trim()
-      : '';
+  const label = cleanQuickToggleText(visibleLabel);
+  const name = cleanQuickToggleText(itemName);
   if (!name) return label;
   if (!label) return name;
   return `${label}: ${name}`;
@@ -64,14 +86,31 @@ export function resolveWatchlistQuickToggleA11y(
   ariaLabel: string;
   ariaPressed: boolean;
 } {
-  const { compact = false, watched, itemName } = options;
-  const visibleLabel = compact
+  let compact = false;
+  let watched = false;
+  let itemName: unknown = '';
+  try {
+    if (options && typeof options === 'object') {
+      compact = Boolean(options.compact);
+      watched = Boolean(options.watched);
+      itemName = options.itemName;
+    }
+  } catch {
+    // Guard against throwing getters or revoked proxies
+  }
+  const key = compact
     ? watched
-      ? t('quickToggleShortWatched')
-      : t('quickToggleShortUnwatched')
+      ? 'quickToggleShortWatched'
+      : 'quickToggleShortUnwatched'
     : watched
-      ? t('quickToggleBtnWatched')
-      : t('quickToggleBtnUnwatched');
+      ? 'quickToggleBtnWatched'
+      : 'quickToggleBtnUnwatched';
+  let visibleLabel = '';
+  try {
+    visibleLabel = typeof t === 'function' ? cleanQuickToggleText(t(key)) : '';
+  } catch {
+    visibleLabel = '';
+  }
   return {
     visibleLabel,
     ariaLabel: formatWatchlistQuickToggleAriaLabel(visibleLabel, itemName),
@@ -105,7 +144,8 @@ export default function WatchlistQuickToggle({
 }: WatchlistQuickToggleProps) {
   const t = useTranslations('watchlist');
   const [watched, setWatched] = useState(false);
-  const safeSlug = normalizeQuickWatchlistSlug(item?.slug);
+  const safeSlug = normalizeQuickWatchlistSlug(readItemProp(item, 'slug'));
+  const safeName = cleanQuickToggleText(readItemProp(item, 'name'));
 
   useEffect(() => {
     const sync = () => {
@@ -113,8 +153,14 @@ export default function WatchlistQuickToggle({
         setWatched(false);
         return;
       }
-      const list = getWatchlist();
-      setWatched(list.some((x) => x.slug === safeSlug));
+      try {
+        const list = getWatchlist();
+        setWatched(
+          Array.isArray(list) && list.some((x) => x && x.slug === safeSlug)
+        );
+      } catch {
+        setWatched(false);
+      }
     };
     sync();
     return subscribeWatchlist(sync);
@@ -126,32 +172,60 @@ export default function WatchlistQuickToggle({
     if (!safeSlug) return;
 
     if (watched) {
-      removeWatchlistItem(safeSlug);
+      try {
+        removeWatchlistItem(safeSlug);
+      } catch {
+        // Ignore storage errors
+      }
       return;
     }
 
+    const rawCategoryPath = cleanQuickToggleText(
+      readItemProp(item, 'categoryPath'),
+      256
+    );
+    const rawCurrency = cleanQuickToggleText(
+      readItemProp(item, 'currency'),
+      16
+    );
     const resolvedCurrency = resolveListingPriceCurrency({
-      categorySlug: item?.categoryPath?.replace(/^\/+/, '').split('/')[0],
-      currency: item?.currency,
+      categorySlug: rawCategoryPath
+        ? rawCategoryPath.replace(/^\/+/, '').split('/')[0]
+        : undefined,
+      currency:
+        rawCurrency === 'PCT' || rawCurrency === 'VND'
+          ? rawCurrency
+          : undefined,
     });
-    const basePrice = sanitizeWatchlistPrice(item?.min_price, resolvedCurrency);
+    const basePrice = sanitizeWatchlistPrice(
+      readItemProp(item, 'min_price'),
+      resolvedCurrency
+    );
     const defaultTarget = computeWatchlistTargetPrice(
       basePrice,
       5,
       resolvedCurrency
     );
+    const rawThumbnail = readItemProp(item, 'thumbnail');
 
-    upsertWatchlistItem({
-      slug: safeSlug,
-      name: item.name,
-      brand: item.brand,
-      categoryPath: item.categoryPath || '/smartphones',
-      currency: resolvedCurrency,
-      thumbnail: item.thumbnail,
-      priceWhenAdded: basePrice,
-      targetPrice: defaultTarget,
-      addedAt: new Date().toISOString(),
-    });
+    try {
+      upsertWatchlistItem({
+        slug: safeSlug,
+        name: safeName,
+        brand: cleanQuickToggleText(readItemProp(item, 'brand'), 128),
+        categoryPath: rawCategoryPath || '/smartphones',
+        currency: resolvedCurrency,
+        thumbnail:
+          typeof rawThumbnail === 'string'
+            ? cleanQuickToggleText(rawThumbnail, 2_048) || null
+            : null,
+        priceWhenAdded: basePrice,
+        targetPrice: defaultTarget,
+        addedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   if (compact) {
@@ -162,7 +236,7 @@ export default function WatchlistQuickToggle({
     } = resolveWatchlistQuickToggleA11y(t, {
       compact: true,
       watched,
-      itemName: item?.name,
+      itemName: safeName,
     });
     return (
       <Button
@@ -200,7 +274,7 @@ export default function WatchlistQuickToggle({
   } = resolveWatchlistQuickToggleA11y(t, {
     compact: false,
     watched,
-    itemName: item?.name,
+    itemName: safeName,
   });
 
   return (
