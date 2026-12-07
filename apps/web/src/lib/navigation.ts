@@ -29,26 +29,47 @@ export const {
 // https://next-intl-docs.vercel.app/docs/routing/navigation#redirect
 export const redirect: typeof _redirect = _redirect;
 
+const MAX_HREF_LEN = 2_048;
+const MAX_RAW_HREF_LEN = MAX_HREF_LEN * 4;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const WHITESPACE_RE = /\s/;
+const HTTP_SCHEME_RE = /^https?:\/\//i;
+const ANY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function sanitizeHrefInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_RAW_HREF_LEN ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return '';
+  }
+  return raw.replace(CONTROL_CHARS_GLOBAL_RE, '').trim();
+}
+
 export const getAppPublicUrl = () => {
   // Determine the base URL: use APP_PUBLIC_URL on the server or window.location.origin on the client
-  const baseUrl =
-    typeof window === 'undefined' ? env.APP_PUBLIC_URL : window.location.origin;
-  return baseUrl;
+  try {
+    const raw =
+      typeof window === 'undefined'
+        ? env.APP_PUBLIC_URL
+        : window.location?.origin;
+    return sanitizeHrefInput(raw);
+  } catch {
+    return '';
+  }
 };
-
-const MAX_HREF_LEN = 2_048;
-
-function sanitizeHrefInput(raw: string | undefined | null): string {
-  if (typeof raw !== 'string') return '';
-  return raw.replace(/\p{Cc}+/gu, '').trim();
-}
 
 export const isAppLink = (link: string): boolean => {
   const cleaned = sanitizeHrefInput(link);
   if (
     !cleaned ||
     cleaned.length > MAX_HREF_LEN ||
-    /\s/.test(cleaned) ||
+    WHITESPACE_RE.test(cleaned) ||
     cleaned.startsWith('//') ||
     cleaned.startsWith('/\\') ||
     cleaned.startsWith('\\')
@@ -56,8 +77,8 @@ export const isAppLink = (link: string): boolean => {
     return false;
   }
   if (
-    !/^https?:\/\//i.test(cleaned) &&
-    (cleaned.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(cleaned))
+    !HTTP_SCHEME_RE.test(cleaned) &&
+    (cleaned.includes('\\') || PATH_TRAVERSAL_RE.test(cleaned))
   ) {
     return false;
   }
@@ -87,7 +108,7 @@ export const formatHref = (href: string | undefined | null): string => {
     !cleaned ||
     cleaned === '#' ||
     cleaned.length > MAX_HREF_LEN ||
-    /\s/.test(cleaned)
+    WHITESPACE_RE.test(cleaned)
   ) {
     // Empty or over-length path -> return hash to prevent unwanted issues
     return '#';
@@ -105,7 +126,7 @@ export const formatHref = (href: string | undefined | null): string => {
     return cleaned;
   }
 
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) {
+  if (ANY_SCHEME_RE.test(cleaned)) {
     try {
       const parsed = new URL(cleaned);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -123,7 +144,7 @@ export const formatHref = (href: string | undefined | null): string => {
         return cleaned;
       }
       if (parsed.protocol === 'mailto:' || parsed.protocol === 'tel:') {
-        return /\s/.test(cleaned) ? '#' : cleaned;
+        return WHITESPACE_RE.test(cleaned) ? '#' : cleaned;
       }
       return '#';
     } catch {
@@ -131,7 +152,7 @@ export const formatHref = (href: string | undefined | null): string => {
     }
   }
 
-  if (cleaned.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(cleaned)) {
+  if (cleaned.includes('\\') || PATH_TRAVERSAL_RE.test(cleaned)) {
     return '#';
   }
 

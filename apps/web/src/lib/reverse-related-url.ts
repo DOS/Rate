@@ -22,6 +22,9 @@ const UNSAFE_TAB_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const MAX_SEARCH_PARAMS_SCAN = 512;
+const MAX_SEARCH_LENGTH = 32_768;
+const MAX_TAB_LENGTH = 256;
+const MAX_URL_PART_LENGTH = 4_096;
 const MAX_AVAILABLE_SLUGS_SCAN = 1_000;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
@@ -104,7 +107,7 @@ function toFirstParamMap(search: unknown): Map<string, string> {
   const map = new Map<string, string>();
   if (search === null || search === undefined) return map;
   if (typeof search === 'string') {
-    if (search.length === 0) return map;
+    if (search.length === 0 || search.length > MAX_SEARCH_LENGTH) return map;
     let start = search.startsWith('?') ? 1 : 0;
     let count = 0;
     while (start <= search.length && count < MAX_SEARCH_PARAMS_SCAN) {
@@ -157,7 +160,7 @@ function toSearchParams(search: unknown): URLSearchParams {
   const params = new URLSearchParams();
   if (search === null || search === undefined) return params;
   if (typeof search === 'string') {
-    if (search.length === 0) return params;
+    if (search.length === 0 || search.length > MAX_SEARCH_LENGTH) return params;
     let parsed: URLSearchParams;
     try {
       parsed = new URLSearchParams(search);
@@ -165,14 +168,17 @@ function toSearchParams(search: unknown): URLSearchParams {
       return params;
     }
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(parsed, (value, key) => {
         if (
+          count >= MAX_SEARCH_PARAMS_SCAN ||
           Set.prototype.has.call(UNSAFE_TAB_KEYS, key) ||
           HAS_LONE_SURROGATE_RE.test(key)
         ) {
           return;
         }
         URLSearchParams.prototype.append.call(params, key, value);
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -181,14 +187,17 @@ function toSearchParams(search: unknown): URLSearchParams {
   }
   if (isNativeURLSearchParams(search)) {
     try {
+      let count = 0;
       URLSearchParams.prototype.forEach.call(search, (value, key) => {
         if (
+          count >= MAX_SEARCH_PARAMS_SCAN ||
           Set.prototype.has.call(UNSAFE_TAB_KEYS, key) ||
           HAS_LONE_SURROGATE_RE.test(key)
         ) {
           return;
         }
         URLSearchParams.prototype.append.call(params, key, value);
+        count += 1;
       });
     } catch {
       return new URLSearchParams();
@@ -204,7 +213,12 @@ function toSearchParams(search: unknown): URLSearchParams {
  */
 export function sanitizeReverseRelatedTab(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_TAB_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
     return null;
   }
   const cleaned = raw.trim().toLowerCase();
@@ -333,11 +347,15 @@ export function buildReverseRelatedTabHistoryUrl(
     : undefined;
 
   const pathname =
-    typeof rawPathname === 'string' && !HAS_LONE_SURROGATE_RE.test(rawPathname)
+    typeof rawPathname === 'string' &&
+    rawPathname.length <= MAX_URL_PART_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(rawPathname)
       ? rawPathname.replace(CONTROL_CHAR_RE, '').trim()
       : '';
   const hash =
-    typeof rawHash === 'string' && !HAS_LONE_SURROGATE_RE.test(rawHash)
+    typeof rawHash === 'string' &&
+    rawHash.length <= MAX_URL_PART_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(rawHash)
       ? rawHash.replace(CONTROL_CHAR_RE, '').trim()
       : '';
   const nextParams = mergeReverseRelatedTabSearchParams(

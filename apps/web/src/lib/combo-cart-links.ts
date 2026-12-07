@@ -62,7 +62,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (Set.prototype.has.call(UNSAFE_KEYS, key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -97,6 +97,8 @@ function normalizeZero(value: number): number {
 export function isValidComboSlugToken(token: unknown): token is string {
   if (
     typeof token !== 'string' ||
+    token.length === 0 ||
+    token.length > 120 ||
     HAS_LONE_SURROGATE_RE.test(token) ||
     !SAFE_COMBO_SLUG_RE.test(token)
   ) {
@@ -174,7 +176,14 @@ export function buildWatchlistComboHref(
     } catch {
       continue;
     }
-    if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) continue;
+    if (
+      typeof raw !== 'string' ||
+      raw.length === 0 ||
+      raw.length > 1_024 ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      continue;
+    }
     const cleaned = raw.replace(CONTROL_CHAR_RE, '').trim();
     if (!isValidComboSlugToken(cleaned)) continue;
     const lower = cleaned.toLowerCase();
@@ -203,7 +212,9 @@ export function sanitizeSlugFileToken(
 ): string {
   const safeFallback =
     typeof fallback === 'string'
-      ? fallback.replace(LONE_SURROGATE_RE, '')
+      ? fallback
+          .slice(0, MAX_SLUG_FILE_TOKEN_LENGTH)
+          .replace(LONE_SURROGATE_RE, '')
       : 'combo';
   let safeMaxLength = DEFAULT_SLUG_FILE_TOKEN_LENGTH;
   if (typeof maxLength === 'number' && Number.isFinite(maxLength)) {

@@ -37,6 +37,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+const MAX_COOKIES = 256;
+const MAX_COOKIE_OPTIONS = 64;
+const MAX_COOKIE_HEADERS = 64;
+const MAX_COOKIE_VALUE_SCAN = 65_536;
+
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
@@ -164,7 +169,7 @@ function sanitizeCookieRecords(raw: unknown): CookieRecord[] {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < MAX_COOKIES; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     let entry: unknown;
@@ -179,7 +184,11 @@ function sanitizeCookieRecords(raw: unknown): CookieRecord[] {
     const rawValue = safeReadOwn(entry, 'value');
     if (typeof rawName !== 'string' || typeof rawValue !== 'string') continue;
     const name = sanitizeLoneSurrogates(rawName);
-    if (!name || UNSAFE_KEYS.has(name) || HAS_CONTROL_CHAR_RE.test(name)) {
+    if (
+      !name ||
+      Set.prototype.has.call(UNSAFE_KEYS, name) ||
+      HAS_CONTROL_CHAR_RE.test(name)
+    ) {
       continue;
     }
     const record = {} as CookieRecord;
@@ -199,9 +208,10 @@ function sanitizeCookieOptions(raw: unknown): CookieWriteOptions {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  const limit = Math.min(keys.length, MAX_COOKIE_OPTIONS);
+  for (let i = 0; i < limit; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (Set.prototype.has.call(UNSAFE_KEYS, key)) continue;
     const value = safeReadOwn(raw, key);
     if (value === undefined) continue;
     if (typeof value === 'number') {
@@ -230,7 +240,7 @@ function sanitizeWriteCookies(
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  for (let i = 0; i < keys.length && out.length < MAX_COOKIES; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
     let entry: unknown;
@@ -245,7 +255,11 @@ function sanitizeWriteCookies(
     const rawValue = safeReadOwn(entry, 'value');
     if (typeof rawName !== 'string' || typeof rawValue !== 'string') continue;
     const name = sanitizeLoneSurrogates(rawName);
-    if (!name || UNSAFE_KEYS.has(name) || HAS_CONTROL_CHAR_RE.test(name)) {
+    if (
+      !name ||
+      Set.prototype.has.call(UNSAFE_KEYS, name) ||
+      HAS_CONTROL_CHAR_RE.test(name)
+    ) {
       continue;
     }
     const item = {} as {
@@ -274,11 +288,17 @@ function sanitizeHeaders(raw: unknown): Record<string, string> {
   } catch {
     return out;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  const limit = Math.min(keys.length, MAX_COOKIE_HEADERS);
+  for (let i = 0; i < limit; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key) || HAS_CONTROL_CHAR_RE.test(key)) continue;
+    if (
+      Set.prototype.has.call(UNSAFE_KEYS, key) ||
+      HAS_CONTROL_CHAR_RE.test(key)
+    ) {
+      continue;
+    }
     const cleanKey = sanitizeLoneSurrogates(key).trim();
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || Set.prototype.has.call(UNSAFE_KEYS, cleanKey)) continue;
     const rawVal = safeReadOwn(raw, key);
     if (typeof rawVal !== 'string') continue;
     const cleanVal = sanitizeLoneSurrogates(
@@ -299,9 +319,11 @@ export function hasSupabaseAuthCookie(cookies: CookieRecord[]): boolean {
   } catch {
     return false;
   }
-  for (let i = 0; i < keys.length; i += 1) {
+  let inspected = 0;
+  for (let i = 0; i < keys.length && inspected < MAX_COOKIES; i += 1) {
     const key = keys[i]!;
     if (!isArrayIndexKey(key, length)) continue;
+    inspected += 1;
     let entry: unknown;
     try {
       if (!Object.hasOwn(cookies, key)) continue;
@@ -313,7 +335,7 @@ export function hasSupabaseAuthCookie(cookies: CookieRecord[]): boolean {
     const name = safeReadOwn(entry, 'name');
     if (
       typeof name !== 'string' ||
-      UNSAFE_KEYS.has(name) ||
+      Set.prototype.has.call(UNSAFE_KEYS, name) ||
       !SUPABASE_AUTH_COOKIE_NAME_RE.test(name)
     ) {
       continue;
@@ -321,7 +343,7 @@ export function hasSupabaseAuthCookie(cookies: CookieRecord[]): boolean {
     const value = safeReadOwn(entry, 'value');
     if (typeof value !== 'string') continue;
     const cleanedValue = sanitizeLoneSurrogates(
-      value.replace(CONTROL_CHARS_GLOBAL_RE, '')
+      value.slice(0, MAX_COOKIE_VALUE_SCAN).replace(CONTROL_CHARS_GLOBAL_RE, '')
     ).trim();
     if (cleanedValue.length > 0) return true;
   }

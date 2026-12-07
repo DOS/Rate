@@ -79,14 +79,21 @@ function buildJsonHeaders(token: string | null): Record<string, string> {
 }
 
 export function sanitizeBrowserAccessToken(rawToken: unknown): string | null {
-  if (typeof rawToken !== 'string') return null;
+  if (
+    typeof rawToken !== 'string' ||
+    rawToken.length === 0 ||
+    rawToken.length > MAX_BROWSER_ACCESS_TOKEN_LENGTH * 2
+  ) {
+    return null;
+  }
   const trimmed = sanitizeLoneSurrogates(
     rawToken.replace(CONTROL_CHARS_GLOBAL_RE, '')
   ).trim();
   if (
     !trimmed ||
     trimmed.length > MAX_BROWSER_ACCESS_TOKEN_LENGTH ||
-    UNSAFE_KEYS.has(trimmed) ||
+    Set.prototype.has.call(UNSAFE_KEYS, trimmed) ||
+    Object.hasOwn(Object.prototype, trimmed) ||
     WHITESPACE_RE.test(trimmed) ||
     PLACEHOLDER_TOKEN_RE.test(trimmed)
   ) {
