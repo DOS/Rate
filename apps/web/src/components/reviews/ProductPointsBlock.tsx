@@ -22,6 +22,21 @@ export interface ProductPointsBlockProps {
 }
 
 const MINUS_SIGN = '\u2212';
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const CONTROL_CHAR_RE = /\p{Cc}/gu;
+
+/** Strips lone UTF-16 surrogates and control chars from point labels. */
+export function sanitizePointText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHAR_RE, '');
+}
+
+function safePositiveInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const v = Object.is(value, -0) ? 0 : Math.trunc(value);
+  return v > 0 ? v : null;
+}
 
 export default function ProductPointsBlock({
   points,
@@ -39,28 +54,37 @@ export default function ProductPointsBlock({
   const rawActiveCriterion =
     selectedCriterion !== undefined ? selectedCriterion : internalCriterion;
 
+  const safeReviewCount = safePositiveInt(pointsReviewCount);
+
   const selection = useMemo(() => {
-    const base = selectProductPoints(points, {
-      categorySlug,
-      criterionKey: null,
-      pointsReviewCount,
-    });
-    if (!base) return null;
-    const normalizedActive = normalizePointCriterionKey(
-      rawActiveCriterion,
-      categorySlug
-    );
-    if (normalizedActive && base.availableCriteria.includes(normalizedActive)) {
-      return (
-        selectProductPoints(points, {
-          categorySlug,
-          criterionKey: normalizedActive,
-          pointsReviewCount,
-        }) ?? base
+    try {
+      const base = selectProductPoints(points, {
+        categorySlug,
+        criterionKey: null,
+        pointsReviewCount: safeReviewCount,
+      });
+      if (!base) return null;
+      const normalizedActive = normalizePointCriterionKey(
+        rawActiveCriterion,
+        categorySlug
       );
+      if (
+        normalizedActive &&
+        base.availableCriteria.includes(normalizedActive)
+      ) {
+        return (
+          selectProductPoints(points, {
+            categorySlug,
+            criterionKey: normalizedActive,
+            pointsReviewCount: safeReviewCount,
+          }) ?? base
+        );
+      }
+      return base;
+    } catch {
+      return null;
     }
-    return base;
-  }, [points, categorySlug, pointsReviewCount, rawActiveCriterion]);
+  }, [points, categorySlug, safeReviewCount, rawActiveCriterion]);
 
   if (
     !selection ||
@@ -70,15 +94,19 @@ export default function ProductPointsBlock({
   }
 
   const handleSelect = (next: string | null) => {
+    const safeNext =
+      next == null ? null : normalizePointCriterionKey(next, categorySlug);
     if (selectedCriterion === undefined) {
-      setInternalCriterion(next);
+      setInternalCriterion(safeNext);
     }
-    onSelectCriterion?.(next);
+    onSelectCriterion?.(safeNext);
   };
 
   const labelForCriterion = (key: string): string =>
-    resolvePointCriterionLabel(key, categorySlug, locale, (msgKey) =>
-      t(msgKey)
+    sanitizePointText(
+      resolvePointCriterionLabel(key, categorySlug, locale, (msgKey) =>
+        t(msgKey)
+      )
     );
 
   const formattedUpdatedDate = selection.updatedAt
@@ -161,9 +189,14 @@ export default function ProductPointsBlock({
                     +
                   </span>
                   <span className="rate-points-body">
-                    <ContentText text={point.label} locale={locale} />{' '}
+                    <ContentText
+                      text={sanitizePointText(point.label)}
+                      locale={locale}
+                    />{' '}
                     <span className="rate-points-count rate-tabular">
-                      {t('pointsMentionCount', { count: point.reviewerCount })}
+                      {t('pointsMentionCount', {
+                        count: safePositiveInt(point.reviewerCount) ?? 1,
+                      })}
                     </span>
                   </span>
                 </li>
@@ -188,9 +221,14 @@ export default function ProductPointsBlock({
                     {MINUS_SIGN}
                   </span>
                   <span className="rate-points-body">
-                    <ContentText text={point.label} locale={locale} />{' '}
+                    <ContentText
+                      text={sanitizePointText(point.label)}
+                      locale={locale}
+                    />{' '}
                     <span className="rate-points-count rate-tabular">
-                      {t('pointsMentionCount', { count: point.reviewerCount })}
+                      {t('pointsMentionCount', {
+                        count: safePositiveInt(point.reviewerCount) ?? 1,
+                      })}
                     </span>
                   </span>
                 </li>

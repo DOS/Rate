@@ -60,30 +60,193 @@ const MESSAGE_KEYS = new Set<ReviewV2MessageKey>([
   'v2ErrRejected',
 ]);
 
-/** Field errors from the API, kept only when they have the known shape. */
-function apiFieldErrors(value: unknown): ReviewV2Error[] {
-  if (!Array.isArray(value)) return [];
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const SINGLE_LINE_CTRL_RE = /\p{Cc}/gu;
+const MULTI_LINE_CTRL_RE = /(?![\t\n\r])\p{Cc}/gu;
+
+/** Strips lone UTF-16 surrogates and control chars (keeping \t, \n, \r in multiline text). */
+export function sanitizeReviewText(value: unknown, multiline = false): string {
+  if (typeof value !== 'string') return '';
   return value
-    .filter(
-      (e): e is ReviewV2Error =>
-        Boolean(e) &&
-        typeof e.field === 'string' &&
-        e.field.length <= 80 &&
-        MESSAGE_KEYS.has(e.key)
-    )
-    .slice(0, 40)
-    .map((e) => ({
-      field: e.field,
-      key: e.key,
-      values:
-        e.values && typeof e.values === 'object'
-          ? Object.fromEntries(
-              Object.entries(e.values).filter(
-                ([, v]) => typeof v === 'number' && Number.isFinite(v)
-              )
-            )
-          : undefined,
-    }));
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(multiline ? MULTI_LINE_CTRL_RE : SINGLE_LINE_CTRL_RE, '');
+}
+
+/** Validates a finite 5-star rating in [1, 5]; rejects -0, NaN, Infinity, <=0, and >5. */
+export function normalizeStar5(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const v = Object.is(value, -0) ? 0 : value;
+  return v >= 1 && v <= 5 ? v : null;
+}
+
+/** Clamps any input to a valid half-star step in [1, 5] for keyboard radio navigation. */
+export function clampHalfStar5(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  const v = Object.is(value, -0) ? 0 : value;
+  const snapped = Math.max(1, Math.min(5, Math.round(v * 2) / 2));
+  return Object.is(snapped, -0) ? 1 : snapped;
+}
+
+export function isSafeCriterionKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length > 0 && !UNSAFE_KEYS.has(key);
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object' || UNSAFE_KEYS.has(key)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Prototype-pollution-safe lookup for a criterion star rating. */
+export function readCriterionRating(
+  ratings: Readonly<Record<string, unknown>> | null | undefined,
+  key: string
+): { present: boolean; value: number | null } {
+  if (!ratings || typeof ratings !== 'object' || !isSafeCriterionKey(key)) {
+    return { present: false, value: null };
+  }
+  try {
+    if (!Object.hasOwn(ratings, key)) return { present: false, value: null };
+    return { present: true, value: normalizeStar5(ratings[key]) };
+  } catch {
+    return { present: false, value: null };
+  }
+}
+
+/** Prototype-pollution-safe lookup for per-criterion pros/cons arrays. */
+export function readCriterionPoints(
+  points:
+    | Readonly<Record<string, { pros: string[]; cons: string[] }>>
+    | null
+    | undefined,
+  key: string
+): { pros: string[]; cons: string[] } {
+  if (!points || typeof points !== 'object' || !isSafeCriterionKey(key)) {
+    return { pros: [], cons: [] };
+  }
+  try {
+    if (!Object.hasOwn(points, key)) return { pros: [], cons: [] };
+    const entry = points[key];
+    if (!entry || typeof entry !== 'object') return { pros: [], cons: [] };
+    const pros = safeOwnProp(entry, 'pros');
+    const cons = safeOwnProp(entry, 'cons');
+    return {
+      pros: Array.isArray(pros) ? (pros as string[]) : [],
+      cons: Array.isArray(cons) ? (cons as string[]) : [],
+    };
+  } catch {
+    return { pros: [], cons: [] };
+  }
+}
+
+/** Field errors from the API, guarded against throwing getters, revoked proxies, and unsafe keys. */
+export function apiFieldErrors(value: unknown): ReviewV2Error[] {
+  const out: ReviewV2Error[] = [];
+  let len = 0;
+  try {
+    if (!Array.isArray(value)) return out;
+    len = Math.min(value.length, 40);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < len; i += 1) {
+    try {
+      const e = value[i];
+      const field = safeOwnProp(e, 'field');
+      const key = safeOwnProp(e, 'key');
+      if (
+        typeof field !== 'string' ||
+        field.length === 0 ||
+        field.length > 80 ||
+        UNSAFE_KEYS.has(field) ||
+        typeof key !== 'string' ||
+        !MESSAGE_KEYS.has(key as ReviewV2MessageKey)
+      ) {
+        continue;
+      }
+      const rawValues = safeOwnProp(e, 'values');
+      let values: Record<string, number> | undefined;
+      if (rawValues !== null && typeof rawValues === 'object') {
+        try {
+          const clean: Record<string, number> = {};
+          let hasAny = false;
+          for (const k of Object.keys(rawValues)) {
+            if (UNSAFE_KEYS.has(k) || !Object.hasOwn(rawValues, k)) continue;
+            const v = (rawValues as Record<string, unknown>)[k];
+            if (typeof v === 'number' && Number.isFinite(v)) {
+              clean[k] = Object.is(v, -0) ? 0 : v;
+              hasAny = true;
+            }
+          }
+          if (hasAny) values = clean;
+        } catch {
+          // Ignore throwing getters or revoked proxies in values.
+        }
+      }
+      out.push({
+        field: sanitizeReviewText(field),
+        key: key as ReviewV2MessageKey,
+        values,
+      });
+    } catch {
+      // Ignore hostile entries.
+    }
+  }
+  return out;
+}
+
+export type ParsedReviewSubmitPayload =
+  | { ok: true; review: ReviewItem }
+  | { ok: false; code?: string; fieldErrors: ReviewV2Error[] };
+
+/** Safely parses a review submit/edit JSON payload against throwing getters and revoked proxies. */
+export function parseReviewSubmitPayload(
+  payload: unknown
+): ParsedReviewSubmitPayload {
+  const ok = safeOwnProp(payload, 'ok') === true;
+  const review = safeOwnProp(payload, 'review');
+  let validReview = false;
+  try {
+    validReview =
+      review !== null && typeof review === 'object' && !Array.isArray(review);
+  } catch {
+    validReview = false;
+  }
+  if (ok && validReview) {
+    return { ok: true, review: review as ReviewItem };
+  }
+  const rawCode = safeOwnProp(payload, 'code');
+  return {
+    ok: false,
+    code: typeof rawCode === 'string' ? sanitizeReviewText(rawCode) : undefined,
+    fieldErrors: apiFieldErrors(safeOwnProp(payload, 'fieldErrors')),
+  };
+}
+
+/** Reads and parses a review submit/edit Response safely, handling non-JSON bodies. */
+export async function readReviewSubmitResponse(
+  res: Response
+): Promise<ParsedReviewSubmitPayload> {
+  let raw: unknown = null;
+  try {
+    raw = await res.json();
+  } catch {
+    raw = null;
+  }
+  const parsed = parseReviewSubmitPayload(raw);
+  if (!res.ok) {
+    return parsed.ok ? { ok: false, fieldErrors: [] } : parsed;
+  }
+  return parsed;
 }
 
 /**
@@ -108,10 +271,12 @@ function HalfStarPicker({
   const t = useTranslations('reviews');
   const locale = useLocale();
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const focusable = value ?? 1;
+  const safeValue = normalizeStar5(value);
+  const snappedValue = safeValue == null ? null : clampHalfStar5(safeValue);
+  const focusable = snappedValue ?? 1;
 
   function move(next: number) {
-    const star = Math.max(1, Math.min(5, next));
+    const star = clampHalfStar5(next);
     onChange(star);
     refs.current[String(star)]?.focus();
   }
@@ -125,7 +290,7 @@ function HalfStarPicker({
           : 0;
     if (step) {
       e.preventDefault();
-      move((value ?? (step > 0 ? 0.5 : 1.5)) + step);
+      move((snappedValue ?? (step > 0 ? 0.5 : 1.5)) + step);
     } else if (e.key === 'Home' || e.key === 'End') {
       e.preventDefault();
       move(e.key === 'Home' ? 1 : 5);
@@ -143,9 +308,9 @@ function HalfStarPicker({
     >
       {[1, 2, 3, 4, 5].map((n) => {
         const fill =
-          value != null && value >= n
+          safeValue != null && safeValue >= n
             ? 100
-            : value != null && value >= n - 0.5
+            : safeValue != null && safeValue >= n - 0.5
               ? 50
               : 0;
         return (
@@ -177,7 +342,7 @@ function HalfStarPicker({
                   }}
                   type="button"
                   role="radio"
-                  aria-checked={value === star}
+                  aria-checked={snappedValue === star}
                   aria-label={t('v2StarAria', {
                     criterion: label,
                     star: formatDecimal(star, locale, star % 1 ? 1 : 0),
@@ -254,7 +419,9 @@ function LineList({
                 aria-describedby={error ? errorId : undefined}
                 onChange={(e) =>
                   onChange(
-                    rows.map((l, i) => (i === index ? e.target.value : l))
+                    rows.map((l, i) =>
+                      i === index ? sanitizeReviewText(e.target.value) : l
+                    )
                   )
                 }
                 className={`h-9 text-[13px] ${error ? 'border-status-bad-fg!' : ''}`}
@@ -302,16 +469,19 @@ function initialDraftFromReview(
   review: ReviewItem,
   split: EditCriteriaSplit
 ): ReviewV2Draft {
-  const verdict = review.writer_verdict ?? '';
+  const verdict = sanitizeReviewText(review.writer_verdict, true);
+  const rawComment = sanitizeReviewText(review.comment, true);
   const distinctComment =
-    review.comment && review.comment.trim() !== verdict.trim()
-      ? review.comment
-      : '';
+    rawComment && rawComment.trim() !== verdict.trim() ? rawComment : '';
   return {
     ratings: { ...split.ratings },
     verdict,
-    pros: review.writer_pros?.length ? [...review.writer_pros] : [''],
-    cons: review.writer_cons?.length ? [...review.writer_cons] : [''],
+    pros: review.writer_pros?.length
+      ? review.writer_pros.map((l) => sanitizeReviewText(l))
+      : [''],
+    cons: review.writer_cons?.length
+      ? review.writer_cons.map((l) => sanitizeReviewText(l))
+      : [''],
     points: split.points,
     comment: distinctComment,
   };
@@ -368,8 +538,8 @@ export default function ReviewFormV2({
   );
   const [draftLoaded, setDraftLoaded] = useState(false);
   const [authorName, setAuthorName] = useState('');
-  const [variation, setVariation] = useState(
-    () => editingReview?.variation ?? ''
+  const [variation, setVariation] = useState(() =>
+    sanitizeReviewText(editingReview?.variation)
   );
   const [openPoints, setOpenPoints] = useState<string | null>(null);
   const [attempted, setAttempted] = useState(false);
@@ -401,7 +571,9 @@ export default function ReviewFormV2({
   }, [draft, draftKey, draftLoaded]);
 
   const input = useMemo(() => reviewV2InputFromDraft(draft), [draft]);
-  const overall = reviewV2Star(categorySlug ?? null, input.criteriaRatings);
+  const overall = normalizeStar5(
+    reviewV2Star(categorySlug ?? null, input.criteriaRatings)
+  );
   const liveErrors = useMemo(
     () => (attempted ? reviewV2Errors(categorySlug ?? null, input) : []),
     [attempted, categorySlug, input]
@@ -418,16 +590,24 @@ export default function ReviewFormV2({
   }
 
   function setRating(key: string, star: number | null) {
-    update((prev) => ({ ...prev, ratings: { ...prev.ratings, [key]: star } }));
-    if (star == null && openPoints === key) setOpenPoints(null);
+    if (!isSafeCriterionKey(key)) return;
+    const nextStar = star == null ? null : normalizeStar5(star);
+    if (star != null && nextStar == null) return;
+    update((prev) => ({
+      ...prev,
+      ratings: { ...prev.ratings, [key]: nextStar },
+    }));
+    if (nextStar == null && openPoints === key) setOpenPoints(null);
   }
 
   function setPoints(key: string, list: 'pros' | 'cons', lines: string[]) {
+    if (!isSafeCriterionKey(key)) return;
+    const cleanLines = lines.map((l) => sanitizeReviewText(l));
     update((prev) => {
-      const entry = prev.points[key] ?? { pros: [], cons: [] };
+      const entry = readCriterionPoints(prev.points, key);
       return {
         ...prev,
-        points: { ...prev.points, [key]: { ...entry, [list]: lines } },
+        points: { ...prev.points, [key]: { ...entry, [list]: cleanLines } },
       };
     });
   }
@@ -449,13 +629,13 @@ export default function ReviewFormV2({
       let res: Response;
       if (editingReview) {
         const hadVariation = Boolean(editingReview.variation?.trim());
-        const trimmedVariation = variation.trim();
+        const trimmedVariation = sanitizeReviewText(variation).trim();
         const hadDistinctComment = Boolean(
           editingReview.comment &&
           editingReview.comment.trim() !==
             (editingReview.writer_verdict ?? '').trim()
         );
-        const trimmedComment = draft.comment.trim();
+        const trimmedComment = sanitizeReviewText(draft.comment, true).trim();
         const hadPoints = Boolean(
           editingReview.writer_criterion_points &&
           Object.keys(editingReview.writer_criterion_points).length > 0
@@ -501,9 +681,12 @@ export default function ReviewFormV2({
           body: JSON.stringify({
             masterProductId,
             formVersion: REVIEW_FORM_VERSION,
-            authorName: authorName.trim() || defaultAuthorName,
-            variation: variation.trim() || undefined,
-            comment: draft.comment.trim() || undefined,
+            authorName:
+              sanitizeReviewText(authorName).trim() ||
+              sanitizeReviewText(defaultAuthorName).trim(),
+            variation: sanitizeReviewText(variation).trim() || undefined,
+            comment:
+              sanitizeReviewText(draft.comment, true).trim() || undefined,
             ...input,
           }),
         });
@@ -513,13 +696,13 @@ export default function ReviewFormV2({
         setSubmitError(t('errLoginRequired'));
         return;
       }
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || !payload?.ok || !payload?.review) {
-        setServerErrors(apiFieldErrors(payload?.fieldErrors));
+      const parsed = await readReviewSubmitResponse(res);
+      if (!parsed.ok) {
+        setServerErrors(parsed.fieldErrors);
         setSubmitError(
           t(
             submitErrorKey(
-              payload?.code,
+              parsed.code,
               isEditMode ? 'errEditFailed' : 'errSubmitFailed'
             )
           )
@@ -535,7 +718,7 @@ export default function ReviewFormV2({
         setDraft(emptyReviewV2Draft());
         setAttempted(false);
       }
-      onStored(payload.review as ReviewItem);
+      onStored(parsed.review);
     } catch {
       setSubmitError(t('errNetworkFailed'));
     } finally {
@@ -563,8 +746,12 @@ export default function ReviewFormV2({
     >
       <h3 className="mt-[0px]! mb-[12px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
         {isEditMode
-          ? t('editFormHeading', { productName })
-          : t('v2FormHeading', { productName })}
+          ? t('editFormHeading', {
+              productName: sanitizeReviewText(productName),
+            })
+          : t('v2FormHeading', {
+              productName: sanitizeReviewText(productName),
+            })}
       </h3>
 
       {submitError && (
@@ -590,7 +777,9 @@ export default function ReviewFormV2({
               id={`${fieldId}-author`}
               type="text"
               value={authorName}
-              onChange={(e) => setAuthorName(e.target.value)}
+              onChange={(e) =>
+                setAuthorName(sanitizeReviewText(e.target.value))
+              }
               placeholder={t('authorNamePlaceholder')}
               className="h-9 text-[13px]"
               maxLength={80}
@@ -608,7 +797,7 @@ export default function ReviewFormV2({
             id={`${fieldId}-variation`}
             type="text"
             value={variation}
-            onChange={(e) => setVariation(e.target.value)}
+            onChange={(e) => setVariation(sanitizeReviewText(e.target.value))}
             placeholder={t('variationPlaceholder')}
             className="h-9 text-[13px]"
             maxLength={100}
@@ -641,32 +830,38 @@ export default function ReviewFormV2({
               {t('v2EditDroppedNotice')}
             </p>
             <ul className="mb-[0px]! list-disc! pl-[18px]!">
-              {editSplit.dropped.map((d) => (
-                <li key={d.key} data-testid={`review-v2-dropped-${d.key}`}>
-                  <strong>
-                    {d.label
-                      ? getRatingCriterionLabel({ label: d.label }, locale)
-                      : d.key}
-                  </strong>
-                  {d.star != null && `: ${formatDecimal(d.star, locale, 1)} ★`}
-                  {[...d.pros, ...d.cons].length > 0 &&
-                    ` (${[...d.pros, ...d.cons].join('; ')})`}
-                </li>
-              ))}
+              {editSplit.dropped.map((d) => {
+                const droppedStar = normalizeStar5(d.star);
+                const droppedLines = [...d.pros, ...d.cons]
+                  .map((l) => sanitizeReviewText(l))
+                  .filter(Boolean);
+                return (
+                  <li key={d.key} data-testid={`review-v2-dropped-${d.key}`}>
+                    <strong>
+                      {d.label
+                        ? sanitizeReviewText(
+                            getRatingCriterionLabel({ label: d.label }, locale)
+                          )
+                        : sanitizeReviewText(d.key)}
+                    </strong>
+                    {droppedStar != null &&
+                      `: ${formatDecimal(droppedStar, locale, 1)} ★`}
+                    {droppedLines.length > 0 && ` (${droppedLines.join('; ')})`}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}
         {criteria.map((c) => {
-          const value = draft.ratings[c.key] ?? null;
+          const { present, value } = readCriterionRating(draft.ratings, c.key);
           // Skipped on purpose: null; not rated yet: no key at all.
-          const skipped =
-            Object.prototype.hasOwnProperty.call(draft.ratings, c.key) &&
-            value == null;
+          const skipped = present && value == null;
           const label = labelOf(c);
           const error = errorFor(`criterion.${c.key}`);
           const errorId = `${fieldId}-${c.key}-err`;
           const pointsOpen = openPoints === c.key && value != null;
-          const points = draft.points[c.key] ?? { pros: [], cons: [] };
+          const points = readCriterionPoints(draft.points, c.key);
           return (
             <div
               key={c.key}
@@ -774,7 +969,10 @@ export default function ReviewFormV2({
           aria-invalid={verdictError ? true : undefined}
           aria-describedby={verdictError ? `${fieldId}-verdict-err` : undefined}
           onChange={(e) =>
-            update((prev) => ({ ...prev, verdict: e.target.value }))
+            update((prev) => ({
+              ...prev,
+              verdict: sanitizeReviewText(e.target.value, true),
+            }))
           }
           className={`${textareaBaseCls} ${verdictError ? 'border-status-bad-fg' : 'border-[var(--rate-input-border)]'}`}
         />
@@ -827,7 +1025,10 @@ export default function ReviewFormV2({
           aria-invalid={commentError ? true : undefined}
           aria-describedby={commentError ? `${fieldId}-comment-err` : undefined}
           onChange={(e) =>
-            update((prev) => ({ ...prev, comment: e.target.value }))
+            update((prev) => ({
+              ...prev,
+              comment: sanitizeReviewText(e.target.value, true),
+            }))
           }
           className={`${textareaBaseCls} ${commentError ? 'border-status-bad-fg' : 'border-[var(--rate-input-border)]'}`}
         />
