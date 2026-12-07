@@ -236,6 +236,34 @@ export function buildVersusItemListSchema(
   };
 }
 
+const HOME_BREADCRUMB_FALLBACK: Record<'vi' | 'en' | 'cs', string> = {
+  vi: 'Trang chủ',
+  en: 'Home',
+  cs: 'Domů',
+};
+
+const COMPARE_BREADCRUMB_FALLBACK: Record<'vi' | 'en' | 'cs', string> = {
+  vi: 'So sánh',
+  en: 'Compare',
+  cs: 'Porovnat',
+};
+
+function safeNavLabel(
+  tNav: ((key: 'home' | 'compare') => string) | null,
+  key: 'home' | 'compare',
+  fallback: string
+): string {
+  if (!tNav) return fallback;
+  try {
+    const resolved = tNav(key);
+    return typeof resolved === 'string' && resolved.trim()
+      ? resolved.trim()
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default async function VersusComparePage({ params }: VersusPageProps) {
   const { locale, versus } = await params;
   setRequestLocale(locale);
@@ -246,7 +274,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   const lang = normalizeRateLocale(locale);
   const [t, tNav] = await Promise.all([
     getTranslations({ locale: lang, namespace: 'compare' }),
-    getTranslations({ locale: lang, namespace: 'rate.nav' }),
+    getTranslations({ locale: lang, namespace: 'rate.nav' }).catch(() => null),
   ]);
 
   // RATE_ITEM_MODEL on: versus URLs name Items, an old variant pair 308s to
@@ -331,8 +359,14 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   );
   const { '@context': _itemListContext, ...itemListNode } = itemListSchema;
   const breadcrumbNode = buildBreadcrumbListNode([
-    { name: tNav('home'), item: SITE_URL },
-    { name: tNav('compare'), item: `${SITE_URL}/compare` },
+    {
+      name: safeNavLabel(tNav, 'home', HOME_BREADCRUMB_FALLBACK[lang]),
+      item: SITE_URL,
+    },
+    {
+      name: safeNavLabel(tNav, 'compare', COMPARE_BREADCRUMB_FALLBACK[lang]),
+      item: `${SITE_URL}/compare`,
+    },
     {
       name: `${itemProdA.name} vs ${itemProdB.name}`,
       item: absoluteUrl(canonicalPath),
