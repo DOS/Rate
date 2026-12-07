@@ -29,6 +29,10 @@ export const MAX_MERCHANT_FOLLOWER_COUNT = 100_000_000;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
+const MAX_ID_INPUT_LENGTH = 512;
+const MAX_COMMENT_INPUT_LENGTH = 16_000;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const VALID_STORED_VERDICTS = new Set<AnalyzedReviewResult['verdict']>([
   'authentic',
@@ -86,6 +90,7 @@ const UNSAFE_OBJECT_KEYS = new Set([
   'hasownproperty',
   'isprototypeof',
   'propertyisenumerable',
+  'tojson',
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
@@ -94,8 +99,59 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(LONE_SURROGATE_RE, '');
+}
+
+function clipUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -107,13 +163,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
   } catch {
     return undefined;
   }
@@ -124,7 +178,7 @@ function denseArrayElements(
   maxItems = MAX_DENSE_ARRAY_ITEMS,
   failOnExceed = false
 ): unknown[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -140,15 +194,24 @@ function denseArrayElements(
   if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
     throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  const limit = Math.min(rawLength, safeMax);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i++) {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, limit)) continue;
+    if (out.length >= safeMax) break;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i]);
+      if (Object.hasOwn(value, key)) {
+        appendItem(out, value[Number(key)]);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -164,7 +227,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -172,7 +235,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   try {
     let cur: object | null = obj;
     while (cur && cur !== Object.prototype) {
-      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+      if (Object.hasOwn(cur, methodName)) {
         const desc = Object.getOwnPropertyDescriptor(cur, methodName);
         if (desc && 'value' in desc && typeof desc.value === 'function') {
           return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
@@ -208,21 +271,25 @@ function callChainMethod(target: unknown, methodName: string, ...args: unknown[]
 function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (!rawError) return null;
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = clipUtf16Safe(
+      stripLoneSurrogates(clipUtf16Safe(rawError, 2000))
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
   const msg = ownProp(rawError, 'message');
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = clipUtf16Safe(
+      stripLoneSurrogates(clipUtf16Safe(msg, 2000))
+        .replace(/\p{Cc}+/gu, ' ')
+        .trim(),
+      500
+    );
     return cleaned || 'unknown error';
   }
   return 'unknown error';
@@ -232,7 +299,7 @@ function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
     return { data: null, errorMessage: null };
   }
   const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
@@ -283,15 +350,18 @@ function createGuardedFetchClient(supabase: RateSupabaseClient): RateSupabaseCli
 
 function parseFiniteRiskNumber(raw: unknown): number {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : Number.NaN;
+    return Number.isFinite(raw) ? normalizeZero(raw) : Number.NaN;
   }
   if (typeof raw === 'string') {
+    if (raw.length > 64 || hasLoneSurrogate(raw)) {
+      return Number.NaN;
+    }
     const cleaned = raw.replace(/\p{Cc}+/gu, '').trim();
     if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
       return Number.NaN;
     }
     const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : Number.NaN;
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : Number.NaN;
   }
   return Number.NaN;
 }
@@ -309,7 +379,7 @@ export function mapStoredReview(
   if (!reviewId) return null;
   const rawFlags = ownProp(row, 'review_flags');
   let vf: Record<string, unknown> | null = null;
-  if (Array.isArray(rawFlags)) {
+  if (safeIsArray(rawFlags)) {
     for (const item of denseArrayElements(rawFlags, MAX_EMBED_ARRAY_ITEMS)) {
       if (isPlainRecord(item)) {
         vf = item;
@@ -321,7 +391,9 @@ export function mapStoredReview(
   }
   const rawVerdictProp = vf ? ownProp(vf, 'verdict') : undefined;
   const rawVerdict =
-    typeof rawVerdictProp === 'string' ? rawVerdictProp.trim().toLowerCase() : null;
+    typeof rawVerdictProp === 'string' && !hasLoneSurrogate(rawVerdictProp)
+      ? rawVerdictProp.trim().toLowerCase()
+      : null;
   if (rawVerdict === 'unanalyzed') return null;
   const verdict: AnalyzedReviewResult['verdict'] =
     rawVerdict && VALID_STORED_VERDICTS.has(rawVerdict as AnalyzedReviewResult['verdict'])
@@ -329,7 +401,9 @@ export function mapStoredReview(
       : 'authentic';
   const rawCategoryProp = vf ? ownProp(vf, 'flag_category') : undefined;
   const rawCategory =
-    typeof rawCategoryProp === 'string' ? rawCategoryProp.trim().toLowerCase() : '';
+    typeof rawCategoryProp === 'string' && !hasLoneSurrogate(rawCategoryProp)
+      ? rawCategoryProp.trim().toLowerCase()
+      : '';
   let category: AnalyzedReviewResult['flag_category'] = VALID_STORED_FLAG_CATEGORIES.has(
     rawCategory as AnalyzedReviewResult['flag_category']
   )
@@ -369,7 +443,13 @@ export function mapStoredReview(
       rating_star: ratingStar,
       comment:
         typeof rawComment === 'string'
-          ? rawComment.slice(0, 4000).replace(/(?:(?![\t\r\n])\p{Cc})+/gu, ' ')
+          ? clipUtf16Safe(
+              stripLoneSurrogates(clipUtf16Safe(rawComment, MAX_COMMENT_INPUT_LENGTH)).replace(
+                /(?:(?![\t\r\n])\p{Cc})+/gu,
+                ' '
+              ),
+              4000
+            )
           : '',
     },
   };
@@ -421,10 +501,15 @@ export function strongestPriceAnomaly(
       const peerOfficial = peerMerchantId
         ? safeMapGet(officialByMerchant, peerMerchantId) === true
         : false;
-      peers.push({
-        id: typeof peerId === 'string' ? peerId : '',
+      appendItem(peers, {
+        id: typeof peerId === 'string' ? clipUtf16Safe(stripLoneSurrogates(peerId), 256) : '',
         ...(peerClusterId !== undefined
-          ? { cluster_id: typeof peerClusterId === 'string' ? peerClusterId : null }
+          ? {
+              cluster_id:
+                typeof peerClusterId === 'string'
+                  ? clipUtf16Safe(stripLoneSurrogates(peerClusterId), 256)
+                  : null,
+            }
           : {}),
         price_current:
           typeof peerPrice === 'number' || typeof peerPrice === 'string' ? peerPrice : null,
@@ -432,15 +517,22 @@ export function strongestPriceAnomaly(
       });
     }
     const rawListingId = ownProp(listing, 'id');
-    const listingId = typeof rawListingId === 'string' ? rawListingId : '';
+    const listingId =
+      typeof rawListingId === 'string' ? clipUtf16Safe(stripLoneSurrogates(rawListingId), 256) : '';
     const rawFallbackMasterMin = safeMapGet(masterMinByCluster, clusterId);
     const fallbackMasterMin =
-      typeof rawFallbackMasterMin === 'number' ? rawFallbackMasterMin : undefined;
+      typeof rawFallbackMasterMin === 'number' &&
+      Number.isFinite(rawFallbackMasterMin) &&
+      rawFallbackMasterMin > 0
+        ? normalizeZero(rawFallbackMasterMin)
+        : undefined;
     const floor = resolveClusterPeerFloorPrice(peers, listingId, fallbackMasterMin, clusterId);
-    if (!floor || floor <= 2_000_000 || floor > MAX_VALID_VND_PRICE) continue;
+    if (!floor || !Number.isFinite(floor) || floor <= 2_000_000 || floor > MAX_VALID_VND_PRICE) {
+      continue;
+    }
     const ratio = price / floor;
     if (ratio < 0.58 && (!best || ratio < best.ratio)) {
-      best = { listingPrice: price, canonicalMinPrice: floor, ratio };
+      best = { listingPrice: price, canonicalMinPrice: normalizeZero(floor), ratio };
     }
   }
   return best
@@ -475,7 +567,7 @@ export function scoreMerchants(
     const rawOfficial = ownProp(m, 'is_official');
     const rawFollowers = ownProp(m, 'follower_count');
     const rawPrevScore = ownProp(m, 'review_risk_score');
-    safeMerchants.push({
+    appendItem(safeMerchants, {
       id: safeId,
       platform: typeof rawPlatform === 'string' ? rawPlatform : '',
       is_official: rawOfficial === true ? true : rawOfficial === false ? false : null,
@@ -491,7 +583,7 @@ export function scoreMerchants(
     const safeId = normalizeSafeId(ownProp(p, 'id'));
     if (!safeId) continue;
     const rawPrice = ownProp(p, 'price_current');
-    safeProducts.push({
+    appendItem(safeProducts, {
       id: safeId,
       merchant_id: normalizeSafeId(ownProp(p, 'merchant_id')),
       cluster_id: normalizeSafeId(ownProp(p, 'cluster_id')),
@@ -509,12 +601,12 @@ export function scoreMerchants(
   for (const p of safeProducts) {
     if (p.cluster_id) {
       const list = productsByCluster.get(p.cluster_id) ?? [];
-      list.push(p);
+      appendItem(list, p);
       productsByCluster.set(p.cluster_id, list);
     }
     if (p.merchant_id) {
       const list = listingsByMerchant.get(p.merchant_id) ?? [];
-      list.push(p);
+      appendItem(list, p);
       listingsByMerchant.set(p.merchant_id, list);
     }
   }
@@ -530,8 +622,8 @@ export function scoreMerchants(
     const mapped = mapStoredReview(row);
     if (!mapped) continue;
     const bucket = reviewsByMerchant.get(merchantId) ?? { results: [], raws: [] };
-    bucket.results.push(mapped.result);
-    bucket.raws.push(mapped.raw);
+    appendItem(bucket.results, mapped.result);
+    appendItem(bucket.raws, mapped.raw);
     reviewsByMerchant.set(merchantId, bucket);
   }
 
@@ -562,14 +654,16 @@ export function scoreMerchants(
       Number.isFinite(rawFollowers) &&
       rawFollowers >= 0 &&
       rawFollowers <= MAX_MERCHANT_FOLLOWER_COUNT
-        ? Math.floor(rawFollowers)
+        ? normalizeZero(Math.floor(rawFollowers))
         : 0;
     const rawPlatform =
       typeof merchant.platform === 'string'
-        ? merchant.platform
-            .replace(/\p{Cc}+/gu, '')
-            .trim()
-            .slice(0, 40)
+        ? clipUtf16Safe(
+            stripLoneSurrogates(clipUtf16Safe(merchant.platform, 256))
+              .replace(/\p{Cc}+/gu, '')
+              .trim(),
+            40
+          )
         : '';
     const safePlatform =
       rawPlatform &&
@@ -591,8 +685,8 @@ export function scoreMerchants(
     });
     const rawPrev = parseFiniteRiskNumber(merchant.previousScoreInput);
     const previousScore =
-      Number.isFinite(rawPrev) && rawPrev >= 0 && rawPrev <= 100 ? rawPrev : null;
-    scores.push({
+      Number.isFinite(rawPrev) && rawPrev >= 0 && rawPrev <= 100 ? normalizeZero(rawPrev) : null;
+    appendItem(scores, {
       merchantId,
       previousScore,
       risk,
@@ -603,7 +697,9 @@ export function scoreMerchants(
 
 export function normalizeSafeId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  if (/\p{Cc}/u.test(raw)) return null;
+  if (raw.length > MAX_ID_INPUT_LENGTH || /\p{Cc}/u.test(raw) || hasLoneSurrogate(raw)) {
+    return null;
+  }
   const trimmed = raw.trim();
   if (
     !trimmed ||
@@ -634,15 +730,18 @@ async function fetchAllByIds<T>(
   const rows: T[] = [];
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const chunk = ids.slice(i, i + ID_CHUNK);
-    rows.push(
-      ...(await fetchByKey<T>(guardedClient, table, select, 'id', query => query.in(column, chunk)))
+    const pageRows = await fetchByKey<T>(guardedClient, table, select, 'id', query =>
+      query.in(column, chunk)
     );
+    for (const row of denseArrayElements(pageRows)) {
+      appendItem(rows, row as T);
+    }
   }
   return rows;
 }
 
 export const uniqueIds = (values: ReadonlyArray<string | null | undefined>): string[] => {
-  if (!Array.isArray(values)) return [];
+  if (!safeIsArray(values)) return [];
   const seen = new Set<string>();
   for (const v of denseArrayElements(values)) {
     const safe = normalizeSafeId(v);
@@ -717,7 +816,7 @@ export async function loadAndScoreMerchant(
     if (!safePeerMerchantId || safePeerMerchantId === safeMerchantId) continue;
     const embedded = ownProp(rawRow, 'merchants');
     let embeddedRecord: Record<string, unknown> | null = null;
-    if (Array.isArray(embedded)) {
+    if (safeIsArray(embedded)) {
       for (const e of denseArrayElements(embedded, MAX_EMBED_ARRAY_ITEMS)) {
         if (isPlainRecord(e)) {
           embeddedRecord = e;

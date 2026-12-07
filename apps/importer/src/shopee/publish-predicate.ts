@@ -117,6 +117,10 @@ export type SeedProvenance = Pick<FlagshipDeviceSeed, 'model_key' | 'specificati
 const NON_GROUP_SPEC_KEYS: ReadonlySet<string> = new Set(['category_slug']);
 
 const MAX_SAFE_LIST_ITEMS = 20_000;
+const MAX_URL_LENGTH = 2048;
+const MAX_TOKEN_LENGTH = 512;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -128,6 +132,7 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'hasownproperty',
   'isprototypeof',
   'propertyisenumerable',
+  'tojson',
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
@@ -136,8 +141,44 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  LONE_SURROGATE_RE.lastIndex = 0;
+  return LONE_SURROGATE_RE.test(value);
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendItem<T>(list: T[], item: T): void {
+  setOwnProperty(list, list.length, item);
+}
+
+function isArrayIndexKey(key: string, length: number): boolean {
+  if (!ARRAY_INDEX_RE.test(key)) return false;
+  const index = Number(key);
+  return Number.isSafeInteger(index) && index >= 0 && index < length;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -155,7 +196,7 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return OWN_PROP_THREW;
   }
@@ -167,7 +208,7 @@ function ownProp(obj: unknown, key: string): unknown {
 }
 
 function denseArrayElements(value: unknown, maxItems = MAX_SAFE_LIST_ITEMS): unknown[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -180,15 +221,24 @@ function denseArrayElements(value: unknown, maxItems = MAX_SAFE_LIST_ITEMS): unk
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
       ? maxItems
       : MAX_SAFE_LIST_ITEMS;
-  const limit =
-    typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, safeMax)
-      : 0;
+  if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
+    return [];
+  }
+  const limit = Math.min(rawLength, safeMax);
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return [];
+  }
   const out: unknown[] = [];
-  for (let i = 0; i < limit; i++) {
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, limit)) continue;
+    if (out.length >= safeMax) break;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) {
-        out.push(value[i]);
+      if (Object.hasOwn(value, key)) {
+        appendItem(out, value[Number(key)]);
       }
     } catch {
       // Skip elements whose index getter throws.
@@ -200,10 +250,19 @@ function denseArrayElements(value: unknown, maxItems = MAX_SAFE_LIST_ITEMS): unk
 const DEFAULT_SOURCED_SEEDS: readonly SeedProvenance[] = SOURCED_SEED_SETS.flat();
 
 function isHttpsUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_URL_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    return false;
+  }
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.username === '' && url.password === '';
+    return (
+      url.protocol === 'https:' && url.hostname !== '' && url.username === '' && url.password === ''
+    );
   } catch {
     return false;
   }
@@ -212,7 +271,14 @@ function isHttpsUrl(value: unknown): value is string {
 function readSeedModelKey(seed: unknown): string | null {
   if (!isPlainRecord(seed)) return null;
   const rawKey = ownProp(seed, 'model_key');
-  if (typeof rawKey !== 'string') return null;
+  if (
+    typeof rawKey !== 'string' ||
+    rawKey.length > MAX_TOKEN_LENGTH ||
+    /\p{Cc}/u.test(rawKey) ||
+    hasLoneSurrogate(rawKey)
+  ) {
+    return null;
+  }
   const trimmed = rawKey.trim();
   if (trimmed === '' || isUnsafeObjectKey(trimmed)) return null;
   return trimmed.toLowerCase();
@@ -231,11 +297,19 @@ function filledSpecGroups(seed: unknown): string[] {
   }
   const groups: string[] = [];
   for (const key of keys) {
-    if (isUnsafeObjectKey(key) || NON_GROUP_SPEC_KEYS.has(key)) continue;
+    if (
+      key.length > 256 ||
+      /\p{Cc}/u.test(key) ||
+      hasLoneSurrogate(key) ||
+      isUnsafeObjectKey(key) ||
+      NON_GROUP_SPEC_KEYS.has(key)
+    ) {
+      continue;
+    }
     const value = readOwnPropStrict(rawSpecs, key);
     if (value === OWN_PROP_THREW) return [];
     if (value !== undefined && value !== null) {
-      groups.push(key);
+      appendItem(groups, key);
     }
   }
   return groups;
@@ -256,11 +330,18 @@ export function unsourcedSpecGroups(seed: SeedProvenance): string[] {
       return groups;
     }
     for (const path of paths) {
-      if (isUnsafeObjectKey(path)) continue;
+      if (
+        path.length > 256 ||
+        /\p{Cc}/u.test(path) ||
+        hasLoneSurrogate(path) ||
+        isUnsafeObjectKey(path)
+      ) {
+        continue;
+      }
       const url = readOwnPropStrict(rawSources, path);
       if (url === OWN_PROP_THREW) return groups;
       if (isHttpsUrl(url)) {
-        urlPaths.push(path);
+        appendItem(urlPaths, path);
       }
     }
   }
@@ -284,14 +365,21 @@ export function isSourcedSeedModelKey(
   modelKey: string,
   seeds: readonly SeedProvenance[] = DEFAULT_SOURCED_SEEDS
 ): boolean {
-  if (typeof modelKey !== 'string') return false;
+  if (
+    typeof modelKey !== 'string' ||
+    modelKey.length > MAX_TOKEN_LENGTH ||
+    /\p{Cc}/u.test(modelKey) ||
+    hasLoneSurrogate(modelKey)
+  ) {
+    return false;
+  }
   const key = modelKey.trim().toLowerCase();
   if (key === '' || isUnsafeObjectKey(key)) return false;
   const matches: SeedProvenance[] = [];
   for (const candidate of denseArrayElements(seeds)) {
     if (!isPlainRecord(candidate)) continue;
     if (readSeedModelKey(candidate) === key) {
-      matches.push(candidate as unknown as SeedProvenance);
+      appendItem(matches, candidate as unknown as SeedProvenance);
     }
   }
   return matches.length > 0 && matches.every(isFullySourcedSeed);
@@ -340,12 +428,15 @@ export interface PublishPredicateInput {
 }
 
 function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'number') return Number.isFinite(value) ? normalizeZero(value) : null;
   if (typeof value === 'string') {
+    if (value.length > 64 || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+      return null;
+    }
     const trimmed = value.trim();
-    if (trimmed === '') return null;
+    if (trimmed === '' || /^[+-]?0[xbo]/i.test(trimmed)) return null;
     const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
+    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
   }
   return null;
 }
@@ -359,7 +450,14 @@ function chainKey(listing: unknown): string | null {
   for (const field of ['chain', 'platform'] as const) {
     const raw = readOwnPropStrict(listing, field);
     if (raw === OWN_PROP_THREW) return null;
-    if (typeof raw !== 'string') continue;
+    if (
+      typeof raw !== 'string' ||
+      raw.length > 256 ||
+      /\p{Cc}/u.test(raw) ||
+      hasLoneSurrogate(raw)
+    ) {
+      continue;
+    }
     const normalized = raw.trim().toLowerCase();
     if (normalized === '') continue;
     return isUnsafeObjectKey(normalized) ? null : normalized;
@@ -370,6 +468,7 @@ function chainKey(listing: unknown): string | null {
 /** Priced above the floor (and below the VND sanity cap), in stock, a crawl, VND. */
 function qualifies(listing: unknown, floor: number): boolean {
   if (!isPlainRecord(listing) || !isValidPriceFloor(floor)) return false;
+  const safeFloor = normalizeZero(floor);
 
   const origin = readOwnPropStrict(listing, 'origin');
   if (
@@ -398,7 +497,7 @@ function qualifies(listing: unknown, floor: number): boolean {
   }
 
   const price = toFiniteNumber(ownProp(listing, 'price_current'));
-  return price !== null && price > 0 && price > floor && price <= MAX_VALID_VND_PRICE;
+  return price !== null && price > 0 && price > safeFloor && price <= MAX_VALID_VND_PRICE;
 }
 
 function collectQualifyingListings(
@@ -456,9 +555,9 @@ export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): P
   );
 
   const blockers: PublishBlocker[] = [];
-  if (!seedSourced) blockers.push('seed_not_sourced');
-  if (!floorValid) blockers.push('invalid_price_floor');
-  else if (chains.length < MIN_PUBLISH_CHAINS) blockers.push('insufficient_chains');
+  if (!seedSourced) appendItem(blockers, 'seed_not_sourced');
+  if (!floorValid) appendItem(blockers, 'invalid_price_floor');
+  else if (chains.length < MIN_PUBLISH_CHAINS) appendItem(blockers, 'insufficient_chains');
 
   const messages: Record<PublishBlocker, string> = {
     seed_not_sourced: 'model_key is not from a fully sourced seed',
