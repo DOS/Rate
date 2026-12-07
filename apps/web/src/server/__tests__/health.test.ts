@@ -570,6 +570,9 @@ test('sanitizeHealthText, isSafeHttpUrl, and isSafeHeaderValue enforce strict bo
   );
   assert.equal(sanitizeHealthText('hello \uD800 world \uDC00'), 'hello  world');
   assert.equal(sanitizeHealthText('abcdef', 3), 'abc');
+  assert.equal(sanitizeHealthText('ab\uD83D\uDE00c', 3), 'ab');
+  assert.equal(sanitizeHealthText('\uD83D\uDE00', 1), '');
+  assert.equal(sanitizeHealthText('ab\uD83D\uDE00c', 4), 'ab\uD83D\uDE00');
   assert.equal(sanitizeHealthText(12345), '');
   assert.equal(sanitizeHealthText(null), '');
 

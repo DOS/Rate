@@ -65,7 +65,10 @@ export function sanitizeHealthText(
   const cleaned = stripLoneSurrogates(value)
     .replace(CTRL_OR_REPLACEMENT_GLOBAL_RE, '')
     .trim();
-  return cleaned.length > safeMax ? cleaned.slice(0, safeMax) : cleaned;
+  if (cleaned.length <= safeMax) return cleaned;
+  const lastCode = cleaned.charCodeAt(safeMax - 1);
+  const end = lastCode >= 0xd800 && lastCode <= 0xdbff ? safeMax - 1 : safeMax;
+  return cleaned.slice(0, end);
 }
 
 /**
