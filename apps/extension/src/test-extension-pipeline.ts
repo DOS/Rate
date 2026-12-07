@@ -21477,6 +21477,620 @@ async function runTests() {
       '  ✅ [Wave BY-3 (DOS/Rate#2887): i18n prototype-pollution, sparse-array, non-string & throwing-getter guards] Verified'
     );
   }
+
+  // --- DOS/Rate#3228: content-script and ecommerce-detector MV3 guards ---
+  {
+    const {
+      extractSkuId,
+      pickVariantOffer,
+      stockOfOffer,
+      stockStateFromAvailability,
+    } = await import('./extractors/ecommerce-detector.js');
+
+    // Deterministic Proxy hole-watch helper (no wall-clock timing thresholds).
+    const INDEX_KEY_3228 = /^(?:0|[1-9]\d*)$/;
+    const createHoleWatch3228 = () => {
+      let tracked = 0;
+      let reads = 0;
+      const count = (key: string | symbol): void => {
+        if (typeof key === 'string' && INDEX_KEY_3228.test(key)) reads += 1;
+      };
+      const handler = Object.assign(
+        Object.create(null) as ProxyHandler<unknown[]>,
+        {
+          get(target: unknown[], key: string | symbol, receiver: unknown) {
+            count(key);
+            return Reflect.get(target, key, receiver);
+          },
+          has(target: unknown[], key: string | symbol) {
+            count(key);
+            return Reflect.has(target, key);
+          },
+          getOwnPropertyDescriptor(target: unknown[], key: string | symbol) {
+            count(key);
+            const found = Reflect.getOwnPropertyDescriptor(target, key);
+            if (found === undefined) return undefined;
+            const copy = Object.create(null) as PropertyDescriptor;
+            if ('value' in found) copy.value = found.value;
+            if ('writable' in found) copy.writable = found.writable;
+            if ('get' in found) copy.get = found.get;
+            if ('set' in found) copy.set = found.set;
+            copy.enumerable = found.enumerable;
+            copy.configurable = found.configurable;
+            return copy;
+          },
+        }
+      );
+      return {
+        track<T extends unknown[]>(array: T): T {
+          tracked += 1;
+          return new Proxy(array, handler as ProxyHandler<T>);
+        },
+        assertNoHoleScan(maxIndexReads = 200) {
+          const limit = maxIndexReads * Math.max(tracked, 1);
+          assert.ok(
+            reads <= limit,
+            `Expected own-key scan of sparse arrays, saw ${reads} index reads (limit ${limit})`
+          );
+        },
+      };
+    };
+
+    const makeRevokedProxy = <T extends object>(target: T = {} as T): T => {
+      const { proxy, revoke } = Proxy.revocable(target, {});
+      revoke();
+      return proxy;
+    };
+
+    // 1. Static MV3 guard: zero node:* imports in runtime files
+    for (const relPath of [
+      'content/content-script.ts',
+      'extractors/ecommerce-detector.ts',
+    ]) {
+      const src = fs.readFileSync(path.resolve(__dirname, relPath), 'utf8');
+      assert.equal(
+        /from\s+['"]node:/.test(src),
+        false,
+        `${relPath} must not import node:* modules in MV3 runtime`
+      );
+    }
+
+    // 2. URL validation, lone surrogates, and non-finite / -0 price guards
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+      'https://user:pass@shopee.vn/iphone-i.1.2',
+      `https://shopee.vn/${'a'.repeat(5000)}-i.1.2`,
+    ]) {
+      assert.equal(sanitizeProductUrl(badUrl), null, badUrl);
+      assert.equal(detectEcommercePlatform(badUrl), null, badUrl);
+      assert.equal(extractSafePathnameFromCanonicalUrl(badUrl), null, badUrl);
+      assert.deepEqual(extractIdsFromUrl('shopee', badUrl), {
+        externalItemId: null,
+        externalShopId: null,
+      });
+    }
+    assert.equal(
+      sanitizeProductUrl('https://shopee.vn/item\uD800-i.11.22?utm_source=x'),
+      'https://shopee.vn/item-i.11.22'
+    );
+    assert.equal(
+      extractSkuId('tiki', 'javascript:alert(1)?spid=12345', 'SKU-OK'),
+      'SKU-OK'
+    );
+    assert.equal(
+      extractSkuId('tiki', 'https://u:p@tiki.vn/p-p1.html?spid=12345', null),
+      null
+    );
+    assert.equal(parseVndPriceText(Number.NaN), null);
+    assert.equal(parseVndPriceText(Number.POSITIVE_INFINITY), null);
+    assert.equal(parseVndPriceText(Number.NEGATIVE_INFINITY), null);
+    assert.equal(parseVndPriceText(-0), null);
+    assert.equal(parseVndPriceText('9'.repeat(600)), null);
+    assert.equal(parseVndPriceText('28.990.000\uD800\u20ab'), 28990000);
+    assert.deepEqual(
+      extractRatingFromJsonLd({
+        ratingValue: Number.NaN,
+        reviewCount: Number.POSITIVE_INFINITY,
+      }),
+      { ratingStar: null, ratingCount: null }
+    );
+    assert.deepEqual(
+      extractRatingFromJsonLd({
+        ratingValue: -0,
+        reviewCount: -0,
+      }),
+      { ratingStar: null, ratingCount: null }
+    );
+    assert.deepEqual(
+      extractRatingFromJsonLd({
+        ratingValue: '4.8'.repeat(40),
+        reviewCount: '9'.repeat(80),
+      }),
+      { ratingStar: null, ratingCount: null }
+    );
+
+    // 3. Deterministic Proxy hole-watch on sparse arrays (no timing thresholds)
+    const holeWatch = createHoleWatch3228();
+
+    const sparseGraph = new Array<unknown>(10_000_000);
+    sparseGraph[9_999_999] = {
+      '@type': 'Product',
+      name: 'Sparse Graph Phone 256GB',
+    };
+    const trackedGraph = holeWatch.track(sparseGraph);
+    const flatSparse = flattenJsonLdEntities({ '@graph': trackedGraph });
+    assert.equal(flatSparse.length, 2);
+
+    const sparseTypes = new Array<unknown>(10_000_000);
+    sparseTypes[9_999_999] = 'https://schema.org/Product';
+    assert.equal(
+      isJsonLdProductEntity({ '@type': holeWatch.track(sparseTypes) }),
+      true
+    );
+
+    const sparseSpecs = new Array<unknown>(10_000_000);
+    sparseSpecs[9_999_999] = { price: '21.990.000\u20ab' };
+    const sparseOffers = new Array<unknown>(10_000_000);
+    sparseOffers[9_999_999] = {
+      priceSpecification: holeWatch.track(sparseSpecs),
+      highPrice: '25.990.000\u20ab',
+      availability: (() => {
+        const a = new Array<unknown>(10_000_000);
+        a[9_999_999] = 'https://schema.org/InStock';
+        return holeWatch.track(a);
+      })(),
+      sku: 'SKU-SPARSE-256',
+      name: '256GB Titan',
+    };
+    const trackedOffers = holeWatch.track(sparseOffers);
+    assert.deepEqual(extractPriceFromJsonLdOffers(trackedOffers), {
+      price: 21990000,
+      originalPrice: 25990000,
+    });
+    const listedOffers = jsonLdOfferList(trackedOffers);
+    assert.equal(listedOffers.length, 1);
+    assert.equal(
+      stockStateFromAvailability(
+        (listedOffers[0] as Record<string, unknown>).availability
+      ),
+      'in_stock'
+    );
+    assert.equal(
+      pickVariantOffer(
+        trackedOffers as unknown as readonly Record<string, unknown>[],
+        '256GB Titan'
+      )?.sku,
+      'SKU-SPARSE-256'
+    );
+
+    // Sparse DOM querySelectorAll results
+    const sparseVariantNodes = new Array<unknown>(10_000_000);
+    sparseVariantNodes[9_999_999] = {
+      getAttribute: () => null,
+      textContent: '512GB',
+    };
+    const trackedVariantNodes = holeWatch.track(sparseVariantNodes);
+    const sparseDomDoc = {
+      title: 'iPhone 16 Pro Max 512GB',
+      querySelectorAll(sel: string) {
+        if (sel === 'button.product-variation--selected') {
+          return trackedVariantNodes;
+        }
+        if (sel === 'script[type="application/ld+json"]') {
+          const arr = new Array<unknown>(10_000_000);
+          arr[9_999_999] = {
+            textContent: JSON.stringify({
+              '@type': 'Product',
+              name: 'iPhone 16 Pro Max 512GB',
+              offers: { price: 31990000, availability: 'InStock' },
+            }),
+          };
+          return holeWatch.track(arr);
+        }
+        return [];
+      },
+      querySelector: () => null,
+    } as unknown as Document;
+    const sparseSig = extractProductSignalFromDom(
+      sparseDomDoc,
+      'https://shopee.vn/iphone-16-pro-max-i.101.202'
+    );
+    assert.equal(sparseSig?.price, 31990000);
+    assert.equal(sparseSig?.selectedVariant, '512GB');
+    holeWatch.assertNoHoleScan();
+
+    // 4. Cyclic graphs, depth caps, oversized JSON-LD, revoked Proxies, throwing getters & Object.prototype pollution
+    const cyclicNode: Record<string, unknown> = { '@type': 'Product' };
+    cyclicNode['@graph'] = [cyclicNode];
+    assert.equal(flattenJsonLdEntities(cyclicNode).length, 1);
+
+    let deepNode: Record<string, unknown> = {
+      '@type': 'Product',
+      name: 'Deep',
+    };
+    for (let i = 0; i < 8; i += 1) {
+      deepNode = { '@graph': [deepNode] };
+    }
+    assert.ok(flattenJsonLdEntities(deepNode).length <= 4);
+
+    const revoked = makeRevokedProxy();
+    assert.deepEqual(flattenJsonLdEntities(revoked), []);
+    assert.equal(isJsonLdProductEntity(revoked as never), false);
+    assert.deepEqual(extractPriceFromJsonLdOffers(revoked), {
+      price: null,
+      originalPrice: null,
+    });
+    assert.deepEqual(jsonLdOfferList(revoked), []);
+    assert.deepEqual(stockOfOffer(revoked as never), {
+      stockState: null,
+      stockQty: null,
+    });
+    assert.equal(pickVariantOffer(revoked as never, '256GB'), null);
+    assert.deepEqual(extractRatingFromJsonLd(revoked), {
+      ratingStar: null,
+      ratingCount: null,
+    });
+    assert.equal(extractSelectedVariantFromDom(revoked as never), null);
+    assert.equal(
+      extractProductSignalFromDom(
+        revoked as never,
+        'https://shopee.vn/item-i.1.2'
+      ),
+      null
+    );
+
+    // Non-plain objects rejected
+    for (const nonPlain of [new Date(), new Map(), new Set(), /re/]) {
+      assert.deepEqual(flattenJsonLdEntities(nonPlain), []);
+      assert.equal(isJsonLdProductEntity(nonPlain as never), false);
+      assert.deepEqual(extractPriceFromJsonLdOffers(nonPlain), {
+        price: null,
+        originalPrice: null,
+      });
+      assert.deepEqual(extractRatingFromJsonLd(nonPlain), {
+        ratingStar: null,
+        ratingCount: null,
+      });
+    }
+
+    // Throwing getters isolated
+    const throwingJsonLd = {};
+    for (const k of ['@type', '@graph', 'offers', 'price', 'availability']) {
+      Object.defineProperty(throwingJsonLd, k, {
+        enumerable: true,
+        get() {
+          throw new Error(`boom:${k}`);
+        },
+      });
+    }
+    assert.equal(isJsonLdProductEntity(throwingJsonLd as never), false);
+    assert.deepEqual(extractPriceFromJsonLdOffers(throwingJsonLd), {
+      price: null,
+      originalPrice: null,
+    });
+    assert.deepEqual(stockOfOffer(throwingJsonLd as never), {
+      stockState: null,
+      stockQty: null,
+    });
+
+    // Oversized JSON-LD script (> 256 KB) skipped safely, falling back to DOM H1
+    const hugeJsonLdDoc = {
+      title: 'Fallback Phone 256GB',
+      querySelectorAll(sel: string) {
+        if (sel === 'script[type="application/ld+json"]') {
+          return [{ textContent: `{"name":"${'x'.repeat(300_000)}"}` }];
+        }
+        return [];
+      },
+      querySelector(sel: string) {
+        if (sel === 'h1') return { textContent: 'Fallback Phone 256GB' };
+        return null;
+      },
+    } as unknown as Document;
+    const hugeSig = extractProductSignalFromDom(
+      hugeJsonLdDoc,
+      'https://shopee.vn/fallback-phone-i.11.22'
+    );
+    assert.equal(hugeSig?.title, 'Fallback Phone 256GB');
+
+    // Object.prototype pollution (including .get/.set descriptor traps) + live content-script.ts test
+    const objProto3228 = Object.prototype as Record<string, unknown>;
+    const pollutedKeys3228 = [
+      '@type',
+      '@graph',
+      'offers',
+      'price',
+      'availability',
+      'sku',
+      'name',
+      'hidden',
+      'textContent',
+      'prerendering',
+      'checkoutGuardEnabled',
+      'stale',
+      'get',
+      'set',
+    ];
+    const savedGlobals3228 = new Map<string, PropertyDescriptor | undefined>();
+    const g3228 = globalThis as unknown as Record<string, unknown>;
+    for (const k of [
+      'window',
+      'document',
+      'chrome',
+      'MutationObserver',
+      'requestAnimationFrame',
+      'setTimeout',
+      'clearTimeout',
+    ]) {
+      savedGlobals3228.set(k, Object.getOwnPropertyDescriptor(g3228, k));
+    }
+
+    let csUrl3228 = 'https://shopee.vn/cart';
+    let csBannerHtml3228 = '';
+    let csHostMounted3228 = false;
+    let csStorageListener:
+      ((changes: unknown, areaName: string) => void) | null = null;
+    const csRafQ3228: Array<() => unknown> = [];
+    const createdLinks3228: Array<{ href: string; textContent: string }> = [];
+    const createdTexts3228: string[] = [];
+
+    const makeMockEl3228 = (tag: string) => {
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        id: '',
+        type: '',
+        href: '',
+        target: '',
+        rel: '',
+        _text: '',
+        children: [] as unknown[],
+        attrs: Object.create(null) as Record<string, string>,
+        setAttribute(n: string, v: string) {
+          (this.attrs as Record<string, string>)[n] = v;
+        },
+        getAttribute(n: string) {
+          return (this.attrs as Record<string, string>)[n] ?? null;
+        },
+        appendChild(child: unknown) {
+          (this.children as unknown[]).push(child);
+          return child;
+        },
+        replaceChildren() {
+          (this.children as unknown[]).length = 0;
+        },
+        addEventListener() {},
+        remove() {
+          csHostMounted3228 = false;
+        },
+        attachShadow() {
+          const shadow = makeMockEl3228('shadow');
+          this.shadowRoot = shadow;
+          return shadow;
+        },
+      };
+      const textDesc = Object.create(null) as PropertyDescriptor;
+      textDesc.get = function () {
+        return el._text;
+      };
+      textDesc.set = function (v: string) {
+        el._text = v;
+        createdTexts3228.push(v);
+        csBannerHtml3228 += `${v}|`;
+      };
+      textDesc.enumerable = true;
+      textDesc.configurable = true;
+      Object.defineProperty(el, 'textContent', textDesc);
+      if (tag === 'a') {
+        createdLinks3228.push(
+          el as unknown as { href: string; textContent: string }
+        );
+      }
+      return el;
+    };
+
+    const checkoutHost3228 = makeMockEl3228('div');
+    const sparseWarnings3228 = new Array<unknown>(10_000_000);
+    sparseWarnings3228[9_999_998] = makeRevokedProxy();
+    sparseWarnings3228[9_999_999] = {
+      reason: 'cheaper_official',
+      itemTitle: 'iPhone 16 Pro\uD800 Max',
+      cheaperMerchantName: {
+        toString() {
+          throw new Error('throwing toString');
+        },
+      },
+      savingsVnd: Number.NaN,
+      savingsPct: Number.POSITIVE_INFINITY,
+      comparisonUrl: 'javascript:alert(1)',
+    };
+    const trackedWarnings3228 = holeWatch.track(sparseWarnings3228);
+
+    const mockMutationObserver3228 = class {
+      observe() {}
+    };
+
+    try {
+      objProto3228['@type'] = 'Product';
+      objProto3228['@graph'] = [{ '@type': 'Product', name: 'Polluted' }];
+      objProto3228.offers = { price: 99999999, availability: 'InStock' };
+      objProto3228.price = 88888888;
+      objProto3228.availability = 'InStock';
+      objProto3228.sku = 'POLLUTED-SKU';
+      objProto3228.name = 'Polluted Name';
+      objProto3228.hidden = true;
+      objProto3228.textContent = '99.999.000\u20ab';
+      objProto3228.prerendering = true;
+      objProto3228.checkoutGuardEnabled = false;
+      objProto3228.stale = true;
+      objProto3228.get = () => 'polluted-getter';
+      objProto3228.set = () => {};
+
+      assert.equal(isJsonLdProductEntity({}), false);
+      assert.deepEqual(extractPriceFromJsonLdOffers({}), {
+        price: null,
+        originalPrice: null,
+      });
+      assert.deepEqual(stockOfOffer({}), { stockState: null, stockQty: null });
+      assert.equal(
+        pickVariantOffer([{ other: 1 }, { other: 2 }], 'Polluted Name'),
+        null
+      );
+
+      // Remove .get/.set before dynamic import() of content-script.ts (esbuild __name
+      // defines function names via Object.defineProperty during module evaluation)
+      delete objProto3228.get;
+      delete objProto3228.set;
+
+      g3228.window = {
+        location: {
+          get href() {
+            return csUrl3228;
+          },
+        },
+      };
+      g3228.document = {
+        title: 'Shopee Cart',
+        body: {
+          appendChild() {
+            csHostMounted3228 = true;
+          },
+        },
+        getElementById: (id: string) =>
+          id === 'rate-vn-checkout-guard-host' && csHostMounted3228
+            ? checkoutHost3228
+            : null,
+        createElement: (tag: string) => makeMockEl3228(tag),
+        querySelectorAll(sel: string) {
+          if (sel === '.cart-item') {
+            return [
+              {
+                tagName: 'DIV',
+                className: 'cart-item',
+                id: 'row-3228',
+                querySelectorAll(s: string) {
+                  if (s === 'a[href]') {
+                    return [
+                      {
+                        tagName: 'A',
+                        textContent: 'Apple iPhone 16 Pro Max 256GB',
+                        getAttribute: (n: string) =>
+                          n === 'href' ? '/iphone-16-pro-max-i.111.222' : null,
+                      },
+                    ];
+                  }
+                  if (s === '.cart-item-price') {
+                    return [
+                      {
+                        tagName: 'DIV',
+                        className: 'cart-item-price',
+                        textContent: '32.990.000\u20ab',
+                      },
+                    ];
+                  }
+                  return [];
+                },
+              },
+            ];
+          }
+          return [];
+        },
+        querySelector: () => null,
+      };
+      g3228.MutationObserver = mockMutationObserver3228;
+      g3228.requestAnimationFrame = (cb: () => unknown) => {
+        csRafQ3228.push(cb);
+        return csRafQ3228.length;
+      };
+      g3228.setTimeout = (() => 1) as unknown;
+      g3228.clearTimeout = () => {};
+      g3228.chrome = {
+        storage: {
+          local: {
+            get: async () => ({}),
+          },
+          onChanged: {
+            addListener: (fn: (changes: unknown, areaName: string) => void) => {
+              csStorageListener = fn;
+            },
+          },
+        },
+        runtime: {
+          sendMessage: async () => ({
+            ok: true,
+            warnings: trackedWarnings3228,
+          }),
+        },
+      };
+
+      await import(
+        new URL('./content/content-script.js?case=3228cs', import.meta.url).href
+      );
+      for (let i = 0; i < 6; i += 1) {
+        while (csRafQ3228.length > 0) {
+          const fn = csRafQ3228.shift()!;
+          await fn();
+        }
+        await Promise.resolve();
+      }
+
+      holeWatch.assertNoHoleScan();
+      assert.equal(
+        csHostMounted3228,
+        true,
+        'content-script must not be blocked by polluted Object.prototype.prerendering'
+      );
+      assert.ok(
+        createdLinks3228.length >= 1,
+        'checkout guard banner must render sanitized link'
+      );
+      assert.equal(
+        createdLinks3228[0]!.href,
+        'https://rate.vn',
+        'javascript: comparisonUrl must fall back to https://rate.vn'
+      );
+      assert.ok(
+        csBannerHtml3228.includes('iPhone 16 Pro Max'),
+        'lone surrogate in warning title must be stripped cleanly'
+      );
+
+      // Storage listener ignores revoked Proxy and polluted Object.prototype.checkoutGuardEnabled
+      assert.ok(csStorageListener);
+      csStorageListener!(makeRevokedProxy(), 'local');
+      csStorageListener!({}, 'local');
+      assert.equal(csHostMounted3228, true);
+
+      // Non-plain lookup response does not crash content-script
+      csUrl3228 = 'https://shopee.vn/iphone-16-pro-max-i.111.222';
+      (
+        g3228.chrome as {
+          runtime: { sendMessage: () => Promise<unknown> };
+        }
+      ).runtime.sendMessage = async () => makeRevokedProxy();
+      csStorageListener!(
+        { checkoutGuardEnabled: { newValue: false } },
+        'local'
+      );
+      assert.equal(csHostMounted3228, false);
+    } finally {
+      for (const k of pollutedKeys3228) {
+        delete objProto3228[k];
+      }
+      for (const [k, desc] of savedGlobals3228) {
+        if (desc) {
+          Object.defineProperty(g3228, k, desc);
+        } else {
+          delete g3228[k];
+        }
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#3228: content-script and ecommerce-detector MV3 guards & Proxy hole-watch] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 
