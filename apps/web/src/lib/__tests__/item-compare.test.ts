@@ -1421,8 +1421,13 @@ async function main() {
   );
   assert.match(
     workspaceHtml1820,
-    /Tablets\s*<span class="rate-tabular">\(0\)<\/span>/,
-    'A category with nothing in the basket shows 0 even when the catalog has tablets (#2203)'
+    />Tablets<\/button>/,
+    'A category with nothing in the basket omits the count badge even when the catalog has tablets (#2203, #3399)'
+  );
+  assert.doesNotMatch(
+    workspaceHtml1820,
+    /Tablets\s*<span class="rate-tabular">\(\d+\)<\/span>/,
+    'A category with nothing in the basket never shows a catalog count (#2203, #3399)'
   );
 
   const compareWorkspaceSrc1820 = readFileSync(

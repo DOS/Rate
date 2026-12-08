@@ -3746,7 +3746,7 @@ export default function CompareWorkspace({
   const removeDotCls =
     'rate-remove-dot inline-flex h-[24px] w-[24px] items-center justify-center rounded-[50%] text-[14px] leading-none';
   const tdBaseCls =
-    'border-[1px] border-solid border-border-subtle px-[12px] py-[10px] align-middle text-[13px]';
+    'border-[1px] border-solid border-border-subtle px-[12px] py-[10px] text-left align-middle text-[13px]';
   const tdLabelCls = `${tdBaseCls} bg-elevated text-left! font-semibold text-fg-secondary`;
   const tdEmptyCls = `${tdBaseCls} bg-elevated text-fg-secondary`;
   const tdWinnerCls = `${tdBaseCls} bg-status-good-bg font-bold text-status-good-fg`;
@@ -3756,12 +3756,12 @@ export default function CompareWorkspace({
     <>
       {/* 5-Category Lock Switcher Bar */}
       <Card className="rate-card mb-[16px] p-[16px]">
-        <div className="flex flex-col justify-between gap-[8px] lg:flex-row lg:items-center">
+        <div className="flex flex-col gap-[8px]">
           <div className="text-[13px] font-semibold text-fg-secondary">
             {t('categoryLockLabel')}
           </div>
           <div
-            className="flex flex-wrap gap-[8px]"
+            className="flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]"
             // Single-select buttons, not tabs: there are no panels (DOS/Rate#1067).
             role="group"
             aria-label={t('categoryTabsAria')}
@@ -3770,15 +3770,19 @@ export default function CompareWorkspace({
               <Button
                 key={chip.slug}
                 type="button"
-                variant={chip.isActive ? 'secondary' : 'outline'}
+                variant={chip.isActive ? 'primary' : 'outline'}
                 size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
+                className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
                 aria-pressed={chip.isActive}
                 onClick={() => handleSwitchCategoryTab(chip.slug)}
               >
-                {`${chip.label} `}
-                <span className="rate-tabular">({chip.count})</span>
+                {chip.label}
+                {chip.count > 0 && (
+                  <>
+                    {' '}
+                    <span className="rate-tabular">({chip.count})</span>
+                  </>
+                )}
               </Button>
             ))}
           </div>
@@ -3790,7 +3794,7 @@ export default function CompareWorkspace({
         <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
           {/* Autocomplete Input */}
           <div
-            className="min-w-0 lg:col-span-6"
+            className="min-w-0 lg:col-span-5"
             ref={searchBoxRef}
             onBlur={(e) => {
               const box = searchBoxRef.current;
@@ -3941,10 +3945,12 @@ export default function CompareWorkspace({
                         aria-selected="false"
                         className="p-[24px] text-center text-[13px] text-fg-secondary"
                       >
-                        {t('noMatchingDevices', {
-                          unit: activeCategoryMeta.unitLabel,
-                          query: searchQuery,
-                        })}
+                        {isSearching
+                          ? t('searchingBadge')
+                          : t('noMatchingDevices', {
+                              unit: activeCategoryMeta.unitLabel,
+                              query: searchQuery,
+                            })}
                       </div>
                     ) : (
                       suggestions.map((item) => {
@@ -4059,7 +4065,7 @@ export default function CompareWorkspace({
           </div>
 
           {/* Comparison Mode Toggles & Share Button */}
-          <div className="min-w-0 lg:col-span-6">
+          <div className="min-w-0 lg:col-span-7">
             <div className="flex flex-wrap items-center gap-[8px] lg:justify-end lg:pt-[16px]">
               <div className="flex min-h-[44px] items-center gap-[8px] sm:min-h-[24px]">
                 <input
@@ -4071,7 +4077,7 @@ export default function CompareWorkspace({
                 />
                 <label
                   htmlFor="toggle-diff-only"
-                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-fg-primary select-none sm:min-h-[24px]"
+                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold whitespace-nowrap text-fg-primary select-none sm:min-h-[24px]"
                 >
                   {t('showDiffOnlyToggle')}
                 </label>
@@ -4087,7 +4093,7 @@ export default function CompareWorkspace({
                 />
                 <label
                   htmlFor="toggle-highlight-winners"
-                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold text-fg-primary select-none sm:min-h-[24px]"
+                  className="flex min-h-[44px] cursor-pointer items-center text-[13px] font-semibold whitespace-nowrap text-fg-primary select-none sm:min-h-[24px]"
                 >
                   {t('highlightWinnersToggle')}
                 </label>
@@ -4098,7 +4104,7 @@ export default function CompareWorkspace({
                 variant="outline"
                 size="sm"
                 wrap
-                className="min-h-[44px] sm:min-h-9"
+                className="min-h-[44px] whitespace-nowrap sm:min-h-9"
                 onClick={handleCopyShareLink}
               >
                 {copiedLink ? t('copiedLinkToast') : t('copyCompareLinkBtn')}
@@ -4155,7 +4161,7 @@ export default function CompareWorkspace({
                   versusSlugMap
                 ) && (
                   <Button
-                    variant="secondary"
+                    variant="outline-primary"
                     size="sm"
                     wrap
                     className="min-h-[44px] sm:min-h-9"
@@ -4460,7 +4466,7 @@ export default function CompareWorkspace({
                       {t('loadIntoMatrixBtn')}
                     </Button>
                     <Button
-                      variant="secondary"
+                      variant="outline-primary"
                       size="sm"
                       wrap
                       className="min-h-[44px] sm:min-h-9"
@@ -5005,7 +5011,7 @@ export default function CompareWorkspace({
                           </div>
 
                           <div className="mt-[4px] flex gap-[8px]">
-                            <Button variant="secondary" size="sm" wrap asChild>
+                            <Button variant="outline" size="sm" wrap asChild>
                               <IntentLink
                                 href={`${getMasterProductHref({
                                   ...p,
@@ -5036,7 +5042,7 @@ export default function CompareWorkspace({
 
                   {/* Empty Add-Device Slot Column if fewer than 4 products */}
                   {products.length < MAX_COMPARE_ITEMS && (
-                    <th className="w-[220px] min-w-[210px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] align-middle">
+                    <th className="w-[160px] min-w-[150px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] align-middle">
                       <div className="flex flex-col items-center justify-center py-[24px]">
                         <Button
                           type="button"

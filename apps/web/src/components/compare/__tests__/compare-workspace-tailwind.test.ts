@@ -440,6 +440,12 @@ function main() {
       html.includes('data-slot="link"'),
       `${locale}: must include data-slot="link"`
     );
+    assert.ok(
+      html.includes('overflow-x-auto') &&
+        html.includes('class="rate-tabular">(2)</span>') &&
+        !html.includes('class="rate-tabular">(0)</span>'),
+      `${locale}: category rail must scroll horizontally and omit (0) counts on empty categories`
+    );
 
     // 5-star expert ratings, never bare /10 numbers
     const expectedStarA = locale === 'cs' ? '3,1' : '3.1';
