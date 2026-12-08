@@ -3264,7 +3264,7 @@ export async function ProductDetailView({
                                 />
                               )}
                             </div>
-                            <div className="mt-[2px] flex items-center gap-[6px] text-[12px] text-fg-secondary">
+                            <div className="rate-sb-sub">
                               <span className="uppercase">
                                 {offer.platform}
                               </span>
@@ -3373,7 +3373,7 @@ export async function ProductDetailView({
                       );
                       return (
                         <div key={peer.id} className="rate-sb-row">
-                          <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-[7px] border border-border-subtle bg-[#ffffff] p-[3px]">
+                          <div className="rate-sb-thumb">
                             <ProductImage
                               loading="lazy"
                               decoding="async"
@@ -3391,16 +3391,14 @@ export async function ProductDetailView({
                             />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <div className="truncate font-semibold">
-                              <Link
-                                href={peerDetailHref}
-                                data-slot="link"
-                                className="rate-sb-link"
-                              >
-                                {peerDisplayName}
-                              </Link>
-                            </div>
-                            <div className="rate-tabular mt-[2px] flex flex-wrap items-center gap-[6px] text-[12px] text-fg-secondary">
+                            <Link
+                              href={peerDetailHref}
+                              data-slot="link"
+                              className="rate-sb-link font-semibold"
+                            >
+                              {peerDisplayName}
+                            </Link>
+                            <div className="rate-tabular rate-sb-sub">
                               {peerRating > 0 && (
                                 <StarRating
                                   variant="single"

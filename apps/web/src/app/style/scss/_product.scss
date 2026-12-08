@@ -275,9 +275,13 @@
 }
 
 .rate-sb-link {
-  display: inline-flex;
-  align-items: center;
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-height: 28px;
+  line-height: 28px;
   color: var(--rate-fg-primary);
   text-decoration: none;
 
@@ -293,7 +297,7 @@
   white-space: nowrap;
   font-size: 12px;
   font-weight: 700;
-  color: var(--rate-brand);
+  color: var(--rate-ink-primary);
   text-decoration: none;
 
   &:hover {
@@ -302,6 +306,8 @@
 }
 
 .rate-sb-btn {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -319,8 +325,32 @@
 
   &:hover {
     border-color: var(--rate-brand);
-    color: var(--rate-brand);
+    color: var(--rate-ink-primary);
   }
+}
+
+.rate-sb-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid var(--rate-border-subtle);
+  background: #fff;
+  padding: 3px;
+}
+
+.rate-sb-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--rate-fg-secondary);
 }
 
 .rate-pdv-role-ico {
