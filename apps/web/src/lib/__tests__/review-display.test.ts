@@ -1028,15 +1028,15 @@ function main() {
   );
   assert.match(
     csEarbudsHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
     csEarbudsHtml,
-    /data-testid="review-criterion-badge-comfort"[^>]*>\s*<span class="rate-rv-inline-label">Pohodlí při nošení<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-comfort"[^>]*>\s*<span class="rate-rv-inline-label">Pohodlí při nošení<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
     csEarbudsHtml,
-    /data-testid="review-criterion-badge-calls"[^>]*>\s*<span class="rate-rv-inline-label">Mikrofon a hovory<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">3,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-calls"[^>]*>\s*<span class="rate-rv-inline-label">Mikrofon a hovory<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>3,5</
   );
   assert.doesNotMatch(csEarbudsHtml, /Fotoaparát/);
   assert.doesNotMatch(csEarbudsHtml, /\d\.\d\/5/);
@@ -1048,11 +1048,11 @@ function main() {
   });
   assert.match(
     enEarbudsHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Sound quality<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Sound quality<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4\.5</
   );
   assert.match(
     enEarbudsHtml,
-    /data-testid="review-criterion-badge-anc"[^>]*>\s*<span class="rate-rv-inline-label">Noise cancelling<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-anc"[^>]*>\s*<span class="rate-rv-inline-label">Noise cancelling<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4\.0</
   );
   assert.doesNotMatch(enEarbudsHtml, /Camera/);
 
@@ -1098,15 +1098,15 @@ function main() {
   });
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-keyboard"[^>]*>\s*<span class="rate-rv-inline-label">Bàn phím và touchpad<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-keyboard"[^>]*>\s*<span class="rate-rv-inline-label">Bàn phím và touchpad<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-thermals"[^>]*>\s*<span class="rate-rv-inline-label">Tản nhiệt và độ ồn<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-thermals"[^>]*>\s*<span class="rate-rv-inline-label">Tản nhiệt và độ ồn<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,0</
   );
   assert.match(
     viLaptopHtml,
-    /data-testid="review-criterion-badge-display"[^>]*>\s*<span class="rate-rv-inline-label">Màn hình<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-display"[^>]*>\s*<span class="rate-rv-inline-label">Màn hình<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,0</
   );
   assert.doesNotMatch(viLaptopHtml, /data-criterion-card="camera"/);
 
@@ -1125,11 +1125,11 @@ function main() {
   });
   assert.match(
     csTabletHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
     csTabletHtml,
-    /data-testid="review-criterion-badge-software"[^>]*>\s*<span class="rate-rv-inline-label">Software a příslušenství<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-software"[^>]*>\s*<span class="rate-rv-inline-label">Software a příslušenství<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,0</
   );
 
   // 3) Smartphones: no double-counting when both legacy `screen` and canonical
@@ -1167,7 +1167,7 @@ function main() {
   );
   assert.match(
     csPhoneMixedHtml,
-    /data-testid="review-criterion-badge-sound"[^>]*class="[^"]*\brate-rv-inline-item\b[^"]*"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-sound"[^>]*class="[^"]*\brate-rv-inline-item\b[^"]*"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita zvuku<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
 
   // 4) Services & non-canonical DB categories (`reviewCategorySlug` precedence
@@ -1196,11 +1196,11 @@ function main() {
   );
   assert.match(
     csServicesViaReviewCatHtml,
-    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita služeb<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4,5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Kvalita služeb<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4,5</
   );
   assert.match(
     csServicesViaReviewCatHtml,
-    /data-testid="review-criterion-badge-attitude"[^>]*>\s*<span class="rate-rv-inline-label">Přístup personálu<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5,0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-attitude"[^>]*>\s*<span class="rate-rv-inline-label">Přístup personálu<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>5,0</
   );
 
   const enServicesDirectHtml = renderReviewsSection('en', {
@@ -1215,11 +1215,11 @@ function main() {
   });
   assert.match(
     enServicesDirectHtml,
-    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Service quality<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">4\.5<\/strong><\/span>/
+    /data-testid="review-criterion-badge-service_quality"[^>]*>\s*<span class="rate-rv-inline-label">Service quality<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>4\.5</
   );
   assert.match(
     enServicesDirectHtml,
-    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Pricing &amp; transparency<\/span><span class="rate-rv-bar is-inline"[^>]*><span[^>]*><\/span><\/span><strong class="rate-rv-inline-value">5\.0<\/strong><\/span>/
+    /data-testid="review-criterion-badge-price"[^>]*>\s*<span class="rate-rv-inline-label">Pricing &amp; transparency<\/span>[\s\S]*?rate-stars-icons is-single[\s\S]*?rate-stars-value"[^>]*>5\.0</
   );
 
   try {

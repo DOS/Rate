@@ -321,7 +321,10 @@ export function parseRunnerArgs(argv) {
       concurrency = bound.value;
       continue;
     }
-    if (!optionsEnded && (arg === '--timeout' || arg.startsWith('--timeout='))) {
+    if (
+      !optionsEnded &&
+      (arg === '--timeout' || arg.startsWith('--timeout='))
+    ) {
       let rawValue;
       if (arg === '--timeout') {
         if (i + 1 >= len) {
@@ -634,6 +637,8 @@ function main(argv) {
         'tsx',
         '--tsconfig',
         '../web/tsconfig.test.json',
+        '--import',
+        '../web/scripts/register-css-module-stub.mjs',
         `../web/${file}`,
       ],
       { piped: true, timeoutMs: timeoutMs ?? undefined }
