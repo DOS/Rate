@@ -2804,10 +2804,7 @@ export async function ProductDetailView({
                             className="flex h-full flex-col overflow-hidden p-[16px]"
                           >
                             <div className="mb-[16px] flex items-center gap-[12px]">
-                              <div
-                                className="flex shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-subtle bg-surface p-[8px]"
-                                style={{ width: '68px', height: '68px' }}
-                              >
+                              <div className={specStyles.pr}>
                                 {/* A dropped store image gives way to the category icon
                                 (DOS/Rate#2915), like the main image above. */}
                                 <ProductImage
@@ -2823,11 +2820,6 @@ export async function ProductDetailView({
                                   sizes="50px"
                                   src={peerThumb}
                                   alt={peerDisplayName}
-                                  style={{
-                                    maxWidth: '100%',
-                                    maxHeight: '100%',
-                                    objectFit: 'contain',
-                                  }}
                                   fallback={(() => {
                                     const iconProps = {
                                       'aria-hidden': true as const,
@@ -2936,12 +2928,10 @@ export async function ProductDetailView({
                                     )}
                                   />
                                 </div>
-                                <h4 className="rate-pdv-peer-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
-                                  <Link
-                                    href={peerDetailHref}
-                                    data-slot="link"
-                                    className="text-fg-primary no-underline hover:underline"
-                                  >
+                                <h4
+                                  className={`rate-pdv-peer-title mt-[0px]! ${specStyles.pt}`}
+                                >
+                                  <Link href={peerDetailHref} data-slot="link">
                                     {peerDisplayName}
                                   </Link>
                                 </h4>
@@ -3163,7 +3153,7 @@ export async function ProductDetailView({
 
               {/* Card 2: Yelp-Style Contact & Actions */}
               <div
-                className="rate-sb-card flex flex-col gap-[8px]!"
+                className={`rate-sb-card flex flex-col gap-[8px]! ${specStyles.ct}`}
                 data-testid="pdv-sidebar-contact"
               >
                 {sidebarWebsite && sidebarWebsiteLabel && (
@@ -3172,7 +3162,7 @@ export async function ProductDetailView({
                     target="_blank"
                     rel="noopener noreferrer nofollow"
                     data-slot="link"
-                    className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline"
+                    className="rate-sb-row"
                   >
                     <span className="min-w-0 truncate">
                       {sidebarWebsiteLabel}
@@ -3189,7 +3179,7 @@ export async function ProductDetailView({
                   <a
                     href={sidebarPhone.href}
                     data-slot="link"
-                    className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline"
+                    className="rate-sb-row"
                   >
                     <span className="rate-tabular">{sidebarPhone.display}</span>
                     <span
@@ -3207,7 +3197,7 @@ export async function ProductDetailView({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-slot="link"
-                      className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline"
+                      className="rate-sb-row"
                     >
                       <span className="min-w-0 truncate text-fg-primary">
                         {sidebarAddress}
@@ -3217,7 +3207,7 @@ export async function ProductDetailView({
                       </span>
                     </a>
                   ) : (
-                    <div className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-fg-primary first:border-t-0 first:pt-0">
+                    <div className="rate-sb-row">
                       <span className="min-w-0 truncate">{sidebarAddress}</span>
                     </div>
                   ))}
