@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { FiArrowUp } from 'react-icons/fi';
+import { BsArrowUp } from 'react-icons/bs';
 
 import { cn } from '@/lib/utils';
 
@@ -13,10 +13,19 @@ export default function BackToTop() {
   const [deep, setDeep] = useState<boolean>(false);
 
   const scrollToTop = () => {
-    const reduceMotion = window.matchMedia(
-      '(prefers-reduced-motion: reduce)'
-    ).matches;
-    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+    let reduceMotion = false;
+    try {
+      reduceMotion = Boolean(
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      );
+    } catch {
+      reduceMotion = false;
+    }
+    try {
+      window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+    } catch {
+      // Ignore scroll errors in restricted or headless browser contexts.
+    }
   };
 
   useEffect(() => {
@@ -24,21 +33,39 @@ export default function BackToTop() {
     // down, so it does not sit on the content they are reading on the way
     // down (DOS/Rate#1487). Only the visibility flips, so most scroll
     // events change no state.
-    let lastY = window.scrollY;
+    let lastY = 0;
+    try {
+      lastY = window.scrollY;
+    } catch {
+      lastY = 0;
+    }
     const handlerScroll = () => {
-      const y = window.scrollY;
-      // iOS bounces past the end and back; that is not a scroll up.
-      const maxY = document.documentElement.scrollHeight - window.innerHeight;
-      if (y > maxY) return;
-      setDeep(y > window.innerHeight);
-      if (y <= window.innerHeight) setScroll(false);
-      else if (y < lastY) setScroll(true);
-      else if (y > lastY) setScroll(false);
-      lastY = y;
+      try {
+        const y = window.scrollY;
+        const innerHeight = window.innerHeight;
+        // iOS bounces past the end and back; that is not a scroll up.
+        const maxY = document.documentElement.scrollHeight - innerHeight;
+        if (y > maxY) return;
+        setDeep(y > innerHeight);
+        if (y <= innerHeight) setScroll(false);
+        else if (y < lastY) setScroll(true);
+        else if (y > lastY) setScroll(false);
+        lastY = y;
+      } catch {
+        // Ignore scroll metric errors in restricted or headless browser contexts.
+      }
     };
-    window.addEventListener('scroll', handlerScroll, { passive: true });
+    try {
+      window.addEventListener('scroll', handlerScroll, { passive: true });
+    } catch {
+      return;
+    }
     return () => {
-      window.removeEventListener('scroll', handlerScroll);
+      try {
+        window.removeEventListener('scroll', handlerScroll);
+      } catch {
+        // Ignore cleanup errors in restricted or headless browser contexts.
+      }
     };
   }, []);
 
@@ -58,7 +85,7 @@ export default function BackToTop() {
       title={t('backToTop')}
       aria-label={t('backToTop')}
     >
-      <FiArrowUp className="ft-top-icon" aria-hidden="true" />
+      <BsArrowUp className="ft-top-icon" aria-hidden="true" />
     </button>
   );
 }
