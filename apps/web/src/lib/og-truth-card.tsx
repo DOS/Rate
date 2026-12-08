@@ -1032,7 +1032,8 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     zeroTrapsPill: '0 bẫy nâng giá gốc',
     trapDetectedPill: (pct) =>
       pct ? `Phát hiện giá gốc ảo +${pct}%` : 'Cảnh báo nâng giá gốc',
-    footerIndependent: 'Dữ liệu độc lập - 0 link tiếp thị liên kết',
+    footerIndependent:
+      'Dữ liệu độc lập - Điểm số không chịu ảnh hưởng bởi hoa hồng',
     versusWinnerBadge: (name) => `Dẫn điểm tổng: ${name}`,
     versusTieBadge: 'Cân tài cân sức (hòa điểm tổng)',
     versusScoreLabel: 'Điểm tổng hợp',
@@ -1131,7 +1132,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     zeroTrapsPill: '0 inflated list-price traps',
     trapDetectedPill: (pct) =>
       pct ? `Inflated list-price trap +${pct}%` : 'Inflated list-price warning',
-    footerIndependent: 'Independent data - Zero affiliate links',
+    footerIndependent: 'Independent data - Scores unaffected by commissions',
     versusWinnerBadge: (name) => `Overall leader: ${name}`,
     versusTieBadge: 'Dead heat (tied overall score)',
     versusScoreLabel: 'Overall score',
@@ -1231,7 +1232,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     zeroTrapsPill: '0 pastí s umělou původní cenou',
     trapDetectedPill: (pct) =>
       pct ? `Uměle navýšená cena +${pct} %` : 'Varování umělá sleva',
-    footerIndependent: 'Nezávislá data - 0 affiliate odkazů',
+    footerIndependent: 'Nezávislá data - Hodnocení bez vlivu provizí',
     versusWinnerBadge: (name) => `Celkový vítěz: ${name}`,
     versusTieBadge: 'Vyrovnaný souboj (shodné skóre)',
     versusScoreLabel: 'Celkové skóre',

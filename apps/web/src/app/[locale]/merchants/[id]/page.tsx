@@ -6,6 +6,7 @@ import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
 import { formatSoldCount, hasSoldCount } from '@/lib/sold-count';
 import AnalyzerText from '@/components/reviews/AnalyzerText';
 import { Link } from '@/lib/navigation';
+import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   isCanonicalCategorySlug,
@@ -1621,13 +1622,25 @@ export default async function MerchantProfilePage({
                                   className="min-h-[44px] sm:min-h-9"
                                   asChild
                                 >
-                                  <a
-                                    href={item.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                  >
-                                    {t('verifySourceBtn')}
-                                  </a>
+                                  {(() => {
+                                    const outbound = buildAffiliateOutboundLink(
+                                      item.url,
+                                      { placement: 'merchant_listing' }
+                                    );
+                                    return (
+                                      <a
+                                        href={outbound.href}
+                                        target="_blank"
+                                        rel={
+                                          outbound.isAffiliate
+                                            ? 'noopener noreferrer sponsored'
+                                            : 'noopener noreferrer'
+                                        }
+                                      >
+                                        {t('verifySourceBtn')}
+                                      </a>
+                                    );
+                                  })()}
                                 </Button>
                               </div>
                             </td>

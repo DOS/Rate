@@ -1675,7 +1675,7 @@
     "allTimeLowBadgeCurrency": "All-time low: {price}",
     "auditPriceBtn": "Price history ({count, plural, one {# source} other {# sources}})",
     "canonicalModelKeyLabel": "Standard model ID:",
-    "offersEyebrow": "Independent sources, no affiliate links",
+    "offersEyebrow": "Independent sources, scores unaffected by commissions",
     "offersTitle": "Sellers and listed prices ({count, plural, one {# source} other {# sources}})",
     "offersMedianBadge": "Automatically cross-checked against the historical median",
     "noOffersYet": "No marketplace listings are currently linked to this model.",
