@@ -441,6 +441,48 @@
   }
 }
 
+// Fade-collapse container (DOS/Rate#3431).
+.rate-fc {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+
+  &.is-collapsed {
+    max-height: 460px;
+    overflow: hidden;
+
+    &.is-compact {
+      max-height: 172px;
+    }
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: auto 0 0;
+      height: 84px;
+      pointer-events: none;
+      background: linear-gradient(transparent, var(--rate-bg-surface) 88%);
+    }
+  }
+}
+
+.rate-fcb {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+@media print {
+  .rate-fc.is-collapsed {
+    max-height: none;
+    overflow: visible;
+
+    &::after {
+      display: none;
+    }
+  }
+}
+
 // Jump row under the price box (DOS/Rate#1469, #1986): rendered with NavTabs.
 .rate-pdv-jumpnav {
   @media (max-width: 767.98px) {
