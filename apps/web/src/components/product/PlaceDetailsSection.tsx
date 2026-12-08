@@ -549,7 +549,7 @@ export function parsePlaceOpeningHoursRows(
   rawHours: string | null,
   dailyLabel: string
 ): readonly SafePlaceOpeningHoursRow[] {
-  if (!rawHours) return [];
+  if (typeof rawHours !== 'string' || !rawHours) return [];
   const parts = rawHours
     .split(/[;|\n]+/)
     .map((part) => part.trim())
@@ -967,13 +967,14 @@ export default async function PlaceDetailsSection({
                     >
                       <span
                         className={item.available ? styles.amy : styles.amn}
-                        aria-label={
-                          item.available
-                            ? t('amenityAvailable')
-                            : t('amenityUnavailable')
-                        }
+                        aria-hidden="true"
                       >
                         {item.available ? '✓' : '✕'}
+                      </span>
+                      <span className="sr-only">
+                        {item.available
+                          ? t('amenityAvailable')
+                          : t('amenityUnavailable')}
                       </span>
                       <span className={styles.aml}>{item.label}</span>
                     </div>

@@ -133,6 +133,10 @@ describe('Multi-vertical specs redesign (DOS/Rate#3431)', () => {
     assert.deepEqual(plainHours, [
       { day: 'Daily', hours: '07:00 - 22:00', isClosed: false },
     ]);
+    assert.deepEqual(
+      parsePlaceOpeningHoursRows(123 as unknown as string, 'Daily'),
+      []
+    );
 
     assert.deepEqual(sanitizePlaceAmenities(null), []);
     assert.deepEqual(sanitizePlaceAmenities(createRevokedProxy([])), []);
@@ -305,6 +309,11 @@ describe('Multi-vertical specs redesign (DOS/Rate#3431)', () => {
     );
     assert.ok(css.includes('var(--rate-ink-primary)'));
     assert.ok(css.includes('overflow-wrap: anywhere;'));
+    assert.equal(
+      /\.gv\s*\{[^}]*word-break\s*:\s*break-word/s.test(css),
+      false,
+      '.gv must rely only on overflow-wrap: anywhere (keeps real-estate-overflow.spec.ts non-vacuity check valid)'
+    );
     assert.ok(css.includes('min-width: 88px;'));
     assert.ok(css.includes('white-space: nowrap;'));
   });

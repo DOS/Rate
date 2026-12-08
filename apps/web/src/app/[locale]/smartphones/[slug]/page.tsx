@@ -2351,6 +2351,9 @@ export async function ProductDetailView({
                   const placeAmenities: PlaceAmenityItem[] =
                     rawCustomFields && typeof rawCustomFields === 'object'
                       ? customFieldRows.flatMap((cf) => {
+                          if (!Object.hasOwn(rawCustomFields, cf.key)) {
+                            return [];
+                          }
                           const rawVal = (
                             rawCustomFields as Record<string, unknown>
                           )[cf.key];
@@ -2445,7 +2448,7 @@ export async function ProductDetailView({
                       showMoreLabel={t('specsShowAll')}
                       showLessLabel={t('specsShowLess')}
                       openOnHash="#specs-section"
-                      collapsible={totalSpecRows > 10}
+                      collapsible={totalSpecRows > 6 || totalSpecGroups > 3}
                     >
                       <div
                         className={specStyles.gs}
