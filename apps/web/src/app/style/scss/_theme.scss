@@ -86,6 +86,12 @@
     border-color: var(--rate-border-subtle) !important;
   }
 
+  .rate-score-badge-expert {
+    color: var(--rate-ink-expert);
+    background-color: var(--rate-score-expert-bg);
+    border-color: rgba(129, 140, 248, 0.35);
+  }
+
   // Light islands on obsidian grounds (_custom.scss) stay dark on the dark
   // theme, so their inks go back to the light ones.
   .rate-ink-on-dark [data-slot='card'] {
