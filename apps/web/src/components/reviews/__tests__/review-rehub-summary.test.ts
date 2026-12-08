@@ -131,7 +131,7 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
       );
       assert.match(
         html,
-        /class="[^"]*rate-rehub-dual-grid[^"]*md:grid-cols-2[^"]*"[^>]*data-testid="review-dual-score-grid"/,
+        /class="[^"]*rate-rehub-dual-grid[^"]*is-dual[^"]*"[^>]*data-testid="review-dual-score-grid"/,
         `${locale}: renders 2-column review-dual-score-grid when expert data exists`
       );
       assert.match(
@@ -216,7 +216,7 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
     );
     assert.ok(gridMatch, 'dual grid wrapper exists');
     assert.equal(
-      gridMatch[1]!.includes('md:grid-cols-2'),
+      gridMatch[1]!.includes('is-dual'),
       false,
       'does not split into 2 columns when expert data is absent'
     );

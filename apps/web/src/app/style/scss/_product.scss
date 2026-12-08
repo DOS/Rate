@@ -1029,6 +1029,12 @@
   margin-top: 1rem;
   padding-top: 1rem;
   border-top: 1px solid var(--rate-border-subtle);
+
+  &.is-dual {
+    @media (min-width: 768px) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
 }
 
 .rate-rehub-col {
@@ -1066,15 +1072,15 @@
 
   .rate-rv-bar-fill {
     &.is-high {
-      background-color: #2dba69;
+      background-color: var(--rate-hist-5);
     }
 
     &.is-mid {
-      background-color: #f59e0b;
+      background-color: var(--rate-hist-3);
     }
 
     &.is-low {
-      background-color: #f43f5e;
+      background-color: var(--rate-hist-1);
     }
   }
 }

@@ -2553,7 +2553,7 @@ export default function JReviewsSection({
 
           {/* ReHub-style side-by-side Expert vs User score breakdown (#3428) */}
           <div
-            className={`rate-rehub-dual-grid${hasExpertData ? ' md:grid-cols-2' : ''}`}
+            className={`rate-rehub-dual-grid${hasExpertData ? ' is-dual' : ''}`}
             data-testid="review-dual-score-grid"
           >
             {hasExpertData && (
