@@ -2088,6 +2088,8 @@ export default function JReviewsSection({
   // The compact summary card (DOS/Rate#2064): one card when anything is
   // rated, one muted line when nothing is.
   const overallStars = displayRating(liveScores.overall);
+  const expertSourceCount =
+    counts.expert > 0 ? counts.expert : safeExpertCitations.length;
   const hasSummaryData =
     overallStars != null ||
     displayRating(liveScores.bayesianUser) != null ||
@@ -2483,11 +2485,12 @@ export default function JReviewsSection({
                   <StarRating
                     value={liveScores.expert}
                     count={
-                      liveScores.expert != null && counts.expert > 0
-                        ? counts.expert
+                      liveScores.expert != null && expertSourceCount > 0
+                        ? expertSourceCount
                         : null
                     }
                     size="sm"
+                    className="rate-stars-expert"
                     emptyLabel={t('expertPendingShort')}
                     testId="jreviews-expert-score"
                   />
@@ -2504,43 +2507,6 @@ export default function JReviewsSection({
                   </span>
                 </p>
               )}
-              <p
-                className="rate-rv-blend mb-0! text-[13px] text-fg-secondary!"
-                title={t(blendNoteKey(liveScores.blendMode))}
-              >
-                {t(blendNoteKey(liveScores.blendMode))}
-              </p>
-              <div className="rate-rv-meta flex flex-wrap gap-1">
-                <Badge
-                  variant={
-                    liveScores.confidenceTier === 'high' ||
-                    liveScores.confidenceTier === 'medium'
-                      ? 'brand'
-                      : liveScores.confidenceTier === 'low'
-                        ? 'warning'
-                        : 'secondary'
-                  }
-                  title={t('bayesianConfidenceTooltip', {
-                    pct: formatPlainPercent(
-                      Math.round(liveScores.bayesianConfidence * 100),
-                      locale
-                    ),
-                  })}
-                >
-                  <BsBarChart aria-hidden="true" />
-                  {liveScores.confidenceLabel} (
-                  {formatPercent(
-                    Math.round(liveScores.bayesianConfidence * 100),
-                    locale
-                  )}
-                  )
-                </Badge>
-                {counts.ignored > 0 && (
-                  <Badge variant="danger">
-                    {t('blockedSeedingBadge', { count: counts.ignored })}
-                  </Badge>
-                )}
-              </div>
             </div>
 
             {/* 5..1 star histogram: thin bars, one button per tier. */}
@@ -2572,13 +2538,16 @@ export default function JReviewsSection({
                         <span className="sr-only">
                           {t('starHistogramTierSuffix', { star })}:{' '}
                         </span>
-                        <span className="rate-rv-hist-star" aria-hidden="true">
+                        <span
+                          className={`rate-rv-hist-star is-star-${star}`}
+                          aria-hidden="true"
+                        >
                           ★
                         </span>
                       </span>
                       <span className="rate-rv-bar" aria-hidden="true">
                         <span
-                          className="rate-rv-bar-fill"
+                          className={`rate-rv-bar-fill is-star-${star}`}
                           style={{ width: `${pct}%` }}
                         />
                       </span>
@@ -2599,6 +2568,51 @@ export default function JReviewsSection({
                 })}
               </div>
             )}
+          </div>
+
+          <div
+            className="rate-rv-meta-bar"
+            data-testid="review-summary-meta-bar"
+          >
+            <div className="rate-rv-meta">
+              <Badge
+                variant={
+                  liveScores.confidenceTier === 'high'
+                    ? 'success'
+                    : liveScores.confidenceTier === 'medium'
+                      ? 'info'
+                      : liveScores.confidenceTier === 'low'
+                        ? 'warning'
+                        : 'secondary'
+                }
+                title={t('bayesianConfidenceTooltip', {
+                  pct: formatPlainPercent(
+                    Math.round(liveScores.bayesianConfidence * 100),
+                    locale
+                  ),
+                })}
+              >
+                <BsBarChart aria-hidden="true" />
+                {liveScores.confidenceLabel} (
+                {formatPercent(
+                  Math.round(liveScores.bayesianConfidence * 100),
+                  locale
+                )}
+                )
+              </Badge>
+              {counts.ignored > 0 && (
+                <Badge variant="secondary">
+                  <BsPatchCheck aria-hidden="true" />
+                  {t('blockedSeedingBadge', { count: counts.ignored })}
+                </Badge>
+              )}
+            </div>
+            <p
+              className="rate-rv-blend mb-0! text-[13px] text-fg-secondary!"
+              title={t(blendNoteKey(liveScores.blendMode))}
+            >
+              {t(blendNoteKey(liveScores.blendMode))}
+            </p>
           </div>
 
           {/* Criteria: only the ones with data (or a points filter), in 2-3
@@ -2704,6 +2718,7 @@ export default function JReviewsSection({
                       <StarRating
                         value={citation.normalizedScore10 / 2}
                         size="sm"
+                        className="rate-stars-expert"
                       />
                       <a
                         data-slot="link"
@@ -2868,19 +2883,19 @@ export default function JReviewsSection({
         )}
 
         {summary.ai_summary && (
-          <Card
-            className={`p-[12px] text-[13px] ${
-              showLegacyProsCons ? 'mb-[12px]' : 'mb-[0px]'
+          <p
+            className={`text-[14px] leading-[1.6] text-fg-paragraph ${
+              showLegacyProsCons ? 'mb-[16px]' : 'mb-[0px]'
             }`}
           >
             <strong>{t('aiSummaryPrefix')}</strong>{' '}
             <AnalyzerText text={summary.ai_summary} />
-          </Card>
+          </p>
         )}
 
         {showLegacyProsCons && (
-          <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
-            <Card className="h-full p-[12px]">
+          <div className="grid grid-cols-1 gap-[16px] border-t border-border-subtle pt-[16px] md:grid-cols-2 md:gap-0">
+            <div className="md:pr-[20px]">
               <div className="mb-[8px] text-[13px] font-semibold text-ink-success">
                 {t('prosHeading')}
               </div>
@@ -2889,16 +2904,24 @@ export default function JReviewsSection({
                   {t('prosEmpty')}
                 </div>
               ) : (
-                <ul className="mb-[0px]! list-disc! pl-[18px]! text-[13px]! text-fg-secondary!">
+                <ul className="mb-[0px]! flex list-none flex-col gap-[8px] pl-[0px]! text-[14px]! leading-[1.5] text-fg-primary!">
                   {summary.pros.map((pro, idx) => (
-                    <li key={idx} className="mb-[4px]">
-                      <AnalyzerText text={pro} />
+                    <li key={idx} className="flex items-start gap-[8px]">
+                      <span
+                        className="rate-verdict-sign is-pro"
+                        aria-hidden="true"
+                      >
+                        +
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <AnalyzerText text={pro} />
+                      </span>
                     </li>
                   ))}
                 </ul>
               )}
-            </Card>
-            <Card className="h-full p-[12px]">
+            </div>
+            <div className="md:border-l md:border-border-subtle md:pl-[20px]">
               <div className="mb-[8px] text-[13px] font-semibold text-ink-danger">
                 {t('consHeading')}
               </div>
@@ -2907,15 +2930,23 @@ export default function JReviewsSection({
                   {t('consEmpty')}
                 </div>
               ) : (
-                <ul className="mb-[0px]! list-disc! pl-[18px]! text-[13px]! text-fg-secondary!">
+                <ul className="mb-[0px]! flex list-none flex-col gap-[8px] pl-[0px]! text-[14px]! leading-[1.5] text-fg-primary!">
                   {summary.cons.map((con, idx) => (
-                    <li key={idx} className="mb-[4px]">
-                      <AnalyzerText text={con} />
+                    <li key={idx} className="flex items-start gap-[8px]">
+                      <span
+                        className="rate-verdict-sign is-con"
+                        aria-hidden="true"
+                      >
+                        {'\u2212'}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <AnalyzerText text={con} />
+                      </span>
                     </li>
                   ))}
                 </ul>
               )}
-            </Card>
+            </div>
           </div>
         )}
       </Card>
