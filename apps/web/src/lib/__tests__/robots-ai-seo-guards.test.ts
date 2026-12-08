@@ -17,6 +17,7 @@ const EXPECTED_ALLOW_PATHS = [
   '/api/mcp',
   '/api/v1/rate/openapi.json',
   '/manifest.webmanifest',
+  '/opensearch.xml',
 ];
 
 const EXPECTED_PRIVATE_DISALLOW_PATHS = [
