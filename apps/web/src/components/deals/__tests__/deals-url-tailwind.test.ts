@@ -424,6 +424,14 @@ function testSsrAcrossLocalesAndUrlInit() {
       `${locale}: export actions are collapsed inside a disclosure menu`
     );
     assert.ok(
+      defaultHtml.includes('data-store-brand="shopee"'),
+      `${locale}: Deal Radar renders visual store brand badges`
+    );
+    assert.ok(
+      defaultHtml.includes('data-store-brand="lazada"'),
+      `${locale}: Deal Radar trap list renders visual store brand badges`
+    );
+    assert.ok(
       defaultHtml.includes(
         'rate-tabular mt-[4px] flex flex-wrap items-center gap-[8px] font-bold text-ink-danger'
       ),

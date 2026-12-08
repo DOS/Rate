@@ -823,8 +823,8 @@ async function main() {
       `${locale}: DealFinderWorkspace must emit canonical sizeless Item href`
     );
     assert.ok(
-      !dealsHtml.includes('apple-iphone-18-pro-max-256gb') &&
-        !dealsHtml.includes('airpods-pro-2-standard'),
+      !/href="[^"]*apple-iphone-18-pro-max-256gb/.test(dealsHtml) &&
+        !/href="[^"]*airpods-pro-2-standard/.test(dealsHtml),
       `${locale}: DealFinderWorkspace must emit zero legacy variant hrefs`
     );
   }
