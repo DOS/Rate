@@ -28,40 +28,20 @@ import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
-
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const CTRL_RE = /\p{Cc}+/gu;
-const RADIX_RE = /^[+-]?0[xbo]/i;
-const NUM_BAD_CHAR_RE = /[\p{Cc}\uD800-\uDFFF]/u;
+import {
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 
 export function sanitizePriceWatchText(raw: unknown, maxLen = 300): string {
-  if (typeof raw !== 'string') return '';
   const limit =
     typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
       ? Math.min(Math.floor(maxLen), 4_096)
       : 300;
-  const cleaned = raw
-    .slice(0, 8_192)
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(CTRL_RE, '')
-    .trim();
-  if (cleaned.length <= limit) return cleaned;
-  let end = limit;
-  const code = cleaned.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  return end > 0 ? cleaned.slice(0, end) : '';
-}
-
-function readSafeProp(obj: unknown, key: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined;
-  try {
-    return Object.hasOwn(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return sanitizeInlineText(raw, limit);
 }
 
 export function parsePriceWatchErrorPayload(payload: unknown): string | null {
@@ -75,13 +55,8 @@ export function parsePriceWatchErrorPayload(payload: unknown): string | null {
       return null;
     }
   }
-  if (!obj || typeof obj !== 'object') return null;
-  try {
-    if (Array.isArray(obj)) return null;
-  } catch {
-    return null;
-  }
-  const msg = readSafeProp(obj, 'error') ?? readSafeProp(obj, 'message');
+  if (!isPlainRecord(obj)) return null;
+  const msg = readSafeOwnProp(obj, 'error') ?? readSafeOwnProp(obj, 'message');
   const clean = sanitizePriceWatchText(msg, 300);
   return clean || null;
 }
@@ -108,19 +83,18 @@ export function sanitizePriceWatchInput(
   currency?: string | null
 ): number {
   const resolvedCurrency = safePriceCurrency(currency);
-  let num = Number.NaN;
-  if (typeof rawValue === 'number') {
-    num = rawValue;
-  } else if (typeof rawValue === 'string' && rawValue.length <= 64) {
-    const cleaned = rawValue.trim();
-    if (cleaned && !RADIX_RE.test(cleaned) && !NUM_BAD_CHAR_RE.test(cleaned)) {
-      num = Number(cleaned);
-    }
-  }
+  const rawNegativeZero =
+    Object.is(rawValue, -0) ||
+    (typeof rawValue === 'string' && rawValue.trim() === '-0');
+  const parsed =
+    rawNegativeZero || (typeof rawValue === 'string' && rawValue.length > 64)
+      ? null
+      : parseSafeDecimalNumber(rawValue);
+  const num = parsed ?? Number.NaN;
   const invalidVnd =
     resolvedCurrency !== 'PCT' &&
     (!Number.isFinite(num) || !Number.isSafeInteger(Math.round(num)));
-  if (!Number.isFinite(num) || Object.is(num, -0) || num < 0 || invalidVnd) {
+  if (!Number.isFinite(num) || num < 0 || invalidVnd) {
     return computeWatchlistTargetPrice(
       sanitizeWatchlistPrice(currentMinPrice, resolvedCurrency),
       5,
@@ -131,7 +105,7 @@ export function sanitizePriceWatchInput(
     MAX_VALID_VND_PRICE,
     sanitizeCurrencyPriceValue(num, resolvedCurrency)
   );
-  return Object.is(sanitized, -0) ? 0 : sanitized;
+  return normalizeZero(sanitized);
 }
 
 export interface PriceWatchKeyEventLike {
@@ -277,7 +251,7 @@ export function computeClampedPriceWatchPopoverLeft(params: {
       maxViewportLeft
     );
     const result = Math.round(clampedViewportLeft - containerLeft);
-    return Object.is(result, -0) ? 0 : result;
+    return normalizeZero(result);
   } catch {
     return 0;
   }

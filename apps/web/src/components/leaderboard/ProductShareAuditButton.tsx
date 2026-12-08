@@ -36,6 +36,14 @@ import {
   isValidOgSlug,
   isValidOgVariantKey,
 } from '@/lib/seo';
+import {
+  CONTROL_CHARS_RE,
+  HAS_LONE_SURROGATE_RE,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
 
 interface ProductShareAuditButtonProps {
   readonly slug?: string;
@@ -53,65 +61,18 @@ interface ProductShareAuditButtonProps {
   readonly radarSignal?: RadarSignal;
 }
 
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const LONE_SURROGATE_TEST_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const CONTROL_CHAR_TEST_RE = /\p{Cc}/u;
-const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 const DEFAULT_SHARE_AUDIT_URL = 'https://rate.vn';
 
-function sliceUtf16Safe(value: string, maxLength: number): string {
-  if (maxLength <= 0 || value.length === 0) return '';
-  if (value.length <= maxLength) return value;
-  const lastCode = value.charCodeAt(maxLength - 1);
-  return lastCode >= 0xd800 && lastCode <= 0xdbff
-    ? value.slice(0, maxLength - 1)
-    : value.slice(0, maxLength);
-}
-
-function readSafeOwnProp(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object') return undefined;
-  try {
-    if (Array.isArray(obj)) return undefined;
-    const proto = Object.getPrototypeOf(obj);
-    if (proto !== Object.prototype && proto !== null) return undefined;
-    return Object.hasOwn(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function toSafeFiniteNonNeg(value: unknown): number | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 0) return null;
-    return Object.is(value, -0) ? 0 : value;
-  }
   if (typeof value === 'string') {
-    if (
-      LONE_SURROGATE_TEST_RE.test(value) ||
-      CONTROL_CHAR_TEST_RE.test(value)
-    ) {
-      return null;
-    }
     const trimmed = value.trim();
-    if (
-      !trimmed ||
-      trimmed.length > 32 ||
-      RADIX_PREFIX_RE.test(trimmed) ||
-      !STRICT_DECIMAL_RE.test(trimmed)
-    ) {
+    if (trimmed.length > 32 || !STRICT_DECIMAL_RE.test(trimmed)) {
       return null;
     }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed) || parsed < 0) return null;
-    return Object.is(parsed, -0) ? 0 : parsed;
   }
-  return null;
+  const parsed = parseSafeDecimalNumber(value);
+  return parsed !== null && parsed >= 0 ? parsed : null;
 }
 
 export function sanitizeShareAuditUrl(
@@ -124,7 +85,7 @@ export function sanitizeShareAuditUrl(
       : DEFAULT_SHARE_AUDIT_URL;
   if (
     typeof rawUrl !== 'string' ||
-    LONE_SURROGATE_TEST_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl) ||
     /[\s\p{Cc}\\]/u.test(rawUrl)
   ) {
     return safeFallback;
@@ -179,24 +140,19 @@ export function resolveShareAuditOgDownloadUrl(input: {
 
   const explicitSlug =
     typeof rawSlug === 'string'
-      ? rawSlug
-          .replace(LONE_SURROGATE_RE, '')
-          .replace(CONTROL_CHARS_RE, '')
-          .trim()
+      ? stripLoneSurrogates(rawSlug).replace(CONTROL_CHARS_RE, '').trim()
       : '';
   let resolvedSlug = isValidOgSlug(explicitSlug, 120) ? explicitSlug : '';
   let resolvedVariant: string | null = null;
 
   if (!resolvedSlug && typeof rawPathname === 'string') {
-    const cleanPathname = rawPathname
-      .replace(LONE_SURROGATE_RE, '')
+    const cleanPathname = stripLoneSurrogates(rawPathname)
       .replace(CONTROL_CHARS_RE, '')
       .trim();
     const match = cleanPathname.match(PRODUCT_DETAIL_PATH_SLUG_RE);
     if (match?.[1]) {
       try {
-        const decoded = decodeURIComponent(match[1])
-          .replace(LONE_SURROGATE_RE, '')
+        const decoded = stripLoneSurrogates(decodeURIComponent(match[1]))
           .replace(CONTROL_CHARS_RE, '')
           .trim();
         if (isValidOgSlug(decoded, 120)) {
@@ -207,9 +163,10 @@ export function resolveShareAuditOgDownloadUrl(input: {
       }
     }
     if (resolvedSlug && typeof rawSearch === 'string' && rawSearch) {
-      const cleanSearch = rawSearch
-        .replace(LONE_SURROGATE_RE, '')
-        .replace(CONTROL_CHARS_RE, '');
+      const cleanSearch = stripLoneSurrogates(rawSearch).replace(
+        CONTROL_CHARS_RE,
+        ''
+      );
       const rawVar = new URLSearchParams(cleanSearch).get('v');
       const cleanVar =
         typeof rawVar === 'string' ? rawVar.trim().toLowerCase() : '';
@@ -241,7 +198,7 @@ export function sanitizeShareAuditText(
       ? Math.floor(maxLength)
       : 200;
   const cleaned = collapseWhitespace(
-    value.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHARS_RE, ' '),
+    stripLoneSurrogates(value).replace(CONTROL_CHARS_RE, ' '),
     locale
   ).trim();
   return sliceUtf16Safe(cleaned, safeMax);
@@ -414,7 +371,7 @@ export function normalizeShareAuditFields(input: {
   const rawModelKey = readSafeOwnProp(input, 'modelKey');
   const normalizedModelKeyToken = (
     typeof rawModelKey === 'string'
-      ? rawModelKey.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHARS_RE, '')
+      ? stripLoneSurrogates(rawModelKey).replace(CONTROL_CHARS_RE, '')
       : ''
   )
     .trim()

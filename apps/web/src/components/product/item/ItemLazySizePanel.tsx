@@ -33,68 +33,31 @@ import {
 import { resolveListingPriceCurrency } from '@/lib/rate-domain';
 import { toFormatLocale } from '@/lib/locale-format';
 import type { SupportedRateLocale } from '@/lib/rate-i18n';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
 
 const MAX_SIZE_SLUGS = 500;
 const MAX_SLUG_LEN = 200;
 const MAX_VARIANT_KEY_LEN = 128;
 const MAX_OFFERS_LEN = 500;
 const MAX_NAME_LEN = 240;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_GLOBAL_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
-const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const UNSAFE_SLUG_CHARS_RE = /[/?#\\:]/;
-
-function isBlockedKey(key: string): boolean {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype';
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) return false;
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
-function readOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (isBlockedKey(key)) return undefined;
-  try {
-    if (!Object.hasOwn(obj, key)) return undefined;
-    return obj[key];
-  } catch {
-    return undefined;
-  }
-}
-
-function sliceSurrogateSafe(value: string, maxLen: number): string {
-  if (value.length <= maxLen) return value;
-  let end = maxLen;
-  const lastCode = value.charCodeAt(end - 1);
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    end -= 1;
-  }
-  return value.slice(0, end);
-}
-
-function sanitizeInlineText(value: unknown, maxLen: number): string {
-  if (typeof value !== 'string') return '';
-  const bounded = sliceSurrogateSafe(value, maxLen * 4);
-  const cleaned = bounded
-    .replace(LONE_SURROGATE_GLOBAL_RE, '')
-    .replace(CONTROL_CHARS_GLOBAL_RE, '')
-    .trim();
-  if (!cleaned) return '';
-  return sliceSurrogateSafe(cleaned, maxLen).trim();
-}
 
 function isSafeVariantKey(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  if (!value || value.length > MAX_VARIANT_KEY_LEN || isBlockedKey(value)) {
+  if (
+    !value ||
+    value.length > MAX_VARIANT_KEY_LEN ||
+    UNSAFE_OBJECT_KEYS.has(value)
+  ) {
     return false;
   }
   return !HAS_LONE_SURROGATE_RE.test(value) && !HAS_CONTROL_CHAR_RE.test(value);
@@ -107,7 +70,11 @@ function isSafeVariantKey(value: unknown): value is string {
 export function sanitizeSizePanelSlug(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_SLUG_LEN || isBlockedKey(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.length > MAX_SLUG_LEN ||
+    UNSAFE_OBJECT_KEYS.has(trimmed)
+  ) {
     return null;
   }
   if (
@@ -134,7 +101,7 @@ export function sanitizeSizePanelCategorySlug(categoryPath: unknown): string {
     stripped === '.' ||
     stripped.includes('..') ||
     UNSAFE_SLUG_CHARS_RE.test(stripped) ||
-    isBlockedKey(stripped)
+    UNSAFE_OBJECT_KEYS.has(stripped)
   ) {
     return '';
   }
@@ -151,7 +118,7 @@ export function extractSafeSizeSlugs(slugs: unknown): {
 } {
   const keys: string[] = [];
   const map = new Map<string, string>();
-  if (!isPlainObject(slugs)) return { keys, map };
+  if (!isPlainRecord(slugs)) return { keys, map };
 
   let ownKeys: string[];
   try {
@@ -163,7 +130,7 @@ export function extractSafeSizeSlugs(slugs: unknown): {
   for (let i = 0; i < ownKeys.length && keys.length < MAX_SIZE_SLUGS; i += 1) {
     const k = ownKeys[i]!;
     if (!isSafeVariantKey(k)) continue;
-    const slug = sanitizeSizePanelSlug(readOwn(slugs, k));
+    const slug = sanitizeSizePanelSlug(readSafeOwnProp(slugs, k));
     if (!slug) continue;
     keys.push(k);
     map.set(k, slug);
@@ -173,7 +140,7 @@ export function extractSafeSizeSlugs(slugs: unknown): {
 
 function safeFiniteNonNegative(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  const normalized = Object.is(value, -0) ? 0 : value;
+  const normalized = normalizeZero(value);
   return normalized > 0 ? normalized : 0;
 }
 
@@ -182,18 +149,18 @@ function safeFiniteNonNegative(value: unknown): number {
  * plain-object and bounded-array guards before returning `ItemSizePanelData`.
  */
 export function parseSizePanelPayload(json: unknown): ItemSizePanelData | null {
-  if (!isPlainObject(json) || readOwn(json, 'ok') !== true) return null;
-  const data = readOwn(json, 'data');
-  if (!isPlainObject(data)) return null;
+  if (!isPlainRecord(json) || readSafeOwnProp(json, 'ok') !== true) return null;
+  const data = readSafeOwnProp(json, 'data');
+  if (!isPlainRecord(data)) return null;
 
-  const product = readOwn(data, 'product');
-  const stats = readOwn(data, 'stats');
-  const offers = readOwn(data, 'offers');
-  const priceHistory = readOwn(data, 'priceHistory');
+  const product = readSafeOwnProp(data, 'product');
+  const stats = readSafeOwnProp(data, 'stats');
+  const offers = readSafeOwnProp(data, 'offers');
+  const priceHistory = readSafeOwnProp(data, 'priceHistory');
   if (
-    !isPlainObject(product) ||
-    !isPlainObject(stats) ||
-    !isPlainObject(priceHistory)
+    !isPlainRecord(product) ||
+    !isPlainRecord(stats) ||
+    !isPlainRecord(priceHistory)
   ) {
     return null;
   }
@@ -201,7 +168,7 @@ export function parseSizePanelPayload(json: unknown): ItemSizePanelData | null {
   let isOffersArr = false;
   try {
     isOffersArr =
-      Array.isArray(offers) &&
+      safeIsArray(offers) &&
       Number.isSafeInteger(offers.length) &&
       offers.length <= MAX_OFFERS_LEN;
   } catch {
@@ -209,13 +176,13 @@ export function parseSizePanelPayload(json: unknown): ItemSizePanelData | null {
   }
   if (!isOffersArr) return null;
 
-  const slug = sanitizeSizePanelSlug(readOwn(product, 'slug'));
-  const name = readOwn(product, 'name');
+  const slug = sanitizeSizePanelSlug(readSafeOwnProp(product, 'slug'));
+  const name = readSafeOwnProp(product, 'name');
   if (!slug || typeof name !== 'string') return null;
 
-  const minPrice = readOwn(stats, 'minPrice');
-  const maxPrice = readOwn(stats, 'maxPrice');
-  const sellerCount = readOwn(stats, 'sellerCount');
+  const minPrice = readSafeOwnProp(stats, 'minPrice');
+  const maxPrice = readSafeOwnProp(stats, 'maxPrice');
+  const sellerCount = readSafeOwnProp(stats, 'sellerCount');
   if (
     typeof minPrice !== 'number' ||
     !Number.isFinite(minPrice) ||
@@ -234,9 +201,9 @@ export function resolveSizePanelName(
   product: ItemSizePanelData['product'],
   locale: string
 ): string {
-  if (!isPlainObject(product)) return '';
+  if (!isPlainRecord(product)) return '';
   const displayName = sanitizeInlineText(
-    readOwn(product, 'display_name'),
+    readSafeOwnProp(product, 'display_name'),
     MAX_NAME_LEN
   );
   if (displayName) return displayName;
@@ -244,16 +211,16 @@ export function resolveSizePanelName(
   const safeLocale = toFormatLocale(
     typeof locale === 'string' ? sanitizeInlineText(locale, 64) : 'vi'
   );
-  const displayNames = readOwn(product, 'display_names');
-  if (isPlainObject(displayNames)) {
+  const displayNames = readSafeOwnProp(product, 'display_names');
+  if (isPlainRecord(displayNames)) {
     const localized = sanitizeInlineText(
-      readOwn(displayNames, safeLocale),
+      readSafeOwnProp(displayNames, safeLocale),
       MAX_NAME_LEN
     );
     if (localized) return localized;
   }
 
-  return sanitizeInlineText(readOwn(product, 'name'), MAX_NAME_LEN);
+  return sanitizeInlineText(readSafeOwnProp(product, 'name'), MAX_NAME_LEN);
 }
 
 export type ItemSizePanelKind = 'strip' | 'history' | 'offers';

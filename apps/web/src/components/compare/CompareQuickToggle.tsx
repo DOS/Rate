@@ -13,50 +13,30 @@ import {
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import WatchlistQuickToggle from '@/components/watchlist/WatchlistQuickToggle';
+import {
+  normalizeZero,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_ARIA_SEGMENT_LEN = 200;
-const MAX_RAW_ARIA_LEN = 4_096;
-
-function sliceUtf16Safe(value: string, maxLen: number): string {
-  if (value.length <= maxLen) return value;
-  let end = maxLen;
-  const code = value.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  return end > 0 ? value.slice(0, end) : '';
-}
-
-function safeOwnProp(obj: unknown, key: string): unknown {
-  if (!obj || typeof obj !== 'object' || PROTO_KEYS.has(key.toLowerCase())) {
-    return undefined;
-  }
-  try {
-    if (Array.isArray(obj) || !Object.hasOwn(obj, key)) return undefined;
-    return (obj as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-}
 
 export function extractSafeQuickToggleItem(
   item: unknown
 ): CompareTrayItem & { categoryPath?: string } {
-  const rawSlug = safeOwnProp(item, 'slug');
-  const rawName = safeOwnProp(item, 'name');
-  const rawBrand = safeOwnProp(item, 'brand');
-  const rawThumb = safeOwnProp(item, 'thumbnail');
-  const rawPrice = safeOwnProp(item, 'min_price');
-  const rawCurrency = safeOwnProp(item, 'currency');
-  const rawCatSlug = safeOwnProp(item, 'categorySlug');
-  const rawCatPath = safeOwnProp(item, 'categoryPath');
+  const rawSlug = readSafeOwnProp(item, 'slug');
+  const rawName = readSafeOwnProp(item, 'name');
+  const rawBrand = readSafeOwnProp(item, 'brand');
+  const rawThumb = readSafeOwnProp(item, 'thumbnail');
+  const rawPrice = readSafeOwnProp(item, 'min_price');
+  const rawCurrency = readSafeOwnProp(item, 'currency');
+  const rawCatSlug = readSafeOwnProp(item, 'categorySlug');
+  const rawCatPath = readSafeOwnProp(item, 'categoryPath');
   const slug = sanitizeTraySlug(rawSlug);
   const minPrice =
     typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0
-      ? Object.is(rawPrice, -0)
-        ? 0
-        : rawPrice
+      ? normalizeZero(rawPrice)
       : 0;
   const out: CompareTrayItem & { categoryPath?: string } = {
     slug,
@@ -91,34 +71,14 @@ export type CompareQuickToggleTranslate = (
     | 'quickToggleAddBtn'
 ) => string;
 
-function sanitizeAriaSegment(
-  value: unknown,
-  maxLen = MAX_ARIA_SEGMENT_LEN
-): string {
-  if (typeof value !== 'string') return '';
-  const bounded =
-    value.length > MAX_RAW_ARIA_LEN
-      ? sliceUtf16Safe(value, MAX_RAW_ARIA_LEN)
-      : value;
-  // Strip lone UTF-16 surrogates BEFORE control chars so \uD800\u0000\uDC00
-  // never coalesces into a surrogate pair.
-  const cleaned = bounded
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\p{Cc}+/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return sliceUtf16Safe(cleaned, maxLen);
-}
-
 // Keep the active visible label inside aria-label without parentheses so
 // axe-core 4.14 label-content-name-mismatch passes WCAG 2.5.3 (DOS/Rate#1666).
 export function formatCompareQuickToggleAriaLabel(
   visibleLabel: string,
   itemName: unknown
 ): string {
-  const label = sanitizeAriaSegment(visibleLabel);
-  const name = sanitizeAriaSegment(itemName);
+  const label = sanitizeInlineText(visibleLabel, MAX_ARIA_SEGMENT_LEN, true);
+  const name = sanitizeInlineText(itemName, MAX_ARIA_SEGMENT_LEN, true);
   if (!name) return label;
   if (!label) return name;
   return `${label}: ${name}`;
@@ -197,8 +157,8 @@ export default function CompareQuickToggle({
       try {
         const tray = getCompareTray();
         setSelected(
-          Array.isArray(tray) &&
-            tray.some((x) => safeOwnProp(x, 'slug') === safeSlug)
+          safeIsArray(tray) &&
+            tray.some((x) => readSafeOwnProp(x, 'slug') === safeSlug)
         );
       } catch {
         setSelected(false);

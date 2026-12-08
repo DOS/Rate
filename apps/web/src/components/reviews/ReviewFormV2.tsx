@@ -33,6 +33,15 @@ import {
   type ReviewV2Error,
   type ReviewV2MessageKey,
 } from '@/lib/review-form-v2';
+import {
+  CONTROL_CHARS_RE,
+  isPlainRecord,
+  normalizeZero,
+  readSafeOwnProp,
+  safeIsArray,
+  stripLoneSurrogates,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
 
 export interface ReviewFormV2Props {
   masterProductId?: string;
@@ -60,50 +69,36 @@ const MESSAGE_KEYS = new Set<ReviewV2MessageKey>([
   'v2ErrRejected',
 ]);
 
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const SINGLE_LINE_CTRL_RE = /\p{Cc}/gu;
 const MULTI_LINE_CTRL_RE = /(?![\t\n\r])\p{Cc}/gu;
 
 /** Strips lone UTF-16 surrogates and control chars (keeping \t, \n, \r in multiline text). */
 export function sanitizeReviewText(value: unknown, multiline = false): string {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(multiline ? MULTI_LINE_CTRL_RE : SINGLE_LINE_CTRL_RE, '');
+  return stripLoneSurrogates(value).replace(
+    multiline ? MULTI_LINE_CTRL_RE : CONTROL_CHARS_RE,
+    ''
+  );
 }
 
 /** Validates a finite 5-star rating in [1, 5]; rejects -0, NaN, Infinity, <=0, and >5. */
 export function normalizeStar5(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const v = Object.is(value, -0) ? 0 : value;
+  const v = normalizeZero(value);
   return v >= 1 && v <= 5 ? v : null;
 }
 
 /** Clamps any input to a valid half-star step in [1, 5] for keyboard radio navigation. */
 export function clampHalfStar5(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
-  const v = Object.is(value, -0) ? 0 : value;
+  const v = normalizeZero(value);
   const snapped = Math.max(1, Math.min(5, Math.round(v * 2) / 2));
   return Object.is(snapped, -0) ? 1 : snapped;
 }
 
 export function isSafeCriterionKey(key: unknown): key is string {
-  return typeof key === 'string' && key.length > 0 && !UNSAFE_KEYS.has(key);
-}
-
-function safeOwnProp(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object' || UNSAFE_KEYS.has(key)) {
-    return undefined;
-  }
-  try {
-    return Object.hasOwn(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  return (
+    typeof key === 'string' && key.length > 0 && !UNSAFE_OBJECT_KEYS.has(key)
+  );
 }
 
 /** Prototype-pollution-safe lookup for a criterion star rating. */
@@ -111,7 +106,7 @@ export function readCriterionRating(
   ratings: Readonly<Record<string, unknown>> | null | undefined,
   key: string
 ): { present: boolean; value: number | null } {
-  if (!ratings || typeof ratings !== 'object' || !isSafeCriterionKey(key)) {
+  if (!isPlainRecord(ratings) || !isSafeCriterionKey(key)) {
     return { present: false, value: null };
   }
   try {
@@ -130,22 +125,15 @@ export function readCriterionPoints(
     | undefined,
   key: string
 ): { pros: string[]; cons: string[] } {
-  if (!points || typeof points !== 'object' || !isSafeCriterionKey(key)) {
-    return { pros: [], cons: [] };
-  }
-  try {
-    if (!Object.hasOwn(points, key)) return { pros: [], cons: [] };
-    const entry = points[key];
-    if (!entry || typeof entry !== 'object') return { pros: [], cons: [] };
-    const pros = safeOwnProp(entry, 'pros');
-    const cons = safeOwnProp(entry, 'cons');
-    return {
-      pros: Array.isArray(pros) ? (pros as string[]) : [],
-      cons: Array.isArray(cons) ? (cons as string[]) : [],
-    };
-  } catch {
-    return { pros: [], cons: [] };
-  }
+  if (!isSafeCriterionKey(key)) return { pros: [], cons: [] };
+  const entry = readSafeOwnProp(points, key);
+  if (!isPlainRecord(entry)) return { pros: [], cons: [] };
+  const pros = readSafeOwnProp(entry, 'pros');
+  const cons = readSafeOwnProp(entry, 'cons');
+  return {
+    pros: safeIsArray(pros) ? (pros as string[]) : [],
+    cons: safeIsArray(cons) ? (cons as string[]) : [],
+  };
 }
 
 /** Field errors from the API, guarded against throwing getters, revoked proxies, and unsafe keys. */
@@ -153,7 +141,7 @@ export function apiFieldErrors(value: unknown): ReviewV2Error[] {
   const out: ReviewV2Error[] = [];
   let len = 0;
   try {
-    if (!Array.isArray(value)) return out;
+    if (!safeIsArray(value)) return out;
     len = Math.min(value.length, 40);
   } catch {
     return out;
@@ -161,29 +149,31 @@ export function apiFieldErrors(value: unknown): ReviewV2Error[] {
   for (let i = 0; i < len; i += 1) {
     try {
       const e = value[i];
-      const field = safeOwnProp(e, 'field');
-      const key = safeOwnProp(e, 'key');
+      const field = readSafeOwnProp(e, 'field');
+      const key = readSafeOwnProp(e, 'key');
       if (
         typeof field !== 'string' ||
         field.length === 0 ||
         field.length > 80 ||
-        UNSAFE_KEYS.has(field) ||
+        UNSAFE_OBJECT_KEYS.has(field) ||
         typeof key !== 'string' ||
         !MESSAGE_KEYS.has(key as ReviewV2MessageKey)
       ) {
         continue;
       }
-      const rawValues = safeOwnProp(e, 'values');
+      const rawValues = readSafeOwnProp(e, 'values');
       let values: Record<string, number> | undefined;
-      if (rawValues !== null && typeof rawValues === 'object') {
+      if (isPlainRecord(rawValues)) {
         try {
           const clean: Record<string, number> = {};
           let hasAny = false;
           for (const k of Object.keys(rawValues)) {
-            if (UNSAFE_KEYS.has(k) || !Object.hasOwn(rawValues, k)) continue;
-            const v = (rawValues as Record<string, unknown>)[k];
+            if (UNSAFE_OBJECT_KEYS.has(k) || !Object.hasOwn(rawValues, k)) {
+              continue;
+            }
+            const v = rawValues[k];
             if (typeof v === 'number' && Number.isFinite(v)) {
-              clean[k] = Object.is(v, -0) ? 0 : v;
+              clean[k] = normalizeZero(v);
               hasAny = true;
             }
           }
@@ -212,23 +202,16 @@ export type ParsedReviewSubmitPayload =
 export function parseReviewSubmitPayload(
   payload: unknown
 ): ParsedReviewSubmitPayload {
-  const ok = safeOwnProp(payload, 'ok') === true;
-  const review = safeOwnProp(payload, 'review');
-  let validReview = false;
-  try {
-    validReview =
-      review !== null && typeof review === 'object' && !Array.isArray(review);
-  } catch {
-    validReview = false;
+  const ok = readSafeOwnProp(payload, 'ok') === true;
+  const review = readSafeOwnProp(payload, 'review');
+  if (ok && isPlainRecord(review)) {
+    return { ok: true, review: review as unknown as ReviewItem };
   }
-  if (ok && validReview) {
-    return { ok: true, review: review as ReviewItem };
-  }
-  const rawCode = safeOwnProp(payload, 'code');
+  const rawCode = readSafeOwnProp(payload, 'code');
   return {
     ok: false,
     code: typeof rawCode === 'string' ? sanitizeReviewText(rawCode) : undefined,
-    fieldErrors: apiFieldErrors(safeOwnProp(payload, 'fieldErrors')),
+    fieldErrors: apiFieldErrors(readSafeOwnProp(payload, 'fieldErrors')),
   };
 }
 

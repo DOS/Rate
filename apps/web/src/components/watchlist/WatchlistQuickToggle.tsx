@@ -15,39 +15,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain';
 import { cn } from '@/lib/utils';
+import { readSafeOwnProp, sanitizeInlineText } from '@/lib/client-guards';
 
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-function cleanQuickToggleText(value: unknown, maxLen = 300): string {
-  if (typeof value !== 'string') return '';
-  const cleaned = value
-    .slice(0, 4_096)
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\p{Cc}+/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  let end = maxLen;
-  const code = cleaned.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  return end > 0 ? cleaned.slice(0, end) : '';
-}
-
-function readItemProp<K extends keyof WatchlistQuickItem>(
-  item: WatchlistQuickItem | null | undefined,
-  key: K
-): unknown {
-  if (!item || typeof item !== 'object') return undefined;
-  try {
-    return Object.hasOwn(item, key)
-      ? (item as unknown as Record<string, unknown>)[key]
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
+const cleanQuickToggleText = (value: unknown, maxLen = 300): string =>
+  sanitizeInlineText(value, maxLen, true);
 
 export function normalizeQuickWatchlistSlug(value: unknown): string {
   return sanitizeWatchlistSlug(value);
@@ -144,8 +115,8 @@ export default function WatchlistQuickToggle({
 }: WatchlistQuickToggleProps) {
   const t = useTranslations('watchlist');
   const [watched, setWatched] = useState(false);
-  const safeSlug = normalizeQuickWatchlistSlug(readItemProp(item, 'slug'));
-  const safeName = cleanQuickToggleText(readItemProp(item, 'name'));
+  const safeSlug = normalizeQuickWatchlistSlug(readSafeOwnProp(item, 'slug'));
+  const safeName = cleanQuickToggleText(readSafeOwnProp(item, 'name'));
 
   useEffect(() => {
     const sync = () => {
@@ -181,11 +152,11 @@ export default function WatchlistQuickToggle({
     }
 
     const rawCategoryPath = cleanQuickToggleText(
-      readItemProp(item, 'categoryPath'),
+      readSafeOwnProp(item, 'categoryPath'),
       256
     );
     const rawCurrency = cleanQuickToggleText(
-      readItemProp(item, 'currency'),
+      readSafeOwnProp(item, 'currency'),
       16
     );
     const resolvedCurrency = resolveListingPriceCurrency({
@@ -198,7 +169,7 @@ export default function WatchlistQuickToggle({
           : undefined,
     });
     const basePrice = sanitizeWatchlistPrice(
-      readItemProp(item, 'min_price'),
+      readSafeOwnProp(item, 'min_price'),
       resolvedCurrency
     );
     const defaultTarget = computeWatchlistTargetPrice(
@@ -206,13 +177,13 @@ export default function WatchlistQuickToggle({
       5,
       resolvedCurrency
     );
-    const rawThumbnail = readItemProp(item, 'thumbnail');
+    const rawThumbnail = readSafeOwnProp(item, 'thumbnail');
 
     try {
       upsertWatchlistItem({
         slug: safeSlug,
         name: safeName,
-        brand: cleanQuickToggleText(readItemProp(item, 'brand'), 128),
+        brand: cleanQuickToggleText(readSafeOwnProp(item, 'brand'), 128),
         categoryPath: rawCategoryPath || '/smartphones',
         currency: resolvedCurrency,
         thumbnail:
