@@ -3,6 +3,12 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BsChevronDown } from 'react-icons/bs';
 
 import { Button } from '@/components/ui/button';
+import {
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  readSafeOwnProp,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 import { Link } from '@/lib/navigation';
 import { cn } from '@/lib/utils';
 
@@ -14,15 +20,117 @@ export interface CatalogSortItem {
 
 // Keep the menu this far from the viewport edges.
 const EDGE_PX = 8;
+const MAX_SORT_ITEMS = 32;
+const MAX_SORT_ITEMS_SCAN = 64;
 
-const itemLinks = (menu: HTMLElement | null) =>
-  Array.from(menu?.querySelectorAll<HTMLAnchorElement>('.dropdown-item') ?? []);
+export function sanitizeCatalogSortHref(raw: unknown): string | null {
+  const cleaned = sanitizeInlineText(raw, 1_024);
+  if (!cleaned) return null;
+  if (cleaned.startsWith('?')) {
+    return /\s/.test(cleaned) ? null : cleaned;
+  }
+  if (
+    !cleaned.startsWith('/') ||
+    cleaned.startsWith('//') ||
+    cleaned.startsWith('/\\') ||
+    /\s/.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function sanitizeCatalogSortItems(rawItems: unknown): CatalogSortItem[] {
+  const out: CatalogSortItem[] = [];
+  const seenHrefs = new Set<string>();
+  forEachOwnArrayEntry(rawItems, MAX_SORT_ITEMS_SCAN, (entry) => {
+    if (out.length >= MAX_SORT_ITEMS) return false;
+    if (!isPlainRecord(entry)) return;
+    const href = sanitizeCatalogSortHref(readSafeOwnProp(entry, 'href'));
+    const label = sanitizeInlineText(
+      readSafeOwnProp(entry, 'label'),
+      120,
+      true
+    );
+    if (!href || !label || seenHrefs.has(href)) return;
+    seenHrefs.add(href);
+    const active = readSafeOwnProp(entry, 'active') === true;
+    out.push({ href, label, active });
+  });
+  return out;
+}
+
+export function resolveActiveCatalogSortItem(
+  rawItems: unknown,
+  activeHref?: unknown
+): CatalogSortItem | null {
+  const items = sanitizeCatalogSortItems(rawItems);
+  if (items.length === 0) return null;
+
+  if (activeHref !== undefined) {
+    const normalizedHref = sanitizeCatalogSortHref(activeHref);
+    if (!normalizedHref) return null;
+    const byHref = Object.create(null) as Record<string, CatalogSortItem>;
+    for (const item of items) {
+      byHref[item.href] = item;
+    }
+    return Object.hasOwn(byHref, normalizedHref)
+      ? (byHref[normalizedHref] ?? null)
+      : null;
+  }
+
+  for (const item of items) {
+    if (item.active) return item;
+  }
+  return null;
+}
+
+export function resolveCatalogSortKeyTarget(
+  key: unknown,
+  currentIndex: number,
+  itemCount: number
+): number | null {
+  if (
+    typeof key !== 'string' ||
+    !Number.isSafeInteger(currentIndex) ||
+    !Number.isSafeInteger(itemCount) ||
+    itemCount <= 0 ||
+    currentIndex < 0 ||
+    currentIndex >= itemCount
+  ) {
+    return null;
+  }
+  const moves = Object.create(null) as Record<string, number>;
+  moves.ArrowDown = currentIndex + 1;
+  moves.ArrowUp = currentIndex - 1;
+  moves.Home = 0;
+  moves.End = itemCount - 1;
+  if (!Object.hasOwn(moves, key)) return null;
+  return moves[key]!;
+}
+
+const itemLinks = (menu: HTMLElement | null): HTMLAnchorElement[] => {
+  if (!menu) return [];
+  try {
+    return Array.from(
+      menu.querySelectorAll<HTMLAnchorElement>('.dropdown-item')
+    );
+  } catch {
+    return [];
+  }
+};
 
 /** Focuses item `index` of the menu, wrapping around both ends. */
 const focusItem = (menu: HTMLElement | null, index: number) => {
+  if (!Number.isSafeInteger(index)) return;
   const links = itemLinks(menu);
   if (links.length === 0) return;
-  links[(index + links.length) % links.length]!.focus();
+  const wrapped = ((index % links.length) + links.length) % links.length;
+  try {
+    links[wrapped]?.focus();
+  } catch {
+    // Ignore focus errors if element is detached or inert.
+  }
 };
 
 /**
@@ -41,61 +149,105 @@ export default function CatalogSortDropdown({
   label: string;
   items: CatalogSortItem[];
 }) {
+  const safeLabel = sanitizeInlineText(label, 120, true);
+  const safeItems = sanitizeCatalogSortItems(items);
   const [open, setOpen] = useState(false);
   const [alignStart, setAlignStart] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const focusFrameRef = useRef<number | null>(null);
   const menuId = useId();
+
+  useEffect(() => {
+    return () => {
+      if (focusFrameRef.current !== null) {
+        try {
+          cancelAnimationFrame(focusFrameRef.current);
+        } catch {
+          // Ignore cleanup errors on teardown.
+        }
+        focusFrameRef.current = null;
+      }
+    };
+  }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
     const button = buttonRef.current;
     const menu = menuRef.current;
     if (!button || !menu) return;
-    const { right } = button.getBoundingClientRect();
-    setAlignStart(right - menu.offsetWidth < EDGE_PX);
+    try {
+      const { right } = button.getBoundingClientRect();
+      const width = menu.offsetWidth;
+      if (Number.isFinite(right) && Number.isFinite(width)) {
+        setAlignStart(right - width < EDGE_PX);
+      }
+    } catch {
+      // Fall back to default alignment if DOM measurement fails.
+    }
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+      try {
+        if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+      } catch {
+        setOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        buttonRef.current?.focus();
-        return;
-      }
-      const links = itemLinks(menuRef.current);
-      const at = links.indexOf(document.activeElement as HTMLAnchorElement);
-      if (at < 0) return;
-      const moves: Record<string, number> = {
-        ArrowDown: at + 1,
-        ArrowUp: at - 1,
-        Home: 0,
-        End: links.length - 1,
-      };
-      if (e.key in moves) {
-        e.preventDefault();
-        focusItem(menuRef.current, moves[e.key]!);
+      try {
+        if (e.key === 'Escape') {
+          setOpen(false);
+          buttonRef.current?.focus();
+          return;
+        }
+        const links = itemLinks(menuRef.current);
+        const at = links.indexOf(document.activeElement as HTMLAnchorElement);
+        if (at < 0) return;
+        const nextIndex = resolveCatalogSortKeyTarget(e.key, at, links.length);
+        if (nextIndex !== null) {
+          e.preventDefault();
+          focusItem(menuRef.current, nextIndex);
+        }
+      } catch {
+        // Guard keyboard navigation against detached DOM or synthetic events.
       }
     };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    try {
+      document.addEventListener('pointerdown', onPointerDown);
+      document.addEventListener('keydown', onKeyDown);
+    } catch {
+      // Ignore if document is unavailable.
+    }
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      try {
+        document.removeEventListener('pointerdown', onPointerDown);
+        document.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore cleanup errors on unmount.
+      }
     };
   }, [open]);
 
   const onButtonKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      setOpen(true);
-      const toLast = e.key === 'ArrowUp';
-      requestAnimationFrame(() => focusItem(menuRef.current, toLast ? -1 : 0));
+    try {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setOpen(true);
+        const toLast = e.key === 'ArrowUp';
+        if (focusFrameRef.current !== null) {
+          cancelAnimationFrame(focusFrameRef.current);
+        }
+        focusFrameRef.current = requestAnimationFrame(() => {
+          focusFrameRef.current = null;
+          focusItem(menuRef.current, toLast ? -1 : 0);
+        });
+      }
+    } catch {
+      // Ignore keyboard handler errors.
     }
   };
 
@@ -108,8 +260,12 @@ export default function CatalogSortDropdown({
         // A mouse press moves focus nowhere in Safari (relatedTarget null);
         // closing then would drop the click on an item, and the pointerdown
         // listener already handles clicks outside.
-        const next = e.relatedTarget as Node | null;
-        if (next && !rootRef.current?.contains(next)) setOpen(false);
+        try {
+          const next = e.relatedTarget as Node | null;
+          if (next && !rootRef.current?.contains(next)) setOpen(false);
+        } catch {
+          setOpen(false);
+        }
       }}
     >
       <Button
@@ -125,7 +281,7 @@ export default function CatalogSortDropdown({
         onClick={() => setOpen((v) => !v)}
         onKeyDown={onButtonKeyDown}
       >
-        <span>{label}</span>
+        <span>{safeLabel}</span>
         <BsChevronDown
           aria-hidden="true"
           className={cn(
@@ -151,7 +307,7 @@ export default function CatalogSortDropdown({
         }
       >
         <ul className="m-[0px]! flex! list-none flex-col! gap-[2px] p-[0px]!">
-          {items.map((item) => (
+          {safeItems.map((item) => (
             <li key={item.href} className="block! w-full">
               <Link
                 href={item.href}
