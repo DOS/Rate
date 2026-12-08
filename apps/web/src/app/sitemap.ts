@@ -339,6 +339,12 @@ const STATIC_PAGES: Array<{
     priority: 0.65,
   },
   {
+    path: '/terms',
+    date: null,
+    changeFrequency: 'monthly',
+    priority: 0.65,
+  },
+  {
     path: '/contact-us',
     date: null,
     changeFrequency: 'monthly',

@@ -38,6 +38,7 @@ const PAGES = [
   '/about-us',
   '/faq',
   '/privacy-policy',
+  '/terms',
   '/contact-us',
 ];
 assert.deepEqual(

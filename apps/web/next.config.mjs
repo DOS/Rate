@@ -182,6 +182,16 @@ const nextConfig = {
         destination: "https://rate.vn/:path*",
         permanent: true,
       },
+      {
+        source: "/terms-of-service",
+        destination: "/terms",
+        permanent: true,
+      },
+      {
+        source: "/terms-of-services",
+        destination: "/terms",
+        permanent: true,
+      },
     ]
   },
 

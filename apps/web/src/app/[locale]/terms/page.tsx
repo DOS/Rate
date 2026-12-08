@@ -1,0 +1,149 @@
+import type { Metadata } from 'next';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
+import { pageOpenGraph } from '@/lib/seo';
+import { getTranslations, setRequestLocale } from 'next-intl/server';
+import { Link } from '@/lib/navigation';
+import PageShell from '../components/page-shell';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { BsFileText, BsShieldCheck, BsShieldLock } from 'react-icons/bs';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ locale: string }>;
+}): Promise<Metadata> {
+  const { locale } = await params;
+  const t = await getTranslations({ locale, namespace: 'staticPages' });
+  const alternates = {
+    canonical: 'https://rate.vn/terms',
+  };
+  return {
+    title: t('termsSeoTitle'),
+    description: t('termsSeoDesc'),
+    alternates,
+    openGraph: pageOpenGraph(locale, alternates.canonical),
+  };
+}
+
+export default async function TermsPage({
+  params,
+}: {
+  params: Promise<{ locale: string }>;
+}) {
+  const { locale } = await params;
+  setRequestLocale(locale);
+  const [t, tFooterLinks] = await Promise.all([
+    getTranslations({ locale, namespace: 'staticPages' }),
+    getTranslations({ locale, namespace: 'rate.footer.links' }),
+  ]);
+
+  const termsSections = [
+    { key: 's1', title: t('termsS1Title'), desc: t('termsS1Desc') },
+    { key: 's2', title: t('termsS2Title'), desc: t('termsS2Desc') },
+    { key: 's3', title: t('termsS3Title'), desc: t('termsS3Desc') },
+    { key: 's4', title: t('termsS4Title'), desc: t('termsS4Desc') },
+    { key: 's5', title: t('termsS5Title'), desc: t('termsS5Desc') },
+  ] as const;
+
+  return (
+    <PageShell locale={locale}>
+      <StaticPageJsonLd
+        locale={locale}
+        type="WebPage"
+        path="/terms"
+        namespace="staticPages"
+        titleKey="termsSeoTitle"
+        descriptionKey="termsSeoDesc"
+        breadcrumb
+        breadcrumbLabel={tFooterLinks('terms')}
+      />
+      <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <Badge variant="success" className="mb-[12px] px-[12px] py-[4px]">
+            <BsFileText aria-hidden="true" />
+            <span>{t('termsHeroBadge')}</span>
+          </Badge>
+          <h1 className="mt-[0px]! mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
+            {t('termsHeroTitle')}
+          </h1>
+          <p className="mb-[0px]! text-[17px]! leading-[1.6]! text-fg-secondary!">
+            {t('termsHeroDesc')}
+          </p>
+        </div>
+      </section>
+
+      <section className="bg-canvas py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
+            <div className="lg:col-span-8">
+              <Card>
+                <CardContent className="p-[24px] md:p-[48px]">
+                  {termsSections.map((section, idx) => {
+                    const isLast = idx === termsSections.length - 1;
+                    return (
+                      <div key={section.key}>
+                        <h2 className="mt-[0px]! mb-[12px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                          {section.title}
+                        </h2>
+                        <p
+                          className={`${isLast ? 'mb-[0px]!' : 'mb-[24px]!'} text-[15px]! leading-[1.6]! text-fg-secondary!`}
+                        >
+                          {section.desc}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className="flex flex-col gap-[24px] lg:col-span-4">
+              <Card>
+                <CardContent className="p-[24px]">
+                  <BsShieldLock
+                    aria-hidden="true"
+                    className="mb-[12px] text-[32px] text-ink-primary"
+                  />
+                  <h3 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                    {t('termsSide1Title')}
+                  </h3>
+                  <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+                    {t('termsSide1Desc')}
+                  </p>
+                  <Button
+                    variant="outline-primary"
+                    wrap
+                    asChild
+                    className="w-full"
+                  >
+                    <Link href="/privacy">{t('termsSide1Btn')}</Link>
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <Card className="rate-surface-dark rate-ink-on-dark">
+                <CardContent className="p-[24px]">
+                  <BsShieldCheck
+                    aria-hidden="true"
+                    className="mb-[8px] text-[28px] text-ink-success"
+                  />
+                  <h3 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                    {t('termsSide2Title')}
+                  </h3>
+                  <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+                    {t('termsSide2Desc')}
+                  </p>
+                  <Button variant="primary" wrap asChild className="w-full">
+                    <Link href="/contact-us">{t('termsSide2Btn')}</Link>
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+        </div>
+      </section>
+    </PageShell>
+  );
+}
