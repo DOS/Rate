@@ -547,6 +547,32 @@ export async function resolveHomeGroupedCatalog(
   return { gridProducts, popularHomeBattles };
 }
 
+function featuredProductPriority(item: MasterProduct): number {
+  const hasImage = Boolean(productImageUrl(item));
+  const hasRating =
+    resolveCompareEffectiveUserRating(item) > 0 ||
+    resolveCompareExpertRating10(item) != null;
+  const parsedPrice = parseStrictFiniteNumber(item.min_price);
+  const hasPrice = parsedPrice != null && parsedPrice > 0;
+  if (hasImage && hasRating && hasPrice) return 0;
+  if (hasImage && (hasRating || hasPrice)) return 1;
+  if (hasRating || hasPrice) return 2;
+  if (hasImage) return 3;
+  return 4;
+}
+
+export function selectHomeFeaturedProducts<T extends MasterProduct>(
+  items: readonly T[],
+  limit = 6
+): T[] {
+  if (limit <= 0 || items.length === 0) return [];
+  return items
+    .map((item, idx) => ({ item, idx, tier: featuredProductPriority(item) }))
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+}
+
 export function sanitizeHomeReviewStars(value: unknown): number | null {
   const parsed = parseStrictFiniteNumber(value);
   if (parsed == null) return null;
@@ -1065,7 +1091,7 @@ export function HomeMerchantCard({
             )}
             {tHome('productsShortUnit', { count: productCount })}
           </dd>
-          <dd className="rate-merchant-note">
+          <dd className="rate-merchant-note whitespace-nowrap">
             {followerCount > 0
               ? tHome('followersCountText', {
                   // A number, so the plural picks its form;
@@ -1179,7 +1205,7 @@ export function HomeReviewCard({
       )}
 
       <div className="rate-review-foot">
-        <BsPhone aria-hidden="true" />
+        <BsStarFill aria-hidden="true" className="shrink-0 text-ink-warning" />
         {rev.masterRouteHref ? (
           <Link
             href={rev.masterRouteHref}
@@ -1263,10 +1289,62 @@ export default async function Home({
     gridProducts,
     catSlugById
   );
+  const featuredGridProducts = selectHomeFeaturedProducts(gridProducts, 6);
 
   const populatedExtraCategories = platformStats.categoriesWithCounts
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
+
+  const visibleCategories = platformStats.categoriesWithCounts.filter((cat) =>
+    isCategoryVisibleInDirectory(cat.slug, cat.productCount)
+  );
+  const featuredCategories = visibleCategories.slice(0, 8);
+  const overflowCategories = visibleCategories.slice(8);
+
+  const renderCategoryCard = (
+    cat: RatePlatformStats['categoriesWithCounts'][number]
+  ) => {
+    const known = isKnownCategory(cat.slug);
+    return (
+      <Link
+        key={cat.id}
+        href={cat.routeHref}
+        data-slot="link"
+        className="rate-card rate-card-interactive rate-category-card"
+      >
+        <div className="rate-category-card-top">
+          <div className="rate-category-card-head">
+            <span className="rate-category-card-icon" aria-hidden="true">
+              {getCategoryIcon(cat.slug)}
+            </span>
+            <h3 className="rate-category-card-title">
+              {known ? tRate(`nav.${cat.slug}`) : cat.name}
+            </h3>
+          </div>
+          <span
+            className={`rate-category-card-count${
+              cat.productCount > 0 ? '' : ' is-empty'
+            }`}
+          >
+            {cat.productCount > 0
+              ? tRate('home.catModelCount', {
+                  count: cat.productCount,
+                })
+              : tRate('home.catExpanding')}
+          </span>
+        </div>
+        {isKnownCategory(cat.slug) && (
+          <p className="rate-category-card-desc">
+            {tHome(CATEGORY_DESC_KEYS[cat.slug])}
+          </p>
+        )}
+        <span className="rate-category-card-cta">
+          {tRate('home.catViewLink')}
+          <BsArrowRight aria-hidden="true" />
+        </span>
+      </Link>
+    );
+  };
 
   const siteLd = siteJsonLd(locale, tRate('seo.siteDescription'), [
     tRate('seo.knowsAbout1'),
@@ -1418,56 +1496,23 @@ export default async function Home({
             </div>
 
             <div className="rate-category-grid">
-              {platformStats.categoriesWithCounts
-                .filter((cat) =>
-                  isCategoryVisibleInDirectory(cat.slug, cat.productCount)
-                )
-                .map((cat) => {
-                  const known = isKnownCategory(cat.slug);
-                  return (
-                    <Link
-                      key={cat.id}
-                      href={cat.routeHref}
-                      data-slot="link"
-                      className="rate-card rate-card-interactive rate-category-card"
-                    >
-                      <div className="rate-category-card-top">
-                        <div className="rate-category-card-head">
-                          <span
-                            className="rate-category-card-icon"
-                            aria-hidden="true"
-                          >
-                            {getCategoryIcon(cat.slug)}
-                          </span>
-                          <h3 className="rate-category-card-title">
-                            {known ? tRate(`nav.${cat.slug}`) : cat.name}
-                          </h3>
-                        </div>
-                        <span
-                          className={`rate-category-card-count${
-                            cat.productCount > 0 ? '' : ' is-empty'
-                          }`}
-                        >
-                          {cat.productCount > 0
-                            ? tRate('home.catModelCount', {
-                                count: cat.productCount,
-                              })
-                            : tRate('home.catExpanding')}
-                        </span>
-                      </div>
-                      {isKnownCategory(cat.slug) && (
-                        <p className="rate-category-card-desc">
-                          {tHome(CATEGORY_DESC_KEYS[cat.slug])}
-                        </p>
-                      )}
-                      <span className="rate-category-card-cta">
-                        {tRate('home.catViewLink')}
-                        <BsArrowRight aria-hidden="true" />
-                      </span>
-                    </Link>
-                  );
-                })}
+              {featuredCategories.map(renderCategoryCard)}
             </div>
+            {overflowCategories.length > 0 && (
+              <details
+                className="rate-home-more-cats mt-[16px]"
+                data-testid="home-more-categories"
+              >
+                <summary className="inline-flex min-h-[44px] cursor-pointer items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[14px] py-[8px] text-[13px] font-semibold text-fg-primary hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9">
+                  {tHome('moreCategoriesToggle', {
+                    count: overflowCategories.length,
+                  })}
+                </summary>
+                <div className="rate-home-more-cats-grid mt-[16px]">
+                  {overflowCategories.map(renderCategoryCard)}
+                </div>
+              </details>
+            )}
           </div>
         </section>
 
@@ -1511,7 +1556,7 @@ export default async function Home({
               </div>
 
               <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
-                {gridProducts.slice(0, 6).map((storedItem) => {
+                {featuredGridProducts.map((storedItem) => {
                   // An earbud card carries no RAM, storage or screen chip
                   // (DOS/Rate#1142).
                   const item = applyCategorySpecTemplate(

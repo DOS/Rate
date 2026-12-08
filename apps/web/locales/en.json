@@ -2066,7 +2066,8 @@
     "catDescHostingProviders": "Compare hosting, VPS & cloud providers by uptime SLA, infrastructure performance, 24/7 support, and security",
     "catDescTelecomProviders": "Compare telecom & ISP carriers by network speed, infrastructure coverage, support, and pricing transparency",
     "catDescHospitalsClinics": "Compare hospitals and clinics by medical expertise, hygiene, wait time, staff attitude, and cost transparency",
-    "catDescSchools": "Compare schools by teaching quality, campus facilities, parent care, curriculum outcomes, and tuition value"
+    "catDescSchools": "Compare schools by teaching quality, campus facilities, parent care, curriculum outcomes, and tuition value",
+    "moreCategoriesToggle": "Show {count} more categories"
   },
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate.vn",

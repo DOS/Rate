@@ -465,7 +465,8 @@
 
 // Home category directory grid: explicit 1/2/3/4 columns (never equal-width
 // auto-columns, which collapsed 27+ items into 9 narrow columns).
-.rate-category-grid {
+.rate-category-grid,
+.rate-home-more-cats-grid {
   display: grid;
   grid-template-columns: repeat(1, minmax(0, 1fr));
   gap: 0.875rem;
@@ -480,6 +481,31 @@
 
   @media (min-width: 1200px) {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.rate-home-more-cats {
+  > summary {
+    list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &::after {
+      content: '';
+      display: inline-block;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-right: 1.5px solid currentcolor;
+      border-bottom: 1.5px solid currentcolor;
+      transform: rotate(45deg) translateY(-1px);
+      transition: transform 0.16s ease;
+    }
+  }
+
+  &[open] > summary::after {
+    transform: rotate(-135deg) translateY(-1px);
   }
 }
 
@@ -971,9 +997,11 @@
   }
 
   dd.rate-merchant-note {
+    overflow: hidden;
     font-size: var(--rate-text-min);
     font-weight: 400;
     color: var(--rate-fg-muted);
+    text-overflow: ellipsis;
   }
 
   @media (max-width: 575.98px) {
