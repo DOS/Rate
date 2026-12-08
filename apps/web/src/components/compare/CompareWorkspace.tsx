@@ -3776,13 +3776,8 @@ export default function CompareWorkspace({
                 aria-pressed={chip.isActive}
                 onClick={() => handleSwitchCategoryTab(chip.slug)}
               >
-                {chip.label}
-                {chip.count > 0 && (
-                  <>
-                    {' '}
-                    <span className="rate-tabular">({chip.count})</span>
-                  </>
-                )}
+                {`${chip.label} `}
+                <span className="rate-tabular">({chip.count})</span>
               </Button>
             ))}
           </div>
