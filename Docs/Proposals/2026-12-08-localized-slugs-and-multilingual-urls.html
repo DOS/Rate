@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Đề xuất Localize Slug 38 Danh Mục & Tách URL Đa Ngôn Ngữ cho Rate.vn</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1113;
+      --surface: #161a1e;
+      --surface-2: #1d2228;
+      --border: #2a313a;
+      --text: #e8edf2;
+      --muted: #9ba5b0;
+      --accent: #FF2E29;
+      --accent-soft: rgba(255, 46, 41, 0.14);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --blue: #38bdf8;
+      --blue-soft: rgba(56, 189, 248, 0.14);
+      --code-bg: #0b0d0f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 16px 72px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.65;
+    }
+    .container { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 28px; margin: 12px 0 8px; letter-spacing: -0.02em; color: #fff; }
+    h2 {
+      font-size: 20px;
+      margin: 38px 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      color: #fff;
+    }
+    h3 { font-size: 16px; margin: 22px 0 8px; color: #fff; }
+    p, li { color: var(--text); }
+    .muted { color: var(--muted); }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(255,46,41,0.35); }
+    .badge-green { background: var(--green-soft); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(56,189,248,0.35); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin: 14px 0;
+    }
+    .card.rec { border-color: rgba(34,197,94,0.45); }
+    .card.warn { border-color: rgba(245,158,11,0.45); }
+    .card.info { border-color: rgba(56,189,248,0.45); }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin: 14px 0;
+    }
+    .mini-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+    .mini-card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .mini-card .val { font-size: 15px; font-weight: 600; color: #fff; margin-top: 4px; word-break: break-word; }
+    .table-wrap { overflow-x: auto; margin: 14px 0; border-radius: 8px; border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 820px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 9px 11px; text-align: left; vertical-align: top; }
+    th { background: var(--surface-2); color: #fff; font-weight: 600; position: sticky; top: 0; }
+    tr:last-child td { border-bottom: none; }
+    tr.group-row td {
+      background: #141920;
+      color: var(--blue);
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      padding: 7px 11px;
+    }
+    code {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-size: 13px;
+      color: #f3f6fa;
+    }
+    .q {
+      border-left: 3px solid var(--accent);
+      background: var(--surface);
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+    }
+    .q strong { color: #fff; }
+    a { color: #ff6b66; }
+    ul, ol { padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    .note-tag {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--amber-soft);
+      color: var(--amber);
+      border: 1px solid rgba(245,158,11,0.3);
+      margin-left: 4px;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <div class="badges">
+    <span class="badge badge-accent">Đề xuất kiến trúc SEO - Cần JOY duyệt</span>
+    <span class="badge badge-blue">Kế thừa #3005</span>
+    <span class="badge badge-green">Ngày 2026-12-08</span>
+  </div>
+
+  <h1>Localize Slug 38 Danh Mục &amp; Tách URL Đa Ngôn Ngữ cho Rate.vn</h1>
+  <p class="muted">
+    Issue <a href="https://github.com/DOS/Rate/issues/3379">DOS/Rate#3379</a> - Mở rộng từ nghiên cứu
+    <a href="https://github.com/DOS/Rate/issues/3005">DOS/Rate#3005</a> (<code>Docs/Proposals/2026-12-06-locale-indexable-en-cs.html</code>)
+    theo quyết định của JOY ngày 2026-12-08: tách URL theo ngôn ngữ và localize slug danh mục cho cả 3 ngôn ngữ <code>vi</code>, <code>en</code>, <code>cs</code>.
+  </p>
+
+  <h2>1. Tóm tắt quyết định &amp; Kiến trúc đích</h2>
+  <div class="card rec">
+    <p><strong>Mục tiêu:</strong> Chuyển từ 1 URL dùng chung qua cookie (<code>localePrefix: 'never'</code>) sang <strong>tách URL theo ngôn ngữ (<code>localePrefix: 'as-needed'</code>) kết hợp localize slug danh mục &amp; trang chức năng (<code>pathnames</code>)</strong>, đồng thời giữ 301 Redirect vĩnh viễn cho mọi link cũ.</p>
+    <ul>
+      <li><strong>Tiếng Việt (<code>vi</code>, mặc định - KHÔNG cần tiền tố <code>/vi</code>):</strong> URL gọn, sạch, thân thiện tuyệt đối cho người Việt và tối ưu tỷ lệ bấm (CTR) trên Google Việt Nam.</li>
+      <li><strong>Tiếng Anh (<code>en</code>, tiền tố <code>/en</code>):</strong> Google, AI Search và mạng xã hội index độc lập bản tiếng Anh, chia sẻ link <code>/en/...</code> mở ra đúng tiếng Anh ngay lập tức.</li>
+      <li><strong>Tiếng Séc (<code>cs</code>, tiền tố <code>/cs</code>):</strong> Google và người dùng tại Séc nhận đúng URL tiếng Séc sạch không dấu, hỗ trợ <code>hreflang</code> chuẩn quốc tế.</li>
+      <li><strong>Đảo ngược có chủ đích quyết định <code>#31</code> (2026-10-15):</strong> Trước đây <code>#31</code> bỏ tiền tố ngôn ngữ để đổi ngôn ngữ không đổi URL. Nay JOY chọn ưu tiên SEO đa ngôn ngữ và slug bản địa hóa cho cả 3 thị trường.</li>
+    </ul>
+  </div>
+
+  <div class="grid-3">
+    <div class="mini-card">
+      <div class="label">Ví dụ Tiếng Việt (Mặc định)</div>
+      <div class="val"><code>rate.vn/dien-thoai/apple-iphone-18-pro-max?v=256gb</code></div>
+    </div>
+    <div class="mini-card">
+      <div class="label">Ví dụ Tiếng Anh</div>
+      <div class="val"><code>rate.vn/en/smartphones/apple-iphone-18-pro-max?v=256gb</code></div>
+    </div>
+    <div class="mini-card">
+      <div class="label">Ví dụ Tiếng Séc</div>
+      <div class="val"><code>rate.vn/cs/telefony/apple-iphone-18-pro-max?v=256gb</code></div>
+    </div>
+  </div>
+
+  <h2>2. Bảng đề xuất đầy đủ 38 danh mục (JOY duyệt từng slug)</h2>
+  <p class="muted">
+    Toàn bộ 38 danh mục chuẩn từ <code>ALL_CANONICAL_CATEGORY_SLUGS</code> (<code>apps/web/src/lib/rate-domain-core.ts</code>).
+    <strong>Quy tắc Redirect 301:</strong> Mọi URL tiếng Anh không tiền tố cũ (ví dụ <code>/smartphones</code> và <code>/smartphones/[slug]</code>) đều tự động <code>301 Permanent Redirect</code> sang URL tiếng Việt mới (<code>/dien-thoai</code> và <code>/dien-thoai/[slug]</code>), giữ nguyên toàn bộ tham số truy vấn (như <code>?v=256gb</code>). Các danh mục có dấu <span class="note-tag">Cần chú ý</span> có 2 cách gọi phổ biến ở Việt Nam để JOY chọn.
+  </p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 40px;">#</th>
+          <th style="width: 190px;">Mã chuẩn DB / API (Giữ nguyên EN)</th>
+          <th style="width: 210px;">Slug VI (Mặc định, không tiền tố)</th>
+          <th style="width: 200px;">Slug EN (Tiền tố /en)</th>
+          <th style="width: 210px;">Slug CS (Tiền tố /cs)</th>
+          <th>Ghi chú &amp; 301 Redirect</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="group-row"><td colspan="6">Nhóm 1: Công nghệ &amp; Thiết bị cá nhân (7 danh mục)</td></tr>
+        <tr>
+          <td>1</td><td><code>smartphones</code></td><td><code>/dien-thoai</code></td><td><code>/en/smartphones</code></td><td><code>/cs/telefony</code></td><td><code>/smartphones/*</code> -&gt; 301 <code>/dien-thoai/*</code></td>
+        </tr>
+        <tr>
+          <td>2</td><td><code>tablets</code></td><td><code>/may-tinh-bang</code></td><td><code>/en/tablets</code></td><td><code>/cs/tablety</code></td><td><code>/tablets/*</code> -&gt; 301 <code>/may-tinh-bang/*</code></td>
+        </tr>
+        <tr>
+          <td>3</td><td><code>laptops</code></td><td><code>/laptop</code> <span class="note-tag">Cần chú ý</span></td><td><code>/en/laptops</code></td><td><code>/cs/notebooky</code></td><td>Người Việt tìm "laptop" nhiều hơn "máy tính xách tay". <code>/laptops/*</code> -&gt; 301 <code>/laptop/*</code></td>
+        </tr>
+        <tr>
+          <td>4</td><td><code>smartwatches</code></td><td><code>/dong-ho-thong-minh</code></td><td><code>/en/smartwatches</code></td><td><code>/cs/chytre-hodinky</code></td><td><code>/smartwatches/*</code> -&gt; 301 <code>/dong-ho-thong-minh/*</code></td>
+        </tr>
+        <tr>
+          <td>5</td><td><code>earbuds</code></td><td><code>/tai-nghe</code></td><td><code>/en/earbuds</code></td><td><code>/cs/sluchatka</code></td><td><code>/earbuds/*</code> -&gt; 301 <code>/tai-nghe/*</code></td>
+        </tr>
+        <tr>
+          <td>6</td><td><code>monitors</code></td><td><code>/man-hinh</code></td><td><code>/en/monitors</code></td><td><code>/cs/monitory</code></td><td><code>/monitors/*</code> -&gt; 301 <code>/man-hinh/*</code></td>
+        </tr>
+        <tr>
+          <td>7</td><td><code>cameras</code></td><td><code>/may-anh</code></td><td><code>/en/cameras</code></td><td><code>/cs/fotoaparaty</code></td><td><code>/cameras/*</code> -&gt; 301 <code>/may-anh/*</code></td>
+        </tr>
+
+        <tr class="group-row"><td colspan="6">Nhóm 2: Điện máy &amp; Gia dụng (5 danh mục)</td></tr>
+        <tr>
+          <td>8</td><td><code>tvs</code></td><td><code>/tivi</code></td><td><code>/en/tvs</code></td><td><code>/cs/televize</code></td><td><code>/tvs/*</code> -&gt; 301 <code>/tivi/*</code></td>
+        </tr>
+        <tr>
+          <td>9</td><td><code>air-conditioners</code></td><td><code>/may-lanh</code> <span class="note-tag">Cần chú ý</span></td><td><code>/en/air-conditioners</code></td><td><code>/cs/klimatizace</code></td><td>Miền Nam dùng <code>may-lanh</code>, miền Bắc dùng <code>dieu-hoa</code>. <code>/air-conditioners/*</code> -&gt; 301</td>
+        </tr>
+        <tr>
+          <td>10</td><td><code>refrigerators</code></td><td><code>/tu-lanh</code></td><td><code>/en/refrigerators</code></td><td><code>/cs/lednice</code></td><td><code>/refrigerators/*</code> -&gt; 301 <code>/tu-lanh/*</code></td>
+        </tr>
+        <tr>
+          <td>11</td><td><code>washing-machines</code></td><td><code>/may-giat</code></td><td><code>/en/washing-machines</code></td><td><code>/cs/pracky</code></td><td><code>/washing-machines/*</code> -&gt; 301 <code>/may-giat/*</code></td>
+        </tr>
+        <tr>
+          <td>12</td><td><code>air-purifiers</code></td><td><code>/may-loc-khong-khi</code></td><td><code>/en/air-purifiers</code></td><td><code>/cs/cisticky-vzduchu</code></td><td><code>/air-purifiers/*</code> -&gt; 301 <code>/may-loc-khong-khi/*</code></td>
+        </tr>
+
+        <tr class="group-row"><td colspan="6">Nhóm 3: Sức khỏe, Làm đẹp &amp; Mẹ bé (3 danh mục)</td></tr>
+        <tr>
+          <td>13</td><td><code>supplements</code></td><td><code>/thuc-pham-chuc-nang</code></td><td><code>/en/supplements</code></td><td><code>/cs/doplnky-stravy</code></td><td><code>/supplements/*</code> -&gt; 301 <code>/thuc-pham-chuc-nang/*</code></td>
+        </tr>
+        <tr>
+          <td>14</td><td><code>cosmetics</code></td><td><code>/my-pham</code></td><td><code>/en/cosmetics</code></td><td><code>/cs/kosmetika</code></td><td><code>/cosmetics/*</code> -&gt; 301 <code>/my-pham/*</code></td>
+        </tr>
+        <tr>
+          <td>15</td><td><code>mother-baby</code></td><td><code>/me-va-be</code></td><td><code>/en/mother-baby</code></td><td><code>/cs/matka-a-dite</code></td><td><code>/mother-baby/*</code> -&gt; 301 <code>/me-va-be/*</code></td>
+        </tr>
+
+        <tr class="group-row"><td colspan="6">Nhóm 4: Tài chính, Viễn thông &amp; Dịch vụ số (4 danh mục)</td></tr>
+        <tr>
+          <td>16</td><td><code>bank-savings</code></td><td><code>/tiet-kiem-ngan-hang</code></td><td><code>/en/bank-savings</code></td><td><code>/cs/sporici-ucty</code></td><td><code>/bank-savings/*</code> -&gt; 301 <code>/tiet-kiem-ngan-hang/*</code></td>
+        </tr>
+        <tr>
+          <td>17</td><td><code>credit-cards</code></td><td><code>/the-tin-dung</code></td><td><code>/en/credit-cards</code></td><td><code>/cs/kreditni-karty</code></td><td><code>/credit-cards/*</code> -&gt; 301 <code>/the-tin-dung/*</code></td>
+        </tr>
+        <tr>
+          <td>18</td><td><code>internet-telecom</code></td><td><code>/internet-vien-thong</code></td><td><code>/en/internet-telecom</code></td><td><code>/cs/internet-a-telekom</code></td><td><code>/internet-telecom/*</code> -&gt; 301 <code>/internet-vien-thong/*</code></td>
+        </tr>
+        <tr>
+          <td>19</td><td><code>vps-hosting</code></td><td><code>/vps-hosting</code></td><td><code>/en/vps-hosting</code></td><td><code>/cs/vps-hosting</code></td><td>Thuật ngữ quốc tế dùng chung, không cần redirect ở VI</td>
+        </tr>
+
+        <tr class="group-row"><td colspan="6">Nhóm 5: Địa điểm Ăn uống, Lưu trú &amp; Dịch vụ địa phương (11 danh mục)</td></tr>
+        <tr>
+          <td>20</td><td><code>restaurants</code></td><td><code>/nha-hang</code></td><td><code>/en/restaurants</code></td><td><code>/cs/restaurace</code></td><td><code>/restaurants/*</code> -&gt; 301 <code>/nha-hang/*</code></td>
+        </tr>
+        <tr>
+          <td>21</td><td><code>cafes</code></td><td><code>/quan-ca-phe</code></td><td><code>/en/cafes</code></td><td><code>/cs/kavarny</code></td><td><code>/cafes/*</code> -&gt; 301 <code>/quan-ca-phe/*</code></td>
+        </tr>
+        <tr>
+          <td>22</td><td><code>hotels</code></td><td><code>/khach-san</code></td><td><code>/en/hotels</code></td><td><code>/cs/hotely</code></td><td><code>/hotels/*</code> -&gt; 301 <code>/khach-san/*</code></td>
+        </tr>
+        <tr>
+          <td>23</td><td><code>homestays</code></td><td><code>/homestay</code></td><td><code>/en/homestays</code></td><td><code>/cs/homestay</code></td><td><code>/homestays/*</code> -&gt; 301 <code>/homestay/*</code></td>
+        </tr>
+        <tr>
+          <td>24</td><td><code>dental-clinics</code></td><td><code>/nha-khoa</code></td><td><code>/en/dental-clinics</code></td><td><code>/cs/zubni-kliniky</code></td><td><code>/dental-clinics/*</code> -&gt; 301 <code>/nha-khoa/*</code></td>
+        </tr>
+        <tr>
+          <td>25</td><td><code>gyms-fitness</code></td><td><code>/phong-gym</code></td><td><code>/en/gyms-fitness</code></td><td><code>/cs/posilovny</code></td><td><code>/gyms-fitness/*</code> -&gt; 301 <code>/phong-gym/*</code></td>
+        </tr>
+        <tr>
+          <td>26</td><td><code>spas-aesthetics</code></td><td><code>/spa-tham-my</code></td><td><code>/en/spas-aesthetics</code></td><td><code>/cs/spa-a-estetika</code></td><td><code>/spas-aesthetics/*</code> -&gt; 301 <code>/spa-tham-my/*</code></td>
+        </tr>
+        <tr>
+          <td>27</td><td><code>english-centers</code></td><td><code>/trung-tam-tieng-anh</code></td><td><code>/en/english-centers</code></td><td><code>/cs/jazykove-skoly</code></td><td><code>/english-centers/*</code> -&gt; 301 <code>/trung-tam-tieng-anh/*</code></td>
+        </tr>
+        <tr>
+          <td>28</td><td><code>hospitals-clinics</code></td><td><code>/benh-vien-phong-kham</code></td><td><code>/en/hospitals-clinics</code></td><td><code>/cs/nemocnice-a-kliniky</code></td><td><code>/hospitals-clinics/*</code> -&gt; 301 <code>/benh-vien-phong-kham/*</code></td>
+        </tr>
+        <tr>
+          <td>29</td><td><code>schools</code></td><td><code>/truong-hoc</code></td><td><code>/en/schools</code></td><td><code>/cs/skoly</code></td><td><code>/schools/*</code> -&gt; 301 <code>/truong-hoc/*</code></td>
+        </tr>
+        <tr>
+          <td>30</td><td><code>bank-branches</code></td><td><code>/chi-nhanh-ngan-hang</code></td><td><code>/en/bank-branches</code></td><td><code>/cs/pobocky-bank</code></td><td><code>/bank-branches/*</code> -&gt; 301 <code>/chi-nhanh-ngan-hang/*</code></td>
+        </tr>
+
+        <tr class="group-row"><td colspan="6">Nhóm 6: Bất động sản &amp; Tổ chức / Chuỗi thương hiệu (8 danh mục)</td></tr>
+        <tr>
+          <td>31</td><td><code>real-estate-projects</code></td><td><code>/du-an-bat-dong-san</code></td><td><code>/en/real-estate-projects</code></td><td><code>/cs/realitni-projekty</code></td><td><code>/real-estate-projects/*</code> -&gt; 301 <code>/du-an-bat-dong-san/*</code></td>
+        </tr>
+        <tr>
+          <td>32</td><td><code>real-estate-developers</code></td><td><code>/chu-dau-tu</code></td><td><code>/en/real-estate-developers</code></td><td><code>/cs/developeri</code></td><td><code>/real-estate-developers/*</code> -&gt; 301 <code>/chu-dau-tu/*</code></td>
+        </tr>
+        <tr>
+          <td>33</td><td><code>real-estate-contractors</code></td><td><code>/nha-thau-xay-dung</code></td><td><code>/en/real-estate-contractors</code></td><td><code>/cs/stavebni-firmy</code></td><td><code>/real-estate-contractors/*</code> -&gt; 301 <code>/nha-thau-xay-dung/*</code></td>
+        </tr>
+        <tr>
+          <td>34</td><td><code>property-management</code></td><td><code>/quan-ly-toa-nha</code></td><td><code>/en/property-management</code></td><td><code>/cs/sprava-nemovitosti</code></td><td><code>/property-management/*</code> -&gt; 301 <code>/quan-ly-toa-nha/*</code></td>
+        </tr>
+        <tr>
+          <td>35</td><td><code>chains</code></td><td><code>/chuoi-thuong-hieu</code></td><td><code>/en/chains</code></td><td><code>/cs/retezce</code></td><td><code>/chains/*</code> -&gt; 301 <code>/chuoi-thuong-hieu/*</code></td>
+        </tr>
+        <tr>
+          <td>36</td><td><code>banks</code></td><td><code>/ngan-hang</code></td><td><code>/en/banks</code></td><td><code>/cs/banky</code></td><td><code>/banks/*</code> -&gt; 301 <code>/ngan-hang/*</code></td>
+        </tr>
+        <tr>
+          <td>37</td><td><code>hosting-providers</code></td><td><code>/nha-cung-cap-hosting</code></td><td><code>/en/hosting-providers</code></td><td><code>/cs/poskytovatele-hostingu</code></td><td><code>/hosting-providers/*</code> -&gt; 301 <code>/nha-cung-cap-hosting/*</code></td>
+        </tr>
+        <tr>
+          <td>38</td><td><code>telecom-providers</code></td><td><code>/nha-mang-vien-thong</code></td><td><code>/en/telecom-providers</code></td><td><code>/cs/telekomunikacni-operatori</code></td><td><code>/telecom-providers/*</code> -&gt; 301 <code>/nha-mang-vien-thong/*</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>3. Bảng trang chức năng &amp; trang tĩnh</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Route gốc (Nội bộ)</th>
+          <th>URL VI (Mặc định)</th>
+          <th>URL EN</th>
+          <th>URL CS</th>
+          <th>Ghi chú SEO &amp; Redirect</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/compare</code> &amp; <code>/compare/[versus]</code></td><td><code>/so-sanh</code> &amp; <code>/so-sanh/[versus]</code></td><td><code>/en/compare</code></td><td><code>/cs/srovnani</code></td><td>Rất quan trọng cho từ khóa "so sánh ... vs ...". Redirect 301 từ <code>/compare/*</code>.</td></tr>
+        <tr><td><code>/leaderboard</code></td><td><code>/xep-hang</code></td><td><code>/en/leaderboard</code></td><td><code>/cs/zebricek</code></td><td>Redirect 301 từ <code>/leaderboard</code>.</td></tr>
+        <tr><td><code>/deals</code></td><td><code>/san-deal</code></td><td><code>/en/deals</code></td><td><code>/cs/slevy</code></td><td>Redirect 301 từ <code>/deals</code>.</td></tr>
+        <tr><td><code>/merchants</code> &amp; <code>/merchants/[id]</code></td><td><code>/gian-hang</code> &amp; <code>/gian-hang/[id]</code></td><td><code>/en/merchants</code></td><td><code>/cs/obchody</code></td><td>Khớp nhãn "Gian hàng" trên thanh menu. Redirect 301 từ <code>/merchants/*</code>.</td></tr>
+        <tr><td><code>/inspect</code></td><td><code>/kiem-tra-link</code></td><td><code>/en/inspect</code></td><td><code>/cs/kontrola</code></td><td>Cập nhật <code>SearchAction</code> và <code>/opensearch.xml</code> khớp URL mới; redirect 301 từ <code>/inspect</code>.</td></tr>
+        <tr><td><code>/faq</code></td><td><code>/hoi-dap</code></td><td><code>/en/faq</code></td><td><code>/cs/faq</code></td><td>Redirect 301 từ <code>/faq</code>.</td></tr>
+        <tr><td><code>/about-us</code></td><td><code>/gioi-thieu</code></td><td><code>/en/about-us</code></td><td><code>/cs/o-nas</code></td><td>Redirect 301 từ <code>/about-us</code>.</td></tr>
+        <tr><td><code>/contact-us</code></td><td><code>/lien-he</code></td><td><code>/en/contact-us</code></td><td><code>/cs/kontakt</code></td><td>Redirect 301 từ <code>/contact-us</code>.</td></tr>
+        <tr><td><code>/privacy-policy</code></td><td><code>/chinh-sach-bao-mat</code></td><td><code>/en/privacy-policy</code></td><td><code>/cs/ochrana-soukromi</code></td><td>Redirect 301 từ <code>/privacy-policy</code>.</td></tr>
+        <tr><td><code>/watchlist</code></td><td><code>/canh-gia</code></td><td><code>/en/watchlist</code></td><td><code>/cs/sledovani</code></td><td>Trang cá nhân (<code>noindex</code>), vẫn chặn trong <code>robots.txt</code> ở cả 3 ngôn ngữ.</td></tr>
+        <tr><td><code>/developers</code></td><td><code>/developers</code> (Giữ nguyên)</td><td><code>/en/developers</code></td><td><code>/cs/developers</code></td><td>Cổng API/MCP dành cho lập trình viên quốc tế - giữ slug <code>/developers</code> dễ nhớ nhất.</td></tr>
+        <tr><td><code>/login</code>, <code>/register</code>, <code>/forgot-password</code>, <code>/two-factor-auth</code></td><td>Giữ nguyên tiếng Anh</td><td><code>/en/login</code> ...</td><td><code>/cs/login</code> ...</td><td>Trang xác thực (<code>noindex</code>), giữ ổn định cho OAuth callback và <code>robots.txt</code>.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>4. Quy tắc Slug Sản Phẩm &amp; Bảo vệ DB / API / Extension / AI Agents</h2>
+  <div class="card info">
+    <ul>
+      <li><strong>Slug sản phẩm công nghệ giữ nguyên tên quốc tế:</strong> Ví dụ <code>apple-iphone-18-pro-max?v=256gb</code>, <code>samsung-galaxy-s26-ultra</code>. Người dùng Việt, Anh và Séc đều tìm theo đúng mã máy quốc tế; giữ nguyên giúp tránh trùng lặp và dễ chia sẻ.</li>
+      <li><strong>Slug địa điểm &amp; dịch vụ Việt Nam:</strong> Tiếp tục dùng slug tiếng Việt không dấu chuẩn hóa (như hiện tại cho quán ăn, nha khoa, ngân hàng, dự án bất động sản).</li>
+      <li><strong>Tuyệt đối KHÔNG đổi mã danh mục trong Database, API công khai, MCP và Extension:</strong>
+        <ul>
+          <li>Supabase DB (<code>rate.master_products</code>, <code>category_slug</code>), Public API (<code>/api/v1/rate/*</code>), MCP (<code>/.well-known/mcp.json</code>, <code>/api/mcp</code>) và Chrome Extension vẫn dùng bộ mã chuẩn tiếng Anh (<code>smartphones</code>, <code>air-conditioners</code>...).</li>
+          <li>Việc ánh xạ sang <code>/dien-thoai</code>, <code>/en/smartphones</code>, <code>/cs/telefony</code> diễn ra hoàn toàn ở tầng routing web (1 bảng ánh xạ duy nhất làm nguồn chân lý). Nhờ vậy <strong>0 rủi ro gãy dữ liệu, 0 cần chạy migration DB</strong>.</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+
+  <h2>5. Tác động kỹ thuật, SEO &amp; Rủi ro cần kiểm soát</h2>
+  <div class="card warn">
+    <h3>Các thành phần hệ thống cần cập nhật đồng bộ</h3>
+    <ul>
+      <li><strong>Routing (<code>apps/web/src/lib/navigation.ts</code> &amp; <code>proxy.ts</code>):</strong> Chuyển <code>localePrefix: 'as-needed'</code> và khai báo bảng <code>pathnames</code> cho 38 danh mục + 10 trang chức năng/tĩnh. Kiểm soát <code>localeDetection</code> để không tự redirect Googlebot theo <code>Accept-Language</code> (cập nhật test kiến trúc <code>core-rate-architecture-01</code>).</li>
+      <li><strong>Redirect 301 &amp; Dotted-slug Rewrite (<code>apps/web/next.config.mjs</code> &amp; <code>proxy.ts</code>):</strong>
+        <ul>
+          <li>Tạo quy tắc <code>301</code> cho mọi đường dẫn tiếng Anh không tiền tố cũ (<code>/smartphones/:path*</code> -&gt; <code>/dien-thoai/:path*</code>) để chuyển toàn bộ sức mạnh SEO cũ sang URL mới.</li>
+          <li>Cập nhật danh sách slug danh mục trong regex dotted-slug (cho các slug có dấu chấm như <code>nokia-8.1</code>, <code>anker.vn</code>) để hoạt động ở cả 3 bộ slug <code>vi</code>, <code>en</code>, <code>cs</code>.</li>
+        </ul>
+      </li>
+      <li><strong>Canonical, <code>hreflang</code> &amp; Sitemap (<code>seo.ts</code>, <code>sitemap.ts</code>):</strong>
+        <ul>
+          <li>Mỗi trang xuất đúng <code>canonical</code> của chính ngôn ngữ đó (không trỏ nhầm bản <code>en</code>/<code>cs</code> về bản <code>vi</code>).</li>
+          <li>Xuất đủ 4 thẻ <code>hreflang</code> đối xứng: <code>vi</code> (<code>rate.vn/dien-thoai/...</code>), <code>en</code> (<code>rate.vn/en/smartphones/...</code>), <code>cs</code> (<code>rate.vn/cs/telefony/...</code>) và <code>x-default</code> (trỏ về <code>vi</code>).</li>
+          <li><code>sitemap.ts</code> xuất <code>alternates.languages</code> chuẩn XML cho từng URL.</li>
+        </ul>
+      </li>
+      <li><strong><code>robots.txt</code>, JSON-LD, Markdown &amp; AI Agents:</strong>
+        <ul>
+          <li>Bổ sung <code>Disallow</code> cho các biến thể <code>/en/login</code>, <code>/cs/login</code>, <code>/canh-gia</code>, <code>/en/watchlist</code>, <code>/cs/sledovani</code> trong <code>robots.ts</code>.</li>
+          <li>JSON-LD cập nhật đúng <code>url</code>, <code>BreadcrumbList</code> và <code>inLanguage</code> theo từng ngôn ngữ.</li>
+          <li>Content negotiation Markdown (<code>Accept: text/markdown</code>) và <code>llms.txt</code> / <code>llms-full.txt</code> hiểu được cả slug <code>vi</code>, <code>en</code>, <code>cs</code>.</li>
+        </ul>
+      </li>
+      <li><strong>Chi phí vận hành &amp; Giai đoạn chuyển tiếp SEO:</strong>
+        <ul>
+          <li>Số trang ISR tăng gấp 3 lần khi crawler quét cả <code>vi</code>, <code>en</code>, <code>cs</code> (trong ngưỡng chịu tải an toàn của Vercel, vì mỗi ngôn ngữ hiện đã có cache ISR riêng).</li>
+          <li>Sau khi bật 301, Google thường cần 1 đến 3 tuần để cập nhật lại toàn bộ URL mới trong chỉ mục; cần theo dõi Google Search Console để đảm bảo 0 lỗi 404 hay chuỗi redirect 2 bước.</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+
+  <h2>6. Lộ trình triển khai 3 pha &amp; 3 điểm nhờ JOY xác nhận</h2>
+  <div class="card">
+    <ol>
+      <li><strong>Pha 1 - Tầng Định tuyến &amp; Redirect 301 (Nền tảng):</strong> Tạo bảng ánh xạ slug tập trung (1 nguồn chân lý), chuyển <code>localePrefix: 'as-needed'</code> + <code>pathnames</code>, cấu hình 301 redirect cho toàn bộ URL cũ, cập nhật <code>LocaleSwitcher</code>, <code>proxy.ts</code>, dotted-slug rewrites và bộ test unit/kiến trúc.</li>
+      <li><strong>Pha 2 - SEO, Sitemap, Schema &amp; AI Discovery:</strong> Cập nhật <code>canonical</code>, <code>hreflang</code> 4 chiều, <code>og:url</code>, <code>sitemap.ts</code>, <code>robots.ts</code>, JSON-LD <code>BreadcrumbList</code>/<code>inLanguage</code>, <code>opensearch.xml</code>, Markdown content negotiation và <code>llms.txt</code>.</li>
+      <li><strong>Pha 3 - Kiểm thử toàn diện &amp; Phát hành:</strong> Cập nhật bộ kiểm thử E2E Playwright (810+ test), kiểm thử link nội bộ giữ nguyên ngôn ngữ, kiểm tra không có vòng lặp redirect hay chuỗi 301 kép, phát hành lên <code>rate.vn</code> và kiểm chứng trực tiếp bằng HTTP curl + Google Search Console.</li>
+    </ol>
+  </div>
+
+  <div class="q">
+    <strong>Điểm chốt 1 - Bảng 38 slug tiếng Việt:</strong> JOY xem bảng ở Mục 2 &amp; Mục 3 đã ưng hết chưa, hay muốn đổi từ nào? (Đặc biệt 2 mục hay cân nhắc: <code>/may-lanh</code> hay <code>/dieu-hoa</code>; <code>/laptop</code> hay <code>/may-tinh-xach-tay</code>).
+  </div>
+  <div class="q">
+    <strong>Điểm chốt 2 - Phạm vi triển khai ngôn ngữ:</strong> Triển khai đồng thời cả 3 ngôn ngữ <code>vi</code> + <code>en</code> + <code>cs</code> ngay một lượt, hay mở <code>vi</code> + <code>en</code> trước rồi bật <code>cs</code> sau?
+  </div>
+  <div class="q">
+    <strong>Điểm chốt 3 - Người dùng cũ đã chọn cookie <code>en</code>/<code>cs</code>:</strong> Khi người dùng cũ (đã có cookie <code>NEXT_LOCALE=en</code>) mở link gốc không tiền tố (ví dụ <code>rate.vn/dien-thoai</code>):
+    <br />- <strong>B1 (Khuyên dùng):</strong> Tự chuyển <code>307</code> sang <code>/en/smartphones</code> nếu có cookie (Googlebot không có cookie nên không bị ảnh hưởng).
+    <br />- <strong>B2:</strong> Không tự chuyển, URL gốc luôn hiện tiếng Việt và người dùng bấm nút chọn ngôn ngữ một lần để sang <code>/en/...</code>.
+  </div>
+
+</div>
+</body>
+</html>
