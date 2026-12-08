@@ -2333,7 +2333,7 @@ export default function LeaderboardExplorer({
             panels); the pressed one is exposed, not only its colour
             (DOS/Rate#1067). */}
         <div
-          className="mb-[24px] flex flex-wrap gap-[8px]"
+          className="mb-[16px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]"
           role="group"
           aria-label={t('categoryTabsAria')}
         >
@@ -2354,12 +2354,15 @@ export default function LeaderboardExplorer({
                   type="button"
                   variant={isSelected ? 'primary' : 'outline'}
                   size="sm"
-                  wrap
                   aria-pressed={isSelected}
                   onClick={() => handleSelectCategory(tab.slug)}
                   onPointerEnter={() => loadCategory(tab.slug)}
                   onFocus={() => loadCategory(tab.slug)}
-                  className={isSelected ? 'shadow-xs' : undefined}
+                  className={
+                    isSelected
+                      ? 'shrink-0 whitespace-nowrap shadow-xs'
+                      : 'shrink-0 whitespace-nowrap'
+                  }
                 >
                   <tab.icon aria-hidden="true" />
                   <span>{tab.label}</span>
@@ -2428,7 +2431,7 @@ export default function LeaderboardExplorer({
                   type="button"
                   variant={
                     isSelected && !hasActivePersonaWeights
-                      ? 'secondary'
+                      ? 'primary'
                       : 'outline'
                   }
                   size="sm"
@@ -2487,7 +2490,7 @@ export default function LeaderboardExplorer({
             className={
               activeEntityFlags.isNonRetail
                 ? 'lg:col-span-9'
-                : 'md:col-span-2 lg:col-span-5'
+                : 'md:col-span-2 lg:col-span-4'
             }
           >
             <div className="relative flex items-center">
@@ -2507,7 +2510,7 @@ export default function LeaderboardExplorer({
           </div>
 
           {!activeEntityFlags.isNonRetail && (
-            <div className="lg:col-span-4">
+            <div className="lg:col-span-5">
               <div
                 className="flex flex-wrap gap-[4px]"
                 role="group"
@@ -2526,9 +2529,9 @@ export default function LeaderboardExplorer({
                     type="button"
                     variant={priceSegment === seg.id ? 'primary' : 'outline'}
                     size="sm"
-                    wrap
                     aria-pressed={priceSegment === seg.id}
                     onClick={() => setPriceSegment(seg.id)}
+                    className="whitespace-nowrap px-2.5"
                   >
                     {seg.label}
                   </Button>
@@ -2546,7 +2549,7 @@ export default function LeaderboardExplorer({
               <select
                 value={selectedBrand}
                 onChange={(e) => setSelectedBrand(e.target.value)}
-                className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
+                className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
                 aria-label={t('brandFilterAria')}
               >
                 <option value="all">{copy.allBrands}</option>
@@ -3025,7 +3028,7 @@ export default function LeaderboardExplorer({
 
                     <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px] text-right">
                       <Button
-                        variant="secondary"
+                        variant="outline"
                         size="sm"
                         wrap
                         asChild
@@ -3131,7 +3134,7 @@ export default function LeaderboardExplorer({
                         </Badge>
                         {entry.ignoredCount > 0 && (
                           <Badge
-                            variant="danger"
+                            variant="secondary"
                             className="max-w-full whitespace-normal"
                           >
                             <BsShieldCheck aria-hidden="true" />
@@ -3160,7 +3163,10 @@ export default function LeaderboardExplorer({
 
                       <div className="flex flex-wrap gap-[4px]">
                         {keySpecs.chip && (
-                          <span className="rate-spec-pill">
+                          <span
+                            className="rate-spec-pill max-w-[260px] truncate"
+                            title={keySpecs.chip}
+                          >
                             <SpecText text={keySpecs.chip} locale={locale} />
                           </span>
                         )}
@@ -3171,7 +3177,10 @@ export default function LeaderboardExplorer({
                           </span>
                         )}
                         {keySpecs.battery && (
-                          <span className="rate-spec-pill rate-tabular">
+                          <span
+                            className="rate-spec-pill rate-tabular max-w-[260px] truncate"
+                            title={keySpecs.battery}
+                          >
                             <SpecText text={keySpecs.battery} locale={locale} />
                           </span>
                         )}
@@ -3182,8 +3191,18 @@ export default function LeaderboardExplorer({
 
                 {/* 5-Criteria JReviews Breakdown */}
                 <div className="md:col-span-7 lg:col-span-4">
-                  <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]">
-                    <div className="mb-[8px] flex flex-wrap items-center gap-[8px]">
+                  <div
+                    className={
+                      shownCriteria.length > 0
+                        ? 'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
+                        : 'px-[0px] py-[0px]'
+                    }
+                  >
+                    <div
+                      className={`${
+                        shownCriteria.length > 0 ? 'mb-[8px]' : 'mb-[0px]'
+                      } flex flex-wrap items-center gap-[8px]`}
+                    >
                       {hasActivePersonaWeights && (
                         <span
                           className="text-[13px] font-semibold text-fg-secondary"
@@ -3204,44 +3223,46 @@ export default function LeaderboardExplorer({
                         emptyLabel={t('expertUnrated')}
                       />
                     </div>
-                    <div className="grid grid-cols-1 gap-[4px] text-[13px] sm:grid-cols-2">
-                      {activeCategoryCriteria
-                        .filter((criterion) =>
-                          shownCriteria.includes(criterion.key)
-                        )
-                        .map((criterion) => {
-                          const val =
-                            entry.categoryCriteria[criterion.key] ?? null;
-                          const label = getRatingCriterionLabel(
-                            criterion,
-                            locale
-                          );
-                          const isActiveCrit =
-                            activeCriterion === criterion.key;
-                          return (
-                            <div
-                              key={criterion.key}
-                              className="flex flex-wrap items-center justify-between gap-[4px] pr-[8px]"
-                            >
-                              <span
-                                className={
-                                  isActiveCrit
-                                    ? 'text-[0.8125rem] font-semibold text-ink-danger'
-                                    : 'text-[0.8125rem] text-fg-secondary'
-                                }
+                    {shownCriteria.length > 0 && (
+                      <div className="grid grid-cols-1 gap-[4px] text-[13px] sm:grid-cols-2">
+                        {activeCategoryCriteria
+                          .filter((criterion) =>
+                            shownCriteria.includes(criterion.key)
+                          )
+                          .map((criterion) => {
+                            const val =
+                              entry.categoryCriteria[criterion.key] ?? null;
+                            const label = getRatingCriterionLabel(
+                              criterion,
+                              locale
+                            );
+                            const isActiveCrit =
+                              activeCriterion === criterion.key;
+                            return (
+                              <div
+                                key={criterion.key}
+                                className="flex flex-wrap items-center justify-between gap-[4px] pr-[8px]"
                               >
-                                {label}:
-                              </span>
-                              <StarRating
-                                value={val}
-                                digits={2}
-                                size="sm"
-                                emptyLabel={t('criterionNoData')}
-                              />
-                            </div>
-                          );
-                        })}
-                    </div>
+                                <span
+                                  className={
+                                    isActiveCrit
+                                      ? 'text-[0.8125rem] font-semibold text-ink-danger'
+                                      : 'text-[0.8125rem] text-fg-secondary'
+                                  }
+                                >
+                                  {label}:
+                                </span>
+                                <StarRating
+                                  value={val}
+                                  digits={2}
+                                  size="sm"
+                                  emptyLabel={t('criterionNoData')}
+                                />
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
                   </div>
                 </div>
 

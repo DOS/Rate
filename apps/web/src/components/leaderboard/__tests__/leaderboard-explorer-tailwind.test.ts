@@ -583,6 +583,70 @@ async function main() {
     );
   }
 
+  // 4. UI polish assertions (DOS/Rate#3398): compact 1-row category rail,
+  //    primary active criterion, single-row desktop filter bar + seamless select,
+  //    dark-mode-native 1v1 CTA, neutral spam badge, truncated spec pills,
+  //    and unboxed center score block when no criteria are shown.
+  for (const expectedPolish of [
+    'mb-[16px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]',
+    'shrink-0 whitespace-nowrap shadow-xs',
+    'md:col-span-2 lg:col-span-4',
+    'lg:col-span-5',
+    'whitespace-nowrap px-2.5',
+    'min-h-[44px] w-full min-w-0 border-0 bg-surface',
+    'rate-spec-pill max-w-[260px] truncate',
+    'rate-spec-pill rate-tabular max-w-[260px] truncate',
+  ]) {
+    assert.ok(
+      explorerSrc.includes(expectedPolish),
+      `LeaderboardExplorer.tsx must include #3398 polish class/pattern: ${expectedPolish}`
+    );
+  }
+
+  const viHtmlWithCriteria = renderExplorer('vi', {
+    products: retailProducts,
+    categoryCounts,
+    locale: 'vi',
+    initialCategory: 'smartphones',
+  });
+  assert.ok(
+    viHtmlWithCriteria.includes('title="A18 Pro"') &&
+      viHtmlWithCriteria.includes('title="4685mAh"'),
+    'Truncated chip and battery spec pills must carry full text in title attribute'
+  );
+  assert.ok(
+    viHtmlWithCriteria.includes(
+      'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
+    ),
+    'Rows with criteria must render the elevated bordered criteria box'
+  );
+
+  const noCriteriaProducts: ItemCatalogRow[] = retailProducts.map((p) => ({
+    ...p,
+    criteria_scores: {},
+    expert_criteria_scores: {},
+  })) as unknown as ItemCatalogRow[];
+  const viHtmlNoCriteria = renderExplorer('vi', {
+    products: noCriteriaProducts,
+    categoryCounts,
+    locale: 'vi',
+    initialCategory: 'smartphones',
+  });
+  assert.ok(
+    viHtmlNoCriteria.includes('class="px-[0px] py-[0px]"') &&
+      viHtmlNoCriteria.includes(
+        'mb-[0px] flex flex-wrap items-center gap-[8px]'
+      ),
+    'Rows without criteria must render the unboxed center score stack'
+  );
+  assert.equal(
+    viHtmlNoCriteria.includes(
+      'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
+    ),
+    false,
+    'Rows without criteria must omit the nested elevated criteria box'
+  );
+
   console.warn('  ✅ LeaderboardExplorer Tailwind CSS v4 suite passed');
 }
 
