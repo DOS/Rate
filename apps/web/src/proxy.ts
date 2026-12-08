@@ -336,7 +336,7 @@ async function refreshSupabaseSession(
 }
 
 const API_DISCOVERY_LINK_HEADER =
-  '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+  '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
 export function appendVaryHeader(
   response: Pick<NextResponse, 'headers'>,

@@ -601,7 +601,7 @@ async function main() {
   }
 
   const expectedLinkHeader =
-    '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+    '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
   // DOS/Rate#2688, #2703: Accept: text/markdown negotiates clean Markdown rewrites on
   // negotiable public paths, while browsers / HTML / RSC / prefetch keep HTML
