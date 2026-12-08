@@ -20,7 +20,7 @@ import {
 } from '@/lib/client-guards';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
-import { BsFunnel, BsStarFill, BsXLg } from 'react-icons/bs';
+import { BsChevronDown, BsFunnel, BsStarFill, BsXLg } from 'react-icons/bs';
 import { usePathname, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import RangeSlider from './range-slider';
@@ -643,6 +643,9 @@ export default function ListSidebarOne({
     sanitizeSidebarTelecomProviderTypeFacets(telecomProviderTypeFacets);
   const safeCategorySlug =
     sanitizeInlineText(categorySlug, 64) || 'smartphones';
+  const activeCategory = safeCategories.find(
+    (cat) => cat.slug === safeCategorySlug
+  );
 
   const baseSchema = getCategoryFilterSchema(
     safeCategorySlug,
@@ -1170,41 +1173,62 @@ export default function ListSidebarOne({
                 </div>
               </div>
 
-              {/* 3. Directory Categories Switcher (if multiple categories in Directory) */}
+              {/* 3. Directory Categories Switcher (collapsed disclosure so filters stay above the fold) */}
               {safeCategories.length > 0 && (
                 <div>
                   <h3 className={styles.h3}>{t('sidebar.categoryHeader')}</h3>
-                  <div className={styles.chips}>
-                    {safeCategories.map((cat) => (
-                      <FilterChip
-                        key={cat.id}
-                        type="radio"
-                        name="categorySwitcher"
-                        id={`cat-${cat.slug}`}
-                        checked={cat.slug === safeCategorySlug}
-                        onChange={() => {
-                          const href = isCanonicalCategorySlug(cat.slug)
-                            ? `/${cat.slug}`
-                            : `/smartphones?category=${encodeURIComponent(cat.slug)}`;
-                          // Outside the transition: inside it the bar's
-                          // update would wait for the navigation and never show.
-                          try {
-                            startNavigationProgress(href);
-                          } catch {
-                            // Ignore progress bar errors.
-                          }
-                          startTransition(() => {
-                            try {
-                              router.push(href);
-                            } catch {
-                              // Ignore router push errors.
-                            }
-                          });
-                        }}
-                        label={categoryLabel(cat)}
+                  <details
+                    className={styles.categoryDisclosure}
+                    data-testid="sidebar-category-disclosure"
+                  >
+                    <summary className={styles.categorySummary}>
+                      <span className={styles.categorySummaryMain}>
+                        <span className={styles.categorySummaryLabel}>
+                          {activeCategory
+                            ? categoryLabel(activeCategory)
+                            : t('sidebar.categoryHeader')}
+                        </span>
+                        <span className={styles.categoryCount}>
+                          {formatNumber(safeCategories.length, locale)}
+                        </span>
+                      </span>
+                      <BsChevronDown
+                        className={styles.categoryChevron}
+                        aria-hidden="true"
                       />
-                    ))}
-                  </div>
+                    </summary>
+                    <div className={styles.categoryGrid}>
+                      {safeCategories.map((cat) => (
+                        <FilterChip
+                          key={cat.id}
+                          type="radio"
+                          name="categorySwitcher"
+                          id={`cat-${cat.slug}`}
+                          checked={cat.slug === safeCategorySlug}
+                          onChange={() => {
+                            const href = isCanonicalCategorySlug(cat.slug)
+                              ? `/${cat.slug}`
+                              : `/smartphones?category=${encodeURIComponent(cat.slug)}`;
+                            // Outside the transition: inside it the bar's
+                            // update would wait for the navigation and never show.
+                            try {
+                              startNavigationProgress(href);
+                            } catch {
+                              // Ignore progress bar errors.
+                            }
+                            startTransition(() => {
+                              try {
+                                router.push(href);
+                              } catch {
+                                // Ignore router push errors.
+                              }
+                            });
+                          }}
+                          label={categoryLabel(cat)}
+                        />
+                      ))}
+                    </div>
+                  </details>
                 </div>
               )}
 

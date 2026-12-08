@@ -175,8 +175,8 @@ function main() {
     );
     assert.match(
       data,
-      /data-testid="review-summary-buyer"[\s\S]*?data-testid="review-summary-expert"/,
-      `${loc}: buyer and expert are two rows inside the card`
+      /data-testid="review-summary-expert"[\s\S]*?data-testid="review-summary-buyer"/,
+      `${loc}: expert and buyer are two columns inside the ReHub dual grid`
     );
     // The expert 0-10 score 6.2 is 3.1 stars, never "6.2" or "6.2/10".
     const expertStars = comma ? '3,1' : '3.1';

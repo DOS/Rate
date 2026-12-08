@@ -1017,14 +1017,14 @@ function main() {
       new RegExp(`data-testid="review-criterion-badge-${forbidden}"`)
     );
   }
-  // sound average = (4.5 + 3.5) / 2 = 4,0/5; anc average = (4 + 5) / 2 = 4,5/5.
+  // sound average = (4.5 + 3.5) / 2 = 4,0; anc average = (4 + 5) / 2 = 4,5.
   assert.match(
     csEarbudsHtml,
-    /data-criterion-card="sound"[\s\S]*?Kvalita zvuku[\s\S]*?4,0\/5/
+    /data-criterion-card="sound"[\s\S]*?Kvalita zvuku[\s\S]*?data-rating="4,0"/
   );
   assert.match(
     csEarbudsHtml,
-    /data-criterion-card="anc"[\s\S]*?Potlačení hluku[\s\S]*?4,5\/5/
+    /data-criterion-card="anc"[\s\S]*?Potlačení hluku[\s\S]*?data-rating="4,5"/
   );
   assert.match(
     csEarbudsHtml,
@@ -1074,11 +1074,11 @@ function main() {
   });
   assert.match(
     csWatchHtml,
-    /data-criterion-card="health"[\s\S]*?Sledování zdraví[\s\S]*?4,5\/5/
+    /data-criterion-card="health"[\s\S]*?Sledování zdraví[\s\S]*?data-rating="4,5"/
   );
   assert.match(
     csWatchHtml,
-    /data-criterion-card="display"[\s\S]*?Displej[\s\S]*?4,5\/5/
+    /data-criterion-card="display"[\s\S]*?Displej[\s\S]*?data-rating="4,5"/
   );
   assert.doesNotMatch(csWatchHtml, /data-criterion-card="camera"/);
   assert.doesNotMatch(csWatchHtml, /Fotoaparát/);
@@ -1151,10 +1151,10 @@ function main() {
       }),
     ],
   });
-  // display average must be (4.5 + 3.5) / 2 = 4,0/5 (never counting screen=1.5).
+  // display average must be (4.5 + 3.5) / 2 = 4,0 (never counting screen=1.5).
   assert.match(
     csPhoneMixedHtml,
-    /data-criterion-card="display"[\s\S]*?Displej[\s\S]*?4,0\/5/
+    /data-criterion-card="display"[\s\S]*?Displej[\s\S]*?data-rating="4,0"/
   );
   assert.equal(
     [
@@ -1294,9 +1294,10 @@ function main() {
       false,
       `${loc}: replaces legacy .rate-score-badge-expert pill with shadcn secondary Badge`
     );
-    assert.ok(
-      emptyExpertZeroAuthHtml.includes(dict.expertPendingShort),
-      `${loc}: renders one short pending label on the expert row`
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes('data-testid="review-summary-expert"'),
+      false,
+      `${loc}: omits expert column when no expert score or citations exist (#3428)`
     );
     const userScoreZeroMatch = emptyExpertZeroAuthHtml.match(
       /data-testid="jreviews-user-score"[\s\S]*?<\/div>/

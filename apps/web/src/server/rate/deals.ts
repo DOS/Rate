@@ -166,6 +166,14 @@ export interface DealRadarSupabaseClient {
 export interface DealRadarDeps {
   readonly getMasterProducts?: (params?: {
     categorySlug?: CanonicalCategorySlug;
+    minPrice?: number;
+    sort?:
+      | 'default'
+      | 'price_asc'
+      | 'price_desc'
+      | 'rating_desc'
+      | 'merchants_desc'
+      | 'newest';
     limit?: number;
   }) => Promise<MasterProduct[]>;
   readonly getMasterProductOffersBatch?: (
@@ -1602,6 +1610,8 @@ async function fetchMasterProductsFromClient(
   if (rpcMethod) {
     const rawRpc = await rpcMethod('search_master_products', {
       p_category_id: categoryId,
+      p_min_price: 1,
+      p_sort: 'merchants_desc',
       p_limit: limit,
     });
     const { data, error, hasError } = readDbResponse(rawRpc);
@@ -1634,6 +1644,8 @@ async function fetchMasterProductsFromClient(
     ...(categoryId
       ? [{ method: 'eq', args: ['category_id', categoryId] }]
       : []),
+    { method: 'gte', args: ['min_price', 1] },
+    { method: 'order', args: ['merchant_count', { ascending: false }] },
     { method: 'limit', args: [limit] },
   ];
   const { data, error, hasError } = await runBuilderChain(
@@ -1892,6 +1904,8 @@ async function loadCrossPlatformDealRadarData(
   const rawMasters = resolvedDeps?.customGetMasterProducts
     ? await resolvedDeps.customGetMasterProducts({
         categorySlug: cat === 'all' ? undefined : cat,
+        minPrice: 1,
+        sort: 'merchants_desc',
         limit: Math.max(36, lim * 2),
       })
     : client
@@ -1903,6 +1917,8 @@ async function loadCrossPlatformDealRadarData(
         )
       : await getMasterProducts({
           categorySlug: cat === 'all' ? undefined : cat,
+          minPrice: 1,
+          sort: 'merchants_desc',
           limit: Math.max(36, lim * 2),
         });
 
@@ -1975,7 +1991,8 @@ const _getCrossPlatformDealRadarByKey = cache(
         // v4: suppress inflated strikethroughs on genuineDeals and preserve composite IDs (DOS/Rate#1702).
         // v5: emit canonical Item URLs for productHref (DOS/Rate#2040).
         // v6: include localized displayNames for appliances (DOS/Rate#2060).
-        'rate-cross-platform-deal-radar-v6',
+        // v7: filter priced retail masters sorted by merchant_count so non-retail places cannot crowd out category=all radar (DOS/Rate#3433).
+        'rate-cross-platform-deal-radar-v7',
         categorySlug,
         platformFilter,
         String(limit),

@@ -365,16 +365,17 @@ async function main() {
       retailHtml.includes(`>${watchlistMsgs.btnWatch}<`),
       `${locale}: retail product renders PriceWatchButton`
     );
-    assert.ok(
+    assert.equal(
       retailHtml.includes(`>${watchlistMsgs.quickToggleBtnUnwatched}<`),
-      `${locale}: retail product renders WatchlistQuickToggle via CompareQuickToggle`
+      false,
+      `${locale}: retail product suppresses duplicate WatchlistQuickToggle when PriceWatchButton is shown`
     );
     assert.ok(
       retailHtml.includes(`>${compareMsgs.quickToggleAddBtn}<`),
       `${locale}: retail product renders CompareQuickToggle`
     );
 
-    // 3b. Priced Place: shows verdict card, WatchlistQuickToggle, and PriceWatchButton
+    // 3b. Priced Place: shows verdict card and PriceWatchButton (no duplicate WatchlistQuickToggle)
     const pricedPlaceHtml = renderInspect({
       query: 'nha-hang-priced',
       matchedType: 'master_product',
@@ -423,9 +424,10 @@ async function main() {
       pricedPlaceHtml.includes(`>${watchlistMsgs.btnWatch}<`),
       `${locale}: priced Place renders PriceWatchButton`
     );
-    assert.ok(
+    assert.equal(
       pricedPlaceHtml.includes(`>${watchlistMsgs.quickToggleBtnUnwatched}<`),
-      `${locale}: priced Place renders WatchlistQuickToggle`
+      false,
+      `${locale}: priced Place suppresses duplicate WatchlistQuickToggle when PriceWatchButton is shown`
     );
 
     // 3c. Unpriced Place: hides verdict card and PriceWatchButton, keeps 5-star ratings

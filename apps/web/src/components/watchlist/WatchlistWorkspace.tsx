@@ -1749,6 +1749,20 @@ export default function WatchlistWorkspace({
     URL.revokeObjectURL(url);
   };
 
+  const prioritizeComboOptimizer = (initialComboSlugs?.length ?? 0) >= 2;
+  const comboOptimizerSection = (
+    <WatchlistComboOptimizer
+      watchedItems={syncableItems.filter((item) =>
+        isComboEligibleWatchlistItem(item, productBySlug.get(item.slug))
+      )}
+      catalogProducts={catalogProducts.filter(isComboEligibleCatalogProduct)}
+      locale={locale || 'vi'}
+      initialSelectedSlugs={initialComboSlugs}
+      initialOptions={initialComboOptions}
+      initialResult={initialComboResult}
+    />
+  );
+
   return (
     <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
       {/* Header Banner (DESIGN.md v3.0 Dark Obsidian Command Header) */}
@@ -1763,7 +1777,7 @@ export default function WatchlistWorkspace({
               {t('heroSubtitle')}
             </p>
           </div>
-          <div className="flex flex-wrap gap-[8px]">
+          <div className="flex shrink-0 flex-wrap gap-[8px] lg:justify-end">
             {items.length > 0 && (
               <>
                 <Button
@@ -1985,7 +1999,7 @@ export default function WatchlistWorkspace({
         {/* Summary KPI Strip */}
         <div className="mt-[16px] grid grid-cols-1 gap-[16px] border-t-[1px] border-solid border-border-strong/50 pt-[16px] sm:grid-cols-3">
           <div>
-            <div className="rounded-[10px] bg-fg-primary/10 p-[16px]">
+            <div className="flex h-full flex-col justify-between gap-[4px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
               <div className="text-[13px] text-fg-secondary">
                 {t('statWatchingLabel')}
               </div>
@@ -1995,7 +2009,7 @@ export default function WatchlistWorkspace({
             </div>
           </div>
           <div>
-            <div className="rounded-[10px] bg-fg-primary/10 p-[16px]">
+            <div className="flex h-full flex-col justify-between gap-[4px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
               <div className="text-[13px] text-fg-secondary">
                 {t('statReachedLabel')}
               </div>
@@ -2005,11 +2019,11 @@ export default function WatchlistWorkspace({
             </div>
           </div>
           <div>
-            <div className="rounded-[10px] bg-fg-primary/10 p-[16px]">
+            <div className="flex h-full flex-col justify-between gap-[4px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
               <div className="text-[13px] text-fg-secondary">
                 {t('statAntiFakeLabel')}
               </div>
-              <div className="text-[22px] leading-tight font-bold text-ink-info">
+              <div className="text-[18px] leading-[1.3] font-bold text-ink-info sm:text-[20px]">
                 {t('statAntiFakeValue')}
               </div>
             </div>
@@ -2106,17 +2120,8 @@ export default function WatchlistWorkspace({
         </section>
       )}
 
-      {/* Multi-Store Combo Cart Optimizer (#1883) */}
-      <WatchlistComboOptimizer
-        watchedItems={syncableItems.filter((item) =>
-          isComboEligibleWatchlistItem(item, productBySlug.get(item.slug))
-        )}
-        catalogProducts={catalogProducts.filter(isComboEligibleCatalogProduct)}
-        locale={locale || 'vi'}
-        initialSelectedSlugs={initialComboSlugs}
-        initialOptions={initialComboOptions}
-        initialResult={initialComboResult}
-      />
+      {/* Prioritize shared combo URLs; otherwise render primary watchlist first */}
+      {prioritizeComboOptimizer && comboOptimizerSection}
 
       {/* Empty State with Quick Add Suggestions */}
       {items.length === 0 ? (
@@ -2222,7 +2227,7 @@ export default function WatchlistWorkspace({
           })()}
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
+        <div className="mb-[24px] grid grid-cols-1 gap-[24px] lg:grid-cols-2">
           {items.map((item, itemIndex) => {
             const live = productBySlug.get(item.slug);
             const dealInfo = liveDeals[item.slug];
@@ -2900,6 +2905,8 @@ export default function WatchlistWorkspace({
           })}
         </div>
       )}
+
+      {!prioritizeComboOptimizer && comboOptimizerSection}
     </div>
   );
 }

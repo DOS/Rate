@@ -412,22 +412,22 @@ function testSsrAcrossLocalesAndUrlInit() {
       `${locale}: styled links include data-slot="link"`
     );
     assert.ok(
-      defaultHtml.includes(
-        'flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]'
-      ),
-      `${locale}: category rail renders as compact 1-row horizontally scrollable strip`
+      defaultHtml.includes('data-testid="deals-category-group"'),
+      `${locale}: category chips render in clean wrapped group without horizontal scrollbar`
     );
     assert.ok(
-      defaultHtml.includes(
-        'min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9'
-      ),
-      `${locale}: category rail buttons stay single-line with 44px mobile touch target`
+      !defaultHtml.includes('[scrollbar-width:thin]'),
+      `${locale}: category chips must not render native horizontal scrollbar`
+    );
+    assert.ok(
+      defaultHtml.includes('data-testid="deals-export-menu"'),
+      `${locale}: export actions are collapsed inside a disclosure menu`
     );
     assert.ok(
       defaultHtml.includes(
         'rate-tabular mt-[4px] flex flex-wrap items-center gap-[8px] font-bold text-ink-danger'
       ),
-      `${locale}: deal card price row hosts price, savings badge, and cost-per-star inline`
+      `${locale}: deal card price row hosts price and savings badge inline`
     );
     assert.doesNotMatch(
       defaultHtml,
@@ -563,8 +563,8 @@ function testSourceContracts() {
     '<ExpertStarRating',
     'data-slot="link"',
     'min-h-[44px] sm:min-h-9',
-    'min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9',
-    'flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]',
+    'data-testid="deals-category-group"',
+    'data-testid="deals-export-menu"',
     'mt-[0px]! mb-[0px]!',
     'list-none!',
   ]) {

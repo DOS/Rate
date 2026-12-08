@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import {
+  getCachedLiveCoupons,
+  parseAccesstradeCouponsPayload,
+} from '../accesstrade-coupons';
+
+const NOW = new Date('2026-12-08T12:00:00Z');
+const AFF_ENV = {
+  shopeeAffiliateId: '17301930654',
+  accesstradePubId: '4765292249722849072',
+};
+
+async function runTests(): Promise<void> {
+  // 1. Parses active coupons, drops expired, deduplicates, and routes Shopee Direct vs Accesstrade
+  const parsed = parseAccesstradeCouponsPayload(
+    {
+      data: [
+        {
+          id: 'shopee-1',
+          domain: 'shopee.vn',
+          content: 'Giam 10% toi da 250K',
+          link: 'https://shopee.vn/search?promotionId=123',
+          aff_link:
+            'https://go.isclix.com/deep_link/4765292249722849072?url=https%3A%2F%2Fshopee.vn',
+          end_time: '2026-12-31',
+          coupons: [
+            { coupon_code: 'ANHDOYV2Q', coupon_desc: 'Giam 10% don tu 2M' },
+            { coupon_code: 'anhdoyv2q', coupon_desc: 'Duplicate case' },
+          ],
+        },
+        {
+          id: 'tiki-1',
+          domain: 'tiki.vn',
+          content: 'Giam 15K',
+          link: 'https://tiki.vn/deal',
+          aff_link:
+            'https://go.isclix.com/deep_link/4765292249722849072?url=https%3A%2F%2Ftiki.vn%2Fdeal',
+          end_time: '2026-12-31',
+          coupons: [
+            { coupon_code: 'Z5QTDXO5EW', coupon_desc: 'Giam 15K don 350K' },
+          ],
+        },
+        {
+          id: 'expired-1',
+          domain: 'tiki.vn',
+          content: 'Expired',
+          link: 'https://tiki.vn/old',
+          aff_link: null,
+          end_time: '2026-11-01',
+          coupons: [{ coupon_code: 'EXPIRED99', coupon_desc: 'Old' }],
+        },
+        {
+          id: 'shopee-no-link',
+          domain: 'shopee.vn',
+          content: 'Missing clean link',
+          link: null,
+          aff_link:
+            'https://go.isclix.com/deep_link/4765292249722849072?url=https%3A%2F%2Fshopee.vn',
+          end_time: '2026-12-31',
+          coupons: [
+            {
+              coupon_code: 'SHOPEE_NO_LINK',
+              coupon_desc: 'Should not route to Accesstrade',
+            },
+          ],
+        },
+        {
+          id: 'unsafe-1',
+          domain: 'shopee.vn',
+          content: 'Bad url',
+          link: 'javascript:alert(1)',
+          aff_link: null,
+          end_time: '2026-12-31',
+          coupons: [{ coupon_code: 'BADURL', coupon_desc: 'Unsafe' }],
+        },
+      ],
+    },
+    { now: NOW, affiliateEnv: AFF_ENV }
+  );
+
+  assert.equal(parsed.length, 2);
+  const [first, second] = parsed;
+  assert.ok(first && second);
+
+  // Shopee coupon uses Tier 1 Shopee Direct Affiliate
+  assert.equal(first.storeName, 'Shopee');
+  assert.equal(first.code, 'ANHDOYV2Q');
+  assert.equal(first.expiresDateLabel, '31/12/2026');
+  assert.ok(
+    first.outboundUrl.startsWith('https://shopee.vn/universal-link?url=')
+  );
+  assert.ok(first.outboundUrl.includes('utm_source=an_17301930654'));
+
+  // Tiki coupon uses Tier 2 Accesstrade Deep Link
+  assert.equal(second.storeName, 'Tiki');
+  assert.equal(second.code, 'Z5QTDXO5EW');
+  assert.ok(
+    second.outboundUrl.startsWith(
+      'https://go.isclix.com/deep_link/4765292249722849072?url='
+    )
+  );
+
+  // 2. Fail-open when API key is missing
+  const emptyNoKey = await getCachedLiveCoupons({ apiKey: '' });
+  assert.deepEqual(emptyNoKey, []);
+
+  // 3. Fail-open when upstream returns HTTP 500
+  const emptyErr = await getCachedLiveCoupons({
+    apiKey: 'TestKey123',
+    fetchFn: async () => new Response('error', { status: 500 }),
+  });
+  assert.deepEqual(emptyErr, []);
+
+  console.log('✅ accesstrade-coupons unit tests passed');
+}
+
+runTests().catch((err: unknown) => {
+  console.error(err);
+  process.exitCode = 1;
+});

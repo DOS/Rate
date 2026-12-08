@@ -28,8 +28,14 @@ import { Card } from '@/components/ui/card';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
+import LiveCouponsSection from '@/components/deals/LiveCouponsSection';
+import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
-import { resolveRadarProductHref } from '@/lib/deal-radar';
+import {
+  resolveRadarProductHref,
+  type CrossPlatformDealRadarResponse,
+} from '@/lib/deal-radar';
+import type { CanonicalCategorySlug } from '@/lib/rate-domain';
 import {
   localizedDealProductName,
   withFormattedDisplayName,
@@ -82,15 +88,10 @@ export async function generateMetadata({
   };
 }
 
-export async function loadDealsCatalogProducts(
-  readProducts: typeof getCachedMasterProducts = getCachedMasterProducts,
+async function groupDealsRows(
+  rows: MasterProduct[],
   groupByItem: typeof groupCatalogRowsByItem = groupCatalogRowsByItem
 ): Promise<MasterProduct[]> {
-  const rows = await readProducts({
-    categorySlug: 'all',
-    limit: 100,
-    sort: 'rating_desc',
-  });
   // RATE_ITEM_MODEL on: one ranked deal card per Item (DOS/Rate#1155, #1808).
   const grouped = await groupByItem(rows).catch((): ItemCatalogRow[] => rows);
   if (grouped === rows) return rows;
@@ -114,31 +115,142 @@ export async function loadDealsCatalogProducts(
   });
 }
 
+export async function loadDealsCatalogProducts(
+  readProducts: typeof getCachedMasterProducts = getCachedMasterProducts,
+  groupByItem: typeof groupCatalogRowsByItem = groupCatalogRowsByItem
+): Promise<MasterProduct[]> {
+  const rows = await readProducts({
+    categorySlug: 'all',
+    limit: 100,
+    sort: 'rating_desc',
+  });
+  return groupDealsRows(rows, groupByItem);
+}
+
+function mergeUniqueProductsById(
+  primary: readonly MasterProduct[],
+  supplementary: readonly MasterProduct[]
+): MasterProduct[] {
+  const seenIds = new Set<string>();
+  const seenItemSlugs = new Set<string>();
+  const merged: MasterProduct[] = [];
+  for (const row of [...primary, ...supplementary]) {
+    const id = row.id ? String(row.id) : '';
+    const itemSlug =
+      typeof (row as ItemCatalogRow).item_slug === 'string'
+        ? String((row as ItemCatalogRow).item_slug)
+        : '';
+    if (id && seenIds.has(id)) continue;
+    if (itemSlug && seenItemSlugs.has(itemSlug)) continue;
+    if (id) seenIds.add(id);
+    if (itemSlug) seenItemSlugs.add(itemSlug);
+    merged.push(row);
+  }
+  return merged;
+}
+
+function mergeRadarById<T extends { id: string }>(
+  primary: readonly T[],
+  extra: readonly T[]
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of [...primary, ...extra]) {
+    if (!item?.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function mergeDealRadarResponses(
+  base: CrossPlatformDealRadarResponse | null,
+  categoryRadar: CrossPlatformDealRadarResponse | null
+): CrossPlatformDealRadarResponse | null {
+  if (!base) return categoryRadar;
+  if (!categoryRadar) return base;
+  return {
+    ...base,
+    genuineDeals: mergeRadarById(base.genuineDeals, categoryRadar.genuineDeals),
+    fakeSaleTraps: mergeRadarById(
+      base.fakeSaleTraps,
+      categoryRadar.fakeSaleTraps
+    ),
+    priceSpreadLeaders: mergeRadarById(
+      base.priceSpreadLeaders,
+      categoryRadar.priceSpreadLeaders
+    ),
+  };
+}
+
+async function loadSupplementaryDealsCatalog(
+  selectedCategory: CanonicalCategorySlug | 'all'
+): Promise<MasterProduct[]> {
+  const extraRequests: Array<Promise<MasterProduct[]>> = [
+    getCachedMasterProducts({
+      categorySlug: 'all',
+      limit: 100,
+      minPrice: 1,
+      sort: 'merchants_desc',
+    }).catch(() => []),
+  ];
+  if (selectedCategory !== 'all') {
+    extraRequests.push(
+      getCachedMasterProducts({
+        categorySlug: selectedCategory,
+        limit: 100,
+        minPrice: 1,
+        sort: 'merchants_desc',
+      }).catch(() => [])
+    );
+  }
+  const extraBatches = await Promise.all(extraRequests);
+  const rawExtra = mergeUniqueProductsById([], extraBatches.flat());
+  if (rawExtra.length === 0) return [];
+  return groupDealsRows(rawExtra);
+}
+
 export default async function DealsPage({ params, searchParams }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
+  const initialUrlState = parseDealsUrlParams(
+    searchParams ? await searchParams : undefined
+  );
   const [
     t,
     tNav,
-    initialUrlState,
-    products,
-    dealRadar,
+    primaryProducts,
+    supplementaryProducts,
+    baseDealRadar,
+    categoryDealRadar,
     populatedCategorySlugs,
+    liveCoupons,
   ] = await Promise.all([
     getTranslations({ locale: lang, namespace: 'deals' }),
     getTranslations({ locale: lang, namespace: 'rate.nav' }),
-    Promise.resolve(
-      parseDealsUrlParams(searchParams ? await searchParams : undefined)
-    ),
     loadDealsCatalogProducts(),
+    loadSupplementaryDealsCatalog(initialUrlState.cat),
     getCrossPlatformDealRadar({
       categorySlug: 'all',
       // Max page size so every ranked card gets its own Radar badge.
       limit: 50,
     }),
+    initialUrlState.cat !== 'all'
+      ? getCrossPlatformDealRadar({
+          categorySlug: initialUrlState.cat,
+          limit: 50,
+        }).catch(() => null)
+      : Promise.resolve(null),
     getCachedPopulatedCategorySlugs(),
+    getCachedLiveCoupons({ limit: 18 }),
   ]);
+
+  const products = mergeUniqueProductsById(
+    primaryProducts,
+    supplementaryProducts
+  );
+  const dealRadar = mergeDealRadarResponses(baseDealRadar, categoryDealRadar);
 
   const breadcrumbNode = buildBreadcrumbListNode([
     { name: tNav('home'), item: SITE_URL },
@@ -199,13 +311,13 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         <JsonLd data={dealsStructuredData} />
         <section className="bg-canvas py-[24px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <Card className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[20px] sm:p-[24px]">
+            <Card className="rate-scoreboard-dark rate-surface-dark mb-[20px] p-[16px] sm:p-[20px]">
               <div className="flex flex-wrap items-center justify-between gap-[16px]">
-                <div>
-                  <div className="rate-eyebrow mb-[8px]">
+                <div className="max-w-[740px]">
+                  <div className="rate-eyebrow mb-[6px]">
                     {t('pageEyebrow')}
                   </div>
-                  <h1 className="mt-[0px]! mb-[4px]! text-[24px]! leading-[1.25]! font-bold! text-fg-primary! sm:text-[28px]!">
+                  <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary! sm:text-[26px]!">
                     {t('pageTitle')}
                   </h1>
                   <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
@@ -213,6 +325,19 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-[8px]">
+                  {liveCoupons.length > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      wrap
+                      className="min-h-[44px] sm:min-h-9"
+                      asChild
+                    >
+                      <a href="#live-coupons">
+                        {t('couponsJumpBtn', { count: liveCoupons.length })}
+                      </a>
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -244,6 +369,8 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
               dealRadar={dealRadar}
               initialUrlState={initialUrlState}
             />
+
+            <LiveCouponsSection coupons={liveCoupons} />
           </div>
         </section>
         <CompareTrayBar />

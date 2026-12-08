@@ -5,7 +5,13 @@ import { expertScore10ToStars5 } from '@/lib/rating-display';
 export interface ExpertStarRatingProps {
   /** The expert / lab / criteria score as stored, 0-10. */
   readonly score10: number | null | undefined;
+  /** Review count, shown in parentheses. Omitted when null or undefined. */
+  readonly count?: number | null;
   readonly size?: 'sm' | 'md' | 'lg';
+  /** Render five boxed star tiles (default) or a single compact star tile. */
+  readonly variant?: 'five' | 'single';
+  /** Hide the visible text label behind sr-only when true. */
+  readonly compactLabel?: boolean;
   /** Text shown in the badge when there is no score; the badge is omitted without it. */
   readonly emptyLabel?: string;
   /** Tooltip that keeps the longer meaning (how the score is computed). */
@@ -52,7 +58,10 @@ function normalizeExpertSize(size: unknown): 'sm' | 'md' | 'lg' {
 
 export default function ExpertStarRating({
   score10,
+  count,
   size = 'sm',
+  variant,
+  compactLabel = false,
   emptyLabel,
   title,
   className,
@@ -82,10 +91,20 @@ export default function ExpertStarRating({
   }
   return (
     <span className={classes} title={safeTitle} data-testid={safeTestId}>
-      <span className="rate-expert-stars-label">
-        {sanitizeText(t('expertLabel'))}
-      </span>
-      <StarRating value={stars5} size={safeSize} />
+      {compactLabel ? (
+        <span className="sr-only">{sanitizeText(t('expertLabel'))}</span>
+      ) : (
+        <span className="rate-expert-stars-label">
+          {sanitizeText(t('expertLabel'))}
+        </span>
+      )}
+      <StarRating
+        value={stars5}
+        count={count}
+        size={safeSize}
+        variant={variant}
+        tone="expert"
+      />
     </span>
   );
 }
