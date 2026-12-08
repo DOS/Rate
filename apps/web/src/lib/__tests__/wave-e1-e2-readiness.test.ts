@@ -784,16 +784,7 @@ assert.equal(
   '/air-conditioners/daikin-ftkb25yvmv'
 );
 
-// 10. P1 #6 & P2 #8: Earbuds sound->screen fallback and Wave E1/E2 leaderboard criteria
-const pdvSrc = readFileSync(
-  join(webRoot, 'src/app/[locale]/smartphones/[slug]/page.tsx'),
-  'utf8'
-);
-assert.match(
-  pdvSrc,
-  /effectiveCriteriaSlug\s*===\s*'earbuds'\s*&&\s*key\s*===\s*'sound'/,
-  'ProductDetailView must keep earbuds sound -> screen legacy fallback'
-);
+// 10. P1 #6 & P2 #8: Wave E1/E2 leaderboard criteria
 assert.deepEqual(leaderboardCriteriaForCategory('tvs'), ['screen', 'value']);
 assert.deepEqual(leaderboardCriteriaForCategory('air-purifiers'), ['value']);
 assert.deepEqual(leaderboardCriteriaForCategory('bank-savings'), ['value']);

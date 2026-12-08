@@ -11,7 +11,8 @@ const DARK_SURFACES =
 const PAGES = [
   '/',
   '/smartphones',
-  '/smartphones/iphone-16-pro-max-256gb',
+  // Product detail pages use theme-aware surfaces (Mockup v5, DOS/Rate#3427)
+  // and are covered in light + dark modes by a11y.spec.ts and product-hero-ux.spec.ts.
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
   '/merchants',
   '/leaderboard',

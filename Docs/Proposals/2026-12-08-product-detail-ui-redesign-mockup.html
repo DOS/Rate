@@ -1,0 +1,2126 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Mockup v4 - Hệ Thống Trang Chi Tiết Đa Ngành Rate.vn</title>
+  <style>
+    :root {
+      --bg-canvas: #0f1113;
+      --bg-surface: #161a1f;
+      --bg-elevated: #1e232b;
+      --bg-studio: radial-gradient(circle at 50% 45%, #ffffff 0%, #eef2f6 100%);
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.17);
+      --fg-primary: #f8fafc;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #7c8aa0;
+      --brand: #ff2e29;
+      --brand-hover: #e02420;
+      --brand-soft: rgba(255, 46, 41, 0.14);
+      --user-green: #00b67a;
+      --user-text: #22c55e;
+      --user-soft: rgba(0, 182, 122, 0.14);
+      --expert-indigo: #6366f1;
+      --expert-text: #818cf8;
+      --expert-soft: rgba(99, 102, 241, 0.15);
+      --star-empty-bg: #2a313d;
+      --warn-amber: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.14);
+      --danger-red: #f43f5e;
+      --danger-soft: rgba(244, 63, 94, 0.14);
+      --hist-5: #00b67a;
+      --hist-4: #73cf11;
+      --hist-3: #facc15;
+      --hist-2: #fb923c;
+      --hist-1: #f87171;
+      --radius-card: 12px;
+      --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.22);
+    }
+
+    html[data-theme="light"] {
+      --bg-canvas: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f1f5f9;
+      --bg-studio: radial-gradient(circle at 50% 45%, #ffffff 0%, #f8fafc 100%);
+      --border-subtle: rgba(15, 23, 42, 0.1);
+      --border-strong: rgba(15, 23, 42, 0.2);
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #64748b;
+      --user-green: #00b67a;
+      --user-text: #15803d;
+      --user-soft: rgba(0, 182, 122, 0.12);
+      --expert-indigo: #4f46e5;
+      --expert-text: #4338ca;
+      --expert-soft: rgba(79, 70, 229, 0.11);
+      --star-empty-bg: #dcdce6;
+      --warn-amber: #b45309;
+      --warn-soft: rgba(180, 83, 9, 0.1);
+      --danger-red: #be123c;
+      --danger-soft: rgba(190, 18, 60, 0.1);
+      --hist-5: #00b67a;
+      --hist-4: #65a30d;
+      --hist-3: #ca8a04;
+      --hist-2: #ea580c;
+      --hist-1: #dc2626;
+      --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.06);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      line-height: 1.5;
+      font-size: 14px;
+    }
+
+    /* Sticky Mockup Control Bar */
+    .mockup-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(15, 17, 19, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border-strong);
+      padding: 9px 16px;
+    }
+    html[data-theme="light"] .mockup-bar { background: rgba(255, 255, 255, 0.95); }
+    .mockup-bar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mockup-brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; }
+    .mockup-badge {
+      background: var(--brand-soft);
+      color: var(--brand);
+      border: 1px solid rgba(255, 46, 41, 0.35);
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .mockup-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .ctrl-group {
+      display: inline-flex;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .ctrl-btn {
+      border: 0;
+      background: transparent;
+      color: var(--fg-secondary);
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .ctrl-btn:hover { color: var(--fg-primary); }
+    .ctrl-btn.is-active { background: var(--brand); color: #ffffff; }
+
+    /* Preview Shell */
+    .preview-shell {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 16px 16px 64px;
+      transition: max-width 0.25s ease;
+    }
+    .preview-shell.is-mobile {
+      max-width: 414px;
+      border-left: 1px solid var(--border-strong);
+      border-right: 1px solid var(--border-strong);
+      background: var(--bg-canvas);
+      box-shadow: 0 0 40px rgba(0, 0, 0, 0.45);
+      padding: 12px 12px 48px;
+    }
+
+    /* Simulated Navbar */
+    .fake-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      gap: 12px;
+    }
+    .fake-nav-logo { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; font-size: 18px; letter-spacing: -0.02em; }
+    .fake-nav-links { display: flex; gap: 18px; color: var(--fg-secondary); font-size: 13px; font-weight: 500; }
+    .preview-shell.is-mobile .fake-nav-links { display: none; }
+    .fake-nav-cta { background: var(--brand); color: #fff; border: 0; border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 700; }
+
+    .breadcrumb {
+      font-size: 12px;
+      color: var(--fg-secondary);
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .breadcrumb strong { color: var(--fg-primary); }
+
+    /* Boxed Stars (5-star & Single-Box JReviews style) */
+    .boxed-stars { display: inline-flex; align-items: center; gap: 2.5px; vertical-align: middle; }
+    .star-box {
+      width: 17px;
+      height: 17px;
+      border-radius: 3.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      background: var(--star-empty-bg);
+      flex-shrink: 0;
+    }
+    .boxed-stars.is-md .star-box { width: 20px; height: 20px; border-radius: 4px; }
+    .boxed-stars.is-xs .star-box { width: 14px; height: 14px; border-radius: 3px; }
+    .star-box-fill { position: absolute; inset: 0 auto 0 0; background: var(--user-green); }
+    .boxed-stars.is-expert .star-box-fill { background: var(--expert-indigo); }
+    .star-box svg { position: relative; z-index: 1; width: 68%; height: 68%; fill: #ffffff; display: block; }
+    html[data-theme="dark"] .star-box.is-empty svg { fill: rgba(255, 255, 255, 0.35); }
+
+    /* Single-Box Star Pill (JReviews compact style: [★] 4,8 (312)) */
+    .single-star {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-primary);
+      vertical-align: middle;
+    }
+    .single-star .star-box { width: 16px; height: 16px; border-radius: 3.5px; }
+    .single-star .ss-cnt { color: var(--fg-secondary); font-weight: 500; font-size: 11.5px; }
+
+    /* Master 2-Zone Layout */
+    .page-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 326px;
+      gap: 22px;
+      align-items: start;
+    }
+    .preview-shell.is-mobile .page-layout { grid-template-columns: 1fr; gap: 16px; }
+    @media (max-width: 1024px) { .page-layout { grid-template-columns: 1fr; } }
+
+    .main-col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+    .sidebar-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+    /* Buttons */
+    .btn {
+      height: 34px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 0 11px;
+      text-decoration: none;
+      border: 1px solid transparent;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .btn-xs { height: 28px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+    .btn-primary { background: var(--brand); color: #ffffff; }
+    .btn-primary:hover { background: var(--brand-hover); }
+    .btn-outline { background: var(--bg-elevated); color: var(--fg-primary); border-color: var(--border-strong); }
+    .btn-outline:hover { border-color: var(--fg-secondary); }
+    .btn-ghost { background: transparent; color: var(--fg-secondary); border-color: var(--border-subtle); }
+    .btn-ghost:hover { color: var(--fg-primary); border-color: var(--border-strong); }
+    .btn-fav.is-saved { border-color: rgba(255, 46, 41, 0.55); background: var(--brand-soft); color: var(--brand); }
+
+    /* ============================================================
+       1. HERO CARD (NO REDUNDANT BRAND EYEBROW, UTILITIES ON TOP BAR)
+       ============================================================ */
+    .hero-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: var(--shadow-card);
+    }
+    .preview-shell.is-mobile .hero-card { padding: 12px; }
+    .hero-inner {
+      display: grid;
+      grid-template-columns: minmax(0, 380px) minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .preview-shell.is-mobile .hero-inner { grid-template-columns: 1fr; gap: 14px; }
+    @media (max-width: 820px) { .hero-inner { grid-template-columns: 1fr; } }
+
+    .gallery-layout { display: flex; gap: 10px; align-items: stretch; }
+    .preview-shell.is-mobile .gallery-layout { flex-direction: column-reverse; gap: 8px; }
+    .thumb-rail { display: flex; flex-direction: column; gap: 7px; width: 54px; flex-shrink: 0; }
+    .preview-shell.is-mobile .thumb-rail { flex-direction: row; width: 100%; overflow-x: auto; }
+    .thumb-btn {
+      width: 52px;
+      height: 52px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: #ffffff;
+      padding: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .thumb-btn.is-active { border: 2px solid var(--brand); box-shadow: 0 0 0 2px rgba(255, 46, 41, 0.22); }
+    .thumb-more {
+      width: 52px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px dashed var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .studio-stage {
+      flex: 1;
+      min-height: 295px;
+      border-radius: 10px;
+      background: var(--bg-studio);
+      border: 1px solid var(--border-subtle);
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      cursor: zoom-in;
+    }
+    .preview-shell.is-mobile .studio-stage { min-height: 205px; }
+    .studio-caption {
+      position: absolute;
+      bottom: 8px;
+      left: 10px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #f8fafc;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .zoom-pill {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #f8fafc;
+      border: 0;
+      border-radius: 7px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .hero-info { display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+
+    /* Top utility strip: Compare / Fav / Share on left, Views / Photos on right */
+    .hero-top-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .hero-util-pills { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+    .top-stats {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--fg-secondary);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    .product-title {
+      margin: 0;
+      font-size: 26px;
+      line-height: 1.18;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .preview-shell.is-mobile .product-title { font-size: 22px; }
+
+    .hero-stars-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .inline-score-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .role-ico {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      flex-shrink: 0;
+    }
+    .role-ico.is-user { background: var(--user-soft); color: var(--user-text); }
+    .role-ico.is-expert { background: var(--expert-soft); color: var(--expert-text); }
+    .muted-cnt { color: var(--fg-secondary); font-weight: 500; font-size: 12px; }
+
+    .about-block { margin: 0; font-size: 13.5px; line-height: 1.58; color: var(--fg-secondary); }
+    .price-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+    .price-main { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .deal-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      background: var(--user-soft);
+      color: var(--user-text);
+    }
+
+    .variant-stack { display: flex; flex-direction: column; gap: 8px; }
+    .selector-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg-secondary); }
+    .opt-chip {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .opt-chip.is-active { border-color: var(--brand); background: var(--brand-soft); }
+    .color-dot { width: 10px; height: 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.35); }
+
+    /* Jump Nav */
+    .jump-nav {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      gap: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 4px;
+    }
+    .jump-tab {
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg-secondary);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .jump-tab:hover, .jump-tab.is-active { background: var(--bg-elevated); color: var(--fg-primary); }
+
+    /* Shared Section Card */
+    .section-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+    }
+    .preview-shell.is-mobile .section-card { padding: 14px; }
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .section-title { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+    .section-sub { font-size: 12px; color: var(--fg-secondary); margin-top: 2px; }
+
+    /* ============================================================
+       2. MULTI-VERTICAL SPECS (TECH GSMARENA vs PLACE YELP) + FADE COLLAPSE
+       ============================================================ */
+    .specs-collapse-wrap {
+      position: relative;
+      max-height: 290px;
+      overflow: hidden;
+      transition: max-height 0.3s ease;
+    }
+    .specs-collapse-wrap.is-expanded { max-height: 2400px; }
+    .specs-fade-mask {
+      position: absolute;
+      inset: auto 0 0 0;
+      height: 92px;
+      background: linear-gradient(to bottom, rgba(22, 26, 31, 0) 0%, var(--bg-surface) 90%);
+      pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    html[data-theme="light"] .specs-fade-mask {
+      background: linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, var(--bg-surface) 90%);
+    }
+    .specs-collapse-wrap.is-expanded .specs-fade-mask { opacity: 0; }
+    .specs-expand-bar { display: flex; justify-content: center; margin-top: 10px; }
+
+    /* Tech GSMArena 3-Column Table */
+    .specs-gsm { border-top: 1px solid var(--border-subtle); border-bottom: 1px solid var(--border-subtle); }
+    .gsm-group { display: grid; grid-template-columns: 150px 1fr; border-bottom: 1px solid var(--border-subtle); }
+    .gsm-group:last-child { border-bottom: 0; }
+    .gsm-group-title {
+      padding: 8px 12px 8px 0;
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--brand);
+    }
+    .gsm-row {
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 12px;
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 12.8px;
+      line-height: 1.42;
+    }
+    html[data-theme="light"] .gsm-row { border-bottom-color: rgba(15, 23, 42, 0.06); }
+    .gsm-row:last-child { border-bottom: 0; }
+    .gsm-k { color: var(--fg-secondary); font-weight: 600; }
+    .gsm-v { color: var(--fg-primary); font-weight: 500; }
+    .preview-shell.is-mobile .gsm-group { grid-template-columns: 1fr; }
+    .preview-shell.is-mobile .gsm-group-title { background: var(--bg-elevated); padding: 6px 8px; border-radius: 6px; margin-top: 6px; }
+    .preview-shell.is-mobile .gsm-row { grid-template-columns: 1fr; gap: 2px; padding: 6px 2px; }
+
+    /* Place / Service Yelp-Style Location & Hours + Yes/No Amenities */
+    .place-loc-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 290px) minmax(0, 1fr);
+      gap: 18px;
+      padding-bottom: 16px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .preview-shell.is-mobile .place-loc-grid { grid-template-columns: 1fr; }
+    .map-card {
+      border-radius: 10px;
+      border: 1px solid var(--border-subtle);
+      background: linear-gradient(135deg, #1b2430 0%, #141b24 100%);
+      height: 116px;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    html[data-theme="light"] .map-card { background: linear-gradient(135deg, #e2e8f0 0%, #cbd5e1 100%); }
+    .hours-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    .hours-table td { padding: 3.5px 6px; vertical-align: middle; }
+    .hours-table td:first-child { font-weight: 700; width: 88px; white-space: nowrap; color: var(--fg-secondary); }
+    .hours-row-today td { color: var(--fg-primary); font-weight: 700; }
+    .amenities-collapse-wrap {
+      position: relative;
+      max-height: 148px;
+      overflow: hidden;
+      transition: max-height 0.3s ease;
+    }
+    .amenities-collapse-wrap.is-expanded { max-height: 800px; }
+    .amenities-collapse-wrap.is-expanded .specs-fade-mask { opacity: 0; }
+    .amenities-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px 24px;
+      font-size: 13px;
+    }
+    .preview-shell.is-mobile .amenities-grid { grid-template-columns: 1fr; }
+    .amenity-item { display: flex; align-items: center; gap: 8px; }
+    .amenity-yes { color: var(--user-text); font-weight: 800; width: 16px; text-align: center; }
+    .amenity-no { color: var(--fg-muted); font-weight: 700; width: 16px; text-align: center; }
+    .amenity-item.is-no { color: var(--fg-muted); }
+
+    .spec-pane { display: none; }
+    .spec-pane.is-visible { display: block; }
+
+    /* ============================================================
+       3. PRICE HISTORY CHART
+       ============================================================ */
+    .price-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .preview-shell.is-mobile .price-kpis { grid-template-columns: 1fr; }
+    .price-kpi { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 9px; padding: 10px 12px; }
+    .pk-lbl { font-size: 11.5px; color: var(--fg-secondary); }
+    .pk-val { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .chart-box { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px 14px 8px; }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11.5px; color: var(--fg-secondary); margin-top: 6px; }
+
+    /* ============================================================
+       4. OFFERS TABLE (WITH JREVIEWS SINGLE-BOX SELLER RATING)
+       ============================================================ */
+    .offers-table-wrap { overflow-x: auto; }
+    .offers-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .offers-table th {
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--fg-secondary);
+      border-bottom: 1px solid var(--border-strong);
+    }
+    .offers-table td { padding: 10px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+    .offers-table tr:last-child td { border-bottom: 0; }
+    .offer-shop { font-weight: 700; color: var(--fg-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .offer-sub { font-size: 11.5px; color: var(--fg-secondary); margin-top: 2px; }
+    .offer-price { font-weight: 800; font-variant-numeric: tabular-nums; font-size: 14px; }
+    .offer-strike { font-size: 11.5px; color: var(--fg-muted); text-decoration: line-through; font-variant-numeric: tabular-nums; }
+
+    /* ============================================================
+       5. ULTRA-COMPACT 2-COL TRUSTPILOT + JREVIEWS SUMMARY & LIST
+       ============================================================ */
+    .rev-compact-top {
+      display: grid;
+      grid-template-columns: minmax(0, 265px) minmax(0, 1fr);
+      gap: 22px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      align-items: start;
+    }
+    .preview-shell.is-mobile .rev-compact-top { grid-template-columns: 1fr; gap: 16px; }
+
+    .rev-left-score {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .jrev-num { font-size: 34px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+    .jrev-num span { font-size: 14px; color: var(--fg-secondary); font-weight: 600; }
+
+    .hist-list { display: flex; flex-direction: column; gap: 5px; }
+    .hist-row {
+      display: grid;
+      grid-template-columns: 32px 1fr 42px;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+    .hist-track { height: 7px; background: var(--bg-elevated); border-radius: 999px; overflow: hidden; }
+    .hist-fill { height: 100%; border-radius: 999px; }
+
+    .rev-right-panel { display: flex; flex-direction: column; gap: 12px; }
+    .crit-2x2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 18px;
+    }
+    .preview-shell.is-mobile .crit-2x2 { grid-template-columns: 1fr; }
+    .jrev-crit-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+    .jrev-crit-name { color: var(--fg-secondary); font-weight: 600; }
+    .jrev-crit-val { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .bar-track { height: 5px; width: 100%; background: var(--bg-elevated); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+    .bar-fill.is-high { background: var(--hist-5); }
+    .bar-fill.is-mid { background: var(--hist-3); }
+
+    .rev-search-row {
+      display: flex;
+      gap: 8px;
+    }
+    .rev-input {
+      flex: 1;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      padding: 0 10px;
+      font-size: 12.5px;
+    }
+    .rev-input::placeholder { color: var(--fg-muted); }
+    .rev-select {
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      padding: 0 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .mentions-label { font-size: 11.5px; font-weight: 700; color: var(--fg-secondary); margin-bottom: 5px; }
+    .mentions-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .mention-chip {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mention-chip.is-active {
+      border-color: var(--brand);
+      background: var(--brand-soft);
+      color: var(--fg-primary);
+    }
+
+    /* Compact AI Summary + Unboxed Pros/Cons */
+    .ai-block { padding: 14px 0; border-bottom: 1px solid var(--border-subtle); }
+    .ai-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .ai-pill-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .ai-pill-tag.is-good { background: var(--user-soft); color: var(--user-text); }
+    .ai-pill-tag.is-expert { background: var(--expert-soft); color: var(--expert-text); }
+    .ai-pill-tag.is-warn { background: var(--warn-soft); color: var(--warn-amber); }
+    .ai-pill-tag.is-bad { background: var(--danger-soft); color: var(--danger-red); }
+    .ai-pill-tag.is-neutral { background: var(--bg-elevated); color: var(--fg-secondary); border: 1px solid var(--border-subtle); }
+
+    .ai-text { margin: 0 0 10px; font-size: 13px; line-height: 1.55; color: var(--fg-secondary); }
+    .ai-text strong { color: var(--fg-primary); }
+    .pros-cons-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .preview-shell.is-mobile .pros-cons-grid { grid-template-columns: 1fr; gap: 10px; }
+    .pc-title { font-size: 11.5px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; margin: 0 0 6px; }
+    .pc-title.is-pro { color: var(--user-text); }
+    .pc-title.is-con { color: var(--danger-red); }
+    .pc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
+    .pc-list li { display: flex; align-items: flex-start; gap: 7px; line-height: 1.4; }
+    .pc-ico {
+      width: 15px;
+      height: 15px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 800;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .pc-ico.is-pro { background: var(--user-soft); color: var(--user-text); }
+    .pc-ico.is-con { background: var(--danger-soft); color: var(--danger-red); }
+
+    /* Review Filter Bar + Cards + Pagination */
+    .rev-controls-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px 0 12px;
+    }
+    .rev-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rev-list { display: flex; flex-direction: column; gap: 12px; }
+    .rev-item { border: 1px solid var(--border-subtle); border-radius: 10px; padding: 14px; background: var(--bg-elevated); }
+    .rev-item.is-expert { border-color: rgba(99, 102, 241, 0.35); background: rgba(99, 102, 241, 0.07); }
+    .rev-item.is-spam { opacity: 0.72; border-style: dashed; }
+    .rev-item[hidden] { display: none; }
+    .rev-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .rev-author { display: flex; align-items: center; gap: 8px; }
+    .rev-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .rev-body { margin: 0 0 10px; font-size: 13px; line-height: 1.55; }
+    .rev-pc-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 18px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      border-radius: 8px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .preview-shell.is-mobile .rev-pc-grid { grid-template-columns: 1fr; }
+    .rev-pc-col-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .rev-pc-col-title.is-pros { color: var(--user-text); }
+    .rev-pc-col-title.is-cons { color: var(--danger-red); }
+    .rev-pc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .rev-pc-line { display: flex; align-items: flex-start; gap: 6px; }
+    .rev-pc-plus { color: var(--user-text); font-weight: 800; flex-shrink: 0; }
+    .rev-pc-minus { color: var(--danger-red); font-weight: 800; flex-shrink: 0; }
+    .rev-crit-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+      padding-bottom: 9px;
+      margin-bottom: 9px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--fg-secondary);
+    }
+    .rev-crit-item { display: inline-flex; align-items: center; gap: 5px; }
+    .rev-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--fg-secondary); }
+    .vote-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--fg-primary);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .vote-btn.is-voted { border-color: var(--user-green); color: var(--user-text); background: var(--user-soft); }
+
+    .rev-pagination-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .page-nums { display: inline-flex; align-items: center; gap: 4px; }
+    .page-btn {
+      min-width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .page-btn.is-active { background: var(--brand); color: #ffffff; border-color: var(--brand); }
+
+    /* ============================================================
+       PERSISTENT FULL-HEIGHT RIGHT SIDEBAR
+       ============================================================ */
+    .side-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      padding: 14px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .side-card-title {
+      margin: 0;
+      font-size: 12.5px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--fg-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .aligned-score-table {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto 30px 42px;
+      align-items: center;
+      gap: 8px 6px;
+    }
+    .aligned-score-bg {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: subgrid;
+      align-items: center;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .aligned-score-bg.is-expert { background: var(--expert-soft); border-color: rgba(99, 102, 241, 0.32); }
+    .as-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+    .as-label.is-user { color: var(--user-text); }
+    .as-label.is-expert { color: var(--expert-text); }
+    .as-val { text-align: right; font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .as-cnt { text-align: right; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--fg-secondary); }
+
+    .seller-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 12.5px;
+    }
+    .seller-row:last-of-type { border-bottom: 0; padding-bottom: 0; }
+    .seller-name { font-weight: 700; }
+    .seller-meta { font-size: 11.5px; color: var(--fg-secondary); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .seller-price { font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
+
+    .yelp-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 12.8px;
+      color: var(--fg-primary);
+      text-decoration: none;
+    }
+    .yelp-row:first-of-type { padding-top: 2px; }
+    .yelp-row:last-of-type { border-bottom: 0; }
+    .yelp-row:hover { color: var(--brand); }
+    .yelp-ico { color: var(--fg-secondary); font-size: 14px; }
+
+    .rel-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border-subtle); }
+    .rel-row:last-of-type { border-bottom: 0; padding-bottom: 0; }
+    .rel-thumb {
+      width: 40px;
+      height: 40px;
+      border-radius: 7px;
+      background: #ffffff;
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .rel-info { flex: 1; min-width: 0; }
+    .rel-name { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rel-price { font-size: 11.5px; color: var(--fg-secondary); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+    .rel-vs {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--fg-primary);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 4px 7px;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .rel-vs:hover { border-color: var(--brand); color: var(--brand); }
+
+    .side-link { font-size: 12px; font-weight: 700; color: var(--brand); text-decoration: none; }
+    .side-link:hover { text-decoration: underline; }
+
+    dialog.lightbox {
+      background: var(--bg-surface);
+      color: var(--fg-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      padding: 16px;
+      max-width: 720px;
+      width: 92vw;
+    }
+    dialog.lightbox::backdrop { background: rgba(0, 0, 0, 0.78); backdrop-filter: blur(4px); }
+    .lb-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-weight: 700; }
+    .lb-stage { background: var(--bg-studio); border-radius: 10px; min-height: 360px; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  </style>
+</head>
+<body>
+  <div class="mockup-bar">
+    <div class="mockup-bar-inner">
+      <div class="mockup-brand">
+        <span>Rate.vn</span>
+        <span class="mockup-badge">Mockup v5 - Final Polish</span>
+      </div>
+      <div class="mockup-controls">
+        <div class="ctrl-group" role="group" aria-label="Chuyển mục">
+          <a class="ctrl-btn" href="#hero">Hero</a>
+          <a class="ctrl-btn" href="#specs">Thông số (Đa ngành)</a>
+          <a class="ctrl-btn" href="#price-history">Lịch sử giá</a>
+          <a class="ctrl-btn" href="#offers">Nơi bán</a>
+          <a class="ctrl-btn" href="#reviews">Đánh giá</a>
+        </div>
+        <div class="ctrl-group" role="group" aria-label="Khung màn hình">
+          <button type="button" class="ctrl-btn is-active" id="vpDesktop">Desktop 1280px</button>
+          <button type="button" class="ctrl-btn" id="vpMobile">Mobile 390px</button>
+        </div>
+        <div class="ctrl-group" role="group" aria-label="Chế độ màu">
+          <button type="button" class="ctrl-btn is-active" id="themeDark">Dark</button>
+          <button type="button" class="ctrl-btn" id="themeLight">Light</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <main class="preview-shell" id="previewShell">
+    <header class="fake-nav">
+      <div class="fake-nav-logo"><span style="color: var(--brand);">★</span> Rate.vn</div>
+      <nav class="fake-nav-links">
+        <span>Danh mục</span>
+        <span>Xếp hạng</span>
+        <span>Gian hàng</span>
+        <span>Kiểm tra link</span>
+        <span>So sánh</span>
+        <span>API</span>
+      </nav>
+      <button type="button" class="fake-nav-cta">Canh giá thật</button>
+    </header>
+
+    <div class="breadcrumb">
+      <span>Trang chủ</span> / <span>Điện thoại</span> / <strong>Apple iPhone 18 Pro Max</strong>
+    </div>
+
+    <div class="page-layout">
+      <!-- LEFT MAIN COLUMN -->
+      <div class="main-col">
+        <!-- 1. ULTRA-CLEAN HERO (NO REDUNDANT BRAND TEXT, COMPACT TOP UTILITY BAR) -->
+        <section id="hero" class="hero-card">
+          <div class="hero-inner">
+            <div class="gallery-layout">
+              <div class="thumb-rail" id="thumbRail" role="group" aria-label="Ảnh sản phẩm">
+                <button type="button" class="thumb-btn is-active" data-idx="0" title="Titan Đen"></button>
+                <button type="button" class="thumb-btn" data-idx="1" title="Cụm camera 48MP"></button>
+                <button type="button" class="thumb-btn" data-idx="2" title="Đỏ Burgundy"></button>
+                <button type="button" class="thumb-btn" data-idx="3" title="Bạc Silver"></button>
+                <button type="button" class="thumb-btn" data-idx="4" title="Băng Thanh"></button>
+                <button type="button" class="thumb-more" id="openMoreBtn">+3 ảnh</button>
+              </div>
+              <div class="studio-stage" id="studioStage" title="Bấm để phóng to">
+                <button type="button" class="zoom-pill" id="zoomBtn">Phóng to</button>
+                <div id="mainPhoneSvg"></div>
+                <div class="studio-caption" id="studioCaption">Ảnh 1 / 8 - Titan Đen</div>
+              </div>
+            </div>
+
+            <div class="hero-info">
+              <!-- Top Utility Row: Compare / Fav / Share on left, Views / Photos on right (NO redundant "Apple"!) -->
+              <div class="hero-top-actions">
+                <div class="hero-util-pills">
+                  <button type="button" class="btn btn-outline btn-xs">+ So sánh</button>
+                  <button type="button" class="btn btn-outline btn-xs btn-fav" id="favBtn">♡ Yêu thích (<span id="favCountTop">302</span>)</button>
+                  <button type="button" class="btn btn-ghost btn-xs">↗ Chia sẻ</button>
+                </div>
+                <div class="top-stats">
+                  <span title="Lượt xem">👁 12,4K</span>
+                  <span title="Số ảnh">🖼 8</span>
+                </div>
+              </div>
+
+              <h1 class="product-title">Apple iPhone 18 Pro Max</h1>
+
+              <!-- Single-Line Boxed Stars Row -->
+              <div class="hero-stars-row">
+                <span class="inline-score-chip" title="Đánh giá người dùng">
+                  <span class="role-ico is-user" aria-label="Người dùng">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m-5 6a5 5 0 0 1 10 0z"/></svg>
+                  </span>
+                  <span data-boxed-stars="4.7" data-tone="user" data-size="sm"></span>
+                  <span>4,7</span>
+                  <span class="muted-cnt">(144)</span>
+                </span>
+                <span class="inline-score-chip" title="Đánh giá chuyên gia">
+                  <span class="role-ico is-expert" aria-label="Chuyên gia">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1 1 4.5 8 8l5.7-2.85V10h1.3V4.5zM3.5 7.4v3.1C3.5 12 5.5 13.5 8 13.5s4.5-1.5 4.5-3V7.4L8 9.6z"/></svg>
+                  </span>
+                  <span data-boxed-stars="4.4" data-tone="expert" data-size="sm"></span>
+                  <span>4,4</span>
+                  <span class="muted-cnt">(3)</span>
+                </span>
+              </div>
+
+              <p class="about-block">
+                Màn hình 6.9 inch ProMotion OLED 3000 nits chống phản chiếu, chip Apple A20 Pro (2 nm), cụm 3 camera 48MP zoom quang 4x và thời lượng pin dài nhất dòng iPhone.
+              </p>
+
+              <div class="price-row">
+                <span class="price-main" id="heroPrice">Từ 40.490.000 ₫</span>
+                <span class="muted-cnt">· 14 nơi bán</span>
+                <span class="deal-chip">Dưới giá trung bình (-1,2%)</span>
+              </div>
+
+              <div class="variant-stack">
+                <div class="selector-inline" id="capChips">
+                  <span>Bộ nhớ:</span>
+                  <button type="button" class="opt-chip is-active" data-price="40.490.000 ₫">256GB</button>
+                  <button type="button" class="opt-chip" data-price="46.990.000 ₫">512GB</button>
+                  <button type="button" class="opt-chip" data-price="53.490.000 ₫">1TB</button>
+                </div>
+                <div class="selector-inline" id="colorChips">
+                  <span>Màu sắc:</span>
+                  <button type="button" class="opt-chip is-active" data-img="0"><span class="color-dot" style="background:#26292e;"></span>Đen</button>
+                  <button type="button" class="opt-chip" data-img="3"><span class="color-dot" style="background:#d6dae0;"></span>Bạc</button>
+                  <button type="button" class="opt-chip" data-img="4"><span class="color-dot" style="background:#7aa7c7;"></span>Băng Thanh</button>
+                  <button type="button" class="opt-chip" data-img="2"><span class="color-dot" style="background:#6d2838;"></span>Đỏ Burgundy</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Jump Nav -->
+        <nav class="jump-nav" aria-label="Chuyển nhanh mục nội dung">
+          <a class="jump-tab is-active" href="#specs">Thông số & Tiện ích</a>
+          <a class="jump-tab" href="#price-history">Lịch sử giá</a>
+          <a class="jump-tab" href="#offers">Nơi bán (14)</a>
+          <a class="jump-tab" href="#reviews">Đánh giá (144)</a>
+        </nav>
+
+        <!-- 2. MULTI-VERTICAL SPECS (TECH GSMARENA vs PLACE/SERVICE YELP) + FADE COLLAPSE -->
+        <section id="specs" class="section-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" id="specsHeading">Thông số kỹ thuật</h2>
+              <div class="section-sub" id="specsSub">Tự thích ứng theo ngành hàng: bảng 3 cột cho đồ công nghệ, giờ mở cửa + tiện ích Có/Không cho địa điểm</div>
+            </div>
+            <div class="ctrl-group" role="group" aria-label="Xem thử định dạng theo ngành hàng">
+              <button type="button" class="ctrl-btn is-active" data-spec-opt="tech">📱 Đồ công nghệ (GSMArena)</button>
+              <button type="button" class="ctrl-btn" data-spec-opt="place">🍽️ Địa điểm & Dịch vụ (Yelp)</button>
+            </div>
+          </div>
+
+          <!-- Tab 1: Tech / Finance Key-Value 3-Column Table (with Fade Collapse) -->
+          <div class="spec-pane is-visible" id="pane-tech">
+            <div class="specs-collapse-wrap" id="specsTechWrap">
+              <div class="specs-gsm">
+                <div class="gsm-group">
+                  <div class="gsm-group-title">Màn hình</div>
+                  <div>
+                    <div class="gsm-row"><div class="gsm-k">Kích thước</div><div class="gsm-v">6.9 inch (~91.6% tỷ lệ mặt trước)</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Tấm nền</div><div class="gsm-v">LTPO Super Retina XDR OLED, ProMotion 1-120Hz, HDR10, Dolby Vision, 1000 nits (tiêu chuẩn), 3000 nits (ngoài trời)</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Độ phân giải</div><div class="gsm-v">1320 x 2868 pixels, 19.5:9 (~460 ppi)</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Kính bảo vệ</div><div class="gsm-v">Ceramic Shield 2, phủ chống phản chiếu</div></div>
+                  </div>
+                </div>
+                <div class="gsm-group">
+                  <div class="gsm-group-title">Hiệu năng</div>
+                  <div>
+                    <div class="gsm-row"><div class="gsm-k">Vi xử lý</div><div class="gsm-v">Apple A20 Pro (2 nm), 6 nhân CPU, 7 nhân GPU có Neural Accelerators</div></div>
+                    <div class="gsm-row"><div class="gsm-k">RAM / Bộ nhớ</div><div class="gsm-v">12 GB RAM · 256 GB / 512 GB / 1 TB / 2 TB NVMe</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Hệ điều hành</div><div class="gsm-v">iOS 27 cài sẵn</div></div>
+                  </div>
+                </div>
+                <div class="gsm-group">
+                  <div class="gsm-group-title">Camera</div>
+                  <div>
+                    <div class="gsm-row"><div class="gsm-k">Camera chính</div><div class="gsm-v">48 MP f/1.5-4.0, 24mm, cảm biến 1/1.28", chống rung sensor-shift OIS thế hệ 2</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Camera tele</div><div class="gsm-v">48 MP f/2.8, 100mm (tiềm vọng), zoom quang 4x, 3D sensor-shift OIS</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Góc siêu rộng</div><div class="gsm-v">48 MP f/2.2, 13mm, 120 độ, chụp macro</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Quay video</div><div class="gsm-v">4K@24/30/60/120fps, 10-bit HDR, Dolby Vision, ProRes RAW, Apple Log 2</div></div>
+                  </div>
+                </div>
+                <div class="gsm-group">
+                  <div class="gsm-group-title">Pin & Sạc</div>
+                  <div>
+                    <div class="gsm-row"><div class="gsm-k">Dung lượng</div><div class="gsm-v">4883 mAh · Li-Ion 2 cell</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Công nghệ sạc</div><div class="gsm-v">USB-C 60W (50% trong 20 phút) · MagSafe & Qi2 không dây 25W · Phát video 44 giờ</div></div>
+                  </div>
+                </div>
+                <div class="gsm-group">
+                  <div class="gsm-group-title">Thiết kế & Kết nối</div>
+                  <div>
+                    <div class="gsm-row"><div class="gsm-k">Kích thước</div><div class="gsm-v">163.4 x 78 x 8.8 mm · 249 g · IP68 (6m / 30 phút)</div></div>
+                    <div class="gsm-row"><div class="gsm-k">Kết nối</div><div class="gsm-v">5G, Wi-Fi 7, Bluetooth 6.0, NFC, UWB, USB-C 3.2, Nano-SIM + eSIM</div></div>
+                  </div>
+                </div>
+              </div>
+              <div class="specs-fade-mask" aria-hidden="true"></div>
+            </div>
+            <div class="specs-expand-bar">
+              <button type="button" class="btn btn-outline" id="techToggleBtn">Xem đầy đủ thông số ▾</button>
+            </div>
+          </div>
+
+          <!-- Tab 2: Place / Restaurant / Hotel (Location & Hours ALWAYS visible; Amenities fade-collapsed cleanly!) -->
+          <div class="spec-pane" id="pane-place">
+            <div class="place-loc-grid">
+              <div>
+                <div class="map-card">
+                  <svg viewBox="0 0 290 116" width="100%" height="116" aria-hidden="true">
+                    <rect width="290" height="116" fill="transparent"/>
+                    <path d="M0 32 L290 50 M0 82 L290 66 M68 0 L52 116 M162 0 L180 116 M244 0 L232 116" stroke="rgba(148,163,184,0.22)" stroke-width="5"/>
+                    <path d="M18 106 L278 16" stroke="rgba(255,46,41,0.28)" stroke-width="2.5" stroke-dasharray="4 4"/>
+                    <circle cx="145" cy="54" r="16" fill="rgba(255,46,41,0.18)"/>
+                    <path d="M145 36 C137 36 131 42 131 50 C131 60 145 73 145 73 C145 73 159 60 159 50 C159 42 153 36 145 36 Z" fill="#ff2e29"/>
+                    <circle cx="145" cy="50" r="5" fill="#ffffff"/>
+                  </svg>
+                </div>
+                <div style="font-size:12.8px; font-weight:700; margin-bottom:6px; line-height:1.4;">1734 Lê Lợi, Phường Bến Nghé, Quận 1, TP.HCM</div>
+                <a class="btn btn-outline btn-xs" href="#specs">Chỉ đường ↗</a>
+              </div>
+              <div>
+                <div style="font-size:13px; font-weight:800; margin-bottom:6px;">Giờ mở cửa</div>
+                <table class="hours-table">
+                  <tr><td>Thứ 2</td><td>10:00 - 22:00</td></tr>
+                  <tr class="hours-row-today"><td>Thứ 3</td><td>10:00 - 22:00 <span class="ai-pill-tag is-good" style="margin-left:8px;">Đang mở cửa</span></td></tr>
+                  <tr><td>Thứ 4</td><td>10:00 - 22:00</td></tr>
+                  <tr><td>Thứ 5</td><td>10:00 - 22:00</td></tr>
+                  <tr><td>Thứ 6</td><td>10:00 - 23:00</td></tr>
+                  <tr><td>Thứ 7</td><td>09:00 - 23:00</td></tr>
+                  <tr><td>Chủ nhật</td><td style="color:var(--danger-red); font-weight:600;">Đóng cửa</td></tr>
+                </table>
+              </div>
+            </div>
+
+            <div style="font-size:13px; font-weight:800; margin-bottom:10px;">Tiện ích & Đặc điểm (Có / Không)</div>
+            <div class="amenities-collapse-wrap" id="amenitiesWrap">
+              <div class="amenities-grid">
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Nhận đặt bàn trước</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Giao hàng tận nơi</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Có chỗ đậu ô tô</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Thanh toán thẻ / Apple Pay</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Có khu ngồi ngoài trời</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Wifi miễn phí tốc độ cao</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Phù hợp đi nhóm & gia đình</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Có thực đơn chay</span></div>
+                <div class="amenity-item is-no"><span class="amenity-no">✕</span><span>Cho phép mang thú cưng</span></div>
+                <div class="amenity-item is-no"><span class="amenity-no">✕</span><span>Khu vực hút thuốc trong nhà</span></div>
+                <div class="amenity-item"><span class="amenity-yes">✓</span><span>Xuất hóa đơn VAT</span></div>
+                <div class="amenity-item is-no"><span class="amenity-no">✕</span><span>Phụ thu cuối tuần</span></div>
+              </div>
+              <div class="specs-fade-mask" aria-hidden="true"></div>
+            </div>
+            <div class="specs-expand-bar">
+              <button type="button" class="btn btn-outline" id="amenitiesToggleBtn">Xem tất cả 12 tiện ích ▾</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. INTERACTIVE PRICE HISTORY CHART -->
+        <section id="price-history" class="section-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Lịch sử giá thật</h2>
+              <div class="section-sub">Theo dõi biến động giá trên 22 sàn (bản 256GB)</div>
+            </div>
+            <div class="ctrl-group" role="group" aria-label="Chọn kỳ lịch sử giá">
+              <button type="button" class="ctrl-btn" data-range="30d">30 ngày</button>
+              <button type="button" class="ctrl-btn is-active" data-range="90d">90 ngày</button>
+              <button type="button" class="ctrl-btn" data-range="6m">6 tháng</button>
+            </div>
+          </div>
+
+          <div class="price-kpis">
+            <div class="price-kpi"><div class="pk-lbl">Giá thấp nhất hiện tại</div><div class="pk-val" style="color:var(--user-text);" id="kpiNow">40.490.000 ₫</div></div>
+            <div class="price-kpi"><div class="pk-lbl">Đáy giá trong kỳ</div><div class="pk-val" id="kpiLow">39.990.000 ₫</div></div>
+            <div class="price-kpi"><div class="pk-lbl">Giá trung bình</div><div class="pk-val" style="color:var(--fg-secondary);" id="kpiAvg">40.994.500 ₫</div></div>
+          </div>
+
+          <div class="chart-box">
+            <svg id="priceChartSvg" viewBox="0 0 760 185" width="100%" height="185" role="img" aria-label="Biểu đồ lịch sử giá"></svg>
+            <div class="chart-legend">
+              <span><strong style="color:var(--user-text);">━━</strong> Giá thấp nhất theo ngày</span>
+              <span><strong style="color:var(--fg-muted);">- - -</strong> Giá trung bình kỳ</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. OFFERS TABLE (WITH JREVIEWS SINGLE-BOX SELLER RATINGS!) -->
+        <section id="offers" class="section-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">So sánh giá tại 14 nơi bán</h2>
+              <div class="section-sub">Đã loại tin hết hàng và giá mồi</div>
+            </div>
+            <div class="ctrl-group" role="group" aria-label="Lọc nơi bán">
+              <button type="button" class="ctrl-btn is-active" data-offer-filter="all">Tất cả (5)</button>
+              <button type="button" class="ctrl-btn" data-offer-filter="aar">Chính hãng AAR</button>
+              <button type="button" class="ctrl-btn" data-offer-filter="mall">Mall trên sàn</button>
+            </div>
+          </div>
+
+          <div class="offers-table-wrap">
+            <table class="offers-table">
+              <thead>
+                <tr>
+                  <th>Nơi bán & Đánh giá</th>
+                  <th>Phiên bản</th>
+                  <th>Giá bán</th>
+                  <th>So với trung bình</th>
+                  <th style="text-align:right;">Hành động</th>
+                </tr>
+              </thead>
+              <tbody id="offersTbody">
+                <tr data-kind="aar">
+                  <td>
+                    <div class="offer-shop">
+                      <span>Di Động Việt</span>
+                      <span data-single-star="4.8" data-count="312"></span>
+                    </div>
+                    <div class="offer-sub">Đại lý ủy quyền AAR</div>
+                  </td>
+                  <td>256GB · Titan Đen</td>
+                  <td>
+                    <div class="offer-price" style="color:var(--user-text);">40.490.000 ₫</div>
+                    <div class="offer-strike">42.990.000 ₫</div>
+                  </td>
+                  <td><span class="ai-pill-tag is-good">Rẻ nhất · -1,2%</span></td>
+                  <td style="text-align:right;"><a class="btn btn-primary btn-xs" href="#offers">Xem nơi bán ↗</a></td>
+                </tr>
+                <tr data-kind="mall">
+                  <td>
+                    <div class="offer-shop">
+                      <span>Apple Flagship Store</span>
+                      <span data-single-star="4.9" data-count="1.2K"></span>
+                    </div>
+                    <div class="offer-sub">Shopee Mall</div>
+                  </td>
+                  <td>256GB · Bạc / Đen</td>
+                  <td>
+                    <div class="offer-price">40.990.000 ₫</div>
+                    <div class="offer-strike">42.990.000 ₫</div>
+                  </td>
+                  <td><span class="ai-pill-tag is-neutral">Ngang trung bình</span></td>
+                  <td style="text-align:right;"><a class="btn btn-outline btn-xs" href="#offers">Xem nơi bán ↗</a></td>
+                </tr>
+                <tr data-kind="aar">
+                  <td>
+                    <div class="offer-shop">
+                      <span>FPT Shop</span>
+                      <span data-single-star="4.7" data-count="540"></span>
+                    </div>
+                    <div class="offer-sub">Đại lý ủy quyền AAR</div>
+                  </td>
+                  <td>256GB · Đủ 4 màu</td>
+                  <td>
+                    <div class="offer-price">41.290.000 ₫</div>
+                    <div class="offer-strike">42.990.000 ₫</div>
+                  </td>
+                  <td><span class="ai-pill-tag is-neutral">+0,7%</span></td>
+                  <td style="text-align:right;"><a class="btn btn-outline btn-xs" href="#offers">Xem nơi bán ↗</a></td>
+                </tr>
+                <tr data-kind="mall">
+                  <td>
+                    <div class="offer-shop">
+                      <span>ShopDunk Official</span>
+                      <span data-single-star="4.6" data-count="218"></span>
+                    </div>
+                    <div class="offer-sub">Lazada Mall</div>
+                  </td>
+                  <td>256GB · Đỏ Burgundy</td>
+                  <td>
+                    <div class="offer-price">41.490.000 ₫</div>
+                    <div class="offer-strike">43.490.000 ₫</div>
+                  </td>
+                  <td><span class="ai-pill-tag is-neutral">+1,2%</span></td>
+                  <td style="text-align:right;"><a class="btn btn-outline btn-xs" href="#offers">Xem nơi bán ↗</a></td>
+                </tr>
+                <tr data-kind="aar">
+                  <td>
+                    <div class="offer-shop">
+                      <span>CellphoneS</span>
+                      <span data-single-star="4.5" data-count="489"></span>
+                    </div>
+                    <div class="offer-sub">Đại lý ủy quyền AAR</div>
+                  </td>
+                  <td>256GB · Băng Thanh</td>
+                  <td>
+                    <div class="offer-price">41.690.000 ₫</div>
+                    <div class="offer-strike">42.990.000 ₫</div>
+                  </td>
+                  <td><span class="ai-pill-tag is-warn">+1,7%</span></td>
+                  <td style="text-align:right;"><a class="btn btn-outline btn-xs" href="#offers">Xem nơi bán ↗</a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 5. ULTRA-COMPACT 2-COL TRUSTPILOT + JREVIEWS REVIEW SECTION -->
+        <section id="reviews" class="section-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Đánh giá người dùng & chuyên gia</h2>
+              <div class="section-sub">144 đánh giá thật · Đã lọc 13 spam bằng AI</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="btn btn-outline btn-xs">Xuất dữ liệu</button>
+              <button type="button" class="btn btn-primary btn-xs">Viết đánh giá</button>
+            </div>
+          </div>
+
+          <!-- Part 1: Compact 2-Column Score Overview (Left: Score + 5..1 bars | Right: 2x2 Criteria + Spam Authenticity Bar) -->
+          <div class="rev-compact-top">
+            <div>
+              <div class="rev-left-score">
+                <div class="jrev-num">4,6 <span>/ 5</span></div>
+                <div>
+                  <div data-boxed-stars="4.6" data-tone="user" data-size="sm"></div>
+                  <div class="muted-cnt" style="margin-top:3px;">144 đánh giá thật</div>
+                </div>
+              </div>
+              <div class="hist-list">
+                <div class="hist-row"><span>5 ★</span><div class="hist-track"><div class="hist-fill" style="width:95%; background:var(--hist-5);"></div></div><span style="text-align:right; color:var(--fg-secondary);">95%</span></div>
+                <div class="hist-row"><span>4 ★</span><div class="hist-track"><div class="hist-fill" style="width:2%; background:var(--hist-4);"></div></div><span style="text-align:right; color:var(--fg-secondary);">2%</span></div>
+                <div class="hist-row"><span>3 ★</span><div class="hist-track"><div class="hist-fill" style="width:1.5%; background:var(--hist-3);"></div></div><span style="text-align:right; color:var(--fg-secondary);">1%</span></div>
+                <div class="hist-row"><span>2 ★</span><div class="hist-track"><div class="hist-fill" style="width:1%; background:var(--hist-2);"></div></div><span style="text-align:right; color:var(--fg-secondary);">1%</span></div>
+                <div class="hist-row"><span>1 ★</span><div class="hist-track"><div class="hist-fill" style="width:0.8%; background:var(--hist-1);"></div></div><span style="text-align:right; color:var(--fg-secondary);">1%</span></div>
+              </div>
+            </div>
+
+            <div class="rev-right-panel">
+              <div class="crit-2x2">
+                <div>
+                  <div class="jrev-crit-head"><span class="jrev-crit-name">Màn hình</span><span class="jrev-crit-val">★ 4,8</span></div>
+                  <div class="bar-track"><div class="bar-fill is-high" style="width:96%;"></div></div>
+                </div>
+                <div>
+                  <div class="jrev-crit-head"><span class="jrev-crit-name">Hiệu năng</span><span class="jrev-crit-val">★ 4,9</span></div>
+                  <div class="bar-track"><div class="bar-fill is-high" style="width:98%;"></div></div>
+                </div>
+                <div>
+                  <div class="jrev-crit-head"><span class="jrev-crit-name">Camera</span><span class="jrev-crit-val">★ 4,7</span></div>
+                  <div class="bar-track"><div class="bar-fill is-high" style="width:94%;"></div></div>
+                </div>
+                <div>
+                  <div class="jrev-crit-head"><span class="jrev-crit-name">Pin & Sạc</span><span class="jrev-crit-val">★ 4,4</span></div>
+                  <div class="bar-track"><div class="bar-fill is-mid" style="width:88%;"></div></div>
+                </div>
+              </div>
+
+              <div style="padding-top:6px; border-top:1px solid var(--border-subtle);">
+                <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px; margin-bottom:6px; font-size:11.5px;">
+                  <strong style="color:var(--fg-secondary);">Chất lượng nguồn đánh giá</strong>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <span class="ai-pill-tag is-good">Đánh giá thật 74%</span>
+                    <span class="ai-pill-tag is-warn">Cày xu 2%</span>
+                    <span class="ai-pill-tag is-bad">Ảo 24%</span>
+                  </div>
+                </div>
+                <div style="display:flex; height:6px; border-radius:999px; overflow:hidden; background:var(--bg-elevated);">
+                  <div style="width:74%; background:var(--hist-5);"></div>
+                  <div style="width:2%; background:var(--hist-3);"></div>
+                  <div style="width:24%; background:var(--hist-1);"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Part 2: AI Summary + Unboxed Pros/Cons (Completes the Summary Section) -->
+          <div class="ai-block">
+            <div class="ai-header">
+              <strong style="font-size:13px;">Tóm tắt AI từ 144 đánh giá thật</strong>
+            </div>
+            <p class="ai-text">
+              Người mua khen chip <strong>A20 Pro chạy mát</strong>, màn hình 3000 nits chống lóa ngoài trời tốt và pin trụ gần 2 ngày. Điểm trừ là trọng lượng 249g khá đầm tay và không kèm củ sạc 60W.
+            </p>
+            <div class="pros-cons-grid">
+              <div>
+                <h3 class="pc-title is-pro">Ưu điểm chung</h3>
+                <ul class="pc-list">
+                  <li><span class="pc-ico is-pro">✓</span><span>Màn hình chống phản chiếu sắc nét ngoài nắng.</span></li>
+                  <li><span class="pc-ico is-pro">✓</span><span>A20 Pro mát máy, quay ProRes 4K@120fps ổn định.</span></li>
+                  <li><span class="pc-ico is-pro">✓</span><span>Pin 4883 mAh bền bỉ, sạc 60W đầy 50% trong 20 phút.</span></li>
+                </ul>
+              </div>
+              <div>
+                <h3 class="pc-title is-con">Nhược điểm chung</h3>
+                <ul class="pc-list">
+                  <li><span class="pc-ico is-con">✕</span><span>Trọng lượng 249g khá nặng khi dùng một tay lâu.</span></li>
+                  <li><span class="pc-ico is-con">✕</span><span>Chênh lệch giá bản 256GB và 512GB còn cao.</span></li>
+                  <li><span class="pc-ico is-con">✕</span><span>Không kèm củ sạc 60W trong hộp.</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- Part 3: Filter Tabs + Search + Sort + Top Mentions DIRECTLY ABOVE Review List! -->
+          <div class="rev-controls-box">
+            <div class="rev-controls-row">
+              <div class="ctrl-group" role="group" aria-label="Lọc loại đánh giá">
+                <button type="button" class="ctrl-btn is-active" data-rev-tab="all">Tất cả (4)</button>
+                <button type="button" class="ctrl-btn" data-rev-tab="buyer">Người dùng (3)</button>
+                <button type="button" class="ctrl-btn" data-rev-tab="expert">Chuyên gia (1)</button>
+                <button type="button" class="ctrl-btn" data-rev-tab="spam">Đã lọc spam (1)</button>
+              </div>
+              <div class="rev-search-row" style="flex:1; min-width:240px; max-width:420px;">
+                <input type="search" class="rev-input" id="revSearch" placeholder="Tìm trong đánh giá..." />
+                <select class="rev-select" aria-label="Sắp xếp đánh giá">
+                  <option>Hữu ích nhất</option>
+                  <option>Mới nhất</option>
+                  <option>Sao cao đến thấp</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="rev-controls-row">
+              <div class="mentions-chips" id="mentionChips">
+                <span class="muted-cnt" style="align-self:center; margin-right:2px;">Nhắc nhiều:</span>
+                <button type="button" class="mention-chip" data-kw="màn hình">Màn hình (42)</button>
+                <button type="button" class="mention-chip" data-kw="pin">Pin trâu (38)</button>
+                <button type="button" class="mention-chip" data-kw="camera">Camera 4x (29)</button>
+                <button type="button" class="mention-chip" data-kw="seal">Nguyên seal (24)</button>
+                <button type="button" class="mention-chip" data-kw="249g">Trọng lượng (18)</button>
+                <button type="button" class="mention-chip" data-kw="60w">Sạc 60W (15)</button>
+              </div>
+              <span class="muted-cnt" id="revCountNote">Hiển thị 4 đánh giá</span>
+            </div>
+          </div>
+
+          <!-- Part 4: Structured Review Cards (Content + Pros + Cons + Criteria!) -->
+          <div class="rev-list" id="revList">
+            <article class="rev-item is-expert" data-rev-type="expert">
+              <div class="rev-head">
+                <div class="rev-author">
+                  <div class="rev-avatar" style="color:var(--expert-text); border-color:var(--expert-indigo);">G</div>
+                  <div>
+                    <strong style="font-size:13px;">GSMArena Lab Review</strong>
+                    <div class="muted-cnt">Bài kiểm thử phòng lab · 2 tuần trước</div>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="ai-pill-tag is-expert">Chuyên gia</span>
+                  <span data-boxed-stars="4.4" data-tone="expert" data-size="xs"></span>
+                  <strong style="font-size:12.5px;">4,4</strong>
+                </div>
+              </div>
+              <p class="rev-body">
+                Độ sáng màn hình tối đa đo thực tế đạt 2.333 nits (APL 20%), lớp phủ chống phản chiếu giảm chói rõ rệt. Thời lượng pin hỗn hợp tăng 14%, khả năng duy trì xung nhịp GPU khi quay 4K@120fps rất ổn định.
+              </p>
+              <div class="rev-pc-grid">
+                <div>
+                  <div class="rev-pc-col-title is-pros">Ưu điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Màn hình chống chói dẫn đầu phân khúc (2.333 nits)</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Tản nhiệt A20 Pro giữ xung nhịp GPU ổn định</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Thời lượng pin hỗn hợp tăng 14%</span></li>
+                  </ul>
+                </div>
+                <div>
+                  <div class="rev-pc-col-title is-cons">Nhược điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Thân máy nặng 249g</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Tốc độ sạc đầy vẫn chậm hơn đối thủ Android</span></li>
+                  </ul>
+                </div>
+              </div>
+              <div class="rev-crit-strip">
+                <span class="rev-crit-item">Màn hình <span data-single-star="4.8"></span></span>
+                <span class="rev-crit-item">Hiệu năng <span data-single-star="4.7"></span></span>
+                <span class="rev-crit-item">Camera <span data-single-star="4.5"></span></span>
+                <span class="rev-crit-item">Pin <span data-single-star="4.3"></span></span>
+              </div>
+              <div class="rev-foot">
+                <span>Nguồn kiểm thử chuẩn hóa</span>
+                <a class="side-link" href="#reviews">Xem bài gốc ↗</a>
+              </div>
+            </article>
+
+            <article class="rev-item" data-rev-type="buyer">
+              <div class="rev-head">
+                <div class="rev-author">
+                  <div class="rev-avatar">MQ</div>
+                  <div>
+                    <strong style="font-size:13px;">Minh Quân</strong>
+                    <div class="muted-cnt">Đã mua 256GB · Titan Đen tại Di Động Việt · 3 ngày trước</div>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="ai-pill-tag is-good">Đánh giá thật</span>
+                  <span data-boxed-stars="5.0" data-tone="user" data-size="xs"></span>
+                  <strong style="font-size:12.5px;">5,0</strong>
+                </div>
+              </div>
+              <p class="rev-body">
+                Lên đời từ 16 Pro Max thấy khác biệt rõ nhất là màn hình chống lóa ngoài trời và pin trụ dư 1,5 ngày làm việc. Camera tele 4x chụp chân dung cực nét, quay ngoài nắng không còn giảm sáng nhanh.
+              </p>
+              <div class="rev-pc-grid">
+                <div>
+                  <div class="rev-pc-col-title is-pros">Ưu điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Màn hình chống lóa ngoài trời rất dễ nhìn</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Pin trụ dư 1,5 ngày làm việc</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Camera tele 4x chụp chân dung sắc nét</span></li>
+                  </ul>
+                </div>
+                <div>
+                  <div class="rev-pc-col-title is-cons">Nhược điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Giá bản dung lượng cao còn chênh nhiều so với bản 256GB</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Cầm một tay thời gian dài hơi nặng</span></li>
+                  </ul>
+                </div>
+              </div>
+              <div class="rev-crit-strip">
+                <span class="rev-crit-item">Màn hình <span data-single-star="5.0"></span></span>
+                <span class="rev-crit-item">Hiệu năng <span data-single-star="5.0"></span></span>
+                <span class="rev-crit-item">Camera <span data-single-star="5.0"></span></span>
+                <span class="rev-crit-item">Pin <span data-single-star="4.8"></span></span>
+              </div>
+              <div class="rev-foot">
+                <span>Đã xác thực đơn hàng</span>
+                <button type="button" class="vote-btn" data-votes="48">👍 Hữu ích (48)</button>
+              </div>
+            </article>
+
+            <article class="rev-item" data-rev-type="buyer">
+              <div class="rev-head">
+                <div class="rev-author">
+                  <div class="rev-avatar">TH</div>
+                  <div>
+                    <strong style="font-size:13px;">Thu Hà</strong>
+                    <div class="muted-cnt">Đã mua 512GB · Đỏ Burgundy tại Shopee Mall · 6 ngày trước</div>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="ai-pill-tag is-good">Đánh giá thật</span>
+                  <span data-boxed-stars="4.5" data-tone="user" data-size="xs"></span>
+                  <strong style="font-size:12.5px;">4,5</strong>
+                </div>
+              </div>
+              <p class="rev-body">
+                Màu Đỏ Burgundy ngoài đời trầm và sang hơn ảnh web. Giao hỏa tốc nguyên seal chính hãng. Trừ nửa sao vì máy 249g cầm lâu hơi mỏi cổ tay nếu gắn thêm ốp lưng MagSafe dày.
+              </p>
+              <div class="rev-pc-grid">
+                <div>
+                  <div class="rev-pc-col-title is-pros">Ưu điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Màu Đỏ Burgundy ngoài đời trầm và sang</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Giao hỏa tốc nguyên seal chính hãng</span></li>
+                  </ul>
+                </div>
+                <div>
+                  <div class="rev-pc-col-title is-cons">Nhược điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Máy nặng 249g</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Gắn thêm ốp lưng MagSafe dày dễ mỏi cổ tay khi nằm đọc</span></li>
+                  </ul>
+                </div>
+              </div>
+              <div class="rev-crit-strip">
+                <span class="rev-crit-item">Màn hình <span data-single-star="4.8"></span></span>
+                <span class="rev-crit-item">Hiệu năng <span data-single-star="4.8"></span></span>
+                <span class="rev-crit-item">Camera <span data-single-star="4.7"></span></span>
+                <span class="rev-crit-item">Pin <span data-single-star="4.4"></span></span>
+              </div>
+              <div class="rev-foot">
+                <span>Đã xác thực đơn hàng</span>
+                <button type="button" class="vote-btn" data-votes="19">👍 Hữu ích (19)</button>
+              </div>
+            </article>
+
+            <article class="rev-item" data-rev-type="buyer">
+              <div class="rev-head">
+                <div class="rev-author">
+                  <div class="rev-avatar">DK</div>
+                  <div>
+                    <strong style="font-size:13px;">Đăng Khoa</strong>
+                    <div class="muted-cnt">Đã mua 256GB · Bạc tại FPT Shop · 1 tuần trước</div>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="ai-pill-tag is-good">Đánh giá thật</span>
+                  <span data-boxed-stars="4.0" data-tone="user" data-size="xs"></span>
+                  <strong style="font-size:12.5px;">4,0</strong>
+                </div>
+              </div>
+              <p class="rev-body">
+                Máy mượt và pin trâu, nhưng phải mua rời củ sạc 60W mới đạt tốc độ sạc nhanh quảng cáo. Với giá hơn 40 triệu thì vẫn hơi chát so với 17 Pro Max đang giảm sâu.
+              </p>
+              <div class="rev-pc-grid">
+                <div>
+                  <div class="rev-pc-col-title is-pros">Ưu điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Hiệu năng rất mượt trong mọi tác vụ</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-plus">+</span><span>Pin dùng trọn ngày thoải mái</span></li>
+                  </ul>
+                </div>
+                <div>
+                  <div class="rev-pc-col-title is-cons">Nhược điểm</div>
+                  <ul class="rev-pc-list">
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Phải mua rời củ sạc 60W mới đạt sạc nhanh tối đa</span></li>
+                    <li class="rev-pc-line"><span class="rev-pc-minus">-</span><span>Giá mới ra mắt còn cao so với 17 Pro Max</span></li>
+                  </ul>
+                </div>
+              </div>
+              <div class="rev-crit-strip">
+                <span class="rev-crit-item">Màn hình <span data-single-star="4.6"></span></span>
+                <span class="rev-crit-item">Hiệu năng <span data-single-star="4.9"></span></span>
+                <span class="rev-crit-item">Camera <span data-single-star="4.5"></span></span>
+                <span class="rev-crit-item">Pin <span data-single-star="4.0"></span></span>
+              </div>
+              <div class="rev-foot">
+                <span>Đã xác thực đơn hàng</span>
+                <button type="button" class="vote-btn" data-votes="11">👍 Hữu ích (11)</button>
+              </div>
+            </article>
+
+            <article class="rev-item is-spam" data-rev-type="spam" hidden>
+              <div class="rev-head">
+                <div class="rev-author">
+                  <div class="rev-avatar">SP</div>
+                  <div>
+                    <strong style="font-size:13px;">user_92817a</strong>
+                    <div class="muted-cnt">Bị AI loại khỏi điểm tổng · 4 ngày trước</div>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="ai-pill-tag is-bad">Cày xu / Spam</span>
+                  <span data-boxed-stars="5.0" data-tone="user" data-size="xs"></span>
+                </div>
+              </div>
+              <p class="rev-body">
+                Giao hàng nhanh đóng gói đẹp chưa mở hộp nhưng cứ cho 5 sao lấy xu shop nhiệt tình lắm ạ...
+              </p>
+              <div class="rev-foot"><span>Lý do lọc: Nội dung nhận xu, không có trải nghiệm sử dụng.</span></div>
+            </article>
+          </div>
+
+          <!-- Pagination + View All Reviews Link -->
+          <div class="rev-pagination-bar">
+            <div class="page-nums" role="navigation" aria-label="Phân trang đánh giá">
+              <button type="button" class="page-btn" disabled>←</button>
+              <button type="button" class="page-btn is-active">1</button>
+              <button type="button" class="page-btn">2</button>
+              <button type="button" class="page-btn">3</button>
+              <span class="muted-cnt" style="padding:0 4px;">...</span>
+              <button type="button" class="page-btn">29</button>
+              <button type="button" class="page-btn">→</button>
+            </div>
+            <a class="btn btn-outline btn-xs" href="#reviews">Xem tất cả 144 đánh giá -></a>
+          </div>
+        </section>
+      </div>
+
+      <!-- PERSISTENT FULL-HEIGHT RIGHT SIDEBAR -->
+      <aside class="sidebar-col" aria-label="Thanh thông tin bên phải">
+        <!-- Card 1: Clean Scorebox -->
+        <div class="side-card">
+          <div class="aligned-score-table">
+            <div class="aligned-score-bg">
+              <span class="as-label is-user">
+                <span class="role-ico is-user">
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m-5 6a5 5 0 0 1 10 0z"/></svg>
+                </span>
+                Người dùng
+              </span>
+              <span data-boxed-stars="4.7" data-tone="user" data-size="sm"></span>
+              <span class="as-val">4,7</span>
+              <span class="as-cnt">(144)</span>
+            </div>
+            <div class="aligned-score-bg is-expert">
+              <span class="as-label is-expert">
+                <span class="role-ico is-expert">
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1 1 4.5 8 8l5.7-2.85V10h1.3V4.5zM3.5 7.4v3.1C3.5 12 5.5 13.5 8 13.5s4.5-1.5 4.5-3V7.4L8 9.6z"/></svg>
+                </span>
+                Chuyên gia
+              </span>
+              <span data-boxed-stars="4.4" data-tone="expert" data-size="sm"></span>
+              <span class="as-val">4,4</span>
+              <span class="as-cnt">(3)</span>
+            </div>
+          </div>
+
+          <div style="font-size:12px; color:var(--fg-secondary); text-align:center;">
+            144 đánh giá thật · Đã lọc 13 spam
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:7px;">
+            <a class="btn btn-primary" href="#reviews" style="width:100%;">Viết đánh giá</a>
+            <button type="button" class="btn btn-outline" style="width:100%;">Canh giá thật</button>
+          </div>
+        </div>
+
+        <!-- Card 2: Yelp-Style Contact & Actions (Right below Scorebox!) -->
+        <div class="side-card" style="gap:4px;">
+          <a class="yelp-row" href="#hero"><span>apple.com/vn</span><span class="yelp-ico">↗</span></a>
+          <a class="yelp-row" href="#hero"><span>1800 1127 (Hỗ trợ hãng)</span><span class="yelp-ico">📞</span></a>
+          <a class="yelp-row" href="#reviews"><span>Hỏi đáp / Nhắn tin nơi bán</span><span class="yelp-ico">💬</span></a>
+          <button type="button" class="btn btn-ghost" style="width:100%; margin-top:6px;">✎ Đề xuất chỉnh sửa thông số</button>
+        </div>
+
+        <!-- Card 3: Nơi bán rẻ nhất (with JReviews Single-Box Star!) -->
+        <div class="side-card">
+          <h3 class="side-card-title">
+            <span>Nơi bán rẻ nhất</span>
+            <a class="side-link" href="#offers">14 nơi bán</a>
+          </h3>
+          <div>
+            <div class="seller-row">
+              <div>
+                <div class="seller-name">Di Động Việt</div>
+                <div class="seller-meta"><span>AAR</span> · <span data-single-star="4.8" data-count="312"></span></div>
+              </div>
+              <div class="seller-price" style="color:var(--user-text);">40.490.000 ₫</div>
+            </div>
+            <div class="seller-row">
+              <div>
+                <div class="seller-name">Apple Flagship Mall</div>
+                <div class="seller-meta"><span>Mall</span> · <span data-single-star="4.9" data-count="1.2K"></span></div>
+              </div>
+              <div class="seller-price">40.990.000 ₫</div>
+            </div>
+            <div class="seller-row">
+              <div>
+                <div class="seller-name">FPT Shop</div>
+                <div class="seller-meta"><span>AAR</span> · <span data-single-star="4.7" data-count="540"></span></div>
+              </div>
+              <div class="seller-price">41.290.000 ₫</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 4: Most Voted Review -->
+        <div class="side-card">
+          <h3 class="side-card-title">
+            <span>Đánh giá hữu ích nhất</span>
+            <span class="ai-pill-tag is-good">👍 48</span>
+          </h3>
+          <div style="display:flex; align-items:center; justify-content:space-between;">
+            <span data-boxed-stars="5.0" data-tone="user" data-size="xs"></span>
+            <span class="muted-cnt">256GB · Titan Đen</span>
+          </div>
+          <p style="margin:0; font-size:12.5px; line-height:1.5;">
+            “Lên đời từ 16 Pro Max thấy khác biệt rõ nhất là màn hình chống lóa ngoài trời và pin trụ dư 1,5 ngày làm việc.”
+          </p>
+          <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--fg-secondary);">
+            <span>Minh Quân · 3 ngày trước</span>
+            <a class="side-link" href="#reviews">Xem thêm -></a>
+          </div>
+        </div>
+
+        <!-- Card 5: Related Products (with JReviews Single-Box Star!) -->
+        <div class="side-card">
+          <h3 class="side-card-title"><span>Sản phẩm liên quan</span></h3>
+          <div>
+            <div class="rel-row">
+              <div class="rel-thumb" data-rel-color="#334155"></div>
+              <div class="rel-info">
+                <div class="rel-name">Samsung Galaxy S26 Ultra</div>
+                <div class="rel-price"><span data-single-star="4.8" data-count="89"></span> · 33.990.000 ₫</div>
+              </div>
+              <a class="rel-vs" href="#hero">So kè</a>
+            </div>
+            <div class="rel-row">
+              <div class="rel-thumb" data-rel-color="#6b2737"></div>
+              <div class="rel-info">
+                <div class="rel-name">Apple iPhone 17 Pro Max</div>
+                <div class="rel-price"><span data-single-star="4.7" data-count="215"></span> · 32.490.000 ₫</div>
+              </div>
+              <a class="rel-vs" href="#hero">So kè</a>
+            </div>
+            <div class="rel-row">
+              <div class="rel-thumb" data-rel-color="#1e293b"></div>
+              <div class="rel-info">
+                <div class="rel-name">Xiaomi 16 Ultra</div>
+                <div class="rel-price"><span data-single-star="4.6" data-count="64"></span> · 28.990.000 ₫</div>
+              </div>
+              <a class="rel-vs" href="#hero">So kè</a>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <dialog class="lightbox" id="lightbox">
+    <div class="lb-head">
+      <span id="lbTitle">Apple iPhone 18 Pro Max</span>
+      <button type="button" class="btn btn-outline btn-xs" id="lbClose">Đóng (Esc)</button>
+    </div>
+    <div class="lb-stage" id="lbStage"></div>
+  </dialog>
+
+  <script>
+    (function () {
+      const STAR_PATH = 'M12 2.2l2.9 6.1 6.7.9-4.9 4.7 1.2 6.6L12 17.3 6.1 20.5l1.2-6.6-4.9-4.7 6.7-.9L12 2.2z';
+
+      // 1. 5-Boxed Stars renderer
+      document.querySelectorAll('[data-boxed-stars]').forEach((el) => {
+        const val = parseFloat(el.getAttribute('data-boxed-stars') || '0');
+        const tone = el.getAttribute('data-tone') || 'user';
+        const size = el.getAttribute('data-size') || 'sm';
+        el.className = 'boxed-stars' + (tone === 'expert' ? ' is-expert' : '') + (size === 'md' ? ' is-md' : size === 'xs' ? ' is-xs' : '');
+        let html = '';
+        for (let i = 0; i < 5; i++) {
+          const pct = Math.round(Math.max(0, Math.min(1, val - i)) * 100);
+          html += `<span class="star-box${pct === 0 ? ' is-empty' : ''}">` +
+            (pct > 0 ? `<span class="star-box-fill" style="width:${pct}%"></span>` : '') +
+            `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${STAR_PATH}"/></svg></span>`;
+        }
+        el.innerHTML = html;
+      });
+
+      // 2. JReviews Compact Single-Box Star renderer ([★] 4,8 (312))
+      document.querySelectorAll('[data-single-star]').forEach((el) => {
+        const val = parseFloat(el.getAttribute('data-single-star') || '0');
+        const cnt = el.getAttribute('data-count');
+        const pct = Math.round(Math.max(0, Math.min(1, val / 5)) * 100);
+        const label = val.toFixed(1).replace('.', ',');
+        el.className = 'single-star';
+        el.innerHTML = `<span class="star-box"><span class="star-box-fill" style="width:${pct}%"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${STAR_PATH}"/></svg></span>`;
+        const valSpan = document.createElement('span');
+        valSpan.textContent = label;
+        el.appendChild(valSpan);
+        if (cnt) {
+          const cntSpan = document.createElement('span');
+          cntSpan.className = 'ss-cnt';
+          cntSpan.textContent = `(${cnt})`;
+          el.appendChild(cntSpan);
+        }
+      });
+
+      // 3. Gallery SVGs
+      const SLIDES = [
+        { label: 'Ảnh 1 / 8 - Titan Đen', body: '#272a30', screen1: '#1d2b44' },
+        { label: 'Ảnh 2 / 8 - Cụm 3 camera 48MP', body: '#1f2329', screen1: '#2f3542' },
+        { label: 'Ảnh 3 / 8 - Đỏ Burgundy', body: '#6b2737', screen1: '#4d1b29' },
+        { label: 'Ảnh 4 / 8 - Bạc Silver', body: '#cbd5e1', screen1: '#334155' },
+        { label: 'Ảnh 5 / 8 - Băng Thanh', body: '#5f8aad', screen1: '#1e3a5f' }
+      ];
+      function phoneSvg(slide, size) {
+        const w = size === 'xs' ? 30 : size === 'sm' ? 38 : size === 'lg' ? 290 : 200;
+        const h = size === 'xs' ? 30 : size === 'sm' ? 38 : size === 'lg' ? 290 : 205;
+        return `<svg width="${w}" height="${h}" viewBox="0 0 240 240" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="34" y="20" width="96" height="198" rx="22" fill="${slide.body}" stroke="#111827" stroke-width="3"/><rect x="46" y="34" width="44" height="46" rx="12" fill="rgba(0,0,0,0.28)"/><circle cx="58" cy="46" r="8" fill="#0f172a" stroke="#64748b" stroke-width="2"/><circle cx="58" cy="68" r="8" fill="#0f172a" stroke="#64748b" stroke-width="2"/><circle cx="78" cy="57" r="8" fill="#0f172a" stroke="#64748b" stroke-width="2"/><rect x="108" y="20" width="98" height="198" rx="22" fill="#0b0f17" stroke="#334155" stroke-width="3"/><rect x="114" y="26" width="86" height="186" rx="17" fill="${slide.screen1}"/><rect x="142" y="34" width="30" height="8" rx="4" fill="#05070a"/></svg>`;
+      }
+      const SAFE_REL_COLORS = {
+        '#334155': '#334155',
+        '#6b2737': '#6b2737',
+        '#1e293b': '#1e293b'
+      };
+      document.querySelectorAll('[data-rel-color]').forEach((el) => {
+        const raw = el.getAttribute('data-rel-color') || '';
+        const body = Object.prototype.hasOwnProperty.call(SAFE_REL_COLORS, raw) ? SAFE_REL_COLORS[raw] : '#334155';
+        el.innerHTML = phoneSvg({ body, screen1: '#1e293b' }, 'xs');
+      });
+
+      let activeIdx = 0;
+      const thumbBtns = Array.from(document.querySelectorAll('.thumb-btn'));
+      thumbBtns.forEach((btn, idx) => {
+        btn.innerHTML = phoneSvg(SLIDES[idx], 'sm');
+        btn.addEventListener('click', () => selectSlide(idx));
+      });
+      function selectSlide(idx) {
+        activeIdx = idx;
+        thumbBtns.forEach((b, i) => b.classList.toggle('is-active', i === idx));
+        document.getElementById('mainPhoneSvg').innerHTML = phoneSvg(SLIDES[idx], 'md');
+        document.getElementById('studioCaption').textContent = SLIDES[idx].label;
+      }
+      selectSlide(0);
+
+      const lightbox = document.getElementById('lightbox');
+      function openLightbox() {
+        document.getElementById('lbTitle').textContent = SLIDES[activeIdx].label;
+        document.getElementById('lbStage').innerHTML = phoneSvg(SLIDES[activeIdx], 'lg');
+        lightbox.showModal();
+      }
+      document.getElementById('studioStage').addEventListener('click', openLightbox);
+      document.getElementById('zoomBtn').addEventListener('click', (e) => { e.stopPropagation(); openLightbox(); });
+      document.getElementById('openMoreBtn').addEventListener('click', openLightbox);
+      document.getElementById('lbClose').addEventListener('click', () => lightbox.close());
+
+      // 4. Favorite toggle
+      let favSaved = false;
+      const favBtn = document.getElementById('favBtn');
+      favBtn.addEventListener('click', () => {
+        favSaved = !favSaved;
+        favBtn.classList.toggle('is-saved', favSaved);
+        favBtn.innerHTML = (favSaved ? '♥ Đã thích (' : '♡ Yêu thích (') + `<span id="favCountTop">${favSaved ? 303 : 302}</span>)`;
+      });
+
+      // 5. Capacity & Color
+      document.querySelectorAll('#capChips .opt-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#capChips .opt-chip').forEach((b) => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+          document.getElementById('heroPrice').textContent = 'Từ ' + btn.getAttribute('data-price');
+        });
+      });
+      document.querySelectorAll('#colorChips .opt-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#colorChips .opt-chip').forEach((b) => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+          selectSlide(Number(btn.getAttribute('data-img') || '0'));
+        });
+      });
+
+      // 6. Multi-Vertical Specs Switcher + Independent Fade Collapse
+      const specsTechWrap = document.getElementById('specsTechWrap');
+      const techToggleBtn = document.getElementById('techToggleBtn');
+      techToggleBtn.addEventListener('click', () => {
+        const exp = specsTechWrap.classList.toggle('is-expanded');
+        techToggleBtn.textContent = exp ? 'Thu gọn thông số ▴' : 'Xem đầy đủ thông số ▾';
+      });
+      const amenitiesWrap = document.getElementById('amenitiesWrap');
+      const amenitiesToggleBtn = document.getElementById('amenitiesToggleBtn');
+      amenitiesToggleBtn.addEventListener('click', () => {
+        const exp = amenitiesWrap.classList.toggle('is-expanded');
+        amenitiesToggleBtn.textContent = exp ? 'Thu gọn tiện ích ▴' : 'Xem tất cả 12 tiện ích ▾';
+      });
+      document.querySelectorAll('[data-spec-opt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-spec-opt');
+          document.querySelectorAll('[data-spec-opt]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          document.querySelectorAll('.spec-pane').forEach((p) => p.classList.toggle('is-visible', p.id === 'pane-' + mode));
+          document.getElementById('specsHeading').textContent = mode === 'place' ? 'Vị trí, Giờ mở cửa & Tiện ích' : 'Thông số kỹ thuật';
+        });
+      });
+
+      // 7. Price History Chart
+      const PRICE_DATA = {
+        '30d': { now: '40.490.000 ₫', low: '40.290.000 ₫', avg: '40.820.000 ₫', avgY: 88, labels: ['08-11', '15-11', '22-11', '29-11', '08-12'], pts: [[40, 74], [210, 82], [380, 96], [550, 118], [720, 108]] },
+        '90d': { now: '40.490.000 ₫', low: '39.990.000 ₫', avg: '40.994.500 ₫', avgY: 94, labels: ['09-09', '01-10', '22-10', '14-11', '08-12'], pts: [[40, 38], [210, 62], [380, 88], [550, 134], [720, 112]] },
+        '6m': { now: '40.490.000 ₫', low: '39.990.000 ₫', avg: '41.650.000 ₫', avgY: 76, labels: ['06-2026', '08-2026', '09-2026', '11-2026', '12-2026'], pts: [[40, 26], [210, 34], [380, 56], [550, 132], [720, 112]] }
+      };
+      function renderChart(range) {
+        const d = PRICE_DATA[range];
+        document.getElementById('kpiNow').textContent = d.now;
+        document.getElementById('kpiLow').textContent = d.low;
+        document.getElementById('kpiAvg').textContent = d.avg;
+        const poly = d.pts.map((p) => p.join(',')).join(' ');
+        const area = `40,158 ${poly} 720,158`;
+        const dots = d.pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="4.5" fill="#00b67a" stroke="#0f1113" stroke-width="2"/>`).join('');
+        const lbls = d.pts.map((p, i) => `<text x="${p[0]}" y="178" text-anchor="middle" fill="#7c8aa0" font-size="11">${d.labels[i]}</text>`).join('');
+        document.getElementById('priceChartSvg').innerHTML = `
+          <defs><linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#00b67a" stop-opacity="0.28"/><stop offset="100%" stop-color="#00b67a" stop-opacity="0.01"/></linearGradient></defs>
+          <line x1="40" y1="${d.avgY}" x2="720" y2="${d.avgY}" stroke="#7c8aa0" stroke-dasharray="5 5" stroke-width="1.2"/>
+          <polygon points="${area}" fill="url(#priceFill)"/>
+          <polyline points="${poly}" fill="none" stroke="#00b67a" stroke-width="2.6" stroke-linejoin="round"/>
+          ${dots}${lbls}
+        `;
+      }
+      renderChart('90d');
+      document.querySelectorAll('[data-range]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('[data-range]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          renderChart(btn.getAttribute('data-range'));
+        });
+      });
+
+      // 8. Offers filter
+      document.querySelectorAll('[data-offer-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = btn.getAttribute('data-offer-filter');
+          document.querySelectorAll('[data-offer-filter]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          document.querySelectorAll('#offersTbody tr').forEach((tr) => {
+            tr.style.display = (kind === 'all' || tr.getAttribute('data-kind') === kind) ? '' : 'none';
+          });
+        });
+      });
+
+      // 9. Reviews filter (tabs + search + Trustpilot top mentions) + live upvote
+      let activeTab = 'all';
+      let activeMention = '';
+      const revSearch = document.getElementById('revSearch');
+      function applyReviewFilters() {
+        const q = (revSearch.value || activeMention).trim().toLowerCase();
+        let shown = 0;
+        document.querySelectorAll('#revList .rev-item').forEach((item) => {
+          const type = item.getAttribute('data-rev-type');
+          const tabOk = activeTab === 'all' ? type !== 'spam' : type === activeTab;
+          const kwOk = !q || item.textContent.toLowerCase().includes(q);
+          const visible = tabOk && kwOk;
+          item.hidden = !visible;
+          if (visible) shown += 1;
+        });
+        document.getElementById('revCountNote').textContent = `Hiển thị ${shown} đánh giá phù hợp`;
+      }
+      document.querySelectorAll('[data-rev-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeTab = btn.getAttribute('data-rev-tab');
+          document.querySelectorAll('[data-rev-tab]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          applyReviewFilters();
+        });
+      });
+      revSearch.addEventListener('input', () => {
+        activeMention = '';
+        document.querySelectorAll('.mention-chip').forEach((c) => c.classList.remove('is-active'));
+        applyReviewFilters();
+      });
+      document.querySelectorAll('.mention-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const kw = chip.getAttribute('data-kw');
+          const wasActive = chip.classList.contains('is-active');
+          document.querySelectorAll('.mention-chip').forEach((c) => c.classList.remove('is-active'));
+          if (wasActive) {
+            activeMention = '';
+            revSearch.value = '';
+          } else {
+            chip.classList.add('is-active');
+            activeMention = kw;
+            revSearch.value = kw;
+          }
+          applyReviewFilters();
+        });
+      });
+      document.querySelectorAll('.vote-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const voted = btn.classList.toggle('is-voted');
+          const base = Number(btn.getAttribute('data-votes') || '0');
+          btn.textContent = `👍 Hữu ích (${voted ? base + 1 : base})`;
+        });
+      });
+
+      // 10. Desktop/Mobile & Dark/Light toggles
+      const shell = document.getElementById('previewShell');
+      const vpDesktop = document.getElementById('vpDesktop');
+      const vpMobile = document.getElementById('vpMobile');
+      vpDesktop.addEventListener('click', () => { shell.classList.remove('is-mobile'); vpDesktop.classList.add('is-active'); vpMobile.classList.remove('is-active'); });
+      vpMobile.addEventListener('click', () => { shell.classList.add('is-mobile'); vpMobile.classList.add('is-active'); vpDesktop.classList.remove('is-active'); });
+      const themeDark = document.getElementById('themeDark');
+      const themeLight = document.getElementById('themeLight');
+      themeDark.addEventListener('click', () => { document.documentElement.setAttribute('data-theme', 'dark'); themeDark.classList.add('is-active'); themeLight.classList.remove('is-active'); });
+      themeLight.addEventListener('click', () => { document.documentElement.setAttribute('data-theme', 'light'); themeLight.classList.add('is-active'); themeDark.classList.remove('is-active'); });
+    })();
+  </script>
+</body>
+</html>

@@ -33,9 +33,12 @@ for (const viewport of [
   });
 }
 
-test('the repeated hero score is hidden on desktop', async ({ page }) => {
+test('inline hero rating and compact sidebar score are both visible on desktop', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(PRODUCT);
   await expect(page.getByTestId('pdv-user-score')).toBeVisible();
-  await expect(page.getByTestId('pdv-hero-score')).toBeHidden();
+  await expect(page.getByTestId('pdv-hero-score')).toBeVisible();
+  await expect(page.getByTestId('pdv-hero-score')).toContainText(/\d[.,]\d/);
 });

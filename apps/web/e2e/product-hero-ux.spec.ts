@@ -22,12 +22,10 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(offersJump).toContainText('Nơi bán (3)');
 
   // Variant chip and interactive color links sit inside pdv-variant-strip right under the price,
-  // while the left studio photo card contains no color chips.
-  const mediaCard = page.locator('.rate-pdv-media-card');
-  await expect(mediaCard.locator('.rate-pdv-colors')).toHaveCount(0);
-  await expect(
-    mediaCard.locator('.rate-pdv-media.is-studio img')
-  ).toBeVisible();
+  // while the studio gallery contains no color chips.
+  const studioMedia = page.locator('.rate-pdv-media.is-studio').first();
+  await expect(studioMedia.locator('.rate-pdv-colors')).toHaveCount(0);
+  await expect(studioMedia.locator('img')).toBeVisible();
 
   const variantStrip = page.getByTestId('pdv-variant-strip');
   await expect(variantStrip).toBeVisible();
@@ -41,12 +39,13 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(colorLinks.nth(0)).toHaveText('Titan Tự Nhiên');
   await expect(colorLinks.nth(1)).toHaveText('Titan Đen');
 
-  // Empty expert score box and 58%-wide empty criteria container are collapsed.
-  const board = page.locator('.rate-pdv-board');
-  await expect(board).toHaveClass(/\bis-compact\b/);
-  await expect(board.locator('.rate-pdv-score.is-expert')).toHaveCount(0);
-  await expect(board.locator('.rate-pdv-crit')).toHaveCount(0);
-  await expect(page.getByTestId('pdv-criteria-empty')).toBeVisible();
+  // Mockup v5 sidebar scorebox omits empty expert row and removed criteria bars.
+  const scorebox = page.getByTestId('pdv-sidebar-score');
+  await expect(scorebox).toBeVisible();
+  await expect(
+    scorebox.locator('.rate-pdv-score-grid-row.is-expert')
+  ).toHaveCount(0);
+  await expect(scorebox.locator('.rate-pdv-crit')).toHaveCount(0);
 
   // 0 verified reviews: user score prints 4,9 cleanly without (0).
   const userScore = page.getByTestId('pdv-user-score');
@@ -54,20 +53,20 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(userScore.locator('.rate-stars-value')).toHaveText('4,9');
   await expect(userScore.locator('.rate-stars-count')).toHaveCount(0);
 
-  // Actions row has strictly 3 focused controls and no duplicate Specs / Compare links.
-  const actions = page.locator('.rate-pdv-actions');
-  await expect(actions.locator('a[href="#jreviews-section"]')).toHaveText(
-    'Viết / Xem đánh giá'
+  // Sidebar scorebox has Write Review + Price Watch CTAs, and Compare sits in hero utility row (no duplicates).
+  await expect(scorebox.locator('a[href="#jreviews-section"]')).toHaveText(
+    'Viết đánh giá'
   );
-  await expect(actions.locator('a[href="#specs-section"]')).toHaveCount(0);
-  await expect(actions.locator('a[href^="/compare"]')).toHaveCount(0);
+  await expect(scorebox.locator('a[href="#specs-section"]')).toHaveCount(0);
+  await expect(scorebox.locator('a[href^="/compare"]')).toHaveCount(0);
   await expect(
-    actions.getByRole('button', { name: /Theo dõi giảm giá/i })
+    scorebox.getByRole('button', { name: /Theo dõi giảm giá/i })
   ).toHaveCount(1);
-  await expect(actions.locator('.rate-chip-btn')).toHaveCount(1);
+  await expect(scorebox.locator('.rate-chip-btn')).toHaveCount(0);
+  await expect(page.locator('.rate-chip-btn')).toHaveCount(1);
 
   // DOS/Rate#1986: unified 36px height & 8px radius across navbar right controls,
-  // hero actions, and market price strip; compact 6px radius jump-nav tabs.
+  // sidebar CTAs, and market price strip; compact 6px radius jump-nav tabs.
   const metrics = await page.evaluate(() => {
     const readBox = (el: Element | null) => {
       if (!el) return null;
@@ -85,9 +84,12 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
       navSocial?.querySelector('li.list-buttons a') ?? null,
     ].map(readBox);
     const actionControls = [
-      document.querySelector('.rate-pdv-actions a[href="#jreviews-section"]'),
-      document.querySelector('.rate-pdv-actions button[aria-controls]'),
-      document.querySelector('.rate-pdv-actions .rate-chip-btn'),
+      document.querySelector(
+        '[data-testid="pdv-sidebar-score"] a[href="#jreviews-section"]'
+      ),
+      document.querySelector(
+        '[data-testid="pdv-sidebar-score"] button[aria-controls]'
+      ),
     ].map(readBox);
     const jumpTab = readBox(
       document.querySelector('[data-testid="pdv-jump-nav"] a')
@@ -117,16 +119,6 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
     radius: '6px',
     textTransform: 'none',
   });
-
-  // Leaderboard standing label renders no duplicate trophy icon beside the #1 badge.
-  const standingLink = board.locator('a[href^="/leaderboard?cat="]').first();
-  await expect(standingLink).toBeVisible();
-  // One trophy or award icon: the stars of the standing's rating are svgs too (#2415).
-  await expect(standingLink.locator(':scope > svg')).toHaveCount(1);
-  const standingLabel = standingLink.locator(
-    'xpath=preceding-sibling::span[1]'
-  );
-  await expect(standingLabel.locator('svg')).toHaveCount(0);
 });
 
 test('desktop navbar uses sentence case, lower PDV uses unified 8px buttons, and alternatives never overflow (#2002)', async ({

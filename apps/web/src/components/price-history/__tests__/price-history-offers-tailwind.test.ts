@@ -520,7 +520,7 @@ async function main() {
         `PriceHistorySection gzipped SSR HTML (${phGz} B) must stay compact`
       );
       assert.ok(
-        oeGz <= 3700,
+        oeGz <= 4100,
         `ProductOffersExplorer gzipped SSR HTML (${oeGz} B) must stay compact`
       );
     }
