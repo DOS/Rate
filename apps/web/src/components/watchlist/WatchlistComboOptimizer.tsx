@@ -714,6 +714,94 @@ function ComboParamsFromUrl({
   return null;
 }
 
+export interface QuickPickCandidate {
+  slug: string;
+  name: string;
+  fromWatchlist: boolean;
+  minPrice: number;
+}
+
+/**
+ * Builds quick-pick suggestions with watched items first, followed by
+ * category-diverse catalog products (round-robin across distinct categories
+ * before repeating a category).
+ */
+export function buildQuickPickCandidates(
+  watchedItems: readonly Pick<
+    WatchlistItem,
+    'slug' | 'name' | 'priceWhenAdded'
+  >[],
+  catalogProducts: readonly MasterProduct[],
+  limit = 12
+): QuickPickCandidate[] {
+  const out: QuickPickCandidate[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (
+    slug: string,
+    name: string,
+    fromWatchlist: boolean,
+    minPrice: number
+  ) => {
+    if (!isSafeComboSlugToken(slug)) return;
+    const lower = slug.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    out.push({ slug, name: name || slug, fromWatchlist, minPrice });
+  };
+
+  for (const w of watchedItems) {
+    addCandidate(w.slug, w.name, true, w.priceWhenAdded || 0);
+  }
+
+  if (out.length >= limit) {
+    return out;
+  }
+
+  const buckets = new Map<string, MasterProduct[]>();
+  for (const p of catalogProducts) {
+    if (!isSafeComboSlugToken(p.slug)) continue;
+    const lower = p.slug.toLowerCase();
+    if (seen.has(lower)) continue;
+    const cat =
+      getMasterProductCategorySlug(p) ||
+      (typeof p.category_id === 'string' && p.category_id.trim()) ||
+      'uncategorized';
+    let bucket = buckets.get(cat);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(cat, bucket);
+    }
+    bucket.push(p);
+  }
+
+  const categoryLists = Array.from(buckets.values());
+  const cursors = categoryLists.map(() => 0);
+  while (out.length < limit) {
+    let addedInRound = false;
+    for (let i = 0; i < categoryLists.length && out.length < limit; i += 1) {
+      const list = categoryLists[i]!;
+      while (cursors[i]! < list.length) {
+        const product = list[cursors[i]!]!;
+        cursors[i]! += 1;
+        const prevLen = out.length;
+        addCandidate(
+          product.slug,
+          product.name,
+          false,
+          Number(product.min_price || 0)
+        );
+        if (out.length > prevLen) {
+          addedInRound = true;
+          break;
+        }
+      }
+    }
+    if (!addedInRound) break;
+  }
+
+  return out;
+}
+
 export interface WatchlistComboOptimizerProps {
   watchedItems: readonly WatchlistItem[];
   catalogProducts: readonly MasterProduct[];
@@ -1006,36 +1094,10 @@ export default function WatchlistComboOptimizer({
     return map;
   }, [catalogProducts, locale, result, watchedItems]);
 
-  const quickPickCandidates = useMemo(() => {
-    const out: Array<{
-      slug: string;
-      name: string;
-      fromWatchlist: boolean;
-      minPrice: number;
-    }> = [];
-    const seen = new Set<string>();
-    const addCandidate = (
-      slug: string,
-      name: string,
-      fromWatchlist: boolean,
-      minPrice: number
-    ) => {
-      if (!isSafeComboSlugToken(slug)) return;
-      const lower = slug.toLowerCase();
-      if (seen.has(lower)) return;
-      seen.add(lower);
-      out.push({ slug, name: name || slug, fromWatchlist, minPrice });
-    };
-
-    for (const w of watchedItems) {
-      addCandidate(w.slug, w.name, true, w.priceWhenAdded || 0);
-    }
-    for (const p of catalogProducts) {
-      if (out.length >= 12) break;
-      addCandidate(p.slug, p.name, false, Number(p.min_price || 0));
-    }
-    return out;
-  }, [catalogProducts, watchedItems]);
+  const quickPickCandidates = useMemo(
+    () => buildQuickPickCandidates(watchedItems, catalogProducts, 12),
+    [catalogProducts, watchedItems]
+  );
 
   const selectedLowerSet = useMemo(
     () => new Set(selectedSlugs.map((s) => s.toLowerCase())),
@@ -1544,7 +1606,11 @@ export default function WatchlistComboOptimizer({
           </Button>
           <Button
             type="button"
-            variant="primary"
+            variant={
+              selectedSlugs.length < COMBO_CART_MIN_ITEMS
+                ? 'outline'
+                : 'primary'
+            }
             size="sm"
             wrap
             disabled={selectedSlugs.length < COMBO_CART_MIN_ITEMS}
@@ -1607,9 +1673,9 @@ export default function WatchlistComboOptimizer({
 
         <form
           onSubmit={handleAddCustomSlug}
-          className="mb-[16px] grid grid-cols-1 items-end gap-[8px] md:grid-cols-12"
+          className="mb-[16px] flex flex-col gap-[8px] sm:flex-row sm:items-end"
         >
-          <div className="md:col-span-8">
+          <div className="min-w-0 flex-1">
             <label
               htmlFor={`${sectionId}-slug-input`}
               className="mb-[4px] block text-[13px] font-medium text-fg-secondary"
@@ -1636,19 +1702,17 @@ export default function WatchlistComboOptimizer({
               ))}
             </datalist>
           </div>
-          <div className="md:col-span-4">
-            <Button
-              type="submit"
-              variant="outline"
-              size="sm"
-              wrap
-              disabled={selectedSlugs.length >= COMBO_CART_MAX_ITEMS}
-              className="w-full"
-            >
-              <BsPlus aria-hidden="true" />
-              {t('comboAddBtn')}
-            </Button>
-          </div>
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            wrap
+            disabled={selectedSlugs.length >= COMBO_CART_MAX_ITEMS}
+            className="w-full shrink-0 sm:w-auto"
+          >
+            <BsPlus aria-hidden="true" />
+            {t('comboAddBtn')}
+          </Button>
         </form>
 
         {inputError && (
@@ -1667,7 +1731,7 @@ export default function WatchlistComboOptimizer({
               {t('comboQuickPickLabel')}
             </div>
             <div
-              className="flex flex-wrap gap-[8px]"
+              className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px]"
               role="group"
               aria-label={t('comboQuickPickLabel')}
             >
@@ -1683,10 +1747,10 @@ export default function WatchlistComboOptimizer({
                     type="button"
                     variant={isSelected ? 'primary' : 'outline'}
                     size="sm"
-                    wrap
                     aria-pressed={isSelected}
                     disabled={disabled}
                     onClick={() => handleToggleSlug(cand.slug)}
+                    className="shrink-0 whitespace-nowrap"
                   >
                     {cand.name}
                     {cand.minPrice > 0 &&
@@ -1701,7 +1765,7 @@ export default function WatchlistComboOptimizer({
 
       {/* Optimizer Controls */}
       <div className="mb-[16px] grid grid-cols-1 items-end gap-[16px] sm:grid-cols-2 lg:grid-cols-4">
-        <div className="flex min-h-9 items-center gap-[8px]">
+        <div className="flex min-h-9 min-w-0 items-center gap-[8px]">
           <input
             id={`${sectionId}-official-only`}
             type="checkbox"
@@ -1719,7 +1783,7 @@ export default function WatchlistComboOptimizer({
           </label>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <label
             htmlFor={`${sectionId}-min-trust`}
             className="mb-[4px] flex justify-between text-[13px] text-fg-secondary"
@@ -1739,11 +1803,11 @@ export default function WatchlistComboOptimizer({
             onChange={(e) =>
               applyComboUpdate({ minTrust: clampComboMinTrust(e.target.value) })
             }
-            className="h-9 w-full cursor-pointer accent-brand"
+            className="block h-9 w-full cursor-pointer accent-brand"
           />
         </div>
 
-        <div>
+        <div className="min-w-0">
           <label
             htmlFor={`${sectionId}-max-stores`}
             className="mb-[4px] block text-[13px] text-fg-secondary"
@@ -1768,7 +1832,7 @@ export default function WatchlistComboOptimizer({
           </select>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <label
             htmlFor={`${sectionId}-shipping-vnd`}
             className="mb-[4px] block text-[13px] text-fg-secondary"
