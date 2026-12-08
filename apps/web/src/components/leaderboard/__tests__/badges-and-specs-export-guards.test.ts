@@ -190,6 +190,24 @@ test('ProductLeaderboardBadges: sanitizeLeaderboardBadgeEntry rejects hostile ob
     );
   }
 
+  // Back-to-back control-char numeric strings must remain stateless (no /g lastIndex drift)
+  assert.equal(
+    sanitizeLeaderboardBadgeEntry({ ...VALID_BADGE, rank: '12345\n' }),
+    null
+  );
+  assert.equal(
+    sanitizeLeaderboardBadgeEntry({ ...VALID_BADGE, rank: '12\n' }),
+    null
+  );
+  assert.equal(
+    sanitizeLeaderboardBadgeEntry({ ...VALID_BADGE, score5: '4.500\n' }),
+    null
+  );
+  assert.equal(
+    sanitizeLeaderboardBadgeEntry({ ...VALID_BADGE, score5: '4\n' }),
+    null
+  );
+
   // Valid entry with negative zero / NaN score10 safely derives positive score10
   const derived = sanitizeLeaderboardBadgeEntry({
     categorySlug: 'smartphones',
@@ -369,6 +387,9 @@ test('ProductSpecsExportToolbar: sanitizeSpecExportText, formatPositiveSpecMetri
     formatPositiveSpecMetric(120, 'Hz\uD800\u0000\uDC00', 1000),
     '120Hz'
   );
+  // Back-to-back control-char numeric strings must remain stateless (no /g lastIndex drift)
+  assert.equal(formatPositiveSpecMetric('12345\n', 'Hz', 100_000), null);
+  assert.equal(formatPositiveSpecMetric('12\n', 'Hz', 100_000), null);
 
   // sanitizeSpecDownloadSlug prevents path traversal, slashes, backslashes, dots, control chars, lone surrogates
   assert.equal(sanitizeSpecDownloadSlug('../../etc/passwd'), 'etc-passwd');

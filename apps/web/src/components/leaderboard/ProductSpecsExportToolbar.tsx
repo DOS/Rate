@@ -23,6 +23,7 @@ import { escapeCsvCell } from '@/lib/csv-safe';
 
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const SPEC_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
@@ -212,7 +213,7 @@ export function formatPositiveSpecMetric(
     num = value;
   } else if (typeof value === 'string') {
     const noSurrogates = value.replace(LONE_SURROGATE_RE, '');
-    if (noSurrogates !== value || SPEC_CONTROL_CHARS_RE.test(noSurrogates)) {
+    if (noSurrogates !== value || HAS_CONTROL_CHAR_RE.test(noSurrogates)) {
       return null;
     }
     const trimmed = noSurrogates.trim();

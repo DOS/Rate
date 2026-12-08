@@ -73,6 +73,7 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const BADGE_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const MAX_BADGE_ENTRIES = 32;
@@ -121,7 +122,7 @@ function parseSafeFiniteNumber(value: unknown): number | null {
   }
   if (typeof value !== 'string') return null;
   const cleaned = value.replace(LONE_SURROGATE_RE, '');
-  if (cleaned !== value || BADGE_CONTROL_CHARS_RE.test(cleaned)) {
+  if (cleaned !== value || HAS_CONTROL_CHAR_RE.test(cleaned)) {
     return null;
   }
   const trimmed = cleaned.trim();
