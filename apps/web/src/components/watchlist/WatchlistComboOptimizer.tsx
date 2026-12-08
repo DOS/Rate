@@ -22,6 +22,7 @@ import {
   BsX,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import ContentText from '@/components/elementary/ContentText';
 import { Badge } from '@/components/ui/badge';
@@ -1446,13 +1447,28 @@ export default function WatchlistComboOptimizer({
                                   wrap
                                   asChild
                                 >
-                                  <a
-                                    href={safeHref}
-                                    target="_blank"
-                                    rel="noopener noreferrer nofollow"
-                                  >
-                                    {t('comboBuyAtStoreLink')}
-                                  </a>
+                                  {(() => {
+                                    const outbound = buildAffiliateOutboundLink(
+                                      safeHref,
+                                      {
+                                        placement: 'combo_cart',
+                                        baseRel: 'noopener noreferrer nofollow',
+                                      }
+                                    );
+                                    return (
+                                      <a
+                                        href={outbound.href}
+                                        target="_blank"
+                                        rel={
+                                          outbound.isAffiliate
+                                            ? 'noopener noreferrer nofollow sponsored'
+                                            : 'noopener noreferrer nofollow'
+                                        }
+                                      >
+                                        {t('comboBuyAtStoreLink')}
+                                      </a>
+                                    );
+                                  })()}
                                 </Button>
                               )}
                             </div>

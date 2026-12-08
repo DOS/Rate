@@ -1675,7 +1675,7 @@
     "allTimeLowBadgeCurrency": "Đáy lịch sử: {price}",
     "auditPriceBtn": "Lịch sử giá ({count} nguồn)",
     "canonicalModelKeyLabel": "Mã mẫu máy chuẩn:",
-    "offersEyebrow": "Nguồn độc lập, không link affiliate",
+    "offersEyebrow": "Nguồn độc lập, chấm điểm không chịu ảnh hưởng bởi hoa hồng",
     "offersTitle": "Nơi bán và giá niêm yết ({count} nguồn)",
     "offersMedianBadge": "Tự động đối chiếu với trung vị lịch sử giá",
     "noOffersYet": "Hiện chưa có sàn bán nào liên kết với mẫu máy này.",
