@@ -1147,7 +1147,7 @@
   }
 }
 
-// Phones: give radar product names the full row, price and tag go below.
+// Phones: keep thumbnail and product title on row 1, price and tag wrap cleanly below.
 @media (max-width: 575.98px) {
   .rate-radar-list li,
   .rate-radar-spread-item {
@@ -1155,14 +1155,22 @@
   }
 
   .rate-radar-item-main {
-    flex: 1 1 100%;
+    flex: 1 1 calc(100% - 4rem);
+    min-width: 0;
   }
 
   .rate-radar-item-side {
     flex: 1 1 100%;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    row-gap: 0.25rem;
+  }
+
+  .rate-radar-tag {
+    max-width: 100%;
+    white-space: normal;
   }
 }
 

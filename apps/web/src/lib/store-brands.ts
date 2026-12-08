@@ -37,8 +37,9 @@ function sanitizeRawText(value: unknown, maxLen = 120): string {
 }
 
 function normalizeBrandKey(raw: string): string {
-  const lower = raw
-    .toLowerCase()
+  const trimmedLower = raw.trim().toLowerCase();
+  if (!trimmedLower || UNSAFE_KEYS.has(trimmedLower)) return '';
+  const lower = trimmedLower
     .replace(/^https?:\/\//, '')
     .replace(/^www\./, '')
     .split('/')[0]!
@@ -57,7 +58,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'shopee',
       label: 'Shopee',
       monogram: 'S',
-      badgeClass: 'bg-orange-600 text-white',
+      badgeClass: 'bg-orange-600 text-zinc-50',
       isMarketplace: true,
     },
   ],
@@ -67,7 +68,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'lazada',
       label: 'Lazada',
       monogram: 'L',
-      badgeClass: 'bg-indigo-700 text-white',
+      badgeClass: 'bg-indigo-700 text-zinc-50',
       isMarketplace: true,
     },
   ],
@@ -77,7 +78,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'tiki',
       label: 'Tiki',
       monogram: 'T',
-      badgeClass: 'bg-sky-500 text-white',
+      badgeClass: 'bg-sky-500 text-zinc-50',
       isMarketplace: true,
     },
   ],
@@ -87,7 +88,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'cellphones',
       label: 'CellphoneS',
       monogram: 'S',
-      badgeClass: 'bg-red-600 text-white',
+      badgeClass: 'bg-red-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -97,7 +98,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'fptshop',
       label: 'FPT Shop',
       monogram: 'F',
-      badgeClass: 'bg-red-700 text-white',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -117,7 +118,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'dienmayxanh',
       label: 'Điện Máy Xanh',
       monogram: 'ĐM',
-      badgeClass: 'bg-blue-600 text-white',
+      badgeClass: 'bg-blue-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -127,7 +128,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'topzone',
       label: 'TopZone',
       monogram: 'TZ',
-      badgeClass: 'bg-zinc-800 text-white ring-1 ring-white/25',
+      badgeClass: 'bg-zinc-800 text-zinc-50 ring-1 ring-white/25',
       isMarketplace: false,
     },
   ],
@@ -137,7 +138,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'viettelstore',
       label: 'Viettel Store',
       monogram: 'VT',
-      badgeClass: 'bg-rose-600 text-white',
+      badgeClass: 'bg-rose-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -147,7 +148,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'hoangha',
       label: 'Hoàng Hà',
       monogram: 'HH',
-      badgeClass: 'bg-emerald-700 text-white',
+      badgeClass: 'bg-emerald-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -157,7 +158,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'didongviet',
       label: 'Di Động Việt',
       monogram: 'DĐ',
-      badgeClass: 'bg-red-700 text-white',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -167,7 +168,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'mediamart',
       label: 'MediaMart',
       monogram: 'MM',
-      badgeClass: 'bg-pink-600 text-white',
+      badgeClass: 'bg-pink-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -177,7 +178,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'phongvu',
       label: 'Phong Vũ',
       monogram: 'PV',
-      badgeClass: 'bg-blue-700 text-white',
+      badgeClass: 'bg-blue-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -187,7 +188,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'anphatpc',
       label: 'An Phát PC',
       monogram: 'AP',
-      badgeClass: 'bg-sky-700 text-white',
+      badgeClass: 'bg-sky-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -197,7 +198,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'clickbuy',
       label: 'Clickbuy',
       monogram: 'CB',
-      badgeClass: 'bg-red-600 text-white',
+      badgeClass: 'bg-red-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -207,7 +208,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'minhtuanmobile',
       label: 'Minh Tuấn',
       monogram: 'MT',
-      badgeClass: 'bg-rose-700 text-white',
+      badgeClass: 'bg-rose-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -217,7 +218,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'nguyenkim',
       label: 'Nguyễn Kim',
       monogram: 'NK',
-      badgeClass: 'bg-red-600 text-white',
+      badgeClass: 'bg-red-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -227,7 +228,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'gearvn',
       label: 'GearVN',
       monogram: 'GV',
-      badgeClass: 'bg-red-700 text-white',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -237,7 +238,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'hacom',
       label: 'HACOM',
       monogram: 'HC',
-      badgeClass: 'bg-red-600 text-white',
+      badgeClass: 'bg-red-600 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -247,7 +248,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'concung',
       label: 'Con Cưng',
       monogram: 'CC',
-      badgeClass: 'bg-pink-500 text-white',
+      badgeClass: 'bg-pink-500 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -257,7 +258,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'hasaki',
       label: 'Hasaki',
       monogram: 'HK',
-      badgeClass: 'bg-emerald-800 text-white',
+      badgeClass: 'bg-emerald-800 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -267,7 +268,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'longchau',
       label: 'Long Châu',
       monogram: 'LC',
-      badgeClass: 'bg-blue-700 text-white',
+      badgeClass: 'bg-blue-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -277,7 +278,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'acfc',
       label: 'ACFC',
       monogram: 'AC',
-      badgeClass: 'bg-zinc-700 text-white',
+      badgeClass: 'bg-zinc-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -287,7 +288,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'dienmaycholon',
       label: 'Chợ Lớn',
       monogram: 'CL',
-      badgeClass: 'bg-blue-700 text-white',
+      badgeClass: 'bg-blue-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -314,17 +315,18 @@ function buildFallbackMonogram(label: string): string {
 
 export function resolveStoreBrand(platformOrDomain: unknown): StoreBrandMeta {
   const cleaned = sanitizeRawText(platformOrDomain, 80);
+  const isUnsafe = UNSAFE_KEYS.has(cleaned.toLowerCase());
   const key = normalizeBrandKey(cleaned);
   if (key) {
     const found = BRAND_LOOKUP.get(key);
     if (found) return found;
   }
-  const fallbackLabel = cleaned || 'Store';
+  const fallbackLabel = !isUnsafe && cleaned ? cleaned : 'Store';
   return {
     key: key || 'store',
     label: fallbackLabel,
     monogram: buildFallbackMonogram(fallbackLabel),
-    badgeClass: 'bg-zinc-700 text-white',
+    badgeClass: 'bg-zinc-700 text-zinc-50',
     isMarketplace: false,
   };
 }

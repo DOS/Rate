@@ -47,10 +47,8 @@ test('resolveStoreBrand guards prototype keys, control chars, and non-string inp
     123,
   ]) {
     const meta = resolveStoreBrand(hostile);
-    assert.equal(typeof meta.key, 'string');
-    assert.ok(meta.key.length > 0);
-    assert.notEqual(meta.key, '__proto__');
-    assert.notEqual(meta.key, 'constructor');
+    assert.equal(meta.key, 'store');
+    assert.equal(meta.label, 'Store');
   }
   const cleaned = formatStoreDisplayLabel('shopee\u0000', 'Apple\u0007 Store');
   assert.equal(cleaned.brand.key, 'shopee');
