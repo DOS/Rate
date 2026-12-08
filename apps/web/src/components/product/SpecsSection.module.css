@@ -221,17 +221,17 @@
   }
 
   /* Sidebar contact card rows (DOS/Rate#3449) */
-  .ct > a,
+  .ct > a[data-slot='link'],
   .ct > div {
     min-height: 28px;
     text-decoration: none;
   }
 
-  .ct > a {
+  .ct > a[data-slot='link'] {
     color: var(--rate-ink-primary);
   }
 
-  .ct > a:hover {
+  .ct > a[data-slot='link']:hover {
     text-decoration: underline;
   }
 
