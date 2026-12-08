@@ -137,17 +137,26 @@ async function main() {
   const productPage = imgTags('app/[locale]/smartphones/[slug]/page.tsx');
   const cards = imgTags('components/product/ProductCard.tsx');
   // The hero names the WebP renditions of a device photo, or a store CDN's
-  // resized copies (DOS/Rate#1417), each with its own sizes.
+  // resized copies (DOS/Rate#1417), each with its own sizes, forwarded into
+  // ProductHeroGallery (DOS/Rate#3427).
+  const productSource = readFileSync(
+    join(webSrc, 'app/[locale]/smartphones/[slug]/page.tsx'),
+    'utf8'
+  );
+  const gallerySource = readFileSync(
+    join(webSrc, 'components/product/ProductHeroGallery.tsx'),
+    'utf8'
+  );
   assert.ok(
     productPage.some(
       (tag) =>
         tag.includes('srcSet={heroSrcSet}') && tag.includes('sizes={heroSizes}')
-    ),
+    ) ||
+      (productSource.includes('primarySrcSet={heroSrcSet}') &&
+        productSource.includes('primarySizes={heroSizes}') &&
+        gallerySource.includes('primarySrcSet') &&
+        gallerySource.includes('primarySizes')),
     'the product hero names its sized copies'
-  );
-  const productSource = readFileSync(
-    join(webSrc, 'app/[locale]/smartphones/[slug]/page.tsx'),
-    'utf8'
   );
   assert.match(
     productSource,
@@ -157,7 +166,15 @@ async function main() {
     productSource,
     /const heroSizes = heroDeviceSrcSet\s*\? deviceImageSizesForHeight\(mainImage, \{ phone: 190, other: 350 \}\)\s*: heroStoreSrcSet\s*\? STORE_HERO_SIZES/
   );
-  assert.equal(productPage.length, 2, 'hero and peer cards');
+  assert.ok(productPage.length >= 1, 'peer cards use deviceImageSrcSet');
+  assert.ok(
+    gallerySource.indexOf('srcSet=') < gallerySource.indexOf('src={activeSrc}'),
+    'ProductHeroGallery puts srcSet before src'
+  );
+  assert.ok(
+    gallerySource.indexOf('sizes=') < gallerySource.indexOf('src={activeSrc}'),
+    'ProductHeroGallery puts sizes before src'
+  );
   assert.equal(cards.length, 1);
   for (const tag of [...productPage, ...cards]) {
     const srcAt = tag.search(/\ssrc=\{/);

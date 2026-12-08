@@ -110,9 +110,9 @@ export default function ProductHeroGallery({
           className="flex w-full cursor-zoom-in items-center justify-center border-none bg-[transparent] p-[0px]"
         >
           <ProductImage
-            src={activeSrc}
             srcSet={idx === 0 ? primarySrcSet : undefined}
             sizes={idx === 0 ? primarySizes : undefined}
+            src={activeSrc}
             fallbackSrcs={idx === 0 ? fallbackSrcs : undefined}
             alt={alt}
             fetchPriority={idx === 0 ? 'high' : undefined}

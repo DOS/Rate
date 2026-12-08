@@ -3,9 +3,9 @@ import dynamic from 'next/dynamic';
 import { Fragment } from 'react';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
+import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import InfoTip from '@/components/elementary/InfoTip';
 import { notFound, permanentRedirect } from 'next/navigation';
 import {
   getCachedCategorySlugById,
@@ -60,7 +60,6 @@ import { computeBayesianRatingSummary } from '@/lib/rate-api';
 import { imageCandidates } from '@/lib/image-placeholder';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
-import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import ProductHeroGallery from '@/components/product/ProductHeroGallery';
 import { collectProductGalleryImages } from '@/lib/product-gallery';
 import { formatBankTypeLabel } from '@/lib/bank-type-format';
@@ -93,7 +92,6 @@ import {
   BsCamera,
   BsCapsule,
   BsCardChecklist,
-  BsCheckCircleFill,
   BsClipboardCheck,
   BsCreditCard2Front,
   BsCupHot,
@@ -111,7 +109,6 @@ import {
   BsPhone,
   BsServer,
   BsShieldCheck,
-  BsShieldExclamation,
   BsShop,
   BsSmartwatch,
   BsSnow,
@@ -126,7 +123,6 @@ import { getRadarSignal, type RadarIndex } from '@/lib/deal-radar';
 import { startRenderTiming } from '@/lib/render-timing';
 import {
   bayesianTierKey,
-  radarExplanation,
   resolveDisplayVariantName,
 } from '@/lib/product-detail-copy';
 import { Badge } from '@/components/ui/badge';
@@ -192,17 +188,13 @@ import {
   masterSaleState,
   saleStateLabelKey,
 } from '@/lib/sale-state';
-import {
-  computeProductStandingInCategory,
-  scoreMasterProductForLeaderboard,
-} from '@/lib/leaderboard-engine';
+import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
 import {
   deviceImageCredit,
   deviceImageJsonLd,
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
-import ProductLeaderboardBadges from '@/components/leaderboard/ProductLeaderboardBadges';
 import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
 import ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
 import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
@@ -227,6 +219,8 @@ import {
   extractPlaceDisplayFacts,
   formatPlaceBrandLabel,
   formatPlaceReferencePriceRange,
+  sanitizePlaceCoordinates,
+  sanitizePlacePhone,
   sanitizePlaceWebsiteUrl,
   serializeSafeJsonLd,
 } from '@/lib/place-details';
@@ -236,8 +230,6 @@ import ClientMessages from '@/components/providers/ClientMessages';
 import {
   applyCategorySpecTemplate,
   getCategorySpecTemplate,
-  getRatingCriteria,
-  getRatingCriterionLabel,
 } from '@repo/shared-data/rules';
 import {
   freshMarketStats,
@@ -910,12 +902,6 @@ export async function ProductDetailView({
   // A sold-out listing's last price is no deal (DOS/Rate#1141).
   const inStockOffers = offers.filter((o) => isOfferCurrent(o));
   const radarSignal = computeProductRadarSignal(product, inStockOffers);
-  const radarNote = radarExplanation(radarSignal, locale);
-
-  const leaderboardBadges = computeProductStandingInCategory(
-    product,
-    categoryPeers
-  );
   // The Item page's name and "from" price span its sizes.
   const formattedProductName = formatProductDisplayTitle(product, locale, {
     categorySlug,
@@ -1630,51 +1616,6 @@ export async function ProductDetailView({
     { minItems: 1 }
   );
 
-  const validCriteriaReviews = reviews.filter(
-    (r) => r.include_in_rating && r.helpfulness_weight > 0 && r.criteria_ratings
-  );
-  const effectiveCriteriaSlug = isCanonicalCategorySlug(reviewCategory)
-    ? reviewCategory
-    : categorySlug;
-  const expertCrit = product.expert_criteria_scores || {};
-  const avgCrit = (key: string): number | null => {
-    const legacyKey =
-      key === 'display'
-        ? 'screen'
-        : key === 'anc'
-          ? 'camera'
-          : effectiveCriteriaSlug === 'earbuds' && key === 'sound'
-            ? 'screen'
-            : null;
-    const vals = validCriteriaReviews
-      .map((r) =>
-        Number(
-          r.criteria_ratings?.[key] ??
-            (legacyKey ? r.criteria_ratings?.[legacyKey] : undefined) ??
-            0
-        )
-      )
-      .filter((v) => v >= 1 && v <= 5);
-    if (vals.length > 0) {
-      return vals.reduce((a, b) => a + b, 0) / vals.length;
-    }
-    const expVal = Number(
-      (expertCrit as Record<string, unknown>)[key] ??
-        (legacyKey
-          ? (expertCrit as Record<string, unknown>)[legacyKey]
-          : undefined) ??
-        0
-    );
-    if (expVal > 0) {
-      return expVal > 5 ? expVal / 2 : expVal;
-    }
-    return null;
-  };
-  const criteria = getRatingCriteria(effectiveCriteriaSlug).map((crit) => ({
-    label: getRatingCriterionLabel(crit, locale),
-    score: avgCrit(crit.key),
-  }));
-  const hasCriteriaScores = criteria.some((crit) => crit.score != null);
   const heroSellerCount =
     heroStats.sellerCount > 0 ? heroStats.sellerCount : offers.length;
   const meaningfulVariantName = resolveDisplayVariantName(product.variant_name);
@@ -1696,79 +1637,89 @@ export async function ProductDetailView({
       : bayesianSummary.confidenceTier === 'medium'
         ? 'secondary'
         : 'warning';
-  const userScoreBox = (
-    <div className={`rate-pdv-score${hasCriteriaScores ? '' : ' is-compact'}`}>
-      <div className="rate-pdv-score-label is-user">
-        {t('userWeightedScoreLabel')}
-        <InfoTip
-          label={t('scoreFilterInfoLabel')}
-          text={t('scoreFilterInfo')}
-          testId="pdv-score-filter-info"
-        />
-      </div>
-      <div className="rate-pdv-score-row items-center justify-between">
-        <StarRating
-          value={displayUserRating}
-          count={
-            displayUserRating > 0 && authenticCount > 0 ? authenticCount : null
-          }
-          size="sm"
-          title={t('userScoreHint')}
-          testId="pdv-user-score"
-        />
-        <div
-          className="rate-pdv-confidence mt-[0px]!"
-          data-testid="pdv-bayesian-confidence"
-        >
-          <Badge
-            variant={confidenceBadgeVariant}
-            className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
-            title={
-              bayesianSummary.effectiveWeightSum > 0
-                ? t('bayesianConfidencePct', {
-                    pct: formatPercent(
-                      Math.round(bayesianSummary.confidenceRatio * 100),
-                      locale
-                    ),
-                  })
-                : undefined
-            }
-          >
-            {t(bayesianTierKey(bayesianSummary))}
-            {bayesianSummary.effectiveWeightSum > 0 && (
-              <span className="sr-only">
-                {' '}
-                (
-                {t('bayesianConfidencePct', {
-                  pct: formatPercent(
-                    Math.round(bayesianSummary.confidenceRatio * 100),
-                    locale
-                  ),
-                })}
-                )
-              </span>
-            )}
-          </Badge>
-        </div>
-      </div>
-    </div>
+  const expertReviewCount =
+    expertCitations.length > 0 ? expertCitations.length : null;
+  const rawProductDescription = (product as { description?: unknown })
+    .description;
+  const heroAboutSummary =
+    (typeof rawProductDescription === 'string' && rawProductDescription.trim()
+      ? rawProductDescription.trim()
+      : null) ||
+    (typeof product.expert_review_summary === 'string' &&
+    product.expert_review_summary.trim()
+      ? product.expert_review_summary.trim()
+      : null) ||
+    (keySpecLine && keySpecLine.trim() ? keySpecLine.trim() : null);
+
+  // Server-rendered sidebar data (Mockup v5, DOS/Rate#3427): capped strictly
+  // to stay well within the product HTML budget with 0 KB new client JS.
+  const sidebarWebsite = sanitizePlaceWebsiteUrl(
+    placeDetail?.website ?? specs?.custom_fields?.official_website
   );
-  const expertScoreBox =
-    expertRating10 != null ? (
-      <div className="rate-pdv-score is-expert">
-        <div className="rate-pdv-score-label is-expert">
-          {t('expertScoreLabel')}
-        </div>
-        <div className="rate-pdv-score-row items-center">
-          <StarRating
-            value={expertScore10ToStars5(expertRating10)}
-            size="sm"
-            title={t('expertScoreHint')}
-            testId="pdv-expert-score"
-          />
-        </div>
-      </div>
-    ) : null;
+  const sidebarWebsiteLabel = sidebarWebsite
+    ? sidebarWebsite.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/+$/, '')
+    : null;
+  const sidebarPhone = sanitizePlacePhone(
+    placeDetail?.phone ?? specs?.custom_fields?.hotline
+  );
+  const sidebarAddress =
+    typeof placeDetail?.address === 'string' && placeDetail.address.trim()
+      ? placeDetail.address.trim()
+      : null;
+  const sidebarCoords = sanitizePlaceCoordinates(
+    placeDetail?.geo_lat,
+    placeDetail?.geo_lng
+  );
+  const sidebarCheapestOffers = !isNonRetailEntity
+    ? inStockOffers
+        .filter(
+          (o) =>
+            typeof o.price_current === 'number' &&
+            Number.isFinite(o.price_current) &&
+            o.price_current > 0
+        )
+        .slice()
+        .sort((a, b) => a.price_current - b.price_current)
+        .slice(0, 3)
+    : [];
+  const sidebarTopReview =
+    reviews
+      .filter(
+        (r) =>
+          r.include_in_rating &&
+          r.helpfulness_weight > 0 &&
+          typeof r.comment === 'string' &&
+          r.comment.trim().length > 0
+      )
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.upvotes ?? 0) - (a.upvotes ?? 0) ||
+          b.helpfulness_weight - a.helpfulness_weight
+      )[0] ?? null;
+  const sidebarTopReviewExcerpt = sidebarTopReview
+    ? (() => {
+        const cleaned = sidebarTopReview.comment.trim().replace(/\s+/g, ' ');
+        return cleaned.length > 140
+          ? `${cleaned.slice(0, 137).trimEnd()}...`
+          : cleaned;
+      })()
+    : null;
+  const sidebarRelatedPeers = relatedCompetitors.slice(0, 3);
+  const userRoleIcon = (
+    <span className="rate-pdv-role-ico is-user" aria-hidden="true">
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m-5 6a5 5 0 0 1 10 0z" />
+      </svg>
+    </span>
+  );
+  const expertRoleIcon = (
+    <span className="rate-pdv-role-ico is-expert" aria-hidden="true">
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M8 1 1 4.5 8 8l5.7-2.85V10h1.3V4.5zM3.5 7.4v3.1C3.5 12 5.5 13.5 8 13.5s4.5-1.5 4.5-3V7.4L8 9.6z" />
+      </svg>
+    </span>
+  );
 
   // Hoist spec/custom-field group counts so the hero jump nav (#specs-section)
   // and the specs card share the exact same visibility condition (#2082).
@@ -1788,7 +1739,6 @@ export async function ProductDetailView({
     categorySlug,
     locale
   );
-  const quickSpecRows = specGroups.flatMap((g) => g.rows).slice(0, 5);
   const hasCustomFields = customFieldRows.length > 0;
   const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
   const uniqueReversePortfolioCount = new Set(
@@ -1859,413 +1809,435 @@ export async function ProductDetailView({
             </ol>
           </nav>
 
-          {/* Main Info Section: 3-Column E-Commerce Hero (DOS/Rate#3427) */}
-          <div className="mb-[32px] grid grid-cols-1 items-start gap-[20px] lg:grid-cols-12">
-            {/* Left: Sticky Multi-Image Studio Gallery */}
-            <div className="lg:sticky lg:top-[84px] lg:order-1 lg:col-span-5">
-              <Card className="rate-pdv-media-card overflow-hidden p-[12px] text-center md:p-[16px]">
-                <ProductHeroGallery
-                  images={heroGalleryImages}
-                  primarySrcSet={heroSrcSet}
-                  primarySizes={heroSizes}
-                  fallbackSrcs={heroFallbackImages}
-                  alt={displayName}
-                  zoomLabel={t('galleryZoomLabel')}
-                  closeLabel={t('galleryCloseLabel')}
-                  thumbLabelPrefix={t('galleryThumbLabel')}
-                  morePhotosLabel={
-                    heroGalleryImages.length > 5
-                      ? t('galleryMorePhotos', {
-                          count: heroGalleryImages.length - 5,
-                        })
-                      : undefined
-                  }
-                  fallback={
-                    <div className="rate-pdv-noimage">
-                      <ImagePlaceholder
-                        category={categorySlug}
-                        entityType={product.entity_type}
-                        size="lg"
-                      />
-                    </div>
-                  }
-                />
-                {heroCredit && (
-                  <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                    {t.rich('imageCredit', {
-                      author: heroCredit.author,
-                      license: heroCredit.license,
-                      name: (chunks) => (
-                        <span lang={heroCredit.authorLang}>{chunks}</span>
-                      ),
-                      source: (chunks) => (
-                        <a
-                          href={heroCredit.sourceUrl}
-                          rel="noopener noreferrer"
-                          data-slot="link"
-                          className="text-fg-secondary underline hover:text-fg-primary"
-                        >
-                          {chunks}
-                        </a>
-                      ),
-                      licenseLink: (chunks) => (
-                        <a
-                          href={heroCredit.licenseUrl}
-                          rel="noopener noreferrer license"
-                          data-slot="link"
-                          className="text-fg-secondary underline hover:text-fg-primary"
-                        >
-                          {chunks}
-                        </a>
-                      ),
-                    })}
-                  </p>
-                )}
-              </Card>
-            </div>
-
-            {/* Center: Product Identity, Inline Rating, Price, Variants & Quick Key Specs */}
-            <div className="flex min-w-0 flex-col lg:order-2 lg:col-span-4">
-              <p className="rate-product-card-meta rate-pdv-meta mb-[4px]!">
-                {[
-                  formatPlaceBrandLabel(product.brand, locale),
-                  product.has_5g ? '5G' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                {meaningfulVariantName && !isItemGroup && (
-                  <>
-                    {product.brand || product.has_5g ? ' · ' : ''}
-                    <ContentText text={meaningfulVariantName} locale={locale} />
-                  </>
-                )}
-              </p>
-
-              <h1 className="mt-[0px]! mb-[6px]! text-[22px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[26px]!">
-                {displayName}
-              </h1>
-
-              {(displayUserRating > 0 || expertRating10 != null) && (
-                <div
-                  className="rate-pdv-hero-score mb-[8px]! flex flex-wrap items-center gap-[8px]"
-                  data-testid="pdv-hero-score"
-                >
-                  {displayUserRating > 0 && (
-                    <>
-                      <span className="sr-only">
-                        {t('userWeightedScoreLabel')}:
-                      </span>
-                      <StarRating
-                        value={displayUserRating}
-                        count={authenticCount > 0 ? authenticCount : null}
-                        size="sm"
-                        title={t('userScoreHint')}
-                      />
-                    </>
-                  )}
-                  {displayUserRating > 0 && expertRating10 != null && (
-                    <span aria-hidden="true" className="text-fg-secondary">
-                      ·
-                    </span>
-                  )}
-                  {expertRating10 != null && (
-                    <ExpertStarRating score10={expertRating10} size="sm" />
-                  )}
-                </div>
-              )}
-              {isOrganization &&
-                (() => {
-                  const orgFields = specs?.custom_fields;
-                  const orgWebsite = sanitizePlaceWebsiteUrl(
-                    orgFields?.official_website
-                  );
-                  const rawOrgHq =
-                    orgFields?.headquarters ?? orgFields?.headquarters_city;
-                  const orgHq =
-                    typeof rawOrgHq === 'string' && rawOrgHq.trim()
-                      ? localizeVietnamCityNames(rawOrgHq.trim(), locale)
-                      : null;
-                  const orgTypeBadge = isBankEntity
-                    ? formatBankTypeLabel(orgFields?.bank_type, locale)
-                    : isHostingProviderEntity
-                      ? formatHostingProviderTypeLabel(
-                          orgFields?.hosting_provider_type,
-                          locale
-                        )
-                      : isTelecomProviderEntity
-                        ? formatTelecomProviderTypeLabel(
-                            orgFields?.telecom_provider_type,
-                            locale
-                          )
-                        : null;
-                  const rawOrgFounded =
-                    orgFields?.founded_year ?? orgFields?.established_year;
-                  const parsedOrgFounded =
-                    typeof rawOrgFounded === 'number'
-                      ? rawOrgFounded
-                      : typeof rawOrgFounded === 'string' &&
-                          rawOrgFounded.trim()
-                        ? Number(rawOrgFounded.trim())
-                        : Number.NaN;
-                  const orgFounded =
-                    Number.isInteger(parsedOrgFounded) &&
-                    parsedOrgFounded >= 1800 &&
-                    parsedOrgFounded <= 2100
-                      ? String(parsedOrgFounded)
-                      : null;
-                  const orgTicker =
-                    typeof orgFields?.stock_ticker === 'string' &&
-                    orgFields.stock_ticker.trim()
-                      ? orgFields.stock_ticker.trim()
-                      : null;
-                  const orgDcLocations = isHostingProviderEntity
-                    ? Array.isArray(orgFields?.datacenter_locations)
-                      ? orgFields.datacenter_locations
-                          .map((v) => (typeof v === 'string' ? v.trim() : ''))
-                          .filter(Boolean)
-                          .map((v) => localizeVietnamCityNames(v, locale))
-                          .join(', ')
-                      : typeof orgFields?.datacenter_locations === 'string' &&
-                          orgFields.datacenter_locations.trim()
-                        ? localizeVietnamCityNames(
-                            orgFields.datacenter_locations.trim(),
-                            locale
-                          )
-                        : null
-                    : null;
-                  const rawOrgSla = orgFields?.sla_uptime_pct;
-                  const parsedOrgSla =
-                    typeof rawOrgSla === 'number'
-                      ? rawOrgSla
-                      : typeof rawOrgSla === 'string' && rawOrgSla.trim()
-                        ? Number(rawOrgSla.trim().replace(',', '.'))
-                        : Number.NaN;
-                  const orgSla =
-                    isHostingProviderEntity &&
-                    Number.isFinite(parsedOrgSla) &&
-                    parsedOrgSla > 0 &&
-                    parsedOrgSla <= 100
-                      ? `SLA ${formatPercent(parsedOrgSla, locale)}`
-                      : null;
-                  const orgHotline =
-                    isTelecomProviderEntity &&
-                    typeof orgFields?.hotline === 'string' &&
-                    orgFields.hotline.trim()
-                      ? orgFields.hotline.trim()
-                      : null;
-                  const orgAsn =
-                    isTelecomProviderEntity &&
-                    typeof orgFields?.asn_number === 'string' &&
-                    orgFields.asn_number.trim()
-                      ? orgFields.asn_number.trim().toUpperCase()
-                      : null;
-                  const orgMetaParts = [
-                    orgTypeBadge,
-                    orgHq,
-                    orgFounded
-                      ? `${t('orgFoundedPrefix')} ${orgFounded}`
-                      : null,
-                    orgDcLocations,
-                    orgSla,
-                    orgHotline,
-                    orgAsn,
-                    orgTicker,
-                  ].filter(Boolean);
-                  if (orgMetaParts.length === 0 && !orgWebsite) return null;
-                  return (
-                    <div
-                      className="mb-[16px] flex flex-wrap items-center gap-[8px]"
-                      data-testid="pdv-organization-meta"
-                      style={{
-                        fontSize: '0.88rem',
-                        color: 'var(--rate-fg-secondary)',
-                      }}
-                    >
-                      {orgMetaParts.length > 0 && (
-                        <span>{orgMetaParts.join(' · ')}</span>
-                      )}
-                      {orgWebsite && (
-                        <a
-                          href={orgWebsite}
-                          target="_blank"
-                          rel="noopener noreferrer nofollow"
-                          data-slot="link"
-                          className="font-medium text-ink-primary no-underline hover:underline"
-                        >
-                          {t('orgOfficialWebsiteLink')}
-                        </a>
-                      )}
-                    </div>
-                  );
-                })()}
-              {/* Price in the first screen on phones, ahead of the scoreboard
-            (DOS/Rate#605); the full price strip stays further down. */}
-              {!isOrganization &&
-              heroStats.minPrice > 0 &&
-              heroStats.sellerCount > 0 ? (
-                <div
-                  className={`flex flex-wrap items-center gap-[8px] ${
-                    hasVariantStrip ? 'mb-[8px]' : 'mb-[12px]'
-                  }`}
-                >
-                  <p className="rate-pdv-price-line m-[0px]!">
-                    {t.rich(
-                      effectiveHasUnitSuffix
-                        ? 'heroPriceLineCurrency'
-                        : 'heroPriceLine',
-                      {
-                        price: heroMinPriceFormatted,
-                        count: heroStats.sellerCount,
-                        strong: (chunks) => (
-                          <strong className="rate-tabular">{chunks}</strong>
-                        ),
+          {/* 2-Column Full-Height Page Shell (Mockup v5, DOS/Rate#3427) */}
+          <div className="grid grid-cols-1 items-start gap-[24px] lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_340px]">
+            {/* Left Main Column */}
+            <div className="flex min-w-0 flex-col gap-[20px]">
+              {/* Hero Card: 2-Col Gallery Left + Product Info Right */}
+              <section className="rounded-[14px] border border-solid border-border-subtle bg-surface p-[14px] md:p-[18px]">
+                <div className="grid grid-cols-1 items-start gap-[20px] md:grid-cols-[minmax(0,340px)_minmax(0,1fr)] xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
+                  <div className="min-w-0 text-center">
+                    <ProductHeroGallery
+                      images={heroGalleryImages}
+                      primarySrcSet={heroSrcSet}
+                      primarySizes={heroSizes}
+                      fallbackSrcs={heroFallbackImages}
+                      alt={displayName}
+                      zoomLabel={t('galleryZoomLabel')}
+                      closeLabel={t('galleryCloseLabel')}
+                      thumbLabelPrefix={t('galleryThumbLabel')}
+                      morePhotosLabel={
+                        heroGalleryImages.length > 5
+                          ? t('galleryMorePhotos', {
+                              count: heroGalleryImages.length - 5,
+                            })
+                          : undefined
                       }
-                    )}
-                  </p>
-                  <RadarBadge signal={radarSignal} minSpreadPct={0} />
-                </div>
-              ) : (
-                isPlace &&
-                heroPlacePriceFormatted && (
-                  <p
-                    className={`rate-pdv-price-line ${
-                      hasVariantStrip ? 'mb-[8px]!' : 'mb-[12px]!'
-                    }`}
-                  >
-                    <strong className="rate-tabular">
-                      {heroPlacePriceFormatted}
-                    </strong>
-                  </p>
-                )
-              )}
-              {/* Variants & available colors surfaced compactly directly under price (DOS/Rate#1945). */}
-              {hasVariantStrip && (
-                <div
-                  className="rate-pdv-variant-strip"
-                  data-testid="pdv-variant-strip"
-                >
-                  {variantLinks && (
-                    <ProductVariantLinks
-                      links={variantLinks}
-                      basePath={categoryBasePath}
-                      label={t('variantLinksLabel')}
-                      unknownSizeLabel={t('variantLinksUnknownSize')}
-                      priceLabel={(minPrice) =>
-                        minPrice > 0
-                          ? effectiveHasUnitSuffix
-                            ? t('itemVariantPriceCurrency', {
-                                price: formatListingPrice(
-                                  minPrice,
-                                  effectiveCurrency,
-                                  locale,
-                                  { categorySlug }
-                                ),
-                              })
-                            : t('itemVariantPrice', {
-                                price: formatNumber(minPrice, locale),
-                              })
-                          : t('itemVariantNoPrice')
+                      fallback={
+                        <div className="rate-pdv-noimage">
+                          <ImagePlaceholder
+                            category={categorySlug}
+                            entityType={product.entity_type}
+                            size="lg"
+                          />
+                        </div>
                       }
                     />
-                  )}
-                  {isItemGroup && (
-                    <ItemVariantPicker
-                      label={
-                        resolveVariantLabelKind(categorySlug) === 'plans'
-                          ? t('itemVariantLabelPlans')
-                          : resolveVariantLabelKind(categorySlug) === 'options'
-                            ? t('itemVariantLabelOptions')
-                            : t('itemVariantLabel')
-                      }
-                      defaultKey={defaultVariantKey}
-                      options={itemVariants.map((v) => {
-                        const stats = productMarketStats(v.product);
-                        return {
-                          key: v.variant.variant_key,
-                          label: localizeVariantLabel(
-                            itemVariantLabel(v.variant),
-                            locale
+                    {heroCredit && (
+                      <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                        {t.rich('imageCredit', {
+                          author: heroCredit.author,
+                          license: heroCredit.license,
+                          name: (chunks) => (
+                            <span lang={heroCredit.authorLang}>{chunks}</span>
                           ),
-                          priceLabel:
-                            stats.minPrice > 0
-                              ? effectiveHasUnitSuffix
-                                ? t('itemVariantPriceCurrency', {
-                                    price: formatListingPrice(
-                                      stats.minPrice,
-                                      effectiveCurrency,
-                                      locale,
-                                      { categorySlug }
-                                    ),
-                                  })
-                                : t('itemVariantPrice', {
-                                    price: formatNumber(stats.minPrice, locale),
-                                  })
-                              : t('itemVariantNoPrice'),
-                        };
-                      })}
-                    />
-                  )}
-                  {singleVariantLabel && (
-                    <div className="rate-pdv-variant-row">
-                      <span
-                        className="rate-pdv-variant-chip is-current"
-                        data-testid="pdv-single-variant-chip"
-                      >
-                        <ContentText
-                          text={singleVariantLabel}
-                          locale={locale}
-                        />
-                      </span>
-                    </div>
-                  )}
-                  {productColors.length > 0 && (
-                    <div
-                      className="rate-pdv-colors"
-                      role="group"
-                      aria-label={t('availableColors')}
-                    >
-                      <span className="rate-pdv-colors-label">
-                        {t('availableColors')}
-                      </span>
-                      {productColors.map((c, i) => (
-                        <a
-                          key={`${c}-${i}`}
-                          href="#offers-table"
-                          className="rate-pdv-color-chip"
-                          lang={contentLang(c, locale)}
-                        >
-                          {c}
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {/* Compact desktop key specs summary under variants (Amazon style). */}
-              {quickSpecRows.length > 0 && (
-                <dl
-                  className="mt-[12px] mb-[0px] hidden border-t border-border-subtle pt-[12px] text-[13px] leading-[1.4] lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-x-[12px] lg:gap-y-[6px]"
-                  data-testid="pdv-quick-specs"
-                >
-                  {quickSpecRows.map((row) => (
-                    <Fragment key={row.label}>
-                      <dt className="font-normal text-fg-secondary">
-                        {row.label}
-                      </dt>
-                      <dd
-                        className="m-[0px]! font-medium text-fg-primary"
-                        lang={row.lang}
-                      >
-                        {row.value}
-                      </dd>
-                    </Fragment>
-                  ))}
-                </dl>
-              )}
-            </div>
+                          source: (chunks) => (
+                            <a
+                              href={heroCredit.sourceUrl}
+                              rel="noopener noreferrer"
+                              data-slot="link"
+                              className="text-fg-secondary underline hover:text-fg-primary"
+                            >
+                              {chunks}
+                            </a>
+                          ),
+                          licenseLink: (chunks) => (
+                            <a
+                              href={heroCredit.licenseUrl}
+                              rel="noopener noreferrer license"
+                              data-slot="link"
+                              className="text-fg-secondary underline hover:text-fg-primary"
+                            >
+                              {chunks}
+                            </a>
+                          ),
+                        })}
+                      </p>
+                    )}
+                  </div>
 
-            {/* Jump Nav: sits right under center info on mobile (above fold), spans full width below 3-col hero on desktop */}
-            <div className="min-w-0 lg:order-4 lg:col-span-12">
+                  {/* Hero Right: Utility Row, Title, 1-Line Stars, About, Price, Variants */}
+                  <div className="flex min-w-0 flex-col gap-[10px]">
+                    <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                      <div className="flex flex-wrap items-center gap-[6px]">
+                        <CompareQuickToggle
+                          compact
+                          includeWatchlist={false}
+                          item={{
+                            slug: product.slug,
+                            name: formattedProductName,
+                            brand: product.brand,
+                            thumbnail: productImageUrl(product),
+                            min_price: currentMinPrice,
+                            categoryPath: categoryBasePath,
+                          }}
+                        />
+                      </div>
+                      {heroGalleryImages.length > 0 && (
+                        <span className="rate-tabular text-[12px] font-semibold text-fg-secondary">
+                          {t('heroPhotoCount', {
+                            count: heroGalleryImages.length,
+                          })}
+                        </span>
+                      )}
+                    </div>
+
+                    <h1 className="mt-[0px]! mb-[0px]! text-[22px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[26px]!">
+                      {displayName}
+                    </h1>
+
+                    {(displayUserRating > 0 || expertRating10 != null) && (
+                      <div
+                        className="rate-pdv-hero-score"
+                        data-testid="pdv-hero-score"
+                      >
+                        {displayUserRating > 0 && (
+                          <span className="inline-flex items-center gap-[5px]">
+                            {userRoleIcon}
+                            <span className="sr-only">
+                              {t('userWeightedScoreLabel')}:
+                            </span>
+                            <StarRating
+                              value={displayUserRating}
+                              count={authenticCount > 0 ? authenticCount : null}
+                              size="sm"
+                              title={t('userScoreHint')}
+                            />
+                          </span>
+                        )}
+                        {displayUserRating > 0 && expertRating10 != null && (
+                          <span
+                            aria-hidden="true"
+                            className="text-fg-secondary"
+                          >
+                            ·
+                          </span>
+                        )}
+                        {expertRating10 != null && (
+                          <span className="inline-flex items-center gap-[5px]">
+                            {expertRoleIcon}
+                            <span className="sr-only">
+                              {t('expertScoreLabel')}:
+                            </span>
+                            <StarRating
+                              value={expertScore10ToStars5(expertRating10)}
+                              count={expertReviewCount}
+                              tone="expert"
+                              size="sm"
+                              title={t('expertScoreHint')}
+                            />
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {heroAboutSummary && (
+                      <p className="rate-pdv-about">
+                        <ContentText text={heroAboutSummary} locale={locale} />
+                      </p>
+                    )}
+
+                    {isOrganization &&
+                      (() => {
+                        const orgFields = specs?.custom_fields;
+                        const orgWebsite = sanitizePlaceWebsiteUrl(
+                          orgFields?.official_website
+                        );
+                        const rawOrgHq =
+                          orgFields?.headquarters ??
+                          orgFields?.headquarters_city;
+                        const orgHq =
+                          typeof rawOrgHq === 'string' && rawOrgHq.trim()
+                            ? localizeVietnamCityNames(rawOrgHq.trim(), locale)
+                            : null;
+                        const orgTypeBadge = isBankEntity
+                          ? formatBankTypeLabel(orgFields?.bank_type, locale)
+                          : isHostingProviderEntity
+                            ? formatHostingProviderTypeLabel(
+                                orgFields?.hosting_provider_type,
+                                locale
+                              )
+                            : isTelecomProviderEntity
+                              ? formatTelecomProviderTypeLabel(
+                                  orgFields?.telecom_provider_type,
+                                  locale
+                                )
+                              : null;
+                        const rawOrgFounded =
+                          orgFields?.founded_year ??
+                          orgFields?.established_year;
+                        const parsedOrgFounded =
+                          typeof rawOrgFounded === 'number'
+                            ? rawOrgFounded
+                            : typeof rawOrgFounded === 'string' &&
+                                rawOrgFounded.trim()
+                              ? Number(rawOrgFounded.trim())
+                              : Number.NaN;
+                        const orgFounded =
+                          Number.isInteger(parsedOrgFounded) &&
+                          parsedOrgFounded >= 1800 &&
+                          parsedOrgFounded <= 2100
+                            ? String(parsedOrgFounded)
+                            : null;
+                        const orgTicker =
+                          typeof orgFields?.stock_ticker === 'string' &&
+                          orgFields.stock_ticker.trim()
+                            ? orgFields.stock_ticker.trim()
+                            : null;
+                        const orgDcLocations = isHostingProviderEntity
+                          ? Array.isArray(orgFields?.datacenter_locations)
+                            ? orgFields.datacenter_locations
+                                .map((v) =>
+                                  typeof v === 'string' ? v.trim() : ''
+                                )
+                                .filter(Boolean)
+                                .map((v) => localizeVietnamCityNames(v, locale))
+                                .join(', ')
+                            : typeof orgFields?.datacenter_locations ===
+                                  'string' &&
+                                orgFields.datacenter_locations.trim()
+                              ? localizeVietnamCityNames(
+                                  orgFields.datacenter_locations.trim(),
+                                  locale
+                                )
+                              : null
+                          : null;
+                        const rawOrgSla = orgFields?.sla_uptime_pct;
+                        const parsedOrgSla =
+                          typeof rawOrgSla === 'number'
+                            ? rawOrgSla
+                            : typeof rawOrgSla === 'string' && rawOrgSla.trim()
+                              ? Number(rawOrgSla.trim().replace(',', '.'))
+                              : Number.NaN;
+                        const orgSla =
+                          isHostingProviderEntity &&
+                          Number.isFinite(parsedOrgSla) &&
+                          parsedOrgSla > 0 &&
+                          parsedOrgSla <= 100
+                            ? `SLA ${formatPercent(parsedOrgSla, locale)}`
+                            : null;
+                        const orgHotline =
+                          isTelecomProviderEntity &&
+                          typeof orgFields?.hotline === 'string' &&
+                          orgFields.hotline.trim()
+                            ? orgFields.hotline.trim()
+                            : null;
+                        const orgAsn =
+                          isTelecomProviderEntity &&
+                          typeof orgFields?.asn_number === 'string' &&
+                          orgFields.asn_number.trim()
+                            ? orgFields.asn_number.trim().toUpperCase()
+                            : null;
+                        const orgMetaParts = [
+                          orgTypeBadge,
+                          orgHq,
+                          orgFounded
+                            ? `${t('orgFoundedPrefix')} ${orgFounded}`
+                            : null,
+                          orgDcLocations,
+                          orgSla,
+                          orgHotline,
+                          orgAsn,
+                          orgTicker,
+                        ].filter(Boolean);
+                        if (orgMetaParts.length === 0 && !orgWebsite)
+                          return null;
+                        return (
+                          <div
+                            className="flex flex-wrap items-center gap-[8px]"
+                            data-testid="pdv-organization-meta"
+                            style={{
+                              fontSize: '0.88rem',
+                              color: 'var(--rate-fg-secondary)',
+                            }}
+                          >
+                            {orgMetaParts.length > 0 && (
+                              <span>{orgMetaParts.join(' · ')}</span>
+                            )}
+                            {orgWebsite && (
+                              <a
+                                href={orgWebsite}
+                                target="_blank"
+                                rel="noopener noreferrer nofollow"
+                                data-slot="link"
+                                className="font-medium text-ink-primary no-underline hover:underline"
+                              >
+                                {t('orgOfficialWebsiteLink')}
+                              </a>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                    {/* Price + Concise Deal Signal (retail items) */}
+                    {!isOrganization &&
+                    heroStats.minPrice > 0 &&
+                    heroStats.sellerCount > 0 ? (
+                      <div
+                        className="flex flex-wrap items-center gap-[8px]"
+                        data-testid="pdv-radar-signal"
+                      >
+                        <p className="rate-pdv-price-line m-[0px]!">
+                          {t.rich(
+                            effectiveHasUnitSuffix
+                              ? 'heroPriceLineCurrency'
+                              : 'heroPriceLine',
+                            {
+                              price: heroMinPriceFormatted,
+                              count: heroStats.sellerCount,
+                              strong: (chunks) => (
+                                <strong className="rate-tabular">
+                                  {chunks}
+                                </strong>
+                              ),
+                            }
+                          )}
+                        </p>
+                        <RadarBadge signal={radarSignal} minSpreadPct={0} />
+                      </div>
+                    ) : (
+                      isPlace &&
+                      heroPlacePriceFormatted && (
+                        <p className="rate-pdv-price-line m-[0px]!">
+                          <strong className="rate-tabular">
+                            {heroPlacePriceFormatted}
+                          </strong>
+                        </p>
+                      )
+                    )}
+
+                    {/* Variants & available colors directly under price (DOS/Rate#1945) */}
+                    {hasVariantStrip && (
+                      <div
+                        className="rate-pdv-variant-strip mb-[0px]!"
+                        data-testid="pdv-variant-strip"
+                      >
+                        {variantLinks && (
+                          <ProductVariantLinks
+                            links={variantLinks}
+                            basePath={categoryBasePath}
+                            label={t('variantLinksLabel')}
+                            unknownSizeLabel={t('variantLinksUnknownSize')}
+                            priceLabel={(minPrice) =>
+                              minPrice > 0
+                                ? effectiveHasUnitSuffix
+                                  ? t('itemVariantPriceCurrency', {
+                                      price: formatListingPrice(
+                                        minPrice,
+                                        effectiveCurrency,
+                                        locale,
+                                        { categorySlug }
+                                      ),
+                                    })
+                                  : t('itemVariantPrice', {
+                                      price: formatNumber(minPrice, locale),
+                                    })
+                                : t('itemVariantNoPrice')
+                            }
+                          />
+                        )}
+                        {isItemGroup && (
+                          <ItemVariantPicker
+                            label={
+                              resolveVariantLabelKind(categorySlug) === 'plans'
+                                ? t('itemVariantLabelPlans')
+                                : resolveVariantLabelKind(categorySlug) ===
+                                    'options'
+                                  ? t('itemVariantLabelOptions')
+                                  : t('itemVariantLabel')
+                            }
+                            defaultKey={defaultVariantKey}
+                            options={itemVariants.map((v) => {
+                              const stats = productMarketStats(v.product);
+                              return {
+                                key: v.variant.variant_key,
+                                label: localizeVariantLabel(
+                                  itemVariantLabel(v.variant),
+                                  locale
+                                ),
+                                priceLabel:
+                                  stats.minPrice > 0
+                                    ? effectiveHasUnitSuffix
+                                      ? t('itemVariantPriceCurrency', {
+                                          price: formatListingPrice(
+                                            stats.minPrice,
+                                            effectiveCurrency,
+                                            locale,
+                                            { categorySlug }
+                                          ),
+                                        })
+                                      : t('itemVariantPrice', {
+                                          price: formatNumber(
+                                            stats.minPrice,
+                                            locale
+                                          ),
+                                        })
+                                    : t('itemVariantNoPrice'),
+                              };
+                            })}
+                          />
+                        )}
+                        {singleVariantLabel && (
+                          <div className="rate-pdv-variant-row">
+                            <span
+                              className="rate-pdv-variant-chip is-current"
+                              data-testid="pdv-single-variant-chip"
+                            >
+                              <ContentText
+                                text={singleVariantLabel}
+                                locale={locale}
+                              />
+                            </span>
+                          </div>
+                        )}
+                        {productColors.length > 0 && (
+                          <div
+                            className="rate-pdv-colors"
+                            role="group"
+                            aria-label={t('availableColors')}
+                          >
+                            <span className="rate-pdv-colors-label">
+                              {t('availableColors')}
+                            </span>
+                            {productColors.map((c, i) => (
+                              <a
+                                key={`${c}-${i}`}
+                                href="#offers-table"
+                                className="rate-pdv-color-chip"
+                                lang={contentLang(c, locale)}
+                              >
+                                {c}
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Section Jump Nav */}
               <NavTabs
                 className="rate-pdv-jumpnav mb-[0px]"
                 aria-label={t('jumpNavAria')}
@@ -2310,9 +2282,6 @@ export async function ProductDetailView({
                       })}
                     </NavTabLink>
                   )}
-                <NavTabLink href="#jreviews-section">
-                  {t('jumpNavReviews', { count: authenticCount })}
-                </NavTabLink>
                 {!isNonRetailEntity && (
                   <NavTabLink href="#pdv-price-history">
                     {t('jumpNavPriceHistory')}
@@ -2323,762 +2292,1114 @@ export async function ProductDetailView({
                     {t('jumpNavOffers', { count: heroSellerCount })}
                   </NavTabLink>
                 )}
+                <NavTabLink href="#jreviews-section">
+                  {t('jumpNavReviews', { count: authenticCount })}
+                </NavTabLink>
               </NavTabs>
-            </div>
 
-            {/* Right: Sticky Compact ReHub Sidebar Scorebox & Buy Box Actions */}
-            <div className="flex min-w-0 flex-col gap-[16px] lg:sticky lg:top-[84px] lg:order-3 lg:col-span-3">
-              <div
-                className={`rate-scoreboard-dark rate-surface-dark rate-pdv-board${
-                  hasCriteriaScores ? '' : ' is-compact'
-                }`}
-              >
-                <div className="rate-pdv-tags">
-                  {authenticCount > 0 && (
-                    <span className="rate-pdv-tag is-good">
-                      <BsCheckCircleFill aria-hidden="true" />
-                      {t('authenticReviewsBadge', { count: authenticCount })}
-                    </span>
-                  )}
-                  {ignoredCount > 0 && (
-                    <span className="rate-pdv-tag is-bad">
-                      <BsShieldExclamation aria-hidden="true" />
-                      {t('filteredSeedingBadge', { count: ignoredCount })}
-                    </span>
-                  )}
-                </div>
+              {itemRelations.forward.length > 0 && (
+                <Card className="mb-[24px] px-[24px] pt-[4px] pb-[16px]">
+                  <RelatedItemsFields
+                    forward={itemRelations.forward}
+                    locale={locale}
+                    sourceCategorySlug={categorySlug}
+                  />
+                </Card>
+              )}
 
-                {radarNote && (
-                  <p
-                    className="rate-pdv-radar-note"
-                    data-testid="pdv-radar-signal"
+              {/* Neutral Market Price Reference Strip (De-commercialized per DESIGN.md v3.0) */}
+              <div className="mb-[24px]">
+                {isItemGroup
+                  ? renderSizePanels('strip', (v) =>
+                      renderPriceStrip(variantStripInput(v))
+                    )
+                  : renderPriceStrip({
+                      product: withFormattedDisplayName(product, locale, {
+                        categorySlug,
+                      }),
+                      offers,
+                      priceHistory,
+                      radarSignal,
+                      stats: marketStats,
+                      saleState,
+                      saleStateKey,
+                    })}
+
+                {!isNonRetailEntity && (
+                  <details className="rate-pdv-devinfo mt-[8px]">
+                    <summary>{t('devInfoToggle')}</summary>
+                    <p>
+                      {t('canonicalModelKeyLabel')}{' '}
+                      <code>{product.model_key}</code>
+                    </p>
+                  </details>
+                )}
+              </div>
+
+              {showPlaceDetails && (
+                <PlaceDetailsSection
+                  locale={locale}
+                  categorySlug={categorySlug}
+                  placeDetail={placeDetail}
+                  branches={placeBranches}
+                  fallbackPriceMin={marketStats.minPrice}
+                  fallbackPriceMax={marketStats.maxPrice}
+                />
+              )}
+
+              {/* The product first: spec groups, per category template
+          (DOS/Rate#1142), then the reviews, the price history and the sellers
+          last (DOS/Rate#1530). The price strip above keeps the best price in
+          the first screen. */}
+              {(() => {
+                if (isNonRetailEntity && totalSpecGroups === 0) {
+                  return null;
+                }
+                const customExportRows = hasCustomFields
+                  ? buildCustomFieldExportRows(
+                      specs?.custom_fields,
+                      categorySlug,
+                      locale
+                    )
+                  : undefined;
+                const isCoreTechCategory =
+                  categorySlug === 'smartphones' ||
+                  categorySlug === 'tablets' ||
+                  categorySlug === 'laptops' ||
+                  categorySlug === 'smartwatches' ||
+                  categorySlug === 'earbuds';
+                const sectionEyebrow =
+                  !isCoreTechCategory && hasCustomFields
+                    ? customFieldsSectionEyebrow(locale)
+                    : specUi.sectionEyebrow;
+                return (
+                  <Card
+                    id="specs-section"
+                    className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
                   >
-                    {radarNote.key === 'radarExplanationGenuineDeal'
-                      ? t.rich(radarNote.key, {
-                          ...radarNote.values,
-                          value: (chunks) => (
-                            <span
-                              lang={contentLang(
-                                radarNote.values.merchant,
-                                locale
+                    <div className="mb-[24px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
+                      <div>
+                        <span className="rate-eyebrow mb-[4px] block! text-fg-secondary!">
+                          {sectionEyebrow}
+                        </span>
+                        <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
+                          <BsCardChecklist aria-hidden="true" />{' '}
+                          {specUi.sectionTitle}
+                        </h2>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        {!isNonRetailEntity && totalSpecGroups > 0 && (
+                          <ProductSpecsExportToolbar
+                            productName={formattedProductName}
+                            productSlug={product.slug}
+                            brand={product.brand}
+                            specifications={specs || {}}
+                            keySpecs={keySpecs || {}}
+                            categorySlug={categorySlug}
+                            radarSignal={radarSignal}
+                            {...(customExportRows ? { customExportRows } : {})}
+                          />
+                        )}
+                        <Badge variant="secondary">
+                          {specSectionBadge(specUi, totalSpecGroups)}
+                        </Badge>
+                      </div>
+                    </div>
+
+                    <PhoneCollapsible
+                      className="grid grid-cols-1 gap-[24px] md:grid-cols-2"
+                      showMoreLabel={t('specsShowAll')}
+                      showLessLabel={t('specsShowLess')}
+                      openOnHash="#specs-section"
+                      collapsible={totalSpecGroups > 3}
+                    >
+                      {hasCustomFields && (
+                        <div
+                          key="custom-fields"
+                          data-testid="custom-fields-spec-card"
+                        >
+                          <Card className="h-full p-[24px]">
+                            <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
+                              {customFieldsGroupHeading(locale, categorySlug)}
+                            </h3>
+                            <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
+                              {customFieldRows.map(
+                                ({ key, label, value, lang }) => (
+                                  <Fragment key={key}>
+                                    <dt className="col-span-5 mb-[0px]! text-fg-secondary">
+                                      {label}
+                                    </dt>
+                                    <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
+                                      <ContentText
+                                        text={value}
+                                        lang={lang}
+                                        locale={locale}
+                                      />
+                                    </dd>
+                                  </Fragment>
+                                )
                               )}
-                            >
-                              {chunks}
-                            </span>
-                          ),
-                        })
-                      : t(radarNote.key, radarNote.values)}
-                  </p>
+                            </dl>
+                          </Card>
+                        </div>
+                      )}
+                      {specGroups.map(({ group, rows }) => (
+                        <div key={group}>
+                          <Card className="h-full p-[24px]">
+                            <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
+                              {specGroupHeading(
+                                specUi,
+                                group,
+                                specTemplate.has5g
+                              )}
+                            </h3>
+                            <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
+                              {rows.map(({ label, value, lang }) => (
+                                <Fragment key={label}>
+                                  <dt className="col-span-5 mb-[0px]! text-fg-secondary">
+                                    {label}
+                                  </dt>
+                                  <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
+                                    <ContentText
+                                      text={value}
+                                      lang={lang}
+                                      locale={locale}
+                                    />
+                                  </dd>
+                                </Fragment>
+                              ))}
+                            </dl>
+                          </Card>
+                        </div>
+                      ))}
+                    </PhoneCollapsible>
+                  </Card>
+                );
+              })()}
+
+              {(itemRelations.reverse.length > 0 ||
+                itemRelations.reverse_stats.some((s) => s.item_count > 0)) && (
+                <ReverseRelatedItemsSection
+                  reverse={itemRelations.reverse}
+                  reverseStats={itemRelations.reverse_stats}
+                  entityName={displayName}
+                  locale={locale}
+                  excludeListRelationTypes={
+                    isChainEntity || isBankEntity
+                      ? ['part_of_chain']
+                      : undefined
+                  }
+                  mode={
+                    isChainEntity
+                      ? 'chain'
+                      : isBankEntity
+                        ? 'bank'
+                        : isHostingProviderEntity
+                          ? 'hosting_provider'
+                          : isTelecomProviderEntity
+                            ? 'telecom_provider'
+                            : 'default'
+                  }
+                />
+              )}
+
+              {(isChainEntity || isBankEntity) &&
+                (chainBranches.total > 0 ||
+                  chainBranches.branches.length > 0) && (
+                  <ChainBranchesSection
+                    chainSlug={currentItemSlug || product.slug}
+                    chainName={displayName}
+                    initialData={chainBranches}
+                    locale={locale}
+                  />
                 )}
 
-                <div className="flex flex-col gap-[8px]">
-                  {userScoreBox}
-                  {expertScoreBox}
-                </div>
+              {/* JReviews Dual-Rating, AI Review Synthesis & Interactive Voting (Core Product Value) */}
+              <div className="mb-[48px]">
+                <JReviewsSection
+                  masterProductId={product.id}
+                  categorySlug={
+                    isCanonicalCategorySlug(categorySlug)
+                      ? categorySlug
+                      : undefined
+                  }
+                  productSlug={product.slug}
+                  productName={formattedProductName}
+                  averageRating={resolveMarketplaceAverageRating5(product)}
+                  reviewCategorySlug={reviewCategory}
+                  userRatingWeighted={displayUserRating || null}
+                  ratingScore={storedRating || null}
+                  expertRating={resolveCompareExpertRating5(product)}
+                  expertReviewSummary={product.expert_review_summary || null}
+                  expertCitations={expertCitations}
+                  authenticReviewCount={authenticCount}
+                  ignoredReviewCount={ignoredCount}
+                  reviews={reviews}
+                  starCounts={reviewStarCounts}
+                  initialNextCursor={reviewPage.nextCursor}
+                  totalReviewCount={reviewPage.totalCount}
+                  summary={reviewSummary}
+                  productPoints={productPointsData.rows}
+                  productPointsReviewCount={productPointsData.reviewCount}
+                  radarSignal={radarSignal}
+                  useReviewFormV2={
+                    isNonRetailEntity ||
+                    (offers.length === 0 && heroStats.minPrice <= 0)
+                  }
+                />
+              </div>
 
-                {hasCriteriaScores ? (
-                  <div className="rate-pdv-crit mt-[10px]">
-                    {criteria.map((crit) => {
-                      const val =
-                        crit.score != null
-                          ? Math.min(5, Math.max(1, Number(crit.score)))
+              {/* Time-Series Price History Chart, Fake Discount Detector & Neutral
+          Merchant Audit. The wrapper is the jump row's target: a lazy size
+          panel has no #price-history-section until it loads (#1469). */}
+              {!isNonRetailEntity && (
+                <div id="pdv-price-history">
+                  {isItemGroup
+                    ? renderSizePanels('history', (v) =>
+                        renderPriceHistory(variantPanelInput(v))
+                      )
+                    : renderPriceHistory({
+                        product: { name: formattedProductName },
+                        offers,
+                        priceHistory,
+                        minPrice: currentMinPrice,
+                        radarSignal,
+                      })}
+                </div>
+              )}
+
+              {/* Neutral Merchant Reference & Trust Audit Table */}
+              {(!isNonRetailEntity ||
+                (!isOrganization && offers.length > 0)) && (
+                <Card
+                  id="offers-table"
+                  className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
+                >
+                  {isItemGroup
+                    ? renderSizePanels('offers', (v) =>
+                        renderOffersBody(variantPanelInput(v))
+                      )
+                    : renderOffersBody({
+                        product: {
+                          name: formattedProductName,
+                          slug: product.slug,
+                        },
+                        offers,
+                        priceHistory,
+                        radarSignal,
+                        emptyText: pageEmptyOffersText,
+                      })}
+                </Card>
+              )}
+
+              {/* Listings whose size is not stated: their own group, never part
+              of the "from" price (Q2, DOS/Rate#1154). */}
+              {!isOrganization &&
+                itemPage &&
+                itemPage.unknownOffers.length > 0 && (
+                  <Card
+                    id="offers-unknown-size"
+                    className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
+                    data-testid="pdv-unknown-size-offers"
+                  >
+                    <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                      {t('unknownSizeTitle', {
+                        count: itemPage.unknownOffers.length,
+                      })}
+                    </h2>
+                    <p className="mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                      {t('unknownSizeNote')}
+                    </p>
+                    <ProductOffersExplorer
+                      productName={displayName}
+                      productSlug={itemPage.item.slug}
+                      offers={itemPage.unknownOffers}
+                      byOffer={itemPage.unknownByOffer}
+                    />
+                  </Card>
+                )}
+
+              {/* Interactive Value Efficiency & 2-Year Ownership Calculator (#62) */}
+              {!isNonRetailEntity &&
+                effectiveCurrency !== 'PCT' &&
+                !isServiceCategorySlug(categorySlug) &&
+                !isWaveE3CategorySlug(categorySlug) &&
+                (() => {
+                  const lbScored = scoreMasterProductForLeaderboard(
+                    product,
+                    'combined'
+                  );
+                  return (
+                    <ProductValueCalculator
+                      productName={formattedProductName}
+                      brand={product.brand}
+                      categorySlug={categorySlug}
+                      minPriceVnd={currentMinPrice}
+                      maxPriceVnd={marketStats.maxPrice}
+                      userScore5={lbScored.userScore5}
+                      expertScore10={lbScored.expertScore10}
+                      valueCriterionScore5={lbScored.criteria.value ?? 0}
+                      radarSignal={radarSignal}
+                      offers={pickEffectivePriceCandidates(
+                        defaultSize?.offers ?? offers,
+                        currentMinPrice
+                      )}
+                    />
+                  );
+                })()}
+
+              {/* Related Competitors & 1-Click Head-to-Head Compare */}
+              {relatedCompetitors.length > 0 && (
+                <Card className="mt-[24px] p-[24px] shadow-xs">
+                  <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <div className="rate-pdv-wrap-heading">
+                      <Badge variant="brand" className="mb-[4px]">
+                        {t('competitorsBadge', {
+                          category: localizedCategoryLabel,
+                        })}
+                      </Badge>
+                      <h3 className="rate-pdv-wrap-heading m-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                        {t('competitorsTitle', { name: displayName })}
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap gap-[8px]">
+                      {!isNonRetailEntity && (
+                        <Button variant="outline" size="sm" asChild>
+                          <Link href="/deals">
+                            {t('dealHub10PlatformsBtn')}
+                          </Link>
+                        </Button>
+                      )}
+                      {!isNonRetailEntity && comboCartHref && (
+                        <Button variant="outline-success" size="sm" asChild>
+                          <Link
+                            href={comboCartHref}
+                            prefetch={false}
+                            data-testid="pdv-combo-cart-link"
+                          >
+                            {t('comboCartBtn')}
+                          </Link>
+                        </Button>
+                      )}
+                      {currentCompareCount > 0 && compareAllCount >= 2 && (
+                        <Button variant="primary" size="sm" asChild>
+                          <Link href={compareAllHref}>
+                            {t(
+                              isPlace
+                                ? 'compareAllPeersPlacesBtn'
+                                : isOrganization
+                                  ? 'compareAllPeersOrgsBtn'
+                                  : 'compareAllPeersBtn',
+                              { count: compareAllCount }
+                            )}
+                          </Link>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"
+                    data-testid="same-category-value-alternatives"
+                  >
+                    {relatedCompetitors.map((peer) => {
+                      const peerCanonicalSlug = resolveCanonicalPeerSlug({
+                        slug: peer.slug,
+                        item_slug: catalogRowSlug(peer),
+                      });
+                      const peerDetailHref = peerCanonicalSlug
+                        ? `${categoryBasePath}/${encodeURIComponent(peerCanonicalSlug)}`
+                        : categoryBasePath;
+                      // Canonical 1v1 pair URL (`versusHref(product.slug, peer.slug)` when
+                      // ungrouped), guarded by `resolvePeerVersusHref` and suppressed when
+                      // peer Item link grouping degraded (#1367, #1819, #1834).
+                      const resolvedVersusHref = resolvePeerVersusHref(
+                        product.slug,
+                        peer.slug,
+                        peerItemSlugMap,
+                        { degraded: peerItemLinksDegraded }
+                      );
+                      const versusSides = (resolvedVersusHref ?? '')
+                        .replace(/^\/compare\//, '')
+                        .split('-vs-');
+                      const peerVersusHref =
+                        resolvedVersusHref &&
+                        versusSides.length === 2 &&
+                        isParseableVersusPair(versusSides[0]!, versusSides[1]!)
+                          ? resolvedVersusHref
                           : null;
-                      const pct = val != null ? Math.round((val / 5) * 100) : 0;
+                      const peerPrice = Number(peer.min_price || 0);
+                      const priceDelta = peerPriceDelta(
+                        peerPrice,
+                        currentMinPrice
+                      );
+                      const peerThumb = productImageUrl(peer);
+                      const peerRating =
+                        resolveCompareEffectiveUserRating(peer);
+                      const isVndCompetitor =
+                        effectiveCurrency === 'VND' &&
+                        !isNonRetailEntity &&
+                        !isServiceCategorySlug(categorySlug) &&
+                        !isWaveE3CategorySlug(categorySlug) &&
+                        !isPlaceCategorySlug(categorySlug) &&
+                        !isOrganizationCategorySlug(categorySlug);
+                      // Per star: the page shows stars, never the 0-10 value.
+                      const peerCostPerStar =
+                        isVndCompetitor && peerRating > 0 && peerPrice > 0
+                          ? Math.round(peerPrice / peerRating)
+                          : 0;
+                      const currentCostPerStar =
+                        isVndCompetitor && displayUserRating > 0
+                          ? Math.round(currentMinPrice / displayUserRating)
+                          : 0;
+                      const costPerStarDelta =
+                        peerCostPerStar > 0 && currentCostPerStar > 0
+                          ? peerCostPerStar - currentCostPerStar
+                          : 0;
+
+                      const peerDisplayName = formatProductDisplayTitle(
+                        peer,
+                        locale,
+                        { categorySlug }
+                      );
+
                       return (
-                        <div key={crit.label} className="rate-pdv-crit-row">
-                          <div className="rate-pdv-crit-head">
-                            <span>{crit.label}</span>
-                            <span
-                              className={`rate-pdv-crit-value${val == null ? ' is-empty' : ''}`}
-                            >
-                              <StarRating
-                                value={val}
+                        <div key={peer.id}>
+                          <Card
+                            tone="elevated"
+                            className="flex h-full flex-col overflow-hidden p-[16px]"
+                          >
+                            <div className="mb-[16px] flex items-center gap-[12px]">
+                              <div
+                                className="flex shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-subtle bg-surface p-[8px]"
+                                style={{ width: '68px', height: '68px' }}
+                              >
+                                {/* A dropped store image gives way to the category icon
+                                (DOS/Rate#2915), like the main image above. */}
+                                <ProductImage
+                                  loading="lazy"
+                                  decoding="async"
+                                  srcSet={
+                                    peerThumb
+                                      ? (deviceImageSrcSet(peerThumb) ??
+                                        undefined)
+                                      : undefined
+                                  }
+                                  // 68 px box less padding and border.
+                                  sizes="50px"
+                                  src={peerThumb}
+                                  alt={peerDisplayName}
+                                  style={{
+                                    maxWidth: '100%',
+                                    maxHeight: '100%',
+                                    objectFit: 'contain',
+                                  }}
+                                  fallback={(() => {
+                                    const iconProps = {
+                                      'aria-hidden': true as const,
+                                      className: 'text-fg-secondary',
+                                    };
+                                    switch (categorySlug) {
+                                      case 'laptops':
+                                        return <BsLaptop {...iconProps} />;
+                                      case 'tablets':
+                                        return (
+                                          <BsTabletLandscape {...iconProps} />
+                                        );
+                                      case 'smartwatches':
+                                        return <BsSmartwatch {...iconProps} />;
+                                      case 'earbuds':
+                                        return <BsEarbuds {...iconProps} />;
+                                      case 'tvs':
+                                        return <BsTv {...iconProps} />;
+                                      case 'air-conditioners':
+                                        return <BsSnow {...iconProps} />;
+                                      case 'refrigerators':
+                                        return <BsBoxSeam {...iconProps} />;
+                                      case 'washing-machines':
+                                        return <BsDroplet {...iconProps} />;
+                                      case 'air-purifiers':
+                                        return <BsWind {...iconProps} />;
+                                      case 'bank-savings':
+                                        return <BsBank {...iconProps} />;
+                                      case 'internet-telecom':
+                                      case 'telecom-providers':
+                                        return <BsWifi {...iconProps} />;
+                                      case 'supplements':
+                                        return <BsCapsule {...iconProps} />;
+                                      case 'cosmetics':
+                                        return <BsStars {...iconProps} />;
+                                      case 'mother-baby':
+                                        return <BsHeartPulse {...iconProps} />;
+                                      case 'restaurants':
+                                        return <BsForkKnife {...iconProps} />;
+                                      case 'cafes':
+                                        return <BsCupHot {...iconProps} />;
+                                      case 'hotels':
+                                        return <BsBuilding {...iconProps} />;
+                                      case 'homestays':
+                                        return <BsHouseHeart {...iconProps} />;
+                                      case 'dental-clinics':
+                                        return <BsHospital {...iconProps} />;
+                                      case 'gyms-fitness':
+                                        return (
+                                          <BsPersonArmsUp {...iconProps} />
+                                        );
+                                      case 'spas-aesthetics':
+                                        return <BsStars {...iconProps} />;
+                                      case 'english-centers':
+                                        return <BsMortarboard {...iconProps} />;
+                                      case 'credit-cards':
+                                        return (
+                                          <BsCreditCard2Front {...iconProps} />
+                                        );
+                                      case 'monitors':
+                                        return <BsDisplay {...iconProps} />;
+                                      case 'cameras':
+                                        return <BsCamera {...iconProps} />;
+                                      case 'vps-hosting':
+                                      case 'hosting-providers':
+                                        return <BsServer {...iconProps} />;
+                                      case 'real-estate-projects':
+                                        return <BsBuildings {...iconProps} />;
+                                      case 'real-estate-developers':
+                                        return <BsBuilding {...iconProps} />;
+                                      case 'real-estate-contractors':
+                                        return <BsHammer {...iconProps} />;
+                                      case 'property-management':
+                                        return (
+                                          <BsClipboardCheck {...iconProps} />
+                                        );
+                                      case 'chains':
+                                        return <BsShop {...iconProps} />;
+                                      case 'banks':
+                                      case 'bank-branches':
+                                        return <BsBank {...iconProps} />;
+                                      case 'hospitals-clinics':
+                                        return <BsHospital {...iconProps} />;
+                                      case 'schools':
+                                        return <BsMortarboard {...iconProps} />;
+                                      default:
+                                        return <BsPhone {...iconProps} />;
+                                    }
+                                  })()}
+                                />
+                              </div>
+                              <div className="rate-pdv-peer-body">
+                                <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
+                                  <Badge variant="secondary">
+                                    {formatPlaceBrandLabel(peer.brand, locale)}
+                                  </Badge>
+                                  <StarRating
+                                    value={peerRating}
+                                    size="sm"
+                                    emptyLabel={t('peerNoRating')}
+                                  />
+                                  <RadarBadge
+                                    signal={getRadarSignal(
+                                      peerRadarIndex,
+                                      peer.slug
+                                    )}
+                                  />
+                                </div>
+                                <h4 className="rate-pdv-peer-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
+                                  <Link
+                                    href={peerDetailHref}
+                                    data-slot="link"
+                                    className="text-fg-primary no-underline hover:underline"
+                                  >
+                                    {peerDisplayName}
+                                  </Link>
+                                </h4>
+                                <div className="flex flex-wrap items-center gap-[8px]">
+                                  {peerPrice > 0 ? (
+                                    <span className="rate-tabular text-[13px] font-bold text-ink-danger">
+                                      {formatListingPrice(
+                                        peerPrice,
+                                        effectiveCurrency,
+                                        locale,
+                                        {
+                                          categorySlug,
+                                          priceUnit: effectivePriceUnit,
+                                        }
+                                      )}
+                                    </span>
+                                  ) : !isNonRetailEntity ? (
+                                    <span className="text-[13px] text-fg-secondary">
+                                      {t('peerNoPrice')}
+                                    </span>
+                                  ) : null}
+                                  {priceDelta !== 0 && (
+                                    <Badge
+                                      variant={
+                                        priceDelta < 0 ? 'success' : 'secondary'
+                                      }
+                                      className="rate-tabular"
+                                    >
+                                      {effectiveCurrency === 'PCT'
+                                        ? `${priceDelta < 0 ? '-' : '+'}${formatListingPrice(
+                                            Math.abs(priceDelta),
+                                            'PCT',
+                                            locale,
+                                            { includeUnitSuffix: false }
+                                          )}`
+                                        : priceDelta < 0
+                                          ? t('cheaperByBadge', {
+                                              amount: formatNumber(
+                                                Math.abs(priceDelta),
+                                                locale
+                                              ),
+                                            })
+                                          : `+${formatListingPrice(
+                                              priceDelta,
+                                              effectiveCurrency,
+                                              locale,
+                                              {
+                                                categorySlug,
+                                                priceUnit: effectivePriceUnit,
+                                              }
+                                            )}`}
+                                    </Badge>
+                                  )}
+                                </div>
+                                {peerCostPerStar > 0 && (
+                                  <div className="rate-tabular mt-[4px] text-[13px] text-fg-secondary">
+                                    {t('costPerStarUnit', {
+                                      cost: formatNumber(
+                                        peerCostPerStar,
+                                        locale
+                                      ),
+                                    })}
+                                    {costPerStarDelta < 0 && (
+                                      <span className="ml-[4px] font-semibold text-ink-success">
+                                        {t('betterValueTag')}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="mt-auto flex flex-wrap gap-[8px]">
+                              {peerVersusHref && (
+                                <Button
+                                  variant="outline-primary"
+                                  size="sm"
+                                  className="grow"
+                                  asChild
+                                >
+                                  <IntentLink href={peerVersusHref}>
+                                    {t('compare1v1Btn')}
+                                  </IntentLink>
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
                                 size="sm"
-                                emptyLabel={t('notAvailableYet')}
-                              />
-                            </span>
-                          </div>
-                          <div className="rate-pdv-crit-track flex h-[5px] w-full overflow-hidden rounded-[6px]">
-                            <div
-                              className="h-full"
-                              role="progressbar"
-                              aria-label={crit.label}
-                              style={{
-                                width: `${pct}%`,
-                                backgroundColor:
-                                  val == null
-                                    ? 'transparent'
-                                    : val >= 4.5
-                                      ? '#2dba69'
-                                      : val >= 3.8
-                                        ? '#f59e0b'
-                                        : '#f43f5e',
-                              }}
-                              aria-valuenow={val ?? undefined}
-                              aria-valuemin={0}
-                              aria-valuemax={5}
-                            />
-                          </div>
+                                className={peerVersusHref ? undefined : 'grow'}
+                                asChild
+                              >
+                                <Link href={peerDetailHref}>
+                                  {t('detailsBtn')}
+                                </Link>
+                              </Button>
+                            </div>
+                          </Card>
                         </div>
                       );
                     })}
                   </div>
-                ) : (
-                  <p
-                    className="rate-pdv-crit-empty mt-[10px]! mb-[0px]!"
-                    data-testid="pdv-criteria-empty"
-                  >
-                    {t('critEmpty')}
-                  </p>
-                )}
+                </Card>
+              )}
+            </div>
 
-                {product.expert_review_summary && (
-                  <div className="rate-pdv-verdict">
-                    <strong>{t('expertVerdictPrefix')}</strong>{' '}
-                    <ContentText
-                      text={product.expert_review_summary}
-                      locale={locale}
+            {/* Right Persistent Sticky Sidebar (100% Server-Rendered, 0 KB client JS) */}
+            <aside
+              aria-label={t('sidebarAriaLabel')}
+              className="flex min-w-0 flex-col gap-[16px] lg:sticky lg:top-[84px]"
+              data-testid="pdv-sidebar"
+            >
+              {/* Card 1: Pixel-Aligned Scorebox */}
+              <div
+                className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                data-testid="pdv-sidebar-score"
+              >
+                <div className="rate-pdv-score-grid">
+                  <div className="rate-pdv-score-grid-row">
+                    <span className="rate-pdv-score-role is-user">
+                      {userRoleIcon}
+                      {t('sidebarUserRoleLabel')}
+                    </span>
+                    <StarRating
+                      value={displayUserRating}
+                      count={
+                        displayUserRating > 0 && authenticCount > 0
+                          ? authenticCount
+                          : null
+                      }
+                      size="sm"
+                      title={t('userScoreHint')}
+                      testId="pdv-user-score"
                     />
                   </div>
-                )}
+                  {expertRating10 != null && (
+                    <div className="rate-pdv-score-grid-row is-expert">
+                      <span className="rate-pdv-score-role is-expert">
+                        {expertRoleIcon}
+                        {t('sidebarExpertRoleLabel')}
+                      </span>
+                      <StarRating
+                        value={expertScore10ToStars5(expertRating10)}
+                        count={expertReviewCount}
+                        tone="expert"
+                        size="sm"
+                        title={t('expertScoreHint')}
+                        testId="pdv-expert-score"
+                      />
+                    </div>
+                  )}
+                </div>
 
-                {/* Primary Review & Evaluation Actions */}
-                <div className="rate-pdv-actions flex-col! items-stretch!">
+                <div className="flex flex-wrap items-center justify-between gap-[6px] text-[12px] text-fg-secondary">
+                  <span>
+                    {t('authenticReviewsBadge', { count: authenticCount })}
+                    {ignoredCount > 0 && (
+                      <>
+                        {' · '}
+                        {t('sidebarFilteredSpamShort', {
+                          count: ignoredCount,
+                        })}
+                      </>
+                    )}
+                  </span>
+                  <span data-testid="pdv-bayesian-confidence">
+                    <Badge
+                      variant={confidenceBadgeVariant}
+                      className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
+                      title={
+                        bayesianSummary.effectiveWeightSum > 0
+                          ? t('bayesianConfidencePct', {
+                              pct: formatPercent(
+                                Math.round(
+                                  bayesianSummary.confidenceRatio * 100
+                                ),
+                                locale
+                              ),
+                            })
+                          : undefined
+                      }
+                    >
+                      {t(bayesianTierKey(bayesianSummary))}
+                    </Badge>
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-[8px]">
                   <Button
                     variant="primary"
                     size="sm"
                     className="w-full"
                     asChild
                   >
-                    <a href="#jreviews-section">
-                      {authenticCount > 0
-                        ? t('readAndSubmitReviewsBtn', {
-                            count: authenticCount,
-                          })
-                        : t('writeOrReadReviewsBtn')}
-                    </a>
+                    <a href="#jreviews-section">{t('sidebarWriteReviewCta')}</a>
                   </Button>
-                  <div className="flex w-full flex-wrap items-center gap-[8px]">
-                    {!isOrganization &&
-                      !isItemGroup &&
-                      heroStats.minPrice > 0 && (
-                        <PriceWatchButton
-                          slug={product.slug}
-                          name={formattedProductName}
-                          brand={product.brand}
-                          categoryPath={categoryBasePath}
-                          thumbnail={productImageUrl(product)}
-                          currentMinPrice={
-                            currentMinPrice > 0
-                              ? currentMinPrice
-                              : heroStats.minPrice
-                          }
-                          currency={effectiveCurrency}
-                          priceUnit={effectivePriceUnit}
-                          size="sm"
-                        />
-                      )}
-                    <CompareQuickToggle
-                      compact
-                      includeWatchlist={false}
-                      className="ml-auto"
-                      item={{
-                        slug: product.slug,
-                        name: formattedProductName,
-                        brand: product.brand,
-                        thumbnail: productImageUrl(product),
-                        min_price: currentMinPrice,
-                        categoryPath: categoryBasePath,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <ProductLeaderboardBadges
-                  badges={leaderboardBadges}
-                  locale={locale}
-                />
-              </div>
-            </div>
-          </div>
-
-          {itemRelations.forward.length > 0 && (
-            <Card className="mb-[24px] px-[24px] pt-[4px] pb-[16px]">
-              <RelatedItemsFields
-                forward={itemRelations.forward}
-                locale={locale}
-                sourceCategorySlug={categorySlug}
-              />
-            </Card>
-          )}
-
-          {/* Neutral Market Price Reference Strip (De-commercialized per DESIGN.md v3.0) */}
-          <div className="mb-[24px]">
-            {isItemGroup
-              ? renderSizePanels('strip', (v) =>
-                  renderPriceStrip(variantStripInput(v))
-                )
-              : renderPriceStrip({
-                  product: withFormattedDisplayName(product, locale, {
-                    categorySlug,
-                  }),
-                  offers,
-                  priceHistory,
-                  radarSignal,
-                  stats: marketStats,
-                  saleState,
-                  saleStateKey,
-                })}
-
-            {!isNonRetailEntity && (
-              <details className="rate-pdv-devinfo mt-[8px]">
-                <summary>{t('devInfoToggle')}</summary>
-                <p>
-                  {t('canonicalModelKeyLabel')} <code>{product.model_key}</code>
-                </p>
-              </details>
-            )}
-          </div>
-
-          {showPlaceDetails && (
-            <PlaceDetailsSection
-              locale={locale}
-              categorySlug={categorySlug}
-              placeDetail={placeDetail}
-              branches={placeBranches}
-              fallbackPriceMin={marketStats.minPrice}
-              fallbackPriceMax={marketStats.maxPrice}
-            />
-          )}
-
-          {/* The product first: spec groups, per category template
-          (DOS/Rate#1142), then the reviews, the price history and the sellers
-          last (DOS/Rate#1530). The price strip above keeps the best price in
-          the first screen. */}
-          {(() => {
-            if (isNonRetailEntity && totalSpecGroups === 0) {
-              return null;
-            }
-            const customExportRows = hasCustomFields
-              ? buildCustomFieldExportRows(
-                  specs?.custom_fields,
-                  categorySlug,
-                  locale
-                )
-              : undefined;
-            const isCoreTechCategory =
-              categorySlug === 'smartphones' ||
-              categorySlug === 'tablets' ||
-              categorySlug === 'laptops' ||
-              categorySlug === 'smartwatches' ||
-              categorySlug === 'earbuds';
-            const sectionEyebrow =
-              !isCoreTechCategory && hasCustomFields
-                ? customFieldsSectionEyebrow(locale)
-                : specUi.sectionEyebrow;
-            return (
-              <Card
-                id="specs-section"
-                className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
-              >
-                <div className="mb-[24px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
-                  <div>
-                    <span className="rate-eyebrow mb-[4px] block! text-fg-secondary!">
-                      {sectionEyebrow}
-                    </span>
-                    <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
-                      <BsCardChecklist aria-hidden="true" />{' '}
-                      {specUi.sectionTitle}
-                    </h2>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-[8px]">
-                    {!isNonRetailEntity && totalSpecGroups > 0 && (
-                      <ProductSpecsExportToolbar
-                        productName={formattedProductName}
-                        productSlug={product.slug}
+                  {!isOrganization &&
+                    !isItemGroup &&
+                    heroStats.minPrice > 0 && (
+                      <PriceWatchButton
+                        slug={product.slug}
+                        name={formattedProductName}
                         brand={product.brand}
-                        specifications={specs || {}}
-                        keySpecs={keySpecs || {}}
-                        categorySlug={categorySlug}
-                        radarSignal={radarSignal}
-                        {...(customExportRows ? { customExportRows } : {})}
+                        categoryPath={categoryBasePath}
+                        thumbnail={productImageUrl(product)}
+                        currentMinPrice={
+                          currentMinPrice > 0
+                            ? currentMinPrice
+                            : heroStats.minPrice
+                        }
+                        currency={effectiveCurrency}
+                        priceUnit={effectivePriceUnit}
+                        size="sm"
                       />
                     )}
-                    <Badge variant="secondary">
-                      {specSectionBadge(specUi, totalSpecGroups)}
-                    </Badge>
-                  </div>
-                </div>
-
-                <PhoneCollapsible
-                  className="grid grid-cols-1 gap-[24px] md:grid-cols-2"
-                  showMoreLabel={t('specsShowAll')}
-                  showLessLabel={t('specsShowLess')}
-                  openOnHash="#specs-section"
-                  collapsible={totalSpecGroups > 3}
-                >
-                  {hasCustomFields && (
-                    <div
-                      key="custom-fields"
-                      data-testid="custom-fields-spec-card"
-                    >
-                      <Card className="h-full p-[24px]">
-                        <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
-                          {customFieldsGroupHeading(locale, categorySlug)}
-                        </h3>
-                        <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
-                          {customFieldRows.map(
-                            ({ key, label, value, lang }) => (
-                              <Fragment key={key}>
-                                <dt className="col-span-5 mb-[0px]! text-fg-secondary">
-                                  {label}
-                                </dt>
-                                <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
-                                  <ContentText
-                                    text={value}
-                                    lang={lang}
-                                    locale={locale}
-                                  />
-                                </dd>
-                              </Fragment>
-                            )
-                          )}
-                        </dl>
-                      </Card>
-                    </div>
-                  )}
-                  {specGroups.map(({ group, rows }) => (
-                    <div key={group}>
-                      <Card className="h-full p-[24px]">
-                        <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
-                          {specGroupHeading(specUi, group, specTemplate.has5g)}
-                        </h3>
-                        <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
-                          {rows.map(({ label, value, lang }) => (
-                            <Fragment key={label}>
-                              <dt className="col-span-5 mb-[0px]! text-fg-secondary">
-                                {label}
-                              </dt>
-                              <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
-                                <ContentText
-                                  text={value}
-                                  lang={lang}
-                                  locale={locale}
-                                />
-                              </dd>
-                            </Fragment>
-                          ))}
-                        </dl>
-                      </Card>
-                    </div>
-                  ))}
-                </PhoneCollapsible>
-              </Card>
-            );
-          })()}
-
-          {(itemRelations.reverse.length > 0 ||
-            itemRelations.reverse_stats.some((s) => s.item_count > 0)) && (
-            <ReverseRelatedItemsSection
-              reverse={itemRelations.reverse}
-              reverseStats={itemRelations.reverse_stats}
-              entityName={displayName}
-              locale={locale}
-              excludeListRelationTypes={
-                isChainEntity || isBankEntity ? ['part_of_chain'] : undefined
-              }
-              mode={
-                isChainEntity
-                  ? 'chain'
-                  : isBankEntity
-                    ? 'bank'
-                    : isHostingProviderEntity
-                      ? 'hosting_provider'
-                      : isTelecomProviderEntity
-                        ? 'telecom_provider'
-                        : 'default'
-              }
-            />
-          )}
-
-          {(isChainEntity || isBankEntity) &&
-            (chainBranches.total > 0 || chainBranches.branches.length > 0) && (
-              <ChainBranchesSection
-                chainSlug={currentItemSlug || product.slug}
-                chainName={displayName}
-                initialData={chainBranches}
-                locale={locale}
-              />
-            )}
-
-          {/* JReviews Dual-Rating, AI Review Synthesis & Interactive Voting (Core Product Value) */}
-          <div className="mb-[48px]">
-            <JReviewsSection
-              masterProductId={product.id}
-              categorySlug={
-                isCanonicalCategorySlug(categorySlug) ? categorySlug : undefined
-              }
-              productSlug={product.slug}
-              productName={formattedProductName}
-              averageRating={resolveMarketplaceAverageRating5(product)}
-              reviewCategorySlug={reviewCategory}
-              userRatingWeighted={displayUserRating || null}
-              ratingScore={storedRating || null}
-              expertRating={resolveCompareExpertRating5(product)}
-              expertReviewSummary={product.expert_review_summary || null}
-              expertCitations={expertCitations}
-              authenticReviewCount={authenticCount}
-              ignoredReviewCount={ignoredCount}
-              reviews={reviews}
-              starCounts={reviewStarCounts}
-              initialNextCursor={reviewPage.nextCursor}
-              totalReviewCount={reviewPage.totalCount}
-              summary={reviewSummary}
-              productPoints={productPointsData.rows}
-              productPointsReviewCount={productPointsData.reviewCount}
-              radarSignal={radarSignal}
-              useReviewFormV2={
-                isNonRetailEntity ||
-                (offers.length === 0 && heroStats.minPrice <= 0)
-              }
-            />
-          </div>
-
-          {/* Time-Series Price History Chart, Fake Discount Detector & Neutral
-          Merchant Audit. The wrapper is the jump row's target: a lazy size
-          panel has no #price-history-section until it loads (#1469). */}
-          {!isNonRetailEntity && (
-            <div id="pdv-price-history">
-              {isItemGroup
-                ? renderSizePanels('history', (v) =>
-                    renderPriceHistory(variantPanelInput(v))
-                  )
-                : renderPriceHistory({
-                    product: { name: formattedProductName },
-                    offers,
-                    priceHistory,
-                    minPrice: currentMinPrice,
-                    radarSignal,
-                  })}
-            </div>
-          )}
-
-          {/* Neutral Merchant Reference & Trust Audit Table */}
-          {(!isNonRetailEntity || (!isOrganization && offers.length > 0)) && (
-            <Card
-              id="offers-table"
-              className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
-            >
-              {isItemGroup
-                ? renderSizePanels('offers', (v) =>
-                    renderOffersBody(variantPanelInput(v))
-                  )
-                : renderOffersBody({
-                    product: { name: formattedProductName, slug: product.slug },
-                    offers,
-                    priceHistory,
-                    radarSignal,
-                    emptyText: pageEmptyOffersText,
-                  })}
-            </Card>
-          )}
-
-          {/* Listings whose size is not stated: their own group, never part
-              of the "from" price (Q2, DOS/Rate#1154). */}
-          {!isOrganization && itemPage && itemPage.unknownOffers.length > 0 && (
-            <Card
-              id="offers-unknown-size"
-              className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
-              data-testid="pdv-unknown-size-offers"
-            >
-              <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                {t('unknownSizeTitle', {
-                  count: itemPage.unknownOffers.length,
-                })}
-              </h2>
-              <p className="mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                {t('unknownSizeNote')}
-              </p>
-              <ProductOffersExplorer
-                productName={displayName}
-                productSlug={itemPage.item.slug}
-                offers={itemPage.unknownOffers}
-                byOffer={itemPage.unknownByOffer}
-              />
-            </Card>
-          )}
-
-          {/* Interactive Value Efficiency & 2-Year Ownership Calculator (#62) */}
-          {!isNonRetailEntity &&
-            effectiveCurrency !== 'PCT' &&
-            !isServiceCategorySlug(categorySlug) &&
-            !isWaveE3CategorySlug(categorySlug) &&
-            (() => {
-              const lbScored = scoreMasterProductForLeaderboard(
-                product,
-                'combined'
-              );
-              return (
-                <ProductValueCalculator
-                  productName={formattedProductName}
-                  brand={product.brand}
-                  categorySlug={categorySlug}
-                  minPriceVnd={currentMinPrice}
-                  maxPriceVnd={marketStats.maxPrice}
-                  userScore5={lbScored.userScore5}
-                  expertScore10={lbScored.expertScore10}
-                  valueCriterionScore5={lbScored.criteria.value ?? 0}
-                  radarSignal={radarSignal}
-                  offers={pickEffectivePriceCandidates(
-                    defaultSize?.offers ?? offers,
-                    currentMinPrice
-                  )}
-                />
-              );
-            })()}
-
-          {/* Related Competitors & 1-Click Head-to-Head Compare */}
-          {relatedCompetitors.length > 0 && (
-            <Card className="mt-[24px] p-[24px] shadow-xs">
-              <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-                <div className="rate-pdv-wrap-heading">
-                  <Badge variant="brand" className="mb-[4px]">
-                    {t('competitorsBadge', {
-                      category: localizedCategoryLabel,
-                    })}
-                  </Badge>
-                  <h3 className="rate-pdv-wrap-heading m-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                    {t('competitorsTitle', { name: displayName })}
-                  </h3>
-                </div>
-                <div className="flex flex-wrap gap-[8px]">
-                  {!isNonRetailEntity && (
-                    <Button variant="outline" size="sm" asChild>
-                      <Link href="/deals">{t('dealHub10PlatformsBtn')}</Link>
-                    </Button>
-                  )}
-                  {!isNonRetailEntity && comboCartHref && (
-                    <Button variant="outline-success" size="sm" asChild>
-                      <Link
-                        href={comboCartHref}
-                        prefetch={false}
-                        data-testid="pdv-combo-cart-link"
-                      >
-                        {t('comboCartBtn')}
-                      </Link>
-                    </Button>
-                  )}
-                  {currentCompareCount > 0 && compareAllCount >= 2 && (
-                    <Button variant="primary" size="sm" asChild>
-                      <Link href={compareAllHref}>
-                        {t(
-                          isPlace
-                            ? 'compareAllPeersPlacesBtn'
-                            : isOrganization
-                              ? 'compareAllPeersOrgsBtn'
-                              : 'compareAllPeersBtn',
-                          { count: compareAllCount }
-                        )}
-                      </Link>
-                    </Button>
-                  )}
                 </div>
               </div>
 
+              {/* Card 2: Yelp-Style Contact & Actions */}
               <div
-                className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"
-                data-testid="same-category-value-alternatives"
+                className="flex flex-col gap-[4px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                data-testid="pdv-sidebar-contact"
               >
-                {relatedCompetitors.map((peer) => {
-                  const peerCanonicalSlug = resolveCanonicalPeerSlug({
-                    slug: peer.slug,
-                    item_slug: catalogRowSlug(peer),
-                  });
-                  const peerDetailHref = peerCanonicalSlug
-                    ? `${categoryBasePath}/${encodeURIComponent(peerCanonicalSlug)}`
-                    : categoryBasePath;
-                  // Canonical 1v1 pair URL (`versusHref(product.slug, peer.slug)` when
-                  // ungrouped), guarded by `resolvePeerVersusHref` and suppressed when
-                  // peer Item link grouping degraded (#1367, #1819, #1834).
-                  const resolvedVersusHref = resolvePeerVersusHref(
-                    product.slug,
-                    peer.slug,
-                    peerItemSlugMap,
-                    { degraded: peerItemLinksDegraded }
-                  );
-                  const versusSides = (resolvedVersusHref ?? '')
-                    .replace(/^\/compare\//, '')
-                    .split('-vs-');
-                  const peerVersusHref =
-                    resolvedVersusHref &&
-                    versusSides.length === 2 &&
-                    isParseableVersusPair(versusSides[0]!, versusSides[1]!)
-                      ? resolvedVersusHref
-                      : null;
-                  const peerPrice = Number(peer.min_price || 0);
-                  const priceDelta = peerPriceDelta(peerPrice, currentMinPrice);
-                  const peerThumb = productImageUrl(peer);
-                  const peerRating = resolveCompareEffectiveUserRating(peer);
-                  const isVndCompetitor =
-                    effectiveCurrency === 'VND' &&
-                    !isNonRetailEntity &&
-                    !isServiceCategorySlug(categorySlug) &&
-                    !isWaveE3CategorySlug(categorySlug) &&
-                    !isPlaceCategorySlug(categorySlug) &&
-                    !isOrganizationCategorySlug(categorySlug);
-                  // Per star: the page shows stars, never the 0-10 value.
-                  const peerCostPerStar =
-                    isVndCompetitor && peerRating > 0 && peerPrice > 0
-                      ? Math.round(peerPrice / peerRating)
-                      : 0;
-                  const currentCostPerStar =
-                    isVndCompetitor && displayUserRating > 0
-                      ? Math.round(currentMinPrice / displayUserRating)
-                      : 0;
-                  const costPerStarDelta =
-                    peerCostPerStar > 0 && currentCostPerStar > 0
-                      ? peerCostPerStar - currentCostPerStar
-                      : 0;
+                {sidebarWebsite && sidebarWebsiteLabel && (
+                  <a
+                    href={sidebarWebsite}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    data-slot="link"
+                    className="flex items-center justify-between gap-[10px] border-b border-solid border-border-subtle py-[8px] text-[13px] text-fg-primary no-underline hover:text-brand"
+                  >
+                    <span className="min-w-0 truncate">
+                      {sidebarWebsiteLabel}
+                    </span>
+                    <span aria-hidden="true" className="text-fg-secondary">
+                      ↗
+                    </span>
+                  </a>
+                )}
+                {sidebarPhone && (
+                  <a
+                    href={sidebarPhone.href}
+                    data-slot="link"
+                    className="flex items-center justify-between gap-[10px] border-b border-solid border-border-subtle py-[8px] text-[13px] text-fg-primary no-underline hover:text-brand"
+                  >
+                    <span className="rate-tabular">{sidebarPhone.display}</span>
+                    <span aria-hidden="true" className="text-fg-secondary">
+                      ☎
+                    </span>
+                  </a>
+                )}
+                {sidebarAddress &&
+                  (sidebarCoords ? (
+                    <a
+                      href={sidebarCoords.mapUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-slot="link"
+                      className="flex items-center justify-between gap-[10px] border-b border-solid border-border-subtle py-[8px] text-[13px] text-fg-primary no-underline hover:text-brand"
+                    >
+                      <span className="min-w-0 truncate">{sidebarAddress}</span>
+                      <span className="shrink-0 text-[12px] font-semibold text-ink-primary">
+                        {t('sidebarDirections')} ↗
+                      </span>
+                    </a>
+                  ) : (
+                    <div className="flex items-center justify-between gap-[10px] border-b border-solid border-border-subtle py-[8px] text-[13px] text-fg-primary">
+                      <span className="min-w-0 truncate">{sidebarAddress}</span>
+                    </div>
+                  ))}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-[4px] w-full"
+                  asChild
+                >
+                  <Link href="/contact-us">{t('sidebarSuggestEdit')}</Link>
+                </Button>
+              </div>
 
-                  const peerDisplayName = formatProductDisplayTitle(
-                    peer,
-                    locale,
-                    { categorySlug }
-                  );
-
-                  return (
-                    <div key={peer.id}>
-                      <Card
-                        tone="elevated"
-                        className="flex h-full flex-col overflow-hidden p-[16px]"
-                      >
-                        <div className="mb-[16px] flex items-center gap-[12px]">
-                          <div
-                            className="flex shrink-0 items-center justify-center rounded-[8px] border border-solid border-border-subtle bg-surface p-[8px]"
-                            style={{ width: '68px', height: '68px' }}
+              {/* Card 3: Cheapest Sellers (max 3) */}
+              {sidebarCheapestOffers.length > 0 && (
+                <div
+                  className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                  data-testid="pdv-sidebar-sellers"
+                >
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-extrabold! tracking-[0.03em] text-fg-secondary! uppercase">
+                    <span>{t('sidebarCheapestSellersTitle')}</span>
+                    <a
+                      href="#offers-table"
+                      className="whitespace-nowrap text-[12px] font-bold text-brand no-underline hover:underline"
+                    >
+                      {t('sidebarAllSellersLink', { count: heroSellerCount })}
+                    </a>
+                  </h2>
+                  <div className="flex flex-col divide-y divide-border-subtle">
+                    {sidebarCheapestOffers.map((offer, idx) => {
+                      const rawRisk = offer.merchant?.risk_score;
+                      const merchantDisplayName =
+                        (typeof offer.merchant?.name === 'string' &&
+                        offer.merchant.name.trim()
+                          ? offer.merchant.name.trim()
+                          : null) ?? offer.platform;
+                      const trustScore =
+                        typeof rawRisk === 'number' && Number.isFinite(rawRisk)
+                          ? Math.max(
+                              0,
+                              Math.min(100, Math.round(100 - rawRisk))
+                            )
+                          : null;
+                      const offerPriceFormatted = formatListingPrice(
+                        offer.price_current,
+                        offer.currency ?? effectiveCurrency,
+                        locale,
+                        { categorySlug, priceUnit: effectivePriceUnit }
+                      );
+                      const safeUrl =
+                        typeof offer.url === 'string' &&
+                        /^https?:\/\//i.test(offer.url.trim())
+                          ? offer.url.trim()
+                          : null;
+                      const outbound = safeUrl
+                        ? buildAffiliateOutboundLink(safeUrl, {
+                            placement: 'product_sidebar',
+                          })
+                        : null;
+                      return (
+                        <div
+                          key={offer.id}
+                          className="flex items-center justify-between gap-[8px] py-[8px] text-[13px] first:pt-[0px] last:pb-[0px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold text-fg-primary">
+                              {outbound ? (
+                                <a
+                                  href={outbound.href}
+                                  target="_blank"
+                                  rel={
+                                    outbound.isAffiliate
+                                      ? 'noopener noreferrer sponsored'
+                                      : 'noopener noreferrer'
+                                  }
+                                  data-slot="link"
+                                  className="text-fg-primary no-underline hover:underline"
+                                >
+                                  <ContentText
+                                    text={merchantDisplayName}
+                                    locale={locale}
+                                  />
+                                </a>
+                              ) : (
+                                <ContentText
+                                  text={merchantDisplayName}
+                                  locale={locale}
+                                />
+                              )}
+                            </div>
+                            <div className="mt-[2px] flex items-center gap-[6px] text-[12px] text-fg-secondary">
+                              <span className="uppercase">
+                                {offer.platform}
+                              </span>
+                              {trustScore != null && (
+                                <StarRating
+                                  variant="single"
+                                  value={trustScore / 20}
+                                  size="sm"
+                                />
+                              )}
+                            </div>
+                          </div>
+                          <span
+                            className={`rate-tabular shrink-0 font-bold ${
+                              idx === 0 ? 'text-ink-success' : 'text-fg-primary'
+                            }`}
                           >
-                            {/* A dropped store image gives way to the category icon
-                                (DOS/Rate#2915), like the main image above. */}
+                            {offerPriceFormatted}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Card 4: Most Helpful Review (max 1, <= 140 chars) */}
+              {sidebarTopReview && sidebarTopReviewExcerpt && (
+                <div
+                  className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                  data-testid="pdv-sidebar-top-review"
+                >
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-extrabold! tracking-[0.03em] text-fg-secondary! uppercase">
+                    <span>{t('sidebarMostHelpfulTitle')}</span>
+                    {(sidebarTopReview.upvotes ?? 0) > 0 && (
+                      <Badge variant="success" className="rate-tabular">
+                        +{sidebarTopReview.upvotes}
+                      </Badge>
+                    )}
+                  </h2>
+                  <div className="flex items-center justify-between gap-[8px]">
+                    <StarRating
+                      variant="single"
+                      value={sidebarTopReview.rating_star}
+                      size="sm"
+                    />
+                    <span className="min-w-0 truncate text-[12px] font-semibold text-fg-secondary">
+                      {sidebarTopReview.author_name}
+                    </span>
+                  </div>
+                  <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!">
+                    &ldquo;
+                    <ContentText
+                      text={sidebarTopReviewExcerpt}
+                      locale={locale}
+                    />
+                    &rdquo;
+                  </p>
+                  <div className="flex justify-end">
+                    <a
+                      href="#jreviews-section"
+                      className="whitespace-nowrap text-[12px] font-bold text-brand no-underline hover:underline"
+                    >
+                      {t('sidebarReadMoreReviews')} -&gt;
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {/* Card 5: Related Products (max 3) */}
+              {sidebarRelatedPeers.length > 0 && (
+                <div
+                  className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                  data-testid="pdv-sidebar-related"
+                >
+                  <h2 className="m-[0px]! flex items-center justify-between gap-[8px] text-[12px]! font-extrabold! tracking-[0.03em] text-fg-secondary! uppercase">
+                    <span>{t('sidebarRelatedProductsTitle')}</span>
+                  </h2>
+                  <div className="flex flex-col divide-y divide-border-subtle">
+                    {sidebarRelatedPeers.map((peer) => {
+                      const peerCanonicalSlug = resolveCanonicalPeerSlug({
+                        slug: peer.slug,
+                        item_slug: catalogRowSlug(peer),
+                      });
+                      const peerDetailHref = peerCanonicalSlug
+                        ? `${categoryBasePath}/${encodeURIComponent(peerCanonicalSlug)}`
+                        : categoryBasePath;
+                      const resolvedVersusHref = resolvePeerVersusHref(
+                        product.slug,
+                        peer.slug,
+                        peerItemSlugMap,
+                        { degraded: peerItemLinksDegraded }
+                      );
+                      const versusSides = (resolvedVersusHref ?? '')
+                        .replace(/^\/compare\//, '')
+                        .split('-vs-');
+                      const peerVersusHref =
+                        resolvedVersusHref &&
+                        versusSides.length === 2 &&
+                        isParseableVersusPair(versusSides[0]!, versusSides[1]!)
+                          ? resolvedVersusHref
+                          : null;
+                      const peerPrice = Number(peer.min_price || 0);
+                      const peerThumb = productImageUrl(peer);
+                      const peerRating =
+                        resolveCompareEffectiveUserRating(peer);
+                      const peerDisplayName = formatProductDisplayTitle(
+                        peer,
+                        locale,
+                        { categorySlug }
+                      );
+                      return (
+                        <div
+                          key={peer.id}
+                          className="flex items-center gap-[10px] py-[7px] first:pt-[0px] last:pb-[0px]"
+                        >
+                          <div className="flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-[7px] border border-solid border-border-subtle bg-[#ffffff] p-[3px]">
                             <ProductImage
                               loading="lazy"
                               decoding="async"
-                              srcSet={
-                                peerThumb
-                                  ? (deviceImageSrcSet(peerThumb) ?? undefined)
-                                  : undefined
-                              }
-                              // 68 px box less padding and border.
-                              sizes="50px"
+                              sizes="40px"
                               src={peerThumb}
                               alt={peerDisplayName}
-                              style={{
-                                maxWidth: '100%',
-                                maxHeight: '100%',
-                                objectFit: 'contain',
-                              }}
-                              fallback={(() => {
-                                const iconProps = {
-                                  'aria-hidden': true as const,
-                                  className: 'text-fg-secondary',
-                                };
-                                switch (categorySlug) {
-                                  case 'laptops':
-                                    return <BsLaptop {...iconProps} />;
-                                  case 'tablets':
-                                    return <BsTabletLandscape {...iconProps} />;
-                                  case 'smartwatches':
-                                    return <BsSmartwatch {...iconProps} />;
-                                  case 'earbuds':
-                                    return <BsEarbuds {...iconProps} />;
-                                  case 'tvs':
-                                    return <BsTv {...iconProps} />;
-                                  case 'air-conditioners':
-                                    return <BsSnow {...iconProps} />;
-                                  case 'refrigerators':
-                                    return <BsBoxSeam {...iconProps} />;
-                                  case 'washing-machines':
-                                    return <BsDroplet {...iconProps} />;
-                                  case 'air-purifiers':
-                                    return <BsWind {...iconProps} />;
-                                  case 'bank-savings':
-                                    return <BsBank {...iconProps} />;
-                                  case 'internet-telecom':
-                                  case 'telecom-providers':
-                                    return <BsWifi {...iconProps} />;
-                                  case 'supplements':
-                                    return <BsCapsule {...iconProps} />;
-                                  case 'cosmetics':
-                                    return <BsStars {...iconProps} />;
-                                  case 'mother-baby':
-                                    return <BsHeartPulse {...iconProps} />;
-                                  case 'restaurants':
-                                    return <BsForkKnife {...iconProps} />;
-                                  case 'cafes':
-                                    return <BsCupHot {...iconProps} />;
-                                  case 'hotels':
-                                    return <BsBuilding {...iconProps} />;
-                                  case 'homestays':
-                                    return <BsHouseHeart {...iconProps} />;
-                                  case 'dental-clinics':
-                                    return <BsHospital {...iconProps} />;
-                                  case 'gyms-fitness':
-                                    return <BsPersonArmsUp {...iconProps} />;
-                                  case 'spas-aesthetics':
-                                    return <BsStars {...iconProps} />;
-                                  case 'english-centers':
-                                    return <BsMortarboard {...iconProps} />;
-                                  case 'credit-cards':
-                                    return (
-                                      <BsCreditCard2Front {...iconProps} />
-                                    );
-                                  case 'monitors':
-                                    return <BsDisplay {...iconProps} />;
-                                  case 'cameras':
-                                    return <BsCamera {...iconProps} />;
-                                  case 'vps-hosting':
-                                  case 'hosting-providers':
-                                    return <BsServer {...iconProps} />;
-                                  case 'real-estate-projects':
-                                    return <BsBuildings {...iconProps} />;
-                                  case 'real-estate-developers':
-                                    return <BsBuilding {...iconProps} />;
-                                  case 'real-estate-contractors':
-                                    return <BsHammer {...iconProps} />;
-                                  case 'property-management':
-                                    return <BsClipboardCheck {...iconProps} />;
-                                  case 'chains':
-                                    return <BsShop {...iconProps} />;
-                                  case 'banks':
-                                  case 'bank-branches':
-                                    return <BsBank {...iconProps} />;
-                                  case 'hospitals-clinics':
-                                    return <BsHospital {...iconProps} />;
-                                  case 'schools':
-                                    return <BsMortarboard {...iconProps} />;
-                                  default:
-                                    return <BsPhone {...iconProps} />;
-                                }
-                              })()}
+                              className="max-h-full max-w-full object-contain"
+                              fallback={
+                                <ImagePlaceholder
+                                  category={categorySlug}
+                                  entityType={peer.entity_type}
+                                  size="fill"
+                                />
+                              }
                             />
                           </div>
-                          <div className="rate-pdv-peer-body">
-                            <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
-                              <Badge variant="secondary">
-                                {formatPlaceBrandLabel(peer.brand, locale)}
-                              </Badge>
-                              <StarRating
-                                value={peerRating}
-                                size="sm"
-                                emptyLabel={t('peerNoRating')}
-                              />
-                              <RadarBadge
-                                signal={getRadarSignal(
-                                  peerRadarIndex,
-                                  peer.slug
-                                )}
-                              />
-                            </div>
-                            <h4 className="rate-pdv-peer-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13px] font-semibold text-fg-primary">
                               <Link
                                 href={peerDetailHref}
                                 data-slot="link"
@@ -3086,10 +3407,17 @@ export async function ProductDetailView({
                               >
                                 {peerDisplayName}
                               </Link>
-                            </h4>
-                            <div className="flex flex-wrap items-center gap-[8px]">
-                              {peerPrice > 0 ? (
-                                <span className="rate-tabular text-[13px] font-bold text-ink-danger">
+                            </div>
+                            <div className="rate-tabular mt-[2px] flex flex-wrap items-center gap-[6px] text-[12px] text-fg-secondary">
+                              {peerRating > 0 && (
+                                <StarRating
+                                  variant="single"
+                                  value={peerRating}
+                                  size="sm"
+                                />
+                              )}
+                              {peerPrice > 0 && (
+                                <span>
                                   {formatListingPrice(
                                     peerPrice,
                                     effectiveCurrency,
@@ -3100,88 +3428,24 @@ export async function ProductDetailView({
                                     }
                                   )}
                                 </span>
-                              ) : !isNonRetailEntity ? (
-                                <span className="text-[13px] text-fg-secondary">
-                                  {t('peerNoPrice')}
-                                </span>
-                              ) : null}
-                              {priceDelta !== 0 && (
-                                <Badge
-                                  variant={
-                                    priceDelta < 0 ? 'success' : 'secondary'
-                                  }
-                                  className="rate-tabular"
-                                >
-                                  {effectiveCurrency === 'PCT'
-                                    ? `${priceDelta < 0 ? '-' : '+'}${formatListingPrice(
-                                        Math.abs(priceDelta),
-                                        'PCT',
-                                        locale,
-                                        { includeUnitSuffix: false }
-                                      )}`
-                                    : priceDelta < 0
-                                      ? t('cheaperByBadge', {
-                                          amount: formatNumber(
-                                            Math.abs(priceDelta),
-                                            locale
-                                          ),
-                                        })
-                                      : `+${formatListingPrice(
-                                          priceDelta,
-                                          effectiveCurrency,
-                                          locale,
-                                          {
-                                            categorySlug,
-                                            priceUnit: effectivePriceUnit,
-                                          }
-                                        )}`}
-                                </Badge>
                               )}
                             </div>
-                            {peerCostPerStar > 0 && (
-                              <div className="rate-tabular mt-[4px] text-[13px] text-fg-secondary">
-                                {t('costPerStarUnit', {
-                                  cost: formatNumber(peerCostPerStar, locale),
-                                })}
-                                {costPerStarDelta < 0 && (
-                                  <span className="ml-[4px] font-semibold text-ink-success">
-                                    {t('betterValueTag')}
-                                  </span>
-                                )}
-                              </div>
-                            )}
                           </div>
-                        </div>
-
-                        <div className="mt-auto flex flex-wrap gap-[8px]">
                           {peerVersusHref && (
-                            <Button
-                              variant="outline-primary"
-                              size="sm"
-                              className="grow"
-                              asChild
-                            >
+                            <Button variant="outline" size="sm" asChild>
                               <IntentLink href={peerVersusHref}>
-                                {t('compare1v1Btn')}
+                                {t('sidebarCompareShort')}
                               </IntentLink>
                             </Button>
                           )}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className={peerVersusHref ? undefined : 'grow'}
-                            asChild
-                          >
-                            <Link href={peerDetailHref}>{t('detailsBtn')}</Link>
-                          </Button>
                         </div>
-                      </Card>
-                    </div>
-                  );
-                })}
-              </div>
-            </Card>
-          )}
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
         </div>
         <CompareTrayBar />
       </PageShell>

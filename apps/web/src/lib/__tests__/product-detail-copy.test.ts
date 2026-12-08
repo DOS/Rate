@@ -395,9 +395,9 @@ function main() {
     'ProductDetailView must remove duplicate headToHeadCompareBtn from hero actions'
   );
   assert.equal(
-    pdvSrc.includes('is-compact'),
+    pdvSrc.includes('data-testid="pdv-sidebar-score"'),
     true,
-    'ProductDetailView must collapse empty scoreboard criteria into is-compact'
+    'ProductDetailView must render the compact sidebar scorebox'
   );
   assert.ok(
     !/[\u2013\u2014]/.test(pdvSrc),

@@ -609,10 +609,12 @@ void (async () => {
       'formatRatingValue(liveScores.user, locale, 2)'
     )
   );
-  // The criteria rows and the expert box are stars, not "x/5" or "x/10" text
+  // The user and expert boxes are stars, not "x/5" or "x/10" text
   // (DOS/Rate#2062).
   assert.ok(
-    scorePrintSources['smartphones/[slug]/page.tsx'].includes('value={val}')
+    scorePrintSources['smartphones/[slug]/page.tsx'].includes(
+      'value={displayUserRating}'
+    )
   );
   assert.ok(
     scorePrintSources['smartphones/[slug]/page.tsx'].includes(

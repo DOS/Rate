@@ -106,19 +106,20 @@ function main() {
     'ProductHeroGallery.tsx must contain zero em-dashes or en-dashes'
   );
 
-  // 6. PDV 3-column hero + compact size="sm" scorebox guards.
+  // 6. PDV 2-column full-height layout (Mockup v5) + compact size="sm" scorebox guards.
   const pageSource = readFileSync(
     join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),
     'utf8'
   );
   for (const marker of [
-    'lg:order-1 lg:col-span-5',
-    'lg:order-2 lg:col-span-4',
-    'lg:order-3 lg:col-span-3',
-    'lg:order-4 lg:col-span-12',
+    'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_340px]',
+    'data-testid="pdv-sidebar"',
+    'data-testid="pdv-sidebar-score"',
+    'data-testid="pdv-sidebar-contact"',
+    'data-testid="pdv-sidebar-sellers"',
+    'data-testid="pdv-sidebar-related"',
     '<ProductHeroGallery',
     'collectProductGalleryImages(',
-    'data-testid="pdv-quick-specs"',
   ]) {
     assert.ok(
       pageSource.includes(marker),
@@ -136,7 +137,9 @@ function main() {
     'PDV scorebox must use compact size="sm" stars, never giant size="lg" stars'
   );
 
-  console.warn('  ProductHeroGallery and 3-column PDV hero guards passed');
+  console.warn(
+    '  ProductHeroGallery and 2-column Mockup v5 PDV hero guards passed'
+  );
 }
 
 main();
