@@ -38,10 +38,12 @@ describe('Wave EM v5 live visual polish fixes (DOS/Rate#3446)', () => {
       'contact rows must not combine rate-sb-row with rate-sb-link (display: block breaks flex row spacing)'
     );
     assert.ok(
-      contactCard.includes(
-        'rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline'
-      ),
-      'contact links must use flex rate-sb-row with min-h-[28px], hairline top divider, and primary ink color'
+      contactCard.includes('specStyles.ct'),
+      'pdv-sidebar-contact must apply specStyles.ct for min-h-[28px] and primary ink styling'
+    );
+    assert.ok(
+      contactCard.includes('className="rate-sb-row"'),
+      'contact rows must use flex rate-sb-row (hairline top divider + flex spacing)'
     );
     assert.ok(
       contactCard.includes(

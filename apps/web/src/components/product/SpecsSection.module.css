@@ -219,4 +219,60 @@
     overflow-wrap: anywhere;
     word-break: break-word;
   }
+
+  /* Sidebar contact card rows (DOS/Rate#3449) */
+  .ct > a,
+  .ct > div {
+    min-height: 28px;
+    text-decoration: none;
+  }
+
+  .ct > a {
+    color: var(--rate-ink-primary);
+  }
+
+  .ct > a:hover {
+    text-decoration: underline;
+  }
+
+  .ct > div {
+    color: var(--rate-fg-primary);
+  }
+
+  /* Related peer cards container (DOS/Rate#3449) */
+  .pr {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 68px;
+    height: 68px;
+    border-radius: 8px;
+    border: 1px solid var(--rate-border-subtle);
+    background: var(--rate-bg-surface);
+    padding: 8px;
+  }
+
+  .pr img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+
+  .pt {
+    margin: 0 0 4px !important;
+    font-size: 15px !important;
+    line-height: 1.35 !important;
+    font-weight: 700 !important;
+    color: var(--rate-fg-primary) !important;
+  }
+
+  .pt a {
+    color: var(--rate-fg-primary);
+    text-decoration: none;
+  }
+
+  .pt a:hover {
+    text-decoration: underline;
+  }
 }
