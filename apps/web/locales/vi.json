@@ -2066,7 +2066,8 @@
     "catDescHostingProviders": "Đánh giá nhà cung cấp hosting, VPS & cloud theo độ ổn định SLA, hiệu năng, hỗ trợ 24/7 và bảo mật",
     "catDescTelecomProviders": "Đánh giá nhà mạng & ISP viễn thông theo tốc độ mạng, vùng phủ hạ tầng, CSKH và minh bạch giá cước",
     "catDescHospitalsClinics": "Đánh giá bệnh viện & phòng khám theo chuyên môn bác sĩ, vệ sinh, thời gian chờ, thái độ và minh bạch viện phí",
-    "catDescSchools": "Đánh giá trường học theo chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình và học phí"
+    "catDescSchools": "Đánh giá trường học theo chất lượng giảng dạy, cơ sở vật chất, quản trị phụ huynh, chương trình và học phí",
+    "moreCategoriesToggle": "Xem thêm {count} ngành hàng khác"
   },
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate.vn",
