@@ -81,7 +81,7 @@ section {
 }
 
 ::placeholder {
-  color: color-mix(in srgb, var(--rate-bg-dark), transparent 30%);
+  color: var(--rate-fg-muted);
 }
 
 /*--------------------------------------------------
