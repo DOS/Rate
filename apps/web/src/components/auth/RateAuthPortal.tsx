@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
@@ -33,10 +33,69 @@ interface RateAuthPortalProps {
 }
 
 const MAX_AUTH_REDIRECT_LENGTH = 512;
+const MAX_AUTH_EMAIL_LENGTH = 254;
+const MAX_AUTH_NAME_LENGTH = 120;
+const MAX_AUTH_OTP_LENGTH = 8;
+const MAX_AUTH_ERROR_LENGTH = 300;
+const CANONICAL_AUTH_ORIGIN = 'https://rate.vn';
+
+const CONTROL_CHARS_RE = /\p{Cc}/u;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const WHITESPACE_RE = /\s/;
+const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const ENCODED_BACKSLASH_RE = /%5c/i;
+const ENCODED_LEADING_SLASH_RE = /^\/(?:%2f|%5c)/i;
+const NON_DIGIT_GLOBAL_RE = /[^0-9]+/g;
+const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function stripLoneSurrogates(value: string): string {
+  let result = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        result += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      result += value.charAt(i);
+    }
+  }
+  return result;
+}
+
+function sliceUtf16Safe(value: string, maxLength: number): string {
+  if (maxLength <= 0) return '';
+  if (value.length <= maxLength) return value;
+  const cut = value.slice(0, maxLength);
+  const lastCode = cut.charCodeAt(cut.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    return cut.slice(0, -1);
+  }
+  return cut;
+}
+
+function safeReadOwnProp(obj: object, key: string): unknown {
+  if (DANGEROUS_KEYS.has(key)) return undefined;
+  try {
+    if (!Object.hasOwn(obj, key)) return undefined;
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
 
 export function sanitizeAuthRedirectTarget(rawTarget: unknown): string {
   if (typeof rawTarget !== 'string') return '/';
-  const cleaned = rawTarget.replace(/\p{Cc}+/gu, '').trim();
+  if (rawTarget.length > MAX_AUTH_REDIRECT_LENGTH) return '/';
+  const cleaned = stripLoneSurrogates(rawTarget)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .trim();
   if (
     !cleaned ||
     cleaned.length > MAX_AUTH_REDIRECT_LENGTH ||
@@ -44,18 +103,24 @@ export function sanitizeAuthRedirectTarget(rawTarget: unknown): string {
     cleaned.startsWith('//') ||
     cleaned.startsWith('/\\') ||
     cleaned.includes('\\') ||
-    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)
+    WHITESPACE_RE.test(cleaned) ||
+    CONTROL_CHARS_RE.test(cleaned) ||
+    SCHEME_PREFIX_RE.test(cleaned) ||
+    ENCODED_LEADING_SLASH_RE.test(cleaned) ||
+    ENCODED_BACKSLASH_RE.test(cleaned)
   ) {
     return '/';
   }
   try {
-    const parsed = new URL(cleaned, 'https://rate.vn');
+    const parsed = new URL(cleaned, CANONICAL_AUTH_ORIGIN);
     // Dot segments ("/.//x", "/%2e//x", "/a/..//x") normalize to a "//x" path,
     // which a router reads as another host: never a target.
     if (
-      parsed.origin !== 'https://rate.vn' ||
+      parsed.origin !== CANONICAL_AUTH_ORIGIN ||
+      !parsed.pathname.startsWith('/') ||
       parsed.pathname.startsWith('//') ||
-      parsed.pathname.includes('\\')
+      parsed.pathname.includes('\\') ||
+      ENCODED_BACKSLASH_RE.test(parsed.pathname)
     ) {
       return '/';
     }
@@ -63,6 +128,113 @@ export function sanitizeAuthRedirectTarget(rawTarget: unknown): string {
   } catch {
     return '/';
   }
+}
+
+export function sanitizeAuthEmail(rawEmail: unknown): string {
+  if (typeof rawEmail !== 'string') return '';
+  const cleaned = stripLoneSurrogates(rawEmail)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .trim();
+  if (!cleaned) return '';
+  return sliceUtf16Safe(cleaned, MAX_AUTH_EMAIL_LENGTH);
+}
+
+export function sanitizeAuthFullName(
+  rawName: unknown,
+  fallbackEmail?: unknown
+): string {
+  if (typeof rawName === 'string') {
+    const cleaned = stripLoneSurrogates(rawName)
+      .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned) {
+      return sliceUtf16Safe(cleaned, MAX_AUTH_NAME_LENGTH);
+    }
+  }
+  const cleanEmail = sanitizeAuthEmail(fallbackEmail);
+  if (!cleanEmail) return '';
+  const localPart = cleanEmail.split('@')[0] ?? '';
+  return sliceUtf16Safe(localPart, MAX_AUTH_NAME_LENGTH);
+}
+
+export function sanitizeAuthOtp(rawOtp: unknown): string {
+  if (typeof rawOtp !== 'string') return '';
+  const cleaned = stripLoneSurrogates(rawOtp)
+    .replace(CONTROL_CHARS_GLOBAL_RE, '')
+    .replace(NON_DIGIT_GLOBAL_RE, '');
+  if (!cleaned) return '';
+  return sliceUtf16Safe(cleaned, MAX_AUTH_OTP_LENGTH);
+}
+
+function sanitizeErrorText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return sliceUtf16Safe(cleaned, MAX_AUTH_ERROR_LENGTH);
+}
+
+export function extractSafeAuthErrorMessage(
+  err: unknown,
+  fallback: string
+): string {
+  const safeFallback = sanitizeErrorText(fallback) || 'Authentication failed';
+  if (typeof err === 'string') {
+    return sanitizeErrorText(err) || safeFallback;
+  }
+  if (err === null || typeof err !== 'object') {
+    return safeFallback;
+  }
+  let isErrInstance = false;
+  try {
+    isErrInstance = err instanceof Error;
+  } catch {
+    isErrInstance = false;
+  }
+  if (isErrInstance) {
+    try {
+      const msg = sanitizeErrorText((err as Error).message);
+      if (msg) return msg;
+    } catch {
+      return safeFallback;
+    }
+  }
+  const ownMessage = safeReadOwnProp(err, 'message');
+  const cleanedOwn = sanitizeErrorText(ownMessage);
+  return cleanedOwn || safeFallback;
+}
+
+function safeSearchParam(
+  params: Readonly<Pick<URLSearchParams, 'get'>> | null | undefined,
+  key: string
+): string | null {
+  if (!params) return null;
+  try {
+    const val = params.get(key);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function getSafeAuthOrigin(): string {
+  try {
+    if (typeof window === 'undefined' || !window.location) {
+      return CANONICAL_AUTH_ORIGIN;
+    }
+    const rawOrigin = window.location.origin;
+    if (typeof rawOrigin !== 'string') return CANONICAL_AUTH_ORIGIN;
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back to canonical origin when window.location is unavailable or opaque.
+  }
+  return CANONICAL_AUTH_ORIGIN;
 }
 
 export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
@@ -117,21 +289,44 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
   };
   const router = useRouter();
   const searchParams = useSearchParams();
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState(searchParams.get('email') || '');
+  const [email, setEmail] = useState(() =>
+    sanitizeAuthEmail(safeSearchParam(searchParams, 'email'))
+  );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [otpToken, setOtpToken] = useState('');
   const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(
-    searchParams.get('error') ? copy.errInvalidCredentials : null
+  const [errorMessage, setErrorMessage] = useState<string | null>(() =>
+    safeSearchParam(searchParams, 'error') ? copy.errInvalidCredentials : null
   );
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const redirectTarget = sanitizeAuthRedirectTarget(
-    searchParams.get('callbackUrl')
+    safeSearchParam(searchParams, 'callbackUrl')
   );
+
+  const navigateAfterAuth = (target: string, refreshAfter: boolean) => {
+    try {
+      router.push(target);
+      if (refreshAfter) {
+        router.refresh();
+      }
+    } catch {
+      if (mountedRef.current) {
+        setErrorMessage(copy.errGeneric);
+      }
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,12 +336,13 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
 
     try {
       const supabase = getBrowserSupabase();
-      const trimmedEmail = email.trim();
+      const trimmedEmail = sanitizeAuthEmail(email);
 
       if (mode === 'login') {
         if (password.length < PASSWORD_MIN_LENGTH) {
-          setErrorMessage(copy.errPasswordShort);
-          setLoading(false);
+          if (mountedRef.current) {
+            setErrorMessage(copy.errPasswordShort);
+          }
           return;
         }
 
@@ -156,27 +352,31 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
             password,
           });
 
+        if (!mountedRef.current) return;
+
         if (sbError || !sbData?.session) {
-          setErrorMessage(sbError?.message || copy.errInvalidCredentials);
-          setLoading(false);
+          setErrorMessage(
+            extractSafeAuthErrorMessage(sbError, copy.errInvalidCredentials)
+          );
           return;
         }
 
         setSuccessMessage(copy.okLogin);
-        router.push(redirectTarget);
-        router.refresh();
+        navigateAfterAuth(redirectTarget, true);
         return;
       }
 
       if (mode === 'register') {
         if (password.length < PASSWORD_MIN_LENGTH) {
-          setErrorMessage(copy.errPasswordShort);
-          setLoading(false);
+          if (mountedRef.current) {
+            setErrorMessage(copy.errPasswordShort);
+          }
           return;
         }
         if (password !== confirmPassword) {
-          setErrorMessage(copy.errPasswordMismatch);
-          setLoading(false);
+          if (mountedRef.current) {
+            setErrorMessage(copy.errPasswordMismatch);
+          }
           return;
         }
 
@@ -185,30 +385,27 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
           password,
           options: {
             data: {
-              full_name: fullName.trim() || trimmedEmail.split('@')[0],
+              full_name: sanitizeAuthFullName(fullName, trimmedEmail),
             },
           },
         });
 
+        if (!mountedRef.current) return;
+
         if (error) {
-          setErrorMessage(error.message || copy.errGeneric);
-          setLoading(false);
+          setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
           return;
         }
 
         setSuccessMessage(copy.okRegister);
         if (data?.session) {
-          router.push(redirectTarget);
+          navigateAfterAuth(redirectTarget, false);
         }
-        setLoading(false);
         return;
       }
 
       if (mode === 'forgot-password') {
-        const origin =
-          typeof window !== 'undefined'
-            ? window.location.origin
-            : 'https://rate.vn';
+        const origin = getSafeAuthOrigin();
         const { error } = await supabase.auth.resetPasswordForEmail(
           trimmedEmail,
           {
@@ -216,29 +413,31 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
           }
         );
 
+        if (!mountedRef.current) return;
+
         if (error) {
-          setErrorMessage(error.message || copy.errGeneric);
-          setLoading(false);
+          setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
           return;
         }
 
         setSuccessMessage(copy.okResetSent);
-        setLoading(false);
         return;
       }
 
       if (mode === 'two-factor-auth') {
-        const cleanOtp = otpToken.trim();
+        const cleanOtp = sanitizeAuthOtp(otpToken);
         if (!cleanOtp) {
           const { error } = await supabase.auth.signInWithOtp({
             email: trimmedEmail,
           });
+          if (!mountedRef.current) return;
           if (error) {
-            setErrorMessage(error.message || copy.errGeneric);
+            setErrorMessage(
+              extractSafeAuthErrorMessage(error, copy.errGeneric)
+            );
           } else {
             setSuccessMessage(copy.okOtpSent);
           }
-          setLoading(false);
           return;
         }
 
@@ -248,25 +447,29 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
           type: 'email',
         });
 
+        if (!mountedRef.current) return;
+
         if (error) {
-          setErrorMessage(error.message || copy.errGeneric);
-          setLoading(false);
+          setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
           return;
         }
 
         setSuccessMessage(copy.okOtpVerified);
-        router.push(redirectTarget);
-        router.refresh();
+        navigateAfterAuth(redirectTarget, true);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : copy.errGeneric);
+      if (mountedRef.current) {
+        setErrorMessage(extractSafeAuthErrorMessage(err, copy.errGeneric));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const handleSendOtpCode = async () => {
-    const trimmedEmail = email.trim();
+    const trimmedEmail = sanitizeAuthEmail(email);
     if (!trimmedEmail) return;
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -276,15 +479,20 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
       const { error } = await supabase.auth.signInWithOtp({
         email: trimmedEmail,
       });
+      if (!mountedRef.current) return;
       if (error) {
-        setErrorMessage(error.message || copy.errGeneric);
+        setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
       } else {
         setSuccessMessage(copy.okOtpSent);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : copy.errGeneric);
+      if (mountedRef.current) {
+        setErrorMessage(extractSafeAuthErrorMessage(err, copy.errGeneric));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -606,7 +814,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                           size="sm"
                           wrap
                           onClick={handleSendOtpCode}
-                          disabled={loading || !email.trim()}
+                          disabled={loading || !sanitizeAuthEmail(email)}
                           className="h-auto! min-h-[24px]! px-[6px]! py-[4px]! text-[13px]! font-medium text-ink-primary hover:text-brand-hover"
                         >
                           {copy.sendMagicOtpBtn}
@@ -642,7 +850,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                             ? copy.registerBtn
                             : mode === 'forgot-password'
                               ? copy.forgotBtn
-                              : otpToken.trim()
+                              : sanitizeAuthOtp(otpToken)
                                 ? copy.otpVerifyBtn
                                 : copy.sendMagicOtpBtn}
                     </span>
