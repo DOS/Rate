@@ -23,7 +23,9 @@ export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'faq',
   'leaderboard',
   'merchants',
+  'privacy',
   'privacy-policy',
+  'terms',
   'watchlist',
 ];
 
