@@ -424,6 +424,7 @@ export default async function ProductLeaderboardBadges({
       {validBadges.map((b) => {
         const isFirst = b.rank === 1;
         const isCombined = b.criterion === 'combined';
+        const isExpert = b.criterion === 'expert';
         const criterionLabel = resolveBadgeCriterionLabel(b, lang, critLabels);
         const categoryLabel = sanitizeBadgeDisplayText(
           catNames[b.categorySlug],
@@ -437,9 +438,21 @@ export default async function ProductLeaderboardBadges({
         return (
           <Badge
             key={`${b.categorySlug}-${b.criterion}`}
-            variant={isFirst ? 'warning' : isCombined ? 'info' : 'success'}
+            variant={
+              isFirst
+                ? 'warning'
+                : isCombined
+                  ? 'info'
+                  : isExpert
+                    ? 'default'
+                    : 'success'
+            }
             asChild
-            className="min-h-[24px] max-w-full whitespace-normal"
+            className={
+              isExpert && !isFirst
+                ? 'min-h-[24px] max-w-full whitespace-normal border-[var(--rate-star-expert)]/35 bg-[var(--rate-score-expert-bg)] text-[var(--rate-ink-expert)]'
+                : 'min-h-[24px] max-w-full whitespace-normal'
+            }
           >
             <IntentLink
               href={`/leaderboard?cat=${b.categorySlug}&criterion=${b.criterion}`}
@@ -454,7 +467,11 @@ export default async function ProductLeaderboardBadges({
                 value={b.score5}
                 size="sm"
                 digits={b.criterion === 'combined' ? 1 : 2}
-                className="rate-badge-stars"
+                className={
+                  isExpert
+                    ? 'rate-badge-stars rate-stars-expert'
+                    : 'rate-badge-stars'
+                }
               />
               <span aria-hidden="true">↗</span>
             </IntentLink>

@@ -14,6 +14,7 @@ const styleDir = join(
 );
 const custom = readFileSync(join(styleDir, '_custom.scss'), 'utf8');
 const style = readFileSync(join(styleDir, 'style.scss'), 'utf8');
+const theme = readFileSync(join(styleDir, '_theme.scss'), 'utf8');
 
 function luminance(hex: string): number {
   const channel = (i: number) => {
@@ -50,6 +51,13 @@ assert.ok(
 assert.ok(
   contrast('#f8fafc', ground!) < 3,
   'the dark-theme page ink on the badge ground is the failure the rule prevents'
+);
+
+// 3. Dark theme overrides .rate-score-badge-expert with semantic dark tokens (DOS/Rate#3397).
+assert.match(
+  theme,
+  /:root\[data-bs-theme='dark'\]\s*\{[\s\S]*?\.rate-score-badge-expert\s*\{[\s\S]*?color:\s*var\(--rate-ink-expert\);[\s\S]*?background-color:\s*var\(--rate-score-expert-bg\);/,
+  'dark theme must style .rate-score-badge-expert with dark expert ink and background tokens'
 );
 
 console.warn('badge stars ink suite passed');

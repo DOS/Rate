@@ -466,6 +466,51 @@ async function main() {
       });
       assert.equal(emptyBadges, null);
 
+      // Expert standing badge uses indigo expert stars and expert surface tokens (DOS/Rate#3397).
+      const expertBadgesElement = await ProductLeaderboardBadges({
+        badges: [
+          {
+            categorySlug: 'smartphones',
+            criterion: 'expert',
+            rank: 2,
+            totalInCategory: 24,
+            score5: 4.5,
+            score10: 9.0,
+          },
+        ],
+        locale: activeLocale,
+      });
+      assert.ok(
+        expertBadgesElement,
+        `${locale}: ProductLeaderboardBadges must render expert badge`
+      );
+      const expertBadgesHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: { starRating: fullMessages.starRating },
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          expertBadgesElement
+        )
+      );
+      for (const expected of [
+        'rate-badge-stars rate-stars-expert',
+        'border-[var(--rate-star-expert)]/35',
+        'bg-[var(--rate-score-expert-bg)]',
+        'text-[var(--rate-ink-expert)]',
+      ]) {
+        assert.ok(
+          expertBadgesHtml.includes(expected),
+          `${locale}: expert ProductLeaderboardBadges SSR HTML must include ${expected}`
+        );
+      }
+      assertFiveStarRule(
+        expertBadgesHtml,
+        `${locale}: expert ProductLeaderboardBadges`
+      );
+
       // 3c. ProductSpecsExportToolbar
       const specsHtml = renderToStaticMarkup(
         React.createElement(
