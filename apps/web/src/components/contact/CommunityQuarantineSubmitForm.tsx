@@ -18,10 +18,15 @@ import {
 
 // Body of POST /api/v1/rate/extension/ingest: { ok, data } on 200, { ok: false,
 // error } otherwise.
-interface IngestResponse {
-  ok?: boolean;
-  data?: { accepted?: boolean; jobState?: string; jobId?: string | null };
-}
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LONE_SURROGATE_TEST_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const CONTROL_CHAR_TEST_RE = /\p{Cc}/u;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const MAX_INGEST_RESPONSE_BYTES = 65_536;
 
 type SubmitOutcome =
   | 'accepted'
@@ -34,10 +39,41 @@ type SubmitOutcome =
   | 'invalidInput'
   | 'failed';
 
-interface SubmitResult {
+export interface SubmitResult {
   accepted: boolean;
   outcome: SubmitOutcome;
   jobId: string | null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readSafeOwnProp(
+  record: Record<string, unknown>,
+  key: string
+): unknown {
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sliceUtf16Safe(value: string, maxLength: number): string {
+  if (maxLength <= 0 || value.length === 0) return '';
+  if (value.length <= maxLength) return value;
+  const lastCode = value.charCodeAt(maxLength - 1);
+  return lastCode >= 0xd800 && lastCode <= 0xdbff
+    ? value.slice(0, maxLength - 1)
+    : value.slice(0, maxLength);
 }
 
 export function outcomeFromJobState(
@@ -64,17 +100,53 @@ export function sanitizeQuarantinePriceVnd(
   value: unknown,
   minVnd = 1000
 ): number | null {
-  if (typeof value === 'string' && !value.trim()) return null;
-  if (value === null || value === undefined || typeof value === 'boolean') {
+  let safeMinVnd = 1000;
+  if (typeof minVnd === 'number' && Number.isFinite(minVnd) && minVnd >= 0) {
+    const roundedMin = Object.is(minVnd, -0) ? 0 : Math.round(minVnd);
+    safeMinVnd = Object.is(roundedMin, -0) ? 0 : roundedMin;
+  }
+
+  let num: number;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Object.is(value, -0) || value < 0) {
+      return null;
+    }
+    num = value;
+  } else if (typeof value === 'string') {
+    if (
+      LONE_SURROGATE_TEST_RE.test(value) ||
+      CONTROL_CHAR_TEST_RE.test(value)
+    ) {
+      return null;
+    }
+    const trimmed = value.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      RADIX_PREFIX_RE.test(trimmed) ||
+      !STRICT_DECIMAL_RE.test(trimmed)
+    ) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || Object.is(parsed, -0) || parsed < 0) {
+      return null;
+    }
+    num = parsed;
+  } else {
     return null;
   }
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num)) return null;
+
   const rounded = Math.round(num);
-  const safeMin =
-    Number.isFinite(minVnd) && minVnd >= 1 ? Math.round(minVnd) : 1;
-  if (rounded < safeMin || rounded > MAX_VALID_VND_PRICE) return null;
-  return rounded;
+  if (
+    !Number.isFinite(rounded) ||
+    Object.is(rounded, -0) ||
+    rounded < safeMinVnd ||
+    rounded > MAX_VALID_VND_PRICE
+  ) {
+    return null;
+  }
+  return rounded === 0 ? 0 : rounded;
 }
 
 export function sanitizeQuarantineTextField(
@@ -82,10 +154,75 @@ export function sanitizeQuarantineTextField(
   maxLength = 320
 ): string {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, maxLength);
+  const safeMax =
+    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
+      ? Math.floor(maxLength)
+      : 320;
+  const cleaned = value
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  return sliceUtf16Safe(cleaned, safeMax);
+}
+
+export function sanitizeQuarantineUrl(
+  value: unknown,
+  maxLength = 1024
+): string {
+  if (typeof value !== 'string') return '';
+  const safeMax =
+    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
+      ? Math.floor(maxLength)
+      : 1024;
+  const cleaned = value
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  if (!cleaned || cleaned.length > safeMax || /[\s\\]/.test(cleaned)) {
+    return '';
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return '';
+    }
+    return parsed.href.length <= safeMax ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+export function parseQuarantineIngestResponse(raw: unknown): SubmitResult {
+  if (!isPlainRecord(raw)) {
+    return { accepted: false, outcome: 'failed', jobId: null };
+  }
+  if (readSafeOwnProp(raw, 'ok') !== true) {
+    return { accepted: false, outcome: 'failed', jobId: null };
+  }
+  const data = readSafeOwnProp(raw, 'data');
+  if (!isPlainRecord(data)) {
+    return { accepted: false, outcome: 'failed', jobId: null };
+  }
+  const rawJobState = readSafeOwnProp(data, 'jobState');
+  const jobState = typeof rawJobState === 'string' ? rawJobState : undefined;
+  // A dry run (no database configured) queues nothing, so it is not
+  // reported as received.
+  const accepted =
+    readSafeOwnProp(data, 'accepted') === true &&
+    jobState !== 'quarantined_dry_run';
+  const rawJobId = readSafeOwnProp(data, 'jobId');
+  const safeJobId =
+    accepted && typeof rawJobId === 'string'
+      ? sanitizeQuarantineTextField(rawJobId, 128) || null
+      : null;
+  return {
+    accepted,
+    outcome: accepted ? 'accepted' : outcomeFromJobState(jobState),
+    jobId: safeJobId,
+  };
 }
 
 export interface QuarantineIngestPayload {
@@ -104,12 +241,70 @@ export interface QuarantineSubmitCallbacks {
 }
 
 function isSubmitAbortError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    'name' in err &&
-    (err as { name?: unknown }).name === 'AbortError'
-  );
+  if (typeof err !== 'object' || err === null) return false;
+  try {
+    return (err as { name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function readSafeHeader(res: Response, name: string): string | null {
+  try {
+    const headers = (
+      res as { headers?: { get?: (k: string) => string | null } }
+    ).headers;
+    if (!headers || typeof headers.get !== 'function') return null;
+    const val = headers.get(name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readBoundedJsonResponse(res: Response): Promise<unknown> {
+  const contentType = readSafeHeader(res, 'content-type');
+  if (
+    contentType &&
+    !/\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType)
+  ) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  const contentLength = readSafeHeader(res, 'content-length');
+  if (contentLength) {
+    const parsedLength = Number(contentLength.trim());
+    if (
+      Number.isFinite(parsedLength) &&
+      parsedLength > MAX_INGEST_RESPONSE_BYTES
+    ) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+  }
+  if (typeof res.text === 'function') {
+    try {
+      const rawText = await res.text();
+      if (
+        typeof rawText !== 'string' ||
+        rawText.length === 0 ||
+        rawText.length > MAX_INGEST_RESPONSE_BYTES
+      ) {
+        return null;
+      }
+      return JSON.parse(rawText);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof res.json === 'function') {
+    try {
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -158,30 +353,11 @@ export async function submitCommunityQuarantine(
       });
       return;
     }
-    const body = (await res.json().catch(() => null)) as IngestResponse | null;
+    const body = await readBoundedJsonResponse(res);
     if (!isCurrent()) {
       return;
     }
-    if (body?.ok && body.data) {
-      // A dry run (no database configured) queues nothing, so it is not
-      // reported as received.
-      const accepted =
-        body.data.accepted === true &&
-        body.data.jobState !== 'quarantined_dry_run';
-      callbacks.onResult({
-        accepted,
-        outcome: accepted
-          ? 'accepted'
-          : outcomeFromJobState(body.data.jobState),
-        jobId: accepted ? (body.data.jobId ?? null) : null,
-      });
-    } else {
-      callbacks.onResult({
-        accepted: false,
-        outcome: 'failed',
-        jobId: null,
-      });
-    }
+    callbacks.onResult(parseQuarantineIngestResponse(body));
   } catch (err) {
     if (
       (callbacks.isMounted && !callbacks.isMounted()) ||
@@ -231,7 +407,7 @@ export default function CommunityQuarantineSubmitForm() {
     setIsSubmitting(true);
     setResult(null);
 
-    const safeUrl = sanitizeQuarantineTextField(url, 1024);
+    const safeUrl = sanitizeQuarantineUrl(url, 1024);
     const safeTitle = sanitizeQuarantineTextField(title, 320);
     const safePrice = sanitizeQuarantinePriceVnd(currentPrice, 50_000);
     const hasOriginalInput = originalPrice.trim().length > 0;
@@ -243,7 +419,12 @@ export default function CommunityQuarantineSubmitForm() {
     if (!safeUrl || safeTitle.length < 3 || safePrice === null) {
       setResult({
         accepted: false,
-        outcome: safePrice === null ? 'invalidPrice' : 'invalidInput',
+        outcome:
+          safePrice === null
+            ? 'invalidPrice'
+            : !safeUrl
+              ? 'invalidUrl'
+              : 'invalidInput',
         jobId: null,
       });
       setIsSubmitting(false);
