@@ -8,19 +8,17 @@ import { expect, test } from '@playwright/test';
 const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 const COPY = {
   vi: {
-    radar:
-      /^Rẻ hơn giá trung vị của 2 tin bán 1\.500\.000 ₫ \(-4,9%\) tại Apple Flagship Store \(SHOPEE\)\.$/,
+    radar: /(Dưới giá trung bình|Đáy giá đa sàn)\s*\(-4,9%\)/,
     tier: /^(Độ tin cậy|Ít mẫu kiểm chứng|Chưa đủ mẫu kiểm chứng)/,
   },
   en: {
-    radar:
-      /^1,500,000 ₫ below the median of 2 listings \(-4\.9%\) at Apple Flagship Store \(SHOPEE\)\.$/,
+    radar: /(Below median|Cross-platform low)\s*\(-4\.9%\)/,
     tier: /^(High|Medium|Low) confidence|^Few verified samples|^Not enough verified samples/,
   },
   cs: {
     radar:
       // Czech numbers group with a no-break space and use a decimal comma (#1369).
-      /^O 1\s500\s000\s₫ levnější než medián cen 2 nabídek \(-4,9\s%\) u Apple Flagship Store \(SHOPEE\)\.$/,
+      /(Pod mediánem|Minimum napříč obchody)\s*\(-4,9\s%\)/,
     tier: /důvěryhodnost|^Málo ověřených vzorků|^Nedostatek ověřených vzorků/,
   },
 };

@@ -978,8 +978,8 @@ async function runPart01() {
   );
 
   assert.ok(
-    smartphoneDetailSrc.includes('ProductLeaderboardBadges'),
-    'ProductDetailView must render ProductLeaderboardBadges inside .rate-scoreboard-dark'
+    smartphoneDetailSrc.includes('data-testid="pdv-sidebar-score"'),
+    'ProductDetailView must render the sidebar scorebox (Mockup v5, DOS/Rate#3427)'
   );
 
   console.log(

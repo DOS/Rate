@@ -53,6 +53,7 @@ import {
 } from '@/lib/product-market-stats';
 import { contentLang } from '@/lib/content-lang';
 import ContentText from '@/components/elementary/ContentText';
+import StarRating from '@/components/elementary/StarRating';
 import {
   collapseWhitespace,
   formatDate,
@@ -1260,20 +1261,30 @@ export default function ProductOffersExplorer({
                       className="overflow-hidden lg:overflow-visible"
                     >
                       <div className={styles.trust}>
-                        {offer.merchant.id ? (
-                          <Badge variant={trustBadgeVariant} asChild>
-                            <Link
-                              href={`/merchants/${offer.merchant.id}`}
-                              title={t('offersMerchantTrustTitle')}
-                            >
-                              {trustBadgeText} ↗
-                            </Link>
-                          </Badge>
-                        ) : (
-                          <Badge variant={trustBadgeVariant}>
-                            {trustBadgeText}
-                          </Badge>
-                        )}
+                        <div className="flex flex-wrap items-center gap-[6px]">
+                          {trustScore != null && (
+                            <StarRating
+                              variant="single"
+                              value={trustScore / 20}
+                              size="sm"
+                              testId="offer-seller-star"
+                            />
+                          )}
+                          {offer.merchant.id ? (
+                            <Badge variant={trustBadgeVariant} asChild>
+                              <Link
+                                href={`/merchants/${offer.merchant.id}`}
+                                title={t('offersMerchantTrustTitle')}
+                              >
+                                {trustBadgeText} ↗
+                              </Link>
+                            </Badge>
+                          ) : (
+                            <Badge variant={trustBadgeVariant}>
+                              {trustBadgeText}
+                            </Badge>
+                          )}
+                        </div>
                         <div className="text-fg-secondary">
                           {/* Every label from the catalogue (DOS/Rate#1269). */}
                           {t('offersScamRiskLabel')}:{' '}

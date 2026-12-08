@@ -100,9 +100,7 @@ async function main() {
     new URL('../../app/[locale]/smartphones/[slug]/page.tsx', import.meta.url),
     'utf8'
   );
-  assert.ok(
-    pageSrc.includes('{!isNonRetailEntity && (\n                <details')
-  );
+  assert.match(pageSrc, /\{!isNonRetailEntity\s*&&\s*\(\s*<details/);
   assert.ok(pageSrc.includes("'compareAllPeersPlacesBtn'"));
   assert.ok(pageSrc.includes("'compareAllPeersOrgsBtn'"));
   assert.ok(pageSrc.includes(') : !isNonRetailEntity ? ('));

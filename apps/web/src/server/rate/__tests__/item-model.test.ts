@@ -1291,7 +1291,7 @@ async function main() {
   );
   assert.match(
     pdvSrc,
-    /\{authenticCount > 0 && \(\s*<span className="rate-pdv-tag is-good">/
+    /t\('authenticReviewsBadge',\s*\{\s*count:\s*authenticCount\s*\}\)/
   );
   assert.doesNotMatch(pdvSrc, /href="#price-history-section"/);
   const badgesSrc = fs.readFileSync(

@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import ContentText from '@/components/elementary/ContentText';
+import StoreBadge from '@/components/elementary/StoreBadge';
 import {
   BsArrowLeftRight,
   BsExclamationTriangle,
@@ -2399,10 +2399,10 @@ export default function DealFinderWorkspace({
                   variant="warning"
                   className="max-w-full whitespace-normal"
                 >
-                  {t('radarBannerBadge')}
+                  {t('radarTitle')}
                 </Badge>
-                <span>
-                  {t('radarScannedSummary', {
+                <span className="text-[14px] font-medium text-fg-secondary">
+                  {t('radarSubtitle', {
                     offers: safeDealRadar.totalOffersAnalyzed,
                     clusters: safeDealRadar.totalClustersAnalyzed,
                   })}
@@ -2461,12 +2461,13 @@ export default function DealFinderWorkspace({
                       : ''
                   }
                 >
-                  <h3 className="rate-radar-list-title is-good mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
+                  <h3 className="rate-radar-list-title is-good mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
                     <BsGraphDownArrow aria-hidden="true" />
-                    {t('genuineDealsHeader', {
-                      count: filteredGenuineDeals.length,
-                    })}
+                    {t('radarGoodTitle')}
                   </h3>
+                  <p className="mt-[0px]! mb-[12px]! text-[12px]! leading-[1.45]! text-fg-muted!">
+                    {t('radarGoodSubtitle')}
+                  </p>
                   {filteredGenuineDeals.length > 0 ? (
                     <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
                       {filteredGenuineDeals.slice(0, 6).map((g) => {
@@ -2479,33 +2480,45 @@ export default function DealFinderWorkspace({
                           g.marketMedianPrice,
                           gCurrency
                         );
+                        const safeSavings = sanitizeDealRadarPriceVnd(
+                          g.savingsVsMedianVnd,
+                          gCurrency
+                        );
+                        const productTitle = localizedDealProductName(
+                          g,
+                          locale
+                        );
                         return (
-                          <li key={g.id}>
-                            <div className="rate-radar-item-main">
+                          <li key={g.id} className="items-center gap-[12px]">
+                            <ThumbImage
+                              src={g.imageUrl}
+                              alt={productTitle}
+                              category={g.categorySlug}
+                              className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                              size={48}
+                            />
+                            <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                               <IntentLink
                                 href={resolveRadarProductHref(g)}
                                 data-slot="link"
                                 className="block min-h-[24px] max-w-full truncate leading-[24px] font-semibold text-fg-primary no-underline hover:text-crimson"
                               >
-                                {localizedDealProductName(g, locale)}
+                                {productTitle}
                               </IntentLink>
-                              <span className="rate-radar-item-meta truncate">
-                                <span className="rate-radar-platform">
-                                  {g.platform}
-                                </span>
-                                <ContentText
-                                  text={g.merchantName}
+                              <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
+                                <StoreBadge
+                                  platform={g.platform}
+                                  merchantName={g.merchantName}
                                   locale={locale}
+                                  size="xs"
                                 />
                                 {safeMedian != null && (
-                                  <>
-                                    {' '}
-                                    ·{' '}
+                                  <span className="truncate text-[12px] text-fg-muted">
                                     {hasListingUnitSuffix(
                                       gCurrency,
                                       g.categorySlug
                                     )
-                                      ? t('medianPriceLabelCurrency', {
+                                      ? t('marketPriceLabelCurrency', {
                                           price: formatListingPrice(
                                             safeMedian,
                                             gCurrency,
@@ -2513,17 +2526,17 @@ export default function DealFinderWorkspace({
                                             { categorySlug: g.categorySlug }
                                           ),
                                         })
-                                      : t('medianPriceLabel', {
+                                      : t('marketPriceLabel', {
                                           price: formatNumber(
                                             safeMedian,
                                             locale
                                           ),
                                         })}
-                                  </>
+                                  </span>
                                 )}
-                              </span>
+                              </div>
                             </div>
-                            <div className="rate-radar-item-side">
+                            <div className="rate-radar-item-side shrink-0">
                               <span className="rate-radar-price">
                                 {formatDealRadarPriceVnd(
                                   g.priceCurrent,
@@ -2533,12 +2546,25 @@ export default function DealFinderWorkspace({
                                 )}
                               </span>
                               <span className="rate-radar-tag is-good">
-                                {t('savingsVsMedianBadge', {
-                                  pct: formatPlainPercent(
-                                    g.savingsVsMedianPct,
-                                    locale
-                                  ),
-                                })}
+                                {safeSavings != null
+                                  ? t('saveVsMarketBadge', {
+                                      amount: formatDealRadarPriceVnd(
+                                        safeSavings,
+                                        locale,
+                                        gCurrency,
+                                        g.categorySlug
+                                      ),
+                                      pct: formatPlainPercent(
+                                        g.savingsVsMedianPct,
+                                        locale
+                                      ),
+                                    })
+                                  : t('savingsVsMedianBadge', {
+                                      pct: formatPlainPercent(
+                                        g.savingsVsMedianPct,
+                                        locale
+                                      ),
+                                    })}
                               </span>
                             </div>
                           </li>
@@ -2561,12 +2587,13 @@ export default function DealFinderWorkspace({
                       : ''
                   }
                 >
-                  <h3 className="rate-radar-list-title is-bad mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
+                  <h3 className="rate-radar-list-title is-bad mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
                     <BsExclamationTriangle aria-hidden="true" />
-                    {t('fakeTrapsHeader', {
-                      count: filteredFakeSaleTraps.length,
-                    })}
+                    {t('radarBadTitle')}
                   </h3>
+                  <p className="mt-[0px]! mb-[12px]! text-[12px]! leading-[1.45]! text-fg-muted!">
+                    {t('radarBadSubtitle')}
+                  </p>
                   {filteredFakeSaleTraps.length > 0 ? (
                     <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
                       {filteredFakeSaleTraps.slice(0, 6).map((trap) => {
@@ -2580,28 +2607,37 @@ export default function DealFinderWorkspace({
                           trap.priceCurrent,
                           tCurrency
                         );
+                        const trapTitle = localizedDealProductName(
+                          trap,
+                          locale
+                        );
                         return (
-                          <li key={trap.id}>
-                            <div className="rate-radar-item-main">
+                          <li key={trap.id} className="items-center gap-[12px]">
+                            <ThumbImage
+                              src={trap.imageUrl}
+                              alt={trapTitle}
+                              category={trap.categorySlug}
+                              className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                              size={48}
+                            />
+                            <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                               <IntentLink
                                 href={resolveRadarProductHref(trap)}
                                 data-slot="link"
                                 className="block min-h-[24px] max-w-full truncate leading-[24px] font-semibold text-fg-primary no-underline hover:text-crimson"
                               >
-                                {localizedDealProductName(trap, locale)}
+                                {trapTitle}
                               </IntentLink>
-                              <span className="rate-radar-item-meta truncate">
-                                <span className="rate-radar-platform">
-                                  {trap.platform}
-                                </span>
-                                <ContentText
-                                  text={trap.merchantName}
+                              <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
+                                <StoreBadge
+                                  platform={trap.platform}
+                                  merchantName={trap.merchantName}
                                   locale={locale}
+                                  size="xs"
                                 />
                                 {claimedOrig != null && (
-                                  <>
-                                    {' '}
-                                    · {t('claimedOrigLabel')}{' '}
+                                  <span className="truncate text-[12px] text-fg-muted">
+                                    {t('claimedOrigShort')}{' '}
                                     <s>
                                       {hasListingUnitSuffix(
                                         tCurrency,
@@ -2615,11 +2651,11 @@ export default function DealFinderWorkspace({
                                           )
                                         : formatPriceVnd(claimedOrig, locale)}
                                     </s>
-                                  </>
+                                  </span>
                                 )}
-                              </span>
+                              </div>
                             </div>
-                            <div className="rate-radar-item-side">
+                            <div className="rate-radar-item-side shrink-0">
                               <span className="rate-radar-price">
                                 {formatDealRadarPriceVnd(
                                   trap.priceCurrent,
@@ -2629,7 +2665,7 @@ export default function DealFinderWorkspace({
                                 )}
                               </span>
                               <span className="rate-radar-tag is-bad">
-                                {t('fakeMarkupBadge', {
+                                {t('fakeOrigPriceBadge', {
                                   pct: formatPlainPercent(
                                     trap.fakeMarkupPct,
                                     locale
@@ -2655,48 +2691,64 @@ export default function DealFinderWorkspace({
                 data-testid="deals-price-spread-leaders"
                 className="rate-radar-spread"
               >
-                <h3 className="rate-radar-list-title mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
+                <h3 className="rate-radar-list-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
                   <BsArrowLeftRight aria-hidden="true" />
-                  {t('spreadLeadersHeader', {
-                    count: filteredPriceSpreadLeaders.length,
-                  })}
+                  {t('radarSpreadTitle')}
                 </h3>
-                <div className="grid grid-cols-1 gap-[8px] md:grid-cols-2 lg:grid-cols-3">
+                <p className="mt-[0px]! mb-[12px]! text-[12px]! leading-[1.45]! text-fg-muted!">
+                  {t('radarSpreadSubtitle')}
+                </p>
+                <div className="grid grid-cols-1 gap-[10px] md:grid-cols-2 lg:grid-cols-3">
                   {filteredPriceSpreadLeaders.slice(0, 6).map((s) => {
                     const sCurrency =
                       s.currency ??
                       resolveListingPriceCurrency({
                         categorySlug: s.categorySlug,
                       });
+                    const spreadTitle = localizedDealProductName(s, locale);
                     return (
                       <div key={s.id}>
-                        <div className="rate-radar-spread-item">
-                          <div className="rate-radar-item-main">
+                        <div className="rate-radar-spread-item items-center gap-[10px]">
+                          <ThumbImage
+                            src={s.imageUrl}
+                            alt={spreadTitle}
+                            category={s.categorySlug}
+                            className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                            size={48}
+                          />
+                          <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                             <IntentLink
                               href={resolveRadarProductHref(s)}
                               data-slot="link"
                               className="block min-h-[24px] max-w-full truncate leading-[24px] font-semibold text-fg-primary no-underline hover:text-crimson"
                             >
-                              {localizedDealProductName(s, locale)}
+                              {spreadTitle}
                             </IntentLink>
-                            <span className="rate-radar-item-meta">
-                              <span className="rate-radar-platform">
-                                {s.cheapestPlatform}
+                            <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
+                              <StoreBadge
+                                platform={s.cheapestPlatform}
+                                size="xs"
+                                showSeller={false}
+                              />
+                              <span className="text-[12px] text-fg-muted">
+                                vs
                               </span>
-                              (
+                              <StoreBadge
+                                platform={s.priciestPlatform}
+                                size="xs"
+                                showSeller={false}
+                              />
+                            </div>
+                            <span className="mt-[2px] block text-[12px] text-fg-muted">
                               {formatDealRadarPriceVnd(
                                 s.minPrice,
                                 locale,
                                 sCurrency,
                                 s.categorySlug
                               )}
-                              ) vs{' '}
-                              <span className="rate-radar-platform">
-                                {s.priciestPlatform}
-                              </span>
                             </span>
                           </div>
-                          <div className="rate-radar-item-side">
+                          <div className="rate-radar-item-side shrink-0">
                             <span className="rate-radar-price">
                               -
                               {formatDealRadarPriceVnd(

@@ -14,10 +14,10 @@ for (const locale of ['vi', 'en', 'cs']) {
     expect(
       (await page.goto('/smartphones/iphone-16-pro-max-256gb'))?.status()
     ).toBe(200);
-    const empty = page.getByTestId('pdv-criteria-empty');
-    await expect(empty).toBeVisible();
-    await expect(empty).not.toHaveText('');
+    const scorebox = page.getByTestId('pdv-sidebar-score');
+    await expect(scorebox).toBeVisible();
     await expect(page.locator('.rate-pdv-crit-row')).toHaveCount(0);
+    await expect(page.locator('#jreviews-section')).toBeVisible();
 
     const badge = page.getByTestId('radar-badge').first();
     if (await badge.count()) {

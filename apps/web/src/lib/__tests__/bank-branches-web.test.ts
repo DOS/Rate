@@ -788,13 +788,13 @@ async function main() {
       '(isChainEntity || isBankEntity) && expertCitationItemId'
     )
   );
-  assert.ok(
-    pdvPageSrc.includes("isChainEntity || isBankEntity ? ['part_of_chain']")
+  assert.match(
+    pdvPageSrc,
+    /isChainEntity\s*\|\|\s*isBankEntity\s*\?\s*\['part_of_chain'\]/
   );
-  assert.ok(
-    pdvPageSrc.includes(
-      '(isChainEntity || isBankEntity) &&\n            (chainBranches.total > 0 || chainBranches.branches.length > 0)'
-    )
+  assert.match(
+    pdvPageSrc,
+    /\(isChainEntity\s*\|\|\s*isBankEntity\)\s*&&\s*\(chainBranches\.total\s*>\s*0\s*\|\|\s*chainBranches\.branches\.length\s*>\s*0\)/
   );
 
   const nextConfigSrc = fs.readFileSync(

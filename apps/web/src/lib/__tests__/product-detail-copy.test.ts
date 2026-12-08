@@ -395,9 +395,9 @@ function main() {
     'ProductDetailView must remove duplicate headToHeadCompareBtn from hero actions'
   );
   assert.equal(
-    pdvSrc.includes('is-compact'),
+    pdvSrc.includes('data-testid="pdv-sidebar-score"'),
     true,
-    'ProductDetailView must collapse empty scoreboard criteria into is-compact'
+    'ProductDetailView must render the compact sidebar scorebox'
   );
   assert.ok(
     !/[\u2013\u2014]/.test(pdvSrc),
@@ -423,8 +423,8 @@ function main() {
   );
   assert.ok(
     productScss.includes('.rate-pdv-variant-strip') &&
-      productScss.includes('.rate-pdv-media-card') &&
-      productScss.includes('.rate-pdv-board'),
+      productScss.includes('.rate-pdv-score-grid') &&
+      productScss.includes('.rate-pdv-hero-score'),
     '_product.scss must define hero polish styles'
   );
   assert.ok(

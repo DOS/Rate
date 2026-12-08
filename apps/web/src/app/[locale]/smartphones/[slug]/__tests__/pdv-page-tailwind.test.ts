@@ -805,13 +805,16 @@ async function main() {
         'data-slot="link"',
         'data-testid="pdv-variant-strip"',
         'data-testid="pdv-hero-score"',
-        'min-[992px]:hidden!',
         'data-testid="pdv-jump-nav"',
         'data-testid="pdv-user-score"',
         'data-testid="pdv-expert-score"',
         'data-testid="pdv-bayesian-confidence"',
         'data-testid="pdv-radar-signal"',
-        'role="progressbar"',
+        'data-testid="pdv-sidebar"',
+        'data-testid="pdv-sidebar-score"',
+        'data-testid="pdv-sidebar-contact"',
+        'data-testid="pdv-sidebar-sellers"',
+        'data-testid="pdv-sidebar-related"',
         'id="specs-section"',
         'id="pdv-price-history"',
         'id="offers-table"',
@@ -928,8 +931,8 @@ async function main() {
       activeSiblings = [];
       const compactHtml = await renderPdv(locale);
       assert.ok(
-        compactHtml.includes('data-testid="pdv-criteria-empty"'),
-        `${locale}: compact PDV must render pdv-criteria-empty`
+        compactHtml.includes('data-testid="pdv-sidebar-score"'),
+        `${locale}: compact PDV must render pdv-sidebar-score`
       );
       assert.ok(
         compactHtml.includes('data-testid="pdv-single-variant-chip"'),
