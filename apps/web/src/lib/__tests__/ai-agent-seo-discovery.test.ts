@@ -10,8 +10,26 @@ import {
   MCP_SUPPORTED_CATEGORY_GROUPS,
   MCP_TOOL_DEFINITIONS,
   buildRateLlmsFullTxt,
+  buildRateLlmsTxt,
   buildRateWellKnownMcpDescriptor,
 } from '../../server/rate/mcp';
+
+function extractCanonicalUrls(markdown: string, expectedOrigin: string): URL[] {
+  const matches = markdown.match(/https?:\/\/[^\s`)"'<>]+/g) ?? [];
+  const parsedUrls: URL[] = [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:]+$/, '');
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.origin === expectedOrigin) {
+        parsedUrls.push(parsed);
+      }
+    } catch {
+      // Ignore non-URL tokens.
+    }
+  }
+  return parsedUrls;
+}
 
 async function main() {
   // 1. /llms-full.txt route response, headers, and content guarantees
@@ -85,14 +103,44 @@ async function main() {
     );
   }
 
-  // 2. /llms.txt links to /llms-full.txt
+  // 2. /llms.txt links to /llms-full.txt and machine-readable discovery metadata
   const llmsRes = await getLlmsTxt();
   assert.equal(llmsRes.status, 200);
   const llmsBody = await llmsRes.text();
+  assert.equal(llmsBody, buildRateLlmsTxt());
   assert.ok(
     llmsBody.includes('/llms-full.txt'),
     '/llms.txt must link to /llms-full.txt'
   );
+
+  // 2b. Both /llms.txt and /llms-full.txt advertise OpenSearch, security.txt, and Web App Manifest
+  const canonicalOrigin = new URL(CANONICAL_RATE_ORIGIN).origin;
+  const requiredDiscoveryPaths = [
+    '/opensearch.xml',
+    '/.well-known/security.txt',
+    '/manifest.webmanifest',
+  ];
+  for (const [label, body] of [
+    ['/llms.txt', llmsBody],
+    ['/llms-full.txt', llmsFullBody],
+  ] as const) {
+    const urls = extractCanonicalUrls(body, canonicalOrigin);
+    const pathnames = new Set(urls.map((u) => u.pathname));
+    for (const expectedPath of requiredDiscoveryPaths) {
+      assert.ok(
+        pathnames.has(expectedPath),
+        `${label} must advertise ${expectedPath} on ${canonicalOrigin}`
+      );
+    }
+    const hasOpenSearchTemplate = urls.some(
+      (u) =>
+        u.pathname === '/inspect' && u.searchParams.get('q') === '{searchTerms}'
+    );
+    assert.ok(
+      hasOpenSearchTemplate,
+      `${label} must document the OpenSearch template /inspect?q={searchTerms}`
+    );
+  }
 
   // 3. /.well-known/mcp.json exposes llmsFullTxtUrl validated via URL parsing
   const mcpRes = await getWellKnownMcpJson();
@@ -100,7 +148,6 @@ async function main() {
   const mcpDescriptor = (await mcpRes.json()) as Record<string, unknown>;
   assert.deepEqual(mcpDescriptor, buildRateWellKnownMcpDescriptor());
 
-  const canonicalOrigin = new URL(CANONICAL_RATE_ORIGIN).origin;
   assert.equal(typeof mcpDescriptor.llmsTxtUrl, 'string');
   assert.equal(typeof mcpDescriptor.llmsFullTxtUrl, 'string');
   const parsedLlmsTxt = new URL(mcpDescriptor.llmsTxtUrl as string);
