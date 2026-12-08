@@ -1852,7 +1852,7 @@ export default function MerchantDirectoryExplorer({
       <Card className="mb-[24px] p-[16px] shadow-xs sm:p-[24px]">
         <div className="grid grid-cols-1 items-center gap-[12px] md:grid-cols-2 lg:grid-cols-12">
           {/* Search Input */}
-          <div className="md:col-span-2 lg:col-span-5">
+          <div className="md:col-span-2 lg:col-span-6">
             <div className="relative flex items-center">
               <BsSearch
                 aria-hidden="true"
@@ -1879,7 +1879,7 @@ export default function MerchantDirectoryExplorer({
                 <span>{labels.riskFilterLabel}</span>
               </span>
               <select
-                className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
+                className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
                 value={riskTier}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1898,14 +1898,14 @@ export default function MerchantDirectoryExplorer({
           </div>
 
           {/* Sort Select */}
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-3">
             <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
               <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
                 <BsSortDown aria-hidden="true" />
                 <span>{labels.sortLabel}</span>
               </span>
               <select
-                className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
+                className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
                 value={sortBy}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1924,158 +1924,158 @@ export default function MerchantDirectoryExplorer({
           </div>
         </div>
 
-        {/* Platform Pills + Official Toggle + Seeding Risk Filter */}
-        <div className="mt-[12px] flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
-          <div className="flex flex-wrap items-center gap-[8px]">
-            {/* Each filter exposes its pressed choice, not only its colour
-                (DOS/Rate#1069). */}
-            <div
-              className="flex flex-wrap items-center gap-[8px]"
-              role="group"
-              aria-label={labels.platformFilterAria}
+        {/* Platform Rail + Official Toggle + Seeding Risk Filter */}
+        <div className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
+          {/* Each filter exposes its pressed choice, not only its colour
+              (DOS/Rate#1069). */}
+          <div
+            className="flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]"
+            role="group"
+            aria-label={labels.platformFilterAria}
+          >
+            <Button
+              type="button"
+              variant={platform === 'all' ? 'primary' : 'outline'}
+              size="sm"
+              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+              aria-pressed={platform === 'all'}
+              onClick={() => setPlatform('all')}
             >
+              {labels.allPlatforms} ({summaryStats.total})
+            </Button>
+            {availablePlatforms.map((p) => {
+              const count = platformCounts.get(p) ?? 0;
+              return (
+                <Button
+                  key={p}
+                  type="button"
+                  variant={platform === p ? 'primary' : 'outline'}
+                  size="sm"
+                  className="min-h-[44px] shrink-0 whitespace-nowrap uppercase sm:min-h-9"
+                  aria-pressed={platform === p}
+                  onClick={() => setPlatform(p)}
+                >
+                  {p} ({count})
+                </Button>
+              );
+            })}
+          </div>
+
+          <div className="mt-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+            <div className="flex flex-wrap items-center gap-[8px]">
               <Button
                 type="button"
-                variant={platform === 'all' ? 'secondary' : 'outline'}
+                variant={officialOnly ? 'success' : 'outline-success'}
                 size="sm"
                 wrap
                 className="min-h-[44px] sm:min-h-9"
-                aria-pressed={platform === 'all'}
-                onClick={() => setPlatform('all')}
+                aria-pressed={officialOnly}
+                onClick={() => setOfficialOnly(!officialOnly)}
               >
-                {labels.allPlatforms} ({summaryStats.total})
+                <BsCheckCircleFill aria-hidden="true" />
+                {labels.officialMallOnly}
               </Button>
-              {availablePlatforms.map((p) => {
-                const count = platformCounts.get(p) ?? 0;
-                return (
+
+              <Button
+                type="button"
+                variant={verifiedSafeOnly ? 'success' : 'outline-success'}
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                aria-pressed={verifiedSafeOnly}
+                data-testid="merchant-verified-safe-filter"
+                onClick={() => setVerifiedSafeOnly(!verifiedSafeOnly)}
+              >
+                <BsShieldCheck aria-hidden="true" />
+                {labels.verifiedSafeFilterBtn}
+              </Button>
+
+              <div
+                className="flex flex-wrap gap-[4px]"
+                role="group"
+                aria-label={labels.seedingFilterAria}
+              >
+                {(
+                  [
+                    { id: 'all', label: labels.seedingAll },
+                    { id: 'low', label: labels.seedingLow },
+                    { id: 'elevated', label: labels.seedingElevated },
+                  ] as const
+                ).map((tier) => (
                   <Button
-                    key={p}
+                    key={tier.id}
                     type="button"
-                    variant={platform === p ? 'primary' : 'outline'}
+                    variant={
+                      seedingTier === tier.id ? 'primary' : 'outline-primary'
+                    }
                     size="sm"
                     wrap
-                    className="min-h-[44px] uppercase sm:min-h-9"
-                    aria-pressed={platform === p}
-                    onClick={() => setPlatform(p)}
+                    className="min-h-[44px] sm:min-h-9"
+                    aria-pressed={seedingTier === tier.id}
+                    onClick={() => setSeedingTier(tier.id)}
                   >
-                    {p} ({count})
+                    {tier.label}
                   </Button>
-                );
-              })}
+                ))}
+              </div>
             </div>
 
-            <Button
-              type="button"
-              variant={officialOnly ? 'success' : 'outline-success'}
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              aria-pressed={officialOnly}
-              onClick={() => setOfficialOnly(!officialOnly)}
-            >
-              <BsCheckCircleFill aria-hidden="true" />
-              {labels.officialMallOnly}
-            </Button>
-
-            <Button
-              type="button"
-              variant={verifiedSafeOnly ? 'success' : 'outline-success'}
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              aria-pressed={verifiedSafeOnly}
-              data-testid="merchant-verified-safe-filter"
-              onClick={() => setVerifiedSafeOnly(!verifiedSafeOnly)}
-            >
-              <BsShieldCheck aria-hidden="true" />
-              {labels.verifiedSafeFilterBtn}
-            </Button>
-
-            <div
-              className="flex flex-wrap gap-[4px]"
-              role="group"
-              aria-label={labels.seedingFilterAria}
-            >
-              {(
-                [
-                  { id: 'all', label: labels.seedingAll },
-                  { id: 'low', label: labels.seedingLow },
-                  { id: 'elevated', label: labels.seedingElevated },
-                ] as const
-              ).map((tier) => (
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                onClick={handleCopyMerchantsMarkdown}
+                data-testid="copy-merchants-md-btn"
+              >
+                {copiedMerchantsMd ? labels.copiedMdBtn : labels.copyMdBtn}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                onClick={handleDownloadMerchantsCsv}
+                data-testid="download-merchants-csv-btn"
+              >
+                {labels.exportCsvBtn}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                onClick={handleDownloadMerchantsJson}
+                data-testid="download-merchants-json-btn"
+              >
+                JSON
+              </Button>
+              <span className="ml-[4px] text-[13px] text-fg-secondary">
+                {labels.showingCount}{' '}
+                <strong className="text-fg-primary">
+                  {displayedMatchedCount}
+                </strong>{' '}
+                {labels.ofCount} {summaryStats.total} {labels.merchantsUnit}
+              </span>
+              {hasActiveFilters && (
                 <Button
-                  key={tier.id}
                   type="button"
-                  variant={
-                    seedingTier === tier.id ? 'primary' : 'outline-primary'
-                  }
+                  variant="ghost"
                   size="sm"
                   wrap
                   className="min-h-[44px] sm:min-h-9"
-                  aria-pressed={seedingTier === tier.id}
-                  onClick={() => setSeedingTier(tier.id)}
+                  onClick={handleReset}
+                  data-testid="merchant-directory-reset-filters"
                 >
-                  {tier.label}
+                  <BsArrowCounterclockwise aria-hidden="true" />
+                  {labels.resetFilters}
                 </Button>
-              ))}
+              )}
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-[8px]">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              onClick={handleCopyMerchantsMarkdown}
-              data-testid="copy-merchants-md-btn"
-            >
-              {copiedMerchantsMd ? labels.copiedMdBtn : labels.copyMdBtn}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              onClick={handleDownloadMerchantsCsv}
-              data-testid="download-merchants-csv-btn"
-            >
-              {labels.exportCsvBtn}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              onClick={handleDownloadMerchantsJson}
-              data-testid="download-merchants-json-btn"
-            >
-              JSON
-            </Button>
-            <span className="ml-[4px] text-[13px] text-fg-secondary">
-              {labels.showingCount}{' '}
-              <strong className="text-fg-primary">
-                {displayedMatchedCount}
-              </strong>{' '}
-              {labels.ofCount} {summaryStats.total} {labels.merchantsUnit}
-            </span>
-            {hasActiveFilters && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
-                onClick={handleReset}
-                data-testid="merchant-directory-reset-filters"
-              >
-                <BsArrowCounterclockwise aria-hidden="true" />
-                {labels.resetFilters}
-              </Button>
-            )}
           </div>
         </div>
       </Card>
@@ -2273,267 +2273,277 @@ export default function MerchantDirectoryExplorer({
                     </li>
                   </ul>
 
-                  {/* Dual Risk Score Breakdown */}
-                  <div className="mb-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px]">
-                    <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
-                      <div className="sm:border-r-[1px] sm:border-solid sm:border-border-subtle sm:pr-[12px]">
-                        <div className="mb-[4px] flex items-center justify-between gap-[8px]">
-                          <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
-                            <BsShield aria-hidden="true" className="shrink-0" />
-                            <span>{labels.riskScamLabel}</span>
-                          </span>
-                          {dosafeDisplay == null ? (
-                            // No DOSafe score: no number, and no alert (#1465).
-                            <Badge
-                              variant="secondary"
-                              data-testid="merchant-directory-scam-badge"
-                              data-tone="unknown"
-                            >
-                              {labels.reviewRiskNoData}
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant={
-                                dosafeDisplay.tone === 'good'
-                                  ? 'success'
-                                  : dosafeDisplay.tone === 'warn'
-                                    ? 'warning'
-                                    : 'danger'
-                              }
-                              className="rate-tabular"
-                              data-testid="merchant-directory-scam-badge"
-                              data-tone={dosafeDisplay.tone}
-                            >
-                              {dosafeDisplay.score}/100
-                            </Badge>
-                          )}
-                        </div>
-                        {dosafeDisplay != null && (
-                          <div className="hidden text-[13px] text-fg-secondary sm:block">
-                            {labels[dosafeDisplay.statusKey]}
-                          </div>
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="mb-[4px] flex items-center justify-between gap-[8px]">
-                          <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
-                            <BsRobot aria-hidden="true" className="shrink-0" />
-                            <span>{labels.riskReviewLabel}</span>
-                          </span>
-                          {reviewDisplay == null ? (
-                            // No analysed reviews: no number (#1249).
-                            <Badge
-                              variant="secondary"
-                              data-testid="merchant-directory-review-badge"
-                              data-tone="unknown"
-                            >
-                              {labels.reviewRiskNoData}
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant={
-                                reviewDisplay.tone === 'good'
-                                  ? 'success'
-                                  : reviewDisplay.tone === 'warn'
-                                    ? 'warning'
-                                    : 'danger'
-                              }
-                              className="rate-tabular"
-                              data-testid="merchant-directory-review-badge"
-                              data-tone={reviewDisplay.tone}
-                            >
-                              {reviewDisplay.score}/100
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="hidden text-[13px] text-fg-secondary sm:block">
-                          {totalReviews > 0 ? (
-                            <>
-                              {labels.authenticLabel}{' '}
-                              <strong className="text-fg-primary">
-                                {sanitizeMerchantCount(brk?.authentic_count)}
-                              </strong>
-                              /{totalReviews} (
-                              {t('filteredSpamCount', {
-                                count:
-                                  sanitizeMerchantCount(brk?.coin_spam_count) +
-                                  sanitizeMerchantCount(
-                                    brk?.seeding_fake_count
-                                  ),
-                              })}
-                              )
-                            </>
-                          ) : (
-                            labels.noReviewsToAnalyse
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {priceRangeText && (
-                    <div className="mb-[8px] text-[13px] text-fg-secondary">
-                      {labels.priceRangeLabel}{' '}
-                      <strong className="rate-tabular text-fg-primary">
-                        {priceRangeText}
-                      </strong>
-                    </div>
-                  )}
-
-                  {(() => {
-                    const rStats = getMerchantRadarStats(merchant);
-                    const trustBadge = badgeByMerchantId.get(merchant.id);
-                    const dosafeVal =
-                      trustBadge?.signals.dosafeRiskScore != null
-                        ? `${formatNumber(Math.round(trustBadge.signals.dosafeRiskScore), locale)}/100`
-                        : labels.reviewRiskNoData;
-                    const reviewVal =
-                      trustBadge?.signals.reviewRiskScore != null
-                        ? `${formatNumber(Math.round(trustBadge.signals.reviewRiskScore), locale)}/100`
-                        : labels.reviewRiskNoData;
-                    const authorityVal = trustBadge?.signals.isOfficial
-                      ? trustBadge.signals.combinedTrustScore != null
-                        ? `${labels.officialBadge} (${formatNumber(Math.round(trustBadge.signals.combinedTrustScore), locale)}/100)`
-                        : labels.officialBadge
-                      : trustBadge?.signals.combinedTrustScore != null
-                        ? `${formatNumber(Math.round(trustBadge.signals.combinedTrustScore), locale)}/100`
-                        : labels.trustNoData;
-                    const signalTooltip = trustBadge?.verifiedSafe
-                      ? `${labels.verifiedSafeTooltip}: ${labels.verifiedSafeSignalDosafe} ${dosafeVal} | ${labels.verifiedSafeSignalReview} ${reviewVal} | ${labels.verifiedSafeSignalTrust} ${authorityVal} | ${labels.verifiedSafeSignalFakeZero}`
-                      : '';
-                    return (
-                      <div
-                        className="mb-[12px] flex flex-wrap items-center gap-[4px]"
-                        data-testid="merchant-deal-radar-badge"
-                      >
-                        {trustBadge?.verifiedSafe && (
-                          <details
-                            open={openSafeDetailsIds.has(merchant.id)}
-                            className={
-                              openSafeDetailsIds.has(merchant.id)
-                                ? 'w-full'
-                                : 'inline-block'
-                            }
-                            data-testid="merchant-verified-safe-details"
-                            onToggle={(e) => {
-                              const isOpen = e.currentTarget.open;
-                              setOpenSafeDetailsIds((prev) =>
-                                updateOpenSafeDetailsIds(
-                                  prev,
-                                  merchant.id,
-                                  isOpen
-                                )
-                              );
-                            }}
-                          >
-                            <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center sm:min-h-[24px]">
+                  <div className="mt-auto flex flex-col">
+                    {/* Dual Risk Score Breakdown */}
+                    <div className="mb-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px]">
+                      <div className="grid grid-cols-1 divide-y divide-border-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+                        <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">
+                          <div className="mb-[4px] flex items-center justify-between gap-[8px]">
+                            <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
+                              <BsShield
+                                aria-hidden="true"
+                                className="shrink-0"
+                              />
+                              <span>{labels.riskScamLabel}</span>
+                            </span>
+                            {dosafeDisplay == null ? (
+                              // No DOSafe score: no number, and no alert (#1465).
                               <Badge
-                                variant="success"
-                                data-testid="merchant-verified-safe-badge"
-                                title={signalTooltip}
+                                variant="secondary"
+                                data-testid="merchant-directory-scam-badge"
+                                data-tone="unknown"
                               >
-                                <BsShieldCheck aria-hidden="true" />
-                                {labels.verifiedSafeBadge}
+                                {labels.reviewRiskNoData}
                               </Badge>
-                            </summary>
-                            <div
-                              className="mt-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary"
-                              data-testid="merchant-verified-safe-breakdown"
-                            >
-                              <div className="mb-[4px] font-semibold text-ink-success">
-                                {labels.verifiedSafeTooltip}
-                              </div>
-                              <ul className="m-[0px]! flex list-none flex-col gap-[4px] p-[0px]!">
-                                <li>
-                                  {labels.verifiedSafeSignalDosafe}{' '}
-                                  <strong>{dosafeVal}</strong>
-                                </li>
-                                <li>
-                                  {labels.verifiedSafeSignalReview}{' '}
-                                  <strong>{reviewVal}</strong>
-                                </li>
-                                <li>
-                                  {labels.verifiedSafeSignalTrust}{' '}
-                                  <strong>{authorityVal}</strong>
-                                </li>
-                                <li>{labels.verifiedSafeSignalFakeZero}</li>
-                              </ul>
+                            ) : (
+                              <Badge
+                                variant={
+                                  dosafeDisplay.tone === 'good'
+                                    ? 'success'
+                                    : dosafeDisplay.tone === 'warn'
+                                      ? 'warning'
+                                      : 'danger'
+                                }
+                                className="rate-tabular"
+                                data-testid="merchant-directory-scam-badge"
+                                data-tone={dosafeDisplay.tone}
+                              >
+                                {dosafeDisplay.score}/100
+                              </Badge>
+                            )}
+                          </div>
+                          {dosafeDisplay != null && (
+                            <div className="hidden text-[13px] text-fg-secondary sm:block">
+                              {labels[dosafeDisplay.statusKey]}
                             </div>
-                          </details>
-                        )}
-                        {rStats.genuineDealCount > 0 && (
-                          <Badge
-                            variant="success"
-                            className="max-w-full text-left whitespace-normal"
-                          >
-                            {t('radarGenuineBadge', {
-                              count: rStats.genuineDealCount,
-                              pct: formatPlainPercent(
-                                rStats.bestSavingsPct,
-                                locale
-                              ),
-                            })}
-                          </Badge>
-                        )}
-                        {rStats.fakeTrapCount > 0 ? (
-                          <Badge
-                            variant="danger"
-                            className="max-w-full text-left whitespace-normal"
-                          >
-                            {t('radarFakeBadge', {
-                              count: rStats.fakeTrapCount,
-                            })}
-                          </Badge>
-                        ) : (
-                          <Badge
-                            variant="secondary"
-                            className="max-w-full text-left whitespace-normal"
-                          >
-                            {t('radarZeroFakeBadge')}
-                          </Badge>
-                        )}
-                      </div>
-                    );
-                  })()}
+                          )}
+                        </div>
 
-                  <div className="mt-auto flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      wrap
-                      className="min-h-[44px] sm:min-h-9"
-                      asChild
-                    >
-                      <Link
-                        href={safeMerchantHref}
-                        aria-label={t('viewTrustProfileAria', {
-                          name: merchant.name,
-                        })}
-                      >
-                        {labels.viewTrustProfileCta}
-                      </Link>
-                    </Button>
-                    {safeStoreUrl && (
+                        <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">
+                          <div className="mb-[4px] flex items-center justify-between gap-[8px]">
+                            <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
+                              <BsRobot
+                                aria-hidden="true"
+                                className="shrink-0"
+                              />
+                              <span>{labels.riskReviewLabel}</span>
+                            </span>
+                            {reviewDisplay == null ? (
+                              // No analysed reviews: no number (#1249).
+                              <Badge
+                                variant="secondary"
+                                data-testid="merchant-directory-review-badge"
+                                data-tone="unknown"
+                              >
+                                {labels.reviewRiskNoData}
+                              </Badge>
+                            ) : (
+                              <Badge
+                                variant={
+                                  reviewDisplay.tone === 'good'
+                                    ? 'success'
+                                    : reviewDisplay.tone === 'warn'
+                                      ? 'warning'
+                                      : 'danger'
+                                }
+                                className="rate-tabular"
+                                data-testid="merchant-directory-review-badge"
+                                data-tone={reviewDisplay.tone}
+                              >
+                                {reviewDisplay.score}/100
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="hidden text-[13px] text-fg-secondary sm:block">
+                            {totalReviews > 0 ? (
+                              <>
+                                {labels.authenticLabel}{' '}
+                                <strong className="text-fg-primary">
+                                  {sanitizeMerchantCount(brk?.authentic_count)}
+                                </strong>
+                                /{totalReviews} (
+                                {t('filteredSpamCount', {
+                                  count:
+                                    sanitizeMerchantCount(
+                                      brk?.coin_spam_count
+                                    ) +
+                                    sanitizeMerchantCount(
+                                      brk?.seeding_fake_count
+                                    ),
+                                })}
+                                )
+                              </>
+                            ) : (
+                              labels.noReviewsToAnalyse
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {priceRangeText && (
+                      <div className="mb-[8px] text-[13px] text-fg-secondary">
+                        {labels.priceRangeLabel}{' '}
+                        <strong className="rate-tabular text-fg-primary">
+                          {priceRangeText}
+                        </strong>
+                      </div>
+                    )}
+
+                    {(() => {
+                      const rStats = getMerchantRadarStats(merchant);
+                      const trustBadge = badgeByMerchantId.get(merchant.id);
+                      const dosafeVal =
+                        trustBadge?.signals.dosafeRiskScore != null
+                          ? `${formatNumber(Math.round(trustBadge.signals.dosafeRiskScore), locale)}/100`
+                          : labels.reviewRiskNoData;
+                      const reviewVal =
+                        trustBadge?.signals.reviewRiskScore != null
+                          ? `${formatNumber(Math.round(trustBadge.signals.reviewRiskScore), locale)}/100`
+                          : labels.reviewRiskNoData;
+                      const authorityVal = trustBadge?.signals.isOfficial
+                        ? trustBadge.signals.combinedTrustScore != null
+                          ? `${labels.officialBadge} (${formatNumber(Math.round(trustBadge.signals.combinedTrustScore), locale)}/100)`
+                          : labels.officialBadge
+                        : trustBadge?.signals.combinedTrustScore != null
+                          ? `${formatNumber(Math.round(trustBadge.signals.combinedTrustScore), locale)}/100`
+                          : labels.trustNoData;
+                      const signalTooltip = trustBadge?.verifiedSafe
+                        ? `${labels.verifiedSafeTooltip}: ${labels.verifiedSafeSignalDosafe} ${dosafeVal} | ${labels.verifiedSafeSignalReview} ${reviewVal} | ${labels.verifiedSafeSignalTrust} ${authorityVal} | ${labels.verifiedSafeSignalFakeZero}`
+                        : '';
+                      return (
+                        <div
+                          className="mb-[12px] flex flex-wrap items-center gap-[4px]"
+                          data-testid="merchant-deal-radar-badge"
+                        >
+                          {trustBadge?.verifiedSafe && (
+                            <details
+                              open={openSafeDetailsIds.has(merchant.id)}
+                              className={
+                                openSafeDetailsIds.has(merchant.id)
+                                  ? 'w-full'
+                                  : 'inline-block'
+                              }
+                              data-testid="merchant-verified-safe-details"
+                              onToggle={(e) => {
+                                const isOpen = e.currentTarget.open;
+                                setOpenSafeDetailsIds((prev) =>
+                                  updateOpenSafeDetailsIds(
+                                    prev,
+                                    merchant.id,
+                                    isOpen
+                                  )
+                                );
+                              }}
+                            >
+                              <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center sm:min-h-[24px]">
+                                <Badge
+                                  variant="success"
+                                  data-testid="merchant-verified-safe-badge"
+                                  title={signalTooltip}
+                                >
+                                  <BsShieldCheck aria-hidden="true" />
+                                  {labels.verifiedSafeBadge}
+                                </Badge>
+                              </summary>
+                              <div
+                                className="mt-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary"
+                                data-testid="merchant-verified-safe-breakdown"
+                              >
+                                <div className="mb-[4px] font-semibold text-ink-success">
+                                  {labels.verifiedSafeTooltip}
+                                </div>
+                                <ul className="m-[0px]! flex list-none flex-col gap-[4px] p-[0px]!">
+                                  <li>
+                                    {labels.verifiedSafeSignalDosafe}{' '}
+                                    <strong>{dosafeVal}</strong>
+                                  </li>
+                                  <li>
+                                    {labels.verifiedSafeSignalReview}{' '}
+                                    <strong>{reviewVal}</strong>
+                                  </li>
+                                  <li>
+                                    {labels.verifiedSafeSignalTrust}{' '}
+                                    <strong>{authorityVal}</strong>
+                                  </li>
+                                  <li>{labels.verifiedSafeSignalFakeZero}</li>
+                                </ul>
+                              </div>
+                            </details>
+                          )}
+                          {rStats.genuineDealCount > 0 && (
+                            <Badge
+                              variant="success"
+                              className="max-w-full text-left whitespace-normal"
+                            >
+                              {t('radarGenuineBadge', {
+                                count: rStats.genuineDealCount,
+                                pct: formatPlainPercent(
+                                  rStats.bestSavingsPct,
+                                  locale
+                                ),
+                              })}
+                            </Badge>
+                          )}
+                          {rStats.fakeTrapCount > 0 ? (
+                            <Badge
+                              variant="danger"
+                              className="max-w-full text-left whitespace-normal"
+                            >
+                              {t('radarFakeBadge', {
+                                count: rStats.fakeTrapCount,
+                              })}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="secondary"
+                              className="max-w-full text-left whitespace-normal"
+                            >
+                              {t('radarZeroFakeBadge')}
+                            </Badge>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <div className="mt-auto flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
                       <Button
-                        variant="outline"
+                        variant="primary"
                         size="sm"
                         wrap
                         className="min-h-[44px] sm:min-h-9"
                         asChild
                       >
-                        <a
-                          href={safeStoreUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label={t('openStorefrontAria', {
+                        <Link
+                          href={safeMerchantHref}
+                          aria-label={t('viewTrustProfileAria', {
                             name: merchant.name,
                           })}
                         >
-                          {labels.openStorefrontCta}
-                        </a>
+                          {labels.viewTrustProfileCta}
+                        </Link>
                       </Button>
-                    )}
+                      {safeStoreUrl && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          wrap
+                          className="min-h-[44px] sm:min-h-9"
+                          asChild
+                        >
+                          <a
+                            href={safeStoreUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={t('openStorefrontAria', {
+                              name: merchant.name,
+                            })}
+                          >
+                            {labels.openStorefrontCta}
+                          </a>
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </Card>
               );
