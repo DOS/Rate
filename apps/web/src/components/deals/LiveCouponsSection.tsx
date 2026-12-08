@@ -1,0 +1,183 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'next-intl';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import type { LiveCouponItem } from '@/lib/live-coupons';
+
+interface LiveCouponsSectionProps {
+  coupons: readonly LiveCouponItem[];
+}
+
+export default function LiveCouponsSection({
+  coupons,
+}: LiveCouponsSectionProps) {
+  const t = useTranslations('deals');
+  const [selectedDomain, setSelectedDomain] = useState<string>('all');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const storeOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const coupon of coupons) {
+      if (!seen.has(coupon.domain)) {
+        seen.set(coupon.domain, coupon.storeName);
+      }
+    }
+    return Array.from(seen.entries()).map(([domain, storeName]) => ({
+      domain,
+      storeName,
+    }));
+  }, [coupons]);
+
+  const visibleCoupons = useMemo(() => {
+    const filtered =
+      selectedDomain === 'all'
+        ? coupons
+        : coupons.filter((c) => c.domain === selectedDomain);
+    return filtered.slice(0, 12);
+  }, [coupons, selectedDomain]);
+
+  if (coupons.length === 0) return null;
+
+  const handleCopy = async (coupon: LiveCouponItem) => {
+    if (
+      typeof navigator === 'undefined' ||
+      typeof navigator.clipboard?.writeText !== 'function'
+    ) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(coupon.code);
+      setCopiedId(coupon.id);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedId((prev) => (prev === coupon.id ? null : prev));
+        copyTimerRef.current = null;
+      }, 2_000);
+    } catch {
+      setCopiedId(null);
+    }
+  };
+
+  return (
+    <Card
+      className="mt-[24px] p-[20px] sm:p-[24px]"
+      data-testid="live-coupons-section"
+    >
+      <div className="mb-[16px] flex flex-wrap items-end justify-between gap-[12px]">
+        <div>
+          <div className="rate-eyebrow mb-[6px]">{t('couponsEyebrow')}</div>
+          <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+            {t('couponsTitle', { count: coupons.length })}
+          </h2>
+          <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {t('couponsSubtitle')}
+          </p>
+        </div>
+
+        {storeOptions.length > 1 && (
+          <div className="flex flex-wrap gap-[8px]">
+            <Button
+              type="button"
+              size="sm"
+              variant={selectedDomain === 'all' ? 'primary' : 'outline'}
+              className="min-h-[44px] sm:min-h-9"
+              onClick={() => setSelectedDomain('all')}
+            >
+              {t('couponsAllStores')}
+            </Button>
+            {storeOptions.map((store) => (
+              <Button
+                key={store.domain}
+                type="button"
+                size="sm"
+                variant={
+                  selectedDomain === store.domain ? 'primary' : 'outline'
+                }
+                className="min-h-[44px] sm:min-h-9"
+                onClick={() => setSelectedDomain(store.domain)}
+              >
+                {store.storeName}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
+        {visibleCoupons.map((coupon) => {
+          const isCopied = copiedId === coupon.id;
+          return (
+            <div
+              key={coupon.id}
+              className="flex flex-col justify-between gap-[12px] rounded-[12px] border border-border-subtle bg-elevated p-[16px]"
+            >
+              <div className="flex flex-col gap-[8px]">
+                <div className="flex items-center justify-between gap-[8px]">
+                  <Badge variant="outline">{coupon.storeName}</Badge>
+                  {coupon.expiresDateLabel && (
+                    <span className="text-[12px] text-fg-muted">
+                      {t('couponsExpiresLabel', {
+                        date: coupon.expiresDateLabel,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                <p className="mt-[0px]! mb-[0px]! line-clamp-2 text-[13px] leading-[1.45] text-fg-primary">
+                  {coupon.description}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-[8px] border-t border-border-subtle pt-[10px]">
+                <code className="rounded-[6px] border border-dashed border-border-subtle bg-surface px-[8px] py-[4px] font-mono text-[13px] font-semibold tracking-wide text-fg-primary">
+                  {coupon.code}
+                </code>
+
+                <div className="flex items-center gap-[6px]">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-[44px] sm:min-h-9"
+                    onClick={() => void handleCopy(coupon)}
+                  >
+                    {isCopied ? t('couponsCopiedBtn') : t('couponsCopyBtn')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
+                    <a
+                      href={coupon.outboundUrl}
+                      target="_blank"
+                      rel="noopener noreferrer sponsored"
+                    >
+                      {t('couponsApplyBtn')}
+                    </a>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
