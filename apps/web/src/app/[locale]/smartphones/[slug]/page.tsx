@@ -6,6 +6,7 @@ import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import InfoTip from '@/components/elementary/InfoTip';
 import { notFound, permanentRedirect } from 'next/navigation';
 import {
   getCachedCategorySlugById,
@@ -1825,6 +1826,8 @@ export async function ProductDetailView({
                       alt={displayName}
                       zoomLabel={t('galleryZoomLabel')}
                       closeLabel={t('galleryCloseLabel')}
+                      prevLabel={t('galleryPrevLabel')}
+                      nextLabel={t('galleryNextLabel')}
                       thumbLabelPrefix={t('galleryThumbLabel')}
                       morePhotosLabel={
                         heroGalleryImages.length > 5
@@ -2093,10 +2096,7 @@ export async function ProductDetailView({
                     {!isOrganization &&
                     heroStats.minPrice > 0 &&
                     heroStats.sellerCount > 0 ? (
-                      <div
-                        className="flex flex-wrap items-center gap-[8px]"
-                        data-testid="pdv-radar-signal"
-                      >
+                      <div className="flex flex-wrap items-center gap-[8px]">
                         <p className="rate-pdv-price-line m-[0px]!">
                           {t.rich(
                             effectiveHasUnitSuffix
@@ -2113,7 +2113,11 @@ export async function ProductDetailView({
                             }
                           )}
                         </p>
-                        <RadarBadge signal={radarSignal} minSpreadPct={0} />
+                        {radarSignal.verdict !== 'none' && (
+                          <span data-testid="pdv-radar-signal">
+                            <RadarBadge signal={radarSignal} minSpreadPct={0} />
+                          </span>
+                        )}
                       </div>
                     ) : (
                       isPlace &&
@@ -3029,6 +3033,11 @@ export async function ProductDetailView({
                     <span className="rate-pdv-score-role is-user">
                       {userRoleIcon}
                       {t('sidebarUserRoleLabel')}
+                      <InfoTip
+                        label={t('scoreFilterInfoLabel')}
+                        text={t('scoreFilterInfo')}
+                        testId="pdv-score-filter-info"
+                      />
                     </span>
                     <StarRating
                       value={displayUserRating}
@@ -3044,7 +3053,7 @@ export async function ProductDetailView({
                   </div>
                   {expertRating10 != null && (
                     <div className="rate-pdv-score-grid-row is-expert">
-                      <span className="rate-pdv-score-role is-expert">
+                      <span className="rate-pdv-score-role rate-pdv-score-label is-expert">
                         {expertRoleIcon}
                         {t('sidebarExpertRoleLabel')}
                       </span>

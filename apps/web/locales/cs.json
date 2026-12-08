@@ -1667,6 +1667,8 @@
     "noProductImage": "Obrázek produktu není k dispozici",
     "galleryZoomLabel": "Zvětšit obrázek produktu",
     "galleryCloseLabel": "Zavřít zvětšený obrázek",
+    "galleryPrevLabel": "Předchozí fotka",
+    "galleryNextLabel": "Další fotka",
     "galleryThumbLabel": "Foto produktu",
     "galleryMorePhotos": "Zobrazit dalších {count} fotek",
     "heroPhotoCount": "{count, plural, one {# fotka} few {# fotky} other {# fotek}}",

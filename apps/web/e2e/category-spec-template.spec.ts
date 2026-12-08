@@ -59,9 +59,9 @@ test('a watch page never shows 5G', async ({ page }) => {
   // page still renders. (A phone under /smartwatches 308s to its own
   // category since DOS/Rate#1366.)
   await page.goto('/smartwatches/apple-watch-e2e-cellular');
-  const meta = page.locator('.rate-pdv-meta');
-  await expect(meta).toContainText('Apple');
-  await expect(meta).not.toContainText('5G');
+  const title = page.locator('h1').first();
+  await expect(title).toContainText('Apple');
+  await expect(title).not.toContainText('5G');
   const specs = page.locator('#specs-section');
   await expect(specs).toContainText('Màn hình');
   // One language per page (DOS/Rate#1529).

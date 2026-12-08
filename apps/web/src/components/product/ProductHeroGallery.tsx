@@ -13,6 +13,8 @@ export interface ProductHeroGalleryProps {
   readonly fallback: React.ReactNode;
   readonly zoomLabel: string;
   readonly closeLabel: string;
+  readonly prevLabel?: string;
+  readonly nextLabel?: string;
   readonly thumbLabelPrefix: string;
   readonly morePhotosLabel?: string;
 }
@@ -28,6 +30,8 @@ export default function ProductHeroGallery({
   fallback,
   zoomLabel,
   closeLabel,
+  prevLabel = 'Previous',
+  nextLabel = 'Next',
   thumbLabelPrefix,
   morePhotosLabel,
 }: ProductHeroGalleryProps) {
@@ -148,7 +152,7 @@ export default function ProductHeroGallery({
                 <button
                   type="button"
                   onClick={() => step(-1)}
-                  aria-label="Previous"
+                  aria-label={prevLabel}
                   className="inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
                 >
                   <BsChevronLeft size={16} />
@@ -164,7 +168,7 @@ export default function ProductHeroGallery({
                 <button
                   type="button"
                   onClick={() => step(1)}
-                  aria-label="Next"
+                  aria-label={nextLabel}
                   className="inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
                 >
                   <BsChevronRight size={16} />

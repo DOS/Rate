@@ -18,11 +18,14 @@ const ratio = (a: string, b: string) => {
   return (hi! + 0.05) / (lo! + 0.05);
 };
 
-// The verdict label follows the theme's expert ink, not a fixed dark-mode tint.
+// The expert role label follows the theme's expert ink, not a fixed dark-mode tint.
 const product = read('../../app/style/scss/_product.scss');
-const verdict = product.slice(product.indexOf('.rate-pdv-verdict {'));
-assert.match(verdict, /strong\s*\{\s*color:\s*var\(--rate-ink-expert\)/);
-assert.equal(/color:\s*#a5b4fc/.test(verdict.slice(0, 600)), false);
+const roleBlock = product.slice(product.indexOf('.rate-pdv-score-role {'));
+assert.match(
+  roleBlock,
+  /&\.is-expert\s*\{\s*color:\s*var\(--rate-ink-expert\)/
+);
+assert.equal(/color:\s*#a5b4fc/.test(roleBlock.slice(0, 600)), false);
 // Light value of the token on the light card background.
 assert.ok(ratio('#4f46e5', '#f2f5f9') >= 4.5);
 

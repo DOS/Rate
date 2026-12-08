@@ -1667,6 +1667,8 @@
     "noProductImage": "Chưa có ảnh sản phẩm",
     "galleryZoomLabel": "Phóng to ảnh sản phẩm",
     "galleryCloseLabel": "Đóng ảnh phóng to",
+    "galleryPrevLabel": "Ảnh trước",
+    "galleryNextLabel": "Ảnh tiếp theo",
     "galleryThumbLabel": "Ảnh sản phẩm",
     "galleryMorePhotos": "Xem thêm {count} ảnh",
     "heroPhotoCount": "{count} ảnh",

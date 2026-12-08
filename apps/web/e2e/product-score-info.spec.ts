@@ -12,7 +12,7 @@ test('the scoreboard shows no eyebrow and explains the score on hover and focus'
   await page.setViewportSize({ width: 1280, height: 900 });
   expect((await page.goto(PRODUCT))?.status()).toBe(200);
 
-  const board = page.locator('.rate-pdv-board').first();
+  const board = page.getByTestId('pdv-sidebar-score');
   await expect(board.locator('.rate-eyebrow')).toHaveCount(0);
 
   const info = page.getByTestId('pdv-score-filter-info');

@@ -1667,6 +1667,8 @@
     "noProductImage": "No product image available",
     "galleryZoomLabel": "Zoom product image",
     "galleryCloseLabel": "Close zoomed image",
+    "galleryPrevLabel": "Previous photo",
+    "galleryNextLabel": "Next photo",
     "galleryThumbLabel": "Product photo",
     "galleryMorePhotos": "View {count} more photos",
     "heroPhotoCount": "{count, plural, one {# photo} other {# photos}}",

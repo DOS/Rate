@@ -423,8 +423,8 @@ function main() {
   );
   assert.ok(
     productScss.includes('.rate-pdv-variant-strip') &&
-      productScss.includes('.rate-pdv-media-card') &&
-      productScss.includes('.rate-pdv-board'),
+      productScss.includes('.rate-pdv-score-grid') &&
+      productScss.includes('.rate-pdv-hero-score'),
     '_product.scss must define hero polish styles'
   );
   assert.ok(
