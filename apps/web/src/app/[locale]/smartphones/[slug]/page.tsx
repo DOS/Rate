@@ -60,6 +60,9 @@ import { computeBayesianRatingSummary } from '@/lib/rate-api';
 import { imageCandidates } from '@/lib/image-placeholder';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import ProductHeroGallery from '@/components/product/ProductHeroGallery';
+import { collectProductGalleryImages } from '@/lib/product-gallery';
 import { formatBankTypeLabel } from '@/lib/bank-type-format';
 import {
   formatHostingProviderTypeLabel,
@@ -1010,6 +1013,16 @@ export async function ProductDetailView({
   const heroFallbackImages = imageCandidates(null, product.images).filter(
     (url) => url !== mainImage
   );
+  const heroGalleryImages = collectProductGalleryImages({
+    mainImage,
+    productImages: product.images,
+    variantImages: itemVariants.flatMap((v) => v.product.images ?? []),
+    offerImages: offers.map(
+      (o) =>
+        (o as { image_url?: unknown; thumbnail?: unknown }).image_url ??
+        (o as { thumbnail?: unknown }).thumbnail
+    ),
+  });
   // The hero's sized copies: the local WebP renditions of a device photo, or
   // a store CDN's own resized copies (#1413, #1417). The box caps the photo
   // at 350 px tall, 190 px on phones (_product.scss).
@@ -1693,67 +1706,63 @@ export async function ProductDetailView({
           testId="pdv-score-filter-info"
         />
       </div>
-      <div className="rate-pdv-score-row">
+      <div className="rate-pdv-score-row items-center justify-between">
         <StarRating
           value={displayUserRating}
           count={
             displayUserRating > 0 && authenticCount > 0 ? authenticCount : null
           }
-          size="lg"
+          size="sm"
           title={t('userScoreHint')}
           testId="pdv-user-score"
         />
-      </div>
-      <div
-        className="rate-pdv-confidence"
-        data-testid="pdv-bayesian-confidence"
-      >
-        <Badge
-          variant={confidenceBadgeVariant}
-          className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
-          title={
-            bayesianSummary.effectiveWeightSum > 0
-              ? t('bayesianConfidencePct', {
+        <div
+          className="rate-pdv-confidence mt-[0px]!"
+          data-testid="pdv-bayesian-confidence"
+        >
+          <Badge
+            variant={confidenceBadgeVariant}
+            className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
+            title={
+              bayesianSummary.effectiveWeightSum > 0
+                ? t('bayesianConfidencePct', {
+                    pct: formatPercent(
+                      Math.round(bayesianSummary.confidenceRatio * 100),
+                      locale
+                    ),
+                  })
+                : undefined
+            }
+          >
+            {t(bayesianTierKey(bayesianSummary))}
+            {bayesianSummary.effectiveWeightSum > 0 && (
+              <span className="sr-only">
+                {' '}
+                (
+                {t('bayesianConfidencePct', {
                   pct: formatPercent(
                     Math.round(bayesianSummary.confidenceRatio * 100),
                     locale
                   ),
-                })
-              : undefined
-          }
-        >
-          {t(bayesianTierKey(bayesianSummary))}
-          {bayesianSummary.effectiveWeightSum > 0 && (
-            <span className="sr-only">
-              {' '}
-              (
-              {t('bayesianConfidencePct', {
-                pct: formatPercent(
-                  Math.round(bayesianSummary.confidenceRatio * 100),
-                  locale
-                ),
-              })}
-              )
-            </span>
-          )}
-        </Badge>
+                })}
+                )
+              </span>
+            )}
+          </Badge>
+        </div>
       </div>
     </div>
   );
   const expertScoreBox =
     expertRating10 != null ? (
-      <div
-        className={`rate-pdv-score is-expert${
-          hasCriteriaScores ? '' : ' h-full'
-        }`}
-      >
+      <div className="rate-pdv-score is-expert">
         <div className="rate-pdv-score-label is-expert">
           {t('expertScoreLabel')}
         </div>
-        <div className="rate-pdv-score-row">
+        <div className="rate-pdv-score-row items-center">
           <StarRating
             value={expertScore10ToStars5(expertRating10)}
-            size="lg"
+            size="sm"
             title={t('expertScoreHint')}
             testId="pdv-expert-score"
           />
@@ -1779,6 +1788,7 @@ export async function ProductDetailView({
     categorySlug,
     locale
   );
+  const quickSpecRows = specGroups.flatMap((g) => g.rows).slice(0, 5);
   const hasCustomFields = customFieldRows.length > 0;
   const totalSpecGroups = specGroups.length + (hasCustomFields ? 1 : 0);
   const uniqueReversePortfolioCount = new Set(
@@ -1849,41 +1859,28 @@ export async function ProductDetailView({
             </ol>
           </nav>
 
-          {/* Main Info Section */}
-          <div className="mb-[48px] grid grid-cols-1 gap-[24px] lg:grid-cols-12">
-            {/* Left: Images */}
-            <div className="lg:col-span-5">
-              <Card className="rate-pdv-media-card overflow-hidden p-[16px] text-center md:p-[24px]">
-                <div
-                  className={`rate-pdv-media flex items-center justify-center${
-                    mainImage ? ' is-studio' : ''
-                  }`}
-                >
-                  {mainImage ? (
-                    // The main product image is the page's largest paint: fetch it
-                    // ahead of the below-the-fold peer and offer thumbnails.
-                    // React emits a preload for it into the page payload, which a
-                    // prefetch applies too, so it names sized copies (heroSrcSet):
-                    // a prefetched page never pulls the full image (#1413, #1417).
-                    <ProductImage
-                      srcSet={heroSrcSet}
-                      sizes={heroSizes}
-                      src={mainImage}
-                      fallbackSrcs={heroFallbackImages}
-                      alt={displayName}
-                      fetchPriority="high"
-                      className="h-auto max-w-full rounded-[8px]"
-                      fallback={
-                        <div className="rate-pdv-noimage">
-                          <ImagePlaceholder
-                            category={categorySlug}
-                            entityType={product.entity_type}
-                            size="lg"
-                          />
-                        </div>
-                      }
-                    />
-                  ) : (
+          {/* Main Info Section: 3-Column E-Commerce Hero (DOS/Rate#3427) */}
+          <div className="mb-[32px] grid grid-cols-1 items-start gap-[20px] lg:grid-cols-12">
+            {/* Left: Sticky Multi-Image Studio Gallery */}
+            <div className="lg:sticky lg:top-[84px] lg:order-1 lg:col-span-5">
+              <Card className="rate-pdv-media-card overflow-hidden p-[12px] text-center md:p-[16px]">
+                <ProductHeroGallery
+                  images={heroGalleryImages}
+                  primarySrcSet={heroSrcSet}
+                  primarySizes={heroSizes}
+                  fallbackSrcs={heroFallbackImages}
+                  alt={displayName}
+                  zoomLabel={t('galleryZoomLabel')}
+                  closeLabel={t('galleryCloseLabel')}
+                  thumbLabelPrefix={t('galleryThumbLabel')}
+                  morePhotosLabel={
+                    heroGalleryImages.length > 5
+                      ? t('galleryMorePhotos', {
+                          count: heroGalleryImages.length - 5,
+                        })
+                      : undefined
+                  }
+                  fallback={
                     <div className="rate-pdv-noimage">
                       <ImagePlaceholder
                         category={categorySlug}
@@ -1891,8 +1888,8 @@ export async function ProductDetailView({
                         size="lg"
                       />
                     </div>
-                  )}
-                </div>
+                  }
+                />
                 {heroCredit && (
                   <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t.rich('imageCredit', {
@@ -1927,8 +1924,8 @@ export async function ProductDetailView({
               </Card>
             </div>
 
-            {/* Right: Overview & Offers Highlights */}
-            <div className="flex flex-col lg:col-span-7">
+            {/* Center: Product Identity, Inline Rating, Price, Variants & Quick Key Specs */}
+            <div className="flex min-w-0 flex-col lg:order-2 lg:col-span-4">
               <p className="rate-product-card-meta rate-pdv-meta mb-[4px]!">
                 {[
                   formatPlaceBrandLabel(product.brand, locale),
@@ -1944,9 +1941,38 @@ export async function ProductDetailView({
                 )}
               </p>
 
-              <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[32px]!">
+              <h1 className="mt-[0px]! mb-[6px]! text-[22px]! leading-[1.2]! font-bold! tracking-[-0.02em] text-fg-primary! md:text-[26px]!">
                 {displayName}
               </h1>
+
+              {(displayUserRating > 0 || expertRating10 != null) && (
+                <div
+                  className="rate-pdv-hero-score mb-[8px]! flex flex-wrap items-center gap-[8px]"
+                  data-testid="pdv-hero-score"
+                >
+                  {displayUserRating > 0 && (
+                    <>
+                      <span className="sr-only">
+                        {t('userWeightedScoreLabel')}:
+                      </span>
+                      <StarRating
+                        value={displayUserRating}
+                        count={authenticCount > 0 ? authenticCount : null}
+                        size="sm"
+                        title={t('userScoreHint')}
+                      />
+                    </>
+                  )}
+                  {displayUserRating > 0 && expertRating10 != null && (
+                    <span aria-hidden="true" className="text-fg-secondary">
+                      ·
+                    </span>
+                  )}
+                  {expertRating10 != null && (
+                    <ExpertStarRating score10={expertRating10} size="sm" />
+                  )}
+                </div>
+              )}
               {isOrganization &&
                 (() => {
                   const orgFields = specs?.custom_fields;
@@ -2077,30 +2103,33 @@ export async function ProductDetailView({
               {!isOrganization &&
               heroStats.minPrice > 0 &&
               heroStats.sellerCount > 0 ? (
-                <p
-                  className={`rate-pdv-price-line ${
-                    hasVariantStrip ? 'mb-[8px]!' : 'mb-[16px]!'
+                <div
+                  className={`flex flex-wrap items-center gap-[8px] ${
+                    hasVariantStrip ? 'mb-[8px]' : 'mb-[12px]'
                   }`}
                 >
-                  {t.rich(
-                    effectiveHasUnitSuffix
-                      ? 'heroPriceLineCurrency'
-                      : 'heroPriceLine',
-                    {
-                      price: heroMinPriceFormatted,
-                      count: heroStats.sellerCount,
-                      strong: (chunks) => (
-                        <strong className="rate-tabular">{chunks}</strong>
-                      ),
-                    }
-                  )}
-                </p>
+                  <p className="rate-pdv-price-line m-[0px]!">
+                    {t.rich(
+                      effectiveHasUnitSuffix
+                        ? 'heroPriceLineCurrency'
+                        : 'heroPriceLine',
+                      {
+                        price: heroMinPriceFormatted,
+                        count: heroStats.sellerCount,
+                        strong: (chunks) => (
+                          <strong className="rate-tabular">{chunks}</strong>
+                        ),
+                      }
+                    )}
+                  </p>
+                  <RadarBadge signal={radarSignal} minSpreadPct={0} />
+                </div>
               ) : (
                 isPlace &&
                 heroPlacePriceFormatted && (
                   <p
                     className={`rate-pdv-price-line ${
-                      hasVariantStrip ? 'mb-[8px]!' : 'mb-[16px]!'
+                      hasVariantStrip ? 'mb-[8px]!' : 'mb-[12px]!'
                     }`}
                   >
                     <strong className="rate-tabular">
@@ -2212,30 +2241,33 @@ export async function ProductDetailView({
                   )}
                 </div>
               )}
-              {/* Below lg the scoreboard starts past the first phone screen, so
-            the buyer score is repeated next to the price (DOS/Rate#630). */}
-              {displayUserRating > 0 && (
-                <p
-                  className="rate-pdv-hero-score mb-[16px]! flex items-center gap-[4px] min-[992px]:hidden!"
-                  data-testid="pdv-hero-score"
+              {/* Compact desktop key specs summary under variants (Amazon style). */}
+              {quickSpecRows.length > 0 && (
+                <dl
+                  className="mt-[12px] mb-[0px] hidden border-t border-border-subtle pt-[12px] text-[13px] leading-[1.4] lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-x-[12px] lg:gap-y-[6px]"
+                  data-testid="pdv-quick-specs"
                 >
-                  <span className="sr-only">
-                    {t('userWeightedScoreLabel')}:
-                  </span>
-                  <StarRating
-                    value={displayUserRating}
-                    count={authenticCount > 0 ? authenticCount : null}
-                    title={t('userScoreHint')}
-                  />
-                </p>
+                  {quickSpecRows.map((row) => (
+                    <Fragment key={row.label}>
+                      <dt className="font-normal text-fg-secondary">
+                        {row.label}
+                      </dt>
+                      <dd
+                        className="m-[0px]! font-medium text-fg-primary"
+                        lang={row.lang}
+                      >
+                        {row.value}
+                      </dd>
+                    </Fragment>
+                  ))}
+                </dl>
               )}
+            </div>
 
-              {/* The specs come first, then the reviews, the price history and
-              the sellers; this row jumps to each (DOS/Rate#1469, #1530). It
-              sits under the price, before the scoreboard, so a phone shows it
-              in the first screen (DOS/Rate#1517). */}
+            {/* Jump Nav: sits right under center info on mobile (above fold), spans full width below 3-col hero on desktop */}
+            <div className="min-w-0 lg:order-4 lg:col-span-12">
               <NavTabs
-                className="rate-pdv-jumpnav mb-[24px]"
+                className="rate-pdv-jumpnav mb-[0px]"
                 aria-label={t('jumpNavAria')}
                 data-testid="pdv-jump-nav"
               >
@@ -2292,14 +2324,15 @@ export async function ProductDetailView({
                   </NavTabLink>
                 )}
               </NavTabs>
-              {/* #1 Core Focus Above the Fold: JReviews Dual-Rating & 5-Criteria Scoreboard (DESIGN.md v3.0) */}
+            </div>
+
+            {/* Right: Sticky Compact ReHub Sidebar Scorebox & Buy Box Actions */}
+            <div className="flex min-w-0 flex-col gap-[16px] lg:sticky lg:top-[84px] lg:order-3 lg:col-span-3">
               <div
                 className={`rate-scoreboard-dark rate-surface-dark rate-pdv-board${
                   hasCriteriaScores ? '' : ' is-compact'
-                } mb-[24px]`}
+                }`}
               >
-                {/* No eyebrow above the board (DOS/Rate#1946): the
-                    fake-review note is the InfoTip beside the buyer score. */}
                 <div className="rate-pdv-tags">
                   {authenticCount > 0 && (
                     <span className="rate-pdv-tag is-good">
@@ -2313,7 +2346,6 @@ export async function ProductDetailView({
                       {t('filteredSeedingBadge', { count: ignoredCount })}
                     </span>
                   )}
-                  <RadarBadge signal={radarSignal} minSpreadPct={0} />
                 </div>
 
                 {radarNote && (
@@ -2339,84 +2371,65 @@ export async function ProductDetailView({
                   </p>
                 )}
 
-                {hasCriteriaScores ? (
-                  <div className="grid grid-cols-1 items-stretch gap-[16px] md:grid-cols-12">
-                    {/* Dual Score Boxes */}
-                    <div className="flex flex-col gap-[16px] md:col-span-5">
-                      {userScoreBox}
-                      {expertScoreBox}
-                    </div>
+                <div className="flex flex-col gap-[8px]">
+                  {userScoreBox}
+                  {expertScoreBox}
+                </div>
 
-                    {/* 5-Criteria Breakdown Bars */}
-                    <div className="flex flex-col justify-center md:col-span-7">
-                      <div className="rate-pdv-crit h-full">
-                        {criteria.map((crit) => {
-                          const val =
-                            crit.score != null
-                              ? Math.min(5, Math.max(1, Number(crit.score)))
-                              : null;
-                          const pct =
-                            val != null ? Math.round((val / 5) * 100) : 0;
-                          return (
-                            <div key={crit.label} className="rate-pdv-crit-row">
-                              <div className="rate-pdv-crit-head">
-                                <span>{crit.label}</span>
-                                <span
-                                  className={`rate-pdv-crit-value${val == null ? ' is-empty' : ''}`}
-                                >
-                                  <StarRating
-                                    value={val}
-                                    size="sm"
-                                    emptyLabel={t('notAvailableYet')}
-                                  />
-                                </span>
-                              </div>
-                              <div className="rate-pdv-crit-track flex h-[6px] w-full overflow-hidden rounded-[6px]">
-                                <div
-                                  className="h-full"
-                                  role="progressbar"
-                                  aria-label={crit.label}
-                                  style={{
-                                    width: `${pct}%`,
-                                    backgroundColor:
-                                      val == null
-                                        ? 'transparent'
-                                        : val >= 4.5
-                                          ? '#2dba69'
-                                          : val >= 3.8
-                                            ? '#f59e0b'
-                                            : '#f43f5e',
-                                  }}
-                                  aria-valuenow={val ?? undefined}
-                                  aria-valuemin={0}
-                                  aria-valuemax={5}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                {hasCriteriaScores ? (
+                  <div className="rate-pdv-crit mt-[10px]">
+                    {criteria.map((crit) => {
+                      const val =
+                        crit.score != null
+                          ? Math.min(5, Math.max(1, Number(crit.score)))
+                          : null;
+                      const pct = val != null ? Math.round((val / 5) * 100) : 0;
+                      return (
+                        <div key={crit.label} className="rate-pdv-crit-row">
+                          <div className="rate-pdv-crit-head">
+                            <span>{crit.label}</span>
+                            <span
+                              className={`rate-pdv-crit-value${val == null ? ' is-empty' : ''}`}
+                            >
+                              <StarRating
+                                value={val}
+                                size="sm"
+                                emptyLabel={t('notAvailableYet')}
+                              />
+                            </span>
+                          </div>
+                          <div className="rate-pdv-crit-track flex h-[5px] w-full overflow-hidden rounded-[6px]">
+                            <div
+                              className="h-full"
+                              role="progressbar"
+                              aria-label={crit.label}
+                              style={{
+                                width: `${pct}%`,
+                                backgroundColor:
+                                  val == null
+                                    ? 'transparent'
+                                    : val >= 4.5
+                                      ? '#2dba69'
+                                      : val >= 3.8
+                                        ? '#f59e0b'
+                                        : '#f43f5e',
+                              }}
+                              aria-valuenow={val ?? undefined}
+                              aria-valuemin={0}
+                              aria-valuemax={5}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
-                  <>
-                    <div
-                      className={
-                        expertScoreBox
-                          ? 'grid grid-cols-1 items-stretch gap-[16px] sm:grid-cols-2'
-                          : 'rate-pdv-compact-scores'
-                      }
-                    >
-                      <div>{userScoreBox}</div>
-                      {expertScoreBox && <div>{expertScoreBox}</div>}
-                    </div>
-                    <p
-                      className="rate-pdv-crit-empty mt-[16px]! mb-[0px]!"
-                      data-testid="pdv-criteria-empty"
-                    >
-                      {t('critEmpty')}
-                    </p>
-                  </>
+                  <p
+                    className="rate-pdv-crit-empty mt-[10px]! mb-[0px]!"
+                    data-testid="pdv-criteria-empty"
+                  >
+                    {t('critEmpty')}
+                  </p>
                 )}
 
                 {product.expert_review_summary && (
@@ -2430,8 +2443,13 @@ export async function ProductDetailView({
                 )}
 
                 {/* Primary Review & Evaluation Actions */}
-                <div className="rate-pdv-actions">
-                  <Button variant="primary" size="sm" asChild>
+                <div className="rate-pdv-actions flex-col! items-stretch!">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="w-full"
+                    asChild
+                  >
                     <a href="#jreviews-section">
                       {authenticCount > 0
                         ? t('readAndSubmitReviewsBtn', {
@@ -2440,38 +2458,40 @@ export async function ProductDetailView({
                         : t('writeOrReadReviewsBtn')}
                     </a>
                   </Button>
-                  {!isOrganization &&
-                    !isItemGroup &&
-                    heroStats.minPrice > 0 && (
-                      <PriceWatchButton
-                        slug={product.slug}
-                        name={formattedProductName}
-                        brand={product.brand}
-                        categoryPath={categoryBasePath}
-                        thumbnail={productImageUrl(product)}
-                        currentMinPrice={
-                          currentMinPrice > 0
-                            ? currentMinPrice
-                            : heroStats.minPrice
-                        }
-                        currency={effectiveCurrency}
-                        priceUnit={effectivePriceUnit}
-                        size="sm"
-                      />
-                    )}
-                  <CompareQuickToggle
-                    compact
-                    includeWatchlist={false}
-                    className="lg:ml-auto"
-                    item={{
-                      slug: product.slug,
-                      name: formattedProductName,
-                      brand: product.brand,
-                      thumbnail: productImageUrl(product),
-                      min_price: currentMinPrice,
-                      categoryPath: categoryBasePath,
-                    }}
-                  />
+                  <div className="flex w-full flex-wrap items-center gap-[8px]">
+                    {!isOrganization &&
+                      !isItemGroup &&
+                      heroStats.minPrice > 0 && (
+                        <PriceWatchButton
+                          slug={product.slug}
+                          name={formattedProductName}
+                          brand={product.brand}
+                          categoryPath={categoryBasePath}
+                          thumbnail={productImageUrl(product)}
+                          currentMinPrice={
+                            currentMinPrice > 0
+                              ? currentMinPrice
+                              : heroStats.minPrice
+                          }
+                          currency={effectiveCurrency}
+                          priceUnit={effectivePriceUnit}
+                          size="sm"
+                        />
+                      )}
+                    <CompareQuickToggle
+                      compact
+                      includeWatchlist={false}
+                      className="ml-auto"
+                      item={{
+                        slug: product.slug,
+                        name: formattedProductName,
+                        brand: product.brand,
+                        thumbnail: productImageUrl(product),
+                        min_price: currentMinPrice,
+                        categoryPath: categoryBasePath,
+                      }}
+                    />
+                  </div>
                 </div>
 
                 <ProductLeaderboardBadges
@@ -2479,44 +2499,45 @@ export async function ProductDetailView({
                   locale={locale}
                 />
               </div>
-
-              {itemRelations.forward.length > 0 && (
-                <Card className="mb-[24px] px-[24px] pt-[4px] pb-[16px]">
-                  <RelatedItemsFields
-                    forward={itemRelations.forward}
-                    locale={locale}
-                    sourceCategorySlug={categorySlug}
-                  />
-                </Card>
-              )}
-
-              {/* Neutral Market Price Reference Strip (De-commercialized per DESIGN.md v3.0) */}
-              {isItemGroup
-                ? renderSizePanels('strip', (v) =>
-                    renderPriceStrip(variantStripInput(v))
-                  )
-                : renderPriceStrip({
-                    product: withFormattedDisplayName(product, locale, {
-                      categorySlug,
-                    }),
-                    offers,
-                    priceHistory,
-                    radarSignal,
-                    stats: marketStats,
-                    saleState,
-                    saleStateKey,
-                  })}
-
-              {!isNonRetailEntity && (
-                <details className="rate-pdv-devinfo">
-                  <summary>{t('devInfoToggle')}</summary>
-                  <p>
-                    {t('canonicalModelKeyLabel')}{' '}
-                    <code>{product.model_key}</code>
-                  </p>
-                </details>
-              )}
             </div>
+          </div>
+
+          {itemRelations.forward.length > 0 && (
+            <Card className="mb-[24px] px-[24px] pt-[4px] pb-[16px]">
+              <RelatedItemsFields
+                forward={itemRelations.forward}
+                locale={locale}
+                sourceCategorySlug={categorySlug}
+              />
+            </Card>
+          )}
+
+          {/* Neutral Market Price Reference Strip (De-commercialized per DESIGN.md v3.0) */}
+          <div className="mb-[24px]">
+            {isItemGroup
+              ? renderSizePanels('strip', (v) =>
+                  renderPriceStrip(variantStripInput(v))
+                )
+              : renderPriceStrip({
+                  product: withFormattedDisplayName(product, locale, {
+                    categorySlug,
+                  }),
+                  offers,
+                  priceHistory,
+                  radarSignal,
+                  stats: marketStats,
+                  saleState,
+                  saleStateKey,
+                })}
+
+            {!isNonRetailEntity && (
+              <details className="rate-pdv-devinfo mt-[8px]">
+                <summary>{t('devInfoToggle')}</summary>
+                <p>
+                  {t('canonicalModelKeyLabel')} <code>{product.model_key}</code>
+                </p>
+              </details>
+            )}
           </div>
 
           {showPlaceDetails && (

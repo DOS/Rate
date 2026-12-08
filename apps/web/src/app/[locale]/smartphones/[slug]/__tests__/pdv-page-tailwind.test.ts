@@ -805,7 +805,6 @@ async function main() {
         'data-slot="link"',
         'data-testid="pdv-variant-strip"',
         'data-testid="pdv-hero-score"',
-        'min-[992px]:hidden!',
         'data-testid="pdv-jump-nav"',
         'data-testid="pdv-user-score"',
         'data-testid="pdv-expert-score"',
