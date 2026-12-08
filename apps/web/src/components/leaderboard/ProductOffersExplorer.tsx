@@ -1309,15 +1309,21 @@ export default function ProductOffersExplorer({
                       data-label={t('offersColRecordedPrice')}
                       className="overflow-hidden lg:overflow-visible"
                     >
-                      <div className="rate-tabular font-bold">{price}</div>
+                      <div className="rate-tabular whitespace-nowrap font-bold">
+                        {price}
+                      </div>
                       {origPrice && (
-                        <div className="rate-tabular text-fg-secondary line-through">
+                        <div className="rate-tabular whitespace-nowrap text-fg-secondary line-through">
                           {origPrice}
                         </div>
                       )}
                       {discountAnalysis && (
                         <div className="mt-[4px]">
-                          <Badge variant={discountBadgeVariant} asChild>
+                          <Badge
+                            variant={discountBadgeVariant}
+                            className="whitespace-nowrap"
+                            asChild
+                          >
                             <a
                               href="#price-history-section"
                               title={
