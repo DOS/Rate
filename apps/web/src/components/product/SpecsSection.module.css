@@ -1,0 +1,274 @@
+/* Scoped Multi-Vertical Specs & Place Details styles (DOS/Rate#3431).
+   Short class names keep SSR HTML compact within the PDV route budget
+   while keeping style.scss well below its 70 KB ceiling. */
+@layer components {
+  /* Fade-collapse container (Best Buy style, desktop + mobile) */
+  .fw {
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .fc {
+    max-height: 460px;
+    overflow: hidden;
+  }
+
+  .fca {
+    max-height: 172px;
+    overflow: hidden;
+  }
+
+  .fm {
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 84px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      var(--rate-bg-surface) 88%
+    );
+  }
+
+  .fb {
+    display: flex;
+    justify-content: center;
+    margin-top: 12px;
+  }
+
+  @media print {
+    .fc,
+    .fca {
+      max-height: none;
+      overflow: visible;
+    }
+
+    .fm {
+      display: none;
+    }
+  }
+
+  /* Tech / Physical Products: GSMArena-style 3-column single table */
+  .gs {
+    min-width: 0;
+    max-width: 100%;
+    border-top: 1px solid var(--rate-border-subtle);
+    border-bottom: 1px solid var(--rate-border-subtle);
+  }
+
+  .gg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    max-width: 100%;
+    border-bottom: 1px solid var(--rate-border-subtle);
+  }
+
+  .gg:last-child {
+    border-bottom: 0;
+  }
+
+  .gt {
+    margin: 8px 0 4px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--rate-bg-elevated);
+    font-size: 0.75rem;
+    line-height: 1.35;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--rate-ink-primary);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .dl {
+    margin: 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .gr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 8px 2px;
+    border-bottom: 1px solid var(--rate-border-subtle);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .gr:last-child {
+    border-bottom: 0;
+  }
+
+  .gk {
+    margin: 0;
+    color: var(--rate-fg-secondary);
+    font-weight: 600;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .gv {
+    margin: 0;
+    color: var(--rate-fg-primary);
+    font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  @media (min-width: 768px) {
+    .gg {
+      grid-template-columns: 150px minmax(0, 1fr);
+    }
+
+    .gt {
+      margin: 0;
+      padding: 10px 12px 10px 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .gr {
+      grid-template-columns: 180px minmax(0, 1fr);
+      gap: 12px;
+      padding: 8px 10px;
+    }
+  }
+
+  /* Places & Services: Yelp-style Location & Hours + Yes/No Amenities */
+  .plg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  @media (min-width: 768px) {
+    .plg {
+      grid-template-columns: minmax(0, 290px) minmax(0, 1fr);
+      gap: 20px;
+    }
+  }
+
+  .plcol {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .mc {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 116px;
+    margin-bottom: 10px;
+    overflow: hidden;
+    border-radius: 10px;
+    border: 1px solid var(--rate-border-subtle);
+    background: linear-gradient(135deg, #e2e8f0 0%, #cbd5e1 100%);
+  }
+
+  :global(:root[data-bs-theme='dark']) .mc {
+    background: linear-gradient(135deg, #1b2430 0%, #141b24 100%);
+  }
+
+  .ht {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  .ht td {
+    padding: 4px 6px;
+    vertical-align: middle;
+  }
+
+  .htd {
+    min-width: 88px;
+    width: 88px;
+    white-space: nowrap;
+    font-weight: 700;
+    color: var(--rate-fg-secondary);
+    padding-left: 0;
+  }
+
+  .htv {
+    color: var(--rate-fg-primary);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .htc {
+    color: var(--rate-ink-danger);
+    font-weight: 600;
+  }
+
+  .amsec {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--rate-border-subtle);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .amg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px 24px;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  @media (min-width: 640px) {
+    .amg {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .ami {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--rate-fg-primary);
+  }
+
+  .amino {
+    color: var(--rate-fg-secondary);
+  }
+
+  .amy {
+    flex-shrink: 0;
+    width: 16px;
+    text-align: center;
+    font-weight: 800;
+    color: var(--rate-ink-success);
+  }
+
+  .amn {
+    flex-shrink: 0;
+    width: 16px;
+    text-align: center;
+    font-weight: 700;
+    color: var(--rate-fg-secondary);
+  }
+
+  .aml {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}

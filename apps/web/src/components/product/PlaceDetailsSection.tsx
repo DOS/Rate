@@ -15,12 +15,26 @@ import { formatScoreFixed } from '@/lib/rating-display';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import {
   extractPlaceDisplayFacts,
   formatPlaceLocationBadge,
   type PlaceBranchSibling,
   type PlaceDetail,
 } from '@/lib/place-details';
+import styles from './SpecsSection.module.css';
+
+export interface PlaceAmenityItem {
+  readonly key: string;
+  readonly label: string;
+  readonly available: boolean;
+}
+
+export interface SafePlaceOpeningHoursRow {
+  readonly day: string;
+  readonly hours: string;
+  readonly isClosed: boolean;
+}
 
 export interface PlaceDetailsSectionProps {
   readonly locale: string;
@@ -29,6 +43,7 @@ export interface PlaceDetailsSectionProps {
   readonly branches: readonly PlaceBranchSibling[];
   readonly fallbackPriceMin?: number | null;
   readonly fallbackPriceMax?: number | null;
+  readonly amenities?: readonly PlaceAmenityItem[];
 }
 
 export interface SafePlacePhone {
@@ -78,11 +93,23 @@ const PLACE_DETAIL_FALLBACK_COPY: Readonly<Record<string, string>> = {
   starRatingBadge: '{stars} stars',
   referencePriceLabel: 'Reference price',
   openingHoursLabel: 'Opening hours',
+  dailyLabel: 'Daily',
   addressLabel: 'Address',
-  viewOnMap: 'View on map',
+  viewOnMap: 'Directions ↗',
   websiteLabel: 'Website',
   otherBranchesHeading: 'Other branches',
+  amenitiesHeading: 'Amenities & attributes',
+  amenitiesShowAll: 'Show all {count} amenities',
+  amenitiesShowLess: 'Show fewer amenities',
+  amenityAvailable: 'Yes',
+  amenityUnavailable: 'No',
 };
+
+const MAX_PLACE_AMENITIES = 100;
+const HOURS_CLOSED_RE = /^(?:closed|đóng cửa|zavřeno|off)$/i;
+const HOURS_DAY_COLON_RE = /^([^:]{2,28}):\s+(.+)$/;
+const HOURS_OSM_DAY_RE =
+  /^((?:Mo|Tu|We|Th|Fr|Sa|Su|Mon|Tue|Wed|Thu|Fri|Sat|Sun|T[2-7]|CN|Thứ\s*[2-7]|Chủ\s*nhật|Daily|Hàng\s*ngày|Po|Út|St|Čt|Pá|So|Ne)(?:\s*[-,]\s*(?:Mo|Tu|We|Th|Fr|Sa|Su|Mon|Tue|Wed|Thu|Fri|Sat|Sun|T[2-7]|CN|Thứ\s*[2-7]|Chủ\s*nhật|Po|Út|St|Čt|Pá|So|Ne))*)\s+(.+)$/i;
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -470,6 +497,98 @@ export function sanitizePlaceBranches(
   return out;
 }
 
+export function sanitizePlaceAmenities(
+  rawAmenities: unknown
+): readonly PlaceAmenityItem[] {
+  if (!safeIsArray(rawAmenities)) return [];
+  let length = 0;
+  try {
+    const rawLen = rawAmenities.length;
+    length =
+      typeof rawLen === 'number' && Number.isSafeInteger(rawLen) && rawLen >= 0
+        ? rawLen
+        : 0;
+  } catch {
+    return [];
+  }
+  if (length === 0) return [];
+
+  let keys: string[];
+  try {
+    keys = Object.keys(rawAmenities);
+  } catch {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const out: PlaceAmenityItem[] = [];
+  for (let i = 0; i < keys.length && out.length < MAX_PLACE_AMENITIES; i += 1) {
+    const idxKey = keys[i]!;
+    if (!isArrayIndexKey(idxKey, length)) continue;
+    let candidate: unknown;
+    try {
+      if (!Object.hasOwn(rawAmenities, idxKey)) continue;
+      candidate = rawAmenities[Number(idxKey)];
+    } catch {
+      continue;
+    }
+    if (!isPlainRecord(candidate)) continue;
+    const key = sanitizePlaceSectionText(safeGetOwn(candidate, 'key'), 80);
+    const label = sanitizePlaceSectionText(safeGetOwn(candidate, 'label'), 120);
+    const available = safeGetOwn(candidate, 'available');
+    if (!key || !label || typeof available !== 'boolean' || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push({ key, label, available });
+  }
+  return out;
+}
+
+export function parsePlaceOpeningHoursRows(
+  rawHours: string | null,
+  dailyLabel: string
+): readonly SafePlaceOpeningHoursRow[] {
+  if (!rawHours) return [];
+  const parts = rawHours
+    .split(/[;|\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return [];
+
+  const rows: SafePlaceOpeningHoursRow[] = [];
+  for (const part of parts.slice(0, 14)) {
+    const osmMatch = HOURS_OSM_DAY_RE.exec(part);
+    if (osmMatch) {
+      const day = osmMatch[1]!.trim();
+      const hours = osmMatch[2]!.trim();
+      rows.push({
+        day,
+        hours,
+        isClosed: HOURS_CLOSED_RE.test(hours),
+      });
+      continue;
+    }
+    const colonMatch = HOURS_DAY_COLON_RE.exec(part);
+    if (colonMatch && !/^\d{1,2}$/.test(colonMatch[1]!.trim())) {
+      const day = colonMatch[1]!.trim();
+      const hours = colonMatch[2]!.trim();
+      rows.push({
+        day,
+        hours,
+        isClosed: HOURS_CLOSED_RE.test(hours),
+      });
+      continue;
+    }
+    rows.push({
+      day: dailyLabel,
+      hours: part,
+      isClosed: HOURS_CLOSED_RE.test(part),
+    });
+  }
+  return rows;
+}
+
 function createSafePlaceTranslator(
   rawT:
     ((key: string, values?: Record<string, string | number>) => string) | null
@@ -487,8 +606,13 @@ function createSafePlaceTranslator(
     let fallback = Object.hasOwn(PLACE_DETAIL_FALLBACK_COPY, key)
       ? PLACE_DETAIL_FALLBACK_COPY[key]!
       : key;
-    if (values && Object.hasOwn(values, 'stars')) {
-      fallback = fallback.replace('{stars}', String(values.stars));
+    if (values) {
+      if (Object.hasOwn(values, 'stars')) {
+        fallback = fallback.replace('{stars}', String(values.stars));
+      }
+      if (Object.hasOwn(values, 'count')) {
+        fallback = fallback.replace('{count}', String(values.count));
+      }
     }
     return fallback;
   };
@@ -501,6 +625,7 @@ export default async function PlaceDetailsSection({
   branches,
   fallbackPriceMin,
   fallbackPriceMax,
+  amenities,
 }: PlaceDetailsSectionProps) {
   const safeLocale = sanitizePlaceLocale(locale);
   const safeCategorySlug = sanitizePlaceCategorySlug(categorySlug);
@@ -520,6 +645,7 @@ export default async function PlaceDetailsSection({
   const t = createSafePlaceTranslator(rawT);
 
   const safeBranches = sanitizePlaceBranches(branches, safeLocale);
+  const safeAmenities = sanitizePlaceAmenities(amenities);
 
   let rawFacts: ReturnType<typeof extractPlaceDisplayFacts> | null = null;
   try {
@@ -564,17 +690,25 @@ export default async function PlaceDetailsSection({
     ? sanitizePlaceSectionText(rawFacts?.safeWebsiteHost, 200)
     : null;
 
+  const hoursRows = parsePlaceOpeningHoursRows(
+    cleanOpeningHours,
+    t('dailyLabel')
+  );
+  const hasLocationColumn = Boolean(
+    cleanAddress || coords || safePhone || safeWebsite
+  );
+  const hasHoursOrPriceColumn = Boolean(
+    hoursRows.length > 0 || formattedPriceRange
+  );
+
   const hasPlaceFacts = Boolean(
     locationBadge ||
-    cleanAddress ||
+    hasLocationColumn ||
+    hasHoursOrPriceColumn ||
     cleanCuisine ||
-    cleanOpeningHours ||
-    safePhone ||
-    safeWebsite ||
-    coords ||
     safeTier ||
     safeStarRating !== null ||
-    formattedPriceRange ||
+    safeAmenities.length > 0 ||
     safeBranches.length > 0
   );
 
@@ -635,110 +769,219 @@ export default async function PlaceDetailsSection({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
-            {formattedPriceRange && (
-              <div>
-                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                  <div className="mb-[4px] text-[13px] text-fg-secondary">
-                    {t('referencePriceLabel')}
-                  </div>
-                  <div
-                    className="rate-tabular text-[15px] font-bold text-ink-primary"
-                    data-testid="place-price-range"
-                  >
-                    {formattedPriceRange}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {cleanOpeningHours && (
-              <div>
-                <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                  <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
-                    <BsClock className="shrink-0" aria-hidden="true" />
-                    <span>{t('openingHoursLabel')}</span>
-                  </div>
-                  <div
-                    className="text-[15px] font-medium text-fg-primary"
-                    data-testid="place-hours"
-                  >
-                    {cleanOpeningHours}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {(cleanAddress || coords) && (
-              <div className="md:col-span-2">
-                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                  <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
-                    <BsGeoAlt className="shrink-0" aria-hidden="true" />
-                    <span>{t('addressLabel')}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-[10px]">
-                    {cleanAddress ? (
-                      <span
-                        className="min-w-0 break-words text-[15px] font-medium text-fg-primary"
-                        data-testid="place-address"
+          {(hasLocationColumn || hasHoursOrPriceColumn) && (
+            <div
+              className={styles.plg}
+              data-testid="place-location-hours-block"
+            >
+              {hasLocationColumn && (
+                <div className={styles.plcol}>
+                  {(cleanAddress || coords) && (
+                    <div className={styles.mc} aria-hidden="true">
+                      <svg
+                        viewBox="0 0 290 116"
+                        width="100%"
+                        height="116"
+                        aria-hidden="true"
                       >
-                        {cleanAddress}
-                      </span>
-                    ) : (
-                      <span className="rate-tabular text-[13px] text-fg-secondary">
-                        {coords ? `${coords.latText}, ${coords.lngText}` : ''}
-                      </span>
-                    )}
-                    {coords && (
-                      <Button variant="outline-primary" size="sm" wrap asChild>
-                        <a
-                          href={coords.mapUrl}
-                          target="_blank"
-                          rel="noopener noreferrer nofollow ugc"
-                          data-testid="place-map-link"
+                        <rect width="290" height="116" fill="transparent" />
+                        <path
+                          d="M0 32 L290 50 M0 82 L290 66 M68 0 L52 116 M162 0 L180 116 M244 0 L232 116"
+                          stroke="rgba(148,163,184,0.28)"
+                          strokeWidth="5"
+                        />
+                        <path
+                          d="M18 106 L278 16"
+                          stroke="rgba(255,46,41,0.28)"
+                          strokeWidth="2.5"
+                          strokeDasharray="4 4"
+                        />
+                        <circle
+                          cx="145"
+                          cy="54"
+                          r="16"
+                          fill="rgba(255,46,41,0.18)"
+                        />
+                        <path
+                          d="M145 36 C137 36 131 42 131 50 C131 60 145 73 145 73 C145 73 159 60 159 50 C159 42 153 36 145 36 Z"
+                          fill="#ff2e29"
+                        />
+                        <circle cx="145" cy="50" r="5" fill="#ffffff" />
+                      </svg>
+                    </div>
+                  )}
+
+                  {cleanAddress ? (
+                    <div
+                      className="mb-[8px] min-w-0 break-words text-[14px] leading-[1.45] font-semibold text-fg-primary"
+                      data-testid="place-address"
+                    >
+                      {cleanAddress}
+                    </div>
+                  ) : coords ? (
+                    <div className="rate-tabular mb-[8px] text-[13px] text-fg-secondary">
+                      {coords.latText}, {coords.lngText}
+                    </div>
+                  ) : null}
+
+                  {(coords || safePhone || safeWebsite) && (
+                    <div className="flex flex-wrap items-center gap-[8px]">
+                      {coords && (
+                        <Button
+                          variant="outline-primary"
+                          size="sm"
+                          wrap
+                          className="min-h-[32px]"
+                          asChild
                         >
-                          <BsMap aria-hidden="true" />
-                          <span>{t('viewOnMap')}</span>
-                        </a>
-                      </Button>
-                    )}
-                  </div>
+                          <a
+                            href={coords.mapUrl}
+                            target="_blank"
+                            rel="noopener noreferrer nofollow ugc"
+                            data-testid="place-map-link"
+                          >
+                            <BsMap aria-hidden="true" />
+                            <span>{t('viewOnMap')}</span>
+                          </a>
+                        </Button>
+                      )}
+                      {safePhone && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          wrap
+                          className="min-h-[32px]"
+                          asChild
+                        >
+                          <a
+                            href={safePhone.href}
+                            data-testid="place-phone-link"
+                          >
+                            <BsTelephone aria-hidden="true" />
+                            <span className="rate-tabular">
+                              {safePhone.display}
+                            </span>
+                          </a>
+                        </Button>
+                      )}
+                      {safeWebsite && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          wrap
+                          className="min-h-[32px]"
+                          asChild
+                        >
+                          <a
+                            href={safeWebsite}
+                            target="_blank"
+                            rel="noopener noreferrer nofollow ugc"
+                            data-testid="place-website-link"
+                          >
+                            <BsGlobe aria-hidden="true" />
+                            <span className="break-all">
+                              {safeWebsiteHost ?? t('websiteLabel')}
+                            </span>
+                          </a>
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
+              )}
 
-            {(safePhone || safeWebsite) && (
-              <div className="md:col-span-2">
-                <div className="flex flex-wrap items-center gap-[12px] pt-[4px]">
-                  {safePhone && (
-                    <Button variant="outline" size="sm" wrap asChild>
-                      <a href={safePhone.href} data-testid="place-phone-link">
-                        <BsTelephone aria-hidden="true" />
-                        <span className="rate-tabular">
-                          {safePhone.display}
-                        </span>
-                      </a>
-                    </Button>
+              {hasHoursOrPriceColumn && (
+                <div className={styles.plcol}>
+                  {hoursRows.length > 0 && (
+                    <div className={formattedPriceRange ? 'mb-[12px]' : ''}>
+                      <div className="mb-[6px] flex items-center gap-[6px] text-[13px] font-bold text-fg-primary">
+                        <BsClock
+                          className="shrink-0 text-fg-secondary"
+                          aria-hidden="true"
+                        />
+                        <span>{t('openingHoursLabel')}</span>
+                      </div>
+                      <table className={styles.ht} data-testid="place-hours">
+                        <tbody>
+                          {hoursRows.map((entry, idx) => (
+                            <tr key={`${entry.day}-${idx}`}>
+                              <td className={styles.htd}>{entry.day}</td>
+                              <td
+                                className={
+                                  entry.isClosed
+                                    ? `${styles.htv} ${styles.htc}`
+                                    : styles.htv
+                                }
+                              >
+                                {entry.hours}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
-                  {safeWebsite && (
-                    <Button variant="outline" size="sm" wrap asChild>
-                      <a
-                        href={safeWebsite}
-                        target="_blank"
-                        rel="noopener noreferrer nofollow ugc"
-                        data-testid="place-website-link"
+
+                  {formattedPriceRange && (
+                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px]">
+                      <div className="mb-[4px] text-[13px] text-fg-secondary">
+                        {t('referencePriceLabel')}
+                      </div>
+                      <div
+                        className="rate-tabular text-[15px] font-bold text-ink-primary"
+                        data-testid="place-price-range"
                       >
-                        <BsGlobe aria-hidden="true" />
-                        <span className="break-all">
-                          {safeWebsiteHost ?? t('websiteLabel')}
-                        </span>
-                      </a>
-                    </Button>
+                        {formattedPriceRange}
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
+
+          {safeAmenities.length > 0 && (
+            <div className={styles.amsec} data-testid="place-amenities-section">
+              <h3 className="mt-[0px]! mb-[10px]! text-[14px]! leading-[1.4]! font-bold! text-fg-primary!">
+                {t('amenitiesHeading')}
+              </h3>
+              <PhoneCollapsible
+                mode="fade"
+                fadeSize="compact"
+                collapsible={safeAmenities.length > 6}
+                showMoreLabel={t('amenitiesShowAll', {
+                  count: safeAmenities.length,
+                })}
+                showLessLabel={t('amenitiesShowLess')}
+              >
+                <div className={styles.amg}>
+                  {safeAmenities.map((item) => (
+                    <div
+                      key={item.key}
+                      className={
+                        item.available
+                          ? styles.ami
+                          : `${styles.ami} ${styles.amino}`
+                      }
+                      data-amenity-available={item.available ? 'true' : 'false'}
+                    >
+                      <span
+                        className={item.available ? styles.amy : styles.amn}
+                        aria-label={
+                          item.available
+                            ? t('amenityAvailable')
+                            : t('amenityUnavailable')
+                        }
+                      >
+                        {item.available ? '✓' : '✕'}
+                      </span>
+                      <span className={styles.aml}>{item.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </PhoneCollapsible>
+            </div>
+          )}
 
           {safeBranches.length > 0 && (
             <div

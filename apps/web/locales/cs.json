@@ -3469,10 +3469,16 @@
     "heading": "Informace o místě",
     "referencePriceLabel": "Orientační cena",
     "openingHoursLabel": "Otevírací doba",
+    "dailyLabel": "Denně",
     "addressLabel": "Adresa",
-    "viewOnMap": "Zobrazit na mapě",
+    "viewOnMap": "Trasa ↗",
     "websiteLabel": "Web",
     "starRatingBadge": "{stars}★",
-    "otherBranchesHeading": "Další pobočky řetězce"
+    "otherBranchesHeading": "Další pobočky řetězce",
+    "amenitiesHeading": "Vybavení a vlastnosti",
+    "amenitiesShowAll": "Zobrazit všech {count} položek",
+    "amenitiesShowLess": "Zobrazit méně",
+    "amenityAvailable": "Ano",
+    "amenityUnavailable": "Ne"
   }
 }

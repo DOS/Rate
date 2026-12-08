@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BsChevronDown } from 'react-icons/bs';
 import { Button } from '@/components/ui/button';
+import styles from './SpecsSection.module.css';
 
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -27,29 +28,39 @@ export function sanitizeOpenOnHash(value: unknown): string | undefined {
   return value;
 }
 
-// A long list that stays whole from tablets up; on phones only its first three
-// children show until the reader expands it (DOS/Rate#621). The hidden part
-// stays in the HTML for search engines, but browser find-in-page skips it
-// until it is expanded.
+// A long list that stays whole from tablets up in `mode="phone"` (default);
+// on phones only its first three children show until expanded (DOS/Rate#621).
+// In `mode="fade"` (DOS/Rate#3431), it collapses on BOTH desktop and mobile with
+// a smooth bottom fade mask and an always-visible centered toggle button.
+// In both modes, all children stay in the SSR HTML for search engines.
 export default function PhoneCollapsible({
-  className,
+  className = '',
   showMoreLabel,
   showLessLabel,
   openOnHash,
   collapsible = true,
+  mode = 'phone',
+  fadeSize = 'default',
   children,
 }: {
-  className: string;
+  className?: string;
   showMoreLabel: string;
   showLessLabel: string;
   /** Expand when the page is opened or navigated to this hash, e.g. "#specs". */
   openOnHash?: string;
   /**
-   * False when there is nothing past the first three children: the list then
+   * False when there is nothing past the collapse threshold: the list then
    * shows whole, with no toggle (DOS/Rate#1186).
    */
   collapsible?: boolean;
-  children: ReactNode;
+  /**
+   * `'phone'` (default): collapses on viewports < 768px only.
+   * `'fade'`: collapses on both desktop and mobile with a bottom fade mask.
+   */
+  mode?: 'phone' | 'fade';
+  /** Collapsed height preset in `mode="fade"` (`'default'` = 460px, `'compact'` = 172px). */
+  fadeSize?: 'default' | 'compact';
+  children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -117,6 +128,53 @@ export default function PhoneCollapsible({
       }
     }
   };
+
+  if (mode === 'fade') {
+    const wrapClass = safeClassName
+      ? `${styles.fw} ${safeClassName}`
+      : styles.fw;
+    const collapsedHeightClass =
+      fadeSize === 'compact' ? styles.fca : styles.fc;
+
+    if (!collapsible) {
+      return (
+        <div className={wrapClass} data-collapsible-mode="fade">
+          {children}
+        </div>
+      );
+    }
+
+    return (
+      <>
+        <div
+          id={id}
+          data-collapsible-mode="fade"
+          className={`${wrapClass}${open ? '' : ` ${collapsedHeightClass} is-collapsed`}`}
+        >
+          {children}
+          {!open && <div className={styles.fm} aria-hidden="true" />}
+        </div>
+        <div className={styles.fb}>
+          <Button
+            ref={buttonRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-[36px] print:hidden"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={toggle}
+          >
+            {open ? safeShowLessLabel : safeShowMoreLabel}
+            <BsChevronDown
+              aria-hidden="true"
+              style={{ transform: open ? 'rotate(180deg)' : undefined }}
+            />
+          </Button>
+        </div>
+      </>
+    );
+  }
 
   const baseClass = safeClassName
     ? `${safeClassName} rate-phone-collapsible`

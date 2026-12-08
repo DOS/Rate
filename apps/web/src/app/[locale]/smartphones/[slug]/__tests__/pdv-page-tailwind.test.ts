@@ -816,6 +816,7 @@ async function main() {
         'data-testid="pdv-sidebar-sellers"',
         'data-testid="pdv-sidebar-related"',
         'id="specs-section"',
+        'data-testid="specs-gsm-table"',
         'id="pdv-price-history"',
         'id="offers-table"',
         'data-testid="same-category-value-alternatives"',
