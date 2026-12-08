@@ -25,6 +25,18 @@ import { Card, CardContent } from '@/components/ui/card';
 import { formatNumber, toFormatLocale } from '@/lib/locale-format';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
+  forEachOwnArrayEntry,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
+import {
   formatPlaceLocationDisplay,
   formatPlaceReferencePriceRange,
   formatVietnamDistrictLabel,
@@ -46,6 +58,21 @@ import {
   type ChainBranchesUrlState,
 } from '@/lib/chain-branches-url';
 
+const MAX_CHAIN_BRANCHES_RESPONSE_BYTES = 1_048_576;
+const MAX_BRANCH_ROWS = 200;
+const MAX_PROVINCE_FACETS = 200;
+const MAX_DISTRICT_FACETS = 1_000;
+const MAX_SLUG_LEN = 200;
+const MAX_CODE_LEN = 128;
+const MAX_TEXT_LEN = 240;
+const MAX_ADDRESS_LEN = 320;
+const MAX_URL_LEN = 2_048;
+const MAX_PAGE_SIZE = 200;
+const MAX_OFFSET = 1_000_000;
+const MAX_COUNT = 10_000_000;
+const UNSAFE_SLUG_CHARS_RE = /[/?#\\]/;
+const JSON_CONTENT_TYPE_RE = /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i;
+
 export type ChainBranchWithDisplayName = ChainBranchSummary & {
   readonly display_name?: string | null;
 };
@@ -64,21 +91,308 @@ export interface ChainBranchesSectionProps {
   readonly locale?: string;
 }
 
+const EMPTY_CHAIN_BRANCHES_PAYLOAD: ChainBranchesPayloadWithDisplayName = {
+  total: 0,
+  filtered_total: 0,
+  limit: DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+  offset: 0,
+  provinces: [],
+  districts: [],
+  branches: [],
+};
+
+export function sanitizeChainSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_SLUG_LEN ||
+    trimmed === '.' ||
+    trimmed.includes('..') ||
+    UNSAFE_SLUG_CHARS_RE.test(trimmed) ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizeLocationCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_CODE_LEN ||
+    trimmed === '.' ||
+    trimmed.includes('..') ||
+    UNSAFE_SLUG_CHARS_RE.test(trimmed) ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizePositiveInt(
+  raw: unknown,
+  fallback: number,
+  max = MAX_PAGE_SIZE
+): number {
+  const parsed = parseSafeDecimalNumber(raw);
+  if (parsed === null || parsed < 1) return fallback;
+  return normalizeZero(Math.min(max, Math.floor(parsed)));
+}
+
+export function sanitizeNonNegativeInt(
+  raw: unknown,
+  fallback = 0,
+  max = MAX_OFFSET
+): number {
+  const parsed = parseSafeDecimalNumber(raw);
+  if (parsed === null || parsed < 0) return fallback;
+  return normalizeZero(Math.min(max, Math.floor(parsed)));
+}
+
+function sanitizeSafeThumbnailUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LEN) return null;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function sanitizeChainBranchSummary(
+  raw: unknown
+): ChainBranchWithDisplayName | null {
+  if (!isPlainRecord(raw)) return null;
+  const slug = sanitizeChainSlug(readSafeOwnProp(raw, 'slug'));
+  if (!slug) return null;
+
+  const displayName = sanitizeInlineText(
+    readSafeOwnProp(raw, 'display_name'),
+    MAX_TEXT_LEN,
+    true
+  );
+  const name =
+    sanitizeInlineText(readSafeOwnProp(raw, 'name'), MAX_TEXT_LEN, true) ||
+    displayName;
+  if (!name) return null;
+
+  const itemId =
+    sanitizeInlineText(readSafeOwnProp(raw, 'item_id'), 128) || slug;
+  const rawCat = readSafeOwnProp(raw, 'category_slug');
+  const cleanCat =
+    typeof rawCat === 'string' &&
+    !HAS_CONTROL_CHAR_RE.test(rawCat) &&
+    !HAS_LONE_SURROGATE_RE.test(rawCat)
+      ? rawCat.trim().toLowerCase()
+      : '';
+  const categorySlug =
+    cleanCat && isCanonicalCategorySlug(cleanCat) ? cleanCat : null;
+
+  const address =
+    sanitizeInlineText(
+      readSafeOwnProp(raw, 'address'),
+      MAX_ADDRESS_LEN,
+      true
+    ) || null;
+  const priceTier =
+    sanitizeInlineText(readSafeOwnProp(raw, 'price_tier'), 64, true) || null;
+  const priceUnit =
+    sanitizeInlineText(readSafeOwnProp(raw, 'price_unit'), 32, true) || null;
+  const openingHours =
+    sanitizeInlineText(readSafeOwnProp(raw, 'opening_hours'), 128, true) ||
+    null;
+  const phone =
+    sanitizeInlineText(readSafeOwnProp(raw, 'phone'), 64, true) || null;
+
+  return {
+    item_id: itemId,
+    slug,
+    name,
+    display_name: displayName || null,
+    category_slug: categorySlug,
+    thumbnail_url: sanitizeSafeThumbnailUrl(
+      readSafeOwnProp(raw, 'thumbnail_url')
+    ),
+    rating_score: parseSafeDecimalNumber(readSafeOwnProp(raw, 'rating_score')),
+    user_rating_weighted: parseSafeDecimalNumber(
+      readSafeOwnProp(raw, 'user_rating_weighted')
+    ),
+    authentic_review_count: sanitizeNonNegativeInt(
+      readSafeOwnProp(raw, 'authentic_review_count'),
+      0,
+      MAX_COUNT
+    ),
+    expert_rating: parseSafeDecimalNumber(
+      readSafeOwnProp(raw, 'expert_rating')
+    ),
+    expert_source_count: sanitizeNonNegativeInt(
+      readSafeOwnProp(raw, 'expert_source_count'),
+      0,
+      MAX_COUNT
+    ),
+    address,
+    province_code: sanitizeLocationCode(readSafeOwnProp(raw, 'province_code')),
+    district_code: sanitizeLocationCode(readSafeOwnProp(raw, 'district_code')),
+    price_min: parseSafeDecimalNumber(readSafeOwnProp(raw, 'price_min')),
+    price_max: parseSafeDecimalNumber(readSafeOwnProp(raw, 'price_max')),
+    price_tier: priceTier,
+    price_unit: priceUnit,
+    opening_hours: openingHours,
+    phone,
+    star_rating: parseSafeDecimalNumber(readSafeOwnProp(raw, 'star_rating')),
+  };
+}
+
+export function sanitizeChainBranchesPayload(
+  raw: unknown
+): ChainBranchesPayloadWithDisplayName | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawBranches = readSafeOwnProp(raw, 'branches');
+  if (!safeIsArray(rawBranches)) return null;
+
+  const branches: ChainBranchWithDisplayName[] = [];
+  forEachOwnArrayEntry(rawBranches, MAX_BRANCH_ROWS, (entry) => {
+    const clean = sanitizeChainBranchSummary(entry);
+    if (clean) branches.push(clean);
+  });
+
+  const provinces: Array<{ code: string; count: number }> = [];
+  const seenProvinces = new Set<string>();
+  forEachOwnArrayEntry(
+    readSafeOwnProp(raw, 'provinces'),
+    MAX_PROVINCE_FACETS,
+    (entry) => {
+      if (!isPlainRecord(entry)) return;
+      const code = sanitizeLocationCode(readSafeOwnProp(entry, 'code'));
+      if (!code || seenProvinces.has(code)) return;
+      seenProvinces.add(code);
+      const count = sanitizeNonNegativeInt(
+        readSafeOwnProp(entry, 'count'),
+        0,
+        MAX_COUNT
+      );
+      provinces.push({ code, count });
+    }
+  );
+
+  const districts: LocationDistrictFacet[] = [];
+  const seenDistricts = new Set<string>();
+  forEachOwnArrayEntry(
+    readSafeOwnProp(raw, 'districts'),
+    MAX_DISTRICT_FACETS,
+    (entry) => {
+      if (!isPlainRecord(entry)) return;
+      const code = sanitizeLocationCode(readSafeOwnProp(entry, 'code'));
+      const provinceCode = sanitizeLocationCode(
+        readSafeOwnProp(entry, 'province_code')
+      );
+      if (!code || !provinceCode) return;
+      const key = `${provinceCode}:${code}`;
+      if (seenDistricts.has(key)) return;
+      seenDistricts.add(key);
+      const count = sanitizeNonNegativeInt(
+        readSafeOwnProp(entry, 'count'),
+        0,
+        MAX_COUNT
+      );
+      districts.push({ code, province_code: provinceCode, count });
+    }
+  );
+
+  const limit = sanitizePositiveInt(
+    readSafeOwnProp(raw, 'limit'),
+    DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+    MAX_PAGE_SIZE
+  );
+  const offset = sanitizeNonNegativeInt(
+    readSafeOwnProp(raw, 'offset'),
+    0,
+    MAX_OFFSET
+  );
+  const total = sanitizeNonNegativeInt(
+    readSafeOwnProp(raw, 'total'),
+    branches.length,
+    MAX_COUNT
+  );
+  const filteredTotal = sanitizeNonNegativeInt(
+    readSafeOwnProp(raw, 'filtered_total'),
+    branches.length,
+    MAX_COUNT
+  );
+
+  return {
+    total,
+    filtered_total: filteredTotal,
+    limit,
+    offset,
+    provinces,
+    districts,
+    branches,
+  };
+}
+
 export function resolveChainBranchDisplayName(branch: {
   readonly name: string;
   readonly display_name?: string | null;
 }): string {
-  const trimmed =
-    typeof branch.display_name === 'string' ? branch.display_name.trim() : '';
-  return trimmed || branch.name;
+  if (!isPlainRecord(branch)) return '';
+  const displayName = sanitizeInlineText(
+    readSafeOwnProp(branch, 'display_name'),
+    MAX_TEXT_LEN,
+    true
+  );
+  if (displayName) return displayName;
+  return sanitizeInlineText(
+    readSafeOwnProp(branch, 'name'),
+    MAX_TEXT_LEN,
+    true
+  );
 }
 
 export function filterDistrictsForProvince(
   districts: readonly LocationDistrictFacet[],
   provinceCode: string | null
 ): LocationDistrictFacet[] {
-  if (!provinceCode || !Array.isArray(districts)) return [];
-  return districts.filter((d) => d.province_code === provinceCode);
+  const cleanProvince = sanitizeLocationCode(provinceCode);
+  if (!cleanProvince) return [];
+  const result: LocationDistrictFacet[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(districts, MAX_DISTRICT_FACETS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const prov = sanitizeLocationCode(readSafeOwnProp(entry, 'province_code'));
+    if (prov !== cleanProvince) return;
+    const code = sanitizeLocationCode(readSafeOwnProp(entry, 'code'));
+    if (!code || seen.has(code)) return;
+    seen.add(code);
+    const count = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'count'),
+      0,
+      MAX_COUNT
+    );
+    result.push({ code, province_code: prov, count });
+  });
+  return result;
 }
 
 export function buildChainBranchesApiPath(
@@ -92,31 +406,70 @@ export function buildChainBranchesApiPath(
     readonly locale?: string | null;
   }
 ): string {
+  const cleanSlug = sanitizeChainSlug(chainSlug);
+  if (!cleanSlug) return '';
+  const cleanProvince = isPlainRecord(options)
+    ? sanitizeLocationCode(readSafeOwnProp(options, 'provinceCode'))
+    : null;
+  const cleanDistrict =
+    cleanProvince && isPlainRecord(options)
+      ? sanitizeLocationCode(readSafeOwnProp(options, 'districtCode'))
+      : null;
+  const rawSort = isPlainRecord(options)
+    ? readSafeOwnProp(options, 'sort')
+    : undefined;
+  const cleanSort = sanitizeChainBranchSort(
+    typeof rawSort === 'string' ? rawSort : null
+  );
+  const cleanLimit = sanitizePositiveInt(
+    isPlainRecord(options) ? readSafeOwnProp(options, 'limit') : undefined,
+    DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+    MAX_PAGE_SIZE
+  );
+  const cleanOffset = sanitizeNonNegativeInt(
+    isPlainRecord(options) ? readSafeOwnProp(options, 'offset') : undefined,
+    0,
+    MAX_OFFSET
+  );
+  const rawLocale = isPlainRecord(options)
+    ? readSafeOwnProp(options, 'locale')
+    : undefined;
+  const cleanLocale =
+    typeof rawLocale === 'string' ? sanitizeInlineText(rawLocale, 32) : '';
+
   const params = new URLSearchParams();
-  if (options.provinceCode) {
-    params.set('province', options.provinceCode);
-    if (options.districtCode) {
-      params.set('district', options.districtCode);
+  if (cleanProvince) {
+    params.set('province', cleanProvince);
+    if (cleanDistrict) {
+      params.set('district', cleanDistrict);
     }
   }
-  params.set('sort', options.sort);
-  params.set('limit', String(options.limit));
-  params.set('offset', String(options.offset));
-  if (options.locale != null && String(options.locale).trim() !== '') {
-    params.set('locale', toFormatLocale(options.locale));
+  params.set('sort', cleanSort);
+  params.set('limit', String(cleanLimit));
+  params.set('offset', String(cleanOffset));
+  if (cleanLocale) {
+    params.set('locale', toFormatLocale(cleanLocale));
   }
-  return `/api/v1/rate/chains/${encodeURIComponent(chainSlug)}/branches?${params.toString()}`;
+  return `/api/v1/rate/chains/${encodeURIComponent(cleanSlug)}/branches?${params.toString()}`;
 }
 
 export function branchDetailHref(branch: {
   readonly slug: string;
   readonly category_slug?: string | null;
 }): string {
+  if (!isPlainRecord(branch)) return '/';
+  const cleanSlug = sanitizeChainSlug(readSafeOwnProp(branch, 'slug'));
+  if (!cleanSlug) return '/';
+  const rawCat = readSafeOwnProp(branch, 'category_slug');
+  const cleanCat =
+    typeof rawCat === 'string' &&
+    !HAS_CONTROL_CHAR_RE.test(rawCat) &&
+    !HAS_LONE_SURROGATE_RE.test(rawCat)
+      ? rawCat.trim().toLowerCase()
+      : '';
   const cat =
-    branch.category_slug && isCanonicalCategorySlug(branch.category_slug)
-      ? branch.category_slug
-      : 'restaurants';
-  return `/${cat}/${encodeURIComponent(branch.slug)}`;
+    cleanCat && isCanonicalCategorySlug(cleanCat) ? cleanCat : 'restaurants';
+  return `/${cat}/${encodeURIComponent(cleanSlug)}`;
 }
 
 interface BranchRequestState {
@@ -128,7 +481,71 @@ interface BranchRequestState {
 
 function syncChainBranchesUrl(state: ChainBranchesUrlState): void {
   if (typeof window === 'undefined') return;
-  syncChainBranchesHistory(window.location, window.history, state);
+  try {
+    syncChainBranchesHistory(window.location, window.history, state);
+  } catch {
+    // Ignore history API restrictions in sandboxed or private frames.
+  }
+}
+
+function readWindowSearchSafely(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return typeof window.location.search === 'string'
+      ? window.location.search
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function readSafeResponseHeader(res: Response, name: string): string | null {
+  try {
+    const headers = res.headers;
+    if (!headers || typeof headers.get !== 'function') return null;
+    const val = headers.get(name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readBoundedChainBranchesJson(res: Response): Promise<unknown> {
+  const contentType = readSafeResponseHeader(res, 'content-type');
+  if (contentType && !JSON_CONTENT_TYPE_RE.test(contentType)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  const contentLength = readSafeResponseHeader(res, 'content-length');
+  if (contentLength) {
+    const parsedLength = parseSafeDecimalNumber(contentLength);
+    if (
+      parsedLength !== null &&
+      parsedLength > MAX_CHAIN_BRANCHES_RESPONSE_BYTES
+    ) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+  }
+  if (typeof res.text === 'function') {
+    const rawText = await res.text();
+    if (
+      typeof rawText !== 'string' ||
+      rawText.length === 0 ||
+      rawText.length > MAX_CHAIN_BRANCHES_RESPONSE_BYTES
+    ) {
+      return null;
+    }
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof res.json === 'function') {
+    return await res.json();
+  }
+  return null;
 }
 
 export { cancelUnreadResponseBody };
@@ -137,6 +554,14 @@ export async function fetchChainBranchesPayload(
   url: string,
   signal: AbortSignal
 ): Promise<ChainBranchesPayloadWithDisplayName | null> {
+  if (
+    typeof url !== 'string' ||
+    !url.startsWith('/api/v1/rate/chains/') ||
+    HAS_CONTROL_CHAR_RE.test(url) ||
+    HAS_LONE_SURROGATE_RE.test(url)
+  ) {
+    throw new Error('Invalid chain branches URL');
+  }
   const res = await fetch(url, { signal, redirect: 'error' });
   if (!res.ok) {
     cancelUnreadResponseBody(res);
@@ -146,15 +571,16 @@ export async function fetchChainBranchesPayload(
     cancelUnreadResponseBody(res);
     return null;
   }
-  const json = (await res.json()) as {
-    ok?: boolean;
-    data?: ChainBranchesPayloadWithDisplayName;
-  };
-  if (!json?.ok || !json.data || !Array.isArray(json.data.branches)) {
+  const json = await readBoundedChainBranchesJson(res);
+  if (signal.aborted) return null;
+  if (!isPlainRecord(json) || readSafeOwnProp(json, 'ok') !== true) {
     throw new Error('Malformed chain branches response');
   }
-  if (signal.aborted) return null;
-  return json.data;
+  const sanitized = sanitizeChainBranchesPayload(readSafeOwnProp(json, 'data'));
+  if (!sanitized) {
+    throw new Error('Malformed chain branches response');
+  }
+  return sanitized;
 }
 
 export default function ChainBranchesSection({
@@ -164,8 +590,11 @@ export default function ChainBranchesSection({
   locale,
 }: ChainBranchesSectionProps) {
   const t = useTranslations('chainBranches');
+  const safeInitialData =
+    sanitizeChainBranchesPayload(initialData) ?? EMPTY_CHAIN_BRANCHES_PAYLOAD;
+  const safeChainName = sanitizeInlineText(chainName, MAX_TEXT_LEN, true);
   const [data, setData] =
-    useState<ChainBranchesPayloadWithDisplayName>(initialData);
+    useState<ChainBranchesPayloadWithDisplayName>(safeInitialData);
   const [provinceCode, setProvinceCode] = useState<string | null>(null);
   const [districtCode, setDistrictCode] = useState<string | null>(null);
   const [sort, setSort] = useState<ChainBranchSortOption>(
@@ -188,10 +617,17 @@ export default function ChainBranchesSection({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const cleanProvince = next.provinceCode;
-      const cleanDistrict = cleanProvince ? next.districtCode : null;
+      const cleanProvince = sanitizeLocationCode(next.provinceCode);
+      const cleanDistrict = cleanProvince
+        ? sanitizeLocationCode(next.districtCode)
+        : null;
       const cleanSort = sanitizeChainBranchSort(next.sort);
-      const cleanOffset = Math.max(0, Math.floor(next.offset));
+      const cleanPageSize = sanitizePositiveInt(
+        requestPageSize,
+        DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+        MAX_PAGE_SIZE
+      );
+      const cleanOffset = sanitizeNonNegativeInt(next.offset, 0, MAX_OFFSET);
       const targetState: BranchRequestState = {
         provinceCode: cleanProvince,
         districtCode: cleanDistrict,
@@ -210,16 +646,26 @@ export default function ChainBranchesSection({
           provinceCode: cleanProvince,
           districtCode: cleanDistrict,
           sort: cleanSort,
-          limit: requestPageSize,
+          limit: cleanPageSize,
           offset: cleanOffset,
           locale,
         });
+        if (!url) {
+          throw new Error('Invalid chain slug');
+        }
         const payload = await fetchChainBranchesPayload(url, controller.signal);
         if (!payload || controller.signal.aborted) return;
 
-        const resolvedLimit =
-          payload.limit > 0 ? payload.limit : requestPageSize;
-        const resolvedTotal = Math.max(0, payload.filtered_total);
+        const resolvedLimit = sanitizePositiveInt(
+          payload.limit,
+          cleanPageSize,
+          MAX_PAGE_SIZE
+        );
+        const resolvedTotal = sanitizeNonNegativeInt(
+          payload.filtered_total,
+          0,
+          MAX_COUNT
+        );
         const totalPages = Math.max(
           1,
           Math.ceil(resolvedTotal / resolvedLimit)
@@ -275,7 +721,9 @@ export default function ChainBranchesSection({
 
   useEffect(() => {
     abortRef.current?.abort();
-    setData(initialData);
+    const nextInitialData =
+      sanitizeChainBranchesPayload(initialData) ?? EMPTY_CHAIN_BRANCHES_PAYLOAD;
+    setData(nextInitialData);
     setProvinceCode(null);
     setDistrictCode(null);
     setSort(DEFAULT_CHAIN_BRANCH_SORT);
@@ -286,25 +734,26 @@ export default function ChainBranchesSection({
 
     if (
       typeof window === 'undefined' ||
-      !initialData ||
-      (initialData.total <= 0 && initialData.branches.length === 0)
+      (nextInitialData.total <= 0 && nextInitialData.branches.length === 0)
     ) {
       return;
     }
 
-    const initialPageSize =
-      initialData.limit > 0
-        ? initialData.limit
-        : DEFAULT_CHAIN_BRANCH_PAGE_SIZE;
-    const parsed = parseChainBranchesUrlState(window.location.search, {
-      provinces: initialData.provinces,
-      districts: initialData.districts,
-      total: initialData.total,
+    const search = readWindowSearchSafely();
+    const initialPageSize = sanitizePositiveInt(
+      nextInitialData.limit,
+      DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+      MAX_PAGE_SIZE
+    );
+    const parsed = parseChainBranchesUrlState(search, {
+      provinces: nextInitialData.provinces,
+      districts: nextInitialData.districts,
+      total: nextInitialData.total,
       pageSize: initialPageSize,
     });
 
     if (
-      hasChainBranchUrlParams(window.location.search) ||
+      hasChainBranchUrlParams(search) ||
       !isDefaultChainBranchesUrlState(parsed)
     ) {
       syncChainBranchesUrl(parsed);
@@ -330,14 +779,15 @@ export default function ChainBranchesSection({
     []
   );
 
-  if (
-    !initialData ||
-    (initialData.total <= 0 && initialData.branches.length === 0)
-  ) {
+  if (safeInitialData.total <= 0 && safeInitialData.branches.length === 0) {
     return null;
   }
 
-  const pageSize = data.limit > 0 ? data.limit : DEFAULT_CHAIN_BRANCH_PAGE_SIZE;
+  const pageSize = sanitizePositiveInt(
+    data.limit,
+    DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
+    MAX_PAGE_SIZE
+  );
   const effectiveDistrict = provinceCode ? districtCode : null;
   const scopedDistricts = filterDistrictsForProvince(
     data.districts,
@@ -351,7 +801,7 @@ export default function ChainBranchesSection({
   const handleProvinceSelect = (nextProvince: string | null) => {
     void fetchBranches(
       {
-        provinceCode: nextProvince,
+        provinceCode: sanitizeLocationCode(nextProvince),
         districtCode: null,
         sort,
         offset: 0,
@@ -365,7 +815,7 @@ export default function ChainBranchesSection({
     void fetchBranches(
       {
         provinceCode,
-        districtCode: nextDistrict,
+        districtCode: sanitizeLocationCode(nextDistrict),
         sort,
         offset: 0,
       },
@@ -386,7 +836,7 @@ export default function ChainBranchesSection({
   };
 
   const handlePageChange = (nextOffset: number) => {
-    const bounded = Math.max(0, nextOffset);
+    const bounded = sanitizeNonNegativeInt(nextOffset, 0, MAX_OFFSET);
     void fetchBranches(
       {
         provinceCode,
@@ -410,11 +860,19 @@ export default function ChainBranchesSection({
     );
   };
 
-  const totalFiltered = data.filtered_total;
+  const totalFiltered = sanitizeNonNegativeInt(
+    data.filtered_total,
+    0,
+    MAX_COUNT
+  );
+  const safeOffset = sanitizeNonNegativeInt(offset, 0, MAX_OFFSET);
   const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
-  const currentPage = Math.min(totalPages, Math.floor(offset / pageSize) + 1);
-  const showingFrom = totalFiltered > 0 ? offset + 1 : 0;
-  const showingTo = Math.min(totalFiltered, offset + data.branches.length);
+  const currentPage = Math.min(
+    totalPages,
+    Math.floor(safeOffset / pageSize) + 1
+  );
+  const showingFrom = totalFiltered > 0 ? safeOffset + 1 : 0;
+  const showingTo = Math.min(totalFiltered, safeOffset + data.branches.length);
 
   return (
     <section
@@ -434,7 +892,7 @@ export default function ChainBranchesSection({
                 id="chain-branches-heading"
                 className="mb-[4px]! text-[1.25rem]! leading-[1.3]! font-bold! text-fg-primary!"
               >
-                {t('chainBranchesHeading', { name: chainName })}
+                {t('chainBranchesHeading', { name: safeChainName })}
               </h2>
               <p className="mb-[0px]! text-[14px]! leading-[1.5]! text-fg-secondary!">
                 {t('chainBranchesSubtitle', {
@@ -791,7 +1249,7 @@ export default function ChainBranchesSection({
             <nav
               className="mt-[20px] flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[14px]"
               data-testid="chain-branches-pagination"
-              aria-label={t('chainBranchesHeading', { name: chainName })}
+              aria-label={t('chainBranchesHeading', { name: safeChainName })}
             >
               <span className="text-[13px] text-fg-secondary">
                 {t('chainBranchesPageInfo', {

@@ -22,6 +22,17 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import {
+  forEachOwnArrayEntry,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  sanitizeInlineText,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
+import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
@@ -33,17 +44,228 @@ import {
 } from '@/lib/reverse-related-url';
 
 const EMPTY_EXCLUDE_RELATION_TYPES: readonly RelationTypeCode[] = [];
+const MAX_RELATIONS = 500;
+const MAX_STATS = 100;
+const MAX_EXCLUDED_TYPES = 50;
+const MAX_SLUG_LEN = 200;
+const MAX_TEXT_LEN = 240;
+const MAX_COUNT = 10_000_000;
+const UNSAFE_SLUG_CHARS_RE = /[/?#\\]/;
 
-function averagePositive(values: readonly (number | null)[]): number | null {
+function sanitizeRelationTypeCode(raw: unknown): RelationTypeCode | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 64 ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+  return trimmed as RelationTypeCode;
+}
+
+function sanitizeNonNegativeInt(raw: unknown): number {
+  const parsed = parseSafeDecimalNumber(raw);
+  if (parsed === null || parsed < 0) return 0;
+  return normalizeZero(Math.min(MAX_COUNT, Math.floor(parsed)));
+}
+
+function sanitizePositiveNumber(raw: unknown): number | null {
+  const parsed = parseSafeDecimalNumber(raw);
+  if (parsed === null || parsed <= 0) return null;
+  return normalizeZero(parsed);
+}
+
+export function sanitizeReverseSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_SLUG_LEN ||
+    trimmed === '.' ||
+    trimmed.includes('..') ||
+    UNSAFE_SLUG_CHARS_RE.test(trimmed) ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizeReverseCategorySlug(raw: unknown): string | null {
+  const clean = sanitizeReverseSlug(raw);
+  return clean ? clean.toLowerCase() : null;
+}
+
+export function averagePositive(
+  values: readonly (number | null | undefined)[] | unknown
+): number | null {
   let sum = 0;
   let count = 0;
-  for (const val of values) {
-    if (val != null && Number.isFinite(val) && val > 0) {
-      sum += val;
+  forEachOwnArrayEntry(values, MAX_RELATIONS, (val) => {
+    const parsed = parseSafeDecimalNumber(val);
+    if (parsed !== null && parsed > 0) {
+      sum += parsed;
       count += 1;
     }
-  }
-  return count > 0 ? sum / count : null;
+  });
+  return count > 0 ? normalizeZero(sum / count) : null;
+}
+
+export function sanitizeReverseRelations(raw: unknown): ReverseItemRelation[] {
+  const result: ReverseItemRelation[] = [];
+  forEachOwnArrayEntry(raw, MAX_RELATIONS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const relationType = sanitizeRelationTypeCode(
+      readSafeOwnProp(entry, 'relation_type')
+    );
+    if (!relationType) return;
+    const rawItem = readSafeOwnProp(entry, 'item');
+    if (!isPlainRecord(rawItem)) return;
+
+    const slug = sanitizeReverseSlug(readSafeOwnProp(rawItem, 'slug'));
+    const name = sanitizeInlineText(
+      readSafeOwnProp(rawItem, 'name'),
+      MAX_TEXT_LEN,
+      true
+    );
+    if (!slug || !name) return;
+
+    const itemId =
+      sanitizeInlineText(readSafeOwnProp(rawItem, 'id'), 128) || slug;
+    const categorySlug = sanitizeReverseCategorySlug(
+      readSafeOwnProp(rawItem, 'category_slug')
+    );
+    const categoryName =
+      sanitizeInlineText(
+        readSafeOwnProp(rawItem, 'category_name'),
+        MAX_TEXT_LEN,
+        true
+      ) || null;
+
+    const item: RelatedItemSourceSummary = {
+      id: itemId,
+      item_key:
+        sanitizeInlineText(readSafeOwnProp(rawItem, 'item_key'), 128) || null,
+      slug,
+      name,
+      brand:
+        sanitizeInlineText(readSafeOwnProp(rawItem, 'brand'), 128, true) ||
+        null,
+      category_slug: categorySlug,
+      category_name: categoryName,
+      entity_type:
+        sanitizeInlineText(readSafeOwnProp(rawItem, 'entity_type'), 64, true) ||
+        null,
+      thumbnail: null,
+      rating_score: parseSafeDecimalNumber(
+        readSafeOwnProp(rawItem, 'rating_score')
+      ),
+      user_rating_weighted: parseSafeDecimalNumber(
+        readSafeOwnProp(rawItem, 'user_rating_weighted')
+      ),
+      authentic_review_count: sanitizeNonNegativeInt(
+        readSafeOwnProp(rawItem, 'authentic_review_count')
+      ),
+      expert_rating: parseSafeDecimalNumber(
+        readSafeOwnProp(rawItem, 'expert_rating')
+      ),
+      min_price: parseSafeDecimalNumber(readSafeOwnProp(rawItem, 'min_price')),
+      max_price: parseSafeDecimalNumber(readSafeOwnProp(rawItem, 'max_price')),
+    };
+
+    const id =
+      sanitizeInlineText(readSafeOwnProp(entry, 'id'), 128) ||
+      `${relationType}:${item.id}`;
+    const reverseLabelVi = sanitizeInlineText(
+      readSafeOwnProp(entry, 'reverse_label_vi'),
+      MAX_TEXT_LEN,
+      true
+    );
+    const reverseLabelEn = sanitizeInlineText(
+      readSafeOwnProp(entry, 'reverse_label_en'),
+      MAX_TEXT_LEN,
+      true
+    );
+    const roleLabel =
+      sanitizeInlineText(
+        readSafeOwnProp(entry, 'role_label'),
+        MAX_TEXT_LEN,
+        true
+      ) || null;
+    const phaseOrScope =
+      sanitizeInlineText(
+        readSafeOwnProp(entry, 'phase_or_scope'),
+        MAX_TEXT_LEN,
+        true
+      ) || null;
+
+    result.push({
+      id,
+      relation_type: relationType,
+      reverse_label_vi: reverseLabelVi,
+      reverse_label_en: reverseLabelEn,
+      display_order: sanitizeNonNegativeInt(
+        readSafeOwnProp(entry, 'display_order')
+      ),
+      role_label: roleLabel,
+      phase_or_scope: phaseOrScope,
+      is_primary: readSafeOwnProp(entry, 'is_primary') === true,
+      sort_order: sanitizeNonNegativeInt(readSafeOwnProp(entry, 'sort_order')),
+      confidence: parseSafeDecimalNumber(readSafeOwnProp(entry, 'confidence')),
+      source_url: null,
+      item,
+    });
+  });
+  return result;
+}
+
+export function sanitizeReverseStats(raw: unknown): ReverseItemRelationStats[] {
+  const result: ReverseItemRelationStats[] = [];
+  forEachOwnArrayEntry(raw, MAX_STATS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const relationType = sanitizeRelationTypeCode(
+      readSafeOwnProp(entry, 'relation_type')
+    );
+    if (!relationType) return;
+    result.push({
+      relation_type: relationType,
+      reverse_label_vi: sanitizeInlineText(
+        readSafeOwnProp(entry, 'reverse_label_vi'),
+        MAX_TEXT_LEN,
+        true
+      ),
+      reverse_label_en: sanitizeInlineText(
+        readSafeOwnProp(entry, 'reverse_label_en'),
+        MAX_TEXT_LEN,
+        true
+      ),
+      display_order: sanitizeNonNegativeInt(
+        readSafeOwnProp(entry, 'display_order')
+      ),
+      item_count: sanitizeNonNegativeInt(readSafeOwnProp(entry, 'item_count')),
+      relation_count: sanitizeNonNegativeInt(
+        readSafeOwnProp(entry, 'relation_count')
+      ),
+      total_authentic_reviews: sanitizeNonNegativeInt(
+        readSafeOwnProp(entry, 'total_authentic_reviews')
+      ),
+      avg_expert_rating: sanitizePositiveNumber(
+        readSafeOwnProp(entry, 'avg_expert_rating')
+      ),
+      avg_user_rating: sanitizePositiveNumber(
+        readSafeOwnProp(entry, 'avg_user_rating')
+      ),
+    });
+  });
+  return result;
 }
 
 export interface ReverseRelatedItemsSectionProps {
@@ -78,24 +300,33 @@ export function extractReverseGroupCategoryTabs(
     string,
     { count: number; fallbackName: string | null }
   >();
-  for (const rel of items) {
-    const rawSlug = rel.item.category_slug;
-    const slug =
-      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
-    if (!slug) continue;
+  forEachOwnArrayEntry(items, MAX_RELATIONS, (rel) => {
+    if (!isPlainRecord(rel)) return;
+    const item = readSafeOwnProp(rel, 'item');
+    if (!isPlainRecord(item)) return;
+    const slug = sanitizeReverseCategorySlug(
+      readSafeOwnProp(item, 'category_slug')
+    );
+    if (!slug) return;
+    const categoryName =
+      sanitizeInlineText(
+        readSafeOwnProp(item, 'category_name'),
+        MAX_TEXT_LEN,
+        true
+      ) || null;
     const existing = byCategory.get(slug);
     if (existing) {
       existing.count += 1;
-      if (!existing.fallbackName && rel.item.category_name) {
-        existing.fallbackName = rel.item.category_name;
+      if (!existing.fallbackName && categoryName) {
+        existing.fallbackName = categoryName;
       }
     } else {
       byCategory.set(slug, {
         count: 1,
-        fallbackName: rel.item.category_name ?? null,
+        fallbackName: categoryName,
       });
     }
-  }
+  });
   return Array.from(byCategory.entries())
     .map(([categorySlug, meta]) => ({
       categorySlug,
@@ -115,14 +346,24 @@ export function filterReverseGroupItemsByCategory(
   items: readonly ReverseItemRelation[],
   activeCategorySlug: string | null
 ): readonly ReverseItemRelation[] {
-  if (!activeCategorySlug) return items;
-  const target = activeCategorySlug.trim().toLowerCase();
-  if (!target) return items;
-  return items.filter(
-    (rel) =>
-      typeof rel.item.category_slug === 'string' &&
-      rel.item.category_slug.trim().toLowerCase() === target
-  );
+  const safeItems: ReverseItemRelation[] = [];
+  forEachOwnArrayEntry(items, MAX_RELATIONS, (rel) => {
+    if (!isPlainRecord(rel)) return;
+    if (!isPlainRecord(readSafeOwnProp(rel, 'item'))) return;
+    safeItems.push(rel as unknown as ReverseItemRelation);
+  });
+  if (typeof activeCategorySlug !== 'string' || !activeCategorySlug.trim()) {
+    return safeItems;
+  }
+  const target = sanitizeReverseCategorySlug(activeCategorySlug);
+  if (!target) return [];
+  return safeItems.filter((rel) => {
+    const item = readSafeOwnProp(rel, 'item');
+    const slug = sanitizeReverseCategorySlug(
+      readSafeOwnProp(item, 'category_slug')
+    );
+    return slug === target;
+  });
 }
 
 /**
@@ -138,22 +379,23 @@ export function formatReverseItemPriceLabel(
   locale: string | undefined,
   labels: { readonly freeAnnualFee: string }
 ): ReverseFormattedPriceInfo | null {
+  if (!isPlainRecord(item)) return null;
   const cat =
-    typeof item.category_slug === 'string'
-      ? item.category_slug.trim().toLowerCase()
-      : '';
+    sanitizeReverseCategorySlug(readSafeOwnProp(item, 'category_slug')) ?? '';
+  const minPrice = parseSafeDecimalNumber(readSafeOwnProp(item, 'min_price'));
+  const maxPrice = parseSafeDecimalNumber(readSafeOwnProp(item, 'max_price'));
+  const freeAnnualFee = isPlainRecord(labels)
+    ? sanitizeInlineText(readSafeOwnProp(labels, 'freeAnnualFee'), 64, true)
+    : '';
+
   if (cat === 'bank-savings') {
     const rawMin =
-      typeof item.min_price === 'number' &&
-      Number.isFinite(item.min_price) &&
-      item.min_price > 0
-        ? sanitizeCurrencyPriceValue(item.min_price, 'PCT')
+      minPrice !== null && minPrice > 0
+        ? sanitizeCurrencyPriceValue(minPrice, 'PCT')
         : 0;
     const rawMax =
-      typeof item.max_price === 'number' &&
-      Number.isFinite(item.max_price) &&
-      item.max_price > 0
-        ? sanitizeCurrencyPriceValue(item.max_price, 'PCT')
+      maxPrice !== null && maxPrice > 0
+        ? sanitizeCurrencyPriceValue(maxPrice, 'PCT')
         : 0;
     if (rawMin > 0 && rawMax > rawMin) {
       const minPct = formatPercent(rawMin, locale);
@@ -176,23 +418,17 @@ export function formatReverseItemPriceLabel(
   }
 
   if (cat === 'credit-cards') {
-    const hasValidMin =
-      typeof item.min_price === 'number' &&
-      Number.isFinite(item.min_price) &&
-      item.min_price >= 0;
-    const hasValidMax =
-      typeof item.max_price === 'number' &&
-      Number.isFinite(item.max_price) &&
-      item.max_price >= 0;
+    const hasValidMin = minPrice !== null && minPrice >= 0;
+    const hasValidMax = maxPrice !== null && maxPrice >= 0;
     if (!hasValidMin && !hasValidMax) return null;
 
-    const rawMin = hasValidMin ? item.min_price! : null;
-    const rawMax = hasValidMax ? item.max_price! : null;
+    const rawMin = hasValidMin ? minPrice : null;
+    const rawMax = hasValidMax ? maxPrice : null;
     if (
       (rawMin === 0 || rawMin === null) &&
       (rawMax === null || rawMax === 0)
     ) {
-      return { kind: 'annual_fee', formatted: labels.freeAnnualFee };
+      return { kind: 'annual_fee', formatted: freeAnnualFee };
     }
 
     const min =
@@ -206,7 +442,7 @@ export function formatReverseItemPriceLabel(
     if (rawMin === 0 && max > 0) {
       return {
         kind: 'annual_fee',
-        formatted: `${labels.freeAnnualFee} - ${formatListingPrice(max, 'VND', locale, { categorySlug: 'credit-cards' })}`,
+        formatted: `${freeAnnualFee} - ${formatListingPrice(max, 'VND', locale, { categorySlug: 'credit-cards' })}`,
       };
     }
     if (min > 0 && max > min) {
@@ -234,16 +470,12 @@ export function formatReverseItemPriceLabel(
 
   if (cat === 'vps-hosting' || cat === 'internet-telecom') {
     const min =
-      typeof item.min_price === 'number' &&
-      Number.isFinite(item.min_price) &&
-      item.min_price > 0
-        ? sanitizeCurrencyPriceValue(item.min_price, 'VND')
+      minPrice !== null && minPrice > 0
+        ? sanitizeCurrencyPriceValue(minPrice, 'VND')
         : 0;
     const max =
-      typeof item.max_price === 'number' &&
-      Number.isFinite(item.max_price) &&
-      item.max_price > 0
-        ? sanitizeCurrencyPriceValue(item.max_price, 'VND')
+      maxPrice !== null && maxPrice > 0
+        ? sanitizeCurrencyPriceValue(maxPrice, 'VND')
         : 0;
     if (min > 0 && max > min) {
       const minStr = formatListingPrice(min, 'VND', locale, {
@@ -271,21 +503,25 @@ export function formatReverseItemPriceLabel(
   return null;
 }
 
-function sourceHref(
+export function buildReverseSourceHref(
   rel: ReverseItemRelation,
   mode: ReverseRelatedItemsSectionProps['mode']
 ): string {
+  const item = readSafeOwnProp(rel, 'item');
+  const cleanSlug = sanitizeReverseSlug(readSafeOwnProp(item, 'slug'));
+  if (!cleanSlug) return '/';
   const fallbackCat =
     mode === 'hosting_provider'
       ? 'vps-hosting'
       : mode === 'telecom_provider'
         ? 'internet-telecom'
         : 'real-estate-projects';
+  const cleanCat = sanitizeReverseCategorySlug(
+    readSafeOwnProp(item, 'category_slug')
+  );
   const cat =
-    rel.item.category_slug && isCanonicalCategorySlug(rel.item.category_slug)
-      ? rel.item.category_slug
-      : fallbackCat;
-  return `/${cat}/${encodeURIComponent(rel.item.slug)}`;
+    cleanCat && isCanonicalCategorySlug(cleanCat) ? cleanCat : fallbackCat;
+  return `/${cat}/${encodeURIComponent(cleanSlug)}`;
 }
 
 function resolveReverseGroupLabel(
@@ -299,7 +535,8 @@ function resolveReverseGroupLabel(
   if (t.has(msgKey as never)) {
     return t(msgKey as never);
   }
-  return locale === 'vi' ? fallbackVi : fallbackEn;
+  const fallback = locale === 'vi' ? fallbackVi : fallbackEn;
+  return sanitizeInlineText(fallback, MAX_TEXT_LEN, true) || relationType;
 }
 
 function resolveReverseCategoryTabLabel(
@@ -313,7 +550,7 @@ function resolveReverseCategoryTabLabel(
   ) {
     return tNav(categorySlug as never);
   }
-  return fallbackName || categorySlug;
+  return sanitizeInlineText(fallbackName, MAX_TEXT_LEN, true) || categorySlug;
 }
 
 function readBankDetailString(
@@ -321,14 +558,29 @@ function readBankDetailString(
   key: string,
   fallback: string
 ): string {
-  if (allMessages && typeof allMessages === 'object') {
-    const bd = (allMessages as Record<string, unknown>).bankDetail;
-    if (bd && typeof bd === 'object') {
-      const val = (bd as Record<string, unknown>)[key];
-      if (typeof val === 'string' && val) return val;
-    }
+  const bd = readSafeOwnProp(allMessages, 'bankDetail');
+  const val = sanitizeInlineText(readSafeOwnProp(bd, key), MAX_TEXT_LEN, true);
+  return val || fallback;
+}
+
+function readWindowSearchSafely(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return typeof window.location.search === 'string'
+      ? window.location.search
+      : '';
+  } catch {
+    return '';
   }
-  return fallback;
+}
+
+function syncReverseRelatedTabUrl(categorySlug: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    syncReverseRelatedTabHistory(window.location, window.history, categorySlug);
+  } catch {
+    // Ignore history API restrictions in sandboxed or private frames.
+  }
 }
 
 function interpolateSingleParam(
@@ -442,9 +694,18 @@ export default function ReverseRelatedItemsSection({
         : 'Services provided'
   );
 
-  const validReverse = Array.isArray(reverse) ? reverse : [];
-  const validStats = Array.isArray(reverseStats) ? reverseStats : [];
-  const excludedSet = new Set<RelationTypeCode>(excludeListRelationTypes);
+  const safeEntityName = sanitizeInlineText(entityName, MAX_TEXT_LEN, true);
+  const validReverse = sanitizeReverseRelations(reverse);
+  const validStats = sanitizeReverseStats(reverseStats);
+  const excludedSet = new Set<RelationTypeCode>();
+  forEachOwnArrayEntry(
+    excludeListRelationTypes,
+    MAX_EXCLUDED_TYPES,
+    (entry) => {
+      const code = sanitizeRelationTypeCode(entry);
+      if (code) excludedSet.add(code);
+    }
+  );
   const kpiReverse =
     mode === 'bank'
       ? validReverse.filter((rel) => !excludedSet.has(rel.relation_type))
@@ -490,10 +751,8 @@ export default function ReverseRelatedItemsSection({
     const availableSlugs = groupsWithTabs.flatMap((group) =>
       group.tabs.map((tab) => tab.categorySlug)
     );
-    const parsedTab = parseReverseRelatedTabParam(
-      window.location.search,
-      availableSlugs
-    );
+    const search = readWindowSearchSafely();
+    const parsedTab = parseReverseRelatedTabParam(search, availableSlugs);
 
     if (parsedTab) {
       const nextState: Partial<Record<RelationTypeCode, string | null>> = {};
@@ -509,9 +768,9 @@ export default function ReverseRelatedItemsSection({
 
     if (
       (groupsWithTabs.length > 0 || mode === 'bank') &&
-      (hasReverseRelatedTabParam(window.location.search) || parsedTab !== null)
+      (hasReverseRelatedTabParam(search) || parsedTab !== null)
     ) {
-      syncReverseRelatedTabHistory(window.location, window.history, parsedTab);
+      syncReverseRelatedTabUrl(parsedTab);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entityName, reverse, reverseStats, excludeListRelationTypes, mode]);
@@ -538,19 +797,21 @@ export default function ReverseRelatedItemsSection({
       ? kpiStats[0]
       : undefined;
 
-  const totalLinkedItems =
+  const totalLinkedItems = normalizeZero(
     singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
       ? singleRoleStat.item_count
-      : uniqueItems.length;
+      : uniqueItems.length
+  );
 
   const uniqueReviewSum = uniqueItems.reduce(
-    (sum, item) => sum + (item.authentic_review_count || 0),
+    (sum, item) => sum + sanitizeNonNegativeInt(item.authentic_review_count),
     0
   );
-  const totalAuthenticReviews =
+  const totalAuthenticReviews = normalizeZero(
     singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
       ? singleRoleStat.total_authentic_reviews
-      : uniqueReviewSum;
+      : uniqueReviewSum
+  );
 
   const rawAvgExpert =
     singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
@@ -573,14 +834,14 @@ export default function ReverseRelatedItemsSection({
 
   const headingText =
     mode === 'chain'
-      ? t('relatedTrackRecordChainHeading', { name: entityName })
+      ? t('relatedTrackRecordChainHeading', { name: safeEntityName })
       : mode === 'bank'
-        ? interpolateSingleParam(bankHeadingTpl, 'name', entityName)
+        ? interpolateSingleParam(bankHeadingTpl, 'name', safeEntityName)
         : mode === 'hosting_provider'
-          ? interpolateSingleParam(hostingHeadingTpl, 'name', entityName)
+          ? interpolateSingleParam(hostingHeadingTpl, 'name', safeEntityName)
           : mode === 'telecom_provider'
-            ? interpolateSingleParam(telecomHeadingTpl, 'name', entityName)
-            : t('relatedTrackRecordHeading', { name: entityName });
+            ? interpolateSingleParam(telecomHeadingTpl, 'name', safeEntityName)
+            : t('relatedTrackRecordHeading', { name: safeEntityName });
 
   const countLabelText =
     mode === 'chain'
@@ -595,17 +856,15 @@ export default function ReverseRelatedItemsSection({
     relationType: RelationTypeCode,
     categorySlug: string | null
   ) => {
+    const cleanRelationType = sanitizeRelationTypeCode(relationType);
+    if (!cleanRelationType) return;
+    const cleanSlug =
+      categorySlug === null ? null : sanitizeReverseCategorySlug(categorySlug);
     setActiveCategoryByRelation((prev) => ({
       ...prev,
-      [relationType]: categorySlug,
+      [cleanRelationType]: cleanSlug,
     }));
-    if (typeof window !== 'undefined') {
-      syncReverseRelatedTabHistory(
-        window.location,
-        window.history,
-        categorySlug
-      );
-    }
+    syncReverseRelatedTabUrl(cleanSlug);
   };
 
   return (
@@ -794,7 +1053,7 @@ export default function ReverseRelatedItemsSection({
                     return (
                       <div key={rel.id}>
                         <IntentLink
-                          href={sourceHref(rel, mode)}
+                          href={buildReverseSourceHref(rel, mode)}
                           data-slot="link"
                           data-testid={`reverse-related-item-${rel.item.slug}`}
                           className="flex h-full flex-col justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] text-fg-primary! no-underline! transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
