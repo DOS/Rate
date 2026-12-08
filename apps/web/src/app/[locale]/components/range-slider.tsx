@@ -3,6 +3,12 @@ import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import Slider from 'rc-slider';
 import 'rc-slider/assets/index.css';
+import {
+  normalizeZero,
+  parseSafeDecimalNumber,
+  safeIsArray,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 import { formatSliderNumber, sliderValueText } from '@/lib/slider-value-text';
 
 export interface RangeSliderProps {
@@ -18,18 +24,74 @@ export interface RangeSliderProps {
   onChangeComplete?: (values: [number, number]) => void;
 }
 
+const DEFAULT_MIN = 0;
+const DEFAULT_MAX = 100;
+const DEFAULT_STEP = 1;
+
+function readSafeArrayLength(tuple: unknown): number {
+  if (!safeIsArray(tuple)) return 0;
+  try {
+    const rawLen = tuple.length;
+    return typeof rawLen === 'number' &&
+      Number.isSafeInteger(rawLen) &&
+      rawLen > 0
+      ? rawLen
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readSafeTupleNumber(tuple: unknown, index: 0 | 1): number | null {
+  if (!safeIsArray(tuple)) return null;
+  const key = String(index);
+  try {
+    if (!Object.hasOwn(tuple, key)) return null;
+    return parseSafeDecimalNumber(tuple[index]);
+  } catch {
+    return null;
+  }
+}
+
 export function sanitizeSliderBounds(
   min?: unknown,
   max?: unknown,
   step?: unknown
 ): { min: number; max: number; step: number } {
-  const rawMin = typeof min === 'number' ? min : Number(min);
-  const rawMax = typeof max === 'number' ? max : Number(max);
-  const rawStep = typeof step === 'number' ? step : Number(step);
-  const safeMin = Number.isFinite(rawMin) ? rawMin : 0;
-  const safeMax =
-    Number.isFinite(rawMax) && rawMax >= safeMin ? rawMax : safeMin + 100;
-  const safeStep = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
+  const rawMin = parseSafeDecimalNumber(min);
+  const rawMax = parseSafeDecimalNumber(max);
+  const rawStep = parseSafeDecimalNumber(step);
+
+  let safeMin = rawMin !== null ? normalizeZero(rawMin) : DEFAULT_MIN;
+  let safeMax: number;
+
+  if (
+    rawMax !== null &&
+    rawMax > safeMin &&
+    Number.isFinite(rawMax - safeMin)
+  ) {
+    safeMax = normalizeZero(rawMax);
+  } else {
+    const fallbackMax = safeMin + DEFAULT_MAX;
+    if (
+      Number.isFinite(fallbackMax) &&
+      fallbackMax > safeMin &&
+      Number.isFinite(fallbackMax - safeMin)
+    ) {
+      safeMax = normalizeZero(fallbackMax);
+    } else {
+      safeMin = DEFAULT_MIN;
+      safeMax = DEFAULT_MAX;
+    }
+  }
+
+  const span = safeMax - safeMin;
+  const defaultStep = span >= DEFAULT_STEP ? DEFAULT_STEP : normalizeZero(span);
+  const safeStep =
+    rawStep !== null && rawStep > 0 && rawStep <= span
+      ? normalizeZero(rawStep)
+      : defaultStep;
+
   return { min: safeMin, max: safeMax, step: safeStep };
 }
 
@@ -38,19 +100,28 @@ export function sanitizeSliderTuple(
   min: number,
   max: number
 ): [number, number] {
-  const { min: safeMin, max: safeMax } = sanitizeSliderBounds(min, max, 1);
-  if (!Array.isArray(tuple) || tuple.length < 2) {
+  const { min: safeMin, max: safeMax } = sanitizeSliderBounds(
+    min,
+    max,
+    DEFAULT_STEP
+  );
+  if (readSafeArrayLength(tuple) < 2) {
     return [safeMin, safeMax];
   }
-  const n0 = typeof tuple[0] === 'number' ? tuple[0] : Number(tuple[0]);
-  const n1 = typeof tuple[1] === 'number' ? tuple[1] : Number(tuple[1]);
-  const clamped0 = Number.isFinite(n0)
-    ? Math.min(safeMax, Math.max(safeMin, n0))
-    : safeMin;
-  const clamped1 = Number.isFinite(n1)
-    ? Math.min(safeMax, Math.max(safeMin, n1))
-    : safeMax;
-  return [Math.min(clamped0, clamped1), Math.max(clamped0, clamped1)];
+  const n0 = readSafeTupleNumber(tuple, 0);
+  const n1 = readSafeTupleNumber(tuple, 1);
+  const clamped0 =
+    n0 !== null
+      ? normalizeZero(Math.min(safeMax, Math.max(safeMin, n0)))
+      : safeMin;
+  const clamped1 =
+    n1 !== null
+      ? normalizeZero(Math.min(safeMax, Math.max(safeMin, n1)))
+      : safeMax;
+  return [
+    normalizeZero(Math.min(clamped0, clamped1)),
+    normalizeZero(Math.max(clamped0, clamped1)),
+  ];
 }
 
 export default function RangeSlider({
@@ -71,51 +142,62 @@ export default function RangeSlider({
     max: safeMax,
     step: safeStep,
   } = sanitizeSliderBounds(min, max, step);
+  const safeUnitSuffix = sanitizeInlineText(unitSuffix, 40, true);
+  const safeSpokenUnit =
+    spokenUnit !== undefined
+      ? sanitizeInlineText(spokenUnit, 60, true)
+      : safeUnitSuffix;
+
+  const hasControlledValue = readSafeArrayLength(value) >= 2;
+  const valueMin = hasControlledValue ? readSafeTupleNumber(value, 0) : null;
+  const valueMax = hasControlledValue ? readSafeTupleNumber(value, 1) : null;
+
   const [internalRange, setInternalRange] = useState<[number, number]>(() =>
-    sanitizeSliderTuple(value ?? defaultValue, safeMin, safeMax)
+    sanitizeSliderTuple(
+      hasControlledValue ? value : defaultValue,
+      safeMin,
+      safeMax
+    )
   );
 
   // Depend on the two numbers, not the array, so a new array with the same
   // bounds does not re-sync.
-  const valueMin = value?.[0];
-  const valueMax = value?.[1];
   useEffect(() => {
-    if (valueMin !== undefined && valueMax !== undefined) {
+    if (valueMin !== null && valueMax !== null) {
       setInternalRange(
         sanitizeSliderTuple([valueMin, valueMax], safeMin, safeMax)
       );
     }
   }, [valueMin, valueMax, safeMin, safeMax]);
 
-  const activeRange = value
-    ? sanitizeSliderTuple(value, safeMin, safeMax)
+  const activeRange = hasControlledValue
+    ? sanitizeSliderTuple([valueMin, valueMax], safeMin, safeMax)
     : internalRange;
 
   const handleRangeChange = (values: number | number[]) => {
-    if (
-      Array.isArray(values) &&
-      typeof values[0] === 'number' &&
-      typeof values[1] === 'number'
-    ) {
-      const next = sanitizeSliderTuple(
-        [values[0], values[1]],
-        safeMin,
-        safeMax
-      );
-      setInternalRange(next);
+    if (readSafeArrayLength(values) < 2) return;
+    const raw0 = readSafeTupleNumber(values, 0);
+    const raw1 = readSafeTupleNumber(values, 1);
+    if (raw0 === null || raw1 === null) return;
+    const next = sanitizeSliderTuple([raw0, raw1], safeMin, safeMax);
+    setInternalRange(next);
+    try {
       onChange?.(next);
+    } catch {
+      // Ignore throwing caller callback so slider remains interactive.
     }
   };
 
   const handleAfterChange = (values: number | number[]) => {
-    if (
-      Array.isArray(values) &&
-      typeof values[0] === 'number' &&
-      typeof values[1] === 'number'
-    ) {
-      onChangeComplete?.(
-        sanitizeSliderTuple([values[0], values[1]], safeMin, safeMax)
-      );
+    if (readSafeArrayLength(values) < 2) return;
+    const raw0 = readSafeTupleNumber(values, 0);
+    const raw1 = readSafeTupleNumber(values, 1);
+    if (raw0 === null || raw1 === null) return;
+    const next = sanitizeSliderTuple([raw0, raw1], safeMin, safeMax);
+    try {
+      onChangeComplete?.(next);
+    } catch {
+      // Ignore throwing caller callback so slider remains interactive.
     }
   };
 
@@ -136,9 +218,10 @@ export default function RangeSlider({
           tSidebar('maxPriceAria'),
         ]}
         // Read as "2 triệu ₫", not a bare "2" (DOS/Rate#2307).
-        ariaValueTextFormatterForHandle={(v) =>
-          sliderValueText(v, spokenUnit ?? unitSuffix, locale)
-        }
+        ariaValueTextFormatterForHandle={(v) => {
+          const safeVal = parseSafeDecimalNumber(v) ?? safeMin;
+          return sliderValueText(safeVal, safeSpokenUnit, locale);
+        }}
       />
       <div className="mt-[10px] flex items-center justify-between text-[13px] font-medium text-fg-secondary">
         <span>
@@ -146,14 +229,14 @@ export default function RangeSlider({
           <strong className="font-semibold! text-fg-primary! tabular-nums">
             {formatSliderNumber(activeRange[0], locale)}
           </strong>
-          {unitSuffix ? ` ${unitSuffix}` : ''}
+          {safeUnitSuffix ? ` ${safeUnitSuffix}` : ''}
         </span>
         <span>
           {tSidebar('rangeTo')}{' '}
           <strong className="font-semibold! text-fg-primary! tabular-nums">
             {formatSliderNumber(activeRange[1], locale)}
           </strong>
-          {unitSuffix ? ` ${unitSuffix}` : ''}
+          {safeUnitSuffix ? ` ${safeUnitSuffix}` : ''}
         </span>
       </div>
     </div>

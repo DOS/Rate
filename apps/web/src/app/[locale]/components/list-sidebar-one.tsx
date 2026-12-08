@@ -8,6 +8,16 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
+import {
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  sanitizeInlineText,
+  sliceUtf16Safe,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
 import { BsFunnel, BsStarFill, BsXLg } from 'react-icons/bs';
@@ -74,26 +84,47 @@ export interface ListSidebarOneProps {
   telecomProviderTypeFacets?: TelecomProviderTypeFacet[];
 }
 
+const MAX_SIDEBAR_CSV_LENGTH = 4_096;
+const MAX_SIDEBAR_CSV_SEGMENTS = 64;
+const MAX_SIDEBAR_CATEGORIES = 64;
+const MAX_SIDEBAR_FACETS = 128;
+const MAX_SIDEBAR_RELATION_FACETS = 24;
+const MAX_SIDEBAR_RELATION_TARGETS = 64;
+const MAX_SIDEBAR_PROVINCES = 128;
+const MAX_SIDEBAR_DISTRICTS = 1_024;
+
+function sanitizeNonNegativeInt(raw: unknown): number {
+  const num = parseSafeDecimalNumber(raw);
+  if (num === null || num < 0) return 0;
+  return normalizeZero(Math.floor(num));
+}
+
 export function sanitizeSidebarRating(value: unknown): number {
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Number(Math.min(5, num).toFixed(1));
+  const num = parseSafeDecimalNumber(value);
+  if (num === null || num <= 0) return 0;
+  return normalizeZero(Number(Math.min(5, num).toFixed(1)));
 }
 
 export function sanitizeSidebarPositiveInts(
   csvOrValue: unknown,
   maxItemValue = 65_536
 ): number[] {
-  if (typeof csvOrValue !== 'string' || !csvOrValue.trim()) return [];
+  if (typeof csvOrValue !== 'string') return [];
+  const bounded = sliceUtf16Safe(csvOrValue, MAX_SIDEBAR_CSV_LENGTH);
+  if (!bounded.trim()) return [];
+  const parsedMax = parseSafeDecimalNumber(maxItemValue);
+  const safeMax = parsedMax !== null && parsedMax > 0 ? parsedMax : 65_536;
   const seen = new Set<number>();
   const out: number[] = [];
-  for (const part of csvOrValue.split(',')) {
-    const cleaned = part.replace(/\p{Cc}+/gu, '').trim();
+  const parts = bounded.split(',');
+  const limit = Math.min(parts.length, MAX_SIDEBAR_CSV_SEGMENTS);
+  for (let i = 0; i < limit; i += 1) {
+    const cleaned = sanitizeInlineText(parts[i], 32);
     if (!cleaned) continue;
-    const num = Number(cleaned);
-    if (!Number.isFinite(num) || num <= 0) continue;
-    const rounded = Math.round(num);
-    if (rounded <= 0 || rounded > maxItemValue || seen.has(rounded)) continue;
+    const num = parseSafeDecimalNumber(cleaned);
+    if (num === null || num <= 0) continue;
+    const rounded = normalizeZero(Math.round(num));
+    if (rounded <= 0 || rounded > safeMax || seen.has(rounded)) continue;
     seen.add(rounded);
     out.push(rounded);
     if (out.length >= 20) break;
@@ -102,14 +133,15 @@ export function sanitizeSidebarPositiveInts(
 }
 
 export function sanitizeSidebarBrands(csvOrValue: unknown): string[] {
-  if (typeof csvOrValue !== 'string' || !csvOrValue.trim()) return [];
+  if (typeof csvOrValue !== 'string') return [];
+  const bounded = sliceUtf16Safe(csvOrValue, MAX_SIDEBAR_CSV_LENGTH);
+  if (!bounded.trim()) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of csvOrValue.split(',')) {
-    const cleaned = part
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .slice(0, 64);
+  const parts = bounded.split(',');
+  const limit = Math.min(parts.length, MAX_SIDEBAR_CSV_SEGMENTS);
+  for (let i = 0; i < limit; i += 1) {
+    const cleaned = sanitizeInlineText(parts[i], 64);
     if (!cleaned) continue;
     const lower = cleaned.toLowerCase();
     if (seen.has(lower)) continue;
@@ -126,11 +158,7 @@ export function resolveSidebarActiveBrands(
 ): string[] {
   const multi = sanitizeSidebarBrands(brandsParam);
   if (multi.length > 0) return multi;
-  if (typeof legacyBrandParam !== 'string') return [];
-  const single = legacyBrandParam
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, 64);
+  const single = sanitizeInlineText(legacyBrandParam, 64);
   if (!single || single.includes(',')) return [];
   return [single];
 }
@@ -139,25 +167,27 @@ export function applySidebarBrandToggle(
   params: URLSearchParams,
   brand: string
 ): void {
-  const cleanVal = brand
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .slice(0, 64);
+  if (!params || typeof params.get !== 'function') return;
+  const cleanVal = sanitizeInlineText(brand, 64);
   if (!cleanVal || cleanVal.includes(',')) return;
-  const existing = resolveSidebarActiveBrands(
-    params.get('brands'),
-    params.get('brand')
-  );
-  params.delete('brand');
-  const lower = cleanVal.toLowerCase();
-  const has = existing.some((x) => x.toLowerCase() === lower);
-  const next = has
-    ? existing.filter((x) => x.toLowerCase() !== lower)
-    : [...existing, cleanVal];
-  if (next.length > 0) {
-    params.set('brands', next.join(','));
-  } else {
-    params.delete('brands');
+  try {
+    const existing = resolveSidebarActiveBrands(
+      params.get('brands'),
+      params.get('brand')
+    );
+    params.delete('brand');
+    const lower = cleanVal.toLowerCase();
+    const has = existing.some((x) => x.toLowerCase() === lower);
+    const next = has
+      ? existing.filter((x) => x.toLowerCase() !== lower)
+      : [...existing, cleanVal];
+    if (next.length > 0) {
+      params.set('brands', next.join(','));
+    } else {
+      params.delete('brands');
+    }
+  } catch {
+    // Ignore hostile URLSearchParams implementations.
   }
 }
 
@@ -168,27 +198,30 @@ export function sanitizeSidebarPriceMillion(
   fallbackMillion: number,
   step = 1
 ): number {
-  const safeMin = Number.isFinite(sliderMin) && sliderMin >= 0 ? sliderMin : 0;
+  const parsedMin = parseSafeDecimalNumber(sliderMin);
+  const safeMin =
+    parsedMin !== null && parsedMin >= 0 ? normalizeZero(parsedMin) : 0;
+  const parsedMax = parseSafeDecimalNumber(sliderMax);
   const safeMax =
-    Number.isFinite(sliderMax) && sliderMax >= safeMin ? sliderMax : safeMin;
-  const safeStep = Number.isFinite(step) && step > 0 ? step : 1;
-  const safeFallback = Math.min(
-    safeMax,
-    Math.max(
-      safeMin,
-      Number.isFinite(fallbackMillion) ? fallbackMillion : safeMin
+    parsedMax !== null && parsedMax >= safeMin
+      ? normalizeZero(parsedMax)
+      : safeMin;
+  const parsedStep = parseSafeDecimalNumber(step);
+  const safeStep =
+    parsedStep !== null && parsedStep > 0 ? normalizeZero(parsedStep) : 1;
+  const parsedFallback = parseSafeDecimalNumber(fallbackMillion);
+  const safeFallback = normalizeZero(
+    Math.min(
+      safeMax,
+      Math.max(safeMin, parsedFallback !== null ? parsedFallback : safeMin)
     )
   );
-  if (rawPriceVnd === null || rawPriceVnd === undefined || rawPriceVnd === '') {
-    return safeFallback;
-  }
-  const num =
-    typeof rawPriceVnd === 'number' ? rawPriceVnd : Number(rawPriceVnd);
-  if (!Number.isFinite(num) || num <= 0) return safeFallback;
+  const num = parseSafeDecimalNumber(rawPriceVnd);
+  if (num === null || num <= 0) return safeFallback;
   const stepped = Math.round(num / 1_000_000 / safeStep) * safeStep;
   const million = Math.round(stepped * 1_000_000) / 1_000_000;
   if (!Number.isFinite(million) || million <= 0) return safeFallback;
-  return Math.min(safeMax, Math.max(safeMin, million));
+  return normalizeZero(Math.min(safeMax, Math.max(safeMin, million)));
 }
 
 export {
@@ -202,12 +235,343 @@ export {
 };
 
 export function sanitizeSidebarKeyword(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return value
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 120);
+  return sanitizeInlineText(value, 120, true);
+}
+
+export function sanitizeSidebarCategories(raw: unknown): RateCategoryItem[] {
+  const out: RateCategoryItem[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_CATEGORIES * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_CATEGORIES) return false;
+    if (!isPlainRecord(entry)) return;
+    const slug = sanitizeInlineText(readSafeOwnProp(entry, 'slug'), 64);
+    const name = sanitizeInlineText(readSafeOwnProp(entry, 'name'), 120, true);
+    if (!slug || !name || UNSAFE_OBJECT_KEYS.has(slug.toLowerCase())) return;
+    const lowerSlug = slug.toLowerCase();
+    if (seen.has(lowerSlug)) return;
+    seen.add(lowerSlug);
+    const id = sanitizeInlineText(readSafeOwnProp(entry, 'id'), 64) || slug;
+    const parentIdRaw = readSafeOwnProp(entry, 'parent_id');
+    const parent_id =
+      typeof parentIdRaw === 'string'
+        ? sanitizeInlineText(parentIdRaw, 64) || null
+        : null;
+    const iconRaw = readSafeOwnProp(entry, 'icon');
+    const icon =
+      typeof iconRaw === 'string'
+        ? sanitizeInlineText(iconRaw, 64) || null
+        : null;
+    const display_order = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'display_order')
+    );
+    out.push({ id, parent_id, name, slug, icon, display_order });
+  });
+  return out;
+}
+
+export function sanitizeSidebarBrandFacets(
+  raw: unknown
+): { name: string; count: number }[] {
+  const out: { name: string; count: number }[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_FACETS * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_FACETS) return false;
+    if (!isPlainRecord(entry)) return;
+    const name = sanitizeInlineText(readSafeOwnProp(entry, 'name'), 64);
+    if (!name || name.includes(',')) return;
+    const lower = name.toLowerCase();
+    if (UNSAFE_OBJECT_KEYS.has(lower) || seen.has(lower)) return;
+    seen.add(lower);
+    const count = sanitizeNonNegativeInt(readSafeOwnProp(entry, 'count'));
+    out.push({ name, count });
+  });
+  return out;
+}
+
+export function sanitizeSidebarSectorFacets(raw: unknown): ChainSectorFacet[] {
+  const out: ChainSectorFacet[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_FACETS * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_FACETS) return false;
+    if (!isPlainRecord(entry)) return;
+    const sector_slug = sanitizeInlineText(
+      readSafeOwnProp(entry, 'sector_slug'),
+      64
+    );
+    const sector_name = sanitizeInlineText(
+      readSafeOwnProp(entry, 'sector_name'),
+      120,
+      true
+    );
+    if (
+      !sector_slug ||
+      !sector_name ||
+      UNSAFE_OBJECT_KEYS.has(sector_slug.toLowerCase()) ||
+      seen.has(sector_slug)
+    ) {
+      return;
+    }
+    seen.add(sector_slug);
+    const chain_count = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'chain_count')
+    );
+    const branch_count = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'branch_count')
+    );
+    out.push({ sector_slug, sector_name, chain_count, branch_count });
+  });
+  return out;
+}
+
+export function sanitizeSidebarBankTypeFacets(raw: unknown): BankTypeFacet[] {
+  const out: BankTypeFacet[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_FACETS * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_FACETS) return false;
+    if (!isPlainRecord(entry)) return;
+    const bank_type = sanitizeInlineText(
+      readSafeOwnProp(entry, 'bank_type'),
+      64
+    );
+    if (
+      !bank_type ||
+      UNSAFE_OBJECT_KEYS.has(bank_type.toLowerCase()) ||
+      seen.has(bank_type)
+    ) {
+      return;
+    }
+    seen.add(bank_type);
+    const bank_count = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'bank_count')
+    );
+    out.push({ bank_type, bank_count });
+  });
+  return out;
+}
+
+export function sanitizeSidebarHostingProviderTypeFacets(
+  raw: unknown
+): HostingProviderTypeFacet[] {
+  const out: HostingProviderTypeFacet[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_FACETS * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_FACETS) return false;
+    if (!isPlainRecord(entry)) return;
+    const hosting_provider_type = sanitizeInlineText(
+      readSafeOwnProp(entry, 'hosting_provider_type'),
+      64
+    );
+    if (
+      !hosting_provider_type ||
+      UNSAFE_OBJECT_KEYS.has(hosting_provider_type.toLowerCase()) ||
+      seen.has(hosting_provider_type)
+    ) {
+      return;
+    }
+    seen.add(hosting_provider_type);
+    const provider_count = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'provider_count')
+    );
+    out.push({ hosting_provider_type, provider_count });
+  });
+  return out;
+}
+
+export function sanitizeSidebarTelecomProviderTypeFacets(
+  raw: unknown
+): TelecomProviderTypeFacet[] {
+  const out: TelecomProviderTypeFacet[] = [];
+  const seen = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_FACETS * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_FACETS) return false;
+    if (!isPlainRecord(entry)) return;
+    const telecom_provider_type = sanitizeInlineText(
+      readSafeOwnProp(entry, 'telecom_provider_type'),
+      64
+    );
+    if (
+      !telecom_provider_type ||
+      UNSAFE_OBJECT_KEYS.has(telecom_provider_type.toLowerCase()) ||
+      seen.has(telecom_provider_type)
+    ) {
+      return;
+    }
+    seen.add(telecom_provider_type);
+    const provider_count = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'provider_count')
+    );
+    out.push({ telecom_provider_type, provider_count });
+  });
+  return out;
+}
+
+export function sanitizeSidebarRelationFacets(
+  raw: unknown
+): CategoryRelationFacet[] {
+  const out: CategoryRelationFacet[] = [];
+  const seenTypes = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SIDEBAR_RELATION_FACETS * 2, (entry) => {
+    if (out.length >= MAX_SIDEBAR_RELATION_FACETS) return false;
+    if (!isPlainRecord(entry)) return;
+    const rawType = sanitizeInlineText(
+      readSafeOwnProp(entry, 'relation_type'),
+      64
+    );
+    if (!rawType || !isRelationTypeCode(rawType) || seenTypes.has(rawType)) {
+      return;
+    }
+    const rawTargets = readSafeOwnProp(entry, 'targets');
+    const targets: CategoryRelationFacet['targets'][number][] = [];
+    const seenTargetIds = new Set<string>();
+    forEachOwnArrayEntry(
+      rawTargets,
+      MAX_SIDEBAR_RELATION_TARGETS * 2,
+      (targetEntry) => {
+        if (targets.length >= MAX_SIDEBAR_RELATION_TARGETS) return false;
+        if (!isPlainRecord(targetEntry)) return;
+        const item_id = sanitizeInlineText(
+          readSafeOwnProp(targetEntry, 'item_id'),
+          64
+        );
+        const slug = sanitizeInlineText(
+          readSafeOwnProp(targetEntry, 'slug'),
+          80
+        );
+        const name = sanitizeInlineText(
+          readSafeOwnProp(targetEntry, 'name'),
+          120,
+          true
+        );
+        if (
+          !item_id ||
+          !slug ||
+          !name ||
+          UNSAFE_OBJECT_KEYS.has(slug.toLowerCase()) ||
+          seenTargetIds.has(item_id)
+        ) {
+          return;
+        }
+        seenTargetIds.add(item_id);
+        const categorySlugRaw = readSafeOwnProp(targetEntry, 'category_slug');
+        const category_slug =
+          typeof categorySlugRaw === 'string'
+            ? sanitizeInlineText(categorySlugRaw, 64) || null
+            : null;
+        const expertRaw = parseSafeDecimalNumber(
+          readSafeOwnProp(targetEntry, 'expert_rating')
+        );
+        const ratingRaw = parseSafeDecimalNumber(
+          readSafeOwnProp(targetEntry, 'rating_score')
+        );
+        const count = sanitizeNonNegativeInt(
+          readSafeOwnProp(targetEntry, 'count')
+        );
+        targets.push({
+          item_id,
+          slug,
+          name,
+          category_slug,
+          expert_rating: expertRaw,
+          rating_score: ratingRaw,
+          count,
+        });
+      }
+    );
+    if (targets.length === 0) return;
+    seenTypes.add(rawType);
+    const forward_label_vi = sanitizeInlineText(
+      readSafeOwnProp(entry, 'forward_label_vi'),
+      120,
+      true
+    );
+    const forward_label_en = sanitizeInlineText(
+      readSafeOwnProp(entry, 'forward_label_en'),
+      120,
+      true
+    );
+    const display_order = sanitizeNonNegativeInt(
+      readSafeOwnProp(entry, 'display_order')
+    );
+    out.push({
+      relation_type: rawType,
+      forward_label_vi,
+      forward_label_en,
+      display_order,
+      targets,
+    });
+  });
+  return out;
+}
+
+export function sanitizeSidebarLocationFacets(
+  raw: unknown
+): PlaceLocationFacetsPayload | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const provinces: { code: string; count: number }[] = [];
+  const seenProvinces = new Set<string>();
+  forEachOwnArrayEntry(
+    readSafeOwnProp(raw, 'provinces'),
+    MAX_SIDEBAR_PROVINCES * 2,
+    (entry) => {
+      if (provinces.length >= MAX_SIDEBAR_PROVINCES) return false;
+      if (!isPlainRecord(entry)) return;
+      const code = sanitizeSidebarAdminCode(
+        sanitizeInlineText(readSafeOwnProp(entry, 'code'), 64)
+      );
+      if (!code || seenProvinces.has(code)) return;
+      seenProvinces.add(code);
+      const count = sanitizeNonNegativeInt(readSafeOwnProp(entry, 'count'));
+      provinces.push({ code, count });
+    }
+  );
+  if (provinces.length === 0) return undefined;
+
+  const districts: { code: string; province_code: string; count: number }[] =
+    [];
+  const seenDistricts = new Set<string>();
+  forEachOwnArrayEntry(
+    readSafeOwnProp(raw, 'districts'),
+    MAX_SIDEBAR_DISTRICTS * 2,
+    (entry) => {
+      if (districts.length >= MAX_SIDEBAR_DISTRICTS) return false;
+      if (!isPlainRecord(entry)) return;
+      const code = sanitizeSidebarAdminCode(
+        sanitizeInlineText(readSafeOwnProp(entry, 'code'), 64)
+      );
+      const province_code = sanitizeSidebarAdminCode(
+        sanitizeInlineText(readSafeOwnProp(entry, 'province_code'), 64)
+      );
+      if (!code || !province_code) return;
+      const key = `${province_code}:${code}`;
+      if (seenDistricts.has(key)) return;
+      seenDistricts.add(key);
+      const count = sanitizeNonNegativeInt(readSafeOwnProp(entry, 'count'));
+      districts.push({ code, province_code, count });
+    }
+  );
+
+  return { provinces, districts };
+}
+
+function safeGetSearchParam(
+  searchParams: ReturnType<typeof useSearchParams>,
+  key: string
+): string | null {
+  try {
+    return searchParams?.get(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSearchParamsString(
+  searchParams: ReturnType<typeof useSearchParams>
+): string {
+  try {
+    return searchParams?.toString() || '';
+  } catch {
+    return '';
+  }
 }
 
 function FilterChip({
@@ -267,64 +631,89 @@ export default function ListSidebarOne({
       ? tNav(cat.slug)
       : cat.name;
 
+  const safeCategories = sanitizeSidebarCategories(categories);
+  const safeBrandFacets = sanitizeSidebarBrandFacets(brandFacets);
+  const safeRelationFacets = sanitizeSidebarRelationFacets(relationFacets);
+  const safeLocationFacets = sanitizeSidebarLocationFacets(locationFacets);
+  const safeSectorFacets = sanitizeSidebarSectorFacets(sectorFacets);
+  const safeBankTypeFacets = sanitizeSidebarBankTypeFacets(bankTypeFacets);
+  const safeHostingProviderTypeFacets =
+    sanitizeSidebarHostingProviderTypeFacets(hostingProviderTypeFacets);
+  const safeTelecomProviderTypeFacets =
+    sanitizeSidebarTelecomProviderTypeFacets(telecomProviderTypeFacets);
+  const safeCategorySlug =
+    sanitizeInlineText(categorySlug, 64) || 'smartphones';
+
   const baseSchema = getCategoryFilterSchema(
-    categorySlug,
-    brandFacets.map((b) => b.name)
+    safeCategorySlug,
+    safeBrandFacets.map((b) => b.name)
   );
   const schema = localizeCategoryFilterSchema(baseSchema, t);
   const brandCountMap = new Map(
-    brandFacets.map((b) => [b.name.toLowerCase(), b.count])
+    safeBrandFacets.map((b) => [b.name.toLowerCase(), b.count])
   );
 
   // Parse active filter state from URL query params
-  const currentQ = sanitizeSidebarKeyword(searchParams?.get('q'));
-  const currentMinRating = sanitizeSidebarRating(searchParams?.get('rating'));
+  const currentQ = sanitizeSidebarKeyword(
+    safeGetSearchParam(searchParams, 'q')
+  );
+  const currentMinRating = sanitizeSidebarRating(
+    safeGetSearchParam(searchParams, 'rating')
+  );
   const currentBrands = resolveSidebarActiveBrands(
-    searchParams?.get('brands'),
-    searchParams?.get('brand')
+    safeGetSearchParam(searchParams, 'brands'),
+    safeGetSearchParam(searchParams, 'brand')
   );
   const currentRams = sanitizeSidebarPositiveInts(
-    searchParams?.get('ram'),
+    safeGetSearchParam(searchParams, 'ram'),
     1024
   );
   const currentStorages = sanitizeSidebarPositiveInts(
-    searchParams?.get('storage'),
+    safeGetSearchParam(searchParams, 'storage'),
     16_384
   );
   const currentProvince = sanitizeSidebarAdminCode(
-    searchParams?.get('province')
+    safeGetSearchParam(searchParams, 'province')
   );
   const currentDistrict = currentProvince
-    ? sanitizeSidebarAdminCode(searchParams?.get('district'))
+    ? sanitizeSidebarAdminCode(safeGetSearchParam(searchParams, 'district'))
     : null;
-  const currentSector = sanitizeSidebarAdminCode(searchParams?.get('sector'));
-  const currentBankType = sanitizeBankType(searchParams?.get('type'));
+  const currentSector = sanitizeSidebarAdminCode(
+    safeGetSearchParam(searchParams, 'sector')
+  );
+  const currentBankType = sanitizeBankType(
+    safeGetSearchParam(searchParams, 'type')
+  );
   const currentHostingProviderType = sanitizeHostingProviderType(
-    searchParams?.get('type')
+    safeGetSearchParam(searchParams, 'type')
   );
   const currentTelecomProviderType = sanitizeTelecomProviderType(
-    searchParams?.get('type')
+    safeGetSearchParam(searchParams, 'type')
   );
 
   const sliderMin = schema.priceRangeMillion.min;
   const sliderMax = schema.priceRangeMillion.max;
   const sliderStep = schema.priceRangeMillion.step;
+  const rawMinPriceParam = safeGetSearchParam(searchParams, 'minPrice');
+  const rawMaxPriceParam = safeGetSearchParam(searchParams, 'maxPrice');
+  const currentMinPriceVnd = parseSafeDecimalNumber(rawMinPriceParam) ?? 0;
+  const currentMaxPriceVnd = parseSafeDecimalNumber(rawMaxPriceParam) ?? 0;
   const rawMinMillion = sanitizeSidebarPriceMillion(
-    searchParams?.get('minPrice'),
+    rawMinPriceParam,
     sliderMin,
     sliderMax,
     sliderMin,
     sliderStep
   );
   const rawMaxMillion = sanitizeSidebarPriceMillion(
-    searchParams?.get('maxPrice'),
+    rawMaxPriceParam,
     sliderMin,
     sliderMax,
     sliderMax,
     sliderStep
   );
-  const urlMinMillion = Math.min(rawMinMillion, rawMaxMillion);
-  const urlMaxMillion = Math.max(rawMinMillion, rawMaxMillion);
+  const urlMinMillion = normalizeZero(Math.min(rawMinMillion, rawMaxMillion));
+  const urlMaxMillion = normalizeZero(Math.max(rawMinMillion, rawMaxMillion));
 
   const [keyword, setKeyword] = useState(currentQ);
   const keywordHeaderId = useId();
@@ -349,7 +738,17 @@ export default function ListSidebarOne({
   const closeDrawer = () => {
     setDrawerOpen(false);
     // After the effect cleanup has lifted `inert` from the trigger.
-    requestAnimationFrame(() => drawerTriggerRef.current?.focus());
+    try {
+      requestAnimationFrame(() => {
+        try {
+          drawerTriggerRef.current?.focus();
+        } catch {
+          // Ignore focus errors if trigger is detached.
+        }
+      });
+    } catch {
+      // Ignore if requestAnimationFrame is unavailable.
+    }
   };
   useEffect(() => {
     if (!drawerOpen) return;
@@ -361,92 +760,139 @@ export default function ListSidebarOne({
     let focusFrame = 0;
     let focusTries = 0;
     const focusDrawer = () => {
-      drawer?.focus();
-      if (drawer && document.activeElement !== drawer && focusTries++ < 12) {
-        focusFrame = requestAnimationFrame(focusDrawer);
+      try {
+        drawer?.focus();
+        if (drawer && document.activeElement !== drawer && focusTries++ < 12) {
+          focusFrame = requestAnimationFrame(focusDrawer);
+        }
+      } catch {
+        // Ignore DOM focus errors.
       }
     };
-    focusFrame = requestAnimationFrame(focusDrawer);
+    try {
+      focusFrame = requestAnimationFrame(focusDrawer);
+    } catch {
+      // Ignore if requestAnimationFrame is unavailable.
+    }
     // aria-modal: the rest of the page is inert while the drawer is open
     // (every sibling along the drawer's path to <body>), and comes back on close.
     const madeInert: Element[] = [];
-    for (
-      let node: Element | null = drawer;
-      node && node !== document.body;
-      node = node.parentElement
-    ) {
-      for (const sibling of Array.from(node.parentElement?.children ?? [])) {
-        if (sibling !== node && !sibling.hasAttribute('inert')) {
-          sibling.setAttribute('inert', '');
-          madeInert.push(sibling);
+    try {
+      for (
+        let node: Element | null = drawer;
+        node && node !== document.body;
+        node = node.parentElement
+      ) {
+        for (const sibling of Array.from(node.parentElement?.children ?? [])) {
+          if (sibling !== node && !sibling.hasAttribute('inert')) {
+            sibling.setAttribute('inert', '');
+            madeInert.push(sibling);
+          }
         }
       }
+    } catch {
+      // Ignore DOM traversal errors.
     }
     // From 992px the panel is inline: a drawer left open would come back on
     // its own when the window narrows again, so close it. Focus is not moved
     // to the trigger here: at that width the trigger is hidden
     // and the panel the focus is in stays on screen inline.
-    const wide = window.matchMedia('(min-width: 992px)');
+    let wide: MediaQueryList | null = null;
+    try {
+      wide = window.matchMedia('(min-width: 992px)');
+    } catch {
+      wide = null;
+    }
     const onWide = () => {
-      if (wide.matches) setDrawerOpen(false);
+      try {
+        if (wide?.matches) setDrawerOpen(false);
+      } catch {
+        // Ignore matchMedia errors.
+      }
     };
     // Escape closes; Tab stays inside the open drawer, as Bootstrap's did.
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeDrawer();
-        return;
-      }
-      if (e.key !== 'Tab' || !drawerRef.current) return;
-      const focusables = Array.from(
-        drawerRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )
-      ).filter((el) => el.offsetParent !== null);
-      if (focusables.length === 0) return;
-      const first = focusables[0]!;
-      const last = focusables[focusables.length - 1]!;
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === drawerRef.current)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      } else if (!drawerRef.current.contains(active)) {
-        e.preventDefault();
-        first.focus();
+      try {
+        if (e.key === 'Escape') {
+          closeDrawer();
+          return;
+        }
+        if (e.key !== 'Tab' || !drawerRef.current) return;
+        const focusables = Array.from(
+          drawerRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || active === drawerRef.current)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        } else if (!drawerRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      } catch {
+        // Guard keyboard focus trap against detached DOM nodes.
       }
     };
-    wide.addEventListener('change', onWide);
-    document.addEventListener('keydown', onKeyDown);
+    try {
+      wide?.addEventListener('change', onWide);
+      document.addEventListener('keydown', onKeyDown);
+    } catch {
+      // Ignore listener registration errors.
+    }
     return () => {
-      cancelAnimationFrame(focusFrame);
-      for (const el of madeInert) el.removeAttribute('inert');
-      wide.removeEventListener('change', onWide);
-      document.removeEventListener('keydown', onKeyDown);
+      try {
+        cancelAnimationFrame(focusFrame);
+      } catch {
+        // Ignore cleanup errors.
+      }
+      for (const el of madeInert) {
+        try {
+          el.removeAttribute('inert');
+        } catch {
+          // Ignore attribute cleanup errors.
+        }
+      }
+      try {
+        wide?.removeEventListener('change', onWide);
+        document.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
     };
   }, [drawerOpen]);
 
-  useEffect(() => {
-    setPriceRange([urlMinMillion, urlMaxMillion]);
-  }, [urlMinMillion, urlMaxMillion]);
-
   const updateUrlParams = (updater: (params: URLSearchParams) => void) => {
-    const nextParams = new URLSearchParams(searchParams?.toString() || '');
-    // A changed filter starts again from the first catalogue page (#466).
-    nextParams.delete('page');
-    updater(nextParams);
-    const qs = nextParams.toString();
-    startTransition(() => {
-      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-    });
+    try {
+      const nextParams = new URLSearchParams(
+        safeSearchParamsString(searchParams)
+      );
+      // A changed filter starts again from the first catalogue page (#466).
+      nextParams.delete('page');
+      updater(nextParams);
+      const qs = nextParams.toString();
+      const targetUrl = qs ? `${pathname}?${qs}` : pathname;
+      startTransition(() => {
+        try {
+          router.replace(targetUrl, { scroll: false });
+        } catch {
+          // Ignore router navigation failures.
+        }
+      });
+    } catch {
+      // Ignore URL parameter construction errors.
+    }
   };
 
   const toggleMultiString = (paramKey: string, val: string) => {
-    const cleanVal = val
-      .replace(/\p{Cc}+/gu, '')
-      .trim()
-      .slice(0, 64);
+    const cleanVal = sanitizeInlineText(val, 64);
     if (!cleanVal) return;
     if (paramKey === 'brands' && cleanVal.includes(',')) return;
     updateUrlParams((params) => {
@@ -552,26 +998,32 @@ export default function ListSidebarOne({
   };
 
   const handlePricePresetClick = (minVnd?: number, maxVnd?: number) => {
+    const safeMinVnd = parseSafeDecimalNumber(minVnd);
+    const safeMaxVnd = parseSafeDecimalNumber(maxVnd);
     const isCurrentlySelected =
-      (minVnd
-        ? Number(searchParams?.get('minPrice') || 0) === minVnd
-        : !searchParams?.get('minPrice')) &&
-      (maxVnd && maxVnd < sliderMax * 1_000_000
-        ? Number(searchParams?.get('maxPrice') || 0) === maxVnd
-        : !searchParams?.get('maxPrice'));
+      (safeMinVnd && safeMinVnd > 0
+        ? currentMinPriceVnd === safeMinVnd
+        : !rawMinPriceParam) &&
+      (safeMaxVnd && safeMaxVnd > 0 && safeMaxVnd < sliderMax * 1_000_000
+        ? currentMaxPriceVnd === safeMaxVnd
+        : !rawMaxPriceParam);
 
     updateUrlParams((params) => {
       if (isCurrentlySelected) {
         params.delete('minPrice');
         params.delete('maxPrice');
       } else {
-        if (minVnd && minVnd > 0) {
-          params.set('minPrice', String(minVnd));
+        if (safeMinVnd && safeMinVnd > 0) {
+          params.set('minPrice', String(safeMinVnd));
         } else {
           params.delete('minPrice');
         }
-        if (maxVnd && maxVnd < sliderMax * 1_000_000) {
-          params.set('maxPrice', String(maxVnd));
+        if (
+          safeMaxVnd &&
+          safeMaxVnd > 0 &&
+          safeMaxVnd < sliderMax * 1_000_000
+        ) {
+          params.set('maxPrice', String(safeMaxVnd));
         } else {
           params.delete('maxPrice');
         }
@@ -615,7 +1067,11 @@ export default function ListSidebarOne({
     setKeyword('');
     setPriceRange([sliderMin, sliderMax]);
     startTransition(() => {
-      router.replace(pathname, { scroll: false });
+      try {
+        router.replace(pathname, { scroll: false });
+      } catch {
+        // Ignore router navigation failures.
+      }
     });
   };
 
@@ -715,26 +1171,34 @@ export default function ListSidebarOne({
               </div>
 
               {/* 3. Directory Categories Switcher (if multiple categories in Directory) */}
-              {categories.length > 0 && (
+              {safeCategories.length > 0 && (
                 <div>
                   <h3 className={styles.h3}>{t('sidebar.categoryHeader')}</h3>
                   <div className={styles.chips}>
-                    {categories.map((cat) => (
+                    {safeCategories.map((cat) => (
                       <FilterChip
                         key={cat.id}
                         type="radio"
                         name="categorySwitcher"
                         id={`cat-${cat.slug}`}
-                        checked={cat.slug === categorySlug}
+                        checked={cat.slug === safeCategorySlug}
                         onChange={() => {
                           const href = isCanonicalCategorySlug(cat.slug)
                             ? `/${cat.slug}`
                             : `/smartphones?category=${encodeURIComponent(cat.slug)}`;
                           // Outside the transition: inside it the bar's
                           // update would wait for the navigation and never show.
-                          startNavigationProgress(href);
+                          try {
+                            startNavigationProgress(href);
+                          } catch {
+                            // Ignore progress bar errors.
+                          }
                           startTransition(() => {
-                            router.push(href);
+                            try {
+                              router.push(href);
+                            } catch {
+                              // Ignore router push errors.
+                            }
                           });
                         }}
                         label={categoryLabel(cat)}
@@ -780,7 +1244,7 @@ export default function ListSidebarOne({
               )}
 
               {/* 4a. Chain Sector Taxonomy Filter (JReviews sector filter on /chains) */}
-              {categorySlug === 'chains' && sectorFacets.length > 0 && (
+              {safeCategorySlug === 'chains' && safeSectorFacets.length > 0 && (
                 <div data-testid="sidebar-chain-sector-facets">
                   <h3 className={styles.h3}>{t('sidebar.sectorHeader')}</h3>
                   <div className={styles.chips}>
@@ -792,7 +1256,7 @@ export default function ListSidebarOne({
                       onChange={() => handleSectorSelect(null)}
                       label={t('sidebar.allSectors')}
                     />
-                    {sectorFacets.map((sector) => {
+                    {safeSectorFacets.map((sector) => {
                       const checked = currentSector === sector.sector_slug;
                       const label =
                         locale !== 'vi' &&
@@ -819,43 +1283,46 @@ export default function ListSidebarOne({
               )}
 
               {/* 4a-bis. Bank Type Taxonomy Filter (JReviews bank_type filter on /banks) */}
-              {categorySlug === 'banks' && bankTypeFacets.length > 0 && (
-                <div data-testid="sidebar-bank-type-facets">
-                  <h3 className={styles.h3}>{t('sidebar.bankTypeHeader')}</h3>
-                  <div className={styles.chips}>
-                    <FilterChip
-                      type="radio"
-                      name="bankTypeFilter"
-                      id="bank-type-all"
-                      checked={!currentBankType}
-                      onChange={() => handleBankTypeSelect(null)}
-                      label={t('sidebar.allBankTypes')}
-                    />
-                    {bankTypeFacets.map((facet) => {
-                      const checked = currentBankType === facet.bank_type;
-                      const label =
-                        formatBankTypeLabel(facet.bank_type, locale) ??
-                        facet.bank_type;
-                      const inputId = `bank-type-${facet.bank_type}`;
-                      return (
-                        <FilterChip
-                          key={facet.bank_type}
-                          type="radio"
-                          name="bankTypeFilter"
-                          id={inputId}
-                          checked={checked}
-                          onChange={() => handleBankTypeSelect(facet.bank_type)}
-                          label={`${label} (${formatNumber(facet.bank_count, locale)})`}
-                        />
-                      );
-                    })}
+              {safeCategorySlug === 'banks' &&
+                safeBankTypeFacets.length > 0 && (
+                  <div data-testid="sidebar-bank-type-facets">
+                    <h3 className={styles.h3}>{t('sidebar.bankTypeHeader')}</h3>
+                    <div className={styles.chips}>
+                      <FilterChip
+                        type="radio"
+                        name="bankTypeFilter"
+                        id="bank-type-all"
+                        checked={!currentBankType}
+                        onChange={() => handleBankTypeSelect(null)}
+                        label={t('sidebar.allBankTypes')}
+                      />
+                      {safeBankTypeFacets.map((facet) => {
+                        const checked = currentBankType === facet.bank_type;
+                        const label =
+                          formatBankTypeLabel(facet.bank_type, locale) ??
+                          facet.bank_type;
+                        const inputId = `bank-type-${facet.bank_type}`;
+                        return (
+                          <FilterChip
+                            key={facet.bank_type}
+                            type="radio"
+                            name="bankTypeFilter"
+                            id={inputId}
+                            checked={checked}
+                            onChange={() =>
+                              handleBankTypeSelect(facet.bank_type)
+                            }
+                            label={`${label} (${formatNumber(facet.bank_count, locale)})`}
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
               {/* 4a-ter. Hosting Provider Type Filter (/hosting-providers) */}
-              {categorySlug === 'hosting-providers' &&
-                hostingProviderTypeFacets.length > 0 && (
+              {safeCategorySlug === 'hosting-providers' &&
+                safeHostingProviderTypeFacets.length > 0 && (
                   <div data-testid="sidebar-hosting-provider-type-facets">
                     <h3 className={styles.h3}>
                       {t('sidebar.hostingProviderTypeHeader')}
@@ -869,7 +1336,7 @@ export default function ListSidebarOne({
                         onChange={() => handleProviderTypeSelect(null)}
                         label={t('sidebar.allHostingProviderTypes')}
                       />
-                      {hostingProviderTypeFacets.map((facet) => {
+                      {safeHostingProviderTypeFacets.map((facet) => {
                         const checked =
                           currentHostingProviderType ===
                           facet.hosting_provider_type;
@@ -900,8 +1367,8 @@ export default function ListSidebarOne({
                 )}
 
               {/* 4a-quater. Telecom Provider Type Filter (/telecom-providers) */}
-              {categorySlug === 'telecom-providers' &&
-                telecomProviderTypeFacets.length > 0 && (
+              {safeCategorySlug === 'telecom-providers' &&
+                safeTelecomProviderTypeFacets.length > 0 && (
                   <div data-testid="sidebar-telecom-provider-type-facets">
                     <h3 className={styles.h3}>
                       {t('sidebar.telecomProviderTypeHeader')}
@@ -915,7 +1382,7 @@ export default function ListSidebarOne({
                         onChange={() => handleProviderTypeSelect(null)}
                         label={t('sidebar.allTelecomProviderTypes')}
                       />
-                      {telecomProviderTypeFacets.map((facet) => {
+                      {safeTelecomProviderTypeFacets.map((facet) => {
                         const checked =
                           currentTelecomProviderType ===
                           facet.telecom_provider_type;
@@ -946,77 +1413,76 @@ export default function ListSidebarOne({
                 )}
 
               {/* 4b. Related-Item Partner Facets (e.g. Developer, Contractor, Management, #2082) */}
-              {Array.isArray(relationFacets) &&
-                relationFacets.map((facet) => {
-                  if (
-                    !facet.targets ||
-                    facet.targets.length === 0 ||
-                    !isRelationTypeCode(facet.relation_type)
-                  ) {
-                    return null;
-                  }
-                  const paramKey = relationFilterParamName(facet.relation_type);
-                  const activeValues = sanitizeSidebarRelationValues(
-                    searchParams?.get(paramKey)
-                  );
-                  const headingKey =
-                    categorySlug === 'bank-branches' &&
-                    facet.relation_type === 'part_of_chain' &&
-                    t.has('sidebar.rel_part_of_bank' as never)
-                      ? 'sidebar.rel_part_of_bank'
-                      : `sidebar.rel_${facet.relation_type}`;
-                  const heading = t.has(headingKey as never)
-                    ? t(headingKey as never)
-                    : locale === 'vi'
-                      ? facet.forward_label_vi
-                      : facet.forward_label_en;
-                  return (
-                    <div
-                      key={facet.relation_type}
-                      data-testid={`sidebar-relation-facet-${facet.relation_type}`}
-                    >
-                      <h3 className={styles.h3}>{heading}</h3>
-                      <div className={styles.chips}>
-                        {facet.targets.map((target) => {
-                          const checked = activeValues.some(
-                            (v) =>
-                              v.toLowerCase() === target.slug.toLowerCase() ||
-                              v.toLowerCase() === target.item_id.toLowerCase()
-                          );
-                          const inputId = `${paramKey}-${target.slug}`;
-                          return (
-                            <FilterChip
-                              key={target.item_id}
-                              type="checkbox"
-                              id={inputId}
-                              checked={checked}
-                              onChange={() =>
-                                toggleRelationFilter(
-                                  paramKey,
-                                  target.slug,
-                                  target.item_id
-                                )
-                              }
-                              label={
-                                <>
-                                  {target.name}
-                                  {target.count > 0 ? ` (${target.count})` : ''}
-                                </>
-                              }
-                            />
-                          );
-                        })}
-                      </div>
+              {safeRelationFacets.map((facet) => {
+                if (
+                  !facet.targets ||
+                  facet.targets.length === 0 ||
+                  !isRelationTypeCode(facet.relation_type)
+                ) {
+                  return null;
+                }
+                const paramKey = relationFilterParamName(facet.relation_type);
+                const activeValues = sanitizeSidebarRelationValues(
+                  safeGetSearchParam(searchParams, paramKey)
+                );
+                const headingKey =
+                  safeCategorySlug === 'bank-branches' &&
+                  facet.relation_type === 'part_of_chain' &&
+                  t.has('sidebar.rel_part_of_bank' as never)
+                    ? 'sidebar.rel_part_of_bank'
+                    : `sidebar.rel_${facet.relation_type}`;
+                const heading = t.has(headingKey as never)
+                  ? t(headingKey as never)
+                  : locale === 'vi'
+                    ? facet.forward_label_vi
+                    : facet.forward_label_en;
+                return (
+                  <div
+                    key={facet.relation_type}
+                    data-testid={`sidebar-relation-facet-${facet.relation_type}`}
+                  >
+                    <h3 className={styles.h3}>{heading}</h3>
+                    <div className={styles.chips}>
+                      {facet.targets.map((target) => {
+                        const checked = activeValues.some(
+                          (v) =>
+                            v.toLowerCase() === target.slug.toLowerCase() ||
+                            v.toLowerCase() === target.item_id.toLowerCase()
+                        );
+                        const inputId = `${paramKey}-${target.slug}`;
+                        return (
+                          <FilterChip
+                            key={target.item_id}
+                            type="checkbox"
+                            id={inputId}
+                            checked={checked}
+                            onChange={() =>
+                              toggleRelationFilter(
+                                paramKey,
+                                target.slug,
+                                target.item_id
+                              )
+                            }
+                            label={
+                              <>
+                                {target.name}
+                                {target.count > 0 ? ` (${target.count})` : ''}
+                              </>
+                            }
+                          />
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </div>
+                );
+              })}
 
               {/* 4c. Nested Place Location Taxonomy (Province -> District) */}
-              {Array.isArray(locationFacets?.provinces) &&
-                locationFacets.provinces.length > 0 &&
+              {safeLocationFacets &&
+                safeLocationFacets.provinces.length > 0 &&
                 (() => {
                   const scopedDistricts = currentProvince
-                    ? (locationFacets?.districts ?? []).filter(
+                    ? safeLocationFacets.districts.filter(
                         (d) => d.province_code === currentProvince
                       )
                     : [];
@@ -1037,7 +1503,7 @@ export default function ListSidebarOne({
                           onChange={() => handleProvinceSelect(null)}
                           label={t('sidebar.allProvinces')}
                         />
-                        {locationFacets.provinces.map((prov) => {
+                        {safeLocationFacets.provinces.map((prov) => {
                           const checked = currentProvince === prov.code;
                           const label =
                             formatVietnamProvinceLabel(prov.code, locale) ??
@@ -1111,15 +1577,12 @@ export default function ListSidebarOne({
                       {schema.pricePresets.map((preset) => {
                         const active =
                           (preset.minVnd
-                            ? Number(searchParams?.get('minPrice') || 0) ===
-                              preset.minVnd
-                            : !searchParams?.get('minPrice')) &&
+                            ? currentMinPriceVnd === preset.minVnd
+                            : !rawMinPriceParam) &&
                           (preset.maxVnd &&
                           preset.maxVnd < sliderMax * 1_000_000
-                            ? Number(searchParams?.get('maxPrice') || 0) ===
-                              preset.maxVnd
-                            : !searchParams?.get('maxPrice') &&
-                              Boolean(preset.minVnd));
+                            ? currentMaxPriceVnd === preset.maxVnd
+                            : !rawMaxPriceParam && Boolean(preset.minVnd));
                         return (
                           <FilterChip
                             key={preset.id}
@@ -1205,7 +1668,8 @@ export default function ListSidebarOne({
                   <h3 className={styles.h3}>{t('sidebar.featuresHeader')}</h3>
                   <div className="grid grid-cols-2 gap-[8px]">
                     {schema.featureCheckboxes.map((feat) => {
-                      const checked = searchParams?.get(feat.key) === '1';
+                      const checked =
+                        safeGetSearchParam(searchParams, feat.key) === '1';
                       const id = `feat-${feat.key}`;
                       return (
                         <div
@@ -1246,7 +1710,7 @@ export default function ListSidebarOne({
                     ? t('sidebar.filteringBtn')
                     : t('sidebar.applyFiltersBtn')}
                 </Button>
-                {searchParams && searchParams.toString().length > 0 && (
+                {safeSearchParamsString(searchParams).length > 0 && (
                   <Button
                     type="button"
                     variant="outline"

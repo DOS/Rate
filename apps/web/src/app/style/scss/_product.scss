@@ -525,16 +525,26 @@
   @media (min-width: 768px) {
     &.is-dual {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0;
+
+      .rate-points-col:first-child {
+        padding-right: 1.5rem;
+      }
+
+      .rate-points-col:last-child {
+        padding-left: 1.5rem;
+        border-left: 1px solid var(--rate-border-subtle);
+      }
     }
   }
 }
 
 .rate-points-col {
   min-width: 0;
-  padding: 0.875rem 1rem;
-  background-color: var(--rate-bg-surface);
-  border: 1px solid var(--rate-border-subtle);
-  border-radius: 0.75rem;
+  padding: 0.25rem 0;
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
 }
 
 .rate-points-title {
@@ -572,10 +582,20 @@
   color: var(--rate-fg-primary);
 }
 
-.rate-points-sign {
-  flex: 0 0 auto;
-  font-weight: 800;
+.rate-points-sign,
+.rate-verdict-sign {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 9999px;
+  border: 1.5px solid currentColor;
+  font-size: 0.75rem;
+  font-weight: 700;
   line-height: 1;
+  flex: 0 0 auto;
+  margin-top: 0.175rem;
 
   &.is-pro {
     color: var(--rate-ink-success);
@@ -689,9 +709,9 @@
 // the right, criteria in columns below a hairline. Mobile stacks to one column.
 .rate-rv-summary {
   border: 1px solid var(--rate-border-subtle);
-  border-radius: 0.75rem;
+  border-radius: 0.875rem;
   background-color: var(--rate-bg-surface);
-  padding: 1rem 1.25rem;
+  padding: 1.25rem 1.5rem;
   color: var(--rate-fg-primary);
 
   @media (max-width: 575.98px) {
@@ -701,12 +721,13 @@
 
 .rate-rv-summary-main {
   display: grid;
-  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
-  gap: 1rem 2.5rem;
-  align-items: start;
+  grid-template-columns: minmax(0, 20.5rem) minmax(0, 1fr);
+  gap: 1.25rem 2.5rem;
+  align-items: center;
 
   @media (max-width: 767.98px) {
     grid-template-columns: minmax(0, 1fr);
+    align-items: start;
   }
 }
 
@@ -738,20 +759,41 @@
 }
 
 .rate-rv-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding-top: 0.5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+  padding-top: 0.625rem;
+  margin-top: 0.25rem;
   border-top: 1px solid var(--rate-border-subtle);
 }
 
 .rate-rv-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.125rem 0.75rem;
   font-size: var(--rate-text-min);
+}
+
+.rate-rv-row .rate-stars:not(.is-empty) {
+  display: grid;
+  grid-template-columns: 5em 2.25em minmax(2.5em, 1fr);
+  align-items: center;
+  gap: 0 0.4rem;
+  width: 100%;
+}
+
+.rate-rv-row .rate-stars-value {
+  text-align: right;
+}
+
+.rate-rv-row .rate-stars-count {
+  text-align: left;
+}
+
+.rate-rv-row .rate-stars.is-empty {
+  justify-self: end;
 }
 
 .rate-rv-row-label {
@@ -772,16 +814,31 @@
   overflow: hidden;
 }
 
+.rate-rv-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--rate-border-subtle);
+}
+
 .rate-rv-meta {
-  padding-top: 0.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 // 5..1 histogram: thin bars, a button per tier, no per-row box.
 .rate-rv-hist {
   display: flex;
   flex-direction: column;
-  gap: 0.125rem;
-  max-width: 34rem;
+  gap: 0.25rem;
+  max-width: none;
+  width: 100%;
   min-width: 0;
 }
 
@@ -832,6 +889,22 @@
 
 .rate-rv-hist-star {
   color: var(--rate-star-fair);
+
+  &.is-star-5 {
+    color: var(--rate-hist-5);
+  }
+  &.is-star-4 {
+    color: var(--rate-hist-4);
+  }
+  &.is-star-3 {
+    color: var(--rate-hist-3);
+  }
+  &.is-star-2 {
+    color: var(--rate-hist-2);
+  }
+  &.is-star-1 {
+    color: var(--rate-hist-1);
+  }
 }
 
 .rate-rv-hist-meta {
@@ -855,8 +928,8 @@
   position: relative;
   display: block;
   width: 100%;
-  height: 0.5rem;
-  border-radius: 0.25rem;
+  height: 0.625rem;
+  border-radius: 9999px;
   overflow: hidden;
   background-color: var(--rate-bg-elevated);
 
@@ -877,6 +950,22 @@
   height: 100%;
   border-radius: inherit;
   background-color: var(--rate-star-fair);
+
+  &.is-star-5 {
+    background-color: var(--rate-hist-5);
+  }
+  &.is-star-4 {
+    background-color: var(--rate-hist-4);
+  }
+  &.is-star-3 {
+    background-color: var(--rate-hist-3);
+  }
+  &.is-star-2 {
+    background-color: var(--rate-hist-2);
+  }
+  &.is-star-1 {
+    background-color: var(--rate-hist-1);
+  }
 }
 
 .rate-rv-criteria {
