@@ -1,17 +1,11 @@
+import 'server-only';
 import {
   buildAffiliateOutboundLink,
   type AffiliateEnvConfig,
 } from '@/lib/affiliate-outbound';
+import type { LiveCouponItem } from '@/lib/live-coupons';
 
-export interface LiveCouponItem {
-  id: string;
-  domain: string;
-  storeName: string;
-  code: string;
-  description: string;
-  outboundUrl: string;
-  expiresDateLabel: string | null;
-}
+export type { LiveCouponItem };
 
 const ACCESSTRADE_OFFERS_URL =
   'https://api.accesstrade.vn/v1/offers_informations?limit=40';
@@ -117,7 +111,9 @@ function resolveCouponOutboundUrl(
     .replace(/^www\./, '');
 
   // Priority 1: For Shopee coupons, route clean Shopee URL through Tier 1 Shopee Direct Affiliate
-  if (cleanDomain === 'shopee.vn' && safeLink) {
+  // and NEVER fall back to Accesstrade aff_link when clean link is absent.
+  if (cleanDomain === 'shopee.vn' || cleanDomain.endsWith('.shopee.vn')) {
+    if (!safeLink) return null;
     const direct = buildAffiliateOutboundLink(safeLink, {
       placement: 'deals_coupon',
       env: affiliateEnv,
@@ -188,12 +184,12 @@ export function parseAccesstradeCouponsPayload(
       const code = cleanText(cr.coupon_code ?? cr.code, 48).toUpperCase();
       if (!code || code.length < 3) continue;
 
+      const desc = cleanText(cr.coupon_desc ?? cr.desc, 220) || fallbackContent;
+      if (!desc) continue;
+
       const dedupeKey = `${domain}|${code}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
-
-      const desc = cleanText(cr.coupon_desc ?? cr.desc, 220) || fallbackContent;
-      if (!desc) continue;
 
       results.push({
         id: `${offerId || domain}-${code}`,

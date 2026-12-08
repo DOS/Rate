@@ -1,11 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import type { LiveCouponItem } from '@/server/rate/accesstrade-coupons';
+import type { LiveCouponItem } from '@/lib/live-coupons';
 
 interface LiveCouponsSectionProps {
   coupons: readonly LiveCouponItem[];
@@ -17,6 +17,16 @@ export default function LiveCouponsSection({
   const t = useTranslations('deals');
   const [selectedDomain, setSelectedDomain] = useState<string>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const storeOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -42,13 +52,21 @@ export default function LiveCouponsSection({
   if (coupons.length === 0) return null;
 
   const handleCopy = async (coupon: LiveCouponItem) => {
+    if (
+      typeof navigator === 'undefined' ||
+      typeof navigator.clipboard?.writeText !== 'function'
+    ) {
+      return;
+    }
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(coupon.code);
-      }
+      await navigator.clipboard.writeText(coupon.code);
       setCopiedId(coupon.id);
-      setTimeout(() => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
         setCopiedId((prev) => (prev === coupon.id ? null : prev));
+        copyTimerRef.current = null;
       }, 2_000);
     } catch {
       setCopiedId(null);

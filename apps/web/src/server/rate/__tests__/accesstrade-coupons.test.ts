@@ -50,6 +50,21 @@ async function runTests(): Promise<void> {
           coupons: [{ coupon_code: 'EXPIRED99', coupon_desc: 'Old' }],
         },
         {
+          id: 'shopee-no-link',
+          domain: 'shopee.vn',
+          content: 'Missing clean link',
+          link: null,
+          aff_link:
+            'https://go.isclix.com/deep_link/4765292249722849072?url=https%3A%2F%2Fshopee.vn',
+          end_time: '2026-12-31',
+          coupons: [
+            {
+              coupon_code: 'SHOPEE_NO_LINK',
+              coupon_desc: 'Should not route to Accesstrade',
+            },
+          ],
+        },
+        {
           id: 'unsafe-1',
           domain: 'shopee.vn',
           content: 'Bad url',
