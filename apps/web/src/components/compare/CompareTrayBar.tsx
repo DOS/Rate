@@ -25,106 +25,36 @@ import {
   subscribeCompareTray,
 } from './compare-tray';
 import { formatListingPrice, formatPriceVnd } from '@/lib/locale-format';
+import {
+  CONTROL_CHARS_RE,
+  forEachOwnArrayEntry,
+  normalizeZero,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
 
 // Per-tab memory of the user's last choice; phones start collapsed (#607).
 const COLLAPSED_KEY = 'rate_compare_tray_collapsed';
 const PHONE_QUERY = '(max-width: 767.98px)';
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const UNSAFE_THUMB_SCHEME_RE = /^(?:javascript|data|vbscript):/i;
 const MAX_INSPECTED_TRAY_ITEMS = 64;
 
-function sliceUtf16Safe(value: string, maxLen: number): string {
-  if (value.length <= maxLen) return value;
-  let end = maxLen;
-  const code = value.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  return end > 0 ? value.slice(0, end) : '';
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function forEachSafeArrayEntry(
-  list: unknown,
-  visitor: (entry: unknown) => boolean | void
-): void {
-  if (!safeIsArray(list)) return;
-  let len = 0;
-  try {
-    const rawLen = list.length;
-    if (
-      typeof rawLen !== 'number' ||
-      !Number.isSafeInteger(rawLen) ||
-      rawLen <= 0
-    ) {
-      return;
-    }
-    len = rawLen;
-  } catch {
-    return;
-  }
-  let keys: string[];
-  try {
-    keys = Object.keys(list);
-  } catch {
-    return;
-  }
-  let visited = 0;
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i]!;
-    if (!ARRAY_INDEX_RE.test(k)) continue;
-    const idx = Number(k);
-    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
-    visited += 1;
-    if (visited > MAX_INSPECTED_TRAY_ITEMS) break;
-    let entry: unknown;
-    try {
-      entry = list[idx];
-    } catch {
-      continue;
-    }
-    if (visitor(entry) === false) break;
-  }
-}
-
 export function readSafeTrayBarProp(item: unknown, key: string): unknown {
-  if (!item || typeof item !== 'object' || PROTO_KEYS.has(key.toLowerCase())) {
-    return undefined;
-  }
-  try {
-    if (Array.isArray(item) || !Object.hasOwn(item, key)) return undefined;
-    return (item as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
+  return readSafeOwnProp(item, key);
 }
 
 export function sanitizeTrayBarText(value: unknown, maxLen = 200): string {
-  if (typeof value !== 'string') return '';
-  const bounded = value.length > 4_096 ? sliceUtf16Safe(value, 4_096) : value;
-  const cleaned = bounded
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\p{Cc}+/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return sliceUtf16Safe(cleaned, maxLen);
+  return sanitizeInlineText(value, maxLen, true);
 }
 
 export function sanitizeTrayBarPath(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const bounded = value.length > 512 ? sliceUtf16Safe(value, 512) : value;
-  const cleaned = bounded
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/\p{Cc}+/gu, '')
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_RE, '')
     .trim()
     .replace(/^\/+/, '');
   if (
@@ -141,9 +71,8 @@ export function sanitizeTrayBarPath(value: unknown): string | undefined {
 export function sanitizeTrayBarThumbnail(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const bounded = value.length > 2_048 ? sliceUtf16Safe(value, 2_048) : value;
-  const cleaned = bounded
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(/\p{Cc}+/gu, '')
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_RE, '')
     .trim();
   if (
     !cleaned ||
@@ -163,7 +92,7 @@ export function sanitizeTrayFinitePrice(
   if (typeof safe !== 'number' || !Number.isFinite(safe) || safe <= 0) {
     return 0;
   }
-  return Object.is(safe, -0) ? 0 : safe;
+  return normalizeZero(safe);
 }
 
 export function formatCompareTrayPriceVnd(
@@ -227,7 +156,7 @@ export function resolveCompareTrayPrimaryCategory(
   }
   let firstWithSlug: CompareTrayItem | undefined;
   let firstObj: CompareTrayItem | undefined;
-  forEachSafeArrayEntry(items, (entry) => {
+  forEachOwnArrayEntry(items, MAX_INSPECTED_TRAY_ITEMS, (entry) => {
     if (!entry || typeof entry !== 'object' || safeIsArray(entry)) return;
     if (!firstObj) firstObj = entry as CompareTrayItem;
     if (sanitizeTraySlug(readSafeTrayBarProp(entry, 'slug'))) {
@@ -252,7 +181,7 @@ export function buildCompareTrayHref(
   const sourceItems = normalized.length > 0 ? normalized : items;
   const seen = new Set<string>();
   const slugs: string[] = [];
-  forEachSafeArrayEntry(sourceItems, (item) => {
+  forEachOwnArrayEntry(sourceItems, MAX_INSPECTED_TRAY_ITEMS, (item) => {
     if (!item || typeof item !== 'object' || safeIsArray(item)) return;
     if (
       normalized.length === 0 &&
@@ -289,7 +218,7 @@ export function describeTrayChange(
 } | null {
   const prevEntries: Array<{ slug: string; name: string }> = [];
   const nextEntries: Array<{ slug: string; name: string }> = [];
-  forEachSafeArrayEntry(prev, (entry) => {
+  forEachOwnArrayEntry(prev, MAX_INSPECTED_TRAY_ITEMS, (entry) => {
     const slug = sanitizeTraySlug(readSafeTrayBarProp(entry, 'slug'));
     if (!slug) return;
     prevEntries.push({
@@ -297,7 +226,7 @@ export function describeTrayChange(
       name: sanitizeTrayBarText(readSafeTrayBarProp(entry, 'name')),
     });
   });
-  forEachSafeArrayEntry(next, (entry) => {
+  forEachOwnArrayEntry(next, MAX_INSPECTED_TRAY_ITEMS, (entry) => {
     const slug = sanitizeTraySlug(readSafeTrayBarProp(entry, 'slug'));
     if (!slug) return;
     nextEntries.push({

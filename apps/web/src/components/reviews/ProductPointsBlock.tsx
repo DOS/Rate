@@ -10,6 +10,11 @@ import {
   selectProductPoints,
   type StoredProductPointRow,
 } from '@/lib/product-points-display';
+import {
+  CONTROL_CHARS_RE,
+  normalizeZero,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
 
 export interface ProductPointsBlockProps {
   points?: readonly StoredProductPointRow[] | null;
@@ -22,19 +27,16 @@ export interface ProductPointsBlockProps {
 }
 
 const MINUS_SIGN = '\u2212';
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const CONTROL_CHAR_RE = /\p{Cc}/gu;
 
 /** Strips lone UTF-16 surrogates and control chars from point labels. */
 export function sanitizePointText(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHAR_RE, '');
+  return stripLoneSurrogates(value).replace(CONTROL_CHARS_RE, '');
 }
 
 function safePositiveInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const v = Object.is(value, -0) ? 0 : Math.trunc(value);
+  const v = normalizeZero(Math.trunc(value));
   return v > 0 ? v : null;
 }
 
