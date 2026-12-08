@@ -1681,12 +1681,6 @@ export function formatOmnibusAuditCopy(
       ),
     });
     floorDeltaTone = 'bad';
-  } else if (isFake) {
-    floorDeltaText = safeT('oFake', {
-      pct: formatPlainPercent(0, safeLocale),
-      amount: formatListingPrice(0, resolvedCurrency, safeLocale),
-    });
-    floorDeltaTone = 'bad';
   } else {
     floorDeltaText = safeT('oFlat');
   }

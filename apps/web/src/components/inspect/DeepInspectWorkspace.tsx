@@ -2680,9 +2680,9 @@ export default function DeepInspectWorkspace({
                       data-testid="inspect-deal-radar-verdict"
                     >
                       <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-                        <Badge variant="warning">
+                        <span className="text-[12px] font-semibold tracking-[0.03em] text-fg-secondary uppercase">
                           {t('radarSectionBadge')}
-                        </Badge>
+                        </span>
                         <Link
                           href="/deals"
                           data-slot="link"
@@ -2818,7 +2818,9 @@ export default function DeepInspectWorkspace({
 
                     <div className="flex flex-wrap gap-[8px]">
                       <CompareQuickToggle
-                        includeWatchlist={!isOrganization}
+                        includeWatchlist={
+                          !isOrganization && watchableMinPriceVnd <= 0
+                        }
                         item={{
                           slug: master.slug,
                           name: resolveInspectProductDisplayName(
