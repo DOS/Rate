@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { FaChevronDown } from 'react-icons/fa6';
+import { BsChevronDown } from 'react-icons/bs';
 
 import { Button } from '@/components/ui/button';
 import { Link } from '@/lib/navigation';
@@ -126,7 +126,7 @@ export default function CatalogSortDropdown({
         onKeyDown={onButtonKeyDown}
       >
         <span>{label}</span>
-        <FaChevronDown
+        <BsChevronDown
           aria-hidden="true"
           className={cn(
             'shrink-0 text-[10px] opacity-80 transition-transform duration-150',

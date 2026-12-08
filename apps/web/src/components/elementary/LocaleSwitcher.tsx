@@ -8,7 +8,7 @@ import React, {
   useTransition,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { FaChevronDown } from 'react-icons/fa6';
+import { BsChevronDown } from 'react-icons/bs';
 
 import { AppLocale } from '@/types/general';
 import { Button } from '@/components/ui/button';
@@ -344,7 +344,7 @@ export function LocaleSwitcher({
           {active.flag}
         </span>
         <span className="tracking-[0.03em]">{active.short}</span>
-        <FaChevronDown
+        <BsChevronDown
           aria-hidden="true"
           className={cn(
             'text-[10px] opacity-80 transition-transform duration-150',
