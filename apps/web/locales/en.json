@@ -3469,10 +3469,16 @@
     "heading": "Place details",
     "referencePriceLabel": "Reference price",
     "openingHoursLabel": "Opening hours",
+    "dailyLabel": "Daily",
     "addressLabel": "Address",
-    "viewOnMap": "View on map",
+    "viewOnMap": "Directions ↗",
     "websiteLabel": "Website",
     "starRatingBadge": "{stars}★",
-    "otherBranchesHeading": "Other branches in chain"
+    "otherBranchesHeading": "Other branches in chain",
+    "amenitiesHeading": "Amenities & attributes",
+    "amenitiesShowAll": "Show all {count} amenities",
+    "amenitiesShowLess": "Show fewer amenities",
+    "amenityAvailable": "Yes",
+    "amenityUnavailable": "No"
   }
 }

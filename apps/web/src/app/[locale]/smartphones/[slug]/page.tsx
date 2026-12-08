@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import dynamic from 'next/dynamic';
-import { Fragment } from 'react';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
@@ -200,7 +199,10 @@ import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditB
 import ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
 import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
 import ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExportToolbar';
-import PlaceDetailsSection from '@/components/product/PlaceDetailsSection';
+import PlaceDetailsSection, {
+  type PlaceAmenityItem,
+} from '@/components/product/PlaceDetailsSection';
+import specStyles from '@/components/product/SpecsSection.module.css';
 import RelatedItemsFields from '@/components/item/RelatedItemsFields';
 import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
 
@@ -2343,16 +2345,41 @@ export async function ProductDetailView({
                 )}
               </div>
 
-              {showPlaceDetails && (
-                <PlaceDetailsSection
-                  locale={locale}
-                  categorySlug={categorySlug}
-                  placeDetail={placeDetail}
-                  branches={placeBranches}
-                  fallbackPriceMin={marketStats.minPrice}
-                  fallbackPriceMax={marketStats.maxPrice}
-                />
-              )}
+              {showPlaceDetails &&
+                (() => {
+                  const rawCustomFields = specs?.custom_fields;
+                  const placeAmenities: PlaceAmenityItem[] =
+                    rawCustomFields && typeof rawCustomFields === 'object'
+                      ? customFieldRows.flatMap((cf) => {
+                          if (!Object.hasOwn(rawCustomFields, cf.key)) {
+                            return [];
+                          }
+                          const rawVal = (
+                            rawCustomFields as Record<string, unknown>
+                          )[cf.key];
+                          return typeof rawVal === 'boolean'
+                            ? [
+                                {
+                                  key: cf.key,
+                                  label: cf.label,
+                                  available: rawVal,
+                                },
+                              ]
+                            : [];
+                        })
+                      : [];
+                  return (
+                    <PlaceDetailsSection
+                      locale={locale}
+                      categorySlug={categorySlug}
+                      placeDetail={placeDetail}
+                      branches={placeBranches}
+                      fallbackPriceMin={marketStats.minPrice}
+                      fallbackPriceMax={marketStats.maxPrice}
+                      amenities={placeAmenities}
+                    />
+                  );
+                })()}
 
               {/* The product first: spec groups, per category template
           (DOS/Rate#1142), then the reviews, the price history and the sellers
@@ -2379,12 +2406,15 @@ export async function ProductDetailView({
                   !isCoreTechCategory && hasCustomFields
                     ? customFieldsSectionEyebrow(locale)
                     : specUi.sectionEyebrow;
+                const totalSpecRows =
+                  (hasCustomFields ? customFieldRows.length : 0) +
+                  specGroups.reduce((sum, g) => sum + g.rows.length, 0);
                 return (
                   <Card
                     id="specs-section"
-                    className="mb-[48px] p-[24px] shadow-xs md:p-[48px]"
+                    className="mb-[32px] p-[20px] shadow-xs md:p-[32px]"
                   >
-                    <div className="mb-[24px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
+                    <div className="mb-[20px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
                       <div>
                         <span className="rate-eyebrow mb-[4px] block! text-fg-secondary!">
                           {sectionEyebrow}
@@ -2414,71 +2444,68 @@ export async function ProductDetailView({
                     </div>
 
                     <PhoneCollapsible
-                      className="grid grid-cols-1 gap-[24px] md:grid-cols-2"
+                      mode="fade"
                       showMoreLabel={t('specsShowAll')}
                       showLessLabel={t('specsShowLess')}
                       openOnHash="#specs-section"
-                      collapsible={totalSpecGroups > 3}
+                      collapsible={totalSpecRows > 6 || totalSpecGroups > 3}
                     >
-                      {hasCustomFields && (
-                        <div
-                          key="custom-fields"
-                          data-testid="custom-fields-spec-card"
-                        >
-                          <Card className="h-full p-[24px]">
-                            <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
+                      <div
+                        className={specStyles.gs}
+                        data-testid="specs-gsm-table"
+                      >
+                        {hasCustomFields && (
+                          <div
+                            key="custom-fields"
+                            data-testid="custom-fields-spec-card"
+                          >
+                            <h3 className="mt-[0px]!">
                               {customFieldsGroupHeading(locale, categorySlug)}
                             </h3>
-                            <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
+                            <dl>
                               {customFieldRows.map(
                                 ({ key, label, value, lang }) => (
-                                  <Fragment key={key}>
-                                    <dt className="col-span-5 mb-[0px]! text-fg-secondary">
-                                      {label}
-                                    </dt>
-                                    <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
+                                  <div key={key}>
+                                    <dt>{label}</dt>
+                                    <dd className="rate-spec-value">
                                       <ContentText
                                         text={value}
                                         lang={lang}
                                         locale={locale}
                                       />
                                     </dd>
-                                  </Fragment>
+                                  </div>
                                 )
                               )}
                             </dl>
-                          </Card>
-                        </div>
-                      )}
-                      {specGroups.map(({ group, rows }) => (
-                        <div key={group}>
-                          <Card className="h-full p-[24px]">
-                            <h3 className="mt-[0px]! mb-[16px]! text-[16px]! leading-[1.35]! font-bold! text-ink-primary!">
+                          </div>
+                        )}
+                        {specGroups.map(({ group, rows }) => (
+                          <div key={group}>
+                            <h3 className="mt-[0px]!">
                               {specGroupHeading(
                                 specUi,
                                 group,
                                 specTemplate.has5g
                               )}
                             </h3>
-                            <dl className="mb-[0px]! grid grid-cols-12 gap-x-[16px] gap-y-[12px] text-[13px]">
+                            <dl>
                               {rows.map(({ label, value, lang }) => (
-                                <Fragment key={label}>
-                                  <dt className="col-span-5 mb-[0px]! text-fg-secondary">
-                                    {label}
-                                  </dt>
-                                  <dd className="rate-spec-value col-span-7 mb-[0px]! font-medium text-fg-primary">
+                                <div key={label}>
+                                  <dt>{label}</dt>
+                                  <dd className="rate-spec-value">
                                     <ContentText
                                       text={value}
                                       lang={lang}
                                       locale={locale}
                                     />
                                   </dd>
-                                </Fragment>
+                                </div>
                               ))}
                             </dl>
-                          </Card>
-                        </div>
-                      ))}
+                          </div>
+                        ))}
+                      </div>
                     </PhoneCollapsible>
                   </Card>
                 );

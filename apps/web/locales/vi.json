@@ -3469,10 +3469,16 @@
     "heading": "Thông tin địa điểm",
     "referencePriceLabel": "Giá tham khảo",
     "openingHoursLabel": "Giờ mở cửa",
+    "dailyLabel": "Hàng ngày",
     "addressLabel": "Địa chỉ",
-    "viewOnMap": "Xem bản đồ",
+    "viewOnMap": "Chỉ đường ↗",
     "websiteLabel": "Trang web",
     "starRatingBadge": "{stars} sao",
-    "otherBranchesHeading": "Chi nhánh khác trong chuỗi"
+    "otherBranchesHeading": "Chi nhánh khác trong chuỗi",
+    "amenitiesHeading": "Tiện ích & đặc điểm",
+    "amenitiesShowAll": "Xem tất cả {count} tiện ích",
+    "amenitiesShowLess": "Thu gọn tiện ích",
+    "amenityAvailable": "Có",
+    "amenityUnavailable": "Không"
   }
 }
