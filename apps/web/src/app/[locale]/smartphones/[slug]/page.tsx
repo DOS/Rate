@@ -2416,7 +2416,7 @@ export async function ProductDetailView({
                   >
                     <div className="mb-[20px] flex flex-col justify-between gap-[8px] md:flex-row md:items-center">
                       <div>
-                        <span className="rate-eyebrow mb-[4px] block! text-fg-secondary!">
+                        <span className="rate-eyebrow mb-[4px] inline-block! w-fit text-fg-secondary!">
                           {sectionEyebrow}
                         </span>
                         <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
@@ -3163,7 +3163,7 @@ export async function ProductDetailView({
 
               {/* Card 2: Yelp-Style Contact & Actions */}
               <div
-                className="rate-sb-card gap-[4px]!"
+                className="rate-sb-card flex flex-col gap-[8px]!"
                 data-testid="pdv-sidebar-contact"
               >
                 {sidebarWebsite && sidebarWebsiteLabel && (
@@ -3172,12 +3172,15 @@ export async function ProductDetailView({
                     target="_blank"
                     rel="noopener noreferrer nofollow"
                     data-slot="link"
-                    className="rate-sb-row rate-sb-link"
+                    className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline"
                   >
                     <span className="min-w-0 truncate">
                       {sidebarWebsiteLabel}
                     </span>
-                    <span aria-hidden="true" className="text-fg-secondary">
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 text-fg-secondary"
+                    >
                       ↗
                     </span>
                   </a>
@@ -3186,10 +3189,13 @@ export async function ProductDetailView({
                   <a
                     href={sidebarPhone.href}
                     data-slot="link"
-                    className="rate-sb-row rate-sb-link"
+                    className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline"
                   >
                     <span className="rate-tabular">{sidebarPhone.display}</span>
-                    <span aria-hidden="true" className="text-fg-secondary">
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 text-fg-secondary"
+                    >
                       ☎
                     </span>
                   </a>
@@ -3201,15 +3207,17 @@ export async function ProductDetailView({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-slot="link"
-                      className="rate-sb-row rate-sb-link"
+                      className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-ink-primary! no-underline first:border-t-0 first:pt-0 hover:underline"
                     >
-                      <span className="min-w-0 truncate">{sidebarAddress}</span>
+                      <span className="min-w-0 truncate text-fg-primary">
+                        {sidebarAddress}
+                      </span>
                       <span className="shrink-0 text-[12px] font-semibold text-ink-primary">
                         {t('sidebarDirections')} ↗
                       </span>
                     </a>
                   ) : (
-                    <div className="rate-sb-row text-fg-primary">
+                    <div className="rate-sb-row min-h-[28px] border-t border-border-subtle pt-[8px] text-fg-primary first:border-t-0 first:pt-0">
                       <span className="min-w-0 truncate">{sidebarAddress}</span>
                     </div>
                   ))}
