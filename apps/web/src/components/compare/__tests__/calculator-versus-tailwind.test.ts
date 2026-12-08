@@ -507,6 +507,65 @@ function main() {
       );
     }
 
+    assert.equal(
+      versusHtml.includes('data-testid="versus-criteria-empty"'),
+      false,
+      `${locale}: populated criteria rows must not render versus-criteria-empty`
+    );
+
+    // When neither product has any criterion scores, collapse the 7-row empty wall into one muted notice.
+    const emptyScoreA = scoreMasterProductForLeaderboard(
+      {
+        id: 'empty-a',
+        slug: 'empty-a',
+        name: 'Empty Phone A',
+        brand: 'Apple',
+        model: 'Empty Phone A',
+        rating_score: 0,
+        user_rating_weighted: 0,
+        expert_rating: null,
+        min_price: 20_000_000,
+        authentic_review_count: 0,
+        metadata: { category_slug: 'smartphones' },
+      } as unknown as MasterProduct,
+      'combined'
+    );
+    const emptyScoreB = scoreMasterProductForLeaderboard(
+      {
+        id: 'empty-b',
+        slug: 'empty-b',
+        name: 'Empty Phone B',
+        brand: 'Samsung',
+        model: 'Empty Phone B',
+        rating_score: 0,
+        user_rating_weighted: 0,
+        expert_rating: null,
+        min_price: 19_000_000,
+        authentic_review_count: 0,
+        metadata: { category_slug: 'smartphones' },
+      } as unknown as MasterProduct,
+      'combined'
+    );
+    const versusEmptyCriteriaHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages: cmpMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(VersusInteractiveScoreboard, {
+            scoreA: emptyScoreA,
+            scoreB: emptyScoreB,
+            locale,
+          })
+        )
+      )
+    );
+    assert.ok(
+      versusEmptyCriteriaHtml.includes('data-testid="versus-criteria-empty"'),
+      `${locale}: empty criteria scores must render versus-criteria-empty`
+    );
+
     const visibleVersus = stripTagContent(
       stripTagContent(versusHtml, 'svg'),
       'script'

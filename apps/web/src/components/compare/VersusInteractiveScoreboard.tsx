@@ -1083,6 +1083,10 @@ export default function VersusInteractiveScoreboard({
     [scoreA.slug, scoreB.slug]
   );
 
+  const hasAnyCriterionScore = categoryCriteriaRows.some(
+    (row) => row.aVal != null || row.bVal != null
+  );
+
   const actionButtons = (
     <>
       {comboCartHref && (
@@ -1371,89 +1375,106 @@ export default function VersusInteractiveScoreboard({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        <div className="mt-[8px] text-fg-secondary">
-          {t('criteriaSourceExpert')}
-        </div>
-        {categoryCriteriaRows.map((row) => {
-          const { aWins, bWins } = row;
-          const aPct = Math.min(100, Math.round(((row.aVal ?? 0) / 5) * 100));
-          const bPct = Math.min(100, Math.round(((row.bVal ?? 0) / 5) * 100));
-          return (
-            <div
-              key={row.key}
-              className="grid grid-cols-12 items-center gap-[8px] border-b border-border-subtle py-[8px]"
-            >
-              <div className="col-span-4">
-                <div className="flex items-center gap-[8px]">
-                  <span
-                    className={`rate-tabular font-bold ${
-                      aWins ? 'text-ink-success' : 'text-fg-secondary'
-                    }`}
-                  >
-                    <StarRating
-                      value={row.aVal}
-                      size="sm"
-                      emptyLabel={noData}
-                    />
-                    {aWins && (
-                      <span aria-hidden="true" className="ml-[4px]">
-                        ✓
-                      </span>
-                    )}
-                  </span>
-                  <div className="hidden h-[6px] flex-1 overflow-hidden rounded-[6px] bg-border-strong/60 md:flex">
-                    <div
-                      className={`h-full ${
-                        aWins ? 'bg-ink-success' : 'bg-fg-muted'
-                      }`}
-                      style={{
-                        width: `${aPct}%`,
-                        visibility: row.aVal != null ? undefined : 'hidden',
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-              <div className="col-span-4 text-center font-semibold text-fg-primary">
-                {row.label}{' '}
-                <span className="rate-tabular text-fg-secondary">
-                  ({formatPercent(row.weightPercent, locale)})
-                </span>
-              </div>
-              <div className="col-span-4 text-right">
-                <div className="flex items-center justify-end gap-[8px]">
-                  <div className="hidden h-[6px] flex-1 justify-end overflow-hidden rounded-[6px] bg-border-strong/60 md:flex">
-                    <div
-                      className={`h-full ${
-                        bWins ? 'bg-ink-success' : 'bg-fg-muted'
-                      }`}
-                      style={{
-                        width: `${bPct}%`,
-                        visibility: row.bVal != null ? undefined : 'hidden',
-                      }}
-                    />
-                  </div>
-                  <span
-                    className={`rate-tabular font-bold ${
-                      bWins ? 'text-ink-success' : 'text-fg-secondary'
-                    }`}
-                  >
-                    {bWins && (
-                      <span aria-hidden="true" className="mr-[4px]">
-                        ✓
-                      </span>
-                    )}
-                    <StarRating
-                      value={row.bVal}
-                      size="sm"
-                      emptyLabel={noData}
-                    />
-                  </span>
-                </div>
-              </div>
+        {!hasAnyCriterionScore ? (
+          <div
+            data-testid="versus-criteria-empty"
+            className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
+          >
+            {t('criteriaSourceExpert')}: {noData}
+          </div>
+        ) : (
+          <>
+            <div className="mt-[8px] text-fg-secondary">
+              {t('criteriaSourceExpert')}
             </div>
-          );
-        })}
+            {categoryCriteriaRows.map((row) => {
+              const { aWins, bWins } = row;
+              const aPct = Math.min(
+                100,
+                Math.round(((row.aVal ?? 0) / 5) * 100)
+              );
+              const bPct = Math.min(
+                100,
+                Math.round(((row.bVal ?? 0) / 5) * 100)
+              );
+              return (
+                <div
+                  key={row.key}
+                  className="grid grid-cols-12 items-center gap-[8px] border-b border-border-subtle py-[8px]"
+                >
+                  <div className="col-span-4">
+                    <div className="flex items-center gap-[8px]">
+                      <span
+                        className={`rate-tabular font-bold ${
+                          aWins ? 'text-ink-success' : 'text-fg-secondary'
+                        }`}
+                      >
+                        <StarRating
+                          value={row.aVal}
+                          size="sm"
+                          emptyLabel={noData}
+                        />
+                        {aWins && (
+                          <span aria-hidden="true" className="ml-[4px]">
+                            ✓
+                          </span>
+                        )}
+                      </span>
+                      <div className="hidden h-[6px] flex-1 overflow-hidden rounded-[6px] bg-border-strong/60 md:flex">
+                        <div
+                          className={`h-full ${
+                            aWins ? 'bg-ink-success' : 'bg-fg-muted'
+                          }`}
+                          style={{
+                            width: `${aPct}%`,
+                            visibility: row.aVal != null ? undefined : 'hidden',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="col-span-4 text-center font-semibold text-fg-primary">
+                    {row.label}{' '}
+                    <span className="rate-tabular text-fg-secondary">
+                      ({formatPercent(row.weightPercent, locale)})
+                    </span>
+                  </div>
+                  <div className="col-span-4 text-right">
+                    <div className="flex items-center justify-end gap-[8px]">
+                      <div className="hidden h-[6px] flex-1 justify-end overflow-hidden rounded-[6px] bg-border-strong/60 md:flex">
+                        <div
+                          className={`h-full ${
+                            bWins ? 'bg-ink-success' : 'bg-fg-muted'
+                          }`}
+                          style={{
+                            width: `${bPct}%`,
+                            visibility: row.bVal != null ? undefined : 'hidden',
+                          }}
+                        />
+                      </div>
+                      <span
+                        className={`rate-tabular font-bold ${
+                          bWins ? 'text-ink-success' : 'text-fg-secondary'
+                        }`}
+                      >
+                        {bWins && (
+                          <span aria-hidden="true" className="mr-[4px]">
+                            ✓
+                          </span>
+                        )}
+                        <StarRating
+                          value={row.bVal}
+                          size="sm"
+                          emptyLabel={noData}
+                        />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
 
         {/* 1v1 Live Deal Radar & Fake-Sale Trap Comparison Row */}
         <div
