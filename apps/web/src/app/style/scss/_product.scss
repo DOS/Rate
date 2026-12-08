@@ -107,11 +107,11 @@
   }
 
   @media (max-width: 767.98px) {
-    min-height: 190px;
-    padding: 0.875rem;
+    min-height: 140px;
+    padding: 0.5rem;
 
     img {
-      max-height: 190px;
+      max-height: 140px;
     }
   }
 }
@@ -1133,6 +1133,7 @@
   font-size: 0.8125rem;
   font-weight: 500;
   line-height: 1.45;
+  white-space: normal;
   color: var(--rate-fg-primary);
   text-transform: none;
   letter-spacing: normal;

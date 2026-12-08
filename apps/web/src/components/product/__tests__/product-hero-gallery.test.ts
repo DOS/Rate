@@ -112,7 +112,8 @@ function main() {
     'utf8'
   );
   for (const marker of [
-    'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_340px]',
+    'lg:grid-cols-[minmax(0,1fr)_320px]',
+    'xl:grid-cols-[minmax(0,1fr)_340px]',
     'data-testid="pdv-sidebar"',
     'data-testid="pdv-sidebar-score"',
     'data-testid="pdv-sidebar-contact"',
