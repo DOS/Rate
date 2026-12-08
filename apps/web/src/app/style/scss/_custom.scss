@@ -62,11 +62,11 @@
   --rate-brand-bg-subtle: #fff1f2;
   --rate-score-star-bg: #fffbeb;
   // Rating stars by band (DOS/Rate#1528): at least 3:1 on white and #f1f5f9.
-  --rate-star-good: #15803d;
+  --rate-star-good: #00b67a;
   --rate-star-fair: #c2410c;
   --rate-star-poor: #dc2626;
   --rate-star-empty: #cbd5e1;
-  --rate-star-expert: #4f46e5;
+  --rate-star-expert: #6366f1;
   --rate-hist-5: #15803d;
   --rate-hist-4: #65a30d;
   --rate-hist-3: #ca8a04;
@@ -131,11 +131,11 @@
   --rate-score-user-bg: rgba(45, 186, 105, 0.14);
   --rate-score-expert-bg: rgba(99, 102, 241, 0.14);
   --rate-score-star-bg: rgba(245, 158, 11, 0.14);
-  --rate-star-good: #4ade80;
+  --rate-star-good: #00b67a;
   --rate-star-fair: #fb923c;
   --rate-star-poor: #f87171;
-  --rate-star-empty: rgba(255, 255, 255, 0.2);
-  --rate-star-expert: #818cf8;
+  --rate-star-empty: #334155;
+  --rate-star-expert: #6366f1;
   --rate-hist-5: #22c55e;
   --rate-hist-4: #84cc16;
   --rate-hist-3: #facc15;
@@ -1412,6 +1412,9 @@
   &.is-poor {
     --rate-star-on: var(--rate-star-poor);
   }
+  &.is-expert {
+    --rate-star-on: var(--rate-star-expert);
+  }
   &.is-empty {
     // Secondary, not muted: muted is under 4.5:1 on #f1f5f9 cards.
     color: var(--rate-fg-secondary);
@@ -1433,10 +1436,15 @@
   display: inline-flex;
   flex: none;
 
-  // One svg of five stars per layer (IconSprite StarRow).
+  // One svg of five boxed star tiles per layer (IconSprite StarRow).
   svg {
     flex: none;
-    width: 5em;
+    width: 5.625em;
+    height: 1em;
+  }
+
+  &.is-single svg {
+    width: 1em;
     height: 1em;
   }
 }
