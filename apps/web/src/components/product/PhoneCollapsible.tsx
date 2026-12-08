@@ -3,7 +3,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BsChevronDown } from 'react-icons/bs';
 import { Button } from '@/components/ui/button';
-import styles from './SpecsSection.module.css';
 
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -130,11 +129,8 @@ export default function PhoneCollapsible({
   };
 
   if (mode === 'fade') {
-    const wrapClass = safeClassName
-      ? `${styles.fw} ${safeClassName}`
-      : styles.fw;
-    const collapsedHeightClass =
-      fadeSize === 'compact' ? styles.fca : styles.fc;
+    const wrapClass = safeClassName ? `rate-fc ${safeClassName}` : 'rate-fc';
+    const compactClass = fadeSize === 'compact' ? ' is-compact' : '';
 
     if (!collapsible) {
       return (
@@ -149,12 +145,11 @@ export default function PhoneCollapsible({
         <div
           id={id}
           data-collapsible-mode="fade"
-          className={`${wrapClass}${open ? '' : ` ${collapsedHeightClass} is-collapsed`}`}
+          className={`${wrapClass}${open ? '' : ` is-collapsed${compactClass}`}`}
         >
           {children}
-          {!open && <div className={styles.fm} aria-hidden="true" />}
         </div>
-        <div className={styles.fb}>
+        <div className="rate-fcb">
           <Button
             ref={buttonRef}
             type="button"

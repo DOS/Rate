@@ -1,75 +1,26 @@
-/* Scoped Multi-Vertical Specs & Place Details styles (DOS/Rate#3431).
-   Short class names keep SSR HTML compact within the PDV route budget
-   while keeping style.scss well below its 70 KB ceiling. */
+/* Scoped Multi-Vertical Specs & PlaceDetailsSection styles (DOS/Rate#3431).
+   Server-only CSS module (never imported in client components) using descendant
+   selectors on .gs so only 1 class is emitted in SSR HTML. */
 @layer components {
-  /* Fade-collapse container (Best Buy style, desktop + mobile) */
-  .fw {
-    position: relative;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .fc {
-    max-height: 460px;
-    overflow: hidden;
-  }
-
-  .fca {
-    max-height: 172px;
-    overflow: hidden;
-  }
-
-  .fm {
-    position: absolute;
-    inset: auto 0 0 0;
-    height: 84px;
-    pointer-events: none;
-    background: linear-gradient(
-      to bottom,
-      transparent 0%,
-      var(--rate-bg-surface) 88%
-    );
-  }
-
-  .fb {
-    display: flex;
-    justify-content: center;
-    margin-top: 12px;
-  }
-
-  @media print {
-    .fc,
-    .fca {
-      max-height: none;
-      overflow: visible;
-    }
-
-    .fm {
-      display: none;
-    }
-  }
-
   /* Tech / Physical Products: GSMArena-style 3-column single table */
   .gs {
     min-width: 0;
     max-width: 100%;
-    border-top: 1px solid var(--rate-border-subtle);
-    border-bottom: 1px solid var(--rate-border-subtle);
+    border-block: 1px solid var(--rate-border-subtle);
   }
 
-  .gg {
+  .gs > div {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
-    max-width: 100%;
     border-bottom: 1px solid var(--rate-border-subtle);
   }
 
-  .gg:last-child {
+  .gs > div:last-child {
     border-bottom: 0;
   }
 
-  .gt {
+  .gs > div > h3 {
     margin: 8px 0 4px;
     padding: 6px 10px;
     border-radius: 6px;
@@ -84,13 +35,12 @@
     overflow-wrap: anywhere;
   }
 
-  .dl {
+  .gs dl {
     margin: 0;
     min-width: 0;
-    max-width: 100%;
   }
 
-  .gr {
+  .gs dl > div {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
@@ -99,43 +49,42 @@
     font-size: 0.8125rem;
     line-height: 1.45;
     min-width: 0;
-    max-width: 100%;
   }
 
-  .gr:last-child {
+  .gs dl > div:last-child {
     border-bottom: 0;
   }
 
-  .gk {
+  .gs dt,
+  .gs dd {
     margin: 0;
-    color: var(--rate-fg-secondary);
-    font-weight: 600;
     min-width: 0;
     overflow-wrap: anywhere;
-    word-break: break-word;
   }
 
-  .gv {
-    margin: 0;
+  .gs dt {
+    color: var(--rate-fg-secondary);
+    font-weight: 600;
+  }
+
+  .gs dd {
     color: var(--rate-fg-primary);
     font-weight: 500;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 
   @media (min-width: 768px) {
-    .gg {
+    .gs > div {
       grid-template-columns: 150px minmax(0, 1fr);
     }
 
-    .gt {
+    .gs > div > h3 {
       margin: 0;
       padding: 10px 12px 10px 0;
       border-radius: 0;
       background: transparent;
     }
 
-    .gr {
+    .gs dl > div {
       grid-template-columns: 180px minmax(0, 1fr);
       gap: 12px;
       padding: 8px 10px;

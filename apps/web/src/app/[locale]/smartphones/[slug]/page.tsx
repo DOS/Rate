@@ -2457,20 +2457,17 @@ export async function ProductDetailView({
                         {hasCustomFields && (
                           <div
                             key="custom-fields"
-                            className={specStyles.gg}
                             data-testid="custom-fields-spec-card"
                           >
-                            <h3 className={`mt-[0px]! ${specStyles.gt}`}>
+                            <h3 className="mt-[0px]!">
                               {customFieldsGroupHeading(locale, categorySlug)}
                             </h3>
-                            <dl className={specStyles.dl}>
+                            <dl>
                               {customFieldRows.map(
                                 ({ key, label, value, lang }) => (
-                                  <div key={key} className={specStyles.gr}>
-                                    <dt className={specStyles.gk}>{label}</dt>
-                                    <dd
-                                      className={`rate-spec-value ${specStyles.gv}`}
-                                    >
+                                  <div key={key}>
+                                    <dt>{label}</dt>
+                                    <dd className="rate-spec-value">
                                       <ContentText
                                         text={value}
                                         lang={lang}
@@ -2484,21 +2481,19 @@ export async function ProductDetailView({
                           </div>
                         )}
                         {specGroups.map(({ group, rows }) => (
-                          <div key={group} className={specStyles.gg}>
-                            <h3 className={`mt-[0px]! ${specStyles.gt}`}>
+                          <div key={group}>
+                            <h3 className="mt-[0px]!">
                               {specGroupHeading(
                                 specUi,
                                 group,
                                 specTemplate.has5g
                               )}
                             </h3>
-                            <dl className={specStyles.dl}>
+                            <dl>
                               {rows.map(({ label, value, lang }) => (
-                                <div key={label} className={specStyles.gr}>
-                                  <dt className={specStyles.gk}>{label}</dt>
-                                  <dd
-                                    className={`rate-spec-value ${specStyles.gv}`}
-                                  >
+                                <div key={label}>
+                                  <dt>{label}</dt>
+                                  <dd className="rate-spec-value">
                                     <ContentText
                                       text={value}
                                       lang={lang}
