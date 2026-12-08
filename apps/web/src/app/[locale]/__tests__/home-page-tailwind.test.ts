@@ -465,6 +465,7 @@ async function main() {
     'rate-category-grid',
     'rate-category-card',
     'rate-home-more-cats',
+    'rate-home-more-cats-grid',
     'data-testid="home-more-categories"',
     'rate-scoreboard-dark rate-surface-dark',
     'text-ink-success',
@@ -639,7 +640,7 @@ async function main() {
       selectHomeFeaturedProducts,
     } = await import('../page');
 
-    // 4a. selectHomeFeaturedProducts prioritizes imaged+rated+priced over rated/priced over unpriced/imageless placeholders stably.
+    // 4a. selectHomeFeaturedProducts prioritizes imaged+rated+priced over imaged+(rated|priced) over imageless+(rated|priced) over placeholders stably.
     const baseProd = fixtures.products[0]!;
     const ranked = selectHomeFeaturedProducts(
       [
@@ -676,6 +677,16 @@ async function main() {
         },
         {
           ...baseProd,
+          id: 'imaged-priced-1',
+          slug: 'imaged-priced-1',
+          thumbnail: '/img/devices/c.jpg',
+          min_price: 15_000_000,
+          user_rating_weighted: 0,
+          expert_rating: null,
+          total_reviews: 0,
+        },
+        {
+          ...baseProd,
           id: 'rated-only-1',
           slug: 'rated-only-1',
           thumbnail: '',
@@ -705,18 +716,19 @@ async function main() {
           total_reviews: 0,
         },
       ] as unknown as Parameters<typeof selectHomeFeaturedProducts>[0],
-      5
+      6
     );
     assert.deepEqual(
       ranked.map((item) => item.id),
       [
         'complete-1',
         'complete-2',
+        'imaged-priced-1',
         'priced-only-1',
         'rated-only-1',
         'placeholder-1',
       ],
-      'selectHomeFeaturedProducts must stably prioritize imaged+rated+priced ahead of rated/priced ahead of placeholders'
+      'selectHomeFeaturedProducts must stably prioritize imaged+rated+priced ahead of imaged+(rated|priced) ahead of imageless+(rated|priced) ahead of placeholders'
     );
     assert.deepEqual(selectHomeFeaturedProducts([], 6), []);
 
@@ -744,6 +756,37 @@ async function main() {
       assert.ok(
         html.includes('data-testid="home-more-categories"'),
         `${locale}: native details disclosure for overflow categories`
+      );
+      const primaryCategoryGridMatches = html.match(
+        /class="[^"]*\brate-category-grid\b/g
+      );
+      assert.equal(
+        primaryCategoryGridMatches?.length ?? 0,
+        1,
+        `${locale}: .rate-category-grid must remain strictly unique (1 match) in SSR HTML`
+      );
+      const moreCategoriesIdx = html.indexOf(
+        'data-testid="home-more-categories"'
+      );
+      const moreCategoriesEndIdx = html.indexOf(
+        '</details>',
+        moreCategoriesIdx
+      );
+      assert.ok(
+        moreCategoriesIdx !== -1 && moreCategoriesEndIdx > moreCategoriesIdx,
+        `${locale}: home-more-categories details block must be closed cleanly`
+      );
+      const moreCategoriesHtml = html.slice(
+        moreCategoriesIdx,
+        moreCategoriesEndIdx
+      );
+      assert.ok(
+        moreCategoriesHtml.includes('rate-home-more-cats-grid'),
+        `${locale}: .rate-home-more-cats-grid must render inside home-more-categories`
+      );
+      assert.ok(
+        moreCategoriesHtml.includes('href="/washing-machines"'),
+        `${locale}: overflow category link must remain present inside home-more-categories SSR HTML`
       );
       assert.ok(
         html.includes('rate-merchant-note whitespace-nowrap'),

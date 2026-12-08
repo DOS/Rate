@@ -555,9 +555,10 @@ function featuredProductPriority(item: MasterProduct): number {
   const parsedPrice = parseStrictFiniteNumber(item.min_price);
   const hasPrice = parsedPrice != null && parsedPrice > 0;
   if (hasImage && hasRating && hasPrice) return 0;
-  if (hasRating || hasPrice) return 1;
-  if (hasImage) return 2;
-  return 3;
+  if (hasImage && (hasRating || hasPrice)) return 1;
+  if (hasRating || hasPrice) return 2;
+  if (hasImage) return 3;
+  return 4;
 }
 
 export function selectHomeFeaturedProducts<T extends MasterProduct>(
@@ -1502,12 +1503,12 @@ export default async function Home({
                 className="rate-home-more-cats mt-[16px]"
                 data-testid="home-more-categories"
               >
-                <summary className="inline-flex min-h-[44px] cursor-pointer items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[14px] py-[8px] text-[13px] font-semibold text-fg-primary hover:bg-elevated sm:min-h-9">
+                <summary className="inline-flex min-h-[44px] cursor-pointer items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[14px] py-[8px] text-[13px] font-semibold text-fg-primary hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9">
                   {tHome('moreCategoriesToggle', {
                     count: overflowCategories.length,
                   })}
                 </summary>
-                <div className="rate-category-grid mt-[16px]">
+                <div className="rate-home-more-cats-grid mt-[16px]">
                   {overflowCategories.map(renderCategoryCard)}
                 </div>
               </details>

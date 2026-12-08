@@ -465,7 +465,8 @@
 
 // Home category directory grid: explicit 1/2/3/4 columns (never equal-width
 // auto-columns, which collapsed 27+ items into 9 narrow columns).
-.rate-category-grid {
+.rate-category-grid,
+.rate-home-more-cats-grid {
   display: grid;
   grid-template-columns: repeat(1, minmax(0, 1fr));
   gap: 0.875rem;
