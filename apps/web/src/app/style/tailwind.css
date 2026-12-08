@@ -3,9 +3,10 @@
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities) source(none);
 
-/* Scan all web components and app routes now that 100% of TSX files use Tailwind CSS v4. */
+/* Scan all web components, app routes, and store brand utility tokens. */
 @source "../../components";
 @source "../../app";
+@source "../../lib/store-brands.ts";
 @source not "../../**/__tests__";
 @source not "../../app/style";
 
