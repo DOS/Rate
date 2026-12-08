@@ -63,9 +63,20 @@ import {
 } from 'react-icons/bs';
 
 import {
-  sanitizeMerchantAuditText,
-  sanitizeMerchantCount,
-} from '@/components/merchants/MerchantShareAuditButton';
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
+import { sanitizeMerchantCount } from '@/components/merchants/MerchantShareAuditButton';
 import {
   collapseWhitespace,
   formatListingPrice,
@@ -82,20 +93,377 @@ import { Input } from '@/components/ui/input';
 // Rows per request when an export collects every matching store.
 const EXPORT_PAGE_SIZE = 500;
 export const MAX_MERCHANT_EXPORT_PAGES = 20;
+const MAX_DIRECTORY_ITEMS = 2_000;
+const MAX_DIRECTORY_COUNT = 10_000_000;
+const MAX_DIRECTORY_PLATFORMS = 100;
+const DIRECTORY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const UNSAFE_ID_CHAR_RE = /[/?#\\\s]/;
+const ALLOWED_RISK_TIERS: ReadonlySet<string> = new Set([
+  'all',
+  'safe',
+  'moderate',
+  'warning',
+]);
+const ALLOWED_SORT_OPTIONS: ReadonlySet<string> = new Set([
+  'trust_desc',
+  'products_desc',
+  'seeding_asc',
+  'followers_desc',
+]);
+
+export function sanitizeMerchantDirectoryId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(value) || HAS_CONTROL_CHAR_RE.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 160 ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    UNSAFE_ID_CHAR_RE.test(trimmed) ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizeMerchantDirectorySlug(value: unknown): string | null {
+  return sanitizeMerchantDirectoryId(value);
+}
+
+export function sanitizeMerchantDirectoryExternalUrl(
+  value: unknown
+): string | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(value) || HAS_CONTROL_CHAR_RE.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeMerchantDirectoryPlatform(
+  value: unknown,
+  fallback = 'shopee'
+): string {
+  const safeFallback =
+    typeof fallback === 'string'
+      ? sanitizeInlineText(fallback, 32, true).toLowerCase()
+      : '';
+  const cleaned = sanitizeInlineText(value, 32, true).toLowerCase();
+  if (
+    !cleaned ||
+    UNSAFE_ID_CHAR_RE.test(cleaned) ||
+    UNSAFE_OBJECT_KEYS.has(cleaned)
+  ) {
+    return safeFallback;
+  }
+  return cleaned;
+}
+
+export function sanitizeMerchantDirectorySearchQuery(
+  value: unknown,
+  maxLen = 200
+): string {
+  return sanitizeInlineText(value, maxLen, true);
+}
+
+function sanitizeLiveSearchInput(value: unknown, maxLen = 200): string {
+  if (typeof value !== 'string') return '';
+  const bounded = sliceUtf16Safe(value, maxLen * 4);
+  const cleaned = stripLoneSurrogates(bounded).replace(
+    DIRECTORY_CONTROL_CHARS_RE,
+    ''
+  );
+  return sliceUtf16Safe(cleaned, maxLen);
+}
+
+export function sanitizeMerchantDirectoryCount(
+  value: unknown,
+  max = MAX_DIRECTORY_COUNT
+): number {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null || parsed <= 0) return 0;
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max) && max > 0
+      ? Math.floor(max)
+      : MAX_DIRECTORY_COUNT;
+  return normalizeZero(Math.min(safeMax, Math.round(parsed)));
+}
+
+export function sanitizeMerchantDirectoryScore100(
+  value: unknown
+): number | null {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null) return null;
+  return normalizeZero(Math.min(100, Math.max(0, Math.round(parsed))));
+}
+
+export function sanitizeMerchantDirectoryRatingStar(
+  value: unknown
+): number | null {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null || parsed <= 0) return null;
+  return normalizeZero(Math.min(5, Math.max(0, parsed)));
+}
+
+export function sanitizeMerchantDirectoryBreakdown(
+  raw: unknown
+): MerchantSummary['review_risk_breakdown'] {
+  if (!isPlainRecord(raw)) {
+    return {
+      total_reviews: 0,
+      authentic_count: 0,
+      coin_spam_count: 0,
+      seeding_fake_count: 0,
+      sabotage_or_bombing_count: 0,
+      suspicious_ratio_pct: 0,
+    };
+  }
+  return {
+    total_reviews: sanitizeMerchantDirectoryCount(
+      readSafeOwnProp(raw, 'total_reviews')
+    ),
+    authentic_count: sanitizeMerchantDirectoryCount(
+      readSafeOwnProp(raw, 'authentic_count')
+    ),
+    coin_spam_count: sanitizeMerchantDirectoryCount(
+      readSafeOwnProp(raw, 'coin_spam_count')
+    ),
+    seeding_fake_count: sanitizeMerchantDirectoryCount(
+      readSafeOwnProp(raw, 'seeding_fake_count')
+    ),
+    sabotage_or_bombing_count: sanitizeMerchantDirectoryCount(
+      readSafeOwnProp(raw, 'sabotage_or_bombing_count')
+    ),
+    suspicious_ratio_pct:
+      sanitizeMerchantDirectoryScore100(
+        readSafeOwnProp(raw, 'suspicious_ratio_pct')
+      ) ?? 0,
+  };
+}
+
+export function sanitizeMerchantDirectoryItem(
+  raw: unknown
+): MerchantDirectoryExplorerItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = sanitizeMerchantDirectoryId(readSafeOwnProp(raw, 'id'));
+  if (!id) return null;
+
+  const platform = sanitizeMerchantDirectoryPlatform(
+    readSafeOwnProp(raw, 'platform'),
+    'shopee'
+  );
+  const platformShopId = sanitizeInlineText(
+    readSafeOwnProp(raw, 'platform_shop_id'),
+    80,
+    true
+  );
+  const name =
+    sanitizeInlineText(readSafeOwnProp(raw, 'name'), 160, true) || 'Unknown';
+  const slug = sanitizeMerchantDirectorySlug(readSafeOwnProp(raw, 'slug'));
+  const url = sanitizeMerchantDirectoryExternalUrl(readSafeOwnProp(raw, 'url'));
+  const isOfficial = readSafeOwnProp(raw, 'is_official') === true;
+  const ratingStar = sanitizeMerchantDirectoryRatingStar(
+    readSafeOwnProp(raw, 'rating_star')
+  );
+  const followerCount = sanitizeMerchantDirectoryCount(
+    readSafeOwnProp(raw, 'follower_count')
+  );
+  const locationText = sanitizeInlineText(
+    readSafeOwnProp(raw, 'location'),
+    120,
+    true
+  );
+  const rawDosafeKnown = readSafeOwnProp(raw, 'dosafe_risk_known');
+  const dosafeRiskKnown =
+    typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined;
+  const dosafeRiskScore = sanitizeMerchantDirectoryScore100(
+    readSafeOwnProp(raw, 'dosafe_risk_score')
+  );
+  const reviewRiskScore = sanitizeMerchantDirectoryScore100(
+    readSafeOwnProp(raw, 'review_risk_score')
+  );
+  const riskScore = sanitizeMerchantDirectoryScore100(
+    readSafeOwnProp(raw, 'risk_score')
+  );
+  const trustScore = sanitizeMerchantDirectoryScore100(
+    readSafeOwnProp(raw, 'trust_score')
+  );
+  const productCount = sanitizeMerchantDirectoryCount(
+    readSafeOwnProp(raw, 'product_count')
+  );
+  const minPrice = sanitizeMerchantDirectoryPriceVnd(
+    readSafeOwnProp(raw, 'min_price')
+  );
+  const maxPrice = sanitizeMerchantDirectoryPriceVnd(
+    readSafeOwnProp(raw, 'max_price')
+  );
+  const breakdown = sanitizeMerchantDirectoryBreakdown(
+    readSafeOwnProp(raw, 'review_risk_breakdown')
+  );
+  const updatedAtText = sanitizeInlineText(
+    readSafeOwnProp(raw, 'updated_at'),
+    64,
+    true
+  );
+
+  const item: MerchantDirectoryExplorerItem = {
+    id,
+    platform,
+    platform_shop_id: platformShopId,
+    name,
+    slug,
+    url,
+    is_official: isOfficial,
+    rating_star: ratingStar,
+    follower_count: followerCount,
+    location: locationText || null,
+    dosafe_risk_score: dosafeRiskScore,
+    review_risk_score: reviewRiskScore,
+    risk_score: riskScore,
+    trust_score: trustScore,
+    product_count: productCount,
+    min_price: minPrice,
+    max_price: maxPrice,
+    review_risk_breakdown: breakdown,
+    updated_at: updatedAtText || null,
+  };
+  if (dosafeRiskKnown !== undefined) {
+    item.dosafe_risk_known = dosafeRiskKnown;
+  }
+  const rawOfferCount = readSafeOwnProp(raw, 'offerCount');
+  if (rawOfferCount !== undefined) {
+    item.offerCount = toNonNegativeCountOrNull(rawOfferCount);
+  }
+  const rawActiveFake = readSafeOwnProp(raw, 'activeFakeDiscountCount');
+  if (rawActiveFake !== undefined) {
+    item.activeFakeDiscountCount = toNonNegativeCountOrNull(rawActiveFake);
+  }
+  const rawFakeCount = readSafeOwnProp(raw, 'fakeDiscountCount');
+  if (rawFakeCount !== undefined) {
+    item.fakeDiscountCount = toNonNegativeCountOrNull(rawFakeCount);
+  }
+  return item;
+}
+
+export function sanitizeMerchantDirectoryItems(
+  raw: unknown,
+  maxItems = MAX_DIRECTORY_ITEMS
+): MerchantDirectoryExplorerItem[] {
+  const result: MerchantDirectoryExplorerItem[] = [];
+  const seenIds = new Set<string>();
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.min(Math.floor(maxItems), 10_000)
+      : MAX_DIRECTORY_ITEMS;
+  forEachOwnArrayEntry(raw, limit, (entry) => {
+    const item = sanitizeMerchantDirectoryItem(entry);
+    if (!item || seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    result.push(item);
+  });
+  return result;
+}
+
+export function sanitizeMerchantDirectoryPage(
+  raw: unknown
+): MerchantDirectoryExplorerPage {
+  if (!isPlainRecord(raw)) {
+    return { items: [], matched: 0, offset: 0 };
+  }
+  const items = sanitizeMerchantDirectoryItems(readSafeOwnProp(raw, 'items'));
+  const matched = Math.max(
+    items.length,
+    sanitizeMerchantDirectoryCount(readSafeOwnProp(raw, 'matched'))
+  );
+  const offset = sanitizeMerchantDirectoryCount(readSafeOwnProp(raw, 'offset'));
+  return { items, matched, offset };
+}
+
+export function sanitizeMerchantDirectorySummary(
+  raw: unknown
+): MerchantDirectorySummary {
+  const platformCounts: Record<string, number> = Object.create(null) as Record<
+    string,
+    number
+  >;
+  if (!isPlainRecord(raw)) {
+    return {
+      total: 0,
+      official: 0,
+      safe: 0,
+      avgTrust: null,
+      platformCounts,
+    };
+  }
+  const rawCounts = readSafeOwnProp(raw, 'platformCounts');
+  if (isPlainRecord(rawCounts)) {
+    let keys: string[] = [];
+    try {
+      keys = Object.keys(rawCounts);
+    } catch {
+      keys = [];
+    }
+    let added = 0;
+    for (
+      let i = 0;
+      i < keys.length && added < MAX_DIRECTORY_PLATFORMS;
+      i += 1
+    ) {
+      const key = keys[i]!;
+      const safeKey = sanitizeMerchantDirectoryPlatform(key, '');
+      if (!safeKey || UNSAFE_OBJECT_KEYS.has(safeKey)) continue;
+      const count = sanitizeMerchantDirectoryCount(
+        readSafeOwnProp(rawCounts, key)
+      );
+      platformCounts[safeKey] = count;
+      added += 1;
+    }
+  }
+  return {
+    total: sanitizeMerchantDirectoryCount(readSafeOwnProp(raw, 'total')),
+    official: sanitizeMerchantDirectoryCount(readSafeOwnProp(raw, 'official')),
+    safe: sanitizeMerchantDirectoryCount(readSafeOwnProp(raw, 'safe')),
+    avgTrust: sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(raw, 'avgTrust')
+    ),
+    platformCounts,
+  };
+}
 
 export function updateOpenSafeDetailsIds(
   prev: Set<string>,
   merchantId: string,
   isOpen: boolean
 ): Set<string> {
-  if (prev.has(merchantId) === isOpen) {
-    return prev;
+  const safeId = sanitizeMerchantDirectoryId(merchantId);
+  const base = prev instanceof Set ? prev : new Set<string>();
+  if (!safeId) return base;
+  const wantOpen = isOpen === true;
+  if (base.has(safeId) === wantOpen) {
+    return base;
   }
-  const next = new Set(prev);
-  if (isOpen) {
-    next.add(merchantId);
+  const next = new Set(base);
+  if (wantOpen) {
+    next.add(safeId);
   } else {
-    next.delete(merchantId);
+    next.delete(safeId);
   }
   return next;
 }
@@ -125,6 +493,7 @@ export async function copyMerchantsMarkdownWithClipboard<
   readonly clipboard?: MerchantClipboardTarget<TItem>;
   readonly createClipboardItem?: (blobPromise: Promise<Blob>) => TItem;
 }): Promise<boolean> {
+  if (!isPlainRecord(params)) return false;
   const {
     matchedCount,
     fetchAllMatching,
@@ -132,13 +501,27 @@ export async function copyMerchantsMarkdownWithClipboard<
     clipboard,
     createClipboardItem,
   } = params;
-  if (!clipboard || matchedCount === 0) return false;
+  const safeMatched = sanitizeMerchantDirectoryCount(matchedCount);
+  if (
+    !clipboard ||
+    safeMatched === 0 ||
+    typeof fetchAllMatching !== 'function' ||
+    typeof buildMarkdown !== 'function'
+  ) {
+    return false;
+  }
   // The rows are fetched first, but Safari only lets the clipboard be written
   // during the click: hand it a promise via ClipboardItem so the write starts
   // inside the gesture. Browsers without ClipboardItem fall back to
   // writeText after the fetch.
-  const markdown = fetchAllMatching().then((rowsToExport) => {
-    if (rowsToExport.length === 0) {
+  let fetchPromise: Promise<readonly MerchantDirectoryExplorerItem[]>;
+  try {
+    fetchPromise = fetchAllMatching();
+  } catch {
+    return false;
+  }
+  const markdown = fetchPromise.then((rowsToExport) => {
+    if (!safeIsArray(rowsToExport) || rowsToExport.length === 0) {
       throw new EmptyMerchantExportError();
     }
     return buildMarkdown(rowsToExport);
@@ -147,7 +530,10 @@ export async function copyMerchantsMarkdownWithClipboard<
   // clipboard refusal from leaving the promise unobserved.
   markdown.catch(() => {});
   try {
-    if (createClipboardItem && typeof clipboard.write === 'function') {
+    if (
+      typeof createClipboardItem === 'function' &&
+      typeof clipboard.write === 'function'
+    ) {
       const blobPromise = markdown.then(
         (md) => new Blob([md], { type: 'text/plain' })
       );
@@ -166,25 +552,55 @@ export async function copyMerchantsMarkdownWithClipboard<
   }
 }
 
-function parseFiniteDirectoryNumber(value: unknown): number | null {
+export function triggerMerchantDirectoryDownload(
+  content: string,
+  mimeType: string,
+  filename: string
+): boolean {
   if (
-    value == null ||
-    (typeof value !== 'number' && typeof value !== 'string')
+    typeof document === 'undefined' ||
+    !document.body ||
+    typeof content !== 'string' ||
+    typeof mimeType !== 'string'
   ) {
-    return null;
+    return false;
   }
-  if (typeof value === 'string') {
-    if (/\p{Cc}/u.test(value)) return null;
-    const trimmed = value.trim();
-    if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
-      return null;
+  const safeFilename = sanitizeInlineText(filename, 160, false).replace(
+    /[/?#\\]/g,
+    '-'
+  );
+  if (!safeFilename) return false;
+  let objectUrl: string | null = null;
+  let anchor: HTMLAnchorElement | null = null;
+  let appended = false;
+  try {
+    const blob = new Blob([content], { type: mimeType });
+    objectUrl = URL.createObjectURL(blob);
+    anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = safeFilename;
+    document.body.appendChild(anchor);
+    appended = true;
+    anchor.click();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (appended && anchor && anchor.parentNode) {
+      try {
+        anchor.parentNode.removeChild(anchor);
+      } catch {
+        // Ignore DOM cleanup failures.
+      }
     }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return null;
-    return parsed === 0 ? 0 : parsed;
+    if (objectUrl !== null) {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // Ignore ObjectURL cleanup failures.
+      }
+    }
   }
-  if (!Number.isFinite(value)) return null;
-  return value === 0 ? 0 : value;
 }
 
 export function merchantDirectoryDosafeDisplay(
@@ -201,16 +617,21 @@ export function merchantDirectoryDosafeDisplay(
   badgeClass: string;
   statusKey: 'scamStatusClean' | 'scamStatusCaution' | 'scamStatusAlert';
 } | null {
-  if (!merchant || merchant.dosafe_risk_known === false) return null;
-  const parsedScore = parseFiniteDirectoryNumber(merchant.dosafe_risk_score);
+  if (!isPlainRecord(merchant)) return null;
+  const rawKnown = readSafeOwnProp(merchant, 'dosafe_risk_known');
+  if (rawKnown === false) return null;
+  const parsedScore = parseSafeDecimalNumber(
+    readSafeOwnProp(merchant, 'dosafe_risk_score')
+  );
   if (parsedScore == null) return null;
   const rawDosafeScore = knownDosafeRiskScore({
     dosafe_risk_score: parsedScore,
-    dosafe_risk_known: merchant.dosafe_risk_known,
+    dosafe_risk_known: typeof rawKnown === 'boolean' ? rawKnown : undefined,
   });
   if (rawDosafeScore == null) return null;
-  const clamped = Math.min(100, Math.max(0, Math.round(rawDosafeScore)));
-  const dosafeScore = clamped === 0 ? 0 : clamped;
+  const dosafeScore = normalizeZero(
+    Math.min(100, Math.max(0, Math.round(rawDosafeScore)))
+  );
   const tone = merchantRiskTone(dosafeScore);
   return {
     score: dosafeScore,
@@ -243,23 +664,30 @@ export function merchantDirectoryReviewRiskDisplay(
   tone: MerchantRiskTone;
   badgeClass: string;
 } | null {
-  if (!merchant || !hasReviewRiskEvidence(merchant.review_risk_breakdown)) {
+  if (!isPlainRecord(merchant)) return null;
+  const brk = readSafeOwnProp(merchant, 'review_risk_breakdown');
+  if (brk != null && !isPlainRecord(brk)) return null;
+  if (
+    !hasReviewRiskEvidence(
+      brk as { total_reviews?: unknown } | null | undefined
+    )
+  ) {
     return null;
   }
-  const brk = merchant.review_risk_breakdown;
-  if (
-    brk &&
-    typeof brk === 'object' &&
-    'total_reviews' in brk &&
-    brk.total_reviews !== undefined
-  ) {
-    const count = parseFiniteDirectoryNumber(brk.total_reviews);
-    if (count == null || count <= 0) return null;
+  if (isPlainRecord(brk)) {
+    const rawTotal = readSafeOwnProp(brk, 'total_reviews');
+    if (rawTotal !== undefined) {
+      const count = parseSafeDecimalNumber(rawTotal);
+      if (count == null || count <= 0) return null;
+    }
   }
-  const rawScore = parseFiniteDirectoryNumber(merchant.review_risk_score);
+  const rawScore = parseSafeDecimalNumber(
+    readSafeOwnProp(merchant, 'review_risk_score')
+  );
   if (rawScore == null) return null;
-  const clamped = Math.min(100, Math.max(0, Math.round(rawScore)));
-  const reviewScore = clamped === 0 ? 0 : clamped;
+  const reviewScore = normalizeZero(
+    Math.min(100, Math.max(0, Math.round(rawScore)))
+  );
   const tone = merchantRiskTone(reviewScore);
   return {
     score: reviewScore,
@@ -278,9 +706,9 @@ export function merchantDirectoryTrustDisplay(trustScore: unknown): {
   tier: 'high' | 'moderate' | 'risk';
   badgeClass: string;
 } | null {
-  const rawTrust = parseFiniteDirectoryNumber(trustScore);
+  const rawTrust = parseSafeDecimalNumber(trustScore);
   if (rawTrust == null) return null;
-  const score = Math.min(100, Math.max(0, Math.round(rawTrust)));
+  const score = normalizeZero(Math.min(100, Math.max(0, Math.round(rawTrust))));
   if (score >= 80) {
     return {
       score,
@@ -306,10 +734,13 @@ export function sanitizeMerchantDirectoryPriceVnd(
   value: unknown,
   currency?: string | null
 ): number | null {
-  const raw = parseFiniteDirectoryNumber(value);
+  const raw = parseSafeDecimalNumber(value);
   if (raw == null || raw <= 0 || raw > MAX_VALID_VND_PRICE) return null;
-  const sanitized = sanitizeCurrencyPriceValue(raw, currency);
-  return sanitized > 0 && sanitized <= MAX_VALID_VND_PRICE ? sanitized : null;
+  const safeCurrency = typeof currency === 'string' ? currency : null;
+  const sanitized = sanitizeCurrencyPriceValue(raw, safeCurrency);
+  return sanitized > 0 && sanitized <= MAX_VALID_VND_PRICE
+    ? normalizeZero(sanitized)
+    : null;
 }
 
 export function formatMerchantDirectoryPriceRange(
@@ -323,25 +754,27 @@ export function formatMerchantDirectoryPriceRange(
     | undefined,
   locale?: string | null
 ): string | null {
-  if (!merchant) return null;
-  const currency = merchant.currency ?? null;
+  if (!isPlainRecord(merchant)) return null;
+  const rawCurrency = readSafeOwnProp(merchant, 'currency');
+  const currency = typeof rawCurrency === 'string' ? rawCurrency : null;
   const safeMin = sanitizeMerchantDirectoryPriceVnd(
-    merchant.min_price,
+    readSafeOwnProp(merchant, 'min_price'),
     currency
   );
   const safeMax = sanitizeMerchantDirectoryPriceVnd(
-    merchant.max_price,
+    readSafeOwnProp(merchant, 'max_price'),
     currency
   );
   if (safeMin == null && safeMax == null) return null;
+  const safeLocale = typeof locale === 'string' ? locale : null;
   if (safeMin != null && safeMax != null) {
     const low = Math.min(safeMin, safeMax);
     const high = Math.max(safeMin, safeMax);
     return high > low
-      ? `${formatListingPrice(low, currency, locale)} - ${formatListingPrice(high, currency, locale)}`
-      : formatListingPrice(low, currency, locale);
+      ? `${formatListingPrice(low, currency, safeLocale)} - ${formatListingPrice(high, currency, safeLocale)}`
+      : formatListingPrice(low, currency, safeLocale);
   }
-  return formatListingPrice((safeMin ?? safeMax)!, currency, locale);
+  return formatListingPrice((safeMin ?? safeMax)!, currency, safeLocale);
 }
 
 export type MerchantDirectoryExplorerItem = Omit<
@@ -357,9 +790,58 @@ export type MerchantDirectoryExplorerItem = Omit<
 };
 
 function toNonNegativeCountOrNull(raw: unknown): number | null {
-  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0
-    ? raw
-    : null;
+  const parsed = parseSafeDecimalNumber(raw);
+  if (
+    parsed == null ||
+    !Number.isInteger(parsed) ||
+    parsed < 0 ||
+    parsed > MAX_DIRECTORY_COUNT
+  ) {
+    return null;
+  }
+  return normalizeZero(parsed);
+}
+
+function safeSelectMerchantRadarStats(
+  radarPayload: CrossPlatformDealRadarResponse | null | undefined,
+  merchant: { readonly id?: unknown; readonly name?: unknown }
+): {
+  genuineDealCount: number;
+  fakeTrapCount: number;
+  bestSavingsPct: number;
+} {
+  if (!radarPayload || !isPlainRecord(merchant)) {
+    return { genuineDealCount: 0, fakeTrapCount: 0, bestSavingsPct: 0 };
+  }
+  const safeId = sanitizeMerchantDirectoryId(readSafeOwnProp(merchant, 'id'));
+  const safeName = sanitizeInlineText(
+    readSafeOwnProp(merchant, 'name'),
+    160,
+    true
+  );
+  if (!safeId && !safeName) {
+    return { genuineDealCount: 0, fakeTrapCount: 0, bestSavingsPct: 0 };
+  }
+  try {
+    const r = selectMerchantRadar(radarPayload, {
+      id: safeId ?? '',
+      name: safeName,
+    });
+    return {
+      genuineDealCount: sanitizeMerchantDirectoryCount(
+        readSafeOwnProp(r, 'genuineDealCount')
+      ),
+      fakeTrapCount: sanitizeMerchantDirectoryCount(
+        readSafeOwnProp(r, 'fakeTrapCount')
+      ),
+      bestSavingsPct:
+        sanitizeMerchantDirectoryScore100(
+          readSafeOwnProp(r, 'bestSavingsPct')
+        ) ?? 0,
+    };
+  } catch {
+    return { genuineDealCount: 0, fakeTrapCount: 0, bestSavingsPct: 0 };
+  }
 }
 
 export function resolveDirectoryMerchantFakeDiscountCount(
@@ -369,16 +851,14 @@ export function resolveDirectoryMerchantFakeDiscountCount(
   >,
   radarPayload: CrossPlatformDealRadarResponse | null | undefined
 ): number | null {
-  if (
-    merchant.activeFakeDiscountCount !== undefined ||
-    merchant.fakeDiscountCount !== undefined
-  ) {
-    return toNonNegativeCountOrNull(
-      merchant.activeFakeDiscountCount ?? merchant.fakeDiscountCount
-    );
+  if (!isPlainRecord(merchant)) return null;
+  const rawActive = readSafeOwnProp(merchant, 'activeFakeDiscountCount');
+  const rawFake = readSafeOwnProp(merchant, 'fakeDiscountCount');
+  if (rawActive !== undefined || rawFake !== undefined) {
+    return toNonNegativeCountOrNull(rawActive ?? rawFake);
   }
   if (!radarPayload) return null;
-  const stats = selectMerchantRadar(radarPayload, merchant);
+  const stats = safeSelectMerchantRadarStats(radarPayload, merchant);
   if (stats.fakeTrapCount > 0) return stats.fakeTrapCount;
   // Deal radar only inspects a subset of master products and keeps one trap per
   // cluster, so an absence from fakeSaleTraps never proves 0 active fake
@@ -391,25 +871,51 @@ export function filterVerifiedSafeDirectoryMerchants(
   items: readonly MerchantDirectoryExplorerItem[],
   radarPayload: CrossPlatformDealRadarResponse | null | undefined
 ): MerchantDirectoryExplorerItem[] {
-  return items.filter(
-    (m) => evaluateMerchantDirectoryTrustBadge(m, radarPayload).verifiedSafe
-  );
+  const verified: MerchantDirectoryExplorerItem[] = [];
+  forEachOwnArrayEntry(items, 5_000, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const merchant = entry as MerchantDirectoryExplorerItem;
+    if (
+      evaluateMerchantDirectoryTrustBadge(merchant, radarPayload).verifiedSafe
+    ) {
+      verified.push(merchant);
+    }
+  });
+  return verified;
 }
 
 export function evaluateMerchantDirectoryTrustBadge(
   merchant: MerchantDirectoryExplorerItem,
   radarPayload: CrossPlatformDealRadarResponse | null | undefined
 ): MerchantTrustBadgeResult {
+  if (!isPlainRecord(merchant)) {
+    return evaluateMerchantTrustBadge({});
+  }
+  const rawProductCount = readSafeOwnProp(merchant, 'product_count');
+  const rawOfferCount = readSafeOwnProp(merchant, 'offerCount');
+  const rawDosafeKnown = readSafeOwnProp(merchant, 'dosafe_risk_known');
+  const rawBreakdown = readSafeOwnProp(merchant, 'review_risk_breakdown');
   return evaluateMerchantTrustBadge({
-    dosafe_risk_score: merchant.dosafe_risk_score,
-    dosafe_risk_known: merchant.dosafe_risk_known,
-    review_risk_score: merchant.review_risk_score,
-    review_risk_breakdown: merchant.review_risk_breakdown,
-    risk_score: merchant.risk_score,
-    trust_score: merchant.trust_score,
-    is_official: merchant.is_official,
-    offerCount: merchant.offerCount ?? merchant.product_count,
-    product_count: merchant.product_count,
+    dosafe_risk_score: sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(merchant, 'dosafe_risk_score')
+    ),
+    dosafe_risk_known:
+      typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined,
+    review_risk_score: sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(merchant, 'review_risk_score')
+    ),
+    review_risk_breakdown: isPlainRecord(rawBreakdown)
+      ? sanitizeMerchantDirectoryBreakdown(rawBreakdown)
+      : undefined,
+    risk_score: sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(merchant, 'risk_score')
+    ),
+    trust_score: sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(merchant, 'trust_score')
+    ),
+    is_official: readSafeOwnProp(merchant, 'is_official') === true,
+    offerCount: toNonNegativeCountOrNull(rawOfferCount ?? rawProductCount),
+    product_count: toNonNegativeCountOrNull(rawProductCount),
     activeFakeDiscountCount: resolveDirectoryMerchantFakeDiscountCount(
       merchant,
       radarPayload
@@ -446,22 +952,33 @@ export type MerchantDirectoryMarkdownTranslator = (
   values?: Record<string, string | number>
 ) => string;
 
-const DIRECTORY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-
-function sanitizeMerchantDirectoryMarkdownCell(
+export function sanitizeMerchantDirectoryMarkdownCell(
   value: unknown,
   fallback = '-',
   locale?: string | null,
   maxLen = 160
 ): string {
-  if (typeof value !== 'string') return fallback;
-  const cleaned = collapseWhitespace(
-    value.replace(DIRECTORY_CONTROL_CHARS_RE, ' ').replace(/\|/g, '-'),
-    locale
-  )
-    .trim()
-    .slice(0, maxLen);
-  return cleaned || fallback;
+  const safeFallback =
+    typeof fallback === 'string'
+      ? sanitizeInlineText(fallback, 160, true) || '-'
+      : '-';
+  const safeMax =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.min(Math.floor(maxLen), 4_096)
+      : 160;
+  if (typeof value !== 'string') return safeFallback;
+  const bounded = sliceUtf16Safe(value, Math.max(safeMax * 4, 4_096));
+  const noSurrogates = stripLoneSurrogates(bounded);
+  const replaced = noSurrogates
+    .replace(DIRECTORY_CONTROL_CHARS_RE, ' ')
+    .replace(/\|/g, '-');
+  const safeLocale = typeof locale === 'string' ? locale : null;
+  const collapsed = collapseWhitespace(replaced, safeLocale);
+  const cleaned = sliceUtf16Safe(
+    stripLoneSurrogates(collapsed),
+    safeMax
+  ).trim();
+  return cleaned || safeFallback;
 }
 
 export function buildMerchantsDirectoryMarkdown(params: {
@@ -470,94 +987,269 @@ export function buildMerchantsDirectoryMarkdown(params: {
   t: MerchantDirectoryMarkdownTranslator;
   locale: string;
 }): string {
+  if (!isPlainRecord(params)) return '';
   const { merchants, radarPayload, t, locale } = params;
+  if (typeof t !== 'function') return '';
+  const safeLocale = typeof locale === 'string' ? locale : 'en';
   const headers = [
-    sanitizeMerchantDirectoryMarkdownCell(t('dirMdColMerchant'), '-', locale),
-    sanitizeMerchantDirectoryMarkdownCell(t('dirMdColPlatform'), '-', locale),
+    sanitizeMerchantDirectoryMarkdownCell(
+      t('dirMdColMerchant'),
+      '-',
+      safeLocale
+    ),
+    sanitizeMerchantDirectoryMarkdownCell(
+      t('dirMdColPlatform'),
+      '-',
+      safeLocale
+    ),
     sanitizeMerchantDirectoryMarkdownCell(
       t('dirMdColOfficialMall'),
       '-',
-      locale
+      safeLocale
     ),
-    sanitizeMerchantDirectoryMarkdownCell(t('dirMdColTrustScore'), '-', locale),
-    sanitizeMerchantDirectoryMarkdownCell(t('dirMdColReviewRisk'), '-', locale),
+    sanitizeMerchantDirectoryMarkdownCell(
+      t('dirMdColTrustScore'),
+      '-',
+      safeLocale
+    ),
+    sanitizeMerchantDirectoryMarkdownCell(
+      t('dirMdColReviewRisk'),
+      '-',
+      safeLocale
+    ),
     sanitizeMerchantDirectoryMarkdownCell(
       t('dirMdColGenuineDeals'),
       '-',
-      locale
+      safeLocale
     ),
-    sanitizeMerchantDirectoryMarkdownCell(t('dirMdColFakeTraps'), '-', locale),
+    sanitizeMerchantDirectoryMarkdownCell(
+      t('dirMdColFakeTraps'),
+      '-',
+      safeLocale
+    ),
     sanitizeMerchantDirectoryMarkdownCell(
       t('dirMdColAuthenticReviews'),
       '-',
-      locale
+      safeLocale
     ),
     sanitizeMerchantDirectoryMarkdownCell(
       t('dirMdColTrackedProducts'),
       '-',
-      locale
+      safeLocale
     ),
   ];
   const sep = headers.map(() => '---');
   const yesCell = sanitizeMerchantDirectoryMarkdownCell(
     t('dirMdYes'),
     '-',
-    locale
+    safeLocale
   );
   const noCell = sanitizeMerchantDirectoryMarkdownCell(
     t('dirMdNo'),
     '-',
-    locale
+    safeLocale
   );
   const unknownMerchant = sanitizeMerchantDirectoryMarkdownCell(
     t('dirMdUnknownMerchant'),
     '-',
-    locale
+    safeLocale
   );
   const trustNoData = sanitizeMerchantDirectoryMarkdownCell(
     t('trustNoData'),
     '-',
-    locale
+    safeLocale
   );
   const reviewNoData = sanitizeMerchantDirectoryMarkdownCell(
     t('reviewRiskNoDataShort'),
     '-',
-    locale
+    safeLocale
   );
-  const rows = merchants.map((m) => {
-    const rStats = selectMerchantRadar(radarPayload, m);
-    const trust = merchantDirectoryTrustDisplay(m.trust_score);
-    const review = merchantDirectoryReviewRiskDisplay(m);
-    return [
-      sanitizeMerchantDirectoryMarkdownCell(m.name, unknownMerchant, locale),
+  const rows: string[][] = [];
+  forEachOwnArrayEntry(merchants, MAX_DIRECTORY_ITEMS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const rStats = safeSelectMerchantRadarStats(radarPayload, entry);
+    const trust = merchantDirectoryTrustDisplay(
+      readSafeOwnProp(entry, 'trust_score')
+    );
+    const review = merchantDirectoryReviewRiskDisplay(entry);
+    const rawBrk = readSafeOwnProp(entry, 'review_risk_breakdown');
+    const authenticCount = isPlainRecord(rawBrk)
+      ? readSafeOwnProp(rawBrk, 'authentic_count')
+      : 0;
+    rows.push([
       sanitizeMerchantDirectoryMarkdownCell(
-        m.platform,
+        readSafeOwnProp(entry, 'name'),
+        unknownMerchant,
+        safeLocale
+      ),
+      sanitizeMerchantDirectoryMarkdownCell(
+        readSafeOwnProp(entry, 'platform'),
         'shopee',
-        locale,
+        safeLocale,
         32
       ).toUpperCase(),
-      m.is_official ? yesCell : noCell,
+      readSafeOwnProp(entry, 'is_official') === true ? yesCell : noCell,
       // No trust score: no number (DOS/Rate#1484).
-      trust == null ? trustNoData : `${formatNumber(trust.score, locale)}/100`,
+      trust == null
+        ? trustNoData
+        : `${formatNumber(trust.score, safeLocale)}/100`,
       review == null
         ? reviewNoData
-        : `${formatNumber(review.score, locale)}/100`,
-      formatNumber(sanitizeMerchantCount(rStats.genuineDealCount), locale),
-      formatNumber(sanitizeMerchantCount(rStats.fakeTrapCount), locale),
+        : `${formatNumber(review.score, safeLocale)}/100`,
+      formatNumber(sanitizeMerchantCount(rStats.genuineDealCount), safeLocale),
+      formatNumber(sanitizeMerchantCount(rStats.fakeTrapCount), safeLocale),
+      formatNumber(sanitizeMerchantCount(authenticCount), safeLocale),
       formatNumber(
-        sanitizeMerchantCount(m.review_risk_breakdown?.authentic_count),
-        locale
+        sanitizeMerchantCount(readSafeOwnProp(entry, 'product_count')),
+        safeLocale
       ),
-      formatNumber(sanitizeMerchantCount(m.product_count), locale),
-    ];
+    ]);
   });
+  const heading = sanitizeInlineText(
+    t('dirMdHeading', { count: rows.length }),
+    200,
+    true
+  );
   return [
-    t('dirMdHeading', { count: merchants.length }),
+    heading,
     '',
     `| ${headers.join(' | ')} |`,
     `| ${sep.join(' | ')} |`,
     ...rows.map((r) => `| ${r.join(' | ')} |`),
   ].join('\n');
+}
+
+export function buildMerchantsDirectoryCsv(params: {
+  merchants: readonly MerchantDirectoryExplorerItem[];
+  radarPayload?: CrossPlatformDealRadarResponse | null;
+}): string {
+  if (!isPlainRecord(params)) return '';
+  const { merchants, radarPayload } = params;
+  const headers = [
+    'MerchantID',
+    'Name',
+    'Platform',
+    'ShopID',
+    'IsOfficial',
+    'TrustScore',
+    'ReviewRiskScore',
+    'GenuineDeals60D',
+    'FakeSaleTraps60D',
+    'AuthenticReviewCount',
+    'IgnoredReviewCount',
+    'TrackedProducts',
+    'FollowerCount',
+  ];
+  const rows: string[][] = [];
+  forEachOwnArrayEntry(merchants, MAX_DIRECTORY_ITEMS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const rStats = safeSelectMerchantRadarStats(radarPayload, entry);
+    const trust = merchantDirectoryTrustDisplay(
+      readSafeOwnProp(entry, 'trust_score')
+    );
+    const review = merchantDirectoryReviewRiskDisplay(entry);
+    const rawBrk = readSafeOwnProp(entry, 'review_risk_breakdown');
+    const coinSpam = isPlainRecord(rawBrk)
+      ? sanitizeMerchantDirectoryCount(
+          readSafeOwnProp(rawBrk, 'coin_spam_count')
+        )
+      : 0;
+    const seedingFake = isPlainRecord(rawBrk)
+      ? sanitizeMerchantDirectoryCount(
+          readSafeOwnProp(rawBrk, 'seeding_fake_count')
+        )
+      : 0;
+    const authenticCount = isPlainRecord(rawBrk)
+      ? sanitizeMerchantDirectoryCount(
+          readSafeOwnProp(rawBrk, 'authentic_count')
+        )
+      : 0;
+    const safeId =
+      sanitizeMerchantDirectoryId(readSafeOwnProp(entry, 'id')) ?? '';
+    const safeName =
+      sanitizeInlineText(readSafeOwnProp(entry, 'name'), 160, true) ||
+      'Unknown';
+    const safePlatform = sanitizeMerchantDirectoryPlatform(
+      readSafeOwnProp(entry, 'platform'),
+      'shopee'
+    );
+    const safeShopId = sanitizeInlineText(
+      readSafeOwnProp(entry, 'platform_shop_id'),
+      80,
+      true
+    );
+    rows.push([
+      safeId,
+      safeName,
+      safePlatform,
+      safeShopId,
+      readSafeOwnProp(entry, 'is_official') === true ? 'true' : 'false',
+      trust == null ? '' : String(trust.score),
+      // Empty without analysed reviews (DOS/Rate#1258).
+      review == null ? '' : String(review.score),
+      String(sanitizeMerchantDirectoryCount(rStats.genuineDealCount)),
+      String(sanitizeMerchantDirectoryCount(rStats.fakeTrapCount)),
+      String(authenticCount),
+      String(coinSpam + seedingFake),
+      String(
+        sanitizeMerchantDirectoryCount(readSafeOwnProp(entry, 'product_count'))
+      ),
+      String(
+        sanitizeMerchantDirectoryCount(readSafeOwnProp(entry, 'follower_count'))
+      ),
+    ]);
+  });
+  return (
+    '\uFEFF' +
+    [
+      headers.map(escapeCsvCell).join(','),
+      ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+    ].join('\r\n')
+  );
+}
+
+export function buildMerchantsDirectoryJsonPayload(params: {
+  merchants: readonly MerchantDirectoryExplorerItem[];
+  radarPayload?: CrossPlatformDealRadarResponse | null;
+  exportedAt?: string;
+}): {
+  source: string;
+  exportedAt: string;
+  merchantCount: number;
+  merchants: Array<Record<string, unknown>>;
+} {
+  const safeExportedAt =
+    isPlainRecord(params) && typeof params.exportedAt === 'string'
+      ? sanitizeInlineText(params.exportedAt, 64, true) ||
+        new Date().toISOString()
+      : new Date().toISOString();
+  const safeMerchants: Array<Record<string, unknown>> = [];
+  if (isPlainRecord(params)) {
+    const radarPayload = params.radarPayload;
+    forEachOwnArrayEntry(params.merchants, MAX_DIRECTORY_ITEMS, (entry) => {
+      const sanitized = sanitizeMerchantDirectoryItem(entry);
+      if (!sanitized) return;
+      const { dosafe_risk_known: _dosafeKnown, ...rest } = sanitized;
+      void _dosafeKnown;
+      safeMerchants.push({
+        ...rest,
+        min_price: sanitized.min_price,
+        max_price: sanitized.max_price,
+        dosafe_risk_score:
+          merchantDirectoryDosafeDisplay(sanitized)?.score ?? null,
+        // Null without analysed reviews (DOS/Rate#1258, #1821).
+        review_risk_score:
+          merchantDirectoryReviewRiskDisplay(sanitized)?.score ?? null,
+        dealRadarStats: safeSelectMerchantRadarStats(radarPayload, sanitized),
+      });
+    });
+  }
+  return {
+    source: 'Rate.vn Merchant Trust Directory',
+    exportedAt: safeExportedAt,
+    merchantCount: safeMerchants.length,
+    merchants: safeMerchants,
+  };
 }
 
 interface MerchantDirectoryExplorerProps {
@@ -581,8 +1273,13 @@ export async function fetchDirectoryPage(
   signal?: AbortSignal
 ): Promise<MerchantDirectoryExplorerPage> {
   const params = merchantDirectoryFilterParams(filters);
-  params.set('offset', String(offset));
-  params.set('limit', String(limit));
+  const safeOffset = sanitizeMerchantDirectoryCount(offset);
+  const safeLimit = Math.max(
+    1,
+    sanitizeMerchantDirectoryCount(limit, EXPORT_PAGE_SIZE)
+  );
+  params.set('offset', String(safeOffset));
+  params.set('limit', String(safeLimit));
   const resp = await fetch(`/api/v1/rate/merchants/directory?${params}`, {
     signal,
     redirect: 'error',
@@ -595,8 +1292,8 @@ export async function fetchDirectoryPage(
     cancelUnreadResponseBody(resp);
     throw new DOMException('The operation was aborted.', 'AbortError');
   }
-  const body = (await resp.json()) as { data: MerchantDirectoryExplorerPage };
-  return body.data;
+  const body: unknown = await resp.json();
+  return sanitizeMerchantDirectoryPage(readSafeOwnProp(body, 'data'));
 }
 
 /**
@@ -609,7 +1306,12 @@ function FiltersFromUrl({
   readonly onSearchChange: (searchStr: string) => void;
 }) {
   const searchParams = useSearchParams();
-  const searchStr = searchParams.toString();
+  let searchStr = '';
+  try {
+    searchStr = searchParams ? searchParams.toString() : '';
+  } catch {
+    searchStr = '';
+  }
 
   useEffect(() => {
     onSearchChange(searchStr);
@@ -658,7 +1360,27 @@ export default function MerchantDirectoryExplorer({
     setSeedingTier(next.seedingTier);
     setSortBy(next.sortBy);
   }, []);
+  const safeInitialPage = useMemo(
+    () => sanitizeMerchantDirectoryPage(initialPage),
+    [initialPage]
+  );
+  const safeSummary = useMemo(
+    () => sanitizeMerchantDirectorySummary(summary),
+    [summary]
+  );
   const [copiedMerchantsMd, setCopiedMerchantsMd] = useState(false);
+  const mountedRef = useRef(true);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
   const [openSafeDetailsIds, setOpenSafeDetailsIds] = useState<Set<string>>(
     () => new Set<string>()
   );
@@ -670,11 +1392,11 @@ export default function MerchantDirectoryExplorer({
   );
   // JSON, not a joined string: a query containing the separator cannot collide.
   const filterKey = JSON.stringify(filters);
-  const [pageState, setPageState] = useState({
+  const [pageState, setPageState] = useState(() => ({
     key: filterKey,
-    items: initialPage.items,
-    matched: initialPage.matched,
-  });
+    items: safeInitialPage.items,
+    matched: safeInitialPage.matched,
+  }));
   const [loadingMore, setLoadingMore] = useState(false);
   const firstRender = useRef(true);
   const lastQuery = useRef(query);
@@ -723,6 +1445,7 @@ export default function MerchantDirectoryExplorer({
         MERCHANT_PAGE_SIZE
       );
       setPageState((prev) => {
+        if (!mountedRef.current) return prev;
         // Only append to the list this page continues (same filters, same
         // length); skip ids already shown if the order shifted meanwhile.
         if (prev.key !== filterKey || prev.items.length !== offset) return prev;
@@ -736,7 +1459,9 @@ export default function MerchantDirectoryExplorer({
     } catch {
       // Keep what is shown; the button stays available to retry.
     } finally {
-      setLoadingMore(false);
+      if (mountedRef.current) {
+        setLoadingMore(false);
+      }
     }
   };
   /** Every store matching the current filters, for the exports. */
@@ -845,8 +1570,8 @@ export default function MerchantDirectoryExplorer({
   );
 
   const platformCounts = useMemo(
-    () => new Map(Object.entries(summary.platformCounts)),
-    [summary.platformCounts]
+    () => new Map(Object.entries(safeSummary.platformCounts)),
+    [safeSummary.platformCounts]
   );
 
   const availablePlatforms = useMemo(() => {
@@ -880,7 +1605,7 @@ export default function MerchantDirectoryExplorer({
     return base;
   }, [platformCounts]);
 
-  const summaryStats = summary;
+  const summaryStats = safeSummary;
 
   const urlState = useMemo<MerchantDirectoryUrlState>(
     () => ({
@@ -914,37 +1639,41 @@ export default function MerchantDirectoryExplorer({
 
   const handleUrlSearchChange = useCallback(
     (searchStr: string) => {
-      if (typeof window !== 'undefined') {
-        const windowSearch = window.location.search;
-        const windowSearchNormalized = new URLSearchParams(
-          windowSearch
-        ).toString();
-        if (searchStr !== windowSearchNormalized) {
+      try {
+        if (typeof window !== 'undefined') {
+          const windowSearch = window.location.search;
+          const windowSearchNormalized = new URLSearchParams(
+            windowSearch
+          ).toString();
+          if (searchStr !== windowSearchNormalized) {
+            return;
+          }
+          if (
+            lastWrittenSearchRef.current !== null &&
+            windowSearch === lastWrittenSearchRef.current
+          ) {
+            return;
+          }
+          lastWrittenSearchRef.current = null;
+        }
+
+        const isInitial = !hasAppliedInitialUrlRef.current;
+        hasAppliedInitialUrlRef.current = true;
+
+        if (isInitial && !hasMerchantDirectoryUrlParams(searchStr)) {
           return;
         }
-        if (
-          lastWrittenSearchRef.current !== null &&
-          windowSearch === lastWrittenSearchRef.current
-        ) {
-          return;
+
+        const parsed = parseMerchantDirectoryUrlState(searchStr, {
+          validPlatforms: availablePlatforms,
+        });
+        const parsedKey = JSON.stringify(parsed);
+        if (parsedKey !== latestUrlStateKeyRef.current) {
+          pendingUrlApplyKeyRef.current = parsedKey;
+          applyUrlFilters(parsed);
         }
-        lastWrittenSearchRef.current = null;
-      }
-
-      const isInitial = !hasAppliedInitialUrlRef.current;
-      hasAppliedInitialUrlRef.current = true;
-
-      if (isInitial && !hasMerchantDirectoryUrlParams(searchStr)) {
-        return;
-      }
-
-      const parsed = parseMerchantDirectoryUrlState(searchStr, {
-        validPlatforms: availablePlatforms,
-      });
-      const parsedKey = JSON.stringify(parsed);
-      if (parsedKey !== latestUrlStateKeyRef.current) {
-        pendingUrlApplyKeyRef.current = parsedKey;
-        applyUrlFilters(parsed);
+      } catch {
+        // Ignore malformed URL search or restricted location environments.
       }
     },
     [availablePlatforms, applyUrlFilters]
@@ -960,10 +1689,14 @@ export default function MerchantDirectoryExplorer({
       }
       pendingUrlApplyKeyRef.current = null;
     }
-    if (
-      syncMerchantDirectoryHistory(window.location, window.history, urlState)
-    ) {
-      lastWrittenSearchRef.current = window.location.search;
+    try {
+      if (
+        syncMerchantDirectoryHistory(window.location, window.history, urlState)
+      ) {
+        lastWrittenSearchRef.current = window.location.search;
+      }
+    } catch {
+      // Ignore restricted history/location environments.
     }
   }, [urlStateKey, urlState]);
 
@@ -973,14 +1706,8 @@ export default function MerchantDirectoryExplorer({
     applyUrlFilters(DEFAULT_MERCHANT_DIRECTORY_URL_STATE);
   };
 
-  const getMerchantRadarStats = (m: MerchantDirectoryExplorerItem) => {
-    const r = selectMerchantRadar(radarPayload, m);
-    return {
-      genuineDealCount: r.genuineDealCount,
-      fakeTrapCount: r.fakeTrapCount,
-      bestSavingsPct: r.bestSavingsPct,
-    };
-  };
+  const getMerchantRadarStats = (m: MerchantDirectoryExplorerItem) =>
+    safeSelectMerchantRadarStats(radarPayload, m);
 
   const buildMerchantsMarkdown = (
     filteredMerchants: readonly MerchantDirectoryExplorerItem[]
@@ -994,19 +1721,33 @@ export default function MerchantDirectoryExplorer({
 
   const handleCopyMerchantsMarkdown = async () => {
     if (typeof navigator === 'undefined') return;
+    let clipboard: MerchantClipboardTarget | undefined;
+    try {
+      clipboard = navigator.clipboard;
+    } catch {
+      return;
+    }
     const copied = await copyMerchantsMarkdownWithClipboard({
       matchedCount,
       fetchAllMatching,
       buildMarkdown: buildMerchantsMarkdown,
-      clipboard: navigator.clipboard,
+      clipboard,
       createClipboardItem:
         typeof ClipboardItem !== 'undefined'
           ? (blobPromise) => new ClipboardItem({ 'text/plain': blobPromise })
           : undefined,
     });
-    if (copied) {
+    if (copied && mountedRef.current) {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
       setCopiedMerchantsMd(true);
-      setTimeout(() => setCopiedMerchantsMd(false), 2500);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedMerchantsMd(false);
+        }
+      }, 2500);
     }
   };
 
@@ -1019,61 +1760,15 @@ export default function MerchantDirectoryExplorer({
       return;
     }
     if (filteredMerchants.length === 0) return;
-    const headers = [
-      'MerchantID',
-      'Name',
-      'Platform',
-      'ShopID',
-      'IsOfficial',
-      'TrustScore',
-      'ReviewRiskScore',
-      'GenuineDeals60D',
-      'FakeSaleTraps60D',
-      'AuthenticReviewCount',
-      'IgnoredReviewCount',
-      'TrackedProducts',
-      'FollowerCount',
-    ];
-    const rows = filteredMerchants.map((m) => {
-      const rStats = getMerchantRadarStats(m);
-      const trust = merchantDirectoryTrustDisplay(m.trust_score);
-      const review = merchantDirectoryReviewRiskDisplay(m);
-      const ignoredReviews =
-        sanitizeMerchantCount(m.review_risk_breakdown?.coin_spam_count) +
-        sanitizeMerchantCount(m.review_risk_breakdown?.seeding_fake_count);
-      return [
-        sanitizeMerchantAuditText(m.id, '', 120),
-        sanitizeMerchantAuditText(m.name, 'Unknown'),
-        sanitizeMerchantAuditText(m.platform, 'shopee', 32),
-        sanitizeMerchantAuditText(m.platform_shop_id, '', 80),
-        m.is_official ? 'true' : 'false',
-        trust == null ? '' : String(trust.score),
-        // Empty without analysed reviews (DOS/Rate#1258).
-        review == null ? '' : String(review.score),
-        String(sanitizeMerchantCount(rStats.genuineDealCount)),
-        String(sanitizeMerchantCount(rStats.fakeTrapCount)),
-        String(sanitizeMerchantCount(m.review_risk_breakdown?.authentic_count)),
-        String(ignoredReviews),
-        String(sanitizeMerchantCount(m.product_count)),
-        String(sanitizeMerchantCount(m.follower_count)),
-      ];
+    const csvContent = buildMerchantsDirectoryCsv({
+      merchants: filteredMerchants,
+      radarPayload,
     });
-    const csvContent =
-      '\uFEFF' +
-      [
-        headers.map(escapeCsvCell).join(','),
-        ...rows.map((r) => r.map(escapeCsvCell).join(',')),
-      ].join('\r\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-merchants-audit-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerMerchantDirectoryDownload(
+      csvContent,
+      'text/csv;charset=utf-8;',
+      `rate-merchants-audit-${new Date().toISOString().slice(0, 10)}.csv`
+    );
   };
 
   const handleDownloadMerchantsJson = async () => {
@@ -1085,36 +1780,15 @@ export default function MerchantDirectoryExplorer({
       return;
     }
     if (filteredMerchants.length === 0) return;
-    const payload = {
-      source: 'Rate.vn Merchant Trust Directory',
-      exportedAt: new Date().toISOString(),
-      merchantCount: filteredMerchants.length,
-      merchants: filteredMerchants.map((m) => {
-        const { dosafe_risk_known: _dosafeKnown, ...rest } = m;
-        void _dosafeKnown;
-        return {
-          ...rest,
-          min_price: sanitizeMerchantDirectoryPriceVnd(m.min_price),
-          max_price: sanitizeMerchantDirectoryPriceVnd(m.max_price),
-          dosafe_risk_score: merchantDirectoryDosafeDisplay(m)?.score ?? null,
-          // Null without analysed reviews (DOS/Rate#1258, #1821).
-          review_risk_score:
-            merchantDirectoryReviewRiskDisplay(m)?.score ?? null,
-          dealRadarStats: getMerchantRadarStats(m),
-        };
-      }),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
+    const payload = buildMerchantsDirectoryJsonPayload({
+      merchants: filteredMerchants,
+      radarPayload,
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-merchants-audit-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerMerchantDirectoryDownload(
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8;',
+      `rate-merchants-audit-${new Date().toISOString().slice(0, 10)}.json`
+    );
   };
 
   return (
@@ -1189,7 +1863,9 @@ export default function MerchantDirectoryExplorer({
                 className="min-h-[44px] pl-[36px] sm:min-h-10"
                 placeholder={labels.searchPlaceholder}
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) =>
+                  setQuery(sanitizeLiveSearchInput(e.target.value))
+                }
                 aria-label={labels.searchPlaceholder}
               />
             </div>
@@ -1205,9 +1881,12 @@ export default function MerchantDirectoryExplorer({
               <select
                 className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
                 value={riskTier}
-                onChange={(e) =>
-                  setRiskTier(e.target.value as MerchantRiskTier)
-                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (ALLOWED_RISK_TIERS.has(val)) {
+                    setRiskTier(val as MerchantRiskTier);
+                  }
+                }}
                 aria-label={labels.riskFilterLabel}
               >
                 <option value="all">{labels.riskAll}</option>
@@ -1228,9 +1907,12 @@ export default function MerchantDirectoryExplorer({
               <select
                 className="min-h-[44px] w-full min-w-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
                 value={sortBy}
-                onChange={(e) =>
-                  setSortBy(e.target.value as MerchantSortOption)
-                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (ALLOWED_SORT_OPTIONS.has(val)) {
+                    setSortBy(val as MerchantSortOption);
+                  }
+                }}
                 aria-label={labels.sortLabel}
               >
                 <option value="trust_desc">{labels.sortTrust}</option>
@@ -1261,7 +1943,7 @@ export default function MerchantDirectoryExplorer({
                 aria-pressed={platform === 'all'}
                 onClick={() => setPlatform('all')}
               >
-                {labels.allPlatforms} ({summary.total})
+                {labels.allPlatforms} ({summaryStats.total})
               </Button>
               {availablePlatforms.map((p) => {
                 const count = platformCounts.get(p) ?? 0;
@@ -1378,7 +2060,7 @@ export default function MerchantDirectoryExplorer({
               <strong className="text-fg-primary">
                 {displayedMatchedCount}
               </strong>{' '}
-              {labels.ofCount} {summary.total} {labels.merchantsUnit}
+              {labels.ofCount} {summaryStats.total} {labels.merchantsUnit}
             </span>
             {hasActiveFilters && (
               <Button
@@ -1454,11 +2136,12 @@ export default function MerchantDirectoryExplorer({
               asChild
             >
               <Link
-                href={
-                  query.trim()
-                    ? `/inspect?q=${encodeURIComponent(query.trim())}`
-                    : '/inspect'
-                }
+                href={(() => {
+                  const safeQuery = sanitizeMerchantDirectorySearchQuery(query);
+                  return safeQuery
+                    ? `/inspect?q=${encodeURIComponent(safeQuery)}`
+                    : '/inspect';
+                })()}
               >
                 <BsSearch aria-hidden="true" />
                 {labels.inspectUrlCta}
@@ -1482,6 +2165,16 @@ export default function MerchantDirectoryExplorer({
               );
               const brk = merchant.review_risk_breakdown;
               const totalReviews = sanitizeMerchantCount(brk?.total_reviews);
+              const safeStoreUrl = sanitizeMerchantDirectoryExternalUrl(
+                merchant.url
+              );
+              const safeMerchantHref = `/merchants/${encodeURIComponent(merchant.id)}`;
+              const safeFollowerCount = sanitizeMerchantDirectoryCount(
+                merchant.follower_count
+              );
+              const safeProductCount = sanitizeMerchantDirectoryCount(
+                merchant.product_count
+              );
 
               return (
                 <Card
@@ -1511,7 +2204,7 @@ export default function MerchantDirectoryExplorer({
                         </div>
                         <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                           <Link
-                            href={`/merchants/${merchant.id}`}
+                            href={safeMerchantHref}
                             data-slot="link"
                             className="inline-flex min-h-[44px] items-center text-fg-primary no-underline hover:text-ink-primary hover:underline sm:min-h-0"
                           >
@@ -1555,7 +2248,7 @@ export default function MerchantDirectoryExplorer({
                         emptyLabel={labels.noRating}
                       />
                     </li>
-                    {merchant.follower_count > 0 && (
+                    {safeFollowerCount > 0 && (
                       <li className="flex items-center gap-[4px]">
                         <BsPeopleFill
                           aria-hidden="true"
@@ -1565,7 +2258,7 @@ export default function MerchantDirectoryExplorer({
                           {labels.followers}:
                         </span>
                         <strong className="text-fg-primary">
-                          {formatNumber(merchant.follower_count, locale)}
+                          {formatNumber(safeFollowerCount, locale)}
                         </strong>
                       </li>
                     )}
@@ -1575,7 +2268,7 @@ export default function MerchantDirectoryExplorer({
                         className="shrink-0 text-ink-success"
                       />
                       <strong className="text-fg-primary">
-                        {merchant.product_count} {labels.productsUnit}
+                        {safeProductCount} {labels.productsUnit}
                       </strong>
                     </li>
                   </ul>
@@ -1813,7 +2506,7 @@ export default function MerchantDirectoryExplorer({
                       asChild
                     >
                       <Link
-                        href={`/merchants/${merchant.id}`}
+                        href={safeMerchantHref}
                         aria-label={t('viewTrustProfileAria', {
                           name: merchant.name,
                         })}
@@ -1821,7 +2514,7 @@ export default function MerchantDirectoryExplorer({
                         {labels.viewTrustProfileCta}
                       </Link>
                     </Button>
-                    {merchant.url && (
+                    {safeStoreUrl && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -1830,7 +2523,7 @@ export default function MerchantDirectoryExplorer({
                         asChild
                       >
                         <a
-                          href={merchant.url}
+                          href={safeStoreUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={t('openStorefrontAria', {
