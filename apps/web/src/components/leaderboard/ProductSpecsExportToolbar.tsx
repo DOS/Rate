@@ -20,83 +20,24 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar-format';
 import { escapeCsvCell } from '@/lib/csv-safe';
-
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
-const SPEC_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function sliceUtf16Safe(value: string, maxLen: number): string {
-  if (maxLen <= 0) return '';
-  if (value.length <= maxLen) return value;
-  const last = value.charCodeAt(maxLen - 1);
-  const end = last >= 0xd800 && last <= 0xdbff ? maxLen - 1 : maxLen;
-  return value.slice(0, end);
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
-  } catch {
-    return false;
-  }
-}
-
-function safeOwn(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
-  try {
-    return Object.hasOwn(obj, key) ? obj[key] : undefined;
-  } catch {
-    return undefined;
-  }
-}
+import {
+  CONTROL_CHARS_RE,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  safeIsArray,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
 
 function readOwnArrayBounded(raw: unknown, maxItems: number): unknown[] {
-  if (!safeIsArray(raw) || maxItems <= 0) return [];
-  let length: number;
-  try {
-    const len = raw.length;
-    if (typeof len !== 'number' || !Number.isSafeInteger(len) || len <= 0) {
-      return [];
-    }
-    length = len;
-  } catch {
-    return [];
-  }
-  let keys: string[];
-  try {
-    keys = Object.keys(raw);
-  } catch {
-    return [];
-  }
   const out: unknown[] = [];
-  for (let i = 0; i < keys.length && out.length < maxItems; i += 1) {
-    const key = keys[i]!;
-    if (!ARRAY_INDEX_RE.test(key)) continue;
-    const index = Number(key);
-    if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
-    try {
-      if (!Object.hasOwn(raw, key)) continue;
-      out.push(raw[index]);
-    } catch {
-      // Skip throwing array slot getters.
-    }
-  }
+  forEachOwnArrayEntry(raw, maxItems, (entry) => {
+    out.push(entry);
+  });
   return out;
 }
 
@@ -105,12 +46,13 @@ function cloneSafeSpecValue(value: unknown, depth = 0): unknown {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return undefined;
-    return Object.is(value, -0) ? 0 : value;
+    return normalizeZero(value);
   }
   if (typeof value === 'string') {
-    return sliceUtf16Safe(value, 2048)
-      .replace(LONE_SURROGATE_RE, '')
-      .replace(SPEC_CONTROL_CHARS_RE, ' ');
+    return stripLoneSurrogates(sliceUtf16Safe(value, 2048)).replace(
+      CONTROL_CHARS_RE,
+      ' '
+    );
   }
   if (safeIsArray(value)) {
     const items = readOwnArrayBounded(value, 64);
@@ -143,7 +85,7 @@ function cloneSafeRecord(
   let count = 0;
   for (let i = 0; i < keys.length && count < maxKeys; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
     let val: unknown;
     try {
       if (!Object.hasOwn(raw, key)) continue;
@@ -190,9 +132,8 @@ export function sanitizeSpecExportText(
       ? Math.floor(maxLen)
       : 240;
   const bounded = sliceUtf16Safe(value, Math.max(safeMax * 4, 2048));
-  const cleaned = bounded
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(SPEC_CONTROL_CHARS_RE, ' ')
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return safeFallback;
@@ -208,30 +149,16 @@ export function formatPositiveSpecMetric(
     typeof maxVal === 'number' && Number.isFinite(maxVal) && maxVal > 0
       ? maxVal
       : 1_000_000;
-  let num: number;
-  if (typeof value === 'number') {
-    num = value;
-  } else if (typeof value === 'string') {
-    const noSurrogates = value.replace(LONE_SURROGATE_RE, '');
-    if (noSurrogates !== value || HAS_CONTROL_CHAR_RE.test(noSurrogates)) {
-      return null;
-    }
-    const trimmed = noSurrogates.trim();
-    if (!trimmed || trimmed.length > 32 || RADIX_PREFIX_RE.test(trimmed)) {
-      return null;
-    }
-    num = Number(trimmed);
-  } else {
-    return null;
-  }
-  if (!Number.isFinite(num) || num <= 0 || num > safeMax) return null;
+  if (typeof value === 'string' && value.trim().length > 32) return null;
+  const num = parseSafeDecimalNumber(value);
+  if (num === null || num <= 0 || num > safeMax) return null;
   const rounded = Number(num.toFixed(2));
   if (rounded <= 0) return null;
   const safeSuffix =
     typeof suffix === 'string'
-      ? suffix.replace(LONE_SURROGATE_RE, '').replace(SPEC_CONTROL_CHARS_RE, '')
+      ? stripLoneSurrogates(suffix).replace(CONTROL_CHARS_RE, '')
       : '';
-  return `${Object.is(rounded, -0) ? 0 : rounded}${safeSuffix}`;
+  return `${normalizeZero(rounded)}${safeSuffix}`;
 }
 
 export function sanitizeSpecDownloadSlug(
@@ -241,9 +168,8 @@ export function sanitizeSpecDownloadSlug(
   const safeFallback =
     typeof fallback === 'string' && fallback.length > 0 ? fallback : 'product';
   if (typeof value !== 'string') return safeFallback;
-  const normalized = value
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(SPEC_CONTROL_CHARS_RE, '')
+  const normalized = stripLoneSurrogates(value)
+    .replace(CONTROL_CHARS_RE, '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
@@ -277,9 +203,7 @@ function fallbackCustomFieldValue(
 ): string {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'number') {
-    return Number.isFinite(value)
-      ? String(Object.is(value, -0) ? 0 : value)
-      : '';
+    return Number.isFinite(value) ? String(normalizeZero(value)) : '';
   }
   if (safeIsArray(value)) {
     return readOwnArrayBounded(value, 32)
@@ -319,7 +243,7 @@ const exportRowApplies = (
 };
 
 function readText(obj: unknown, key: string): string | null {
-  const val = safeOwn(obj, key);
+  const val = readSafeOwnProp(obj, key);
   return typeof val === 'string' && val.trim() ? val : null;
 }
 
@@ -350,26 +274,30 @@ export function buildProductSpecExportRows(
   const template = getCategorySpecTemplate(safeCategory);
   const specs = cloneSafeRecord(scoped.specifications);
   const keys = cloneSafeRecord(scoped.key_specs);
-  const display = safeOwn(specs, 'display');
-  const hardware = safeOwn(specs, 'hardware');
-  const camera = safeOwn(specs, 'camera');
-  const battery = safeOwn(specs, 'battery');
-  const design = safeOwn(specs, 'design');
-  const cellular = safeOwn(specs, 'cellular');
-  const connectivity = safeOwn(specs, 'connectivity');
-  const multimedia = safeOwn(specs, 'multimedia');
-  const availability = safeOwn(specs, 'availability');
-  const regulatory = safeOwn(specs, 'regulatory');
+  const display = readSafeOwnProp(specs, 'display');
+  const hardware = readSafeOwnProp(specs, 'hardware');
+  const camera = readSafeOwnProp(specs, 'camera');
+  const battery = readSafeOwnProp(specs, 'battery');
+  const design = readSafeOwnProp(specs, 'design');
+  const cellular = readSafeOwnProp(specs, 'cellular');
+  const connectivity = readSafeOwnProp(specs, 'connectivity');
+  const multimedia = readSafeOwnProp(specs, 'multimedia');
+  const availability = readSafeOwnProp(specs, 'availability');
+  const regulatory = readSafeOwnProp(specs, 'regulatory');
 
   const rows: SpecExportRow[] = [
     [
       '1. Display',
       'Size & Panel',
       joinSpecParts([
-        formatPositiveSpecMetric(safeOwn(display, 'size_inch'), '"', 100),
+        formatPositiveSpecMetric(
+          readSafeOwnProp(display, 'size_inch'),
+          '"',
+          100
+        ),
         readText(display, 'type') || readText(keys, 'screen'),
         formatPositiveSpecMetric(
-          safeOwn(display, 'refresh_rate_hz'),
+          readSafeOwnProp(display, 'refresh_rate_hz'),
           'Hz',
           1000
         ),
@@ -396,10 +324,13 @@ export function buildProductSpecExportRows(
       '2. Hardware',
       'Memory & OS',
       joinSpecParts([
-        formatPositiveSpecMetric(safeOwn(hardware, 'ram_gb'), 'GB RAM', 2048) ||
-          readText(keys, 'ram'),
         formatPositiveSpecMetric(
-          safeOwn(hardware, 'storage_gb'),
+          readSafeOwnProp(hardware, 'ram_gb'),
+          'GB RAM',
+          2048
+        ) || readText(keys, 'ram'),
+        formatPositiveSpecMetric(
+          readSafeOwnProp(hardware, 'storage_gb'),
           'GB ROM',
           65536
         ) || readText(keys, 'storage'),
@@ -428,12 +359,12 @@ export function buildProductSpecExportRows(
       'Capacity & Fast Charging',
       joinSpecParts([
         formatPositiveSpecMetric(
-          safeOwn(battery, 'capacity_mah'),
+          readSafeOwnProp(battery, 'capacity_mah'),
           ' mAh',
           200_000
         ) || readText(keys, 'battery'),
         formatPositiveSpecMetric(
-          safeOwn(battery, 'fast_charging_w'),
+          readSafeOwnProp(battery, 'fast_charging_w'),
           'W',
           2000
         ),
@@ -445,7 +376,11 @@ export function buildProductSpecExportRows(
       'Dimensions, Weight & IP Rating',
       joinSpecParts([
         readText(design, 'dimensions'),
-        formatPositiveSpecMetric(safeOwn(design, 'weight_g'), 'g', 50_000),
+        formatPositiveSpecMetric(
+          readSafeOwnProp(design, 'weight_g'),
+          'g',
+          50_000
+        ),
         readText(design, 'resistance'),
       ]),
     ],
@@ -512,7 +447,9 @@ export function buildProductSpecExportRows(
       : baseRows;
   }
   if (customExportRows === undefined) {
-    const safeCustom = sanitizeCustomFields(safeOwn(specs, 'custom_fields'));
+    const safeCustom = sanitizeCustomFields(
+      readSafeOwnProp(specs, 'custom_fields')
+    );
     if (isPlainRecord(safeCustom)) {
       const fallbackRows: SpecExportRow[] = [];
       let customKeys: string[];
@@ -527,8 +464,8 @@ export function buildProductSpecExportRows(
         i += 1
       ) {
         const k = customKeys[i]!;
-        if (UNSAFE_KEYS.has(k)) continue;
-        const v = safeOwn(safeCustom, k);
+        if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+        const v = readSafeOwnProp(safeCustom, k);
         if (v === undefined) continue;
         const label = sanitizeSpecExportText(
           fallbackCustomFieldLabel(k),

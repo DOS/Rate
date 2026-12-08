@@ -10,6 +10,20 @@ import {
 } from '@/lib/merchant-risk-tone';
 import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
 import { Link, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import type { EntityType, KeySpecs } from '@repo/shared-data';
@@ -151,42 +165,178 @@ const SAMPLE_INSPECT_LINKS = [
 ];
 
 const HERO_INSPECTOR_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const JSON_CONTENT_TYPE_RE = /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i;
+const EXPLICIT_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+const SHOPEE_ITEM_TOKEN_RE = /(?:^|[^a-z0-9])i\.\d+\.\d+(?:$|[^0-9])/i;
+const UNSAFE_HERO_ID_CHAR_RE = /[/?#\\\s]/;
 
-export function isLikelyEcommerceUrl(input: unknown): boolean {
-  if (typeof input !== 'string') return false;
-  const s = input.replace(HERO_INSPECTOR_CONTROL_CHARS_RE, '').trim();
-  return (
-    /^https?:\/\//i.test(s) ||
-    /(?:^|\/\/|\.)(?:shopee\.vn|lazada\.vn|tiki\.vn|tiktok\.com|cellphones\.com\.vn|thegioididong\.com|dienmayxanh\.com|topzone\.vn|fptshop\.com\.vn|hoanghamobile\.com|didongviet\.vn|phongvu\.vn|gearvn\.com|nguyenkim\.com|shopdunk\.com|hacom\.vn|clickbuy\.com\.vn|viettelstore\.vn|pico\.vn|mediamart\.vn|memoryzone\.com\.vn|anphatpc\.com\.vn)\/|i\.\d+\.\d+/i.test(
-      s
-    )
-  );
+export const MAX_HERO_QUERY_LENGTH = 512;
+export const MAX_HERO_INSPECT_INPUT_LENGTH = 2_048;
+export const MAX_HERO_RESPONSE_BYTES = 1_048_576;
+const MAX_HERO_INITIAL_PRODUCTS = 500;
+const MAX_HERO_INITIAL_MERCHANTS = 100;
+const MAX_HERO_OFFERS = 250;
+const MAX_HERO_COUNT = 10_000_000;
+
+const KNOWN_ECOMMERCE_HOSTS: ReadonlySet<string> = new Set([
+  'shopee.vn',
+  'lazada.vn',
+  'tiki.vn',
+  'tiktok.com',
+  'cellphones.com.vn',
+  'thegioididong.com',
+  'dienmayxanh.com',
+  'topzone.vn',
+  'fptshop.com.vn',
+  'hoanghamobile.com',
+  'didongviet.vn',
+  'phongvu.vn',
+  'gearvn.com',
+  'nguyenkim.com',
+  'shopdunk.com',
+  'hacom.vn',
+  'clickbuy.com.vn',
+  'viettelstore.vn',
+  'pico.vn',
+  'mediamart.vn',
+  'memoryzone.com.vn',
+  'anphatpc.com.vn',
+]);
+
+function isKnownEcommerceHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  if (!host) return false;
+  if (KNOWN_ECOMMERCE_HOSTS.has(host)) return true;
+  for (const domain of KNOWN_ECOMMERCE_HOSTS) {
+    if (host.endsWith(`.${domain}`)) return true;
+  }
+  return false;
 }
 
-function toOptionalFiniteScore(value: unknown): number | null {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (typeof value === 'string') {
-    const cleaned = value.replace(HERO_INSPECTOR_CONTROL_CHARS_RE, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
+export function sanitizeHeroSearchInput(
+  value: unknown,
+  maxLen = MAX_HERO_QUERY_LENGTH
+): string {
+  if (typeof value !== 'string') return '';
+  const limit =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.min(Math.floor(maxLen), MAX_HERO_INSPECT_INPUT_LENGTH)
+      : MAX_HERO_QUERY_LENGTH;
+  const bounded = sliceUtf16Safe(value, Math.max(limit * 4, 4_096));
+  // Strip lone surrogates before control chars so sequences like
+  // \uD800\u0000\uDC00 cannot recombine into an unintended surrogate pair.
+  const cleaned = stripLoneSurrogates(bounded).replace(
+    HERO_INSPECTOR_CONTROL_CHARS_RE,
+    ''
+  );
+  return sliceUtf16Safe(cleaned, limit);
+}
+
+export function sanitizeHeroInspectInput(
+  value: unknown,
+  maxLen = MAX_HERO_INSPECT_INPUT_LENGTH
+): string {
+  return sanitizeHeroSearchInput(value, maxLen).trim();
+}
+
+export function parseSafeHeroHttpUrl(input: unknown): URL | null {
+  const cleaned = sanitizeHeroInspectInput(
+    input,
+    MAX_HERO_INSPECT_INPUT_LENGTH
+  );
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : null;
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
   }
-  return null;
+}
+
+export function sanitizeHeroId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(value) || HAS_CONTROL_CHAR_RE.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 160 ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    UNSAFE_HERO_ID_CHAR_RE.test(trimmed) ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function isLikelyEcommerceUrl(input: unknown): boolean {
+  const cleaned = sanitizeHeroInspectInput(
+    input,
+    MAX_HERO_INSPECT_INPUT_LENGTH
+  );
+  if (!cleaned) return false;
+  if (EXPLICIT_URL_SCHEME_RE.test(cleaned)) {
+    return parseSafeHeroHttpUrl(cleaned) !== null;
+  }
+  if (cleaned.startsWith('//')) {
+    const parsed = parseSafeHeroHttpUrl(`https:${cleaned}`);
+    return (
+      parsed !== null &&
+      isKnownEcommerceHost(parsed.hostname) &&
+      parsed.pathname.length > 1
+    );
+  }
+  if (cleaned.includes('/')) {
+    const parsed = parseSafeHeroHttpUrl(`https://${cleaned}`);
+    if (
+      parsed !== null &&
+      isKnownEcommerceHost(parsed.hostname) &&
+      parsed.pathname.length > 1
+    ) {
+      return true;
+    }
+  }
+  return SHOPEE_ITEM_TOKEN_RE.test(cleaned);
+}
+
+export function sanitizeHeroInspectorCount(
+  value: unknown,
+  max = MAX_HERO_COUNT
+): number {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed === null || parsed <= 0) return 0;
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max) && max > 0
+      ? Math.floor(max)
+      : MAX_HERO_COUNT;
+  return normalizeZero(Math.min(safeMax, Math.floor(parsed)));
 }
 
 export function sanitizeHeroInspectorPriceVnd(
   value: unknown,
   currency?: string | null
 ): number {
-  const num = toOptionalFiniteScore(value);
-  if (num == null || num <= 0 || num > MAX_VALID_VND_PRICE) {
+  const num = parseSafeDecimalNumber(value);
+  if (num === null || num <= 0 || num > MAX_VALID_VND_PRICE) {
     return 0;
   }
-  return sanitizeCurrencyPriceValue(num, currency);
+  const safeCurrency =
+    typeof currency === 'string'
+      ? sanitizeInlineText(currency, 16, true)
+      : null;
+  const sanitized = sanitizeCurrencyPriceValue(num, safeCurrency);
+  return Number.isFinite(sanitized) && sanitized > 0
+    ? normalizeZero(sanitized)
+    : 0;
 }
 
 export function formatHeroInspectorPriceVnd(
@@ -198,16 +348,31 @@ export function formatHeroInspectorPriceVnd(
     priceUnit?: string | null;
   }
 ): string {
-  const currency = normalizePriceCurrency(options?.currency);
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawCurrency = readSafeOwnProp(safeOptions, 'currency');
+  const rawCategorySlug = readSafeOwnProp(safeOptions, 'categorySlug');
+  const rawPriceUnit = readSafeOwnProp(safeOptions, 'priceUnit');
+  const currencyInput = typeof rawCurrency === 'string' ? rawCurrency : null;
+  const categorySlugInput =
+    typeof rawCategorySlug === 'string'
+      ? sanitizeInlineText(rawCategorySlug, 80, true) || null
+      : null;
+  const priceUnitInput =
+    typeof rawPriceUnit === 'string'
+      ? sanitizeInlineText(rawPriceUnit, 40, true) || null
+      : null;
+  const currency = normalizePriceCurrency(currencyInput);
   const safePrice = sanitizeHeroInspectorPriceVnd(value, currency);
   if (safePrice <= 0) return '-';
-  if (options?.currency || options?.categorySlug || options?.priceUnit) {
-    return formatListingPrice(safePrice, currency, locale, {
-      categorySlug: options?.categorySlug,
-      priceUnit: options?.priceUnit,
+  const safeLocale =
+    typeof locale === 'string' ? sanitizeInlineText(locale, 32, true) : null;
+  if (currencyInput || categorySlugInput || priceUnitInput) {
+    return formatListingPrice(safePrice, currency, safeLocale, {
+      categorySlug: categorySlugInput,
+      priceUnit: priceUnitInput,
     });
   }
-  return formatPriceVnd(safePrice, locale);
+  return formatPriceVnd(safePrice, safeLocale);
 }
 
 export function resolveHeroItemEntityType(
@@ -218,18 +383,25 @@ export function resolveHeroItemEntityType(
     | null
     | undefined
 ): EntityType {
-  if (!item) return 'product';
+  if (!isPlainRecord(item)) return 'product';
+  const entityType = readSafeOwnProp(item, 'entity_type');
   if (
-    item.entity_type === 'service' ||
-    item.entity_type === 'place' ||
-    item.entity_type === 'organization'
+    entityType === 'service' ||
+    entityType === 'place' ||
+    entityType === 'organization'
   ) {
-    return item.entity_type;
+    return entityType;
   }
-  const categorySlug = getMasterProductCategorySlug(item);
-  if (isOrganizationCategorySlug(categorySlug)) return 'organization';
-  if (isPlaceCategorySlug(categorySlug)) return 'place';
-  if (isServiceCategorySlug(categorySlug)) return 'service';
+  try {
+    const categorySlug = getMasterProductCategorySlug(
+      item as Parameters<typeof getMasterProductCategorySlug>[0]
+    );
+    if (isOrganizationCategorySlug(categorySlug)) return 'organization';
+    if (isPlaceCategorySlug(categorySlug)) return 'place';
+    if (isServiceCategorySlug(categorySlug)) return 'service';
+  } catch {
+    return 'product';
+  }
   return 'product';
 }
 
@@ -309,6 +481,16 @@ function renderHeroCategoryIcon(categorySlug: string) {
   }
 }
 
+function parseHeroTrustScore(value: unknown): number | null {
+  if (typeof value === 'string') {
+    const cleaned = stripLoneSurrogates(sliceUtf16Safe(value, 64))
+      .replace(HERO_INSPECTOR_CONTROL_CHARS_RE, '')
+      .trim();
+    return parseSafeDecimalNumber(cleaned);
+  }
+  return parseSafeDecimalNumber(value);
+}
+
 export function resolveHeroMerchantTrustBadge(
   merchant:
     | {
@@ -322,17 +504,22 @@ export function resolveHeroMerchantTrustBadge(
   tone: MerchantRiskTone;
   variant: NonNullable<BadgeProps['variant']>;
 } | null {
-  const rawTrust = toOptionalFiniteScore(merchant?.trust_score);
-  if (rawTrust == null) return null;
-  const clampedTrust = Math.min(100, Math.max(0, rawTrust));
-  const rawRisk = toOptionalFiniteScore(merchant?.risk_score);
+  if (!isPlainRecord(merchant)) return null;
+  const rawTrust = parseHeroTrustScore(
+    readSafeOwnProp(merchant, 'trust_score')
+  );
+  if (rawTrust === null) return null;
+  const clampedTrust = normalizeZero(Math.min(100, Math.max(0, rawTrust)));
+  const rawRisk = parseHeroTrustScore(readSafeOwnProp(merchant, 'risk_score'));
   const riskScore =
-    rawRisk == null ? null : Math.min(100, Math.max(0, rawRisk));
+    rawRisk === null
+      ? null
+      : normalizeZero(Math.min(100, Math.max(0, rawRisk)));
   const tone = merchantRiskTone(riskScore ?? 100 - clampedTrust);
   const variant: NonNullable<BadgeProps['variant']> =
     tone === 'good' ? 'success' : tone === 'warn' ? 'warning' : 'danger';
   return {
-    score: Math.round(clampedTrust),
+    score: normalizeZero(Math.round(clampedTrust)),
     tone,
     variant,
   };
@@ -343,16 +530,21 @@ export function sanitizeHeroInspectorRating(
   averageRating: unknown,
   totalReviews?: unknown
 ): number {
-  const w = Number(userRatingWeighted);
-  if (Number.isFinite(w) && w > 0) {
-    return Math.min(5, w);
+  const w = parseSafeDecimalNumber(userRatingWeighted);
+  if (w !== null && w > 0) {
+    return normalizeZero(Math.min(5, w));
+  }
+  const parsedAvg = parseSafeDecimalNumber(averageRating);
+  const parsedReviews = parseSafeDecimalNumber(totalReviews);
+  if (parsedAvg === null || parsedReviews === null || parsedReviews <= 0) {
+    return 0;
   }
   // The marketplace average counts only with reviews behind it (DOS/Rate#2872).
   const avg = resolveMarketplaceAverageRating5({
-    average_rating: averageRating as number,
-    total_reviews: totalReviews as number,
+    average_rating: parsedAvg,
+    total_reviews: Math.floor(parsedReviews),
   });
-  return avg > 0 ? Math.min(5, avg) : 0;
+  return Number.isFinite(avg) && avg > 0 ? normalizeZero(Math.min(5, avg)) : 0;
 }
 
 export function resolveHeroReviewAuthenticityDisplay(
@@ -373,9 +565,10 @@ export function resolveHeroReviewAuthenticityDisplay(
   text: string;
   className: string;
 } | null {
-  if (!reviewSummary) return null;
-  const rawTotal = toOptionalFiniteScore(reviewSummary.total_analyzed);
-  const total = rawTotal != null && rawTotal > 0 ? Math.floor(rawTotal) : 0;
+  if (!isPlainRecord(reviewSummary)) return null;
+  const total = sanitizeHeroInspectorCount(
+    readSafeOwnProp(reviewSummary, 'total_analyzed')
+  );
   if (total <= 0) {
     return {
       hasAnalyzedReviews: false,
@@ -383,12 +576,19 @@ export function resolveHeroReviewAuthenticityDisplay(
       className: 'text-fg-secondary',
     };
   }
-  const rawPct = toOptionalFiniteScore(reviewSummary.authentic_pct);
-  const safePct = rawPct != null ? Math.min(100, Math.max(0, rawPct)) : 0;
+  const rawPct = parseSafeDecimalNumber(
+    readSafeOwnProp(reviewSummary, 'authentic_pct')
+  );
+  const safePct =
+    rawPct !== null ? normalizeZero(Math.min(100, Math.max(0, rawPct))) : 0;
+  const safeLocale =
+    typeof locale === 'string'
+      ? sanitizeInlineText(locale, 32, true) || 'vi'
+      : 'vi';
   return {
     hasAnalyzedReviews: true,
     text: copy.formatAuthentic({
-      pct: formatPlainPercent(safePct, locale),
+      pct: formatPlainPercent(safePct, safeLocale),
       total,
     }),
     className: 'font-bold text-ink-success',
@@ -410,12 +610,22 @@ export function resolveHeroProductDisplayName(
   locale?: string | null,
   options?: Parameters<typeof formatProductDisplayTitle>[2]
 ): string {
+  if (!isPlainRecord(product)) return '';
+  const rawDisplayName = readSafeOwnProp(product, 'display_name');
   const apiDisplayName =
-    typeof product?.display_name === 'string'
-      ? product.display_name.trim()
+    typeof rawDisplayName === 'string'
+      ? sanitizeInlineText(rawDisplayName, 240, true)
       : '';
   if (apiDisplayName) return apiDisplayName;
-  return formatProductDisplayTitle(product, locale, options);
+  try {
+    return sanitizeInlineText(
+      formatProductDisplayTitle(product, locale, options),
+      240,
+      true
+    );
+  } catch {
+    return '';
+  }
 }
 
 export function buildHeroCompareItem(
@@ -427,29 +637,452 @@ export function buildHeroCompareItem(
     currency?: string | null;
   }
 ) {
-  const resolvedThumb = thumb === undefined ? productImageUrl(item) : thumb;
-  const categorySlug = getMasterProductCategorySlug(item);
-  const entityType = options?.entityType ?? resolveHeroItemEntityType(item);
+  const safeItem = isPlainRecord(item) ? item : null;
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const resolvedThumb =
+    thumb === undefined ? (safeItem ? productImageUrl(item) : null) : thumb;
+  const categorySlug = safeItem
+    ? getMasterProductCategorySlug(item)
+    : 'smartphones';
+  const rawOptionEntityType = readSafeOwnProp(safeOptions, 'entityType');
+  const entityType =
+    (rawOptionEntityType === 'product' ||
+    rawOptionEntityType === 'service' ||
+    rawOptionEntityType === 'place' ||
+    rawOptionEntityType === 'organization'
+      ? rawOptionEntityType
+      : null) ?? resolveHeroItemEntityType(item);
+  const rawOptionCurrency = readSafeOwnProp(safeOptions, 'currency');
+  const rawItemCurrency = readSafeOwnProp(safeItem, 'currency');
+  const rawMetadata = readSafeOwnProp(safeItem, 'metadata');
   const currency = resolveListingPriceCurrency({
-    currency: options?.currency ?? item.currency,
+    currency:
+      typeof rawOptionCurrency === 'string'
+        ? rawOptionCurrency
+        : typeof rawItemCurrency === 'string'
+          ? rawItemCurrency
+          : undefined,
     categorySlug,
-    metadata: item.metadata,
-    master: item,
+    metadata: isPlainRecord(rawMetadata) ? rawMetadata : undefined,
+    master: safeItem ? item : undefined,
   });
+  const slug = sanitizeInlineText(readSafeOwnProp(safeItem, 'slug'), 200, true);
+  const brand = sanitizeInlineText(
+    readSafeOwnProp(safeItem, 'brand'),
+    120,
+    true
+  );
   return {
-    slug: item.slug,
+    slug,
     name: resolveHeroProductDisplayName(item, locale, { categorySlug }),
-    brand: item.brand,
-    thumbnail: resolvedThumb ?? null,
+    brand,
+    thumbnail: typeof resolvedThumb === 'string' ? resolvedThumb : null,
     min_price:
       entityType === 'organization'
         ? 0
-        : sanitizeHeroInspectorPriceVnd(item.min_price, currency),
+        : sanitizeHeroInspectorPriceVnd(
+            readSafeOwnProp(safeItem, 'min_price'),
+            currency
+          ),
     currency,
     entityType,
     categorySlug,
     categoryPath: getCategoryRouteHref(categorySlug),
   };
+}
+
+function sanitizeHeroPlainRecord(
+  raw: unknown,
+  maxEntries = 64
+): Record<string, unknown> | null {
+  if (!isPlainRecord(raw)) return null;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return null;
+  }
+  const out: Record<string, unknown> = {};
+  let copied = 0;
+  for (let i = 0; i < keys.length && copied < maxEntries; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) continue;
+    const val = readSafeOwnProp(raw, key);
+    if (val === undefined) continue;
+    out[key] = val;
+    copied += 1;
+  }
+  return out;
+}
+
+function sanitizeHeroStringList(
+  raw: unknown,
+  maxItems = 32,
+  maxLen = 2_048
+): string[] {
+  const out: string[] = [];
+  forEachOwnArrayEntry(raw, maxItems, (entry) => {
+    if (typeof entry !== 'string') return;
+    const cleaned = sanitizeHeroInspectInput(entry, maxLen);
+    if (cleaned) out.push(cleaned);
+  });
+  return out;
+}
+
+type HeroInspectOfferShape = {
+  id: string;
+  price_current: number;
+  currency?: string | null;
+  availability?: OfferAvailability | null;
+  implausiblyLow?: boolean | null;
+  title?: string | null;
+  url?: string | null;
+};
+
+function sanitizeHeroInspectOffer(raw: unknown): HeroInspectOfferShape | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawId = readSafeOwnProp(raw, 'id');
+  const id =
+    typeof rawId === 'string' ? sanitizeInlineText(rawId, 160, true) : '';
+  const price = parseSafeDecimalNumber(readSafeOwnProp(raw, 'price_current'));
+  const rawCurrency = readSafeOwnProp(raw, 'currency');
+  const currency =
+    typeof rawCurrency === 'string'
+      ? sanitizeInlineText(rawCurrency, 16, true) || null
+      : null;
+  const rawAvailability = readSafeOwnProp(raw, 'availability');
+  const availability =
+    typeof rawAvailability === 'string'
+      ? (sanitizeInlineText(rawAvailability, 40, true) as OfferAvailability)
+      : null;
+  const rawImplausiblyLow = readSafeOwnProp(raw, 'implausiblyLow');
+  const rawTitle = readSafeOwnProp(raw, 'title');
+  const rawUrl = readSafeOwnProp(raw, 'url');
+  return {
+    id,
+    price_current: price !== null && price >= 0 ? price : 0,
+    currency,
+    availability,
+    implausiblyLow:
+      typeof rawImplausiblyLow === 'boolean' ? rawImplausiblyLow : null,
+    title:
+      typeof rawTitle === 'string'
+        ? sanitizeInlineText(rawTitle, 240, true)
+        : null,
+    url:
+      typeof rawUrl === 'string'
+        ? sanitizeHeroInspectInput(rawUrl, MAX_HERO_INSPECT_INPUT_LENGTH) ||
+          null
+        : null,
+  };
+}
+
+function collectSafeHeroOffers(raw: unknown): HeroInspectOfferShape[] {
+  const out: HeroInspectOfferShape[] = [];
+  forEachOwnArrayEntry(raw, MAX_HERO_OFFERS, (entry) => {
+    const clean = sanitizeHeroInspectOffer(entry);
+    if (clean) out.push(clean);
+  });
+  return out;
+}
+
+export function sanitizeHeroProductSuggestions(
+  raw: unknown
+): HeroProductSuggestion[] {
+  const out: HeroProductSuggestion[] = [];
+  forEachOwnArrayEntry(raw, MAX_HERO_INITIAL_PRODUCTS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const rawId = readSafeOwnProp(entry, 'id');
+    const rawSlug = readSafeOwnProp(entry, 'slug');
+    const id =
+      typeof rawId === 'string' ? sanitizeInlineText(rawId, 160, true) : '';
+    const slug =
+      typeof rawSlug === 'string' ? sanitizeInlineText(rawSlug, 200, true) : '';
+    if (!id && !slug) return;
+    const clean = sanitizeHeroPlainRecord(entry, 48);
+    if (!clean) return;
+    const name = sanitizeInlineText(readSafeOwnProp(entry, 'name'), 240, true);
+    const displayNameRaw = readSafeOwnProp(entry, 'display_name');
+    const brand = sanitizeInlineText(
+      readSafeOwnProp(entry, 'brand'),
+      120,
+      true
+    );
+    const model = sanitizeInlineText(
+      readSafeOwnProp(entry, 'model'),
+      160,
+      true
+    );
+    const modelKey = sanitizeInlineText(
+      readSafeOwnProp(entry, 'model_key'),
+      160,
+      true
+    );
+    const variantNameRaw = readSafeOwnProp(entry, 'variant_name');
+    const rawKeySpecs = readSafeOwnProp(entry, 'key_specs');
+    const safeKeySpecs = sanitizeHeroPlainRecord(rawKeySpecs, 24) ?? {};
+    const rawMetadata = readSafeOwnProp(entry, 'metadata');
+    const safeMetadata = sanitizeHeroPlainRecord(rawMetadata, 32);
+    const rawSpecs = readSafeOwnProp(entry, 'specifications');
+    const safeSpecs = sanitizeHeroPlainRecord(rawSpecs, 32);
+    const rawImages = readSafeOwnProp(entry, 'images');
+    const safeImages = safeIsArray(rawImages)
+      ? sanitizeHeroStringList(rawImages, 16)
+      : undefined;
+    const rawThumb = readSafeOwnProp(entry, 'thumbnail');
+    const storageGb = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'storage_gb')
+    );
+    const merchantCount = sanitizeHeroInspectorCount(
+      readSafeOwnProp(entry, 'merchant_count')
+    );
+    const minPrice = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'min_price')
+    );
+    const ratingScore = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'rating_score')
+    );
+    const userRatingWeighted = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'user_rating_weighted')
+    );
+    const averageRating = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'average_rating')
+    );
+    const totalReviews = sanitizeHeroInspectorCount(
+      readSafeOwnProp(entry, 'total_reviews')
+    );
+    out.push({
+      ...clean,
+      id: id || slug,
+      slug: slug || id,
+      name,
+      ...(typeof displayNameRaw === 'string'
+        ? { display_name: sanitizeInlineText(displayNameRaw, 240, true) }
+        : {}),
+      brand,
+      model,
+      model_key: modelKey,
+      variant_name:
+        typeof variantNameRaw === 'string'
+          ? sanitizeInlineText(variantNameRaw, 160, true)
+          : null,
+      key_specs: safeKeySpecs,
+      ...(safeMetadata ? { metadata: safeMetadata } : { metadata: null }),
+      ...(safeSpecs ? { specifications: safeSpecs } : {}),
+      ...(safeImages !== undefined ? { images: safeImages } : {}),
+      ...(typeof rawThumb === 'string'
+        ? {
+            thumbnail:
+              sanitizeHeroInspectInput(
+                rawThumb,
+                MAX_HERO_INSPECT_INPUT_LENGTH
+              ) || null,
+          }
+        : {}),
+      storage_gb:
+        storageGb !== null && storageGb > 0
+          ? normalizeZero(Math.floor(storageGb))
+          : null,
+      merchant_count: merchantCount,
+      min_price:
+        minPrice !== null && minPrice > 0 && minPrice <= MAX_VALID_VND_PRICE
+          ? normalizeZero(minPrice)
+          : 0,
+      rating_score:
+        ratingScore !== null && ratingScore > 0
+          ? normalizeZero(Math.min(5, ratingScore))
+          : null,
+      user_rating_weighted:
+        userRatingWeighted !== null && userRatingWeighted > 0
+          ? normalizeZero(Math.min(5, userRatingWeighted))
+          : null,
+      average_rating:
+        averageRating !== null && averageRating > 0
+          ? normalizeZero(Math.min(5, averageRating))
+          : null,
+      total_reviews: totalReviews,
+    } as unknown as HeroProductSuggestion);
+  });
+  return out;
+}
+
+export function sanitizeHeroMerchantSuggestions(
+  raw: unknown
+): HeroMerchantSuggestion[] {
+  const candidates: Record<string, unknown>[] = [];
+  forEachOwnArrayEntry(raw, MAX_HERO_INITIAL_MERCHANTS, (entry) => {
+    const clean = sanitizeHeroPlainRecord(entry, 16);
+    if (clean) candidates.push(clean);
+  });
+  return toHeroMerchantSuggestions(
+    candidates as unknown as Parameters<typeof toHeroMerchantSuggestions>[0]
+  );
+}
+
+export function sanitizeHeroInspectResult(
+  raw: unknown
+): UrlInspectionResult | null {
+  if (!isPlainRecord(raw)) return null;
+  const cleanRoot = sanitizeHeroPlainRecord(raw, 24);
+  if (!cleanRoot) return null;
+
+  const query = sanitizeHeroInspectInput(
+    readSafeOwnProp(raw, 'query'),
+    MAX_HERO_INSPECT_INPUT_LENGTH
+  );
+
+  const rawParsedUrl = readSafeOwnProp(raw, 'parsedUrl');
+  const parsedUrlRecord = sanitizeHeroPlainRecord(rawParsedUrl, 16);
+  const rawPlatform = readSafeOwnProp(parsedUrlRecord, 'platform');
+  const parsedUrl = {
+    ...(parsedUrlRecord ?? {}),
+    platform:
+      typeof rawPlatform === 'string'
+        ? sanitizeInlineText(rawPlatform, 40, true) || null
+        : null,
+  };
+
+  const rawMaster = readSafeOwnProp(raw, 'masterProduct');
+  let masterProduct: UrlInspectionResult['masterProduct'] = null;
+  if (isPlainRecord(rawMaster)) {
+    const cleanMaster = sanitizeHeroPlainRecord(rawMaster, 48);
+    if (cleanMaster) {
+      const rawImages = readSafeOwnProp(rawMaster, 'images');
+      const rawMetadata = readSafeOwnProp(rawMaster, 'metadata');
+      const rawSpecs = readSafeOwnProp(rawMaster, 'specifications');
+      const rawDisplayName = readSafeOwnProp(rawMaster, 'display_name');
+      masterProduct = {
+        ...cleanMaster,
+        id: sanitizeInlineText(readSafeOwnProp(rawMaster, 'id'), 160, true),
+        slug: sanitizeInlineText(readSafeOwnProp(rawMaster, 'slug'), 200, true),
+        name: sanitizeInlineText(readSafeOwnProp(rawMaster, 'name'), 240, true),
+        ...(typeof rawDisplayName === 'string'
+          ? { display_name: sanitizeInlineText(rawDisplayName, 240, true) }
+          : {}),
+        brand: sanitizeInlineText(
+          readSafeOwnProp(rawMaster, 'brand'),
+          120,
+          true
+        ),
+        images: safeIsArray(rawImages)
+          ? sanitizeHeroStringList(rawImages, 16)
+          : [],
+        metadata: sanitizeHeroPlainRecord(rawMetadata, 32),
+        specifications: sanitizeHeroPlainRecord(rawSpecs, 32),
+      } as unknown as UrlInspectionResult['masterProduct'];
+    }
+  }
+
+  const rawMerchant = readSafeOwnProp(raw, 'merchantProfile');
+  let merchantProfile: UrlInspectionResult['merchantProfile'] = null;
+  if (isPlainRecord(rawMerchant)) {
+    const cleanMerchant = sanitizeHeroPlainRecord(rawMerchant, 32);
+    const merchantId = sanitizeHeroId(readSafeOwnProp(rawMerchant, 'id'));
+    if (cleanMerchant && merchantId) {
+      const rawBreakdown = readSafeOwnProp(
+        rawMerchant,
+        'review_risk_breakdown'
+      );
+      const safeBreakdown = isPlainRecord(rawBreakdown)
+        ? {
+            total_reviews: sanitizeHeroInspectorCount(
+              readSafeOwnProp(rawBreakdown, 'total_reviews')
+            ),
+            authentic_count: sanitizeHeroInspectorCount(
+              readSafeOwnProp(rawBreakdown, 'authentic_count')
+            ),
+            coin_spam_count: sanitizeHeroInspectorCount(
+              readSafeOwnProp(rawBreakdown, 'coin_spam_count')
+            ),
+            seeding_fake_count: sanitizeHeroInspectorCount(
+              readSafeOwnProp(rawBreakdown, 'seeding_fake_count')
+            ),
+            sabotage_or_bombing_count: sanitizeHeroInspectorCount(
+              readSafeOwnProp(rawBreakdown, 'sabotage_or_bombing_count')
+            ),
+            suspicious_ratio_pct: (() => {
+              const v = parseSafeDecimalNumber(
+                readSafeOwnProp(rawBreakdown, 'suspicious_ratio_pct')
+              );
+              return v !== null
+                ? normalizeZero(Math.min(100, Math.max(0, v)))
+                : 0;
+            })(),
+          }
+        : undefined;
+      const reviewRisk = parseSafeDecimalNumber(
+        readSafeOwnProp(rawMerchant, 'review_risk_score')
+      );
+      merchantProfile = {
+        ...cleanMerchant,
+        id: merchantId,
+        name: sanitizeInlineText(
+          readSafeOwnProp(rawMerchant, 'name'),
+          160,
+          true
+        ),
+        platform: sanitizeInlineText(
+          readSafeOwnProp(rawMerchant, 'platform'),
+          32,
+          true
+        ),
+        is_official: readSafeOwnProp(rawMerchant, 'is_official') === true,
+        product_count: sanitizeHeroInspectorCount(
+          readSafeOwnProp(rawMerchant, 'product_count')
+        ),
+        review_risk_score:
+          reviewRisk !== null
+            ? normalizeZero(Math.min(100, Math.max(0, reviewRisk)))
+            : 0,
+        ...(safeBreakdown ? { review_risk_breakdown: safeBreakdown } : {}),
+      } as unknown as UrlInspectionResult['merchantProfile'];
+    }
+  }
+
+  const matchedOffer = sanitizeHeroInspectOffer(
+    readSafeOwnProp(raw, 'matchedOffer')
+  ) as unknown as UrlInspectionResult['matchedOffer'];
+  const allOffers = collectSafeHeroOffers(
+    readSafeOwnProp(raw, 'allOffers')
+  ) as unknown as UrlInspectionResult['allOffers'];
+
+  const rawDiscount = readSafeOwnProp(raw, 'discountAnalysis');
+  const discountAnalysis = sanitizeHeroPlainRecord(
+    rawDiscount,
+    24
+  ) as unknown as UrlInspectionResult['discountAnalysis'];
+
+  const rawPriceHistory = readSafeOwnProp(raw, 'priceHistory');
+  const priceHistory = sanitizeHeroPlainRecord(
+    rawPriceHistory,
+    16
+  ) as unknown as UrlInspectionResult['priceHistory'];
+
+  const rawReviewSummary = readSafeOwnProp(raw, 'reviewSummary');
+  const reviewSummary = sanitizeHeroPlainRecord(
+    rawReviewSummary,
+    16
+  ) as unknown as UrlInspectionResult['reviewSummary'];
+
+  const rawRadar = readSafeOwnProp(raw, 'radarSignal');
+  const radarSignal = sanitizeHeroPlainRecord(
+    rawRadar,
+    16
+  ) as unknown as UrlInspectionResult['radarSignal'];
+
+  return {
+    ...cleanRoot,
+    query,
+    parsedUrl: parsedUrl as UrlInspectionResult['parsedUrl'],
+    masterProduct,
+    merchantProfile,
+    matchedOffer,
+    allOffers,
+    discountAnalysis,
+    priceHistory,
+    reviewSummary,
+    radarSignal,
+  } as UrlInspectionResult;
 }
 
 function resolveHeroListingPriceFloorVnd(params: {
@@ -466,7 +1099,7 @@ function resolveHeroListingPriceFloorVnd(params: {
   currency?: string | null;
 }): number {
   const { masterProduct, offerTitle, offerUrl, currency } = params;
-  if (!masterProduct) {
+  if (!isPlainRecord(masterProduct)) {
     return MINIMUM_EARBUDS_PRICE_FLOOR_VND;
   }
   const categorySlug = getMasterProductCategorySlug(
@@ -475,11 +1108,14 @@ function resolveHeroListingPriceFloorVnd(params: {
   if (categorySlug === 'earbuds') {
     return MINIMUM_EARBUDS_PRICE_FLOOR_VND;
   }
+  const rawName = readSafeOwnProp(masterProduct, 'name');
+  const rawSlug = readSafeOwnProp(masterProduct, 'slug');
+  const rawMetadata = readSafeOwnProp(masterProduct, 'metadata');
   const texts = [
-    masterProduct.name ?? '',
-    masterProduct.slug ?? '',
-    offerTitle ?? '',
-    offerUrl ?? '',
+    typeof rawName === 'string' ? rawName : '',
+    typeof rawSlug === 'string' ? rawSlug : '',
+    typeof offerTitle === 'string' ? offerTitle : '',
+    typeof offerUrl === 'string' ? offerUrl : '',
   ].filter(Boolean);
   return texts.length > 0
     ? minimumListingPriceVnd(texts, {
@@ -490,7 +1126,7 @@ function resolveHeroListingPriceFloorVnd(params: {
         currency: resolveListingPriceCurrency({
           currency,
           categorySlug,
-          metadata: masterProduct.metadata,
+          metadata: isPlainRecord(rawMetadata) ? rawMetadata : null,
           master: masterProduct,
         }),
       })
@@ -524,27 +1160,34 @@ export function resolveHeroInspectBestPriceVnd(
     | null
     | undefined
 ): number {
-  const safeOffers = Array.isArray(inspectResult?.allOffers)
-    ? inspectResult.allOffers
-    : [];
-  const master = inspectResult?.masterProduct;
+  if (!isPlainRecord(inspectResult)) return 0;
+  const safeOffers = collectSafeHeroOffers(
+    readSafeOwnProp(inspectResult, 'allOffers')
+  );
+  const rawMaster = readSafeOwnProp(inspectResult, 'masterProduct');
+  const master = isPlainRecord(rawMaster) ? rawMaster : null;
   const categorySlug = master
     ? getMasterProductCategorySlug(
         master as Parameters<typeof getMasterProductCategorySlug>[0]
       )
     : null;
+  const rawMetadata = readSafeOwnProp(master, 'metadata');
   const currency = resolveListingPriceCurrency({
     categorySlug,
     offers: safeOffers,
-    metadata: master?.metadata,
-    master,
+    metadata: isPlainRecord(rawMetadata) ? rawMetadata : null,
+    master: master as Parameters<
+      typeof resolveListingPriceCurrency
+    >[0]['master'],
   });
   const minFloor = resolveHeroListingPriceFloorVnd({
-    masterProduct: master,
+    masterProduct: master as Parameters<
+      typeof resolveHeroListingPriceFloorVnd
+    >[0]['masterProduct'],
     currency,
   });
   const rawMasterMin = sanitizeHeroInspectorPriceVnd(
-    master?.min_price,
+    readSafeOwnProp(master, 'min_price'),
     currency
   );
   if (safeOffers.length === 0) {
@@ -558,7 +1201,8 @@ export function resolveHeroInspectBestPriceVnd(
   if (pricedInStockOffers.length === 0) {
     return 0;
   }
-  return plausibleMinPrice(0, pricedInStockOffers);
+  const best = plausibleMinPrice(0, pricedInStockOffers);
+  return Number.isFinite(best) && best > 0 ? normalizeZero(best) : 0;
 }
 
 export function resolveHeroInspectDiscountAnalysis(
@@ -598,34 +1242,43 @@ export function resolveHeroInspectDiscountAnalysis(
     | null
     | undefined
 ): OfferDiscountAnalysis | null {
-  const analysis = inspectResult?.discountAnalysis ?? null;
-  if (!analysis) return null;
+  if (!isPlainRecord(inspectResult)) return null;
+  const rawAnalysis = readSafeOwnProp(inspectResult, 'discountAnalysis');
+  if (!isPlainRecord(rawAnalysis)) return null;
+  const analysis = rawAnalysis as unknown as OfferDiscountAnalysis;
 
-  const matchedOffer = inspectResult?.matchedOffer ?? null;
-  const safeOffers = Array.isArray(inspectResult?.allOffers)
-    ? inspectResult.allOffers
-    : [];
-  const master = inspectResult?.masterProduct;
+  const rawMatchedOffer = readSafeOwnProp(inspectResult, 'matchedOffer');
+  const matchedOffer = sanitizeHeroInspectOffer(rawMatchedOffer);
+  const safeOffers = collectSafeHeroOffers(
+    readSafeOwnProp(inspectResult, 'allOffers')
+  );
+  const rawMaster = readSafeOwnProp(inspectResult, 'masterProduct');
+  const master = isPlainRecord(rawMaster) ? rawMaster : null;
   const categorySlug = master
     ? getMasterProductCategorySlug(
         master as Parameters<typeof getMasterProductCategorySlug>[0]
       )
     : null;
+  const rawMetadata = readSafeOwnProp(master, 'metadata');
   const currency = resolveListingPriceCurrency({
     categorySlug,
     currency: matchedOffer?.currency,
     offers: safeOffers,
-    metadata: master?.metadata,
-    master,
+    metadata: isPlainRecord(rawMetadata) ? rawMetadata : null,
+    master: master as Parameters<
+      typeof resolveListingPriceCurrency
+    >[0]['master'],
   });
   const minFloor = resolveHeroListingPriceFloorVnd({
-    masterProduct: master,
+    masterProduct: master as Parameters<
+      typeof resolveHeroListingPriceFloorVnd
+    >[0]['masterProduct'],
     offerTitle: matchedOffer?.title,
     offerUrl: matchedOffer?.url,
     currency,
   });
   const safeAnalysisPrice = sanitizeHeroInspectorPriceVnd(
-    analysis.price_current,
+    readSafeOwnProp(rawAnalysis, 'price_current'),
     currency
   );
   if (safeAnalysisPrice < minFloor) {
@@ -644,10 +1297,13 @@ export function resolveHeroInspectDiscountAnalysis(
   ) {
     return null;
   }
+  const rawAnalysisProductId = readSafeOwnProp(rawAnalysis, 'product_id');
+  const analysisProductId =
+    typeof rawAnalysisProductId === 'string' ? rawAnalysisProductId : '';
   if (
     isOfferImplausiblyLowAgainstInStock(
       {
-        id: typeof analysis.product_id === 'string' ? analysis.product_id : '',
+        id: analysisProductId,
         price_current: safeAnalysisPrice,
       },
       plausibilityOffers,
@@ -666,10 +1322,10 @@ export function resolveHeroInspectDiscountAnalysis(
     if (safeOffers.length > 0 && pricedPlausibleInStock.length === 0) {
       return null;
     }
-    const analysisCanonicalId = normalizeOfferId(analysis.product_id);
+    const analysisCanonicalId = normalizeOfferId(analysisProductId);
     const linkedOffer = safeOffers.find(
       (o) =>
-        o.id === analysis.product_id ||
+        o.id === analysisProductId ||
         (analysisCanonicalId !== '' &&
           normalizeOfferId(o.id) === analysisCanonicalId)
     );
@@ -710,18 +1366,11 @@ export function resolveHeroInspectDiscountAnalysis(
     return null;
   }
 
-  const candidate =
-    typeof matchedOffer.price_current === 'number'
-      ? (matchedOffer as {
-          id?: string | null;
-          price_current: number;
-          availability?: string | null;
-        })
-      : {
-          id: typeof matchedOffer.id === 'string' ? matchedOffer.id : '',
-          price_current: safeOfferPrice,
-          availability: matchedOffer.availability ?? null,
-        };
+  const candidate = {
+    id: matchedOffer.id,
+    price_current: safeOfferPrice,
+    availability: matchedOffer.availability ?? null,
+  };
   if (
     isOfferImplausiblyLowAgainstInStock(
       candidate,
@@ -735,7 +1384,6 @@ export function resolveHeroInspectDiscountAnalysis(
   const matchedCanonicalId = normalizeOfferId(matchedOffer.id);
   const peerReferenceOffers = plausibleOffers(
     plausibilityOffers.filter((o) => {
-      if (o === matchedOffer) return false;
       if (
         (o.id === matchedOffer.id ||
           (matchedCanonicalId !== '' &&
@@ -766,26 +1414,124 @@ export interface HeroUrlLookupCallbacks {
 }
 
 function isHeroAbortError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    'name' in err &&
-    (err as { name?: unknown }).name === 'AbortError'
-  );
+  try {
+    return (
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: unknown }).name === 'AbortError'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readSafeResponseHeader(resp: Response, name: string): string | null {
+  try {
+    const headers = resp.headers;
+    if (!headers || typeof headers.get !== 'function') return null;
+    const val = headers.get(name);
+    return typeof val === 'string' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readBoundedHeroJson(
+  resp: Response,
+  maxBytes = MAX_HERO_RESPONSE_BYTES
+): Promise<unknown> {
+  const safeMax =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
+      ? Math.floor(maxBytes)
+      : MAX_HERO_RESPONSE_BYTES;
+  const contentType = readSafeResponseHeader(resp, 'content-type');
+  if (contentType && !JSON_CONTENT_TYPE_RE.test(contentType)) {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  const contentLength = readSafeResponseHeader(resp, 'content-length');
+  if (contentLength) {
+    const parsedLength = parseSafeDecimalNumber(contentLength);
+    if (parsedLength !== null && parsedLength > safeMax) {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+  }
+  if (typeof resp.text === 'function') {
+    try {
+      const rawText = await resp.text();
+      if (
+        typeof rawText !== 'string' ||
+        rawText.length === 0 ||
+        rawText.length > safeMax
+      ) {
+        return null;
+      }
+      return JSON.parse(rawText);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof resp.json === 'function') {
+    try {
+      return await resp.json();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function fetchHeroMerchantSuggestions(
+  rawQuery: string,
+  controller: AbortController
+): Promise<HeroMerchantSuggestion[] | null> {
+  const safeQuery = sanitizeHeroInspectInput(rawQuery, MAX_HERO_QUERY_LENGTH);
+  if (!safeQuery || controller.signal.aborted) return null;
+  try {
+    const resp = await fetch(
+      `/api/v1/rate/merchants?q=${encodeURIComponent(safeQuery)}&limit=3`,
+      { redirect: 'error', signal: controller.signal }
+    );
+    if (controller.signal.aborted) {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+    if (!resp.ok) {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+    const body = await readBoundedHeroJson(resp);
+    if (controller.signal.aborted || !isPlainRecord(body)) return null;
+    return sanitizeHeroMerchantSuggestions(readSafeOwnProp(body, 'data'));
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Fetches URL lookup results for the hero inspector with redirect error mode,
- * abort tracking, JSON error extraction on non-OK responses, unread non-JSON
- * or aborted stream cancellation, and stale-request guards.
+ * abort tracking, bounded JSON reading, JSON error extraction on non-OK
+ * responses, unread non-JSON/oversized/aborted stream cancellation, and
+ * stale-request guards.
  */
 export async function startHeroUrlLookupFetch(
-  cleaned: string,
+  rawInput: string,
   locale: string,
   lookupAbortRef: { current: AbortController | null },
   callbacks: HeroUrlLookupCallbacks
 ): Promise<void> {
-  lookupAbortRef.current?.abort();
+  const cleaned = sanitizeHeroInspectInput(
+    rawInput,
+    MAX_HERO_INSPECT_INPUT_LENGTH
+  );
+  if (!cleaned) return;
+  try {
+    lookupAbortRef.current?.abort();
+  } catch {
+    // Ignore abort failures on already-settled controllers.
+  }
   const controller = new AbortController();
   lookupAbortRef.current = controller;
 
@@ -806,30 +1552,37 @@ export async function startHeroUrlLookupFetch(
       return;
     }
     if (!resp.ok) {
-      const contentType =
-        resp.headers?.get?.('content-type')?.toLowerCase() ?? '';
-      if (contentType.includes('application/json')) {
-        const errPayload = (await resp.json().catch(() => null)) as {
-          error?: string;
-        } | null;
+      const contentType = readSafeResponseHeader(resp, 'content-type') ?? '';
+      if (JSON_CONTENT_TYPE_RE.test(contentType)) {
+        const errPayload = await readBoundedHeroJson(resp);
         if (!isCurrent()) {
           return;
         }
-        throw new Error(
-          errPayload?.error || callbacks.fallbackLookupFailedMessage
-        );
+        const errText = isPlainRecord(errPayload)
+          ? sanitizeInlineText(readSafeOwnProp(errPayload, 'error'), 300, true)
+          : '';
+        throw new Error(errText || callbacks.fallbackLookupFailedMessage);
       }
       cancelUnreadResponseBody(resp);
       throw new Error(callbacks.fallbackLookupFailedMessage);
     }
-    const json = await resp.json();
+    const json = await readBoundedHeroJson(resp);
     if (!isCurrent()) {
       return;
     }
-    if (!json.ok) {
-      throw new Error(json.error || callbacks.fallbackLookupFailedMessage);
+    if (!isPlainRecord(json) || readSafeOwnProp(json, 'ok') !== true) {
+      const errText = isPlainRecord(json)
+        ? sanitizeInlineText(readSafeOwnProp(json, 'error'), 300, true)
+        : '';
+      throw new Error(errText || callbacks.fallbackLookupFailedMessage);
     }
-    callbacks.onSuccess(json.data as UrlInspectionResult);
+    const sanitizedData = sanitizeHeroInspectResult(
+      readSafeOwnProp(json, 'data')
+    );
+    if (!sanitizedData) {
+      throw new Error(callbacks.fallbackLookupFailedMessage);
+    }
+    callbacks.onSuccess(sanitizedData);
   } catch (err) {
     if (
       (callbacks.isMounted && !callbacks.isMounted()) ||
@@ -865,60 +1618,131 @@ export default function HeroSearchInspector({
   const tStarRating = useTranslations('starRating');
   const locale = useLocale();
   const radarIndex = useDealRadarIndex();
-  const [mode, setMode] = useState<'search' | 'inspect'>(initialMode);
+  const safeInitialProducts = useMemo(
+    () => sanitizeHeroProductSuggestions(initialProducts),
+    [initialProducts]
+  );
+  const safeInitialMerchants = useMemo(
+    () => sanitizeHeroMerchantSuggestions(initialMerchants),
+    [initialMerchants]
+  );
+  const [mode, setMode] = useState<'search' | 'inspect'>(
+    initialMode === 'inspect' ? 'inspect' : 'search'
+  );
   // Phones get a hint short enough to read whole: the long one needs about
   // 460px and the input has about 160px at 360 (DOS/Rate#1488). Wider
   // screens, and the server render, keep the long hint with its examples.
   const [narrowHint, setNarrowHint] = useState(false);
   useEffect(() => {
-    const query = window.matchMedia('(max-width: 575.98px)');
-    const sync = () => setNarrowHint(query.matches);
-    sync();
-    query.addEventListener('change', sync);
-    return () => query.removeEventListener('change', sync);
+    try {
+      if (
+        typeof window === 'undefined' ||
+        typeof window.matchMedia !== 'function'
+      ) {
+        return;
+      }
+      const query = window.matchMedia('(max-width: 575.98px)');
+      const sync = () => {
+        if (mountedRef.current) {
+          setNarrowHint(Boolean(query.matches));
+        }
+      };
+      sync();
+      query.addEventListener?.('change', sync);
+      return () => {
+        try {
+          query.removeEventListener?.('change', sync);
+        } catch {
+          // Ignore media listener cleanup failures.
+        }
+      };
+    } catch {
+      return;
+    }
   }, []);
   const [query, setQuery] = useState('');
-  const [isDropdownOpen, setIsDropdownOpen] = useState(initialDropdownOpen);
+  const [isDropdownOpen, setIsDropdownOpen] = useState(
+    Boolean(initialDropdownOpen)
+  );
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const [inspectQuery, setInspectQuery] = useState('');
   const [isInspecting, setIsInspecting] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [inspectResult, setInspectResult] =
-    useState<UrlInspectionResult | null>(initialInspectResult);
+    useState<UrlInspectionResult | null>(() =>
+      sanitizeHeroInspectResult(initialInspectResult)
+    );
   const heroDiscountAnalysis =
     resolveHeroInspectDiscountAnalysis(inspectResult);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const lookupAbortRef = useRef<AbortController | null>(null);
+  const merchantAbortRef = useRef<AbortController | null>(null);
+  const merchantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      lookupAbortRef.current?.abort();
-      lookupAbortRef.current = null;
+      try {
+        if (merchantTimerRef.current !== null) {
+          clearTimeout(merchantTimerRef.current);
+          merchantTimerRef.current = null;
+        }
+      } catch {
+        // Ignore timer cleanup failures on unmount.
+      }
+      try {
+        merchantAbortRef.current?.abort();
+        merchantAbortRef.current = null;
+      } catch {
+        // Ignore merchant abort failures on unmount.
+      }
+      try {
+        lookupAbortRef.current?.abort();
+        lookupAbortRef.current = null;
+      } catch {
+        // Ignore lookup abort failures on unmount.
+      }
     };
   }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        setIsDropdownOpen(false);
+      try {
+        if (
+          containerRef.current &&
+          !containerRef.current.contains(event.target as Node)
+        ) {
+          setIsDropdownOpen(false);
+        }
+      } catch {
+        // Ignore DOM containment failures.
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    try {
+      document.addEventListener('mousedown', handleClickOutside);
+      return () => {
+        try {
+          document.removeEventListener('mousedown', handleClickOutside);
+        } catch {
+          // Ignore document listener cleanup failures.
+        }
+      };
+    } catch {
+      return;
+    }
   }, []);
 
   const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return initialProducts.slice(0, 5);
-    return initialProducts
+    const q = sanitizeHeroInspectInput(
+      query,
+      MAX_HERO_QUERY_LENGTH
+    ).toLowerCase();
+    if (!q) return safeInitialProducts.slice(0, 5);
+    return safeInitialProducts
       .filter((item) => {
         const keySpecs = (item.key_specs || {}) as KeySpecs;
         const displayName = resolveHeroProductDisplayName(item, locale, {
@@ -931,13 +1755,15 @@ export default function HeroSearchInspector({
           item.model,
           item.variant_name || '',
           item.model_key,
-          keySpecs.chip || '',
-          keySpecs.screen || '',
+          typeof keySpecs.chip === 'string' ? keySpecs.chip : '',
+          typeof keySpecs.screen === 'string' ? keySpecs.screen : '',
         ];
-        return haystacks.some((h) => h && h.toLowerCase().includes(q));
+        return haystacks.some(
+          (h) => typeof h === 'string' && h.toLowerCase().includes(q)
+        );
       })
       .slice(0, 6);
-  }, [query, initialProducts, locale]);
+  }, [query, safeInitialProducts, locale]);
 
   // Merchant suggestions come from the merchants API as the user types: the
   // page ships only the first few stores, not the whole directory (#452).
@@ -945,50 +1771,92 @@ export default function HeroSearchInspector({
     q: string;
     items: HeroMerchantSuggestion[];
   } | null>(null);
-  const trimmedQuery = query.trim();
+  const trimmedQuery = sanitizeHeroInspectInput(query, MAX_HERO_QUERY_LENGTH);
   useEffect(() => {
-    if (!trimmedQuery) return;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
+    if (!trimmedQuery) {
       try {
-        const resp = await fetch(
-          `/api/v1/rate/merchants?q=${encodeURIComponent(trimmedQuery)}&limit=3`,
-          { redirect: 'error', signal: controller.signal }
-        );
-        if (controller.signal.aborted) {
-          cancelUnreadResponseBody(resp);
-          return;
+        if (merchantTimerRef.current !== null) {
+          clearTimeout(merchantTimerRef.current);
+          merchantTimerRef.current = null;
         }
-        if (!resp.ok) {
-          cancelUnreadResponseBody(resp);
-          return;
-        }
-        const body = (await resp.json()) as {
-          data?: HeroMerchantSuggestion[];
-        };
-        if (controller.signal.aborted) return;
-        setMerchantMatches({
-          q: trimmedQuery,
-          items: toHeroMerchantSuggestions(body.data ?? []),
-        });
+        merchantAbortRef.current?.abort();
+        merchantAbortRef.current = null;
       } catch {
-        // Aborted or offline: keep the previous suggestions.
+        // Ignore cleanup failures.
       }
+      return;
+    }
+    const controller = new AbortController();
+    try {
+      merchantAbortRef.current?.abort();
+    } catch {
+      // Ignore abort failures on previous controller.
+    }
+    merchantAbortRef.current = controller;
+    const timer = setTimeout(async () => {
+      merchantTimerRef.current = null;
+      const items = await fetchHeroMerchantSuggestions(
+        trimmedQuery,
+        controller
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        merchantAbortRef.current !== controller ||
+        items === null
+      ) {
+        return;
+      }
+      setMerchantMatches({
+        q: trimmedQuery,
+        items,
+      });
     }, 200);
+    merchantTimerRef.current = timer;
     return () => {
-      clearTimeout(timer);
-      controller.abort();
+      try {
+        clearTimeout(timer);
+        if (merchantTimerRef.current === timer) {
+          merchantTimerRef.current = null;
+        }
+      } catch {
+        // Ignore timer cleanup failures.
+      }
+      try {
+        controller.abort();
+        if (merchantAbortRef.current === controller) {
+          merchantAbortRef.current = null;
+        }
+      } catch {
+        // Ignore abort failures.
+      }
     };
   }, [trimmedQuery]);
   const filteredMerchants = useMemo(() => {
-    if (!trimmedQuery) return initialMerchants.slice(0, 2);
+    if (!trimmedQuery) return safeInitialMerchants.slice(0, 2);
     // Until the current query's answer arrives, keep the last list so the
     // dropdown does not flash empty on every keystroke.
     return merchantMatches?.items ?? [];
-  }, [trimmedQuery, initialMerchants, merchantMatches]);
+  }, [trimmedQuery, safeInitialMerchants, merchantMatches]);
+
+  const navigateSafely = (href: string) => {
+    try {
+      startNavigationProgress(href);
+    } catch {
+      // Ignore navigation progress failures.
+    }
+    try {
+      router.push(href);
+    } catch {
+      // Ignore router navigation failures.
+    }
+  };
 
   const runUrlInspection = async (targetInput: string) => {
-    const cleaned = targetInput.trim();
+    const cleaned = sanitizeHeroInspectInput(
+      targetInput,
+      MAX_HERO_INSPECT_INPUT_LENGTH
+    );
     if (!cleaned) return;
     await startHeroUrlLookupFetch(cleaned, locale, lookupAbortRef, {
       isMounted: () => mountedRef.current,
@@ -1026,10 +1894,9 @@ export default function HeroSearchInspector({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = query.trim();
+    const trimmed = sanitizeHeroInspectInput(query, MAX_HERO_QUERY_LENGTH);
     if (!trimmed) {
-      startNavigationProgress(heroFilterHref);
-      router.push(heroFilterHref);
+      navigateSafely(heroFilterHref);
       return;
     }
     // If user pasted a Shopee/Lazada URL directly into the search box, switch to URL Inspector automatically!
@@ -1042,8 +1909,7 @@ export default function HeroSearchInspector({
       const target = filteredProducts[activeIndex];
       if (target) {
         setIsDropdownOpen(false);
-        startNavigationProgress(getMasterProductHref(target));
-        router.push(getMasterProductHref(target));
+        navigateSafely(getMasterProductHref(target));
         return;
       }
     }
@@ -1052,8 +1918,7 @@ export default function HeroSearchInspector({
       : '/smartphones';
     const searchTarget = `${searchTargetBase}?q=${encodeURIComponent(trimmed)}`;
     setIsDropdownOpen(false);
-    startNavigationProgress(searchTarget);
-    router.push(searchTarget);
+    navigateSafely(searchTarget);
   };
 
   const handleInspectSubmit = (e: React.FormEvent) => {
@@ -1068,11 +1933,13 @@ export default function HeroSearchInspector({
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      if (filteredProducts.length === 0) return;
       setActiveIndex((prev) =>
         prev < filteredProducts.length - 1 ? prev + 1 : 0
       );
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      if (filteredProducts.length === 0) return;
       setActiveIndex((prev) =>
         prev > 0 ? prev - 1 : filteredProducts.length - 1
       );
@@ -1130,7 +1997,12 @@ export default function HeroSearchInspector({
                   value={query}
                   onFocus={() => setIsDropdownOpen(true)}
                   onChange={(e) => {
-                    setQuery(e.target.value);
+                    setQuery(
+                      sanitizeHeroSearchInput(
+                        e.target.value,
+                        MAX_HERO_QUERY_LENGTH
+                      )
+                    );
                     setActiveIndex(-1);
                     setIsDropdownOpen(true);
                   }}
@@ -1263,12 +2135,13 @@ export default function HeroSearchInspector({
                           priceUnit: item.price_unit,
                         }
                       );
-                      const safeMerchantCount =
-                        typeof item.merchant_count === 'number' &&
-                        Number.isFinite(item.merchant_count) &&
-                        item.merchant_count > 0
-                          ? Math.floor(item.merchant_count)
-                          : 0;
+                      const safeMerchantCount = sanitizeHeroInspectorCount(
+                        item.merchant_count
+                      );
+                      const safeStorageGb = sanitizeHeroInspectorCount(
+                        item.storage_gb,
+                        1_000_000
+                      );
                       const showPriceBlock =
                         !isOrganization &&
                         (!isPlace ||
@@ -1337,17 +2210,15 @@ export default function HeroSearchInspector({
                                       />
                                     </span>
                                   )}
-                                {specTemplate.storage &&
-                                  typeof item.storage_gb === 'number' &&
-                                  item.storage_gb > 0 && (
-                                    <span>
-                                      <BsDeviceSsd
-                                        aria-hidden="true"
-                                        className="mr-[4px] inline"
-                                      />
-                                      {item.storage_gb}GB
-                                    </span>
-                                  )}
+                                {specTemplate.storage && safeStorageGb > 0 && (
+                                  <span>
+                                    <BsDeviceSsd
+                                      aria-hidden="true"
+                                      className="mr-[4px] inline"
+                                    />
+                                    {safeStorageGb}GB
+                                  </span>
+                                )}
                                 {rating > 0 && (
                                   <StarRating value={rating} size="sm" />
                                 )}
@@ -1478,7 +2349,14 @@ export default function HeroSearchInspector({
                 <Input
                   type="text"
                   value={inspectQuery}
-                  onChange={(e) => setInspectQuery(e.target.value)}
+                  onChange={(e) =>
+                    setInspectQuery(
+                      sanitizeHeroSearchInput(
+                        e.target.value,
+                        MAX_HERO_INSPECT_INPUT_LENGTH
+                      )
+                    )
+                  }
                   className="font-medium placeholder:text-fg-muted!"
                   placeholder={t('inspectPlaceholder')}
                   aria-label={t('inspectAriaLabel')}
@@ -1602,7 +2480,7 @@ export default function HeroSearchInspector({
                             <Badge variant="brand">
                               {inspectResult.masterProduct.brand}
                             </Badge>
-                            {inspectResult.parsedUrl.platform && (
+                            {inspectResult.parsedUrl?.platform && (
                               <Badge variant="danger" className="uppercase">
                                 {inspectResult.parsedUrl.platform}
                               </Badge>
@@ -1926,7 +2804,9 @@ export default function HeroSearchInspector({
                         •{' '}
                         <strong>
                           {t('trackingProductsCount', {
-                            count: inspectResult.merchantProfile.product_count,
+                            count: sanitizeHeroInspectorCount(
+                              inspectResult.merchantProfile.product_count
+                            ),
                           })}
                         </strong>
                       </div>
@@ -1960,7 +2840,7 @@ export default function HeroSearchInspector({
                       asChild
                     >
                       <Link
-                        href={`/smartphones?q=${encodeURIComponent(inspectResult.query)}`}
+                        href={`/smartphones?q=${encodeURIComponent(sanitizeHeroInspectInput(inspectResult.query, MAX_HERO_QUERY_LENGTH))}`}
                       >
                         {t('searchInSmartphonesBtn')}
                       </Link>
