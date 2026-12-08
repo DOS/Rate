@@ -160,6 +160,105 @@
   gap: 0.5rem;
 }
 
+.categoryDisclosure {
+  width: 100%;
+}
+
+.categorySummary {
+  display: flex;
+  min-height: 44px;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--rate-border-strong);
+  border-radius: var(--rate-radius-btn);
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    color 150ms,
+    background-color 150ms,
+    border-color 150ms;
+}
+
+.categorySummary::-webkit-details-marker {
+  display: none;
+}
+
+.categorySummary:hover {
+  background-color: var(--rate-brand-bg);
+  border-color: var(--rate-crimson-text);
+  color: var(--rate-ink-primary);
+}
+
+.categorySummary:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.categorySummaryMain {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.categorySummaryLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.categoryCount {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  padding: 0.125rem 0.4375rem;
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 999px;
+  background-color: var(--rate-bg-surface);
+  color: var(--rate-fg-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.categoryChevron {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--rate-fg-secondary);
+  transition: transform 180ms ease;
+}
+
+.categoryDisclosure[open] .categoryChevron {
+  transform: rotate(180deg);
+}
+
+.categoryGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.categoryGrid .chip {
+  min-width: 0;
+}
+
+.categoryGrid .chipLbl {
+  height: 100%;
+}
+
 .chip {
   flex: 1 1 auto;
 }
@@ -256,7 +355,8 @@
     display: none;
   }
 
-  .chipLbl {
+  .chipLbl,
+  .categorySummary {
     min-height: 40px;
   }
 

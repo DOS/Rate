@@ -412,6 +412,37 @@ function main() {
   assert.ok(bumpEnCopy.floorDeltaText.includes('+200,000 ₫'));
   assert.ok(bumpEnCopy.floorDeltaText.includes('+0.8%'));
 
+  // 3b. Inflated strikethrough while current price matches the 30d floor (dVnd === 0):
+  // Column 1 still flags the inflated strikethrough, while column 2 stays neutral oFlat
+  // instead of showing a misleading red "+0 ₫ (+0%)".
+  const fakeZeroDeltaAudit = evaluateOmnibusPriceAudit({
+    points: [
+      { product_id: 'o1', price: 24_990_000, recorded_at: isoDaysAgo(32) },
+      { product_id: 'o1', price: 24_990_000, recorded_at: isoDaysAgo(22) },
+      { product_id: 'o1', price: 34_990_000, recorded_at: isoDaysAgo(10) },
+      { product_id: 'o1', price: 24_990_000, recorded_at: isoDaysAgo(0) },
+    ],
+    currentPriceVnd: 24_990_000,
+    claimedOriginalPriceVnd: 34_990_000,
+    referenceTimestampMs: ANCHOR_MS,
+  });
+  assert.equal(fakeZeroDeltaAudit.isOmnibusCertified, true);
+  assert.equal(fakeZeroDeltaAudit.priorFloorPriceVnd, 24_990_000);
+  assert.equal(fakeZeroDeltaAudit.deltaVsPriorFloorVnd, 0);
+  assert.equal(fakeZeroDeltaAudit.deltaVsPriorFloorPct, 0);
+  assert.equal(fakeZeroDeltaAudit.verdict, 'fake_strikethrough_above_floor');
+  for (const loc of LOCALES) {
+    const zeroDeltaCopy = formatOmnibusAuditCopy(
+      fakeZeroDeltaAudit,
+      omnibusTranslator(messages[loc]),
+      loc
+    );
+    assert.equal(zeroDeltaCopy.statusBadgeTone, 'bad');
+    assert.equal(zeroDeltaCopy.floorDeltaTone, 'neutral');
+    assert.equal(zeroDeltaCopy.floorDeltaText, messages[loc].oFlat);
+    assert.ok(!zeroDeltaCopy.floorDeltaText.includes('+0'));
+  }
+
   // 4. Strict < 30d window honesty: 18 days of history never claims 30d Omnibus
   const shortWindowAudit = evaluateOmnibusPriceAudit({
     points: [

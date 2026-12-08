@@ -1,0 +1,255 @@
+import 'server-only';
+import {
+  buildAffiliateOutboundLink,
+  type AffiliateEnvConfig,
+} from '@/lib/affiliate-outbound';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import type { LiveCouponItem } from '@/lib/live-coupons';
+
+export type { LiveCouponItem };
+
+const ACCESSTRADE_OFFERS_URL =
+  'https://api.accesstrade.vn/v1/offers_informations?limit=40';
+const FETCH_TIMEOUT_MS = 4_000;
+const REVALIDATE_SECONDS = 900;
+
+const DOMAIN_STORE_LABELS: Readonly<Record<string, string>> = {
+  'shopee.vn': 'Shopee',
+  'tiki.vn': 'Tiki',
+  'lazada.vn': 'Lazada',
+  'cellphones.com.vn': 'CellphoneS',
+  'fptshop.com.vn': 'FPT Shop',
+  'concung.com': 'Con Cưng',
+  'thegioididong.com': 'Thế Giới Di Động',
+  'dienmayxanh.com': 'Điện Máy Xanh',
+  'hasaki.vn': 'Hasaki',
+  'acfc.com.vn': 'ACFC',
+};
+
+function cleanText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeSafeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.includes(':') ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function parseEndDateUtc(raw: unknown): Date | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(Date.UTC(y, m - 1, d, 23, 59, 59));
+    if (
+      dt.getUTCFullYear() !== y ||
+      dt.getUTCMonth() !== m - 1 ||
+      dt.getUTCDate() !== d
+    ) {
+      return null;
+    }
+    return dt;
+  }
+  const parsedMs = Date.parse(trimmed);
+  return Number.isFinite(parsedMs) ? new Date(parsedMs) : null;
+}
+
+function formatDateDdMmYyyy(dt: Date): string {
+  const day = String(dt.getUTCDate()).padStart(2, '0');
+  const month = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const year = String(dt.getUTCFullYear());
+  return `${day}/${month}/${year}`;
+}
+
+function resolveStoreName(domain: string): string {
+  const clean = domain
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, '');
+  return DOMAIN_STORE_LABELS[clean] ?? (clean || domain);
+}
+
+function resolveCouponOutboundUrl(
+  domain: string,
+  safeLink: string | null,
+  safeAffLink: string | null,
+  affiliateEnv?: AffiliateEnvConfig
+): string | null {
+  const cleanDomain = domain
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, '');
+
+  // Priority 1: For Shopee coupons, route clean Shopee URL through Tier 1 Shopee Direct Affiliate
+  // and NEVER fall back to Accesstrade aff_link when clean link is absent.
+  if (cleanDomain === 'shopee.vn' || cleanDomain.endsWith('.shopee.vn')) {
+    if (!safeLink) return null;
+    const direct = buildAffiliateOutboundLink(safeLink, {
+      placement: 'deals_coupon',
+      env: affiliateEnv,
+    });
+    return direct.href;
+  }
+
+  // Priority 2: For other stores, route through our 3-tier affiliate router first, else Accesstrade aff_link
+  if (safeLink) {
+    const routed = buildAffiliateOutboundLink(safeLink, {
+      placement: 'deals_coupon',
+      env: affiliateEnv,
+    });
+    if (routed.isAffiliate) return routed.href;
+  }
+
+  return safeAffLink ?? safeLink;
+}
+
+export function parseAccesstradeCouponsPayload(
+  payload: unknown,
+  options: {
+    now?: Date;
+    limit?: number;
+    affiliateEnv?: AffiliateEnvConfig;
+  } = {}
+): LiveCouponItem[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const rawList = (payload as { data?: unknown }).data;
+  if (!Array.isArray(rawList)) return [];
+
+  const now = options.now ?? new Date();
+  const limit = Math.max(1, Math.min(40, options.limit ?? 18));
+  const seen = new Set<string>();
+  const results: LiveCouponItem[] = [];
+
+  for (const entry of rawList) {
+    if (results.length >= limit) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const r = entry as Record<string, unknown>;
+    const domain = cleanText(r.domain, 128)
+      .toLowerCase()
+      .replace(/^www\./, '');
+    if (!domain) continue;
+
+    const endDate = parseEndDateUtc(r.end_time);
+    if (endDate && endDate.getTime() < now.getTime()) continue;
+
+    const safeLink = sanitizeSafeHttpUrl(r.link);
+    const safeAffLink = sanitizeSafeHttpUrl(r.aff_link);
+    const outboundUrl = resolveCouponOutboundUrl(
+      domain,
+      safeLink,
+      safeAffLink,
+      options.affiliateEnv
+    );
+    if (!outboundUrl) continue;
+
+    const offerId =
+      typeof r.id === 'number' ? String(r.id) : cleanText(r.id, 128);
+    const fallbackContent = cleanText(r.content, 240);
+    const rawCoupons = Array.isArray(r.coupons) ? r.coupons : [];
+
+    for (const rawCoupon of rawCoupons) {
+      if (results.length >= limit) break;
+      if (!rawCoupon || typeof rawCoupon !== 'object') continue;
+      const cr = rawCoupon as Record<string, unknown>;
+      const code = cleanText(cr.coupon_code ?? cr.code, 48).toUpperCase();
+      if (!code || code.length < 3) continue;
+
+      const desc = cleanText(cr.coupon_desc ?? cr.desc, 220) || fallbackContent;
+      if (!desc) continue;
+
+      const dedupeKey = `${domain}|${code}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      results.push({
+        id: `${offerId || domain}-${code}`,
+        domain,
+        storeName: resolveStoreName(domain),
+        code,
+        description: desc,
+        outboundUrl,
+        expiresDateLabel: endDate ? formatDateDdMmYyyy(endDate) : null,
+      });
+    }
+  }
+
+  return results;
+}
+
+export async function getCachedLiveCoupons(
+  options: {
+    limit?: number;
+    fetchFn?: typeof fetch;
+    apiKey?: string;
+    affiliateEnv?: AffiliateEnvConfig;
+  } = {}
+): Promise<LiveCouponItem[]> {
+  const apiKey = (
+    options.apiKey ??
+    process.env.ACCESSTRADE_API_KEY ??
+    ''
+  ).trim();
+  if (!apiKey) return [];
+
+  const fetchImpl = options.fetchFn ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetchImpl(ACCESSTRADE_OFFERS_URL, {
+      method: 'GET',
+      redirect: 'error',
+      headers: {
+        Authorization: `Token ${apiKey}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+      next: { revalidate: REVALIDATE_SECONDS },
+    } as RequestInit);
+
+    if (!response.ok) {
+      await cancelUnreadResponseBody(response);
+      return [];
+    }
+    const payload: unknown = await response.json();
+    return parseAccesstradeCouponsPayload(payload, {
+      limit: options.limit ?? 18,
+      affiliateEnv: options.affiliateEnv,
+    });
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
