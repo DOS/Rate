@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
@@ -13,6 +13,69 @@ import {
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import WatchlistQuickToggle from '@/components/watchlist/WatchlistQuickToggle';
+
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_ARIA_SEGMENT_LEN = 200;
+const MAX_RAW_ARIA_LEN = 4_096;
+
+function sliceUtf16Safe(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return end > 0 ? value.slice(0, end) : '';
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || PROTO_KEYS.has(key.toLowerCase())) {
+    return undefined;
+  }
+  try {
+    if (Array.isArray(obj) || !Object.hasOwn(obj, key)) return undefined;
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+export function extractSafeQuickToggleItem(
+  item: unknown
+): CompareTrayItem & { categoryPath?: string } {
+  const rawSlug = safeOwnProp(item, 'slug');
+  const rawName = safeOwnProp(item, 'name');
+  const rawBrand = safeOwnProp(item, 'brand');
+  const rawThumb = safeOwnProp(item, 'thumbnail');
+  const rawPrice = safeOwnProp(item, 'min_price');
+  const rawCurrency = safeOwnProp(item, 'currency');
+  const rawCatSlug = safeOwnProp(item, 'categorySlug');
+  const rawCatPath = safeOwnProp(item, 'categoryPath');
+  const slug = sanitizeTraySlug(rawSlug);
+  const minPrice =
+    typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0
+      ? Object.is(rawPrice, -0)
+        ? 0
+        : rawPrice
+      : 0;
+  const out: CompareTrayItem & { categoryPath?: string } = {
+    slug,
+    name: typeof rawName === 'string' ? rawName : '',
+    brand: typeof rawBrand === 'string' ? rawBrand : '',
+    thumbnail: typeof rawThumb === 'string' ? rawThumb : null,
+    min_price: minPrice,
+  };
+  if (rawCurrency === 'VND' || rawCurrency === 'PCT') {
+    out.currency = rawCurrency;
+  }
+  if (typeof rawCatSlug === 'string') {
+    out.categorySlug = rawCatSlug as CompareTrayItem['categorySlug'];
+  }
+  if (typeof rawCatPath === 'string') {
+    out.categoryPath = rawCatPath;
+  }
+  return out;
+}
 
 export function normalizeQuickCompareSlug(value: unknown): string {
   return sanitizeTraySlug(value);
@@ -28,25 +91,34 @@ export type CompareQuickToggleTranslate = (
     | 'quickToggleAddBtn'
 ) => string;
 
+function sanitizeAriaSegment(
+  value: unknown,
+  maxLen = MAX_ARIA_SEGMENT_LEN
+): string {
+  if (typeof value !== 'string') return '';
+  const bounded =
+    value.length > MAX_RAW_ARIA_LEN
+      ? sliceUtf16Safe(value, MAX_RAW_ARIA_LEN)
+      : value;
+  // Strip lone UTF-16 surrogates BEFORE control chars so \uD800\u0000\uDC00
+  // never coalesces into a surrogate pair.
+  const cleaned = bounded
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\p{Cc}+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, maxLen);
+}
+
 // Keep the active visible label inside aria-label without parentheses so
 // axe-core 4.14 label-content-name-mismatch passes WCAG 2.5.3 (DOS/Rate#1666).
 export function formatCompareQuickToggleAriaLabel(
   visibleLabel: string,
   itemName: unknown
 ): string {
-  const label = visibleLabel
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/\p{Cc}+/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const name =
-    typeof itemName === 'string'
-      ? itemName
-          .replace(/[\r\n\t]+/g, ' ')
-          .replace(/\p{Cc}+/gu, '')
-          .replace(/\s+/g, ' ')
-          .trim()
-      : '';
+  const label = sanitizeAriaSegment(visibleLabel);
+  const name = sanitizeAriaSegment(itemName);
   if (!name) return label;
   if (!label) return name;
   return `${label}: ${name}`;
@@ -103,7 +175,18 @@ export default function CompareQuickToggle({
   const t = useTranslations('compare');
   const [selected, setSelected] = useState(false);
   const [limitAlert, setLimitAlert] = useState(false);
-  const safeSlug = normalizeQuickCompareSlug(item?.slug);
+  const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const safeItem = extractSafeQuickToggleItem(item);
+  const safeSlug = safeItem.slug;
+
+  useEffect(() => {
+    return () => {
+      if (limitTimerRef.current !== null) {
+        clearTimeout(limitTimerRef.current);
+        limitTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -111,24 +194,43 @@ export default function CompareQuickToggle({
         setSelected(false);
         return;
       }
-      const tray = getCompareTray();
-      setSelected(tray.some((x) => x.slug === safeSlug));
+      try {
+        const tray = getCompareTray();
+        setSelected(
+          Array.isArray(tray) &&
+            tray.some((x) => safeOwnProp(x, 'slug') === safeSlug)
+        );
+      } catch {
+        setSelected(false);
+      }
     };
     sync();
-    return subscribeCompareTray(sync);
+    try {
+      return subscribeCompareTray(sync);
+    } catch {
+      return undefined;
+    }
   }, [safeSlug]);
 
   const handleToggle = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (!safeSlug) return;
-    const res = toggleCompareTrayItem({
-      ...item,
-      slug: safeSlug,
-    });
+    let res: ReturnType<typeof toggleCompareTrayItem>;
+    try {
+      res = toggleCompareTrayItem(safeItem);
+    } catch {
+      return;
+    }
     if (res.limitReached) {
       setLimitAlert(true);
-      setTimeout(() => setLimitAlert(false), 2200);
+      if (limitTimerRef.current !== null) {
+        clearTimeout(limitTimerRef.current);
+      }
+      limitTimerRef.current = setTimeout(() => {
+        limitTimerRef.current = null;
+        setLimitAlert(false);
+      }, 2200);
     }
   };
 
@@ -146,7 +248,7 @@ export default function CompareQuickToggle({
       compact: true,
       selected,
       limitAlert,
-      itemName: item?.name,
+      itemName: safeItem.name,
     });
     return (
       <div className={cn('inline-flex items-center gap-[4px]', className)}>
@@ -154,13 +256,13 @@ export default function CompareQuickToggle({
           <WatchlistQuickToggle
             compact
             item={{
-              slug: item?.slug ?? '',
-              name: item?.name ?? '',
-              brand: item?.brand ?? '',
-              thumbnail: item?.thumbnail ?? null,
-              min_price: item?.min_price ?? 0,
-              currency: item?.currency,
-              categoryPath: item?.categoryPath,
+              slug: safeItem.slug,
+              name: safeItem.name,
+              brand: safeItem.brand,
+              thumbnail: safeItem.thumbnail,
+              min_price: safeItem.min_price,
+              currency: safeItem.currency,
+              categoryPath: safeItem.categoryPath,
             }}
           />
         )}
@@ -198,7 +300,7 @@ export default function CompareQuickToggle({
     compact: false,
     selected,
     limitAlert,
-    itemName: item?.name,
+    itemName: safeItem.name,
   });
 
   return (
@@ -206,13 +308,13 @@ export default function CompareQuickToggle({
       {includeWatchlist && (
         <WatchlistQuickToggle
           item={{
-            slug: item?.slug ?? '',
-            name: item?.name ?? '',
-            brand: item?.brand ?? '',
-            thumbnail: item?.thumbnail ?? null,
-            min_price: item?.min_price ?? 0,
-            currency: item?.currency,
-            categoryPath: item?.categoryPath,
+            slug: safeItem.slug,
+            name: safeItem.name,
+            brand: safeItem.brand,
+            thumbnail: safeItem.thumbnail,
+            min_price: safeItem.min_price,
+            currency: safeItem.currency,
+            categoryPath: safeItem.categoryPath,
           }}
           size={size}
         />
