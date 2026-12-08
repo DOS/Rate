@@ -295,7 +295,7 @@ function main() {
     assert.match(sectionHtml, /\bgrid-cols-1\b/);
     assert.match(sectionHtml, /\bmd:grid-cols-2\b/);
     assert.match(sectionHtml, /\bbg-status-good-fg\b/);
-    assert.match(sectionHtml, /\blist-disc!/);
+    assert.match(sectionHtml, /\blist-none\b/);
     assert.match(sectionHtml, /\bleading-normal!/);
     assert.match(sectionHtml, /\bsr-only\b/);
     assert.match(sectionHtml, /border-\[var\(--rate-input-border\)\]/);
@@ -367,7 +367,7 @@ function main() {
   const rawBytes = Buffer.byteLength(viSectionHtml);
   const gzipBytes = zlib.gzipSync(viSectionHtml).length;
   assert.ok(
-    gzipBytes <= 8300,
+    gzipBytes <= 8500,
     `JReviewsSection SSR HTML gzip (${gzipBytes} B) must stay compact near baseline (8086 B)`
   );
 

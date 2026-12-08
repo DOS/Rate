@@ -245,6 +245,106 @@ function main() {
     assert.equal(count(noCriteria, 'data-testid="review-summary"'), 1, loc);
     assert.equal(count(noCriteria, 'data-testid="review-criteria"'), 0, loc);
     assert.equal(count(noCriteria, 'rate-rv-criteria-grid'), 0, loc);
+
+    // #3391: expert indigo stars + citation count fallback, color-coded
+    // histogram tiers, inline meta bar badges, and RTINGS-style pros/cons.
+    const polished = render(loc, {
+      averageRating: 4.5,
+      userRatingWeighted: 4.5,
+      ratingScore: 4.5,
+      expertRating: 4.2,
+      authenticReviewCount: 3,
+      ignoredReviewCount: 2,
+      reviews: [
+        makeReview('p-1'),
+        makeReview('p-2', { rating_star: 4 }),
+        makeReview('p-3'),
+      ],
+      expertCitations: [
+        {
+          id: 'cit-1',
+          sourceSlug: 'gsmarena',
+          sourceName: 'GSMArena',
+          sourceDomain: 'gsmarena.com',
+          sourceKind: 'editorial_publication',
+          sourceUrl:
+            'https://www.gsmarena.com/apple_iphone_16_pro_max-review-2752.php',
+          rawScore: 4.2,
+          rawScaleMax: 5,
+          normalizedScore5: 4.2,
+          normalizedScore10: 8.4,
+          testedVariantNote: null,
+          publishedAt: '2026-10-01T00:00:00Z',
+        },
+      ],
+      summary: {
+        total_analyzed: 5,
+        authentic_pct: 60,
+        suspicious_pct: 20,
+        fake_pct: 20,
+        pros: ['Bright OLED panel', 'Reliable battery endurance'],
+        cons: ['Heavy chassis'],
+        ai_summary: 'Buyers praise the screen and battery life.',
+      },
+    });
+    const expertScoreMatch = polished.match(
+      /<span[^>]*data-testid="jreviews-expert-score"[\s\S]*?<\/span>\s*<\/div>/
+    );
+    assert.ok(expertScoreMatch, `${loc}: expert score block is rendered`);
+    assert.ok(
+      expertScoreMatch[0].includes('rate-stars-expert'),
+      `${loc}: jreviews-expert-score carries rate-stars-expert`
+    );
+    assert.match(
+      expertScoreMatch[0],
+      /rate-stars-count"[^>]*>\(1\)/,
+      `${loc}: jreviews-expert-score renders (1) from expertCitations when counts.expert is 0`
+    );
+
+    const citationRowStart = polished.indexOf(
+      'data-testid="expert-citation-row-gsmarena"'
+    );
+    assert.ok(citationRowStart >= 0, `${loc}: expert citation row is rendered`);
+    const citationRowEnd = polished.indexOf('</li>', citationRowStart);
+    const citationRowHtml = polished.slice(citationRowStart, citationRowEnd);
+    assert.ok(
+      citationRowHtml.includes('rate-stars-expert'),
+      `${loc}: expert citation StarRating carries rate-stars-expert`
+    );
+
+    for (const star of [5, 4, 3, 2, 1]) {
+      assert.ok(
+        polished.includes(`rate-rv-hist-star is-star-${star}`),
+        `${loc}: histogram star carries is-star-${star}`
+      );
+      assert.ok(
+        polished.includes(`rate-rv-bar-fill is-star-${star}`),
+        `${loc}: histogram bar fill carries is-star-${star}`
+      );
+    }
+
+    const metaBarStart = polished.indexOf(
+      'data-testid="review-summary-meta-bar"'
+    );
+    assert.ok(metaBarStart >= 0, `${loc}: review-summary-meta-bar is rendered`);
+    const metaBarEnd = polished.indexOf('</section>', metaBarStart);
+    const metaBarHtml = polished.slice(metaBarStart, metaBarEnd);
+    assert.equal(
+      count(metaBarHtml, 'data-slot="badge"'),
+      2,
+      `${loc}: meta bar contains both confidence and filtered-spam badges`
+    );
+
+    assert.match(
+      polished,
+      /class="rate-verdict-sign is-pro"[^>]*>\+<\/span>/,
+      `${loc}: AI synthesis renders RTINGS-style pro sign`
+    );
+    assert.match(
+      polished,
+      /class="rate-verdict-sign is-con"[^>]*>\u2212<\/span>/,
+      `${loc}: AI synthesis renders RTINGS-style con sign`
+    );
   }
 
   // A review's criteria resolve through its own criteria_version (#2071 adds
