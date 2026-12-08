@@ -2175,32 +2175,33 @@ export default function DealFinderWorkspace({
           </div>
         </div>
 
-        {/* Category Pills: the pressed one is exposed (DOS/Rate#1069) */}
-        <div
-          className="mb-[16px] flex flex-wrap items-center gap-[8px]"
-          role="group"
-          aria-labelledby={categoryLabelId}
-        >
+        {/* Category Pills: compact 1-row rail; pressed choice is exposed (DOS/Rate#1069, DOS/Rate#3408) */}
+        <div className="mb-[16px]">
           <span
             id={categoryLabelId}
-            className="mr-[4px] text-[13px] font-semibold text-fg-secondary"
+            className="mb-[6px] block text-[13px] font-semibold text-fg-secondary"
           >
             {t('categoryLabel')}
           </span>
-          {visibleCategoryOptions.map((opt) => (
-            <Button
-              key={opt.slug}
-              type="button"
-              variant={categoryFilter === opt.slug ? 'secondary' : 'outline'}
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              aria-pressed={categoryFilter === opt.slug}
-              onClick={() => handleCategoryChange(opt.slug)}
-            >
-              {opt.label}
-            </Button>
-          ))}
+          <div
+            className="flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]"
+            role="group"
+            aria-labelledby={categoryLabelId}
+          >
+            {visibleCategoryOptions.map((opt) => (
+              <Button
+                key={opt.slug}
+                type="button"
+                variant={categoryFilter === opt.slug ? 'primary' : 'outline'}
+                size="sm"
+                className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+                aria-pressed={categoryFilter === opt.slug}
+                onClick={() => handleCategoryChange(opt.slug)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
         </div>
 
         {/* Persona Pills: only with a choice to make */}
@@ -2272,7 +2273,7 @@ export default function DealFinderWorkspace({
             <Button
               key={chip.key}
               type="button"
-              variant={campaignFilter === chip.key ? 'secondary' : 'outline'}
+              variant={campaignFilter === chip.key ? 'primary' : 'outline'}
               size="sm"
               wrap
               className="min-h-[44px] sm:min-h-9"
@@ -2668,7 +2669,7 @@ export default function DealFinderWorkspace({
           </p>
           <Button
             type="button"
-            variant="secondary"
+            variant="outline-primary"
             size="sm"
             wrap
             className="min-h-[44px] sm:min-h-9"
@@ -2718,50 +2719,26 @@ export default function DealFinderWorkspace({
                 <div key={deal.slug}>
                   <Card className="rate-card flex h-full flex-col justify-between p-[16px]">
                     <div>
-                      <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-                        <div className="flex flex-wrap items-center gap-[8px]">
-                          <Badge variant="default" className="rate-tabular">
-                            {t('rankDealBadge', { rank: deal.rank })}
-                          </Badge>
-                          <span className="rate-spec-pill">{deal.brand}</span>
-                          <StarRating
-                            value={deal.personaScore5}
-                            digits={persona === 'default' ? 1 : 2}
-                            size="sm"
-                            emptyLabel={t('noScore')}
-                          />
-                          <ExpertStarRating
-                            score10={deal.expertScore10}
-                            size="sm"
-                            emptyLabel={t('labNoScore')}
-                          />
-                          <RadarBadge
-                            signal={dealSignal}
-                            minSpreadPct={Infinity}
-                          />
-                        </div>
-                        {deal.spreadSavingsVnd > 0 && (
-                          <Badge
-                            variant="success"
-                            className="rate-tabular max-w-full whitespace-normal"
-                          >
-                            {dealCurrency === 'PCT'
-                              ? t('spreadSavingsBadgeCurrency', {
-                                  amount: formatListingPrice(
-                                    deal.spreadSavingsVnd,
-                                    dealCurrency,
-                                    locale,
-                                    { includeUnitSuffix: false }
-                                  ),
-                                })
-                              : t('spreadSavingsBadge', {
-                                  amount: formatNumber(
-                                    deal.spreadSavingsVnd,
-                                    locale
-                                  ),
-                                })}
-                          </Badge>
-                        )}
+                      <div className="mb-[8px] flex flex-wrap items-center gap-[8px]">
+                        <Badge variant="default" className="rate-tabular">
+                          {t('rankDealBadge', { rank: deal.rank })}
+                        </Badge>
+                        <span className="rate-spec-pill">{deal.brand}</span>
+                        <StarRating
+                          value={deal.personaScore5}
+                          digits={persona === 'default' ? 1 : 2}
+                          size="sm"
+                          emptyLabel={t('noScore')}
+                        />
+                        <ExpertStarRating
+                          score10={deal.expertScore10}
+                          size="sm"
+                          emptyLabel={t('labNoScore')}
+                        />
+                        <RadarBadge
+                          signal={dealSignal}
+                          minSpreadPct={Infinity}
+                        />
                       </div>
 
                       <div className="my-[8px] flex items-center gap-[16px]">
@@ -2780,13 +2757,37 @@ export default function DealFinderWorkspace({
                           >
                             {deal.name}
                           </IntentLink>
-                          <div className="rate-tabular mt-[4px] font-bold text-ink-danger">
-                            {formatListingPrice(
-                              deal.minPrice,
-                              dealCurrency,
-                              locale,
-                              { categorySlug: deal.categorySlug }
-                            )}{' '}
+                          <div className="rate-tabular mt-[4px] flex flex-wrap items-center gap-[8px] font-bold text-ink-danger">
+                            <span>
+                              {formatListingPrice(
+                                deal.minPrice,
+                                dealCurrency,
+                                locale,
+                                { categorySlug: deal.categorySlug }
+                              )}
+                            </span>
+                            {deal.spreadSavingsVnd > 0 && (
+                              <Badge
+                                variant="success"
+                                className="rate-tabular max-w-full whitespace-normal"
+                              >
+                                {dealCurrency === 'PCT'
+                                  ? t('spreadSavingsBadgeCurrency', {
+                                      amount: formatListingPrice(
+                                        deal.spreadSavingsVnd,
+                                        dealCurrency,
+                                        locale,
+                                        { includeUnitSuffix: false }
+                                      ),
+                                    })
+                                  : t('spreadSavingsBadge', {
+                                      amount: formatNumber(
+                                        deal.spreadSavingsVnd,
+                                        locale
+                                      ),
+                                    })}
+                              </Badge>
+                            )}
                             {dealCurrency !== 'PCT' &&
                               !isServiceCategorySlug(deal.categorySlug) &&
                               deal.costPerStarVnd > 0 && (
@@ -2877,7 +2878,7 @@ export default function DealFinderWorkspace({
                         }}
                       />
                       <Button
-                        variant="secondary"
+                        variant="outline-primary"
                         size="sm"
                         wrap
                         className="min-h-[44px] sm:min-h-9"
