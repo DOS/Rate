@@ -1596,6 +1596,7 @@ export default function DealFinderWorkspace({
     resolvedInitialState.q
   );
   const [page, setPage] = useState<number>(resolvedInitialState.page);
+  const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(false);
   const [copiedMarkdown, setCopiedMarkdown] = useState<boolean>(false);
   const [copiedRadarMd, setCopiedRadarMd] = useState<boolean>(false);
   const mountedRef = useRef<boolean>(true);
@@ -1753,6 +1754,11 @@ export default function DealFinderWorkspace({
     setPage(1);
   };
 
+  const handleSortChange = (nextSort: DealsSortOption) => {
+    setSortBy(nextSort);
+    setPage(1);
+  };
+
   // After "show more", focus the first new card's link so keyboard and
   // screen-reader users land on the new results (the button may be gone).
   const focusCardIndex = useRef<number | null>(null);
@@ -1827,6 +1833,33 @@ export default function DealFinderWorkspace({
           )
       ),
     [categoryOptions, categoryProductCounts, categoryFilter]
+  );
+
+  const INITIAL_VISIBLE_CATEGORIES = 8;
+  const displayedCategoryOptions = useMemo(() => {
+    if (
+      categoriesExpanded ||
+      visibleCategoryOptions.length <= INITIAL_VISIBLE_CATEGORIES
+    ) {
+      return visibleCategoryOptions;
+    }
+    const base = visibleCategoryOptions.slice(0, INITIAL_VISIBLE_CATEGORIES);
+    if (
+      categoryFilter !== 'all' &&
+      !base.some((opt) => opt.slug === categoryFilter)
+    ) {
+      const activeOpt = visibleCategoryOptions.find(
+        (opt) => opt.slug === categoryFilter
+      );
+      if (activeOpt) {
+        return [...base, activeOpt];
+      }
+    }
+    return base;
+  }, [categoriesExpanded, visibleCategoryOptions, categoryFilter]);
+  const hiddenCategoryCount = Math.max(
+    0,
+    visibleCategoryOptions.length - displayedCategoryOptions.length
   );
 
   const personaOptions: Array<{
@@ -2122,85 +2155,127 @@ export default function DealFinderWorkspace({
         <FiltersFromUrl onSearchChange={handleUrlSearchChange} />
       </Suspense>
       {/* Filter & Export Control Card */}
-      <Card className="rate-card mb-[24px] p-[16px] md:p-[24px]">
-        <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
+      <Card className="rate-card mb-[20px] p-[16px] md:p-[20px]">
+        {/* Row 1: Search + Sort + Result Count + Collapsed Export Menu */}
+        <div className="mb-[16px] flex flex-wrap items-center gap-[10px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
+          <div className="min-w-[220px] flex-1">
+            <Input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => handleSearchChange(e.target.value)}
+              placeholder={t('searchPlaceholder')}
+              // Named even after the placeholder is gone (DOS/Rate#1077).
+              aria-label={t('searchPlaceholder')}
+              className="min-h-[44px] border-[var(--rate-input-border)] bg-surface text-[14px] text-fg-primary placeholder:text-fg-muted! sm:min-h-10"
+            />
+          </div>
           <div className="flex flex-wrap items-center gap-[8px]">
-            <Badge variant="brand" className="max-w-full whitespace-normal">
-              {t('filterBadge')}
-            </Badge>
-            <strong className="text-[14px] font-bold text-fg-primary">
+            <select
+              value={sortBy}
+              onChange={(e) =>
+                handleSortChange(e.target.value as DealsSortOption)
+              }
+              aria-label={t('sortLabel')}
+              className="min-h-[44px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] font-medium text-fg-primary sm:min-h-9"
+            >
+              <option value="best_value">{t('sortBestValue')}</option>
+              <option value="price_asc">{t('sortPriceAsc')}</option>
+              <option value="spread_desc">{t('sortSpreadDesc')}</option>
+              <option value="rating_desc">{t('sortRatingDesc')}</option>
+            </select>
+            <strong className="text-[13px] font-semibold text-fg-secondary">
               {t('showingCount', {
                 visible: Math.min(visibleCount, rankedDeals.length),
                 count: rankedDeals.length,
               })}
             </strong>
-          </div>
-          <div className="flex flex-wrap items-center gap-[8px]">
-            <Button
-              type="button"
-              variant="outline-primary"
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              disabled={rankedDeals.length === 0}
-              onClick={handleCopyDealsMarkdown}
-              data-testid="deals-copy-md-btn"
-            >
-              {copiedMarkdown ? t('copiedMdBtn') : t('copyMdBtn')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              disabled={rankedDeals.length === 0}
-              onClick={handleDownloadDealsCsv}
-              data-testid="deals-export-csv-btn"
-            >
-              {t('exportCsvBtn', { count: rankedDeals.length })}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              disabled={rankedDeals.length === 0}
-              onClick={handleDownloadDealsJson}
-              data-testid="deals-export-json-btn"
-            >
-              {t('exportJsonBtn', { count: rankedDeals.length })}
-            </Button>
+            <details className="relative" data-testid="deals-export-menu">
+              <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary sm:min-h-9">
+                {t('exportMenuLabel')}
+              </summary>
+              <div className="absolute right-[0px] z-20 mt-[6px] flex min-w-[210px] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg">
+                <Button
+                  type="button"
+                  variant="outline-primary"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] w-full justify-start sm:min-h-9"
+                  disabled={rankedDeals.length === 0}
+                  onClick={handleCopyDealsMarkdown}
+                  data-testid="deals-copy-md-btn"
+                >
+                  {copiedMarkdown ? t('copiedMdBtn') : t('copyMdBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] w-full justify-start sm:min-h-9"
+                  disabled={rankedDeals.length === 0}
+                  onClick={handleDownloadDealsCsv}
+                  data-testid="deals-export-csv-btn"
+                >
+                  {t('exportCsvBtn', { count: rankedDeals.length })}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] w-full justify-start sm:min-h-9"
+                  disabled={rankedDeals.length === 0}
+                  onClick={handleDownloadDealsJson}
+                  data-testid="deals-export-json-btn"
+                >
+                  {t('exportJsonBtn', { count: rankedDeals.length })}
+                </Button>
+              </div>
+            </details>
           </div>
         </div>
 
-        {/* Category Pills: compact 1-row rail; pressed choice is exposed (DOS/Rate#1069, DOS/Rate#3408) */}
+        {/* Category Pills: clean wrapped collapsible bar without scrollbar (DOS/Rate#1069, DOS/Rate#3433) */}
         <div className="mb-[16px]">
           <span
             id={categoryLabelId}
-            className="mb-[6px] block text-[13px] font-semibold text-fg-secondary"
+            className="mb-[8px] block text-[13px] font-semibold text-fg-secondary"
           >
             {t('categoryLabel')}
           </span>
           <div
-            className="flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]"
+            className="flex flex-wrap items-center gap-[8px]"
             role="group"
             aria-labelledby={categoryLabelId}
+            data-testid="deals-category-group"
           >
-            {visibleCategoryOptions.map((opt) => (
+            {displayedCategoryOptions.map((opt) => (
               <Button
                 key={opt.slug}
                 type="button"
                 variant={categoryFilter === opt.slug ? 'primary' : 'outline'}
                 size="sm"
-                className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+                className="min-h-[44px] whitespace-nowrap sm:min-h-9"
                 aria-pressed={categoryFilter === opt.slug}
                 onClick={() => handleCategoryChange(opt.slug)}
               >
                 {opt.label}
               </Button>
             ))}
+            {(hiddenCategoryCount > 0 || categoriesExpanded) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-[44px] whitespace-nowrap text-fg-secondary sm:min-h-9"
+                data-testid="deals-categories-toggle"
+                onClick={() => setCategoriesExpanded((prev) => !prev)}
+              >
+                {categoriesExpanded
+                  ? t('categoriesShowLess')
+                  : t('categoriesShowMore', { count: hiddenCategoryCount })}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -2237,58 +2312,56 @@ export default function DealFinderWorkspace({
           </div>
         )}
 
-        {/* Seasonal Sale Campaign Filter Chips (#1863) */}
-        <div
-          data-testid="deals-seasonal-campaign-filter"
-          className="mb-[16px] flex flex-wrap items-center gap-[8px]"
-          role="group"
-          aria-labelledby={campaignLabelId}
-        >
-          <span
-            id={campaignLabelId}
-            className="mr-[4px] text-[13px] font-semibold text-fg-secondary"
+        {/* Row 3: Seasonal Sale Signal Chips + Compact Budget Slider */}
+        <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
+          <div
+            data-testid="deals-seasonal-campaign-filter"
+            className="flex flex-wrap items-center gap-[8px] lg:col-span-7"
+            role="group"
+            aria-labelledby={campaignLabelId}
           >
-            {t('campaignFilterLabel')}
-          </span>
-          {(
-            [
-              {
-                key: 'all',
-                label: t('campaignAll'),
-              },
-              {
-                key: 'genuine_sale_drops',
-                label: t('campaignGenuineDrops', {
-                  count: seasonalCampaignCounts.genuineSaleCount,
-                }),
-              },
-              {
-                key: 'inflated_presale_warnings',
-                label: t('campaignInflatedTraps', {
-                  count: seasonalCampaignCounts.inflatedWarningCount,
-                }),
-              },
-            ] as const
-          ).map((chip) => (
-            <Button
-              key={chip.key}
-              type="button"
-              variant={campaignFilter === chip.key ? 'primary' : 'outline'}
-              size="sm"
-              wrap
-              className="min-h-[44px] sm:min-h-9"
-              data-testid={`deals-campaign-chip-${chip.key}`}
-              aria-pressed={campaignFilter === chip.key}
-              onClick={() => handleCampaignChange(chip.key)}
+            <span
+              id={campaignLabelId}
+              className="mr-[4px] text-[13px] font-semibold text-fg-secondary"
             >
-              {chip.label}
-            </Button>
-          ))}
-        </div>
-
-        {/* Budget Slider & Search */}
-        <div className="grid grid-cols-1 items-center gap-[16px] md:grid-cols-2">
-          <div>
+              {t('campaignFilterLabel')}
+            </span>
+            {(
+              [
+                {
+                  key: 'all',
+                  label: t('campaignAll'),
+                },
+                {
+                  key: 'genuine_sale_drops',
+                  label: t('campaignGenuineDrops', {
+                    count: seasonalCampaignCounts.genuineSaleCount,
+                  }),
+                },
+                {
+                  key: 'inflated_presale_warnings',
+                  label: t('campaignInflatedTraps', {
+                    count: seasonalCampaignCounts.inflatedWarningCount,
+                  }),
+                },
+              ] as const
+            ).map((chip) => (
+              <Button
+                key={chip.key}
+                type="button"
+                variant={campaignFilter === chip.key ? 'primary' : 'outline'}
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                data-testid={`deals-campaign-chip-${chip.key}`}
+                aria-pressed={campaignFilter === chip.key}
+                onClick={() => handleCampaignChange(chip.key)}
+              >
+                {chip.label}
+              </Button>
+            ))}
+          </div>
+          <div className="lg:col-span-5">
             <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[13px]">
               <span className="font-semibold text-fg-secondary">
                 {t('maxBudgetLabel')}
@@ -2306,17 +2379,6 @@ export default function DealFinderWorkspace({
               onChange={(e) => handleBudgetChange(Number(e.target.value))}
               className="h-9 w-full cursor-pointer accent-brand"
               aria-label={t('maxBudgetAria')}
-            />
-          </div>
-          <div>
-            <Input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder={t('searchPlaceholder')}
-              // Named even after the placeholder is gone (DOS/Rate#1077).
-              aria-label={t('searchPlaceholder')}
-              className="min-h-[44px] border-[var(--rate-input-border)] bg-surface text-[14px] text-fg-primary placeholder:text-fg-muted! sm:min-h-10"
             />
           </div>
         </div>
@@ -2346,41 +2408,48 @@ export default function DealFinderWorkspace({
                   })}
                 </span>
               </h2>
-              <div className="flex flex-wrap items-center gap-[8px]">
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onClick={handleCopyRadarMarkdown}
-                  data-testid="radar-copy-md-btn"
-                >
-                  {copiedRadarMd ? t('copiedRadarMdBtn') : t('copyRadarMdBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onClick={handleDownloadRadarCsv}
-                  data-testid="radar-export-csv-btn"
-                >
-                  {t('exportRadarCsvBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onClick={handleDownloadRadarJson}
-                  data-testid="radar-export-json-btn"
-                >
-                  {t('exportRadarJsonBtn')}
-                </Button>
-              </div>
+              <details className="relative" data-testid="radar-export-menu">
+                <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary sm:min-h-9">
+                  {t('exportMenuLabel')}
+                </summary>
+                <div className="absolute right-[0px] z-20 mt-[6px] flex min-w-[230px] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg">
+                  <Button
+                    type="button"
+                    variant="outline-primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] w-full justify-start sm:min-h-9"
+                    onClick={handleCopyRadarMarkdown}
+                    data-testid="radar-copy-md-btn"
+                  >
+                    {copiedRadarMd
+                      ? t('copiedRadarMdBtn')
+                      : t('copyRadarMdBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] w-full justify-start sm:min-h-9"
+                    onClick={handleDownloadRadarCsv}
+                    data-testid="radar-export-csv-btn"
+                  >
+                    {t('exportRadarCsvBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] w-full justify-start sm:min-h-9"
+                    onClick={handleDownloadRadarJson}
+                    data-testid="radar-export-json-btn"
+                  >
+                    {t('exportRadarJsonBtn')}
+                  </Button>
+                </div>
+              </details>
             </div>
 
             <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
@@ -2733,7 +2802,6 @@ export default function DealFinderWorkspace({
                         <ExpertStarRating
                           score10={deal.expertScore10}
                           size="sm"
-                          emptyLabel={t('labNoScore')}
                         />
                         <RadarBadge
                           signal={dealSignal}
@@ -2741,24 +2809,24 @@ export default function DealFinderWorkspace({
                         />
                       </div>
 
-                      <div className="my-[8px] flex items-center gap-[16px]">
+                      <div className="my-[12px] flex items-start gap-[16px]">
                         <ThumbImage
                           src={deal.thumbnail}
                           alt={deal.name}
                           category={deal.categorySlug}
                           className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px]"
-                          size={64}
+                          size={80}
                         />
                         <div className="min-w-0 flex-1 overflow-hidden">
                           <IntentLink
                             href={deal.productHref}
                             data-slot="link"
-                            className="block min-h-[24px] max-w-full truncate leading-[24px] font-bold text-fg-primary no-underline hover:text-crimson"
+                            className="line-clamp-2 min-h-[24px] max-w-full text-[15px] leading-[1.35] font-semibold text-fg-primary no-underline hover:text-crimson"
                           >
                             {deal.name}
                           </IntentLink>
                           <div className="rate-tabular mt-[4px] flex flex-wrap items-center gap-[8px] font-bold text-ink-danger">
-                            <span>
+                            <span className="text-[18px] sm:text-[20px]">
                               {formatListingPrice(
                                 deal.minPrice,
                                 dealCurrency,
@@ -2788,18 +2856,6 @@ export default function DealFinderWorkspace({
                                     })}
                               </Badge>
                             )}
-                            {dealCurrency !== 'PCT' &&
-                              !isServiceCategorySlug(deal.categorySlug) &&
-                              deal.costPerStarVnd > 0 && (
-                                <span className="text-[13px] font-normal text-fg-secondary">
-                                  {t('costPerStarSub', {
-                                    cost: formatNumber(
-                                      deal.costPerStarVnd,
-                                      locale
-                                    ),
-                                  })}
-                                </span>
-                              )}
                           </div>
                         </div>
                       </div>
