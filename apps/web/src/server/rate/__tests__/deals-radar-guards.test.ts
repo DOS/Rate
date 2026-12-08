@@ -1245,3 +1245,69 @@ test('DOS/Rate#2872 radar score ignores a marketplace star with no reviews behin
   assert.equal(score({}), null, 'no count is no proven review');
   assert.equal(score({ total_reviews: 12, average_rating: 4.5 }), 9);
 });
+
+test('DOS/Rate#3433 getCrossPlatformDealRadar filters priced retail masters sorted by merchant_count', async () => {
+  const seenDepCalls: Array<Record<string, unknown>> = [];
+  const resFromDeps = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 20 },
+    {
+      getCategorySlugById: async () =>
+        new Map([[CAT_PHONES_ID, 'smartphones']]),
+      getMasterProducts: async (params) => {
+        seenDepCalls.push({ ...(params ?? {}) });
+        return [makeMaster()];
+      },
+      getMasterProductOffersBatch: async () =>
+        new Map([
+          [
+            MASTER_PHONE_ID,
+            [
+              makeOffer('o1', 'shopee', 10_000_000, 12_000_000, 10),
+              makeOffer('o2', 'lazada', 12_500_000, null, 40),
+              makeOffer('o3', 'tiki', 13_000_000, 16_000_000, 50),
+            ],
+          ],
+        ]),
+      getItemLinksForMasters: async () => new Map(),
+    }
+  );
+  assert.equal(seenDepCalls.length, 1);
+  assert.equal(seenDepCalls[0]?.minPrice, 1);
+  assert.equal(seenDepCalls[0]?.sort, 'merchants_desc');
+  assert.equal(resFromDeps.totalClustersAnalyzed, 1);
+
+  const seenRpcCalls: Array<{ fn: string; params: Record<string, unknown> }> =
+    [];
+  const rpcClient: DealRadarSupabaseClient = {
+    rpc: async (fn, params) => {
+      seenRpcCalls.push({
+        fn,
+        params: (params ?? {}) as Record<string, unknown>,
+      });
+      return { data: [makeMaster()], error: null };
+    },
+    from: (table) => ({
+      select: () => ({
+        eq: () => ({
+          in: async () => ({ data: [], error: null }),
+          limit: async () => ({ data: [], error: null }),
+        }),
+        in: async () => ({ data: [], error: null }),
+        limit: async () => ({
+          data:
+            table === 'categories'
+              ? [{ id: CAT_PHONES_ID, slug: 'smartphones' }]
+              : [],
+          error: null,
+        }),
+      }),
+    }),
+  };
+  await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 20 },
+    { client: rpcClient }
+  );
+  assert.equal(seenRpcCalls[0]?.fn, 'search_master_products');
+  assert.equal(seenRpcCalls[0]?.params?.p_min_price, 1);
+  assert.equal(seenRpcCalls[0]?.params?.p_sort, 'merchants_desc');
+});

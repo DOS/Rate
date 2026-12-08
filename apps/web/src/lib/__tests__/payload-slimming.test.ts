@@ -37,7 +37,7 @@ const stars = render(
 assert.ok(!stars.includes('<path'), 'stars must not inline the star path');
 assert.equal((stars.match(/<svg/g) ?? []).length, 2);
 assert.equal((stars.match(/<use /g) ?? []).length, 10);
-assert.ok(stars.includes('href="/img/icons.svg?v=1#rate-icon-star"'));
+assert.ok(stars.includes('href="/img/icons.svg?v=2#rate-icon-star"'));
 assert.ok(stars.includes('aria-label="4,2 trên 5 sao, 19 đánh giá"'));
 assert.ok(stars.includes('data-rating="4.2"'));
 assert.match(stars, /style="width:84%"/, 'fill width is rounded');

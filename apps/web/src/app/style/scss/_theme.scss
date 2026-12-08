@@ -27,11 +27,11 @@
   --rate-score-user-bg: rgba(45, 186, 105, 0.14);
   --rate-score-expert-bg: rgba(99, 102, 241, 0.14);
   --rate-score-star-bg: rgba(245, 158, 11, 0.14);
-  --rate-star-good: #4ade80;
+  --rate-star-good: #00b67a;
   --rate-star-fair: #fb923c;
   --rate-star-poor: #f87171;
-  --rate-star-empty: rgba(255, 255, 255, 0.2);
-  --rate-star-expert: #818cf8;
+  --rate-star-empty: #334155;
+  --rate-star-expert: #6366f1;
   --rate-hist-5: #22c55e;
   --rate-hist-4: #84cc16;
   --rate-hist-3: #facc15;
@@ -182,11 +182,11 @@
   --rate-score-expert-bg: #eef2ff;
   --rate-score-star-bg: #fffbeb;
   // Rating stars by band (DOS/Rate#1528): at least 3:1 on white and #f1f5f9.
-  --rate-star-good: #15803d;
+  --rate-star-good: #00b67a;
   --rate-star-fair: #c2410c;
   --rate-star-poor: #dc2626;
   --rate-star-empty: #cbd5e1;
-  --rate-star-expert: #4f46e5;
+  --rate-star-expert: #6366f1;
   --rate-hist-5: #15803d;
   --rate-hist-4: #65a30d;
   --rate-hist-3: #ca8a04;
