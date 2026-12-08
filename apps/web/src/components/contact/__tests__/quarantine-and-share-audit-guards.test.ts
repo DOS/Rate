@@ -495,7 +495,8 @@ describe('ProductShareAuditButton guards', () => {
       t: (key, values) => `${key}:${JSON.stringify(values ?? {})}`,
     });
 
-    assert.ok(md.includes('https://rate.vn'));
+    const urls = md.match(/https?:\/\/[^\s)\]"'}]+/g) ?? [];
+    assert.ok(urls.some((u) => new URL(u).origin === 'https://rate.vn'));
     assert.ok(!md.includes('javascript:'));
     assert.ok(md.includes('★ 4.3'));
     assert.ok(!md.includes('8.6'));
@@ -642,7 +643,16 @@ describe('MerchantShareAuditButton guards', () => {
         t,
         'javascript:alert(1)'
       );
-      assert.ok(md.includes('https://rate.vn/merchants'));
+      const urls = md.match(/https?:\/\/[^\s)\]"'}]+/g) ?? [];
+      assert.ok(
+        urls.some((u) => {
+          const parsed = new URL(u);
+          return (
+            parsed.origin === 'https://rate.vn' &&
+            parsed.pathname === '/merchants'
+          );
+        })
+      );
       assert.ok(!md.includes('javascript:'));
     }
   });
