@@ -427,14 +427,14 @@ export default async function DevelopersPage({
                   <code className="font-mono text-ink-primary">rate.*</code>.{' '}
                   {t('heroDescSuffix')}
                 </p>
-                <div className="flex flex-wrap gap-[8px]">
-                  <Button variant="primary" wrap asChild>
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  <Button variant="primary" size="sm" wrap asChild>
                     <a href="#playground">{t('btnPlayground')}</a>
                   </Button>
-                  <Button variant="outline" wrap asChild>
+                  <Button variant="outline" size="sm" wrap asChild>
                     <a href="#mcp">{t('btnMcpDocs')}</a>
                   </Button>
-                  <Button variant="outline" wrap asChild>
+                  <Button variant="outline" size="sm" wrap asChild>
                     <a
                       href="/api/v1/rate/openapi.json"
                       target="_blank"
@@ -443,7 +443,7 @@ export default async function DevelopersPage({
                       {t('btnOpenApiSpec')}
                     </a>
                   </Button>
-                  <Button variant="outline" wrap asChild>
+                  <Button variant="outline" size="sm" wrap asChild>
                     <a
                       href="https://github.com/DOS/Rate"
                       target="_blank"
@@ -511,7 +511,13 @@ export default async function DevelopersPage({
                 {t('playgroundTitle')}
               </h2>
               <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
-                {t('playgroundSubtitle')}
+                {t.rich('playgroundSubtitle', {
+                  code: (chunks) => (
+                    <code className="rounded-[4px] bg-elevated px-[5px] py-[1px] font-mono text-[13px] text-ink-primary">
+                      {chunks}
+                    </code>
+                  ),
+                })}
               </p>
             </div>
 
@@ -525,7 +531,7 @@ export default async function DevelopersPage({
           id="mcp"
         >
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="mb-[24px] grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
+            <div className="mb-[24px] grid grid-cols-1 items-start gap-[16px] lg:grid-cols-12">
               <div className="lg:col-span-8">
                 <Badge variant="info" className="mb-[8px]">
                   {t('mcpBadge')}
@@ -541,12 +547,22 @@ export default async function DevelopersPage({
                 </p>
               </div>
               <div className="flex flex-wrap gap-[8px] lg:col-span-4 lg:justify-end">
-                <Button variant="outline-primary" size="sm" wrap asChild>
+                <Button
+                  variant="outline-primary"
+                  size="sm"
+                  className="whitespace-nowrap"
+                  asChild
+                >
                   <a href="/llms.txt" target="_blank" rel="noopener noreferrer">
                     {t('mcpBtnLlmsTxt')}
                   </a>
                 </Button>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="whitespace-nowrap"
+                  asChild
+                >
                   <a
                     href="/llms-full.txt"
                     target="_blank"
@@ -555,7 +571,12 @@ export default async function DevelopersPage({
                     /llms-full.txt
                   </a>
                 </Button>
-                <Button variant="outline" size="sm" wrap asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="whitespace-nowrap"
+                  asChild
+                >
                   <a
                     href="/.well-known/mcp.json"
                     target="_blank"
