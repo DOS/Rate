@@ -105,6 +105,12 @@ export default async function LocaleLayout({
           type="application/linkset+json"
           href="/.well-known/api-catalog"
         />
+        <link
+          rel="search"
+          type="application/opensearchdescription+xml"
+          href="/opensearch.xml"
+          title="Rate.vn"
+        />
       </head>
       <body>
         <NextIntlClientProvider locale={locale} messages={clientMessages}>
