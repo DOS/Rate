@@ -11,11 +11,15 @@ interface LiveCouponsSectionProps {
   coupons: readonly LiveCouponItem[];
 }
 
+const INITIAL_VISIBLE_COUPONS = 6;
+const EXPANDED_VISIBLE_COUPONS = 18;
+
 export default function LiveCouponsSection({
   coupons,
 }: LiveCouponsSectionProps) {
   const t = useTranslations('deals');
   const [selectedDomain, setSelectedDomain] = useState<string>('all');
+  const [expanded, setExpanded] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -41,13 +45,25 @@ export default function LiveCouponsSection({
     }));
   }, [coupons]);
 
-  const visibleCoupons = useMemo(() => {
+  const filteredCoupons = useMemo(() => {
     const filtered =
       selectedDomain === 'all'
         ? coupons
         : coupons.filter((c) => c.domain === selectedDomain);
-    return filtered.slice(0, 12);
+    return filtered.slice(0, EXPANDED_VISIBLE_COUPONS);
   }, [coupons, selectedDomain]);
+
+  const visibleCoupons = useMemo(
+    () =>
+      expanded
+        ? filteredCoupons
+        : filteredCoupons.slice(0, INITIAL_VISIBLE_COUPONS),
+    [expanded, filteredCoupons]
+  );
+  const remainingCoupons = Math.max(
+    0,
+    filteredCoupons.length - visibleCoupons.length
+  );
 
   if (coupons.length === 0) return null;
 
@@ -75,7 +91,8 @@ export default function LiveCouponsSection({
 
   return (
     <Card
-      className="mt-[24px] p-[20px] sm:p-[24px]"
+      id="live-coupons"
+      className="mt-[24px] scroll-mt-[24px] p-[20px] sm:p-[24px]"
       data-testid="live-coupons-section"
     >
       <div className="mb-[16px] flex flex-wrap items-end justify-between gap-[12px]">
@@ -96,7 +113,10 @@ export default function LiveCouponsSection({
               size="sm"
               variant={selectedDomain === 'all' ? 'primary' : 'outline'}
               className="min-h-[44px] sm:min-h-9"
-              onClick={() => setSelectedDomain('all')}
+              onClick={() => {
+                setSelectedDomain('all');
+                setExpanded(false);
+              }}
             >
               {t('couponsAllStores')}
             </Button>
@@ -109,7 +129,10 @@ export default function LiveCouponsSection({
                   selectedDomain === store.domain ? 'primary' : 'outline'
                 }
                 className="min-h-[44px] sm:min-h-9"
-                onClick={() => setSelectedDomain(store.domain)}
+                onClick={() => {
+                  setSelectedDomain(store.domain);
+                  setExpanded(false);
+                }}
               >
                 {store.storeName}
               </Button>
@@ -178,6 +201,23 @@ export default function LiveCouponsSection({
           );
         })}
       </div>
+
+      {(remainingCoupons > 0 || expanded) && (
+        <div className="mt-[16px] text-center">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            wrap
+            className="min-h-[44px] sm:min-h-9"
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {expanded
+              ? t('couponsShowLess')
+              : t('couponsShowMore', { count: remainingCoupons })}
+          </Button>
+        </div>
+      )}
     </Card>
   );
 }
