@@ -23,7 +23,7 @@ export const SPRITE_ICON_NAMES = [
 export type SpriteIconName = (typeof SPRITE_ICON_NAMES)[number];
 
 /** Bump when a symbol in the file changes: the file is cached for a day. */
-const SPRITE_URL = '/img/icons.svg?v=1';
+const SPRITE_URL = '/img/icons.svg?v=2';
 
 const iconHref = (name: SpriteIconName) => `${SPRITE_URL}#rate-icon-${name}`;
 
@@ -51,8 +51,9 @@ export function SpriteIcon({
 }
 
 /**
- * Five stars in one svg: `<use>` of the star symbol at x = 0, 16 ... 64. A
- * rating draws two rows (the empty track and the filled layer).
+ * Five boxed star tiles in one svg: `<use>` of the star symbol at
+ * x = 1, 19, 37, 55, 73 with 2px gaps between 16x16 tiles. A rating draws two
+ * rows (the empty track and the filled layer).
  */
 export function StarRow() {
   return (
@@ -60,20 +61,37 @@ export function StarRow() {
       stroke="currentColor"
       fill="currentColor"
       strokeWidth="0"
-      viewBox="0 0 80 16"
+      viewBox="0 0 90 16"
       height="1em"
-      width="5em"
+      width="5.625em"
       aria-hidden="true"
     >
       {[0, 1, 2, 3, 4].map((i) => (
         <use
           key={i}
           href={iconHref('star')}
-          x={i * 16}
+          x={i * 18 + 1}
           width="16"
           height="16"
         />
       ))}
+    </svg>
+  );
+}
+
+/** Single 16x16 boxed star tile for compact single-star ratings. */
+export function SingleStarTile() {
+  return (
+    <svg
+      stroke="currentColor"
+      fill="currentColor"
+      strokeWidth="0"
+      viewBox="0 0 16 16"
+      height="1em"
+      width="1em"
+      aria-hidden="true"
+    >
+      <use href={iconHref('star')} width="16" height="16" />
     </svg>
   );
 }

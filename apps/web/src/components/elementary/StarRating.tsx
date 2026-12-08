@@ -7,7 +7,7 @@ import {
   ratingFillPercent,
   ratingTone,
 } from '@/lib/rating-display';
-import { StarRow } from './IconSprite';
+import { SingleStarTile, StarRow } from './IconSprite';
 
 export interface StarRatingProps {
   /** A 0-5 rating; 0, null or anything not finite shows the empty state. */
@@ -17,6 +17,10 @@ export interface StarRatingProps {
   /** Decimals of the printed value: 1, or 2 where close scores are ranked. */
   readonly digits?: 1 | 2;
   readonly size?: 'sm' | 'md' | 'lg';
+  /** Render five boxed star tiles (default) or a single compact star tile. */
+  readonly variant?: 'five' | 'single';
+  /** Auto band coloring (good/fair/poor) or expert indigo tone. */
+  readonly tone?: 'auto' | 'expert';
   /** Short text when there is no rating; "Chưa có đánh giá" by default. */
   readonly emptyLabel?: string;
   /** Tooltip that keeps the longer meaning (how the score is computed). */
@@ -80,11 +84,21 @@ function normalizeStarDigits(digits: unknown): 1 | 2 {
   return digits === 2 ? 2 : 1;
 }
 
+function normalizeStarVariant(variant: unknown): 'five' | 'single' {
+  return variant === 'single' ? 'single' : 'five';
+}
+
+function normalizeStarTone(tone: unknown): 'auto' | 'expert' {
+  return tone === 'expert' ? 'expert' : 'auto';
+}
+
 export default function StarRating({
   value,
   count,
   digits = 1,
   size = 'md',
+  variant = 'five',
+  tone = 'auto',
   emptyLabel,
   title,
   className,
@@ -94,6 +108,8 @@ export default function StarRating({
   const locale = useLocale();
   const safeDigits = normalizeStarDigits(digits);
   const safeSize = normalizeStarSize(size);
+  const safeVariant = normalizeStarVariant(variant);
+  const safeTone = normalizeStarTone(tone);
   const safeTitle = sanitizeOptionalText(title);
   const safeClassName = sanitizeOptionalText(className);
   const safeTestId = sanitizeOptionalText(testId);
@@ -133,26 +149,34 @@ export default function StarRating({
     ? normalizeZero(Math.max(0, Math.min(100, Math.round(rawFill * 100) / 100)))
     : 0;
 
+  const toneClass =
+    safeTone === 'expert'
+      ? 'is-expert'
+      : `is-${ratingTone(rating, safeDigits)}`;
+  const iconClass =
+    safeVariant === 'single'
+      ? 'rate-stars-icons is-single'
+      : 'rate-stars-icons';
+  const iconNode = safeVariant === 'single' ? <SingleStarTile /> : <StarRow />;
+
   const stars = (
     <span
-      className={`${classes} is-${ratingTone(rating, safeDigits)}`}
+      className={`${classes} ${toneClass}`}
       role="img"
       aria-label={label}
       title={safeTitle}
       data-testid={safeTestId}
       data-rating={sanitizeText(formatRatingAttr(rating, locale, safeDigits))}
     >
-      <span className="rate-stars-icons" aria-hidden="true">
-        <span className="rate-stars-track">
-          <StarRow />
-        </span>
+      <span className={iconClass} aria-hidden="true">
+        <span className="rate-stars-track">{iconNode}</span>
         <span
           className="rate-stars-fill"
           style={{
             width: `${fillPercent}%`,
           }}
         >
-          <StarRow />
+          {iconNode}
         </span>
       </span>
       <span className="rate-stars-value" aria-hidden="true">

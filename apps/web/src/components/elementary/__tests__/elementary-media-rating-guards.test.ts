@@ -174,6 +174,45 @@ function testStarRatingGuards(): void {
   );
   assertCleanOutput(validEmoji, 'StarRating valid emoji');
   assert.equal(extractAttr(validEmoji, 'title'), 'Verified badge 😀');
+
+  // Single-tile variant and expert tone preserve rating attributes and classes.
+  const singleStar = renderIntl(
+    'en',
+    React.createElement(StarRating, {
+      value: 4.5,
+      count: 42,
+      variant: 'single',
+      tone: 'expert',
+    })
+  );
+  assert.match(singleStar, /\bis-expert\b/);
+  assert.equal(/\bis-(?:good|fair|poor)\b/.test(singleStar), false);
+  assert.match(singleStar, /class="rate-stars-icons is-single"/);
+  assert.equal((singleStar.match(/<svg/g) ?? []).length, 2);
+  assert.equal((singleStar.match(/<use /g) ?? []).length, 2);
+  assert.ok(singleStar.includes('viewBox="0 0 16 16"'));
+  assert.ok(singleStar.includes('href="/img/icons.svg?v=2#rate-icon-star"'));
+  assert.match(singleStar, /class="rate-stars-fill" style="width:90%"/);
+  assert.equal(extractAttr(singleStar, 'role'), 'img');
+  assert.equal(extractAttr(singleStar, 'data-rating'), '4.5');
+  assert.match(
+    singleStar,
+    /<span class="rate-stars-count"[^>]*>\(42\)<\/span>/
+  );
+  assertCleanOutput(singleStar, 'StarRating single expert');
+
+  // Invalid runtime variant and tone fall back to five-tile auto tone.
+  const badVariantTone = renderIntl(
+    'en',
+    React.createElement(StarRating, {
+      value: 4.6,
+      variant: 'triple' as unknown as 'five',
+      tone: 'neon' as unknown as 'auto',
+    })
+  );
+  assert.match(badVariantTone, /\bis-good\b/);
+  assert.equal(badVariantTone.includes('is-single'), false);
+  assert.equal((badVariantTone.match(/<use /g) ?? []).length, 10);
 }
 
 function testExpertStarRatingGuards(): void {
@@ -233,6 +272,32 @@ function testExpertStarRatingGuards(): void {
     })
   );
   assert.equal(controlOnly, '');
+
+  // ExpertStarRating supports count, single-tile variant, and compact sr-only label.
+  const compactExpert = renderIntl(
+    'en',
+    React.createElement(ExpertStarRating, {
+      score10: 8.4,
+      count: 15,
+      variant: 'single',
+      compactLabel: true,
+    })
+  );
+  assert.match(compactExpert, /\bis-expert\b/);
+  assert.match(compactExpert, /class="rate-stars-icons is-single"/);
+  assert.equal((compactExpert.match(/<use /g) ?? []).length, 2);
+  assert.equal(extractAttr(compactExpert, 'data-rating'), '4.2');
+  assert.match(
+    compactExpert,
+    /<span class="rate-stars-count"[^>]*>\(15\)<\/span>/
+  );
+  assert.ok(
+    compactExpert.includes(
+      `<span class="sr-only">${enMessages.starRating.expertLabel}</span>`
+    )
+  );
+  assert.equal(compactExpert.includes('rate-expert-stars-label'), false);
+  assertCleanOutput(compactExpert, 'ExpertStarRating compact single');
 }
 
 function testProductImageGuards(): void {
