@@ -1907,7 +1907,16 @@
         const pct = Math.round(Math.max(0, Math.min(1, val / 5)) * 100);
         const label = val.toFixed(1).replace('.', ',');
         el.className = 'single-star';
-        el.innerHTML = `<span class="star-box"><span class="star-box-fill" style="width:${pct}%"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${STAR_PATH}"/></svg></span><span>${label}</span>` + (cnt ? `<span class="ss-cnt">(${cnt})</span>` : '');
+        el.innerHTML = `<span class="star-box"><span class="star-box-fill" style="width:${pct}%"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${STAR_PATH}"/></svg></span>`;
+        const valSpan = document.createElement('span');
+        valSpan.textContent = label;
+        el.appendChild(valSpan);
+        if (cnt) {
+          const cntSpan = document.createElement('span');
+          cntSpan.className = 'ss-cnt';
+          cntSpan.textContent = `(${cnt})`;
+          el.appendChild(cntSpan);
+        }
       });
 
       // 3. Gallery SVGs
@@ -1923,8 +1932,15 @@
         const h = size === 'xs' ? 30 : size === 'sm' ? 38 : size === 'lg' ? 290 : 205;
         return `<svg width="${w}" height="${h}" viewBox="0 0 240 240" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="34" y="20" width="96" height="198" rx="22" fill="${slide.body}" stroke="#111827" stroke-width="3"/><rect x="46" y="34" width="44" height="46" rx="12" fill="rgba(0,0,0,0.28)"/><circle cx="58" cy="46" r="8" fill="#0f172a" stroke="#64748b" stroke-width="2"/><circle cx="58" cy="68" r="8" fill="#0f172a" stroke="#64748b" stroke-width="2"/><circle cx="78" cy="57" r="8" fill="#0f172a" stroke="#64748b" stroke-width="2"/><rect x="108" y="20" width="98" height="198" rx="22" fill="#0b0f17" stroke="#334155" stroke-width="3"/><rect x="114" y="26" width="86" height="186" rx="17" fill="${slide.screen1}"/><rect x="142" y="34" width="30" height="8" rx="4" fill="#05070a"/></svg>`;
       }
+      const SAFE_REL_COLORS = {
+        '#334155': '#334155',
+        '#6b2737': '#6b2737',
+        '#1e293b': '#1e293b'
+      };
       document.querySelectorAll('[data-rel-color]').forEach((el) => {
-        el.innerHTML = phoneSvg({ body: el.getAttribute('data-rel-color'), screen1: '#1e293b' }, 'xs');
+        const raw = el.getAttribute('data-rel-color') || '';
+        const body = Object.prototype.hasOwnProperty.call(SAFE_REL_COLORS, raw) ? SAFE_REL_COLORS[raw] : '#334155';
+        el.innerHTML = phoneSvg({ body, screen1: '#1e293b' }, 'xs');
       });
 
       let activeIdx = 0;
