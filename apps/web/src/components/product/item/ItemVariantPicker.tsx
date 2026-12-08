@@ -10,6 +10,85 @@ export interface ItemVariantOption {
   priceLabel: string;
 }
 
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const CONTROL_CHAR_RE = /\p{Cc}/gu;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_VARIANT_OPTIONS = 100;
+
+export function sanitizeItemVariantText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHAR_RE, '');
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeOwn(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function sanitizeItemVariantOptions(
+  options: unknown
+): ItemVariantOption[] {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(options);
+  } catch {
+    return [];
+  }
+  if (!isArr) return [];
+
+  let keys: string[];
+  try {
+    keys = Object.keys(options as readonly unknown[]);
+  } catch {
+    return [];
+  }
+
+  const out: ItemVariantOption[] = [];
+  const seen = new Set<string>();
+  let scanned = 0;
+
+  for (const idx of keys) {
+    if (!ARRAY_INDEX_RE.test(idx)) continue;
+    if (scanned >= MAX_VARIANT_OPTIONS) break;
+    scanned += 1;
+
+    let raw: unknown;
+    try {
+      raw = (options as Record<string, unknown>)[idx];
+    } catch {
+      continue;
+    }
+    if (!isPlainObject(raw)) continue;
+
+    const key = sanitizeItemVariantText(safeOwn(raw, 'key')).trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    out.push({
+      key,
+      label: sanitizeItemVariantText(safeOwn(raw, 'label')),
+      priceLabel: sanitizeItemVariantText(safeOwn(raw, 'priceLabel')),
+    });
+  }
+
+  return out;
+}
+
 /** Size chips of an Item page; each shows its own "from" price (#1154). */
 export default function ItemVariantPicker({
   options,
@@ -20,20 +99,23 @@ export default function ItemVariantPicker({
   defaultKey: string;
   label: string;
 }) {
+  const safeOptions = sanitizeItemVariantOptions(options);
+  const safeDefaultKey = sanitizeItemVariantText(defaultKey).trim();
+  const safeLabel = sanitizeItemVariantText(label);
   const selected = useSelectedVariant(
-    options.map((o) => o.key),
-    defaultKey
+    safeOptions.map((o) => o.key),
+    safeDefaultKey
   );
-  const current = options.find((o) => o.key === selected);
+  const current = safeOptions.find((o) => o.key === selected);
   return (
     <>
       <div
         className="mb-[0px] flex flex-wrap gap-[6px]"
         role="group"
-        aria-label={label}
+        aria-label={safeLabel}
         data-testid="pdv-variant-picker"
       >
-        {options.map((option) => {
+        {safeOptions.map((option) => {
           const active = option.key === selected;
           return (
             <Button

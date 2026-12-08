@@ -9,22 +9,97 @@ import {
 } from '@/lib/deal-radar-format';
 import { formatDecimal } from '@/lib/locale-format';
 
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+
+function parseSafeDecimal(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(value) || CONTROL_CHAR_RE.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64 || RADIX_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return null;
+  return Object.is(n, -0) ? 0 : n;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeOwn(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function sanitizeRadarPercentage(value: unknown, maxPct = 1000): number {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.min(maxPct, num);
+  const safeMax =
+    typeof maxPct === 'number' && Number.isFinite(maxPct) && maxPct > 0
+      ? maxPct
+      : 1000;
+  const num = parseSafeDecimal(value);
+  if (num === null || num <= 0) return 0;
+  return Math.min(safeMax, num);
 }
 
 export function sanitizeRadarMinSpreadPct(
   value: unknown,
   fallback = 10
 ): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0
+      ? Object.is(fallback, -0)
+        ? 0
+        : fallback
+      : 10;
   if (value === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
-  const num = typeof value === 'number' ? value : Number(value);
-  if (Number.isNaN(num)) return fallback;
-  if (num === Number.POSITIVE_INFINITY) return Number.POSITIVE_INFINITY;
-  if (!Number.isFinite(num)) return 0;
-  return Math.max(0, num);
+  if (value === Number.NEGATIVE_INFINITY) return 0;
+  const num = parseSafeDecimal(value);
+  if (num === null) return safeFallback;
+  return num <= 0 ? 0 : num;
+}
+
+export function readSafeRadarSignal(signal: unknown): RadarSignal {
+  if (!isPlainObject(signal)) return EMPTY_RADAR_SIGNAL;
+  const rawVerdict = safeOwn(signal, 'verdict');
+  const verdict =
+    rawVerdict === 'genuine_deal' || rawVerdict === 'fake_sale_trap'
+      ? rawVerdict
+      : 'none';
+  const rawGenuine = safeOwn(signal, 'genuineDeal');
+  return {
+    verdict,
+    savingsPct: sanitizeRadarPercentage(safeOwn(signal, 'savingsPct'), 100),
+    fakeMarkupPct: sanitizeRadarPercentage(
+      safeOwn(signal, 'fakeMarkupPct'),
+      1000
+    ),
+    spreadPct: sanitizeRadarPercentage(safeOwn(signal, 'spreadPct'), 1000),
+    genuineDeal: isPlainObject(rawGenuine)
+      ? (rawGenuine as unknown as RadarSignal['genuineDeal'])
+      : null,
+    fakeSaleTrap: null,
+    priceSpread: null,
+  };
 }
 
 interface RadarBadgeProps {
@@ -50,11 +125,12 @@ export default function RadarBadge({
 }: RadarBadgeProps) {
   const tDeals = useTranslations('deals');
   const locale = useLocale();
-  const sig = signal ?? EMPTY_RADAR_SIGNAL;
-  const safeSavingsPct = sanitizeRadarPercentage(sig.savingsPct, 100);
-  const safeFakeMarkupPct = sanitizeRadarPercentage(sig.fakeMarkupPct, 1000);
-  const safeSpreadPct = sanitizeRadarPercentage(sig.spreadPct, 1000);
+  const sig = readSafeRadarSignal(signal);
+  const safeSavingsPct = sig.savingsPct;
+  const safeFakeMarkupPct = sig.fakeMarkupPct;
+  const safeSpreadPct = sig.spreadPct;
   const safeMinSpreadPct = sanitizeRadarMinSpreadPct(minSpreadPct, 10);
+  const safeClassName = typeof className === 'string' ? className : '';
   let label = '';
   if (sig.verdict === 'genuine_deal' && safeSavingsPct > 0) {
     label = tDeals(
@@ -84,7 +160,7 @@ export default function RadarBadge({
       variant={variant}
       data-testid="radar-badge"
       data-radar-verdict={sig.verdict}
-      className={cn('rate-tabular', className)}
+      className={cn('rate-tabular', safeClassName)}
       style={style}
     >
       {label}
