@@ -2066,7 +2066,8 @@
     "catDescHostingProviders": "Hodnocení poskytovatelů hostingu, VPS a cloudu podle SLA, výkonu infrastruktury, podpory 24/7 a zabezpečení",
     "catDescTelecomProviders": "Hodnocení telekomunikačních operátorů podle rychlosti sítě, pokrytí, servisu a transparentnosti cen",
     "catDescHospitalsClinics": "Hodnocení nemocnic a klinik podle odbornosti lékařů, hygieny, čekací doby, přístupu personálu a transparentnosti cen",
-    "catDescSchools": "Hodnocení škol podle kvality výuky, vybavení, komunikace s rodiči, studijního programu a školného"
+    "catDescSchools": "Hodnocení škol podle kvality výuky, vybavení, komunikace s rodiči, studijního programu a školného",
+    "moreCategoriesToggle": "Zobrazit dalších {count} kategorií"
   },
   "developers": {
     "seoTitle": "Dokumentace REST API v1 pro vývojáře | Rate.vn",

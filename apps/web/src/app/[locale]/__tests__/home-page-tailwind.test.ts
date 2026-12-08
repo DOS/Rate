@@ -464,6 +464,8 @@ async function main() {
     'data-slot="link"',
     'rate-category-grid',
     'rate-category-card',
+    'rate-home-more-cats',
+    'data-testid="home-more-categories"',
     'rate-scoreboard-dark rate-surface-dark',
     'text-ink-success',
     'text-ink-primary',
@@ -482,6 +484,28 @@ async function main() {
     false,
     'app/[locale]/page.tsx must use text-fg-secondary! instead of text-fg-muted! for WCAG AA contrast on bg-elevated/bg-canvas'
   );
+
+  for (const locale of LOCALES) {
+    const toggleMsg = (
+      messagesForLocale(locale) as {
+        homePage?: { moreCategoriesToggle?: string };
+      }
+    ).homePage?.moreCategoriesToggle;
+    assert.equal(
+      typeof toggleMsg,
+      'string',
+      `${locale}: homePage.moreCategoriesToggle must be defined`
+    );
+    assert.ok(
+      toggleMsg!.includes('{count}'),
+      `${locale}: homePage.moreCategoriesToggle must include {count} placeholder`
+    );
+    assert.equal(
+      /\/10|[\u2013\u2014]|&[mn]dash;/i.test(toggleMsg!),
+      false,
+      `${locale}: homePage.moreCategoriesToggle must not contain /10 or em/en dashes`
+    );
+  }
 
   // 4. Full SSR render across vi, en, cs with compact HTML & preserved landmarks/links/ratings.
   const fixtures = makeHomeFixtures();
@@ -609,7 +633,92 @@ async function main() {
   };
 
   try {
-    const { default: Home, generateMetadata } = await import('../page');
+    const {
+      default: Home,
+      generateMetadata,
+      selectHomeFeaturedProducts,
+    } = await import('../page');
+
+    // 4a. selectHomeFeaturedProducts prioritizes imaged+rated+priced over rated/priced over unpriced/imageless placeholders stably.
+    const baseProd = fixtures.products[0]!;
+    const ranked = selectHomeFeaturedProducts(
+      [
+        {
+          ...baseProd,
+          id: 'placeholder-1',
+          slug: 'placeholder-1',
+          thumbnail: '',
+          images: [],
+          min_price: 0,
+          user_rating_weighted: 0,
+          expert_rating: null,
+          total_reviews: 0,
+        },
+        {
+          ...baseProd,
+          id: 'priced-only-1',
+          slug: 'priced-only-1',
+          thumbnail: '',
+          images: [],
+          min_price: 12_000_000,
+          user_rating_weighted: 0,
+          expert_rating: null,
+          total_reviews: 0,
+        },
+        {
+          ...baseProd,
+          id: 'complete-1',
+          slug: 'complete-1',
+          thumbnail: '/img/devices/a.jpg',
+          min_price: 20_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: null,
+        },
+        {
+          ...baseProd,
+          id: 'rated-only-1',
+          slug: 'rated-only-1',
+          thumbnail: '',
+          images: [],
+          min_price: 0,
+          user_rating_weighted: 0,
+          expert_rating: 8.6,
+        },
+        {
+          ...baseProd,
+          id: 'complete-2',
+          slug: 'complete-2',
+          thumbnail: '/img/devices/b.jpg',
+          min_price: 18_000_000,
+          user_rating_weighted: 0,
+          expert_rating: 9.0,
+        },
+        {
+          ...baseProd,
+          id: 'placeholder-2',
+          slug: 'placeholder-2',
+          thumbnail: null,
+          images: [],
+          min_price: null,
+          user_rating_weighted: 0,
+          expert_rating: null,
+          total_reviews: 0,
+        },
+      ] as unknown as Parameters<typeof selectHomeFeaturedProducts>[0],
+      5
+    );
+    assert.deepEqual(
+      ranked.map((item) => item.id),
+      [
+        'complete-1',
+        'complete-2',
+        'priced-only-1',
+        'rated-only-1',
+        'placeholder-1',
+      ],
+      'selectHomeFeaturedProducts must stably prioritize imaged+rated+priced ahead of rated/priced ahead of placeholders'
+    );
+    assert.deepEqual(selectHomeFeaturedProducts([], 6), []);
 
     for (const locale of LOCALES) {
       activeLocale = locale;
@@ -631,6 +740,14 @@ async function main() {
       assert.ok(
         html.includes('hero-header rate-surface-dark rate-ink-on-dark'),
         `${locale}: hero dark surface classes`
+      );
+      assert.ok(
+        html.includes('data-testid="home-more-categories"'),
+        `${locale}: native details disclosure for overflow categories`
+      );
+      assert.ok(
+        html.includes('rate-merchant-note whitespace-nowrap'),
+        `${locale}: non-wrapping merchant follower count note`
       );
       assert.ok(
         html.includes('data-testid="homepage-deal-radar"'),

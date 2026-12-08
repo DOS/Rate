@@ -483,6 +483,31 @@
   }
 }
 
+.rate-home-more-cats {
+  > summary {
+    list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &::after {
+      content: '';
+      display: inline-block;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-right: 1.5px solid currentcolor;
+      border-bottom: 1.5px solid currentcolor;
+      transform: rotate(45deg) translateY(-1px);
+      transition: transform 0.16s ease;
+    }
+  }
+
+  &[open] > summary::after {
+    transform: rotate(-135deg) translateY(-1px);
+  }
+}
+
 // Home category tiles: the whole tile is one link.
 .rate-category-card {
   display: flex;
@@ -971,9 +996,11 @@
   }
 
   dd.rate-merchant-note {
+    overflow: hidden;
     font-size: var(--rate-text-min);
     font-weight: 400;
     color: var(--rate-fg-muted);
+    text-overflow: ellipsis;
   }
 
   @media (max-width: 575.98px) {
