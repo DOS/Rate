@@ -3,6 +3,7 @@ import {
   buildAffiliateOutboundLink,
   type AffiliateEnvConfig,
 } from '@/lib/affiliate-outbound';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import type { LiveCouponItem } from '@/lib/live-coupons';
 
 export type { LiveCouponItem };
@@ -228,6 +229,7 @@ export async function getCachedLiveCoupons(
   try {
     const response = await fetchImpl(ACCESSTRADE_OFFERS_URL, {
       method: 'GET',
+      redirect: 'error',
       headers: {
         Authorization: `Token ${apiKey}`,
         Accept: 'application/json',
@@ -236,7 +238,10 @@ export async function getCachedLiveCoupons(
       next: { revalidate: REVALIDATE_SECONDS },
     } as RequestInit);
 
-    if (!response.ok) return [];
+    if (!response.ok) {
+      await cancelUnreadResponseBody(response);
+      return [];
+    }
     const payload: unknown = await response.json();
     return parseAccesstradeCouponsPayload(payload, {
       limit: options.limit ?? 18,
