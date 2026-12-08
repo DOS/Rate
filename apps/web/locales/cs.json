@@ -1675,7 +1675,7 @@
     "allTimeLowBadgeCurrency": "Historické minimum: {price}",
     "auditPriceBtn": "Historie cen ({count, plural, one {# zdroj} few {# zdroje} other {# zdrojů}})",
     "canonicalModelKeyLabel": "Standardní ID modelu:",
-    "offersEyebrow": "Nezávislé zdroje, bez affiliate odkazů",
+    "offersEyebrow": "Nezávislé zdroje, hodnocení neovlivněno provizemi",
     "offersTitle": "Prodejci a nabídkové ceny ({count, plural, one {# zdroj} few {# zdroje} other {# zdrojů}})",
     "offersMedianBadge": "Automaticky porovnáno s historickým mediánem",
     "noOffersYet": "K tomuto modelu zatím nejsou připojeny žádné nabídky e-shopů.",

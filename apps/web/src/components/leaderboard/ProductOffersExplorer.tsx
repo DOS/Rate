@@ -23,6 +23,7 @@ import {
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
 import { Link } from '@/lib/navigation';
+import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import {
   MAX_VALID_VND_PRICE,
   type MasterProductPriceHistorySummary,
@@ -1347,13 +1348,25 @@ export default function ProductOffersExplorer({
                             </Link>
                           </Button>
                           <Button variant="outline" size="sm" asChild>
-                            <a
-                              href={safeOfferUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {t('offersSourceLinkBtn')}
-                            </a>
+                            {(() => {
+                              const outbound = buildAffiliateOutboundLink(
+                                safeOfferUrl,
+                                { placement: 'product_offers' }
+                              );
+                              return (
+                                <a
+                                  href={outbound.href}
+                                  target="_blank"
+                                  rel={
+                                    outbound.isAffiliate
+                                      ? 'noopener noreferrer sponsored'
+                                      : 'noopener noreferrer'
+                                  }
+                                >
+                                  {t('offersSourceLinkBtn')}
+                                </a>
+                              );
+                            })()}
                           </Button>
                         </div>
                       )}

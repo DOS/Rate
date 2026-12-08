@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import { BsBell, BsCheckCircle, BsExclamationTriangle } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import type { MasterProduct } from '@repo/shared-data';
@@ -2748,11 +2749,19 @@ export default function WatchlistWorkspace({
                               : formatNumber(offerAmount, locale),
                           }
                         );
+                        const outbound = buildAffiliateOutboundLink(
+                          bestOfferSafeUrl,
+                          { placement: 'watchlist_deal' }
+                        );
                         return (
                           <a
-                            href={bestOfferSafeUrl}
+                            href={outbound.href}
                             target="_blank"
-                            rel="noopener noreferrer"
+                            rel={
+                              outbound.isAffiliate
+                                ? 'noopener noreferrer sponsored'
+                                : 'noopener noreferrer'
+                            }
                             data-slot="link"
                             className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                             aria-label={t('labelWithItem', {
