@@ -2193,7 +2193,7 @@ export default function DealFinderWorkspace({
               <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary sm:min-h-9">
                 {t('exportMenuLabel')}
               </summary>
-              <div className="absolute right-[0px] z-20 mt-[6px] flex min-w-[210px] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg">
+              <div className="absolute left-[0px] z-20 mt-[6px] flex min-w-[210px] max-w-[calc(100vw-48px)] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg sm:right-[0px] sm:left-auto">
                 <Button
                   type="button"
                   variant="outline-primary"
@@ -2412,7 +2412,7 @@ export default function DealFinderWorkspace({
                 <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary sm:min-h-9">
                   {t('exportMenuLabel')}
                 </summary>
-                <div className="absolute right-[0px] z-20 mt-[6px] flex min-w-[230px] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg">
+                <div className="absolute left-[0px] z-20 mt-[6px] flex min-w-[230px] max-w-[calc(100vw-48px)] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg sm:right-[0px] sm:left-auto">
                   <Button
                     type="button"
                     variant="outline-primary"
