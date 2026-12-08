@@ -1063,7 +1063,15 @@
     "pointCrit_coverage_infrastructure": "Vùng phủ sóng & hạ tầng",
     "pointCrit_customer_service": "Lắp đặt & CSKH",
     "pointCrit_pricing_transparency": "Minh bạch giá cước",
-    "pointCrit_equipment_ecosystem": "Thiết bị & hệ sinh thái"
+    "pointCrit_equipment_ecosystem": "Thiết bị & hệ sinh thái",
+    "authenticityCompactHeading": "Chất lượng nguồn đánh giá",
+    "mostMentionedLabel": "Nhắc nhiều:",
+    "mostMentionedGroupAria": "Lọc theo từ khóa được nhắc nhiều",
+    "paginationAria": "Phân trang đánh giá",
+    "paginationPrev": "Trang trước",
+    "paginationNext": "Trang sau",
+    "paginationPageAria": "Trang {page}",
+    "paginationStatus": "Hiển thị {from}-{to} / {total} đánh giá"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
