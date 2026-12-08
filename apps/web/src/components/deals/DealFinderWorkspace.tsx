@@ -37,6 +37,7 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   type CanonicalCategorySlug,
   getMasterProductCategorySlug,
+  isCanonicalCategorySlug,
   isCategoryVisibleInDirectory,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
@@ -44,6 +45,19 @@ import {
   MAX_VALID_VND_PRICE,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
+import {
+  forEachOwnArrayEntry,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  sanitizeInlineText,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
 import {
   displayedScore5,
   scoreMasterProductForLeaderboard,
@@ -99,30 +113,171 @@ interface DealFinderWorkspaceProps {
 
 export type PersonaKey = DealsPersonaKey;
 
-function parseStrictDecimalVnd(value: unknown): number | null {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
+const MAX_DEAL_PRODUCTS_SCAN = 5_000;
+const MAX_RADAR_ITEMS_SCAN = 1_000;
+const MAX_DEAL_SLUG_LEN = 160;
+const MAX_DEAL_PATH_LEN = 512;
+const MAX_DEAL_URL_LEN = 2_048;
+const MAX_DEAL_SEARCH_LEN = 120;
+const MAX_DEAL_MARKDOWN_CELL_LEN = 180;
+const MAX_DEAL_EXPORT_COUNT = 1_000_000_000;
+const MAX_DEAL_PERCENT = 1_000;
+const SAFE_DEAL_SLUG_RE = /^[A-Za-z0-9._-]+$/;
+const VALID_RADAR_VERDICTS: ReadonlySet<string> = new Set([
+  'genuine_all_time_low',
+  'best_market_deal',
+  'inflated_fake_sale',
+]);
+
+export function sanitizeDealFinderCurrency(
+  value: unknown
+): 'VND' | 'PCT' | undefined {
+  return value === 'VND' || value === 'PCT' ? value : undefined;
+}
+
+export function sanitizeDealFinderSlug(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(value) || HAS_LONE_SURROGATE_RE.test(value)) {
+    return null;
   }
-  if (typeof value === 'string') {
-    if (/\p{Cc}/u.test(value)) return null;
-    const trimmed = value.trim();
-    if (!trimmed || trimmed.length > 32 || /^[+-]?0[xbo]/i.test(trimmed)) {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_DEAL_SLUG_LEN ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase()) ||
+    !SAFE_DEAL_SLUG_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizeDealFinderCategorySlug(
+  value: unknown
+): CanonicalCategorySlug | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(value) || HAS_LONE_SURROGATE_RE.test(value)) {
+    return null;
+  }
+  if (!isCanonicalCategorySlug(value) || isNonRetailDealEntity(value)) {
+    return null;
+  }
+  return value;
+}
+
+export function sanitizeDealFinderPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(value) || HAS_LONE_SURROGATE_RE.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_DEAL_PATH_LEN ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\')
+  ) {
+    return null;
+  }
+  const pathname = trimmed.split(/[?#]/, 1)[0] ?? '';
+  const segments = pathname.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '.')) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function sanitizeDealFinderExternalUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(value) || HAS_LONE_SURROGATE_RE.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_DEAL_URL_LEN) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
   }
-  return null;
+}
+
+export function sanitizeDealFinderExportFilename(
+  value: unknown,
+  fallback = 'all'
+): string {
+  const raw = sanitizeInlineText(value, 64, false)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-');
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 45) start += 1;
+  while (end > start && raw.charCodeAt(end - 1) === 45) end -= 1;
+  const cleaned = raw.slice(start, end);
+  return cleaned || fallback;
+}
+
+export function sanitizeDealFinderCount(
+  value: unknown,
+  max = MAX_DEAL_EXPORT_COUNT
+): number {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null || parsed <= 0) return 0;
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max) && max > 0
+      ? Math.floor(max)
+      : MAX_DEAL_EXPORT_COUNT;
+  return Math.min(safeMax, normalizeZero(Math.round(parsed)));
+}
+
+export function sanitizeDealFinderPercent(
+  value: unknown,
+  max = MAX_DEAL_PERCENT
+): number {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null || parsed <= 0) return 0;
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max) && max > 0
+      ? max
+      : MAX_DEAL_PERCENT;
+  return Math.min(safeMax, normalizeZero(parsed));
+}
+
+export function sanitizeDealFinderScore5(value: unknown): number {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null || parsed <= 0) return 0;
+  return Math.min(5, normalizeZero(parsed));
+}
+
+export function sanitizeDealFinderExpertScore(value: unknown): number | null {
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed == null || parsed <= 0 || parsed > 10) return null;
+  return normalizeZero(parsed);
 }
 
 export function sanitizeDealRadarPriceVnd(
   value: unknown,
   currency?: string | null
 ): number | null {
-  const raw = parseStrictDecimalVnd(value);
+  const raw = parseSafeDecimalNumber(value);
   if (raw == null || raw <= 0 || raw > MAX_VALID_VND_PRICE) return null;
   const sanitized = sanitizeCurrencyPriceValue(raw, currency);
-  return sanitized > 0 && sanitized <= MAX_VALID_VND_PRICE ? sanitized : null;
+  return Number.isFinite(sanitized) &&
+    sanitized > 0 &&
+    sanitized <= MAX_VALID_VND_PRICE
+    ? normalizeZero(sanitized)
+    : null;
 }
 
 export function resolveClaimedOriginalPriceVnd(
@@ -150,31 +305,224 @@ export function formatDealRadarPriceVnd(
 }
 
 export function sanitizeDealFinderBudgetVnd(value: unknown): number {
-  const num = parseStrictDecimalVnd(value);
+  const num = parseSafeDecimalNumber(value);
   if (num == null || num <= 0) return MAX_VALID_VND_PRICE;
-  const rounded = Math.round(num);
+  const rounded = normalizeZero(Math.round(num));
   if (rounded <= 0) return MAX_VALID_VND_PRICE;
   return Math.min(MAX_VALID_VND_PRICE, rounded);
 }
 
 export function sanitizeDealFinderSearchQuery(value: unknown): string {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim()
-    .toLowerCase()
-    .slice(0, 120);
+  return sanitizeInlineText(value, MAX_DEAL_SEARCH_LEN, true).toLowerCase();
 }
 
 export function sanitizeDealFinderMarkdownCell(value: unknown): string {
   if (typeof value !== 'string') return '-';
-  const cleaned = value
-    .replace(/\p{Cc}+/gu, ' ')
+  const cleaned = sanitizeInlineText(value, MAX_DEAL_MARKDOWN_CELL_LEN, true)
     .replace(/\|/g, '-')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 180);
-  return cleaned || '-';
+    .trim();
+  const safe = sliceUtf16Safe(cleaned, MAX_DEAL_MARKDOWN_CELL_LEN).trim();
+  return safe || '-';
+}
+
+export function sanitizeDealFinderCsvText(
+  value: unknown,
+  maxLen = 200
+): string {
+  return sanitizeInlineText(value, maxLen, true);
+}
+
+export interface DealFinderClipboardLike {
+  writeText: (value: string) => Promise<void>;
+}
+
+export async function copyDealFinderTextWithClipboard(
+  text: unknown,
+  clipboard?: DealFinderClipboardLike | null
+): Promise<boolean> {
+  if (typeof text !== 'string') return false;
+  const target =
+    clipboard !== undefined
+      ? clipboard
+      : typeof navigator !== 'undefined'
+        ? (navigator.clipboard as DealFinderClipboardLike | undefined)
+        : null;
+  if (!target || typeof target.writeText !== 'function') {
+    return false;
+  }
+  try {
+    await target.writeText(stripLoneSurrogates(text));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface DealFinderDownloadAnchorLike {
+  href: string;
+  download: string;
+  rel?: string;
+  style?: { display?: string };
+  parentNode?: {
+    removeChild: (node: DealFinderDownloadAnchorLike) => void;
+  } | null;
+  click: () => void;
+}
+
+export interface DealFinderDownloadEnv {
+  createBlob?: (parts: BlobPart[], options?: BlobPropertyBag) => Blob;
+  createObjectURL?: (blob: Blob) => string;
+  revokeObjectURL?: (url: string) => void;
+  createAnchor?: () => DealFinderDownloadAnchorLike;
+  appendAnchor?: (anchor: DealFinderDownloadAnchorLike) => void;
+}
+
+export function triggerDealFinderDownload(
+  content: unknown,
+  mimeType: string,
+  filename: string,
+  env?: DealFinderDownloadEnv
+): boolean {
+  if (typeof content !== 'string') return false;
+  const safeMime =
+    sanitizeInlineText(mimeType, 120, false) || 'text/plain;charset=utf-8;';
+  const safeFilename =
+    sanitizeInlineText(filename, 128, false).replace(/[/\\]+/g, '-') ||
+    'rate-deals-export.txt';
+  let objectUrl: string | null = null;
+  let anchor: DealFinderDownloadAnchorLike | null = null;
+  const revoke =
+    env?.revokeObjectURL ??
+    (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function'
+      ? (u: string) => URL.revokeObjectURL(u)
+      : null);
+
+  try {
+    const createBlob =
+      env?.createBlob ??
+      (typeof Blob !== 'undefined'
+        ? (parts: BlobPart[], options?: BlobPropertyBag) =>
+            new Blob(parts, options)
+        : null);
+    const createObjectURL =
+      env?.createObjectURL ??
+      (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? (b: Blob) => URL.createObjectURL(b)
+        : null);
+    const createAnchor =
+      env?.createAnchor ??
+      (typeof document !== 'undefined' &&
+      typeof document.createElement === 'function'
+        ? () =>
+            document.createElement(
+              'a'
+            ) as unknown as DealFinderDownloadAnchorLike
+        : null);
+    if (!createBlob || !createObjectURL || !createAnchor) {
+      return false;
+    }
+
+    const blob = createBlob([stripLoneSurrogates(content)], {
+      type: safeMime,
+    });
+    objectUrl = createObjectURL(blob);
+    if (typeof objectUrl !== 'string' || !objectUrl) {
+      return false;
+    }
+    anchor = createAnchor();
+    anchor.href = objectUrl;
+    anchor.download = safeFilename;
+    if (anchor.style) {
+      anchor.style.display = 'none';
+    }
+    const appendAnchor =
+      env?.appendAnchor ??
+      (typeof document !== 'undefined' &&
+      document.body &&
+      typeof document.body.appendChild === 'function'
+        ? (node: DealFinderDownloadAnchorLike) => {
+            document.body.appendChild(node as unknown as Node);
+          }
+        : null);
+    if (appendAnchor) {
+      appendAnchor(anchor);
+    }
+    anchor.click();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (anchor) {
+      try {
+        anchor.parentNode?.removeChild(anchor);
+      } catch {
+        // Ignore DOM cleanup errors
+      }
+    }
+    if (objectUrl && revoke) {
+      try {
+        revoke(objectUrl);
+      } catch {
+        // Ignore URL cleanup errors
+      }
+    }
+  }
+}
+
+function safeCategorySlugForProduct(
+  product: Record<string, unknown>
+): CanonicalCategorySlug | null {
+  try {
+    const cat = getMasterProductCategorySlug(
+      product as unknown as MasterProduct
+    );
+    return isCanonicalCategorySlug(cat) ? cat : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeScoreProductForLeaderboard(
+  product: Record<string, unknown>
+): Omit<ScoredLeaderboardItem, 'rank'> | null {
+  try {
+    return scoreMasterProductForLeaderboard(
+      product as unknown as MasterProduct
+    );
+  } catch {
+    return null;
+  }
+}
+
+function safeResolveCurrency(
+  categorySlug: CanonicalCategorySlug,
+  metadata?: unknown
+): 'VND' | 'PCT' {
+  try {
+    return resolveListingPriceCurrency({
+      categorySlug,
+      metadata: isPlainRecord(metadata) ? metadata : undefined,
+    });
+  } catch {
+    return 'VND';
+  }
+}
+
+function sanitizeDisplayNamesRecord(
+  raw: unknown
+): CrossPlatformDealRadarItem['displayNames'] | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const vi = sanitizeInlineText(readSafeOwnProp(raw, 'vi'), 180, true);
+  const en = sanitizeInlineText(readSafeOwnProp(raw, 'en'), 180, true);
+  const cs = sanitizeInlineText(readSafeOwnProp(raw, 'cs'), 180, true);
+  if (!vi && !en && !cs) return undefined;
+  return {
+    vi: vi || en || cs,
+    en: en || vi || cs,
+    cs: cs || en || vi,
+  };
 }
 
 /** The criterion each persona leans on (see rankProductsForDealFinder). */
@@ -218,21 +566,23 @@ export function availableDealPersonas(
   const isServiceCategory =
     categoryFilter !== 'all' && isServiceCategorySlug(categoryFilter);
   const scored = new Set<string>();
-  if (Array.isArray(products)) {
-    for (const p of products) {
-      if (!p || typeof p !== 'object') continue;
-      const cat = getMasterProductCategorySlug(p);
-      if (isNonRetailDealEntity(cat, p.entity_type)) continue;
-      if (categoryFilter !== 'all' && cat !== categoryFilter) {
-        continue;
-      }
-      // A persona ranks, so it needs a score past the ranking threshold.
-      const { rankCriteria } = scoreMasterProductForLeaderboard(p);
-      for (const c of Object.values(PERSONA_LEAN)) {
-        if ((rankCriteria[c] ?? 0) > 0) scored.add(c);
-      }
+  forEachOwnArrayEntry(products, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const cat = safeCategorySlugForProduct(entry);
+    if (!cat) return;
+    const entityType = readSafeOwnProp(entry, 'entity_type');
+    if (isNonRetailDealEntity(cat, entityType)) return;
+    if (categoryFilter !== 'all' && cat !== categoryFilter) {
+      return;
     }
-  }
+    // A persona ranks, so it needs a score past the ranking threshold.
+    const scoredItem = safeScoreProductForLeaderboard(entry);
+    if (!scoredItem) return;
+    const { rankCriteria } = scoredItem;
+    for (const c of Object.values(PERSONA_LEAN)) {
+      if ((rankCriteria[c] ?? 0) > 0) scored.add(c);
+    }
+  });
   return [
     'default',
     ...(Object.keys(PERSONA_LEAN) as Exclude<PersonaKey, 'default'>[]).filter(
@@ -252,9 +602,34 @@ export function rankProductsForDealFinder(
     readonly searchQuery: string;
   }
 ) {
-  const { categoryFilter, persona, maxBudgetVnd, searchQuery } = options;
-  const safeBudget = sanitizeDealFinderBudgetVnd(maxBudgetVnd);
-  const q = sanitizeDealFinderSearchQuery(searchQuery);
+  if (!isPlainRecord(options)) {
+    return [];
+  }
+  const rawCategoryFilter = readSafeOwnProp(options, 'categoryFilter');
+  const categoryFilter: CanonicalCategorySlug | 'all' =
+    rawCategoryFilter === 'all'
+      ? 'all'
+      : isCanonicalCategorySlug(rawCategoryFilter)
+        ? rawCategoryFilter
+        : 'all';
+  if (rawCategoryFilter !== 'all' && isNonRetailDealEntity(rawCategoryFilter)) {
+    return [];
+  }
+  const rawPersona = readSafeOwnProp(options, 'persona');
+  const persona: PersonaKey =
+    rawPersona === 'default' ||
+    rawPersona === 'value_hunter' ||
+    rawPersona === 'photography' ||
+    rawPersona === 'gaming' ||
+    rawPersona === 'endurance'
+      ? rawPersona
+      : 'default';
+  const safeBudget = sanitizeDealFinderBudgetVnd(
+    readSafeOwnProp(options, 'maxBudgetVnd')
+  );
+  const q = sanitizeDealFinderSearchQuery(
+    readSafeOwnProp(options, 'searchQuery')
+  );
   const scored: Array<
     Omit<ScoredLeaderboardItem, 'rank'> & {
       currency: 'VND' | 'PCT';
@@ -264,40 +639,41 @@ export function rankProductsForDealFinder(
     }
   > = [];
 
-  if (
-    !Array.isArray(products) ||
-    (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter))
-  ) {
-    return [];
-  }
-
-  for (const p of products) {
-    if (!p || typeof p !== 'object') continue;
-    const cat = getMasterProductCategorySlug(p);
-    if (isNonRetailDealEntity(cat, p.entity_type)) continue;
-    if (categoryFilter !== 'all' && cat !== categoryFilter) continue;
-    const itemCurrency = resolveListingPriceCurrency({
-      categorySlug: cat,
-      metadata: p.metadata,
-    });
-    const rawMinP = parseStrictDecimalVnd(p.min_price);
+  forEachOwnArrayEntry(products, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const cat = safeCategorySlugForProduct(entry);
+    if (!cat) return;
+    const entityType = readSafeOwnProp(entry, 'entity_type');
+    if (isNonRetailDealEntity(cat, entityType)) return;
+    if (categoryFilter !== 'all' && cat !== categoryFilter) return;
+    const itemCurrency = safeResolveCurrency(
+      cat,
+      readSafeOwnProp(entry, 'metadata')
+    );
+    const rawMinP = parseSafeDecimalNumber(readSafeOwnProp(entry, 'min_price'));
     if (
       rawMinP == null ||
       rawMinP <= 0 ||
       rawMinP > MAX_VALID_VND_PRICE ||
       rawMinP > safeBudget
     ) {
-      continue;
+      return;
     }
     const minP = sanitizeCurrencyPriceValue(rawMinP, itemCurrency);
-    if (minP <= 0 || minP > MAX_VALID_VND_PRICE) continue;
-    const nameLower = typeof p.name === 'string' ? p.name.toLowerCase() : '';
-    const brandLower = typeof p.brand === 'string' ? p.brand.toLowerCase() : '';
+    if (!Number.isFinite(minP) || minP <= 0 || minP > MAX_VALID_VND_PRICE) {
+      return;
+    }
+    const safeMinP = normalizeZero(minP);
+    const rawName = readSafeOwnProp(entry, 'name');
+    const rawBrand = readSafeOwnProp(entry, 'brand');
+    const nameLower = sanitizeDealFinderSearchQuery(rawName);
+    const brandLower = sanitizeDealFinderSearchQuery(rawBrand);
     if (q && !nameLower.includes(q) && !brandLower.includes(q)) {
-      continue;
+      return;
     }
 
-    const item = scoreMasterProductForLeaderboard(p);
+    const item = safeScoreProductForLeaderboard(entry);
+    if (!item) return;
     const c = item.rankCriteria;
     // The default view shows the one rating (D3). A persona leans on one
     // criterion only where the product has a score past the ranking
@@ -316,33 +692,39 @@ export function rankProductsForDealFinder(
     } else if (persona === 'endurance') {
       personaScore5 = lean(c.battery, 0.6);
     }
+    personaScore5 = sanitizeDealFinderScore5(personaScore5);
 
-    const rawMaxP = parseStrictDecimalVnd(p.max_price);
+    const rawMaxP = parseSafeDecimalNumber(readSafeOwnProp(entry, 'max_price'));
     const sanitizedMaxP =
-      rawMaxP != null && rawMaxP <= MAX_VALID_VND_PRICE
+      rawMaxP != null && rawMaxP > 0 && rawMaxP <= MAX_VALID_VND_PRICE
         ? sanitizeCurrencyPriceValue(rawMaxP, itemCurrency)
         : 0;
-    const maxP = sanitizedMaxP >= minP ? sanitizedMaxP : minP;
-    const spreadSavingsVnd =
+    const maxP =
+      Number.isFinite(sanitizedMaxP) && sanitizedMaxP >= safeMinP
+        ? normalizeZero(sanitizedMaxP)
+        : safeMinP;
+    const spreadSavingsVnd = normalizeZero(
       itemCurrency === 'PCT'
-        ? Math.round((maxP - minP) * 100) / 100
-        : Math.max(0, maxP - minP);
+        ? Math.round((maxP - safeMinP) * 100) / 100
+        : Math.max(0, maxP - safeMinP)
+    );
     // Per star of the rating the card shows (D3).
     const ratingStars5 = displayedScore5(item.userScore5);
-    const costPerStarVnd =
+    const costPerStarVnd = normalizeZero(
       itemCurrency !== 'PCT' && ratingStars5 > 0
-        ? Math.round(minP / ratingStars5)
-        : 0;
+        ? Math.round(safeMinP / ratingStars5)
+        : 0
+    );
 
     scored.push({
       ...item,
       currency: itemCurrency,
-      minPrice: minP,
+      minPrice: safeMinP,
       personaScore5,
       spreadSavingsVnd,
       costPerStarVnd,
     });
-  }
+  });
 
   // The default view ranks by the rating as shown, the composite breaking
   // a tie (D3); a persona ranks by its own score.
@@ -368,33 +750,71 @@ export function formatDealPersonaScore(
   personaScore5: number,
   persona: PersonaKey
 ): string | null {
-  if (!(personaScore5 > 0)) return null;
-  return formatScoreFixed(personaScore5, persona === 'default' ? 1 : 2);
+  const safe = sanitizeDealFinderScore5(personaScore5);
+  if (!(safe > 0)) return null;
+  return formatScoreFixed(safe, persona === 'default' ? 1 : 2);
 }
 
 export function buildDealJsonItem(
   d: ReturnType<typeof rankProductsForDealFinder>[number],
   signal: RadarSignal | null | undefined
 ) {
-  return {
-    rank: d.rank,
-    slug: d.slug,
-    name: d.name,
-    brand: d.brand,
-    category: d.categorySlug,
-    currency: d.currency,
-    dealRadar: radarExportFields(signal),
-    personaScore5: d.personaScore5,
-    userScore5: d.userScore5,
-    ratingScore5: d.userScore5 > 0 ? displayedScore5(d.userScore5) : null,
-    expertScore10: d.expertScore10,
-    minPrice: d.minPrice,
-    minPriceVnd: d.minPrice,
-    spreadSavingsVnd: d.spreadSavingsVnd,
-    costPerStarVnd: isServiceCategorySlug(d.categorySlug)
+  const safeUserScore5 = sanitizeDealFinderScore5(
+    readSafeOwnProp(d, 'userScore5')
+  );
+  const safePersonaScore5 = sanitizeDealFinderScore5(
+    readSafeOwnProp(d, 'personaScore5')
+  );
+  const rawCategory = readSafeOwnProp(d, 'categorySlug');
+  const categorySlug = isCanonicalCategorySlug(rawCategory)
+    ? rawCategory
+    : 'smartphones';
+  const currency =
+    sanitizeDealFinderCurrency(readSafeOwnProp(d, 'currency')) ??
+    safeResolveCurrency(categorySlug);
+  const safeMinPrice =
+    sanitizeDealRadarPriceVnd(readSafeOwnProp(d, 'minPrice'), currency) ?? 0;
+  const rawSpread = parseSafeDecimalNumber(
+    readSafeOwnProp(d, 'spreadSavingsVnd')
+  );
+  const safeSpread =
+    rawSpread != null && rawSpread > 0 && rawSpread <= MAX_VALID_VND_PRICE
+      ? normalizeZero(rawSpread)
+      : 0;
+  const safeCostPerStar = sanitizeDealFinderCount(
+    readSafeOwnProp(d, 'costPerStarVnd'),
+    MAX_VALID_VND_PRICE
+  );
+  const rawExpert = readSafeOwnProp(d, 'expertScore10');
+  const safeExpert =
+    rawExpert === null || rawExpert === undefined
       ? null
-      : d.costPerStarVnd,
-    href: d.productHref,
+      : sanitizeDealFinderExpertScore(rawExpert);
+  const safeHref =
+    sanitizeDealFinderPath(readSafeOwnProp(d, 'productHref')) ?? '';
+  const safeSlug =
+    sanitizeDealFinderSlug(readSafeOwnProp(d, 'slug')) ??
+    sanitizeInlineText(readSafeOwnProp(d, 'slug'), MAX_DEAL_SLUG_LEN, false);
+
+  return {
+    rank: sanitizeDealFinderCount(readSafeOwnProp(d, 'rank')),
+    slug: safeSlug,
+    name: sanitizeInlineText(readSafeOwnProp(d, 'name'), 200, true),
+    brand: sanitizeInlineText(readSafeOwnProp(d, 'brand'), 120, true),
+    category: categorySlug,
+    currency,
+    dealRadar: radarExportFields(signal),
+    personaScore5: safePersonaScore5,
+    userScore5: safeUserScore5,
+    ratingScore5: safeUserScore5 > 0 ? displayedScore5(safeUserScore5) : null,
+    expertScore10: safeExpert,
+    minPrice: safeMinPrice,
+    minPriceVnd: safeMinPrice,
+    spreadSavingsVnd: safeSpread,
+    costPerStarVnd: isServiceCategorySlug(categorySlug)
+      ? null
+      : safeCostPerStar,
+    href: safeHref,
   };
 }
 
@@ -404,61 +824,349 @@ export function buildDealCsvRow(
   origin: string,
   signal: RadarSignal | null | undefined
 ): Array<string | number> {
-  const expertStars5 = expertScore10ToStars5(d.expertScore10);
+  const safeUserScore5 = sanitizeDealFinderScore5(
+    readSafeOwnProp(d, 'userScore5')
+  );
+  const safePersonaScore5 = sanitizeDealFinderScore5(
+    readSafeOwnProp(d, 'personaScore5')
+  );
+  const safeExpertScore = sanitizeDealFinderExpertScore(
+    readSafeOwnProp(d, 'expertScore10')
+  );
+  const expertStars5 = expertScore10ToStars5(safeExpertScore);
+  const rawCategory = readSafeOwnProp(d, 'categorySlug');
+  const categorySlug = isCanonicalCategorySlug(rawCategory)
+    ? rawCategory
+    : 'smartphones';
+  const currency =
+    sanitizeDealFinderCurrency(readSafeOwnProp(d, 'currency')) ??
+    safeResolveCurrency(categorySlug);
+  const safeMinPrice =
+    sanitizeDealRadarPriceVnd(readSafeOwnProp(d, 'minPrice'), currency) ?? 0;
+  const rawSpread = parseSafeDecimalNumber(
+    readSafeOwnProp(d, 'spreadSavingsVnd')
+  );
+  const safeSpread =
+    rawSpread != null && rawSpread > 0 && rawSpread <= MAX_VALID_VND_PRICE
+      ? normalizeZero(rawSpread)
+      : 0;
+  const safeCostPerStar = sanitizeDealFinderCount(
+    readSafeOwnProp(d, 'costPerStarVnd'),
+    MAX_VALID_VND_PRICE
+  );
+  const safeOrigin =
+    sanitizeDealFinderExternalUrl(origin)?.replace(/\/+$/, '') ?? '';
+  const safeHref =
+    sanitizeDealFinderPath(readSafeOwnProp(d, 'productHref')) ?? '';
+  const fullUrl =
+    safeOrigin && safeHref ? `${safeOrigin}${safeHref}` : safeHref;
+
   return [
-    d.rank,
-    d.name,
-    d.brand,
-    d.categorySlug,
-    formatDealPersonaScore(d.personaScore5, persona) ?? '',
-    d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : '',
-    expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
-    d.minPrice,
-    d.spreadSavingsVnd,
-    d.costPerStarVnd > 0 && !isServiceCategorySlug(d.categorySlug)
-      ? d.costPerStarVnd
+    sanitizeDealFinderCount(readSafeOwnProp(d, 'rank')),
+    sanitizeDealFinderCsvText(readSafeOwnProp(d, 'name'), 200),
+    sanitizeDealFinderCsvText(readSafeOwnProp(d, 'brand'), 120),
+    categorySlug,
+    formatDealPersonaScore(safePersonaScore5, persona) ?? '',
+    safeUserScore5 > 0
+      ? formatScoreFixed(displayedScore5(safeUserScore5), 1)
       : '',
-    `${origin}${d.productHref}`,
+    expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
+    safeMinPrice,
+    safeSpread,
+    safeCostPerStar > 0 && !isServiceCategorySlug(categorySlug)
+      ? safeCostPerStar
+      : '',
+    fullUrl,
     ...radarCsvCells(signal),
   ];
+}
+
+export function sanitizeRadarDealItem(
+  entry: unknown,
+  categoryFilter: CanonicalCategorySlug | 'all' = 'all'
+): CrossPlatformDealRadarItem | null {
+  if (!isPlainRecord(entry)) return null;
+  const safeCategory = sanitizeDealFinderCategorySlug(
+    readSafeOwnProp(entry, 'categorySlug')
+  );
+  if (!safeCategory) return null;
+  if (categoryFilter !== 'all' && safeCategory !== categoryFilter) {
+    return null;
+  }
+  const itemCurrency =
+    sanitizeDealFinderCurrency(readSafeOwnProp(entry, 'currency')) ??
+    safeResolveCurrency(safeCategory);
+  const safeCurrent = sanitizeDealRadarPriceVnd(
+    readSafeOwnProp(entry, 'priceCurrent'),
+    itemCurrency
+  );
+  if (safeCurrent == null) return null;
+  const safeOriginal = resolveClaimedOriginalPriceVnd(
+    readSafeOwnProp(entry, 'priceOriginal'),
+    safeCurrent,
+    itemCurrency
+  );
+  const rawVerdict = readSafeOwnProp(entry, 'verdict');
+  const verdict = (
+    typeof rawVerdict === 'string' && VALID_RADAR_VERDICTS.has(rawVerdict)
+      ? rawVerdict
+      : 'best_market_deal'
+  ) as CrossPlatformDealRadarItem['verdict'];
+  const productSlug =
+    sanitizeDealFinderSlug(readSafeOwnProp(entry, 'productSlug')) ??
+    sanitizeInlineText(
+      readSafeOwnProp(entry, 'productSlug'),
+      MAX_DEAL_SLUG_LEN,
+      false
+    );
+  const rawId = readSafeOwnProp(entry, 'id');
+  const id =
+    sanitizeDealFinderSlug(rawId) ??
+    sanitizeInlineText(rawId, MAX_DEAL_SLUG_LEN, false) ??
+    productSlug;
+  const rawItemSlug = readSafeOwnProp(entry, 'itemSlug');
+  const itemSlug = sanitizeDealFinderSlug(rawItemSlug) ?? undefined;
+  const rawVariantKey = readSafeOwnProp(entry, 'variantKey');
+  const variantKey =
+    typeof rawVariantKey === 'string'
+      ? sanitizeInlineText(rawVariantKey, 120, false) || null
+      : rawVariantKey === null
+        ? null
+        : undefined;
+  const displayNames = sanitizeDisplayNamesRecord(
+    readSafeOwnProp(entry, 'displayNames')
+  );
+  const rawRisk = parseSafeDecimalNumber(
+    readSafeOwnProp(entry, 'merchantRiskScore')
+  );
+  const merchantRiskScore =
+    rawRisk != null && rawRisk >= 0 && rawRisk <= 100
+      ? normalizeZero(rawRisk)
+      : null;
+
+  const sanitized: CrossPlatformDealRadarItem = {
+    id: id || productSlug || 'deal',
+    verdict,
+    verdictBadgeVi: sanitizeInlineText(
+      readSafeOwnProp(entry, 'verdictBadgeVi'),
+      120,
+      true
+    ),
+    productSlug,
+    ...(itemSlug !== undefined ? { itemSlug } : {}),
+    ...(variantKey !== undefined ? { variantKey } : {}),
+    productName: sanitizeInlineText(
+      readSafeOwnProp(entry, 'productName'),
+      200,
+      true
+    ),
+    ...(displayNames !== undefined ? { displayNames } : {}),
+    brand: sanitizeInlineText(readSafeOwnProp(entry, 'brand'), 120, true),
+    categorySlug: safeCategory,
+    productHref:
+      sanitizeDealFinderPath(readSafeOwnProp(entry, 'productHref')) ?? '',
+    imageUrl:
+      sanitizeDealFinderExternalUrl(readSafeOwnProp(entry, 'imageUrl')) ??
+      sanitizeDealFinderPath(readSafeOwnProp(entry, 'imageUrl')) ??
+      null,
+    platform: sanitizeInlineText(readSafeOwnProp(entry, 'platform'), 64, true),
+    merchantId:
+      sanitizeDealFinderSlug(readSafeOwnProp(entry, 'merchantId')) ??
+      sanitizeInlineText(readSafeOwnProp(entry, 'merchantId'), 120, false),
+    merchantName: sanitizeInlineText(
+      readSafeOwnProp(entry, 'merchantName'),
+      160,
+      true
+    ),
+    isOfficialMall: readSafeOwnProp(entry, 'isOfficialMall') === true,
+    merchantRiskScore,
+    offerUrl:
+      sanitizeDealFinderExternalUrl(readSafeOwnProp(entry, 'offerUrl')) ?? '',
+    currency: itemCurrency,
+    priceCurrent: safeCurrent,
+    priceOriginal: safeOriginal,
+    marketMedianPrice:
+      sanitizeDealRadarPriceVnd(
+        readSafeOwnProp(entry, 'marketMedianPrice'),
+        itemCurrency
+      ) ?? 0,
+    marketMinPrice:
+      sanitizeDealRadarPriceVnd(
+        readSafeOwnProp(entry, 'marketMinPrice'),
+        itemCurrency
+      ) ?? 0,
+    marketMaxPrice:
+      sanitizeDealRadarPriceVnd(
+        readSafeOwnProp(entry, 'marketMaxPrice'),
+        itemCurrency
+      ) ?? 0,
+    savingsVsMedianVnd:
+      sanitizeDealRadarPriceVnd(
+        readSafeOwnProp(entry, 'savingsVsMedianVnd'),
+        itemCurrency
+      ) ?? 0,
+    savingsVsMedianPct: sanitizeDealFinderPercent(
+      readSafeOwnProp(entry, 'savingsVsMedianPct')
+    ),
+    marketOfferCount: sanitizeDealFinderCount(
+      readSafeOwnProp(entry, 'marketOfferCount')
+    ),
+    claimedDiscountPct: sanitizeDealFinderPercent(
+      readSafeOwnProp(entry, 'claimedDiscountPct')
+    ),
+    fakeMarkupPct: sanitizeDealFinderPercent(
+      readSafeOwnProp(entry, 'fakeMarkupPct')
+    ),
+    jreviewsScore10: sanitizeDealFinderExpertScore(
+      readSafeOwnProp(entry, 'jreviewsScore10')
+    ),
+    explanationVi: sanitizeInlineText(
+      readSafeOwnProp(entry, 'explanationVi'),
+      320,
+      true
+    ),
+  };
+  return sanitized;
+}
+
+export function sanitizeRadarSpreadItem(
+  entry: unknown,
+  categoryFilter: CanonicalCategorySlug | 'all' = 'all'
+): CrossPlatformPriceSpreadItem | null {
+  if (!isPlainRecord(entry)) return null;
+  const safeCategory = sanitizeDealFinderCategorySlug(
+    readSafeOwnProp(entry, 'categorySlug')
+  );
+  if (!safeCategory) return null;
+  if (categoryFilter !== 'all' && safeCategory !== categoryFilter) {
+    return null;
+  }
+  const itemCurrency =
+    sanitizeDealFinderCurrency(readSafeOwnProp(entry, 'currency')) ??
+    safeResolveCurrency(safeCategory);
+  const safeMin = sanitizeDealRadarPriceVnd(
+    readSafeOwnProp(entry, 'minPrice'),
+    itemCurrency
+  );
+  const safeMax = sanitizeDealRadarPriceVnd(
+    readSafeOwnProp(entry, 'maxPrice'),
+    itemCurrency
+  );
+  const safeSpread = sanitizeDealRadarPriceVnd(
+    readSafeOwnProp(entry, 'spreadVnd'),
+    itemCurrency
+  );
+  if (
+    safeMin == null ||
+    safeMax == null ||
+    safeMax < safeMin ||
+    safeSpread == null
+  ) {
+    return null;
+  }
+  const productSlug =
+    sanitizeDealFinderSlug(readSafeOwnProp(entry, 'productSlug')) ??
+    sanitizeInlineText(
+      readSafeOwnProp(entry, 'productSlug'),
+      MAX_DEAL_SLUG_LEN,
+      false
+    );
+  const rawId = readSafeOwnProp(entry, 'id');
+  const id =
+    sanitizeDealFinderSlug(rawId) ??
+    sanitizeInlineText(rawId, MAX_DEAL_SLUG_LEN, false) ??
+    productSlug;
+  const rawItemSlug = readSafeOwnProp(entry, 'itemSlug');
+  const itemSlug = sanitizeDealFinderSlug(rawItemSlug) ?? undefined;
+  const rawVariantKey = readSafeOwnProp(entry, 'variantKey');
+  const variantKey =
+    typeof rawVariantKey === 'string'
+      ? sanitizeInlineText(rawVariantKey, 120, false) || null
+      : rawVariantKey === null
+        ? null
+        : undefined;
+  const displayNames = sanitizeDisplayNamesRecord(
+    readSafeOwnProp(entry, 'displayNames')
+  );
+
+  return {
+    id: id || productSlug || 'spread',
+    productSlug,
+    ...(itemSlug !== undefined ? { itemSlug } : {}),
+    ...(variantKey !== undefined ? { variantKey } : {}),
+    productName: sanitizeInlineText(
+      readSafeOwnProp(entry, 'productName'),
+      200,
+      true
+    ),
+    ...(displayNames !== undefined ? { displayNames } : {}),
+    brand: sanitizeInlineText(readSafeOwnProp(entry, 'brand'), 120, true),
+    categorySlug: safeCategory,
+    productHref:
+      sanitizeDealFinderPath(readSafeOwnProp(entry, 'productHref')) ?? '',
+    imageUrl:
+      sanitizeDealFinderExternalUrl(readSafeOwnProp(entry, 'imageUrl')) ??
+      sanitizeDealFinderPath(readSafeOwnProp(entry, 'imageUrl')) ??
+      null,
+    currency: itemCurrency,
+    platformCount: sanitizeDealFinderCount(
+      readSafeOwnProp(entry, 'platformCount'),
+      100
+    ),
+    offerCount: sanitizeDealFinderCount(readSafeOwnProp(entry, 'offerCount')),
+    minPrice: safeMin,
+    maxPrice: safeMax,
+    medianPrice:
+      sanitizeDealRadarPriceVnd(
+        readSafeOwnProp(entry, 'medianPrice'),
+        itemCurrency
+      ) ?? 0,
+    spreadVnd: safeSpread,
+    spreadPct: sanitizeDealFinderPercent(readSafeOwnProp(entry, 'spreadPct')),
+    cheapestPlatform: sanitizeInlineText(
+      readSafeOwnProp(entry, 'cheapestPlatform'),
+      64,
+      true
+    ),
+    cheapestMerchantName: sanitizeInlineText(
+      readSafeOwnProp(entry, 'cheapestMerchantName'),
+      160,
+      true
+    ),
+    cheapestOfferUrl:
+      sanitizeDealFinderExternalUrl(
+        readSafeOwnProp(entry, 'cheapestOfferUrl')
+      ) ?? '',
+    priciestPlatform: sanitizeInlineText(
+      readSafeOwnProp(entry, 'priciestPlatform'),
+      64,
+      true
+    ),
+    priciestMerchantName: sanitizeInlineText(
+      readSafeOwnProp(entry, 'priciestMerchantName'),
+      160,
+      true
+    ),
+    explanationVi: sanitizeInlineText(
+      readSafeOwnProp(entry, 'explanationVi'),
+      320,
+      true
+    ),
+  };
 }
 
 export function filterValidRadarDeals(
   items: readonly CrossPlatformDealRadarItem[] | null | undefined,
   categoryFilter: CanonicalCategorySlug | 'all'
 ): CrossPlatformDealRadarItem[] {
-  if (
-    !Array.isArray(items) ||
-    (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter))
-  ) {
+  if (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter)) {
     return [];
   }
   const out: CrossPlatformDealRadarItem[] = [];
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    if (isNonRetailDealEntity(item.categorySlug)) continue;
-    if (categoryFilter !== 'all' && item.categorySlug !== categoryFilter) {
-      continue;
-    }
-    const itemCurrency =
-      item.currency ??
-      resolveListingPriceCurrency({ categorySlug: item.categorySlug });
-    const safeCurrent = sanitizeDealRadarPriceVnd(
-      item.priceCurrent,
-      itemCurrency
-    );
-    if (safeCurrent == null) continue;
-    out.push({
-      ...item,
-      currency: itemCurrency,
-      priceCurrent: safeCurrent,
-      priceOriginal: resolveClaimedOriginalPriceVnd(
-        item.priceOriginal,
-        safeCurrent,
-        itemCurrency
-      ),
-    });
-  }
+  forEachOwnArrayEntry(items, MAX_RADAR_ITEMS_SCAN, (entry) => {
+    const sanitized = sanitizeRadarDealItem(entry, categoryFilter);
+    if (sanitized) out.push(sanitized);
+  });
   return out;
 }
 
@@ -466,41 +1174,52 @@ export function filterValidRadarSpreads(
   items: readonly CrossPlatformPriceSpreadItem[] | null | undefined,
   categoryFilter: CanonicalCategorySlug | 'all'
 ): CrossPlatformPriceSpreadItem[] {
-  if (
-    !Array.isArray(items) ||
-    (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter))
-  ) {
+  if (categoryFilter !== 'all' && isNonRetailDealEntity(categoryFilter)) {
     return [];
   }
   const out: CrossPlatformPriceSpreadItem[] = [];
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    if (isNonRetailDealEntity(item.categorySlug)) continue;
-    if (categoryFilter !== 'all' && item.categorySlug !== categoryFilter) {
-      continue;
-    }
-    const itemCurrency =
-      item.currency ??
-      resolveListingPriceCurrency({ categorySlug: item.categorySlug });
-    const safeMin = sanitizeDealRadarPriceVnd(item.minPrice, itemCurrency);
-    const safeMax = sanitizeDealRadarPriceVnd(item.maxPrice, itemCurrency);
-    const safeSpread = sanitizeDealRadarPriceVnd(item.spreadVnd, itemCurrency);
-    if (
-      safeMin == null ||
-      safeMax == null ||
-      safeMax < safeMin ||
-      safeSpread == null
-    ) {
-      continue;
-    }
-    out.push({
-      ...item,
-      minPrice: safeMin,
-      maxPrice: safeMax,
-      spreadVnd: safeSpread,
-    });
-  }
+  forEachOwnArrayEntry(items, MAX_RADAR_ITEMS_SCAN, (entry) => {
+    const sanitized = sanitizeRadarSpreadItem(entry, categoryFilter);
+    if (sanitized) out.push(sanitized);
+  });
   return out;
+}
+
+export interface SafeDealRadarPayload {
+  readonly totalClustersAnalyzed: number;
+  readonly totalOffersAnalyzed: number;
+  readonly genuineDeals: readonly CrossPlatformDealRadarItem[];
+  readonly fakeSaleTraps: readonly CrossPlatformDealRadarItem[];
+  readonly priceSpreadLeaders: readonly CrossPlatformPriceSpreadItem[];
+}
+
+export function sanitizeDealRadarPayload(
+  dealRadar: unknown
+): SafeDealRadarPayload | null {
+  if (!isPlainRecord(dealRadar)) return null;
+  return {
+    totalClustersAnalyzed: sanitizeDealFinderCount(
+      readSafeOwnProp(dealRadar, 'totalClustersAnalyzed')
+    ),
+    totalOffersAnalyzed: sanitizeDealFinderCount(
+      readSafeOwnProp(dealRadar, 'totalOffersAnalyzed')
+    ),
+    genuineDeals: filterValidRadarDeals(
+      readSafeOwnProp(dealRadar, 'genuineDeals') as
+        readonly CrossPlatformDealRadarItem[] | undefined,
+      'all'
+    ),
+    fakeSaleTraps: filterValidRadarDeals(
+      readSafeOwnProp(dealRadar, 'fakeSaleTraps') as
+        readonly CrossPlatformDealRadarItem[] | undefined,
+      'all'
+    ),
+    priceSpreadLeaders: filterValidRadarSpreads(
+      readSafeOwnProp(dealRadar, 'priceSpreadLeaders') as
+        readonly CrossPlatformPriceSpreadItem[] | undefined,
+      'all'
+    ),
+  };
 }
 
 type RadarMarkdownTranslateKey =
@@ -537,14 +1256,12 @@ export function buildDealRadarMarkdown(params: {
     fakeSaleTraps,
     priceSpreadLeaders,
   } = params;
-  const safeClusters = Math.max(
-    0,
-    Math.round(parseStrictDecimalVnd(totalClustersAnalyzed) ?? 0)
-  );
-  const safeOffers = Math.max(
-    0,
-    Math.round(parseStrictDecimalVnd(totalOffersAnalyzed) ?? 0)
-  );
+  const safeClusters = sanitizeDealFinderCount(totalClustersAnalyzed);
+  const safeOffers = sanitizeDealFinderCount(totalOffersAnalyzed);
+  const safeGenuine = filterValidRadarDeals(genuineDeals, 'all');
+  const safeTraps = filterValidRadarDeals(fakeSaleTraps, 'all');
+  const safeSpreads = filterValidRadarSpreads(priceSpreadLeaders, 'all');
+
   const lines = [
     t('radarMdHeader'),
     t('radarMdMeta', {
@@ -556,10 +1273,8 @@ export function buildDealRadarMarkdown(params: {
     t('radarMdGenuineTitle'),
     t('radarMdGenuineTableHead'),
     '| --- | --- | --- | --- | --- | --- |',
-    ...genuineDeals.map((g) => {
-      const gCur =
-        g.currency ??
-        resolveListingPriceCurrency({ categorySlug: g.categorySlug });
+    ...safeGenuine.map((g) => {
+      const gCur = g.currency ?? safeResolveCurrency(g.categorySlug);
       const fmtG = (val: number | null, includeUnit = true) =>
         val == null
           ? '-'
@@ -579,10 +1294,8 @@ export function buildDealRadarMarkdown(params: {
     t('radarMdFakeTitle'),
     t('radarMdFakeTableHead'),
     '| --- | --- | --- | --- | --- | --- |',
-    ...fakeSaleTraps.map((trap) => {
-      const tCur =
-        trap.currency ??
-        resolveListingPriceCurrency({ categorySlug: trap.categorySlug });
+    ...safeTraps.map((trap) => {
+      const tCur = trap.currency ?? safeResolveCurrency(trap.categorySlug);
       const fmtT = (val: number | null) =>
         val == null
           ? '-'
@@ -608,10 +1321,8 @@ export function buildDealRadarMarkdown(params: {
     t('radarMdSpreadTitle'),
     t('radarMdSpreadTableHead'),
     '| --- | --- | --- | --- | --- | --- |',
-    ...priceSpreadLeaders.map((s) => {
-      const sCur =
-        s.currency ??
-        resolveListingPriceCurrency({ categorySlug: s.categorySlug });
+    ...safeSpreads.map((s) => {
+      const sCur = s.currency ?? safeResolveCurrency(s.categorySlug);
       const fmtS = (val: number | null, includeUnit = true) =>
         val == null
           ? '-'
@@ -637,12 +1348,13 @@ export function buildDealRadarCsvRows(
   priceSpreadLeaders: readonly CrossPlatformPriceSpreadItem[],
   locale?: string
 ): Array<Array<string | number>> {
-  const allItems = [...genuineDeals, ...fakeSaleTraps];
+  const safeGenuine = filterValidRadarDeals(genuineDeals, 'all');
+  const safeTraps = filterValidRadarDeals(fakeSaleTraps, 'all');
+  const safeSpreads = filterValidRadarSpreads(priceSpreadLeaders, 'all');
+  const allItems = [...safeGenuine, ...safeTraps];
   return [
     ...allItems.map((it) => {
-      const itCur =
-        it.currency ??
-        resolveListingPriceCurrency({ categorySlug: it.categorySlug });
+      const itCur = it.currency ?? safeResolveCurrency(it.categorySlug);
       const safeCurrent = sanitizeDealRadarPriceVnd(it.priceCurrent, itCur);
       const safeOriginal = resolveClaimedOriginalPriceVnd(
         it.priceOriginal,
@@ -653,11 +1365,11 @@ export function buildDealRadarCsvRows(
       const expertStars5 = expertScore10ToStars5(it.jreviewsScore10);
       return [
         it.verdict,
-        localizedDealProductName(it, locale),
-        it.brand,
+        sanitizeDealFinderCsvText(localizedDealProductName(it, locale), 200),
+        sanitizeDealFinderCsvText(it.brand, 120),
         it.categorySlug,
-        it.platform,
-        it.merchantName,
+        sanitizeDealFinderCsvText(it.platform, 64),
+        sanitizeDealFinderCsvText(it.merchantName, 160),
         it.isOfficialMall ? 'Mall' : 'Standard',
         safeCurrent ?? '',
         safeOriginal ?? '',
@@ -667,20 +1379,21 @@ export function buildDealRadarCsvRows(
         expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
       ];
     }),
-    ...priceSpreadLeaders.map((sp) => {
-      const spCur =
-        sp.currency ??
-        resolveListingPriceCurrency({ categorySlug: sp.categorySlug });
+    ...safeSpreads.map((sp) => {
+      const spCur = sp.currency ?? safeResolveCurrency(sp.categorySlug);
       const safeMin = sanitizeDealRadarPriceVnd(sp.minPrice, spCur);
       const safeMax = sanitizeDealRadarPriceVnd(sp.maxPrice, spCur);
       const safeMedian = sanitizeDealRadarPriceVnd(sp.medianPrice, spCur);
       return [
         'price_spread_leader',
-        localizedDealProductName(sp, locale),
-        sp.brand,
+        sanitizeDealFinderCsvText(localizedDealProductName(sp, locale), 200),
+        sanitizeDealFinderCsvText(sp.brand, 120),
         sp.categorySlug,
-        `${sp.cheapestPlatform} vs ${sp.priciestPlatform}`,
-        sp.cheapestMerchantName,
+        sanitizeDealFinderCsvText(
+          `${sp.cheapestPlatform} vs ${sp.priciestPlatform}`,
+          140
+        ),
+        sanitizeDealFinderCsvText(sp.cheapestMerchantName, 160),
         'Verified',
         safeMin ?? '',
         safeMax ?? '',
@@ -733,11 +1446,20 @@ export function buildDealsMarkdown(params: {
       : fmtLocale === 'cs'
         ? 'Experti'
         : 'Expert';
-  const safeUrl = String(url ?? '')
-    .replace(/[\r\n\p{Cc}]+/gu, '')
-    .trim();
+  const safeUrl =
+    sanitizeDealFinderExternalUrl(url) ?? sanitizeDealFinderPath(url) ?? '';
+  const safeRanked: Array<
+    ReturnType<typeof rankProductsForDealFinder>[number]
+  > = [];
+  forEachOwnArrayEntry(rankedDeals, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+    if (isPlainRecord(entry)) {
+      safeRanked.push(
+        entry as unknown as ReturnType<typeof rankProductsForDealFinder>[number]
+      );
+    }
+  });
   const lines = [
-    t('dealsMdHeader', { count: rankedDeals.length }),
+    t('dealsMdHeader', { count: safeRanked.length }),
     t('dealsMdBudgetLine', {
       budget: formatNumber(safeBudget, locale),
       persona: sanitizeDealFinderMarkdownCell(personaLabel),
@@ -746,22 +1468,57 @@ export function buildDealsMarkdown(params: {
     '',
     t('dealsMdTableHead'),
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
-    ...rankedDeals.slice(0, 20).map((d) => {
-      const personaStr = formatDealPersonaScore(d.personaScore5, persona);
-      const dPriceStr = hasListingUnitSuffix(d.currency, d.categorySlug)
-        ? formatListingPrice(d.minPrice, d.currency, locale, {
-            categorySlug: d.categorySlug,
+    ...safeRanked.slice(0, 20).map((d) => {
+      const dPersonaScore5 = sanitizeDealFinderScore5(
+        readSafeOwnProp(d, 'personaScore5')
+      );
+      const dUserScore5 = sanitizeDealFinderScore5(
+        readSafeOwnProp(d, 'userScore5')
+      );
+      const dExpertScore = sanitizeDealFinderExpertScore(
+        readSafeOwnProp(d, 'expertScore10')
+      );
+      const rawCat = readSafeOwnProp(d, 'categorySlug');
+      const dCat: CanonicalCategorySlug = isCanonicalCategorySlug(rawCat)
+        ? rawCat
+        : 'smartphones';
+      const dCurrency =
+        sanitizeDealFinderCurrency(readSafeOwnProp(d, 'currency')) ??
+        safeResolveCurrency(dCat);
+      const dMinPrice =
+        sanitizeDealRadarPriceVnd(readSafeOwnProp(d, 'minPrice'), dCurrency) ??
+        0;
+      const rawSpread = parseSafeDecimalNumber(
+        readSafeOwnProp(d, 'spreadSavingsVnd')
+      );
+      const dSpread =
+        rawSpread != null && rawSpread > 0 && rawSpread <= MAX_VALID_VND_PRICE
+          ? normalizeZero(rawSpread)
+          : 0;
+      const dRank = sanitizeDealFinderCount(readSafeOwnProp(d, 'rank'));
+      const dSlug =
+        sanitizeDealFinderSlug(readSafeOwnProp(d, 'slug')) ??
+        sanitizeInlineText(
+          readSafeOwnProp(d, 'slug'),
+          MAX_DEAL_SLUG_LEN,
+          false
+        );
+      const personaStr = formatDealPersonaScore(dPersonaScore5, persona);
+      const dPriceStr = hasListingUnitSuffix(dCurrency, dCat)
+        ? formatListingPrice(dMinPrice, dCurrency, locale, {
+            categorySlug: dCat,
           })
-        : `${formatNumber(d.minPrice, locale)} ₫`;
+        : `${formatNumber(dMinPrice, locale)} ₫`;
       const dSpreadStr =
-        d.spreadSavingsVnd > 0
-          ? d.currency === 'PCT'
-            ? `-${formatListingPrice(d.spreadSavingsVnd, d.currency, locale, {
+        dSpread > 0
+          ? dCurrency === 'PCT'
+            ? `-${formatListingPrice(dSpread, dCurrency, locale, {
                 includeUnitSuffix: false,
               })}`
-            : `-${formatNumber(d.spreadSavingsVnd, locale)} ₫`
+            : `-${formatNumber(dSpread, locale)} ₫`
           : t('samePrice');
-      return `| #${d.rank} | ${sanitizeDealFinderMarkdownCell(d.name)} | ${sanitizeDealFinderMarkdownCell(d.brand)} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${d.userScore5 > 0 ? formatScoreFixed(displayedScore5(d.userScore5), 1) : t('noScore')} (${formatExpertStarsText(d.expertScore10, locale) != null ? `${expertPrefix} ${formatExpertStarsText(d.expertScore10, locale)}` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, d.slug), locale)} |`;
+      const expertText = formatExpertStarsText(dExpertScore, locale);
+      return `| #${dRank} | ${sanitizeDealFinderMarkdownCell(readSafeOwnProp(d, 'name'))} | ${sanitizeDealFinderMarkdownCell(readSafeOwnProp(d, 'brand'))} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${dUserScore5 > 0 ? formatScoreFixed(displayedScore5(dUserScore5), 1) : t('noScore')} (${expertText != null ? `${expertPrefix} ${expertText}` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, dSlug), locale)} |`;
     }),
   ];
   return lines.join('\n');
@@ -777,7 +1534,12 @@ function FiltersFromUrl({
   readonly onSearchChange: (searchStr: string) => void;
 }) {
   const searchParams = useSearchParams();
-  const searchStr = searchParams.toString();
+  let searchStr = '';
+  try {
+    searchStr = searchParams ? searchParams.toString() : '';
+  } catch {
+    searchStr = '';
+  }
 
   useEffect(() => {
     onSearchChange(searchStr);
@@ -798,12 +1560,24 @@ export default function DealFinderWorkspace({
   const personaLabelId = useId();
   const campaignLabelId = useId();
   const resolvedInitialState = normalizeDealsUrlState({
-    cat: initialUrlState?.cat ?? initialCategory,
-    persona: initialUrlState?.persona ?? DEFAULT_DEALS_URL_STATE.persona,
-    saleMode: initialUrlState?.saleMode ?? DEFAULT_DEALS_URL_STATE.saleMode,
-    sort: initialUrlState?.sort ?? DEFAULT_DEALS_URL_STATE.sort,
-    q: initialUrlState?.q ?? DEFAULT_DEALS_URL_STATE.q,
-    page: initialUrlState?.page ?? DEFAULT_DEALS_URL_STATE.page,
+    cat:
+      (readSafeOwnProp(initialUrlState, 'cat') as
+        CanonicalCategorySlug | 'all' | undefined) ?? initialCategory,
+    persona:
+      (readSafeOwnProp(initialUrlState, 'persona') as PersonaKey | undefined) ??
+      DEFAULT_DEALS_URL_STATE.persona,
+    saleMode:
+      (readSafeOwnProp(initialUrlState, 'saleMode') as
+        SeasonalSaleFilterMode | undefined) ?? DEFAULT_DEALS_URL_STATE.saleMode,
+    sort:
+      (readSafeOwnProp(initialUrlState, 'sort') as
+        DealsSortOption | undefined) ?? DEFAULT_DEALS_URL_STATE.sort,
+    q:
+      (readSafeOwnProp(initialUrlState, 'q') as string | undefined) ??
+      DEFAULT_DEALS_URL_STATE.q,
+    page:
+      (readSafeOwnProp(initialUrlState, 'page') as number | undefined) ??
+      DEFAULT_DEALS_URL_STATE.page,
   });
   const [categoryFilter, setCategoryFilter] = useState<
     CanonicalCategorySlug | 'all'
@@ -824,6 +1598,33 @@ export default function DealFinderWorkspace({
   const [page, setPage] = useState<number>(resolvedInitialState.page);
   const [copiedMarkdown, setCopiedMarkdown] = useState<boolean>(false);
   const [copiedRadarMd, setCopiedRadarMd] = useState<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const copiedMarkdownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const copiedRadarMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedMarkdownTimerRef.current !== null) {
+        clearTimeout(copiedMarkdownTimerRef.current);
+        copiedMarkdownTimerRef.current = null;
+      }
+      if (copiedRadarMdTimerRef.current !== null) {
+        clearTimeout(copiedRadarMdTimerRef.current);
+        copiedRadarMdTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const safeDealRadar = useMemo(
+    () => sanitizeDealRadarPayload(dealRadar),
+    [dealRadar]
+  );
   const radarIndex = useDealRadarIndex(dealRadar);
   // A persona whose criterion no product here has a score for is not
   // offered, and the ranking falls back to the default (DOS/Rate#1556).
@@ -868,20 +1669,24 @@ export default function DealFinderWorkspace({
   const handleUrlSearchChange = useCallback(
     (searchStr: string) => {
       if (typeof window !== 'undefined') {
-        const windowSearch = window.location.search;
-        const windowSearchNormalized = new URLSearchParams(
-          windowSearch
-        ).toString();
-        if (searchStr !== windowSearchNormalized) {
+        try {
+          const windowSearch = window.location.search;
+          const windowSearchNormalized = new URLSearchParams(
+            windowSearch
+          ).toString();
+          if (searchStr !== windowSearchNormalized) {
+            return;
+          }
+          if (
+            lastWrittenSearchRef.current !== null &&
+            windowSearch === lastWrittenSearchRef.current
+          ) {
+            return;
+          }
+          lastWrittenSearchRef.current = null;
+        } catch {
           return;
         }
-        if (
-          lastWrittenSearchRef.current !== null &&
-          windowSearch === lastWrittenSearchRef.current
-        ) {
-          return;
-        }
-        lastWrittenSearchRef.current = null;
       }
 
       const isInitial = !hasAppliedInitialUrlRef.current;
@@ -911,8 +1716,12 @@ export default function DealFinderWorkspace({
       }
       pendingUrlApplyKeyRef.current = null;
     }
-    if (syncDealsHistory(window.location, window.history, urlState)) {
-      lastWrittenSearchRef.current = window.location.search;
+    try {
+      if (syncDealsHistory(window.location, window.history, urlState)) {
+        lastWrittenSearchRef.current = window.location.search;
+      }
+    } catch {
+      // Ignore history/location errors in restricted environments
     }
   }, [urlStateKey, urlState]);
 
@@ -951,10 +1760,14 @@ export default function DealFinderWorkspace({
     const index = focusCardIndex.current;
     if (index === null) return;
     focusCardIndex.current = null;
-    document
-      .querySelectorAll<HTMLElement>('#rate-ranked-deals > div')
-      [index]?.querySelector<HTMLElement>('a[href]')
-      ?.focus();
+    try {
+      document
+        .querySelectorAll<HTMLElement>('#rate-ranked-deals > div')
+        [index]?.querySelector<HTMLElement>('a[href]')
+        ?.focus();
+    } catch {
+      // Ignore DOM focus errors
+    }
   }, [visibleCount, filterKey]);
 
   const categoryOptions = useMemo<
@@ -990,14 +1803,15 @@ export default function DealFinderWorkspace({
 
   const categoryProductCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    if (Array.isArray(products)) {
-      for (const p of products) {
-        if (!p || typeof p !== 'object') continue;
-        const slug = getMasterProductCategorySlug(p);
-        if (isNonRetailDealEntity(slug, p.entity_type)) continue;
-        counts.set(slug, (counts.get(slug) ?? 0) + 1);
+    forEachOwnArrayEntry(products, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+      if (!isPlainRecord(entry)) return;
+      const slug = safeCategorySlugForProduct(entry);
+      if (!slug) return;
+      if (isNonRetailDealEntity(slug, readSafeOwnProp(entry, 'entity_type'))) {
+        return;
       }
-    }
+      counts.set(slug, (counts.get(slug) ?? 0) + 1);
+    });
     return counts;
   }, [products]);
 
@@ -1033,44 +1847,53 @@ export default function DealFinderWorkspace({
     personaOptions.find((opt) => opt.key === persona)?.label ?? persona;
 
   const filteredGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
-    () => filterValidRadarDeals(dealRadar?.genuineDeals, categoryFilter),
-    [dealRadar, categoryFilter]
+    () => filterValidRadarDeals(safeDealRadar?.genuineDeals, categoryFilter),
+    [safeDealRadar, categoryFilter]
   );
 
   const filteredFakeSaleTraps = useMemo<CrossPlatformDealRadarItem[]>(
-    () => filterValidRadarDeals(dealRadar?.fakeSaleTraps, categoryFilter),
-    [dealRadar, categoryFilter]
+    () => filterValidRadarDeals(safeDealRadar?.fakeSaleTraps, categoryFilter),
+    [safeDealRadar, categoryFilter]
   );
 
   const filteredPriceSpreadLeaders = useMemo<CrossPlatformPriceSpreadItem[]>(
     () =>
-      filterValidRadarSpreads(dealRadar?.priceSpreadLeaders, categoryFilter),
-    [dealRadar, categoryFilter]
+      filterValidRadarSpreads(
+        safeDealRadar?.priceSpreadLeaders,
+        categoryFilter
+      ),
+    [safeDealRadar, categoryFilter]
   );
 
   const handleCopyRadarMarkdown = async () => {
-    if (typeof window === 'undefined' || !dealRadar) return;
-    try {
-      const md = buildDealRadarMarkdown({
-        t,
-        locale,
-        categoryLabel: selectedCategoryLabel,
-        totalClustersAnalyzed: dealRadar.totalClustersAnalyzed,
-        totalOffersAnalyzed: dealRadar.totalOffersAnalyzed,
-        genuineDeals: filteredGenuineDeals,
-        fakeSaleTraps: filteredFakeSaleTraps,
-        priceSpreadLeaders: filteredPriceSpreadLeaders,
-      });
-      await navigator.clipboard.writeText(md);
-      setCopiedRadarMd(true);
-      setTimeout(() => setCopiedRadarMd(false), 2200);
-    } catch {
-      // Ignore clipboard errors
+    if (typeof window === 'undefined' || !safeDealRadar) return;
+    const md = buildDealRadarMarkdown({
+      t,
+      locale,
+      categoryLabel: selectedCategoryLabel,
+      totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
+      totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
+      genuineDeals: filteredGenuineDeals,
+      fakeSaleTraps: filteredFakeSaleTraps,
+      priceSpreadLeaders: filteredPriceSpreadLeaders,
+    });
+    const ok = await copyDealFinderTextWithClipboard(md);
+    if (!ok || !mountedRef.current) return;
+    if (copiedRadarMdTimerRef.current !== null) {
+      clearTimeout(copiedRadarMdTimerRef.current);
+      copiedRadarMdTimerRef.current = null;
     }
+    setCopiedRadarMd(true);
+    copiedRadarMdTimerRef.current = setTimeout(() => {
+      copiedRadarMdTimerRef.current = null;
+      if (mountedRef.current) {
+        setCopiedRadarMd(false);
+      }
+    }, 2200);
   };
 
   const handleDownloadRadarCsv = () => {
-    if (typeof window === 'undefined' || !dealRadar) return;
+    if (typeof window === 'undefined' || !safeDealRadar) return;
     const escapeCsv = escapeCsvCell;
     const headers = [
       'Verdict',
@@ -1097,37 +1920,33 @@ export default function DealFinderWorkspace({
       headers.map(escapeCsv).join(','),
       ...rows.map((r) => r.map(escapeCsv).join(',')),
     ].join('\n')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-deal-radar-${categoryFilter}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
+    triggerDealFinderDownload(
+      csvContent,
+      'text/csv;charset=utf-8;',
+      `rate-deal-radar-${safeCat}.csv`
+    );
   };
 
   const handleDownloadRadarJson = () => {
-    if (typeof window === 'undefined' || !dealRadar) return;
+    if (typeof window === 'undefined' || !safeDealRadar) return;
     const payload = {
       source:
         'Rate.vn cross-store price lows and fake-sale warnings (22 stores)',
       categoryFilter,
       exportedAt: new Date().toISOString(),
-      totalClustersAnalyzed: dealRadar.totalClustersAnalyzed,
-      totalOffersAnalyzed: dealRadar.totalOffersAnalyzed,
+      totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
+      totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
       genuineDeals: filteredGenuineDeals,
       fakeSaleTraps: filteredFakeSaleTraps,
       priceSpreadLeaders: filteredPriceSpreadLeaders,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-deal-radar-${categoryFilter}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
+    triggerDealFinderDownload(
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8;',
+      `rate-deal-radar-${safeCat}.json`
+    );
   };
 
   const baseRankedDeals = useMemo(
@@ -1200,23 +2019,35 @@ export default function DealFinderWorkspace({
 
   const handleCopyDealsMarkdown = async () => {
     if (typeof window === 'undefined' || rankedDeals.length === 0) return;
+    let currentHref = '';
     try {
-      const md = buildDealsMarkdown({
-        t,
-        locale,
-        persona,
-        personaLabel: selectedPersonaLabel,
-        maxBudgetVnd,
-        url: window.location.href,
-        rankedDeals,
-        radarIndex,
-      });
-      await navigator.clipboard.writeText(md);
-      setCopiedMarkdown(true);
-      setTimeout(() => setCopiedMarkdown(false), 2200);
+      currentHref = window.location.href;
     } catch {
-      // Ignore clipboard permission errors
+      currentHref = '';
     }
+    const md = buildDealsMarkdown({
+      t,
+      locale,
+      persona,
+      personaLabel: selectedPersonaLabel,
+      maxBudgetVnd,
+      url: currentHref,
+      rankedDeals,
+      radarIndex,
+    });
+    const ok = await copyDealFinderTextWithClipboard(md);
+    if (!ok || !mountedRef.current) return;
+    if (copiedMarkdownTimerRef.current !== null) {
+      clearTimeout(copiedMarkdownTimerRef.current);
+      copiedMarkdownTimerRef.current = null;
+    }
+    setCopiedMarkdown(true);
+    copiedMarkdownTimerRef.current = setTimeout(() => {
+      copiedMarkdownTimerRef.current = null;
+      if (mountedRef.current) {
+        setCopiedMarkdown(false);
+      }
+    }, 2200);
   };
 
   const handleDownloadDealsCsv = () => {
@@ -1236,11 +2067,17 @@ export default function DealFinderWorkspace({
       'URL',
       ...RADAR_CSV_HEADERS,
     ];
+    let currentOrigin = '';
+    try {
+      currentOrigin = window.location.origin;
+    } catch {
+      currentOrigin = '';
+    }
     const rows = rankedDeals.map((d) =>
       buildDealCsvRow(
         d,
         persona,
-        window.location.origin,
+        currentOrigin,
         getRadarSignal(radarIndex, d.slug)
       )
     );
@@ -1248,13 +2085,13 @@ export default function DealFinderWorkspace({
       headers.map(escapeCsv).join(','),
       ...rows.map((r) => r.map(escapeCsv).join(',')),
     ].join('\n')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-deals-${categoryFilter}-${persona}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
+    const safePersona = sanitizeDealFinderExportFilename(persona, 'default');
+    triggerDealFinderDownload(
+      csvContent,
+      'text/csv;charset=utf-8;',
+      `rate-deals-${safeCat}-${safePersona}.csv`
+    );
   };
 
   const handleDownloadDealsJson = () => {
@@ -1270,15 +2107,13 @@ export default function DealFinderWorkspace({
         buildDealJsonItem(d, getRadarSignal(radarIndex, d.slug))
       ),
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-deals-${categoryFilter}-${persona}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
+    const safePersona = sanitizeDealFinderExportFilename(persona, 'default');
+    triggerDealFinderDownload(
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8;',
+      `rate-deals-${safeCat}-${safePersona}.json`
+    );
   };
 
   return (
@@ -1487,7 +2322,7 @@ export default function DealFinderWorkspace({
       </Card>
 
       {/* Live Cross-Platform Deal & Fake-Sale Trap Radar */}
-      {dealRadar &&
+      {safeDealRadar &&
         (filteredGenuineDeals.length > 0 ||
           filteredFakeSaleTraps.length > 0 ||
           filteredPriceSpreadLeaders.length > 0) && (
@@ -1505,8 +2340,8 @@ export default function DealFinderWorkspace({
                 </Badge>
                 <span>
                   {t('radarScannedSummary', {
-                    offers: dealRadar.totalOffersAnalyzed,
-                    clusters: dealRadar.totalClustersAnalyzed,
+                    offers: safeDealRadar.totalOffersAnalyzed,
+                    clusters: safeDealRadar.totalClustersAnalyzed,
                   })}
                 </span>
               </h2>
