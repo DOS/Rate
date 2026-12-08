@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
@@ -53,6 +53,114 @@ interface ProductShareAuditButtonProps {
   readonly radarSignal?: RadarSignal;
 }
 
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const LONE_SURROGATE_TEST_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const CONTROL_CHAR_TEST_RE = /\p{Cc}/u;
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const DEFAULT_SHARE_AUDIT_URL = 'https://rate.vn';
+
+function sliceUtf16Safe(value: string, maxLength: number): string {
+  if (maxLength <= 0 || value.length === 0) return '';
+  if (value.length <= maxLength) return value;
+  const lastCode = value.charCodeAt(maxLength - 1);
+  return lastCode >= 0xd800 && lastCode <= 0xdbff
+    ? value.slice(0, maxLength - 1)
+    : value.slice(0, maxLength);
+}
+
+function readSafeOwnProp(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object') return undefined;
+  try {
+    if (Array.isArray(obj)) return undefined;
+    const proto = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) return undefined;
+    return Object.hasOwn(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function toSafeFiniteNonNeg(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    if (
+      LONE_SURROGATE_TEST_RE.test(value) ||
+      CONTROL_CHAR_TEST_RE.test(value)
+    ) {
+      return null;
+    }
+    const trimmed = value.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 32 ||
+      RADIX_PREFIX_RE.test(trimmed) ||
+      !STRICT_DECIMAL_RE.test(trimmed)
+    ) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return Object.is(parsed, -0) ? 0 : parsed;
+  }
+  return null;
+}
+
+export function sanitizeShareAuditUrl(
+  rawUrl: unknown,
+  fallback = DEFAULT_SHARE_AUDIT_URL
+): string {
+  const safeFallback =
+    typeof fallback === 'string' && fallback
+      ? fallback
+      : DEFAULT_SHARE_AUDIT_URL;
+  if (
+    typeof rawUrl !== 'string' ||
+    LONE_SURROGATE_TEST_RE.test(rawUrl) ||
+    /[\s\p{Cc}\\]/u.test(rawUrl)
+  ) {
+    return safeFallback;
+  }
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 2048 ||
+    trimmed.startsWith('//') ||
+    /(?:^|\/)\.\.(?:\/|$|[?#])/i.test(trimmed) ||
+    /%2e%2e|%5c/i.test(trimmed)
+  ) {
+    return safeFallback;
+  }
+  try {
+    const isAbsolute = /^https?:\/\//i.test(trimmed);
+    if (!isAbsolute && !trimmed.startsWith('/')) {
+      return safeFallback;
+    }
+    const parsed = isAbsolute
+      ? new URL(trimmed)
+      : new URL(trimmed, DEFAULT_SHARE_AUDIT_URL);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return safeFallback;
+    }
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return safeFallback;
+    }
+    return isAbsolute
+      ? parsed.href
+      : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return safeFallback;
+  }
+}
+
 const PRODUCT_DETAIL_PATH_SLUG_RE = new RegExp(
   `^\\/(?:(?:vi|en|cs)\\/)?(?:${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([^/?#]+)\\/?$`,
   'i'
@@ -64,18 +172,33 @@ export function resolveShareAuditOgDownloadUrl(input: {
   readonly search?: string | null;
   readonly locale?: string | null;
 }): string | null {
+  const rawSlug = readSafeOwnProp(input, 'slug');
+  const rawPathname = readSafeOwnProp(input, 'pathname');
+  const rawSearch = readSafeOwnProp(input, 'search');
+  const rawLocale = readSafeOwnProp(input, 'locale');
+
   const explicitSlug =
-    typeof input.slug === 'string'
-      ? input.slug.replace(/\p{Cc}+/gu, '').trim()
+    typeof rawSlug === 'string'
+      ? rawSlug
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim()
       : '';
   let resolvedSlug = isValidOgSlug(explicitSlug, 120) ? explicitSlug : '';
   let resolvedVariant: string | null = null;
 
-  if (!resolvedSlug && typeof input.pathname === 'string') {
-    const match = input.pathname.trim().match(PRODUCT_DETAIL_PATH_SLUG_RE);
+  if (!resolvedSlug && typeof rawPathname === 'string') {
+    const cleanPathname = rawPathname
+      .replace(LONE_SURROGATE_RE, '')
+      .replace(CONTROL_CHARS_RE, '')
+      .trim();
+    const match = cleanPathname.match(PRODUCT_DETAIL_PATH_SLUG_RE);
     if (match?.[1]) {
       try {
-        const decoded = decodeURIComponent(match[1]).trim();
+        const decoded = decodeURIComponent(match[1])
+          .replace(LONE_SURROGATE_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
+          .trim();
         if (isValidOgSlug(decoded, 120)) {
           resolvedSlug = decoded;
         }
@@ -83,8 +206,11 @@ export function resolveShareAuditOgDownloadUrl(input: {
         // Ignore malformed percent-encoding in pathname.
       }
     }
-    if (resolvedSlug && typeof input.search === 'string' && input.search) {
-      const rawVar = new URLSearchParams(input.search).get('v');
+    if (resolvedSlug && typeof rawSearch === 'string' && rawSearch) {
+      const cleanSearch = rawSearch
+        .replace(LONE_SURROGATE_RE, '')
+        .replace(CONTROL_CHARS_RE, '');
+      const rawVar = new URLSearchParams(cleanSearch).get('v');
       const cleanVar =
         typeof rawVar === 'string' ? rawVar.trim().toLowerCase() : '';
       if (isValidOgVariantKey(cleanVar)) {
@@ -98,7 +224,7 @@ export function resolveShareAuditOgDownloadUrl(input: {
     type: 'product',
     slug: resolvedSlug,
     variant: resolvedVariant,
-    locale: input.locale,
+    locale: typeof rawLocale === 'string' ? rawLocale : null,
     format: 'social',
     download: true,
   });
@@ -110,9 +236,15 @@ export function sanitizeShareAuditText(
   locale?: string | null
 ): string {
   if (typeof value !== 'string') return '';
-  return collapseWhitespace(value.replace(/\p{Cc}+/gu, ' '), locale)
-    .trim()
-    .slice(0, maxLength);
+  const safeMax =
+    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
+      ? Math.floor(maxLength)
+      : 200;
+  const cleaned = collapseWhitespace(
+    value.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHARS_RE, ' '),
+    locale
+  ).trim();
+  return sliceUtf16Safe(cleaned, safeMax);
 }
 
 // Markdown code spans cannot escape a backtick, so one in the text would end
@@ -160,68 +292,68 @@ export function buildShareAuditMarkdown(params: {
     values?: Record<string, string | number>
   ) => string;
 }): string {
+  const rawLocale = readSafeOwnProp(params, 'locale');
   const locale =
-    typeof params.locale === 'string' && params.locale.trim()
-      ? params.locale
-      : 'vi';
+    typeof rawLocale === 'string' && rawLocale.trim() ? rawLocale : 'vi';
+  const rawName = readSafeOwnProp(params, 'name');
+  const rawBrand = readSafeOwnProp(params, 'brand');
+  const rawModelKey = readSafeOwnProp(params, 'modelKey');
+  const rawKeySpecLine = readSafeOwnProp(params, 'keySpecLine');
+  const rawCurrency = readSafeOwnProp(params, 'currency');
+  const rawCategorySlug = readSafeOwnProp(params, 'categorySlug');
+  const rawRadarSignal = readSafeOwnProp(params, 'radarSignal') as
+    RadarSignal | null | undefined;
+  const rawUrl = readSafeOwnProp(params, 'url');
+  const t = readSafeOwnProp(params, 't') as typeof params.t;
+  if (typeof t !== 'function') return '';
+
   const {
     safeUserScore5,
     safeExpertScore10,
     safeAuthenticReviews,
     safeMinPriceVnd,
     safeOfferCount,
-  } = normalizeShareAuditFields({
-    modelKey: params.modelKey,
-    userScore5: params.userScore5,
-    expertScore10: params.expertScore10,
-    authenticReviews: params.authenticReviews,
-    minPriceVnd: params.minPriceVnd,
-    currency: params.currency,
-    offerCount: params.offerCount,
-  });
-  const safeName = sanitizeShareAuditText(params.name, 160, locale);
-  const safeBrand = sanitizeShareAuditText(params.brand, 80, locale);
-  const safeKeySpecLine = params.keySpecLine
-    ? sanitizeShareAuditText(params.keySpecLine, 240, locale)
+  } = normalizeShareAuditFields(params);
+  const safeName = sanitizeShareAuditText(rawName, 160, locale);
+  const safeBrand = sanitizeShareAuditText(rawBrand, 80, locale);
+  const safeKeySpecLine = rawKeySpecLine
+    ? sanitizeShareAuditText(rawKeySpecLine, 240, locale)
     : '';
-  const hasCustomUnit = hasListingUnitSuffix(
-    params.currency,
-    params.categorySlug
-  );
+  const safeCurrency = typeof rawCurrency === 'string' ? rawCurrency : null;
+  const safeCategorySlug =
+    typeof rawCategorySlug === 'string' ? rawCategorySlug : null;
+  const safeUrl = sanitizeShareAuditUrl(rawUrl);
+  const hasCustomUnit = hasListingUnitSuffix(safeCurrency, safeCategorySlug);
   const priceStr =
     safeMinPriceVnd > 0
       ? hasCustomUnit
-        ? params.t('shareAuditPriceSourcesCurrency', {
-            price: formatListingPrice(
-              safeMinPriceVnd,
-              params.currency,
-              locale,
-              { categorySlug: params.categorySlug }
-            ),
+        ? t('shareAuditPriceSourcesCurrency', {
+            price: formatListingPrice(safeMinPriceVnd, safeCurrency, locale, {
+              categorySlug: safeCategorySlug,
+            }),
             count: safeOfferCount,
           })
-        : params.t('shareAuditPriceSources', {
+        : t('shareAuditPriceSources', {
             price: formatNumber(safeMinPriceVnd, locale),
             count: safeOfferCount,
           })
-      : params.t('shareAuditUpdating');
+      : t('shareAuditUpdating');
   const userScoreStr =
     safeUserScore5 > 0
-      ? params.t('shareAuditMdUserScoreVal', {
+      ? t('shareAuditMdUserScoreVal', {
           score: formatPlainDecimal(
             formatScoreFixed(safeUserScore5, 2),
             locale
           ),
           count: safeAuthenticReviews,
         })
-      : params.t('shareAuditMdNoReviews');
+      : t('shareAuditMdNoReviews');
   const expertScoreStr =
     formatExpertStarsText(safeExpertScore10, locale) ??
-    params.t('shareAuditMdNoExpert');
-  const radarSignalLabel = params.radarSignal
-    ? radarLabel(params.radarSignal, 0, locale)
+    t('shareAuditMdNoExpert');
+  const radarSignalLabel = rawRadarSignal
+    ? radarLabel(rawRadarSignal, 0, locale)
     : '';
-  const t = params.t;
   const lines = [
     t('shareAuditMdTitle', { name: safeName, brand: safeBrand }),
     t('shareAuditMdUserScore', { score: userScoreStr }),
@@ -234,9 +366,9 @@ export function buildShareAuditMarkdown(params: {
       ? [t('shareAuditMdRadar', { signal: radarSignalLabel })]
       : []),
     t('shareAuditMdModelKey', {
-      modelKey: sanitizeShareAuditCodeSpan(params.modelKey, 120),
+      modelKey: sanitizeShareAuditCodeSpan(rawModelKey, 120),
     }),
-    t('shareAuditMdUrl', { url: params.url }),
+    t('shareAuditMdUrl', { url: safeUrl }),
   ];
   return lines.join('\n');
 }
@@ -250,32 +382,40 @@ export function normalizeShareAuditFields(input: {
   readonly currency?: string | null;
   readonly offerCount: number;
 }) {
-  const rawUser = Number(input.userScore5);
+  const rawUser = toSafeFiniteNonNeg(readSafeOwnProp(input, 'userScore5'));
   const safeUserScore5 =
-    Number.isFinite(rawUser) && rawUser > 0 ? Math.min(5, rawUser) : 0;
-  const rawExpert =
-    input.expertScore10 != null ? Number(input.expertScore10) : 0;
+    rawUser !== null && rawUser > 0 ? Math.min(5, rawUser) : 0;
+  const rawExpert = toSafeFiniteNonNeg(readSafeOwnProp(input, 'expertScore10'));
   const safeExpertScore10 =
-    Number.isFinite(rawExpert) && rawExpert > 0
+    rawExpert !== null && rawExpert > 0
       ? roundScore(Math.min(10, rawExpert <= 5 ? rawExpert * 2 : rawExpert), 1)
       : null;
-  const rawReviews = Number(input.authenticReviews);
+  const rawReviews = toSafeFiniteNonNeg(
+    readSafeOwnProp(input, 'authenticReviews')
+  );
   const safeAuthenticReviews =
-    Number.isFinite(rawReviews) && rawReviews > 0
+    rawReviews !== null && rawReviews > 0
       ? Math.min(10_000_000, Math.floor(rawReviews))
       : 0;
-  const rawPrice = Number(input.minPriceVnd);
+  const rawPrice = toSafeFiniteNonNeg(readSafeOwnProp(input, 'minPriceVnd'));
+  const rawCurrency = readSafeOwnProp(input, 'currency');
   const safeMinPriceVnd =
-    Number.isFinite(rawPrice) && rawPrice > 0 && rawPrice <= MAX_VALID_VND_PRICE
-      ? sanitizeCurrencyPriceValue(rawPrice, input.currency)
+    rawPrice !== null && rawPrice > 0 && rawPrice <= MAX_VALID_VND_PRICE
+      ? sanitizeCurrencyPriceValue(
+          rawPrice,
+          typeof rawCurrency === 'string' ? rawCurrency : null
+        )
       : 0;
-  const rawOffers = Number(input.offerCount);
+  const rawOffers = toSafeFiniteNonNeg(readSafeOwnProp(input, 'offerCount'));
   const safeOfferCount =
-    Number.isFinite(rawOffers) && rawOffers > 0
+    rawOffers !== null && rawOffers > 0
       ? Math.min(10_000_000, Math.floor(rawOffers))
       : 0;
+  const rawModelKey = readSafeOwnProp(input, 'modelKey');
   const normalizedModelKeyToken = (
-    typeof input.modelKey === 'string' ? input.modelKey : ''
+    typeof rawModelKey === 'string'
+      ? rawModelKey.replace(LONE_SURROGATE_RE, '').replace(CONTROL_CHARS_RE, '')
+      : ''
   )
     .trim()
     .toLowerCase()
@@ -316,6 +456,24 @@ export default function ProductShareAuditButton({
   const locale = useLocale();
   const [copiedMd, setCopiedMd] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const mountedRef = useRef(true);
+  const copiedMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedMdTimerRef.current !== null) {
+        clearTimeout(copiedMdTimerRef.current);
+        copiedMdTimerRef.current = null;
+      }
+      if (copiedUrlTimerRef.current !== null) {
+        clearTimeout(copiedUrlTimerRef.current);
+        copiedUrlTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const {
     safeUserScore5,
@@ -344,6 +502,7 @@ export default function ProductShareAuditButton({
   const handleCopyMarkdown = async () => {
     if (typeof window === 'undefined') return;
     try {
+      if (!navigator.clipboard?.writeText) return;
       const md = buildShareAuditMarkdown({
         name,
         brand,
@@ -357,13 +516,20 @@ export default function ProductShareAuditButton({
         offerCount,
         keySpecLine,
         radarSignal,
-        url: window.location.href,
+        url: sanitizeShareAuditUrl(window.location.href),
         locale,
         t,
       });
       await navigator.clipboard.writeText(md);
+      if (!mountedRef.current) return;
       setCopiedMd(true);
-      setTimeout(() => setCopiedMd(false), 2200);
+      if (copiedMdTimerRef.current !== null) {
+        clearTimeout(copiedMdTimerRef.current);
+      }
+      copiedMdTimerRef.current = setTimeout(() => {
+        copiedMdTimerRef.current = null;
+        if (mountedRef.current) setCopiedMd(false);
+      }, 2200);
     } catch {
       // Ignore clipboard permission errors
     }
@@ -372,9 +538,19 @@ export default function ProductShareAuditButton({
   const handleCopyLink = async () => {
     if (typeof window === 'undefined') return;
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      if (!navigator.clipboard?.writeText) return;
+      await navigator.clipboard.writeText(
+        sanitizeShareAuditUrl(window.location.href)
+      );
+      if (!mountedRef.current) return;
       setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 2000);
+      if (copiedUrlTimerRef.current !== null) {
+        clearTimeout(copiedUrlTimerRef.current);
+      }
+      copiedUrlTimerRef.current = setTimeout(() => {
+        copiedUrlTimerRef.current = null;
+        if (mountedRef.current) setCopiedUrl(false);
+      }, 2000);
     } catch {
       // Ignore clipboard permission errors
     }
@@ -382,89 +558,117 @@ export default function ProductShareAuditButton({
 
   const handleDownloadProductCsv = () => {
     if (typeof window === 'undefined') return;
-    const headers = [
-      t('shareAuditCsvColDevice'),
-      t('shareAuditCsvColBrand'),
-      t('shareAuditCsvColModelKey'),
-      t('shareAuditCsvColUserScore'),
-      t('shareAuditCsvColExpertScore'),
-      t('shareAuditCsvColAuthenticReviews'),
-      t('shareAuditCsvColMinPrice'),
-      t('shareAuditCsvColOfferCount'),
-      t('shareAuditCsvColKeySpecs'),
-      ...(radarSignal ? RADAR_CSV_HEADERS : []),
-    ];
-    // Users read the CSV too: the expert score is in stars, like the page.
-    const expertStars5 = expertScore10ToStars5(safeExpertScore10);
-    const row = [
-      safeName,
-      safeBrand,
-      safeModelKey,
-      safeUserScore5 > 0 ? formatScoreFixed(safeUserScore5, 2) : '',
-      expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
-      safeAuthenticReviews,
-      safeMinPriceVnd > 0 ? safeMinPriceVnd : '',
-      safeOfferCount,
-      safeKeySpecLine,
-      ...(radarSignal ? radarCsvCells(radarSignal) : []),
-    ];
-    const csvContent = `\uFEFF${headers.map(escapeCsvCell).join(',')}\n${row.map(escapeCsvCell).join(',')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-product-${safeModelKeyToken}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    let objectUrl: string | null = null;
+    try {
+      const headers = [
+        t('shareAuditCsvColDevice'),
+        t('shareAuditCsvColBrand'),
+        t('shareAuditCsvColModelKey'),
+        t('shareAuditCsvColUserScore'),
+        t('shareAuditCsvColExpertScore'),
+        t('shareAuditCsvColAuthenticReviews'),
+        t('shareAuditCsvColMinPrice'),
+        t('shareAuditCsvColOfferCount'),
+        t('shareAuditCsvColKeySpecs'),
+        ...(radarSignal ? RADAR_CSV_HEADERS : []),
+      ];
+      // Users read the CSV too: the expert score is in stars, like the page.
+      const expertStars5 = expertScore10ToStars5(safeExpertScore10);
+      const row = [
+        safeName,
+        safeBrand,
+        safeModelKey,
+        safeUserScore5 > 0 ? formatScoreFixed(safeUserScore5, 2) : '',
+        expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
+        safeAuthenticReviews,
+        safeMinPriceVnd > 0 ? safeMinPriceVnd : '',
+        safeOfferCount,
+        safeKeySpecLine,
+        ...(radarSignal ? radarCsvCells(radarSignal) : []),
+      ];
+      const csvContent = `\uFEFF${headers.map(escapeCsvCell).join(',')}\n${row.map(escapeCsvCell).join(',')}`;
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `rate-product-${safeModelKeyToken}.csv`;
+      a.click();
+    } catch {
+      // Ignore browser download / Blob API errors
+    } finally {
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+    }
   };
 
   const handleDownloadProductJson = () => {
     if (typeof window === 'undefined') return;
-    const payload = {
-      source: 'Rate.vn product summary',
-      exportedAt: new Date().toISOString(),
-      product: {
-        name: safeName,
-        brand: safeBrand,
-        modelKey: safeModelKey,
-        userScore5: safeUserScore5 > 0 ? safeUserScore5 : null,
-        expertScore10: safeExpertScore10,
-        authenticReviews: safeAuthenticReviews,
-        currency: currency ?? 'VND',
-        minPrice: safeMinPriceVnd,
-        minPriceVnd: safeMinPriceVnd,
-        offerCount: safeOfferCount,
-        keySpecLine: safeKeySpecLine || null,
-        dealRadar: radarSignal ? radarExportFields(radarSignal) : null,
-      },
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-product-${safeModelKeyToken}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    let objectUrl: string | null = null;
+    try {
+      const payload = {
+        source: 'Rate.vn product summary',
+        exportedAt: new Date().toISOString(),
+        product: {
+          name: safeName,
+          brand: safeBrand,
+          modelKey: safeModelKey,
+          userScore5: safeUserScore5 > 0 ? safeUserScore5 : null,
+          expertScore10: safeExpertScore10,
+          authenticReviews: safeAuthenticReviews,
+          currency: currency ?? 'VND',
+          minPrice: safeMinPriceVnd,
+          minPriceVnd: safeMinPriceVnd,
+          offerCount: safeOfferCount,
+          keySpecLine: safeKeySpecLine || null,
+          dealRadar: radarSignal ? radarExportFields(radarSignal) : null,
+        },
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8;',
+      });
+      objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `rate-product-${safeModelKeyToken}.json`;
+      a.click();
+    } catch {
+      // Ignore browser download / Blob API errors
+    } finally {
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+    }
   };
 
   const handleDownloadTruthCardPng = () => {
     if (typeof window === 'undefined') return;
-    const downloadUrl = resolveShareAuditOgDownloadUrl({
-      slug,
-      pathname: window.location.pathname,
-      search: window.location.search,
-      locale,
-    });
-    if (!downloadUrl) return;
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    a.download = `rate-truth-card-${safeModelKeyToken}-4x5.png`;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    try {
+      const downloadUrl = resolveShareAuditOgDownloadUrl({
+        slug,
+        pathname: window.location.pathname,
+        search: window.location.search,
+        locale,
+      });
+      if (!downloadUrl) return;
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = `rate-truth-card-${safeModelKeyToken}-4x5.png`;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      // Ignore browser download errors
+    }
   };
 
   return (

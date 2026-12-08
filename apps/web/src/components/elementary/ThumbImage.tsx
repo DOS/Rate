@@ -18,6 +18,31 @@ export interface ThumbImageProps {
  * or dead image becomes a same-sized tile with the category icon, never a broken-image icon
  * or a "no image" text (DOS/Rate#2197, #2198).
  */
+const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const DEFAULT_THUMB_SIZE = 44;
+const MAX_THUMB_SIZE = 1_024;
+
+function sanitizeText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '');
+}
+
+function sanitizeThumbSize(size: unknown): number {
+  if (
+    typeof size !== 'number' ||
+    !Number.isFinite(size) ||
+    Object.is(size, -0) ||
+    size <= 0
+  ) {
+    return DEFAULT_THUMB_SIZE;
+  }
+  return Math.min(MAX_THUMB_SIZE, size);
+}
+
 export default function ThumbImage({
   src,
   alt,
@@ -26,18 +51,21 @@ export default function ThumbImage({
   className = '',
   size,
 }: ThumbImageProps) {
+  const safeSize = sanitizeThumbSize(size);
+  const safeAlt = sanitizeText(alt);
+  const safeClassName = sanitizeText(className);
   return (
     <ProductImage
       loading="lazy"
       decoding="async"
       src={src}
-      alt={alt}
-      className={className}
-      style={{ width: size, height: size, objectFit: 'contain' }}
+      alt={safeAlt}
+      className={safeClassName}
+      style={{ width: safeSize, height: safeSize, objectFit: 'contain' }}
       fallback={
         <span
-          className={`${className ? `${className} ` : ''}inline-flex items-center justify-center`}
-          style={{ width: size, height: size }}
+          className={`${safeClassName ? `${safeClassName} ` : ''}inline-flex items-center justify-center`}
+          style={{ width: safeSize, height: safeSize }}
         >
           <ImagePlaceholder
             category={category}

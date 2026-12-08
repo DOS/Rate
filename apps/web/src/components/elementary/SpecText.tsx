@@ -1,5 +1,10 @@
 import { localizeKeySpecText } from '@/lib/key-spec-text';
 
+const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cs}]+/gu;
+
+export const sanitizeSpecText = (value: string): string =>
+  value.replace(UNSAFE_TEXT_RE, '');
+
 /**
  * A key-spec value (chip, battery) put in the page's language, marked
  * `lang="vi"` when Vietnamese is left (DOS/Rate#2633). The stored value is
@@ -17,11 +22,19 @@ export default function SpecText({
   text: string | number | null | undefined;
   locale: string;
 }) {
-  if (typeof text !== 'string') return <>{text}</>;
-  const shown = localizeKeySpecText(text, locale);
+  if (typeof text !== 'string') {
+    return typeof text === 'number' && !Number.isFinite(text) ? null : (
+      <>{text}</>
+    );
+  }
+  const cleanText = sanitizeSpecText(text);
+  const cleanLocale =
+    typeof locale === 'string' ? sanitizeSpecText(locale) : '';
+  const shown = localizeKeySpecText(cleanText, cleanLocale);
+  const safeText = sanitizeSpecText(shown.text);
   return shown.lang ? (
-    <span lang={shown.lang}>{shown.text}</span>
+    <span lang={shown.lang}>{safeText}</span>
   ) : (
-    <>{shown.text}</>
+    <>{safeText}</>
   );
 }

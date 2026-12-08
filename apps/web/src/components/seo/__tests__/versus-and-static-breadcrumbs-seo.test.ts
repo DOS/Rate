@@ -250,6 +250,176 @@ describe('Versus page and StaticPageJsonLd breadcrumb SEO (DOS/Rate#3296)', () =
       const emptyCrumbsDoc = extractJsonLdScripts(emptyCrumbsHtml)[0]!;
       assert.equal(emptyCrumbsDoc['@type'], 'WebPage');
       assert.equal('@graph' in emptyCrumbsDoc, false);
+
+      // 6. Hostile inputs: prototype-key locale ('toString'), unsafe path,
+      //    dangerous breadcrumb URL schemes/credentials, revoked Proxies,
+      //    throwing getters, and sparse arrays never crash SSR or leak payloads.
+      stubGetTranslations = async () => {
+        throw new Error('missing bundle');
+      };
+
+      const protoLocaleHtml = renderToStaticMarkup(
+        await StaticPageJsonLd({
+          locale: 'toString',
+          type: 'WebPage',
+          path: '/about-us',
+          namespace: 'staticPages',
+          titleKey: 'title',
+          descriptionKey: 'desc',
+          breadcrumb: true,
+        })
+      );
+      const protoLocaleGraph = extractJsonLdScripts(protoLocaleHtml)[0]![
+        '@graph'
+      ] as Array<Record<string, unknown>>;
+      assert.equal(Array.isArray(protoLocaleGraph), true);
+      assert.deepEqual(protoLocaleGraph[0]!.itemListElement, [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'Home',
+          item: SITE_URL,
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Rate.vn',
+          item: `${SITE_URL}/about-us`,
+        },
+      ]);
+
+      // Hostile path (protocol-relative) defaults to '/' so auto-breadcrumb is omitted.
+      const badPathHtml = renderToStaticMarkup(
+        await StaticPageJsonLd({
+          locale: null as unknown as string,
+          type: 'WebPage',
+          path: '//evil.example/phish',
+          namespace: 'staticPages',
+          titleKey: 'title',
+          descriptionKey: 'desc',
+          breadcrumb: true,
+        })
+      );
+      const badPathDoc = extractJsonLdScripts(badPathHtml)[0]!;
+      assert.equal('@graph' in badPathDoc, false);
+      assert.equal(badPathDoc.url, `${SITE_URL}/`);
+
+      // Dangerous URL schemes, credentials, coalesced surrogate + NUL, and oversized URLs are dropped.
+      const throwingEntry = {};
+      Object.defineProperty(throwingEntry, 'name', {
+        enumerable: true,
+        get() {
+          throw new Error('boom name');
+        },
+      });
+      Object.defineProperty(throwingEntry, 'url', {
+        enumerable: true,
+        get() {
+          throw new Error('boom url');
+        },
+      });
+      const revokedItem = Proxy.revocable(
+        { name: 'Revoked', url: '/revoked' },
+        {}
+      );
+      revokedItem.revoke();
+
+      const hostileItemsHtml = renderToStaticMarkup(
+        await StaticPageJsonLd({
+          locale: 'en',
+          type: 'WebPage',
+          path: '/about-us',
+          namespace: 'staticPages',
+          titleKey: 'title',
+          descriptionKey: 'desc',
+          breadcrumbItems: [
+            { name: 'Home', url: '/' },
+            { name: 'JS', url: 'javascript:alert(1)' },
+            { name: 'Data', url: 'data:text/html,<script>alert(1)</script>' },
+            { name: 'VB', url: 'vbscript:msgbox(1)' },
+            { name: 'File', url: 'file:///etc/passwd' },
+            { name: 'Creds', url: 'http://user:pass@rate.vn/secret' },
+            { name: 'Oversized', url: `/${'a'.repeat(2100)}` },
+            {
+              name: 'Coalesce',
+              url: `${loneHigh}${nulChar}${loneLow}`,
+            },
+            throwingEntry as unknown as { name: string; url: string },
+            revokedItem.proxy,
+            { name: 'About', url: '/about-us' },
+          ],
+        })
+      );
+      const hostileItemsGraph = extractJsonLdScripts(hostileItemsHtml)[0]![
+        '@graph'
+      ] as Array<Record<string, unknown>>;
+      assert.equal(Array.isArray(hostileItemsGraph), true);
+      assert.deepEqual(hostileItemsGraph[0]!.itemListElement, [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'Home',
+          item: SITE_URL,
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'About',
+          item: `${SITE_URL}/about-us`,
+        },
+      ]);
+
+      // Revoked Proxy as breadcrumbItems never crashes SSR.
+      const revokedArray = Proxy.revocable([{ name: 'Home', url: '/' }], {});
+      revokedArray.revoke();
+      const revokedArrayHtml = renderToStaticMarkup(
+        await StaticPageJsonLd({
+          locale: 'en',
+          type: 'WebPage',
+          path: '/about-us',
+          namespace: 'staticPages',
+          titleKey: 'title',
+          descriptionKey: 'desc',
+          breadcrumbItems: revokedArray.proxy,
+        })
+      );
+      const revokedArrayDoc = extractJsonLdScripts(revokedArrayHtml)[0]!;
+      assert.equal(revokedArrayDoc['@type'], 'WebPage');
+      assert.equal('@graph' in revokedArrayDoc, false);
+
+      // Sparse array with huge length iterates only own integer keys cleanly without hanging.
+      const sparseItems = new Array<{ name: string; url: string }>(1_000_000);
+      sparseItems[0] = { name: 'Home', url: '/' };
+      sparseItems[999_999] = { name: 'Sparse Leaf', url: '/about-us' };
+      const sparseHtml = renderToStaticMarkup(
+        await StaticPageJsonLd({
+          locale: 'en',
+          type: 'WebPage',
+          path: '/about-us',
+          namespace: 'staticPages',
+          titleKey: 'title',
+          descriptionKey: 'desc',
+          breadcrumbItems: sparseItems,
+        })
+      );
+      const sparseGraph = extractJsonLdScripts(sparseHtml)[0]![
+        '@graph'
+      ] as Array<Record<string, unknown>>;
+      assert.equal(Array.isArray(sparseGraph), true);
+      assert.deepEqual(sparseGraph[0]!.itemListElement, [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'Home',
+          item: SITE_URL,
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Sparse Leaf',
+          item: `${SITE_URL}/about-us`,
+        },
+      ]);
     } finally {
       mod._load = origLoad;
     }
