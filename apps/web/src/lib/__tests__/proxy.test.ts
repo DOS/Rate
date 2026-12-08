@@ -1028,6 +1028,7 @@ async function main() {
       '/llms-full.txt',
       '/.well-known/mcp.json',
       '/.well-known/api-catalog',
+      '/.well-known/security.txt',
       '/api/mcp',
       '/api/v1/rate/openapi.json',
       '/manifest.webmanifest',
