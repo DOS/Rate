@@ -28,6 +28,8 @@ import { Card } from '@/components/ui/card';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
+import LiveCouponsSection from '@/components/deals/LiveCouponsSection';
+import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { resolveRadarProductHref } from '@/lib/deal-radar';
 import {
@@ -125,6 +127,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
     products,
     dealRadar,
     populatedCategorySlugs,
+    liveCoupons,
   ] = await Promise.all([
     getTranslations({ locale: lang, namespace: 'deals' }),
     getTranslations({ locale: lang, namespace: 'rate.nav' }),
@@ -138,6 +141,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
       limit: 50,
     }),
     getCachedPopulatedCategorySlugs(),
+    getCachedLiveCoupons({ limit: 18 }),
   ]);
 
   const breadcrumbNode = buildBreadcrumbListNode([
@@ -244,6 +248,8 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
               dealRadar={dealRadar}
               initialUrlState={initialUrlState}
             />
+
+            <LiveCouponsSection coupons={liveCoupons} />
           </div>
         </section>
         <CompareTrayBar />
