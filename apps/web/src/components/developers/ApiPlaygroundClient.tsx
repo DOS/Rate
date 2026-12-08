@@ -1577,6 +1577,7 @@ export default function ApiPlaygroundClient({
       findMatchingPlaygroundPreset(presetEndpoints, customMethod, customPath),
     [presetEndpoints, customMethod, customPath]
   );
+  const hasResponse = responseJson !== null;
   const displayedResponse = responseJson ?? t('pgInitialResponseComment');
 
   const handleSelectPreset = (preset: ApiPresetEndpoint) => {
@@ -1637,7 +1638,8 @@ export default function ApiPlaygroundClient({
   };
 
   const handleCopyResponseJson = async () => {
-    const ok = await copyPlaygroundTextSafe(displayedResponse);
+    if (responseJson === null) return;
+    const ok = await copyPlaygroundTextSafe(responseJson);
     if (ok) {
       schedulePlaygroundFeedbackReset(
         copiedResponseTimerRef,
@@ -1649,12 +1651,18 @@ export default function ApiPlaygroundClient({
   };
 
   const handleDownloadResponseJson = () => {
-    if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+    if (
+      responseJson === null ||
+      typeof document === 'undefined' ||
+      typeof URL === 'undefined'
+    ) {
+      return;
+    }
     let url: string | null = null;
     let anchor: HTMLAnchorElement | null = null;
     let appended = false;
     try {
-      const blob = new Blob([displayedResponse], {
+      const blob = new Blob([responseJson], {
         type: 'application/json;charset=utf-8;',
       });
       url = URL.createObjectURL(blob);
@@ -1788,7 +1796,7 @@ export default function ApiPlaygroundClient({
           </div>
           {/* The pressed preset is exposed, not only its colour (DOS/Rate#1069). */}
           <div
-            className="flex flex-wrap gap-[8px]"
+            className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[6px]"
             role="group"
             aria-labelledby={`${fieldId}-presets`}
           >
@@ -1800,7 +1808,7 @@ export default function ApiPlaygroundClient({
                   type="button"
                   variant={isSelected ? 'primary' : 'outline'}
                   size="sm"
-                  wrap
+                  className="shrink-0 whitespace-nowrap"
                   aria-pressed={isSelected}
                   onClick={() => handleSelectPreset(preset)}
                 >
@@ -1896,7 +1904,7 @@ export default function ApiPlaygroundClient({
         {/* cURL / Fetch / Python Snippet & Telemetry Bar */}
         <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-12">
           <div className="lg:col-span-5">
-            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
+            <div className="flex h-full flex-col rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
               <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
                 <div className="flex flex-wrap items-center gap-[8px]">
                   <span
@@ -1967,7 +1975,7 @@ export default function ApiPlaygroundClient({
           </div>
 
           <div className="lg:col-span-7">
-            <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
+            <div className="flex h-full flex-col rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
               <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
                 <span className="text-[13px] font-semibold text-fg-secondary">
                   {t('pgResponsePayloadTitle')}
@@ -1993,6 +2001,7 @@ export default function ApiPlaygroundClient({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={!hasResponse}
                     onClick={handleCopyResponseJson}
                     data-testid="copy-api-response-btn"
                   >
@@ -2002,6 +2011,7 @@ export default function ApiPlaygroundClient({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={!hasResponse}
                     onClick={handleDownloadResponseJson}
                     data-testid="download-api-response-btn"
                   >
