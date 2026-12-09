@@ -19,6 +19,7 @@ import type { ShopeeProduct } from './types.js';
 import {
   namesCeramicCase,
   namesSamsungOtherWatchLine,
+  namesTitaniumCaseBesideGps,
   namesTitaniumCase,
   readSamsungWatchVariant,
 } from './variant-attributes.js';
@@ -3940,6 +3941,22 @@ export function foldSharpColourList(sku: string): string {
   return match ? match[1]! : sku;
 }
 
+// A packaging label in front of a formula title ("Bao bì mới - Sữa Bột Anlene ...") says which tin
+// is on sale, not which product it is.
+const LEADING_PACKAGING_LABEL_RE =
+  /^\s*bao\s{0,2}b[iì]\s{1,2}(?:mới|moi|cũ|cu)(?![\p{L}\d])\s{0,2}[-–:|,]?\s{0,2}(?=\S)/iu;
+
+/**
+ * Drops a leading packaging label from a mother-baby title, so "Bao bì mới - Sữa Bột Anlene Gold
+ * Hương Vanilla (Hộp Thiếc 800g)" keys by its product and pack, not as one "Bao bì mới" master
+ * for three Anlene tins at 407k to 625k (DOS/Rate#3490). Other categories are untouched.
+ */
+export function stripLeadingPackagingLabel(title: string, categorySlug: string): string {
+  if (categorySlug !== 'mother-baby') return title;
+  const stripped = title.replace(LEADING_PACKAGING_LABEL_RE, '');
+  return stripped.trim() ? stripped : title;
+}
+
 /**
  * A formula-milk listing whose title leaves out the pack takes it from the listing's own data:
  * avakids sells `Sữa bột Similac Total Protection 0+` as a 380 g and an 800 g tin under one
@@ -4016,12 +4033,16 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
   if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
   const text = ownTitle.normalize('NFC');
   // "GPS + Cellular" offers both options in one listing (DOS/Rate#1422): it is the base watch,
-  // not a cellular-only one, so a title that names GPS keeps the base key.
-  if (/(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text)) return '';
-  const cellular = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text);
+  // not a cellular-only one, so a title that names GPS keeps the base key. A case that only comes
+  // with cellular is not a radio option, so a ceramic word, or a titanium word beside a cellular
+  // word and no aluminium word, wins over the GPS word (DOS/Rate#3490).
+  const gps = /(?<![\p{L}\d])gps(?![\p{L}\d])/iu.test(text);
+  const cellularWord = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|e-?sim)(?![\p{L}\d])/iu.test(text);
   // A ceramic case (Series 12 and later) is its own master (DOS/Rate#3100). "Ceramic Shield",
   // a ceramic back, a coating, an accessory, or a titanium or aluminium word is not one.
   const ceramic = namesCeramicCase(text);
+  if (gps && !ceramic && !namesTitaniumCaseBesideGps(text)) return '';
+  const cellular = cellularWord;
   if (!cellular && !ceramic) return '';
   const parts: string[] = [];
   if (cellular) parts.push('Cellular');
@@ -8319,7 +8340,7 @@ export class ProductNormalizer {
     // ... hỗ trợ Apple TV" is a Samsung TV (DOS/Rate#1195).
     // Strip leading earbud/wireless descriptor prefixes ("Tai nghe", "Bluetooth",
     // "True Wireless", "TWS") before brand detection (DOS/Rate#2030).
-    const rawIdentityTitle = stripServiceMentions(title);
+    const rawIdentityTitle = stripLeadingPackagingLabel(stripServiceMentions(title), categorySlug);
     const identityTitle =
       categorySlug === 'earbuds'
         ? stripLeadingEarbudPrefixes(rawIdentityTitle, true)
