@@ -577,7 +577,13 @@ test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectr
     [41, makeListing('tgdd', { price_current: '15000000\uD800' })],
     [42, makeListing('viettel\uD800')],
   ]);
-  assert.deepEqual(qualifyingChains(sparseListings.array, -0), ['fptshop', 'hoanghamobile']);
+  // Junk prices still count (price never gates); a lone-surrogate chain adds no chain key.
+  assert.deepEqual(qualifyingChains(sparseListings.array, -0), [
+    'cellphones',
+    'fptshop',
+    'hoanghamobile',
+    'tgdd',
+  ]);
   assert.deepEqual(sparseListings.probedHoles, []);
 
   const decisionOk = evaluateElectronicsDraftPublish({
@@ -602,7 +608,7 @@ test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectr
   );
   assert.equal(revokedDecision.publishable, false);
   assert.ok(revokedDecision.blockers.includes('seed_not_sourced'));
-  assert.ok(revokedDecision.blockers.includes('invalid_price_floor'));
+  assert.ok(revokedDecision.blockers.includes('no_crawled_listing'));
 
   const blocked = withPollutedObjectPrototype(
     {
@@ -622,7 +628,7 @@ test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectr
       })
   );
   assert.equal(blocked.publishable, false);
-  assert.deepEqual(blocked.blockers, ['seed_not_sourced', 'invalid_price_floor']);
+  assert.deepEqual(blocked.blockers, ['seed_not_sourced', 'no_crawled_listing']);
 });
 
 // ---------------------------------------------------------------------------

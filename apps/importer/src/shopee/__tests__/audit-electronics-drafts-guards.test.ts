@@ -479,9 +479,9 @@ test('explainDraft guards prototype pollution, throwing getters, sparse arrays, 
         seeds,
         categoryIds
       );
-      // Device floor (1_200_000) still applies because Object.prototype.entityType/currency/category_slug are ignored.
-      assert.equal(unseeded.chains, 0);
-      assert.deepEqual(unseeded.reasons, ['no_seed', 'insufficient_chains']);
+      // Price never gates (DOS/Rate#3487): both listings count as chains; only the seed blocks.
+      assert.equal(unseeded.chains, 2);
+      assert.deepEqual(unseeded.reasons, ['no_seed']);
 
       // Array.prototype[1] pollution must not match a single-segment model_key without colons.
       const noColon = explainDraft(

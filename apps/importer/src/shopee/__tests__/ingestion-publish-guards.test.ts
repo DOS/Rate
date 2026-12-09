@@ -644,5 +644,6 @@ test('publish-masters rejects lone surrogates, credential URLs, and handles -0/N
   assert.ok(problems.includes('missing brand'));
   assert.ok(problems.includes('missing or invalid HTTP/HTTPS thumbnail'));
   assert.ok(problems.includes('images must contain only valid HTTP/HTTPS URLs'));
-  assert.ok(problems.some(p => p.includes('requires at least 1 active crawled')));
+  // Price never gates, so the -0 / Infinity crawl listings count as a crawled listing.
+  assert.ok(!problems.some(p => p.includes('crawled (origin="crawl")')));
 });
