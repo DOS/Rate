@@ -51,6 +51,10 @@ test('readVariantAttributes: the tin count a name states', () => {
   assert.equal(count('Sữa bột Anlene (Hộp Giấy 1,2kg)'), 1);
   assert.equal(count('Sữa bột Similac 5G 2+ 1 lon 800g'), 1);
   assert.equal(count('Combo 2 tháng sữa bột'), 1);
+  // An age range before a container word, and a gift beside the tin, are not the tin count.
+  assert.equal(count('Sữa Meiji 1-3 hộp 800g'), 1);
+  assert.equal(count('Sữa bột Similac 800g tặng 2 hộp bột ăn dặm'), 1);
+  assert.equal(count('Sữa bột Similac 800g 2 pack'), 2);
 });
 
 test('a 2-can combo and a one-can title of the same weight conflict on pack_count', () => {

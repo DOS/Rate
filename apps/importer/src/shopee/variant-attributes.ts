@@ -33,11 +33,13 @@ const STAGE_RE =
   /(?<![\p{L}\d])(?:(?:số|so|step|stage|bước)\s*(\d)(?![\p{L}\d])|(\d)\+(?![\p{L}\d]))/iu;
 // A tin count: "combo 2", "2 hộp", "3 lon", "thùng 6", "lốc 4", "x2" / "×2". Never an age range
 // ("0 - 12 tháng"), a stage ("số 2", "2+") or a pack weight. The count is 2 to 99.
-const COUNT_UNIT = 'hộp|hop|lon|tin|chai|gói|goi|bịch|bich';
+const COUNT_UNIT = 'hộp|hop|lon|tin|chai|gói|goi|bịch|bich|pack';
+// A gift beside the tin ("tặng 2 hộp bột ăn dặm") is not the offer's count.
+const GIFT_BEFORE = '(?<!(?:tặng|tang|kèm|kem|free|quà|qua)\\s{1,3})';
 const PACK_COUNT_RES: readonly RegExp[] = [
   /(?<![\p{L}\d])(?:combo|set|bộ|bo)\s*(\d{1,2})(?![\p{L}\d.,+]|\s*(?:tháng|thang|tuổi|tuoi|g(?![\p{L}\d])|kg|ml|%))/iu,
   new RegExp(
-    `(?<![\\p{L}\\d.,])(?<!(?:số|so|step|stage|bước)\\s{0,2})(\\d{1,2})\\s*(?:${COUNT_UNIT})(?![\\p{L}\\d])`,
+    `(?<![\\p{L}\\d.,\\-–])(?<!(?:số|so|step|stage|bước)\\s{0,2})${GIFT_BEFORE}(\\d{1,2})\\s*(?:${COUNT_UNIT})(?![\\p{L}\\d])`,
     'iu'
   ),
   /(?<![\p{L}\d])(?:thùng|thung|lốc|loc)\s*(\d{1,2})(?![\p{L}\d.,])/iu,
@@ -196,7 +198,8 @@ function samePack(a: number, b: number): boolean {
 
 /**
  * The variant facts on which two names of one category disagree. Formula names (mother-baby
- * names with "sữa", "milk" or "formula") disagree on tin count (`Combo 2`, `2 lon`) and on pack size, unless a pack is a label away
+ * names with "sữa", "milk" or "formula") disagree on tin count (`Combo 2`, `2 lon`) and on pack size, unless a pack is a label
+ * away
  * from the other's, when exactly one states a pack, and on stage, when both state one. Apple Watch names disagree on
  * connectivity and case material when exactly one of them departs from the base. Samsung Galaxy
  * Watch names (Watch6 to Watch9) disagree on connectivity the same way and on case size when both
