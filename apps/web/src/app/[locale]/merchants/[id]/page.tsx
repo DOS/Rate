@@ -8,6 +8,7 @@ import AnalyzerText from '@/components/reviews/AnalyzerText';
 import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import {
   isCanonicalCategorySlug,
   resolveMerchantReviewProductTitle,
@@ -45,7 +46,6 @@ import {
   BsGraphUpArrow,
   BsPeopleFill,
   BsShieldCheck,
-  BsShop,
 } from 'react-icons/bs';
 import { isPendingReview } from '@/lib/review-display';
 import {
@@ -696,14 +696,19 @@ export default async function MerchantProfilePage({
                       may shrink, so a long name wraps instead of pushing the
                       card past a 360px screen (DOS/Rate#1472). */}
                   <div className="flex flex-col items-start gap-[16px] sm:flex-row">
-                    <div className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[16px] border border-solid border-[var(--rate-glass-border)] bg-[linear-gradient(135deg,rgba(216,48,48,0.25),rgba(99,102,241,0.25))] text-[28px] text-fg-primary shadow-xs">
-                      <BsShop aria-hidden="true" />
-                    </div>
+                    <StoreLogoIcon
+                      platform={merchant.platform}
+                      size="xl"
+                      className="shadow-xs"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="mb-[8px] flex flex-wrap items-center gap-[8px]">
-                        <Badge variant="brand" className="uppercase">
-                          {merchant.platform}
-                        </Badge>
+                        <StoreBadge
+                          platform={merchant.platform}
+                          locale={locale}
+                          size="sm"
+                          showSeller={false}
+                        />
                         {merchant.is_official && (
                           <Badge variant="success">
                             <BsCheckCircleFill aria-hidden="true" />

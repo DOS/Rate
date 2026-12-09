@@ -58,7 +58,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'shopee',
       label: 'Shopee',
       monogram: 'S',
-      badgeClass: 'bg-orange-600 text-zinc-50',
+      badgeClass: 'bg-orange-700 text-zinc-50',
       isMarketplace: true,
     },
   ],
@@ -78,7 +78,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'tiki',
       label: 'Tiki',
       monogram: 'T',
-      badgeClass: 'bg-sky-500 text-zinc-50',
+      badgeClass: 'bg-sky-700 text-zinc-50',
       isMarketplace: true,
     },
   ],
@@ -88,7 +88,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'cellphones',
       label: 'CellphoneS',
       monogram: 'S',
-      badgeClass: 'bg-red-600 text-zinc-50',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -117,8 +117,8 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
     {
       key: 'dienmayxanh',
       label: 'Điện Máy Xanh',
-      monogram: 'ĐM',
-      badgeClass: 'bg-blue-600 text-zinc-50',
+      monogram: 'DM',
+      badgeClass: 'bg-blue-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -138,7 +138,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'viettelstore',
       label: 'Viettel Store',
       monogram: 'VT',
-      badgeClass: 'bg-rose-600 text-zinc-50',
+      badgeClass: 'bg-rose-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -157,7 +157,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
     {
       key: 'didongviet',
       label: 'Di Động Việt',
-      monogram: 'DĐ',
+      monogram: 'DD',
       badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
@@ -168,7 +168,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'mediamart',
       label: 'MediaMart',
       monogram: 'MM',
-      badgeClass: 'bg-pink-600 text-zinc-50',
+      badgeClass: 'bg-pink-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -198,7 +198,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'clickbuy',
       label: 'Clickbuy',
       monogram: 'CB',
-      badgeClass: 'bg-red-600 text-zinc-50',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -218,7 +218,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'nguyenkim',
       label: 'Nguyễn Kim',
       monogram: 'NK',
-      badgeClass: 'bg-red-600 text-zinc-50',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -238,7 +238,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'hacom',
       label: 'HACOM',
       monogram: 'HC',
-      badgeClass: 'bg-red-600 text-zinc-50',
+      badgeClass: 'bg-red-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -248,7 +248,7 @@ const STORE_BRAND_ENTRIES: ReadonlyArray<
       key: 'concung',
       label: 'Con Cưng',
       monogram: 'CC',
-      badgeClass: 'bg-pink-500 text-zinc-50',
+      badgeClass: 'bg-pink-700 text-zinc-50',
       isMarketplace: false,
     },
   ],
@@ -302,9 +302,13 @@ for (const [aliases, meta] of STORE_BRAND_ENTRIES) {
 }
 
 function buildFallbackMonogram(label: string): string {
-  const words = label
+  const ascii = label
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[đĐ]/g, 'D');
+  const words = ascii
     .split(/\s+/)
-    .map((w) => w.replace(/[^A-Za-z0-9\p{L}]/gu, ''))
+    .map((w) => w.replace(/[^A-Za-z0-9]/g, ''))
     .filter(Boolean);
   if (words.length >= 2) {
     return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();

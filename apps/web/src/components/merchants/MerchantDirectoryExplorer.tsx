@@ -47,6 +47,7 @@ import {
 import { useDealRadarPayload } from '@/components/radar/use-deal-radar';
 import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
+import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import {
   BsArrowCounterclockwise,
   BsBoxSeam,
@@ -1951,11 +1952,14 @@ export default function MerchantDirectoryExplorer({
                   type="button"
                   variant={platform === p ? 'primary' : 'outline'}
                   size="sm"
-                  className="min-h-[44px] shrink-0 whitespace-nowrap uppercase sm:min-h-9"
+                  className="min-h-[44px] shrink-0 gap-[6px] whitespace-nowrap uppercase sm:min-h-9"
                   aria-pressed={platform === p}
                   onClick={() => setPlatform(p)}
                 >
-                  {p} ({count})
+                  <StoreLogoIcon platform={p} size="2xs" />
+                  <span>
+                    {p} ({count})
+                  </span>
                 </Button>
               );
             })}
@@ -2184,14 +2188,15 @@ export default function MerchantDirectoryExplorer({
                 >
                   <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
                     <div className="flex min-w-0 flex-1 items-center gap-[12px]">
-                      <div className="flex h-[56px] w-[56px] shrink-0 items-center justify-center rounded-[14px] bg-brand-bg text-[22px] font-bold text-ink-primary">
-                        <BsShop aria-hidden="true" />
-                      </div>
+                      <StoreLogoIcon platform={merchant.platform} size="lg" />
                       <div className="min-w-0">
                         <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
-                          <Badge variant="brand" className="uppercase">
-                            {merchant.platform}
-                          </Badge>
+                          <StoreBadge
+                            platform={merchant.platform}
+                            locale={locale}
+                            size="xs"
+                            showSeller={false}
+                          />
                           {merchant.is_official && (
                             <Badge variant="success">
                               <BsCheckCircleFill aria-hidden="true" />

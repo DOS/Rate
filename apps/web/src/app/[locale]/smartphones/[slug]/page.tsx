@@ -6,6 +6,8 @@ import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import InfoTip from '@/components/elementary/InfoTip';
+import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import { resolveStoreBrand } from '@/lib/store-brands';
 import { notFound, permanentRedirect } from 'next/navigation';
 import {
   getCachedCategorySlugById,
@@ -197,7 +199,9 @@ import {
 } from '@/lib/device-images';
 import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
 import ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
-import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
+import ProductOffersExplorer, {
+  type OfferStoreBrandTile,
+} from '@/components/leaderboard/ProductOffersExplorer';
 import ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExportToolbar';
 import PlaceDetailsSection, {
   type PlaceAmenityItem,
@@ -211,6 +215,32 @@ const ChainBranchesSection = dynamic(
 );
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
+
+function buildOfferStoreBrandMap(
+  offers: readonly { readonly platform: string }[]
+): Record<string, OfferStoreBrandTile> {
+  const map: Record<string, OfferStoreBrandTile> = {};
+  for (const offer of offers) {
+    const p = offer.platform;
+    if (
+      !p ||
+      p === '__proto__' ||
+      p === 'constructor' ||
+      p === 'prototype' ||
+      Object.hasOwn(Object.prototype, p) ||
+      Object.hasOwn(map, p)
+    ) {
+      continue;
+    }
+    const b = resolveStoreBrand(p);
+    map[p] = {
+      key: b.key,
+      monogram: b.monogram,
+      badgeClass: b.badgeClass,
+    };
+  }
+  return map;
+}
 import {
   applyItemRelationsToStructuredDataNode,
   buildItemRelationStructuredDataLinks,
@@ -1378,6 +1408,7 @@ export async function ProductDetailView({
           offers={v.offers}
           byOffer={v.priceHistory.byOffer}
           radarSignal={v.radarSignal}
+          storeBrandByPlatform={buildOfferStoreBrandMap(v.offers)}
         />
       )}
     </>
@@ -2649,6 +2680,9 @@ export async function ProductDetailView({
                       productSlug={itemPage.item.slug}
                       offers={itemPage.unknownOffers}
                       byOffer={itemPage.unknownByOffer}
+                      storeBrandByPlatform={buildOfferStoreBrandMap(
+                        itemPage.unknownOffers
+                      )}
                     />
                   </Card>
                 )}
@@ -3290,9 +3324,29 @@ export async function ProductDetailView({
                               )}
                             </div>
                             <div className="rate-sb-sub">
-                              <span className="uppercase">
-                                {offer.platform}
-                              </span>
+                              {(() => {
+                                const offerBrand = resolveStoreBrand(
+                                  offer.platform
+                                );
+                                return (
+                                  <>
+                                    <StoreLogoIcon
+                                      platform={offer.platform}
+                                      brand={offerBrand}
+                                      size="xs"
+                                    />
+                                    <span
+                                      lang={contentLang(
+                                        offerBrand.label,
+                                        locale
+                                      )}
+                                      className="font-semibold text-fg-primary"
+                                    >
+                                      {offerBrand.label}
+                                    </span>
+                                  </>
+                                );
+                              })()}
                               {trustScore != null && (
                                 <StarRating
                                   variant="single"

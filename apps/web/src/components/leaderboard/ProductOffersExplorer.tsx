@@ -72,12 +72,19 @@ const OBSERVED_ON_FORMAT: Intl.DateTimeFormatOptions = {
   timeZone: 'Asia/Ho_Chi_Minh',
 };
 
+export interface OfferStoreBrandTile {
+  readonly key: string;
+  readonly monogram: string;
+  readonly badgeClass: string;
+}
+
 interface ProductOffersExplorerProps {
   readonly productName: string;
   readonly productSlug: string;
   readonly offers: readonly MerchantOffer[];
   readonly byOffer: MasterProductPriceHistorySummary['byOffer'];
   readonly radarSignal?: RadarSignal | null;
+  readonly storeBrandByPlatform?: Readonly<Record<string, OfferStoreBrandTile>>;
   readonly initialHighTrustOnly?: boolean;
   readonly initialOfficialVnaOnly?: boolean;
 }
@@ -521,6 +528,7 @@ export default function ProductOffersExplorer({
   offers,
   byOffer,
   radarSignal,
+  storeBrandByPlatform,
   initialHighTrustOnly = false,
   initialOfficialVnaOnly = false,
 }: ProductOffersExplorerProps) {
@@ -1140,6 +1148,13 @@ export default function ProductOffersExplorer({
                         ? BsCheckCircle
                         : BsBarChart;
 
+                const brandTile =
+                  storeBrandByPlatform &&
+                  offer.platform &&
+                  Object.hasOwn(storeBrandByPlatform, offer.platform)
+                    ? storeBrandByPlatform[offer.platform]
+                    : null;
+
                 return (
                   <tr key={offer.id}>
                     <td
@@ -1147,9 +1162,15 @@ export default function ProductOffersExplorer({
                       className="overflow-hidden lg:overflow-visible"
                     >
                       <div className={styles.m}>
-                        <Badge variant="default" className="uppercase">
-                          {offer.platform}
-                        </Badge>
+                        {brandTile && (
+                          <span
+                            aria-hidden="true"
+                            data-store-brand={brandTile.key}
+                            className={`${styles.sl} ${brandTile.badgeClass}`}
+                          >
+                            {brandTile.monogram}
+                          </span>
+                        )}
                         <div>
                           <div className="font-semibold">
                             {offer.merchant.id ? (

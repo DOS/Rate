@@ -2727,6 +2727,7 @@ export default function DealFinderWorkspace({
                             <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
                               <StoreBadge
                                 platform={s.cheapestPlatform}
+                                locale={locale}
                                 size="xs"
                                 showSeller={false}
                               />
@@ -2735,6 +2736,7 @@ export default function DealFinderWorkspace({
                               </span>
                               <StoreBadge
                                 platform={s.priciestPlatform}
+                                locale={locale}
                                 size="xs"
                                 showSeller={false}
                               />
