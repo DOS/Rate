@@ -285,7 +285,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px]">
+                    <div className="flex flex-wrap items-center justify-between gap-[8px] border-0 border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px]">
                       <Badge variant="success" className="whitespace-normal">
                         <BsShieldCheck aria-hidden="true" />
                         {copy.statZeroBias}

@@ -47,7 +47,7 @@
     padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 0;
     min-width: 0;
   }
 
@@ -57,7 +57,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-bottom: 10px;
+    padding-bottom: 12px;
     border-bottom: 1px solid var(--rate-border-subtle);
   }
 
@@ -94,10 +94,10 @@
 
   .hubRow {
     display: grid;
-    grid-template-columns: 24px 32px minmax(0, 1fr) auto;
+    grid-template-columns: 24px 40px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
-    padding: 7px 0;
+    gap: 10px;
+    padding: 10px 0;
     border-bottom: 1px solid var(--rate-border-subtle);
     font-size: 13px;
   }
@@ -106,17 +106,27 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
     background-color: var(--rate-bg-elevated);
     padding: 3px;
     flex-shrink: 0;
   }
 
+  @media (min-width: 400px) {
+    .hubRow {
+      grid-template-columns: 24px 48px minmax(0, 1fr) auto;
+    }
+
+    .hubThumbLink {
+      width: 48px;
+      height: 48px;
+    }
+  }
+
   .hubRow:last-child {
     border-bottom: 0;
-    padding-bottom: 2px;
   }
 
   .hubRank {
@@ -191,7 +201,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-top: 10px;
+    padding-top: 12px;
     border-top: 1px solid var(--rate-border-subtle);
     font-size: 12px;
     color: var(--rate-fg-secondary);
@@ -219,4 +229,135 @@
     align-items: center;
     gap: 6px;
   }
+
+  .podiumCriteria {
+    border-top: 1px solid var(--rate-border-subtle);
+    padding-top: 10px;
+    margin-bottom: 12px;
+  }
+
+  .podiumCriteriaTitle {
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .podiumCriteriaList {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .podiumCriteriaRow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .podiumCriteriaHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.8125rem;
+    line-height: 1.3;
+    color: var(--rate-fg-secondary);
+  }
+
+  .podiumCriteriaLabel {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .podiumBarTrack {
+    height: 4px;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 999px;
+    background-color: color-mix(
+      in srgb,
+      var(--rate-border-strong) 45%,
+      transparent
+    );
+  }
+
+  .podiumBarFill {
+    height: 100%;
+    border-radius: 999px;
+    background-color: var(--criteria-tone-color, var(--rate-hist-5, #00b67a));
+  }
+
+  .toneExcellent {
+    --criteria-tone-color: var(--rate-hist-5, #00b67a);
+  }
+
+  .toneGreat {
+    --criteria-tone-color: var(--rate-hist-4, #73cf11);
+  }
+
+  .toneAverage {
+    --criteria-tone-color: var(--rate-hist-3, #eab308);
+  }
+
+  .tonePoor {
+    --criteria-tone-color: var(--rate-hist-2, #ff8622);
+  }
+
+  .toneBad {
+    --criteria-tone-color: var(--rate-hist-1, #ff3722);
+  }
+
+  .podiumFoot {
+    border: 0;
+    border-top: 1px solid var(--rate-border-subtle);
+    padding-top: 12px;
+    margin-top: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .podiumFootBetween {
+    justify-content: space-between;
+  }
+
+  .podiumFootEnd {
+    justify-content: flex-end;
+  }
+
+  .rowCriteriaGrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px 12px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--rate-border-subtle);
+  }
+
+  @media (min-width: 640px) {
+    .rowCriteriaGrid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .rowCriteriaItem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    font-size: 0.8125rem;
+  }
+}
+
+/* Unlayered so 5-tier criteria colors override unlayered .rate-stars.is-* rules in _custom.scss. */
+.toneExcellent :global(.rate-stars:not(.is-empty)),
+.toneGreat :global(.rate-stars:not(.is-empty)),
+.toneAverage :global(.rate-stars:not(.is-empty)),
+.tonePoor :global(.rate-stars:not(.is-empty)),
+.toneBad :global(.rate-stars:not(.is-empty)) {
+  --rate-star-on: var(--criteria-tone-color);
 }

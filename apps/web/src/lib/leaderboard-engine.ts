@@ -979,7 +979,7 @@ export function scoreMasterProductForLeaderboard(
     rawThumbnail &&
     !HAS_LONE_SURROGATE_RE.test(rawThumbnail)
       ? rawThumbnail
-      : '/img/devices/apple-iphone-16-pro-max-256gb.jpg';
+      : '';
 
   // The rating every page shows (D3): the stored Bayesian score, kept
   // unrounded so a page rounds once, else the weighted user rating, then the
