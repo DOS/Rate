@@ -4,8 +4,8 @@
  * Production with a read-only key (the anon key; the target's RLS decides whether it can see
  * drafts, and the job never writes either way).
  *
- * The reasons combine the publish predicate (DOS/Rate#1996: a fully sourced seed and 2 chains
- * with a priced, in-stock listing above the floor) with what the seed-mode publish job needs
+ * The reasons combine the publish predicate (DOS/Rate#3487: a fully sourced seed and at least 1
+ * crawled listing, any stock state or price) with what the seed-mode publish job needs
  * (an image, DOS/Rate#1756) and two key problems the audit found on Production:
  *
  * - `no_seed`: no seed has the draft's model_key. A crawler made the draft.

@@ -29,7 +29,8 @@ const STATUS_WRITER_ALLOWLIST: Readonly<Record<string, string>> = {
 };
 
 /** A status write: an object literal or CLI value that sets a master or Item to draft/archived. */
-const STATUS_WRITE_RE = /\bstatus\s*:\s*['"](?:draft|archived)['"]/;
+const STATUS_WRITE_RE =
+  /\bstatus\s*:\s*['"](?:draft|archived)['"]|\.update\(\s*\{[^}]*\bstatus\b|\bset\s+status\s*=\s*['"]?(?:draft|archived)\b/i;
 /** Words that mean stock, offers or price. */
 const STOCK_OR_PRICE_RE =
   /in_stock|out_of_stock|discontinued|\bavailability\b|price_current|\bstock\b|offer_count|priced_listing/i;
@@ -105,6 +106,15 @@ test('no draft or archived status write sits next to stock, availability, offer 
   assert.deepEqual(offenders, [], 'a status write is next to stock or price logic (AGENTS.md 0.9)');
 });
 
+test('set-master-status writes status through a variable, so the whole file stays free of stock and price logic', () => {
+  const source = fs.readFileSync(path.join(SRC_ROOT, 'shopee/jobs/set-master-status.ts'), 'utf8');
+  const offenders = source
+    .split('\n')
+    .map((line, i) => ({ line: line.trim(), n: i + 1 }))
+    .filter(({ line }) => !/^(?:\/\/|\*|\/\*)/.test(line) && STOCK_OR_PRICE_RE.test(line));
+  assert.deepEqual(offenders, []);
+});
+
 test('the guard itself flags a stock-driven demotion', () => {
   const bad = `if (listing.availability !== 'in_stock') {\n  await db.update({ status: 'draft' });\n}`;
   const hits = statusWriteLines(bad);
@@ -116,4 +126,9 @@ test('the guard itself flags a stock-driven demotion', () => {
       .some(line => STOCK_OR_PRICE_RE.test(line))
   );
   assert.equal(statusWriteLines(`// status: 'draft'\n * status: 'archived'`).length, 0);
+  // A raw SQL demotion is a status write too.
+  assert.equal(
+    statusWriteLines(`UPDATE rate.master_products SET status = 'draft' WHERE id = $1`).length,
+    1
+  );
 });

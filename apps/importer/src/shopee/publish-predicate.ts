@@ -407,7 +407,13 @@ export interface PublishListing {
   readonly origin?: string | null;
 }
 
-export type PublishBlocker = 'seed_not_sourced' | 'no_crawled_listing';
+export type ActivePublishBlocker = 'seed_not_sourced' | 'no_crawled_listing';
+
+/**
+ * `insufficient_chains` and `invalid_price_floor` are deprecated: they are never produced since
+ * DOS/Rate#3487 and stay in the union only so vendored callers that name them still compile.
+ */
+export type PublishBlocker = ActivePublishBlocker | 'insufficient_chains' | 'invalid_price_floor';
 
 export interface PublishDecision {
   readonly publishable: boolean;
@@ -514,11 +520,11 @@ export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): P
   const rawListings = safeInput ? ownProp(safeInput, 'listings') : undefined;
   const { chains, crawledListingCount } = collectCrawledListings(rawListings);
 
-  const blockers: PublishBlocker[] = [];
+  const blockers: ActivePublishBlocker[] = [];
   if (!seedSourced) appendItem(blockers, 'seed_not_sourced');
   if (crawledListingCount < MIN_PUBLISH_LISTINGS) appendItem(blockers, 'no_crawled_listing');
 
-  const messages: Record<PublishBlocker, string> = {
+  const messages: Record<ActivePublishBlocker, string> = {
     seed_not_sourced: 'model_key is not from a fully sourced seed',
     no_crawled_listing: `${crawledListingCount} of ${MIN_PUBLISH_LISTINGS} required crawled listings`,
   };
