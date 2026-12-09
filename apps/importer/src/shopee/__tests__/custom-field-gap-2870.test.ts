@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   GAP_FILL_KEYS_BY_CATEGORY,
+  GAP_KEY_ALIASES,
   coerceAttributeValue,
   planCustomFieldGapFill,
 } from '../custom-field-gap.js';
@@ -108,6 +109,89 @@ describe('planCustomFieldGapFill', () => {
     assert.equal(plan.add.capacity_btu, undefined);
     assert.equal(plan.add.hp_rating, 1.5);
     assert.equal(plan.sources.hp_rating, 'listing-metadata');
+  });
+
+  describe('alias-aware (DOS/Rate#3461)', () => {
+    const purifier = 'Máy lọc không khí Sharp FP-J40E-W lọc HEPA H13 diện tích 40m2 CADR 300 m3/h';
+
+    it('a stored coverage_m2 blocks room_area_m2, and the other way round', () => {
+      const stored = planCustomFieldGapFill({
+        categorySlug: 'air-purifiers',
+        name: purifier,
+        storedCustomFields: { coverage_m2: 50 },
+        listings: [{ metadata: { custom_fields: { room_area_m2: 40 } } }],
+      });
+      assert.equal(stored.add.room_area_m2, undefined);
+      assert.equal(stored.add.coverage_m2, undefined);
+      const reverse = planCustomFieldGapFill({
+        categorySlug: 'air-purifiers',
+        name: purifier,
+        storedCustomFields: { room_area_m2: 50 },
+        listings: [{ metadata: { custom_fields: { coverage_m2: 40 } } }],
+      });
+      assert.equal(reverse.add.coverage_m2, undefined);
+      assert.equal(reverse.add.room_area_m2, undefined);
+    });
+
+    it('a stored hepa_grade blocks filter_grades, and a stored btu blocks capacity_btu', () => {
+      const air = planCustomFieldGapFill({
+        categorySlug: 'air-purifiers',
+        name: purifier,
+        storedCustomFields: { hepa_grade: 'H13' },
+        listings: [{ metadata: { custom_fields: { filter_grades: 'HEPA' } } }],
+      });
+      assert.equal(air.add.filter_grades, undefined);
+      assert.equal(air.add.hepa_grade, undefined);
+      const ac = planCustomFieldGapFill({
+        categorySlug: 'air-conditioners',
+        name: 'Máy lạnh LG Inverter 1.5 HP V13ENS1',
+        storedCustomFields: { btu: 12000 },
+        listings: [{ metadata: { custom_fields: { capacity_btu: 18000 } } }],
+      });
+      assert.equal(ac.add.capacity_btu, undefined);
+      assert.equal(ac.add.btu, undefined);
+    });
+
+    it('fills the alias key a title states, once, under the name the title gives', () => {
+      const plan = planCustomFieldGapFill({
+        categorySlug: 'air-purifiers',
+        name: purifier,
+        storedCustomFields: { noise_db_min: 25 },
+        listings: [{ title: purifier }],
+      });
+      assert.equal(plan.add.coverage_m2, 40);
+      assert.equal(plan.add.room_area_m2, undefined, 'one fact is stored once');
+      assert.equal(plan.sources.coverage_m2, 'title');
+      assert.equal(plan.add.hepa_grade, 'H13');
+      assert.equal(plan.add.filter_grades, undefined);
+    });
+
+    it('still adds a fact the master does not hold under either name', () => {
+      const plan = planCustomFieldGapFill({
+        categorySlug: 'air-purifiers',
+        name: purifier,
+        storedCustomFields: { coverage_m2: 50 },
+        listings: [],
+      });
+      assert.equal(plan.add.coverage_m2, undefined);
+      assert.equal(plan.add.hepa_grade, 'H13');
+      assert.equal(plan.add.cadr_m3h, 300);
+    });
+
+    it('keeps GAP_KEY_ALIASES in step with the web display', () => {
+      const file = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../../../web/src/lib/custom-fields-display.ts'
+      );
+      const text = readFileSync(file, 'utf8');
+      const start = text.indexOf('CUSTOM_FIELD_KEY_ALIASES');
+      assert.ok(start >= 0, 'CUSTOM_FIELD_KEY_ALIASES not found in the web display');
+      const block = text.slice(text.indexOf('{', start), text.indexOf('};', start));
+      const web = Object.fromEntries(
+        [...block.matchAll(/([a-z0-9_]+):\s*'([a-z0-9_]+)'/g)].map(m => [m[1], m[2]])
+      );
+      assert.deepEqual({ ...GAP_KEY_ALIASES }, web);
+    });
   });
 
   it('adds nothing for a key the page does not show', () => {
