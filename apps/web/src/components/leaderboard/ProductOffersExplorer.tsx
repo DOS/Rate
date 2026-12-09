@@ -8,7 +8,6 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import ExportMenu from '@/components/elementary/ExportMenu';
-import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
@@ -73,12 +72,19 @@ const OBSERVED_ON_FORMAT: Intl.DateTimeFormatOptions = {
   timeZone: 'Asia/Ho_Chi_Minh',
 };
 
+export interface OfferStoreBrandTile {
+  readonly key: string;
+  readonly monogram: string;
+  readonly badgeClass: string;
+}
+
 interface ProductOffersExplorerProps {
   readonly productName: string;
   readonly productSlug: string;
   readonly offers: readonly MerchantOffer[];
   readonly byOffer: MasterProductPriceHistorySummary['byOffer'];
   readonly radarSignal?: RadarSignal | null;
+  readonly storeBrandByPlatform?: Readonly<Record<string, OfferStoreBrandTile>>;
   readonly initialHighTrustOnly?: boolean;
   readonly initialOfficialVnaOnly?: boolean;
 }
@@ -522,6 +528,7 @@ export default function ProductOffersExplorer({
   offers,
   byOffer,
   radarSignal,
+  storeBrandByPlatform,
   initialHighTrustOnly = false,
   initialOfficialVnaOnly = false,
 }: ProductOffersExplorerProps) {
@@ -1141,6 +1148,13 @@ export default function ProductOffersExplorer({
                         ? BsCheckCircle
                         : BsBarChart;
 
+                const brandTile =
+                  storeBrandByPlatform &&
+                  offer.platform &&
+                  Object.hasOwn(storeBrandByPlatform, offer.platform)
+                    ? storeBrandByPlatform[offer.platform]
+                    : null;
+
                 return (
                   <tr key={offer.id}>
                     <td
@@ -1148,7 +1162,15 @@ export default function ProductOffersExplorer({
                       className="overflow-hidden lg:overflow-visible"
                     >
                       <div className={styles.m}>
-                        <StoreLogoIcon platform={offer.platform} size="sm" />
+                        {brandTile && (
+                          <span
+                            aria-hidden="true"
+                            data-store-brand={brandTile.key}
+                            className={`${styles.sl} ${brandTile.badgeClass}`}
+                          >
+                            {brandTile.monogram}
+                          </span>
+                        )}
                         <div>
                           <div className="font-semibold">
                             {offer.merchant.id ? (

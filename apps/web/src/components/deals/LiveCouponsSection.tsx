@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
@@ -17,6 +17,7 @@ const EXPANDED_VISIBLE_COUPONS = 18;
 export default function LiveCouponsSection({
   coupons,
 }: LiveCouponsSectionProps) {
+  const locale = useLocale();
   const t = useTranslations('deals');
   const [selectedDomain, setSelectedDomain] = useState<string>('all');
   const [expanded, setExpanded] = useState<boolean>(false);
@@ -155,6 +156,7 @@ export default function LiveCouponsSection({
                   <StoreBadge
                     platform={coupon.domain}
                     merchantName={coupon.storeName}
+                    locale={locale}
                     size="sm"
                     showSeller={false}
                   />

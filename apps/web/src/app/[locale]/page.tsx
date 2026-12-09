@@ -698,7 +698,7 @@ export function HomeDealRadarBlock({
                   );
                   const productTitle = localizedDealProductName(g, locale);
                   return (
-                    <li key={g.id} className="items-center gap-[12px]">
+                    <li key={g.id}>
                       <ThumbImage
                         src={g.imageUrl}
                         alt={productTitle}
@@ -795,7 +795,7 @@ export function HomeDealRadarBlock({
                   const markupPct = sanitizePositiveRadarPct(t.fakeMarkupPct);
                   const trapTitle = localizedDealProductName(t, locale);
                   return (
-                    <li key={t.id} className="items-center gap-[12px]">
+                    <li key={t.id}>
                       <ThumbImage
                         src={t.imageUrl}
                         alt={trapTitle}
@@ -888,7 +888,7 @@ export function HomeDealRadarBlock({
               const spreadTitle = localizedDealProductName(s, locale);
               return (
                 <div key={s.id}>
-                  <div className="rate-radar-spread-item items-center gap-[10px]">
+                  <div className="rate-radar-spread-item">
                     <ThumbImage
                       src={s.imageUrl}
                       alt={spreadTitle}
@@ -907,12 +907,14 @@ export function HomeDealRadarBlock({
                       <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
                         <StoreBadge
                           platform={s.cheapestPlatform}
+                          locale={locale}
                           size="xs"
                           showSeller={false}
                         />
                         <span className="text-[12px] text-fg-muted">vs</span>
                         <StoreBadge
                           platform={s.priciestPlatform}
+                          locale={locale}
                           size="xs"
                           showSeller={false}
                         />
@@ -1031,6 +1033,7 @@ export function HomeMerchantCard({
           <div className="rate-merchant-meta flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
             <StoreBadge
               platform={merchant.platform}
+              locale={locale}
               size="xs"
               showSeller={false}
             />

@@ -2193,6 +2193,7 @@ export default function MerchantDirectoryExplorer({
                         <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
                           <StoreBadge
                             platform={merchant.platform}
+                            locale={locale}
                             size="xs"
                             showSeller={false}
                           />

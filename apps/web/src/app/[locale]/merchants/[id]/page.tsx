@@ -705,6 +705,7 @@ export default async function MerchantProfilePage({
                       <div className="mb-[8px] flex flex-wrap items-center gap-[8px]">
                         <StoreBadge
                           platform={merchant.platform}
+                          locale={locale}
                           size="sm"
                           showSeller={false}
                         />

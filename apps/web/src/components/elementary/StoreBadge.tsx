@@ -1,4 +1,4 @@
-import ContentText from '@/components/elementary/ContentText';
+import { contentLang } from '@/lib/content-lang';
 import {
   formatStoreDisplayLabel,
   resolveStoreBrand,
@@ -86,7 +86,7 @@ export default function StoreBadge({
       data-store-brand={display.brand.key}
       title={display.tooltip}
       className={[
-        'inline-flex max-w-full min-w-0 items-center gap-[6px] align-middle',
+        'inline-flex max-w-full min-w-0 flex-wrap items-center gap-x-[6px] gap-y-[2px] align-middle md:flex-nowrap',
         textSizeClass,
         className,
       ]
@@ -99,17 +99,18 @@ export default function StoreBadge({
         size={size}
         withBrandAttr={false}
       />
-      <span className="min-w-0 truncate font-semibold text-fg-primary">
+      <span
+        lang={locale ? contentLang(display.storeLabel, locale) : undefined}
+        className="min-w-0 truncate rate-wrap-phone font-semibold text-fg-primary"
+      >
         {display.storeLabel}
       </span>
       {showSeller && display.sellerName && (
-        <span className="min-w-0 truncate font-normal text-fg-secondary">
-          ·{' '}
-          {locale ? (
-            <ContentText text={display.sellerName} locale={locale} />
-          ) : (
-            display.sellerName
-          )}
+        <span
+          lang={locale ? contentLang(display.sellerName, locale) : undefined}
+          className="min-w-0 truncate rate-wrap-phone font-normal text-fg-secondary"
+        >
+          · {display.sellerName}
         </span>
       )}
     </span>

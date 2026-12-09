@@ -1998,10 +1998,7 @@ export async function CategoryCatalogContent({
                                 locale
                               );
                               return (
-                                <li
-                                  key={g.id}
-                                  className="items-center gap-[12px]"
-                                >
+                                <li key={g.id}>
                                   <ThumbImage
                                     src={g.imageUrl}
                                     alt={dealTitle}
@@ -2016,7 +2013,7 @@ export async function CategoryCatalogContent({
                                     >
                                       {dealTitle}
                                     </Link>
-                                    <div className="rate-radar-item-meta mt-[2px]">
+                                    <div className="rate-radar-item-meta truncate rate-wrap-phone mt-[2px]">
                                       <StoreBadge
                                         platform={g.platform}
                                         merchantName={g.merchantName}
@@ -2061,10 +2058,7 @@ export async function CategoryCatalogContent({
                                 locale
                               );
                               return (
-                                <li
-                                  key={trap.id}
-                                  className="items-center gap-[12px]"
-                                >
+                                <li key={trap.id}>
                                   <ThumbImage
                                     src={trap.imageUrl}
                                     alt={trapTitle}
@@ -2079,7 +2073,7 @@ export async function CategoryCatalogContent({
                                     >
                                       {trapTitle}
                                     </Link>
-                                    <div className="rate-radar-item-meta mt-[2px]">
+                                    <div className="rate-radar-item-meta truncate rate-wrap-phone mt-[2px]">
                                       <StoreBadge
                                         platform={trap.platform}
                                         merchantName={trap.merchantName}
@@ -2151,7 +2145,7 @@ export async function CategoryCatalogContent({
                               );
                               return (
                                 <div key={sp.productSlug}>
-                                  <div className="rate-radar-spread-item items-center gap-[10px]">
+                                  <div className="rate-radar-spread-item">
                                     <ThumbImage
                                       src={sp.imageUrl}
                                       alt={spTitle}
@@ -2169,6 +2163,7 @@ export async function CategoryCatalogContent({
                                       <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
                                         <StoreBadge
                                           platform={sp.cheapestPlatform}
+                                          locale={locale}
                                           size="xs"
                                           showSeller={false}
                                         />
@@ -2177,6 +2172,7 @@ export async function CategoryCatalogContent({
                                         </span>
                                         <StoreBadge
                                           platform={sp.priciestPlatform}
+                                          locale={locale}
                                           size="xs"
                                           showSeller={false}
                                         />
