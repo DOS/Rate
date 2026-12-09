@@ -907,6 +907,10 @@ async function main() {
       const emptyFilteredGraph =
         (extractJsonLdObjects(emptyFilteredHtml)[0]?.['@graph'] as
           Record<string, unknown>[] | undefined) ?? [];
+      assert.ok(
+        emptyFilteredGraph.some((n) => n['@type'] === 'BreadcrumbList'),
+        `${locale}: a search with no result keeps BreadcrumbList`
+      );
       assert.equal(
         emptyFilteredGraph.some((n) => n['@type'] === 'ItemList'),
         false,
