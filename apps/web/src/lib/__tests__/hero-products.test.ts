@@ -160,7 +160,9 @@ const page = (route: string) =>
     'utf8'
   );
 assert.ok(page('watchlist').includes('catalogProducts.map(withoutSpecSheet)'));
-assert.ok(page('smartphones').includes('products.map(withoutSpecSheet)'));
+// The category toolbar gets the slim row cut again to its own fields (#3147).
+assert.ok(page('smartphones').includes('withoutSpecSheet(p)'));
+assert.ok(page('smartphones').includes('toCatalogToolbarRow('));
 
 // A row for a client that ranks or pairs products keeps the spec fields the
 // scores read: every criterion scores the same as on the full row

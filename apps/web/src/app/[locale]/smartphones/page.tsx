@@ -73,6 +73,7 @@ import {
 import { absoluteUrl, pageOpenGraph, SITE_URL } from '@/lib/seo';
 import {
   buildRadarIndex,
+  slimRadarForSlugs,
   getRadarSignal,
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
@@ -141,6 +142,7 @@ import {
   versusHref,
 } from '@/lib/item-compare';
 import { withoutSpecSheet } from '@/lib/hero-products';
+import { toCatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
@@ -1631,7 +1633,13 @@ export async function CategoryCatalogContent({
                   )}
 
                 {(() => {
-                  const slimToolbarProducts = products.map(withoutSpecSheet);
+                  const toolbarRows = products.map((p) =>
+                    toCatalogToolbarRow(
+                      withFormattedDisplayName(withoutSpecSheet(p), locale, {
+                        categorySlug,
+                      })
+                    )
+                  );
                   return (
                     <CategoryCatalogToolbar
                       categorySlug={categorySlug}
@@ -1640,10 +1648,11 @@ export async function CategoryCatalogContent({
                           ? schema.categoryTitle
                           : facets.currentCategory?.name || schema.categoryTitle
                       }
-                      products={slimToolbarProducts.map((p) =>
-                        withFormattedDisplayName(p, locale, { categorySlug })
+                      products={toolbarRows}
+                      dealRadar={slimRadarForSlugs(
+                        categoryDealRadar,
+                        toolbarRows.map((row) => row.slug)
                       )}
-                      dealRadar={categoryDealRadar}
                       itemSlugBySlug={itemSlugBySlug}
                     />
                   );
