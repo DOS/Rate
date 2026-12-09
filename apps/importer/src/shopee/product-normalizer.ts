@@ -2830,7 +2830,36 @@ const isSpacedStoragePair = (tok: string, nextTok: string | undefined): boolean 
   /^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)\b/i.test(nextTok ?? '');
 const isSpacedCaseMmPair = (tok: string, nextTok: string | undefined): boolean =>
   /^\d{2}(?:[.,]\d{1,2})?$/.test(tok) && /^mm(?![\p{L}\d])/iu.test(nextTok ?? '');
+/**
+ * The storage a retailer product URL names in its last path segment: "...-12gb-512gb" (RAM then
+ * ROM) or "...-256gb" (a lone size of 32GB or more; a lone smaller size is a RAM). Null when the
+ * URL names none, so a title with no size and a URL with none stays unsized (DOS/Rate#3495).
+ */
+export function storageFromProductUrl(url: unknown): number | null {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 2048) return null;
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const segment = path.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+  const toGb = (n: string, unit: string): number => parseInt(n, 10) * (unit === 'tb' ? 1024 : 1);
+  const pair = /(?:^|-)(\d{1,3})gb-(\d{2,4})(gb|tb)(?=-|\.|$)/.exec(segment);
+  if (pair) {
+    const rom = toGb(pair[2]!, pair[3]!);
+    return rom >= 32 && rom <= MAX_VALID_STORAGE_GB && rom > parseInt(pair[1]!, 10) ? rom : null;
+  }
+  const lone = /(?:^|-)(\d{2,4})(gb|tb)(?=-|\.|$)/.exec(segment);
+  if (lone) {
+    const size = toGb(lone[1]!, lone[2]!);
+    return size >= 32 && size <= MAX_VALID_STORAGE_GB ? size : null;
+  }
+  return null;
+}
 const SINGLE_STORAGE_GB_BY_ITEM_KEY: Readonly<Record<string, number>> = {
+  // Apple sells the Watch SE 3 in 64GB only (DOS/Rate#3495).
+  'apple:watch-se-3': 64,
   'samsung:galaxy-watch8': 32,
   'samsung:galaxy-watch9': 32,
 };
@@ -9780,13 +9809,31 @@ export class ProductNormalizer {
     // unit costs one pass instead of one per digit (CodeQL polynomial regex).
     // The matches are unchanged: the leftmost one always starts at the run's
     // first digit.
-    const sizeTokens = [...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)]
+    // A bare `G` or `T` (`128G`, `16G/1T`) also names a size when it is glued to a whole number,
+    // no letter follows, and the number is one a memory comes in: `8GB` stays the GB form, while
+    // `10GPU`, `5G` (a network), `10G` (a port), `15T` and `12T` (a model name) are no storage
+    // (DOS/Rate#3495).
+    const BARE_G_SIZES = new Set([8, 12, 16, 24, 32, 48, 64, 128, 256, 512]);
+    const BARE_T_SIZES = new Set([1, 2, 4, 8]);
+    const bareSizeTokens = [...title.matchAll(/(?<![\p{L}\d.,])(\d{1,4})([GT])(?![\p{L}\d])/giu)]
+      .filter(m =>
+        (m[2]!.toUpperCase() === 'T' ? BARE_T_SIZES : BARE_G_SIZES).has(parseInt(m[1]!, 10))
+      )
       .map(m => ({
+        value: parseInt(m[1]!, 10) * (m[2]!.toUpperCase() === 'T' ? 1024 : 1),
+        index: m.index ?? 0,
+        raw: m[0],
+      }));
+    const sizeTokens = [
+      ...[...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(m => ({
         value: parseFloat(m[1].replace(',', '.')) * (m[2].toUpperCase() === 'TB' ? 1024 : 1),
         index: m.index ?? 0,
         raw: m[0],
-      }))
-      .filter(t => Number.isFinite(t.value) && t.value > 0);
+      })),
+      ...bareSizeTokens,
+    ]
+      .filter(t => Number.isFinite(t.value) && t.value > 0)
+      .sort((a, b) => a.index - b.index);
 
     const ramPhrases = [...title.matchAll(/bộ\s*nhớ\s*RAM|dung\s*lượng\s*RAM|RAM\b/gi)].map(
       m => m.index ?? 0
@@ -9889,7 +9936,15 @@ export class ProductNormalizer {
     } else if (ramPhrases.length === 0 && claimable.filter(t => !t.claimed).length === 2) {
       const [first, second] = claimable.filter(t => !t.claimed);
       const between = title.slice(first.index + first.raw.length, second.index);
-      if (first.value <= 32 && second.value >= 64 && /^[\s/,-]+$/.test(between)) {
+      // The RAM and the storage may join by `+` or `|`, with the disk word before the storage
+      // ("24GB | SSD 512GB"). A RAM above 32GB is the first when a TB storage follows it
+      // ("36GB 2TB", "128GB 2TB"): a TB is never a RAM (DOS/Rate#3495).
+      if (
+        /^[\s/,+|-]+(?:(?:SSD|ROM|NVMe|eMMC)\s+)?$/i.test(between) &&
+        second.value >= 64 &&
+        (first.value <= 32 ||
+          (first.value <= 128 && second.value >= 1024 && first.value < second.value))
+      ) {
         first.claimed = true;
       } else if (first.value >= 64 && second.value <= 32 && /^\s*\/\s*$/.test(between)) {
         // Storage first, RAM second: "256GB/12GB" is 256GB with 12GB RAM (DOS/Rate#1421).
@@ -9959,6 +10014,12 @@ export class ProductNormalizer {
       (Object.hasOwn(SINGLE_STORAGE_GB_BY_ITEM_KEY, registryKey)
         ? SINGLE_STORAGE_GB_BY_ITEM_KEY[registryKey]
         : undefined);
+    // A phone or tablet title that states no size takes it from the product URL's last segment
+    // ("xiaomi-18-pro-12gb-512gb"): a RAM-ROM pair, or a lone size of 32GB or more (DOS/Rate#3495).
+    const urlStorageGb =
+      categorySlug === 'smartphones' || categorySlug === 'tablets'
+        ? storageFromProductUrl(safeRaw.url)
+        : null;
     if (isSizeless) {
       // Earbuds, Wave E1 appliances, and Wave E2 services have no storage axis
       // and key as :unknown with null storage.
@@ -9981,6 +10042,9 @@ export class ProductNormalizer {
       }
     } else if (storageCandidates.length === 1) {
       storageGb = storageCandidates[0].value;
+      storageConfident = true;
+    } else if (storageCandidates.length === 0 && urlStorageGb !== null) {
+      storageGb = urlStorageGb;
       storageConfident = true;
     } else if (storageCandidates.length === 0 && singleStorageGb != null) {
       storageGb = singleStorageGb;

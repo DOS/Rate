@@ -783,7 +783,7 @@ async function runSuite() {
     ['Apple Watch Series 10 dây Sport Band 45mm cho mặt 42mm', 'apple:watch-series-10:64gb'],
     ['Apple Watch Series 10 Sport Loop 45mm cho mặt 46mm', 'apple:watch-series-10:64gb'],
     ['Apple Watch Series 10 Sport Band 45mm cho mặt 42mm', 'apple:watch-series-10:64gb'],
-    ['Apple Watch SE 3 GPS Strap 40mm for 44mm case', 'apple:watch-se-3:unknown'],
+    ['Apple Watch SE 3 GPS Strap 40mm for 44mm case', 'apple:watch-se-3:64gb'],
     ['Apple Watch Series 10 Bracelet 42mm | 46mm', 'apple:watch-series-10:64gb'],
     // A band is sold by the case it fits: a band's size alone is the case's.
     [
@@ -870,7 +870,7 @@ async function runSuite() {
   const watchBandRangeKeys1162: Array<[string, string]> = [
     // The titles of the issue.
     ['Apple Watch Series 10 Sport Loop 42mm - 46mm', 'apple:watch-series-10:64gb'],
-    ['Apple Watch SE 3 GPS 40mm, 44mm Dây Sport Band', 'apple:watch-se-3:unknown'],
+    ['Apple Watch SE 3 GPS 40mm, 44mm Dây Sport Band', 'apple:watch-se-3:64gb'],
     // An en dash range keys like " - "; a pipe or longer list keys like a comma list.
     ['Apple Watch Series 10 Sport Loop 42mm \u2013 46mm', 'apple:watch-series-10:64gb'],
     ['Apple Watch Series 10 GPS, 42mm, 46mm Dây Sport Loop', 'apple:watch-series-10:64gb'],
@@ -918,7 +918,7 @@ async function runSuite() {
       'Apple Watch Series 10 42mm Sport Loop, 46mm Aluminium Case',
       'apple:watch-series-10-46mm:64gb',
     ],
-    ['Apple Watch SE 3 44mm Sport Band, 40mm Case', 'apple:watch-se-3-40mm:unknown'],
+    ['Apple Watch SE 3 44mm Sport Band, 40mm Case', 'apple:watch-se-3-40mm:64gb'],
     ['Apple Watch Series 11 45mm Sport Band | Case 42mm', 'apple:watch-series-11-42mm:64gb'],
     [
       'Apple Watch Series 11 GPS 45mm Sport Band, 46mm Viền Titanium',
@@ -1098,7 +1098,7 @@ async function runSuite() {
   assert.equal(keyOf('Apple Watch SE 44mm GPS'), 'apple:watch-se-44mm:unknown');
   assert.equal(keyOf('Apple Watch SE 44 mm GPS'), 'apple:watch-se-44mm:unknown');
   assert.equal(keyOf('Apple Watch SE 2nd Gen GPS 44mm'), 'apple:watch-se-2-44mm:unknown');
-  assert.equal(keyOf('Apple Watch SE 3rd Gen 44mm'), 'apple:watch-se-3-44mm:unknown');
+  assert.equal(keyOf('Apple Watch SE 3rd Gen 44mm'), 'apple:watch-se-3-44mm:64gb');
   assert.equal(keyOf('Apple Watch SE 2022 40mm'), 'apple:watch-se-2022-40mm:unknown');
   assert.equal(keyOf('Apple Watch SE 32GB'), 'apple:watch-se:32gb');
   // Stored SE keys stay as they are: re-keying "SE2" to "SE 2" needs a data step first.
