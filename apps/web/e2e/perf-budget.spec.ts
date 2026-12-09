@@ -49,7 +49,8 @@ const PAGES: Record<string, { path: string; budget: Budget; photo?: string }> =
       // Bumped from 56 * KB after adding #1924/#1925/#1926 review UI i18n strings (CI measured 56.1 KB / 57473 bytes).
       // Bumped html from 58 * KB after adding #2382 Wave 3 /hosting-providers & /telecom-providers nav/footer/i18n metadata (CI run 47037694860 measured 58.0 KB / 59431 bytes, 39 bytes over 58 KB).
       // Bumped js from 388 * KB after adding #2382 Wave 3 categories, provided_by relation, and v8 criteria to shared domain bundles (CI run 47035086630 measured 389.0 KB).
-      budget: { html: 62 * KB, js: 395 * KB, css: 48 * KB, prefetch: 8 * KB },
+      // Bumped js from 395 * KB after #3452 sitewide StoreBadge rollout (dev baseline run 48191430676 was 395.0 KB / 0.0 KB headroom; CI run 48206269882 measured 396.0 KB / 405538 bytes).
+      budget: { html: 62 * KB, js: 398 * KB, css: 48 * KB, prefetch: 8 * KB },
     },
     merchant: {
       path: '/merchants/11111111-1111-4111-8111-111111111111',
