@@ -57,6 +57,13 @@ Tài liệu này tổng hợp đầy đủ **User-Level Hard Rules (`~/AGENTS.md
    - Số trên thang 10 chỉ được tồn tại trong dữ liệu lưu trữ và API công khai (`expert_score_10`, `expert_rating_10`...). Khi hiển thị, quy đổi `điểm / 2` và làm tròn đúng một lần như điểm người mua (`expertScore10ToStars5` trong `apps/web/src/lib/rating-display.ts`).
    - Đổi nhãn, thêm màn hình hay thêm điểm mới đều phải theo luật này; test `apps/web/src/components/elementary/__tests__/expert-star-rating.test.ts` chặn việc in lại điểm chuyên gia thành số, test `apps/web/src/lib/__tests__/rating-stars-guard.test.ts` quét mã nguồn web, extension, importer và mọi file locale để chặn `/10`, `thang 10`, và spec Playwright `apps/web/e2e/rating-stars-only.spec.ts` kiểm tra trang sản phẩm, bảng xếp hạng, so sánh, dịch vụ và địa điểm. Quy tắc hiển thị chi tiết: [`Docs/Resources/design-system/README.md`](./Docs/Resources/design-system/README.md).
 
+9. **Rate là trang đánh giá và danh bạ: tồn kho, số lượng ưu đãi và giá KHÔNG BAO GIỜ quyết định việc đăng hay gỡ một trang (Publish On Content, lệnh của JOY ngày 2026-12-09, quyết định trên DOS/Rate#3482, thực thi ở DOS/Rate#3487):**
+   - Một master được đăng (`published`) theo nội dung: có seed đã dẫn nguồn, có ảnh, có danh mục, và có ít nhất 1 listing do crawler thu thập (`origin = 'crawl'`) làm bằng chứng sản phẩm tồn tại. Listing ở trạng thái nào cũng tính: `in_stock`, `out_of_stock`, `discontinued`, có giá hay chưa. Chỉ số chuỗi bán (chain), số ưu đãi và mức giá không chặn việc đăng.
+   - Tồn kho, ưu đãi và giá chỉ đổi cách trang hiển thị (khoảng giá, deal tốt nhất, bộ lọc, sắp xếp), không bao giờ đổi `status` hay làm trang trả 404 hoặc rơi khỏi sitemap.
+   - **CẤM** mọi job hạ master hoặc Item đã `published` xuống `draft` hoặc `archived` vì hết hàng, mất listing hay mất giá. Việc gỡ trang chỉ do người đặt tên từng slug (`set-master-status.ts`) hoặc do gộp trùng danh tính (`rekey-previous-slugs.ts`, archive chứ không xóa).
+   - Được giữ: `wave-e-publish` chỉ archive master **đang `draft`** và không có listing nào (dọn rác, không đụng master đã đăng).
+   - Điều kiện đăng nằm ở một chỗ: `apps/importer/src/shopee/publish-predicate.ts` (`evaluateElectronicsDraftPublish`) và `publish-masters --crawled` (`crawledPublishBlockers`). Test `apps/importer/src/shopee/__tests__/master-status-stock-price-guard.test.ts` chặn file importer mới ghi `status: 'draft' | 'archived'`; Rate-Services (`wave-e-publish`, `sourced-draft-publisher`, `remove-wrong-listings`, `purge-fabricated-catalog`) phải theo cùng luật này.
+
 ---
 
 ## 1. Quy Trình Quản Lý Task Đa Agent (GitHub Project #9 & Issues)

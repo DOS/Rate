@@ -1,13 +1,14 @@
 /**
- * DOS/Rate#1996: publish predicate for sourced electronics drafts. A draft publishes when its
- * seed is fully sourced AND 2 distinct chains have a priced, in-stock listing above the floor.
+ * DOS/Rate#1996, rule changed by DOS/Rate#3487 (JOY 2026-12-09): a draft publishes on content,
+ * when its seed is fully sourced AND it has at least 1 crawled listing. Stock state, price, offer
+ * count and chain count never gate publishing.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  MIN_PUBLISH_CHAINS,
+  MIN_PUBLISH_LISTINGS,
   SOURCED_SEED_SETS,
   evaluateElectronicsDraftPublish,
   isDraftPublishable,
@@ -40,48 +41,65 @@ function decide(listings: PublishListing[], modelKey = SOURCED_KEY, floor = FLOO
   });
 }
 
-test('0 chains: not publishable', () => {
+test('0 crawled listings: not publishable', () => {
   const d = decide([]);
   assert.equal(d.publishable, false);
-  assert.deepEqual(d.blockers, ['insufficient_chains']);
+  assert.deepEqual(d.blockers, ['no_crawled_listing']);
   assert.deepEqual(d.chains, []);
   assert.equal(d.seedSourced, true);
+  assert.match(d.reason, /0 of 1 required crawled listings/);
 });
 
-test('1 chain: not publishable', () => {
+test('1 listing from 1 chain with a sourced seed: publishable (DOS/Rate#3487)', () => {
   const d = decide([listing('fptshop')]);
-  assert.equal(d.publishable, false);
-  assert.deepEqual(d.chains, ['fptshop']);
-  assert.match(d.reason, /1 of 2 required chains/);
-});
-
-test('2 chains with a sourced seed: publishable', () => {
-  const d = decide([listing('fptshop'), listing('hoanghamobile')]);
   assert.equal(d.publishable, true);
   assert.deepEqual(d.blockers, []);
-  assert.deepEqual(d.chains, ['fptshop', 'hoanghamobile']);
-  assert.equal(MIN_PUBLISH_CHAINS, 2);
+  assert.deepEqual(d.chains, ['fptshop']);
+  assert.equal(MIN_PUBLISH_LISTINGS, 1);
   assert.equal(
-    isDraftPublishable({
-      master: { model_key: SOURCED_KEY },
-      listings: [listing('fptshop'), listing('hoanghamobile')],
-      categoryPriceFloor: FLOOR,
-    }),
+    isDraftPublishable({ master: { model_key: SOURCED_KEY }, listings: [listing('a')] }),
     true
   );
 });
 
-test('3 chains publish; chain keys compare trimmed and case-insensitive', () => {
+test('stock state never gates: 0 in stock, discontinued-only and stock 0 all publish', () => {
+  for (const availability of ['out_of_stock', 'discontinued', 'preorder', '', null, undefined]) {
+    assert.equal(
+      decide([listing('fptshop', { availability })]).publishable,
+      true,
+      String(availability)
+    );
+  }
+  assert.equal(
+    decide([listing('a', { availability: 'discontinued', stock: 0 })]).publishable,
+    true
+  );
+  assert.equal(decide([listing('a', { stock: 'x' })]).publishable, true);
+});
+
+test('price never gates: unpriced, zero, below any floor or above the old cap still publish', () => {
+  for (const price_current of [null, 0, -5, 'abc', '', Number.NaN, 1, 2_000_000_000, undefined]) {
+    assert.equal(
+      decide([listing('a', { price_current })]).publishable,
+      true,
+      String(price_current)
+    );
+  }
+  // The category floor is ignored, valid or not.
+  for (const floor of [Number.NaN, -1, Infinity, 20_000_000]) {
+    assert.equal(decide([listing('a')], SOURCED_KEY, floor).publishable, true, String(floor));
+  }
+  assert.deepEqual(qualifyingChains([listing('a')], Number.NaN), ['a']);
+});
+
+test('chain keys compare trimmed and case-insensitive; two listings of one chain publish', () => {
   const d = decide([listing('FPTShop'), listing(' fptshop '), listing('cellphones')]);
   assert.deepEqual(d.chains, ['cellphones', 'fptshop']);
   assert.equal(d.publishable, true);
-});
-
-test('two listings of the same chain count once', () => {
-  const d = decide([listing('fptshop'), listing('fptshop', { price_current: 16_000_000 })]);
-  assert.equal(d.publishable, false);
-  assert.deepEqual(d.chains, ['fptshop']);
-  assert.equal(d.qualifyingListingCount, 2);
+  const same = decide([listing('fptshop'), listing('fptshop', { price_current: 16_000_000 })]);
+  assert.equal(same.publishable, true);
+  assert.deepEqual(same.chains, ['fptshop']);
+  assert.equal(same.qualifyingListingCount, 2);
 });
 
 test('an explicit chain key wins over the platform', () => {
@@ -93,66 +111,16 @@ test('an explicit chain key wins over the platform', () => {
   assert.equal(d.publishable, true);
 });
 
-test('a listing without a chain or platform never counts', () => {
-  const d = decide([listing('fptshop'), listing('', { chain: null })]);
-  assert.equal(d.publishable, false);
+test('a listing that names no chain or platform is no evidence', () => {
+  assert.equal(decide([listing('', { chain: null })]).publishable, false);
+  assert.equal(decide([{} as PublishListing]).publishable, false);
 });
 
-test('out of stock listings do not count', () => {
-  for (const availability of ['out_of_stock', 'preorder', '', null, undefined]) {
-    const d = decide([listing('fptshop'), listing('hoanghamobile', { availability })]);
-    assert.equal(d.publishable, false, String(availability));
-  }
-  // A stock count of 0 (or junk) overrides an in_stock flag; an unknown count does not.
-  assert.equal(decide([listing('a'), listing('b', { stock: 0 })]).publishable, false);
-  assert.equal(decide([listing('a'), listing('b', { stock: 'x' })]).publishable, false);
-  assert.equal(decide([listing('a'), listing('b', { stock: null })]).publishable, true);
-  assert.equal(decide([listing('a'), listing('b', { stock: 4 })]).publishable, true);
-});
-
-test('unpriced listings do not count', () => {
-  for (const price_current of [null, 0, -5, 'abc', '', Number.NaN, Infinity]) {
-    const d = decide([listing('fptshop'), listing('hoanghamobile', { price_current })]);
-    assert.equal(d.publishable, false, String(price_current));
-  }
-  // PostgREST numeric strings are priced.
-  assert.equal(
-    decide([listing('a'), listing('b', { price_current: '12990000.00' })]).publishable,
-    true
-  );
-});
-
-test('a price at or below the category floor does not count', () => {
-  assert.equal(decide([listing('a'), listing('b', { price_current: FLOOR })]).publishable, false);
-  assert.equal(
-    decide([listing('a'), listing('b', { price_current: FLOOR - 1 })]).publishable,
-    false
-  );
-  assert.equal(
-    decide([listing('a'), listing('b', { price_current: FLOOR + 1 })]).publishable,
-    true
-  );
-  // The floor is the caller's per category.
-  assert.equal(decide([listing('a'), listing('b')], SOURCED_KEY, 20_000_000).publishable, false);
-});
-
-test('a price above the VND sanity cap, a foreign currency or a non-crawl origin does not count', () => {
-  assert.equal(
-    decide([listing('a'), listing('b', { price_current: 2_000_000_000 })]).publishable,
-    false
-  );
-  assert.equal(decide([listing('a'), listing('b', { currency: 'USD' })]).publishable, false);
-  assert.equal(decide([listing('a'), listing('b', { origin: 'extension' })]).publishable, false);
-  assert.equal(decide([listing('a'), listing('b', { origin: null })]).publishable, true);
-});
-
-test('an invalid floor blocks instead of guessing', () => {
-  for (const floor of [Number.NaN, -1, Infinity]) {
-    const d = decide([listing('a'), listing('b')], SOURCED_KEY, floor);
-    assert.equal(d.publishable, false);
-    assert.ok(d.blockers.includes('invalid_price_floor'));
-  }
-  assert.deepEqual(qualifyingChains([listing('a')], Number.NaN), []);
+test('only crawl listings in VND count: a foreign currency or a non-crawl origin does not', () => {
+  assert.equal(decide([listing('b', { currency: 'USD' })]).publishable, false);
+  assert.equal(decide([listing('b', { origin: 'extension' })]).publishable, false);
+  assert.equal(decide([listing('b', { origin: null })]).publishable, true);
+  assert.equal(decide([listing('b', { currency: null })]).publishable, true);
 });
 
 test('an unsourced seed or an unseeded model never publishes, even on 3 chains', () => {
@@ -179,8 +147,8 @@ test('an unsourced seed or an unseeded model never publishes, even on 3 chains',
 });
 
 test('both blockers are reported together', () => {
-  const d = decide([listing('a')], 'khac:no-such-model:128gb');
-  assert.deepEqual(d.blockers, ['seed_not_sourced', 'insufficient_chains']);
+  const d = decide([], 'khac:no-such-model:128gb');
+  assert.deepEqual(d.blockers, ['seed_not_sourced', 'no_crawled_listing']);
 });
 
 test('fully sourced: a group is covered by itself, a field path or nothing else', () => {

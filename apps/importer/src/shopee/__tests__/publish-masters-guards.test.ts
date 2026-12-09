@@ -993,20 +993,31 @@ test('crawledPublishBlockers guards prototype pollution, throwing getters, spars
       const throwingCtx = withThrowingGetter({ categorySlug: 'tvs' }, 'listings');
       assert.ok(
         crawledPublishBlockers(validTv, throwingCtx as CrawledPublishContext).some(r =>
-          r.includes('active crawled')
+          r.includes('crawled (origin="crawl")')
         )
       );
 
-      // Bad price strings (control chars, hex) and non-plain listing rows are ignored.
+      // Non-plain listing rows are ignored; price strings are never read (DOS/Rate#3487), so a crawl
+      // row with a junk price still counts as a crawled listing.
       assert.ok(
         crawledPublishBlockers(validTv, {
           categorySlug: 'tvs',
+          listings: [new Date() as unknown as CrawledListingRow],
+        }).some(r => r.includes('crawled (origin="crawl")'))
+      );
+      assert.ok(
+        !crawledPublishBlockers(validTv, {
+          categorySlug: 'tvs',
           listings: [
-            new Date() as unknown as CrawledListingRow,
             { origin: 'crawl', price_current: '0x1000', currency: 'VND' },
-            { origin: 'crawl', price_current: '1000\u0000', currency: 'VND' },
+            {
+              origin: 'crawl',
+              price_current: '1000\u0000',
+              currency: 'VND',
+              availability: 'discontinued',
+            },
           ],
-        }).some(r => r.includes('active crawled'))
+        }).some(r => r.includes('crawled (origin="crawl")'))
       );
 
       // Null-prototype place row + context + placeDetail pass cleanly.

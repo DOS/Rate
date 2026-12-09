@@ -74,7 +74,8 @@ assert.ok(
 
 // Publish predicate for sourced electronics drafts (DOS/Rate#1996): Rate-Services wires it
 // into its price-spread auditor.
-assert.equal(crawlers.MIN_PUBLISH_CHAINS, 2);
+assert.equal(crawlers.MIN_PUBLISH_LISTINGS, 1);
+assert.equal(crawlers.MIN_PUBLISH_CHAINS, 1);
 assert.ok(Array.isArray(crawlers.SOURCED_SEED_SETS) && crawlers.SOURCED_SEED_SETS.length > 0);
 {
   const pp = await import('@repo/crawlers/shopee/publish-predicate');
@@ -102,7 +103,13 @@ assert.ok(Array.isArray(crawlers.SOURCED_SEED_SETS) && crawlers.SOURCED_SEED_SET
       categoryPriceFloor: 1_000_000,
     });
   assert.equal(publish([listing('fptshop'), listing('hoanghamobile')]).publishable, true);
-  assert.equal(publish([listing('fptshop'), listing('fptshop')]).publishable, false);
+  // Rule of DOS/Rate#3487: one crawl listing of any stock state or price is enough; none is not.
+  assert.equal(publish([listing('fptshop')]).publishable, true);
+  assert.equal(
+    publish([{ ...listing('fptshop'), availability: 'discontinued' }]).publishable,
+    true
+  );
+  assert.equal(publish([]).publishable, false);
   // Dual-variant tablet seed (has_5g: null) stays sourced and publishable (DOS/Rate#2027).
   assert.equal(pp.isSourcedSeedModelKey('apple:ipad-air-m4-11:128gb'), true);
   assert.equal(

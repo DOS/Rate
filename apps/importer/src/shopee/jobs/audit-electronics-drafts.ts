@@ -16,7 +16,8 @@
  * - `seed_not_sourced`: the seed is only in `flagship-seed-data.ts`, or some filled spec group
  *   has no https source.
  * - `seed_has_no_images`: the seed lists no image (a JOY decision, DOS/Rate#1756).
- * - `draft_has_no_images`, `no_listings`, `insufficient_chains`: the draft itself.
+ * - `draft_has_no_images`, `no_listings`, `no_crawled_listing`: the draft itself. Stock, price and chain count never block
+ *   (DOS/Rate#3487); only a missing crawled listing does.
  * - `publish_job_blockers`: nothing above applies but the seed-mode publish job would still
  *   refuse the draft. The verdict reuses the job's own `publishBlockers` (slug, category,
  *   images and thumbnail equal to the seed's, specification schema, required groups, cameras)
@@ -31,7 +32,7 @@ import dotenv from 'dotenv';
 import { minimumListingPriceVnd } from '@repo/shared-data/rules';
 import {
   evaluateElectronicsDraftPublish,
-  MIN_PUBLISH_CHAINS,
+  MIN_PUBLISH_LISTINGS,
   SOURCED_SEED_SETS,
   type PublishListing,
 } from '../publish-predicate.js';
@@ -312,7 +313,7 @@ export type DraftReason =
   | 'seed_has_no_images'
   | 'draft_has_no_images'
   | 'no_listings'
-  | 'insufficient_chains'
+  | 'no_crawled_listing'
   | 'publish_job_blockers';
 
 export interface DraftAuditInput {
@@ -411,7 +412,11 @@ function evaluateDraftDecision(
   listings: readonly PublishListing[],
   categoryPriceFloor: number,
   sourcedMatch: readonly FlagshipDeviceSeed[]
-): { readonly seedSourced: boolean; readonly chains: readonly string[] } {
+): {
+  readonly seedSourced: boolean;
+  readonly chains: readonly string[];
+  readonly crawledListingCount: number;
+} {
   const seeds = sourcedMatch.length > 0 ? sourcedMatch : [];
   if (listings.length <= PREDICATE_LISTING_CHUNK) {
     const decision = evaluateElectronicsDraftPublish({
@@ -420,10 +425,15 @@ function evaluateDraftDecision(
       categoryPriceFloor,
       seeds,
     });
-    return { seedSourced: decision.seedSourced, chains: decision.chains };
+    return {
+      seedSourced: decision.seedSourced,
+      chains: decision.chains,
+      crawledListingCount: decision.qualifyingListingCount,
+    };
   }
   const chainSet = new Set<string>();
   let seedSourced = false;
+  let crawledListingCount = 0;
   for (let i = 0; i < listings.length; i += PREDICATE_LISTING_CHUNK) {
     const chunkDecision = evaluateElectronicsDraftPublish({
       master: { model_key: modelKey },
@@ -432,6 +442,7 @@ function evaluateDraftDecision(
       seeds,
     });
     if (i === 0) seedSourced = chunkDecision.seedSourced;
+    crawledListingCount += chunkDecision.qualifyingListingCount;
     for (const chain of chunkDecision.chains) {
       chainSet.add(chain);
     }
@@ -439,6 +450,7 @@ function evaluateDraftDecision(
   return {
     seedSourced,
     chains: [...chainSet].sort(),
+    crawledListingCount,
   };
 }
 
@@ -562,7 +574,7 @@ export function explainDraft(
   if (!draftImages || draftImages.length === 0) reasons.push('draft_has_no_images');
 
   if (safeListings.length === 0) reasons.push('no_listings');
-  else if (decision.chains.length < MIN_PUBLISH_CHAINS) reasons.push('insufficient_chains');
+  else if (decision.crawledListingCount < MIN_PUBLISH_LISTINGS) reasons.push('no_crawled_listing');
 
   const seedCategorySlug = seedMatch ? readOwnString(seedMatch, 'categorySlug') : null;
   const resolvedCategoryId =
@@ -783,7 +795,7 @@ interface SanitizedDraftRow {
  * Reads the drafts of `categories` with their listings. Reads only. Every read is keyset
  * paged (`fetchCatalogByKey`): one PostgREST response stops silently at 1000 rows, and a master
  * chunk can hold more listings than that, which would show as false `no_listings` or
- * `insufficient_chains`.
+ * `no_crawled_listing`.
  */
 export async function loadDrafts(
   supabase: RateSupabaseClient,

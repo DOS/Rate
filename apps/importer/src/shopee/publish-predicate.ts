@@ -1,9 +1,12 @@
 /**
  * Publish predicate for sourced electronics drafts (DOS/Rate#1996).
  *
- * JOY approved on 2026-11-28 (DOS/Rate-Services#1386, plan on #1389): a draft master is
- * publishable when its seed is fully sourced AND it has at least {@link MIN_PUBLISH_CHAINS}
- * priced, in-stock listings from distinct chains, each priced above the category floor.
+ * Rule (JOY, 2026-12-09, decision on DOS/Rate#3482, implemented in DOS/Rate#3487): Rate is a
+ * review and directory site, so a draft master is publishable on CONTENT: its seed is fully
+ * sourced AND it has at least {@link MIN_PUBLISH_LISTINGS} crawled listing as evidence that the
+ * product exists. Stock state, offer count, price and chain count never gate publishing; they
+ * only change what the page displays. (Supersedes the 2026-11-28 rule of DOS/Rate#1996, which
+ * required 2 priced, in-stock chains.)
  *
  * Everything here is pure: no database, no network, no clock. DOS/Rate-Services consumes it
  * through `vendor/rate` (`@repo/crawlers` or `@repo/crawlers/shopee/publish-predicate`) from
@@ -13,7 +16,6 @@
  * and every spec group that seed fills carries an https source URL (the group, or one of its
  * fields). A model with no sourced seed is never publishable, whatever its listings.
  */
-import { MAX_VALID_VND_PRICE } from '@repo/shared-data';
 import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
 import { SOURCED_SEEDS_2025 } from './flagship-seed-sourced-2025.js';
 import { SOURCED_SEEDS_2026 } from './flagship-seed-sourced-2026.js';
@@ -64,8 +66,11 @@ import { SOURCED_SEEDS_WAVE6B_SAMSUNG_OPPO_LENOVO } from './flagship-seed-source
 import { SOURCED_SEEDS_WAVE6B_XIAOMI } from './flagship-seed-sourced-wave6b-xiaomi.js';
 import { SOURCED_SEEDS_WAVE6C_SAMSUNG } from './flagship-seed-sourced-wave6c-samsung.js';
 
-/** Distinct chains a draft needs before it may publish. */
-export const MIN_PUBLISH_CHAINS = 2;
+/** Crawled listings (any stock state, any price) a draft needs before it may publish. */
+export const MIN_PUBLISH_LISTINGS = 1;
+
+/** @deprecated Chain count no longer gates publishing; kept so vendored consumers still compile. */
+export const MIN_PUBLISH_CHAINS = MIN_PUBLISH_LISTINGS;
 
 /**
  * Every `flagship-seed-sourced-*` seed list. A new sourced seed file must be added here; the
@@ -144,10 +149,6 @@ function isUnsafeObjectKey(key: unknown): boolean {
 function hasLoneSurrogate(value: string): boolean {
   LONE_SURROGATE_RE.lastIndex = 0;
   return LONE_SURROGATE_RE.test(value);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
 }
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
@@ -387,30 +388,32 @@ export function isSourcedSeedModelKey(
 
 /**
  * A listing as `rate.products` stores it; only the fields the predicate reads. The caller's
- * SELECT must include `platform`, `price_current`, `currency`, `availability`, `origin` and
- * `stock`: a missing `availability` counts as not in stock, so nothing would publish.
+ * SELECT must include `platform`, `currency` and `origin`. `price_current`, `availability` and
+ * `stock` are accepted for compatibility but never gate publishing.
  */
 export interface PublishListing {
   /** Retail platform, e.g. "fptshop", "hoanghamobile" or "shopee". */
   readonly platform?: string | null;
   /** Explicit chain key; wins over `platform` when the caller maps merchants to chains. */
   readonly chain?: string | null;
-  readonly price_current: number | string | null;
+  /** Ignored by the predicate: price never gates publishing. */
+  readonly price_current?: number | string | null;
   readonly currency?: string | null;
+  /** Ignored by the predicate: stock state never gates publishing. */
   readonly availability?: string | null;
-  /** Units in stock; null/undefined when the page does not show it. */
+  /** Ignored by the predicate: stock never gates publishing. */
   readonly stock?: number | string | null;
   /** `rate.products.origin`; null/undefined counts as a crawl, any other value is excluded. */
   readonly origin?: string | null;
 }
 
-export type PublishBlocker = 'seed_not_sourced' | 'invalid_price_floor' | 'insufficient_chains';
+export type PublishBlocker = 'seed_not_sourced' | 'no_crawled_listing';
 
 export interface PublishDecision {
   readonly publishable: boolean;
   /** Empty when publishable; otherwise every rule that failed. */
   readonly blockers: readonly PublishBlocker[];
-  /** Sorted, distinct chain keys with a qualifying listing. */
+  /** Sorted, distinct chain keys of the crawled listings (informational). */
   readonly chains: readonly string[];
   readonly seedSourced: boolean;
   readonly qualifyingListingCount: number;
@@ -421,28 +424,10 @@ export interface PublishDecision {
 export interface PublishPredicateInput {
   readonly master: { readonly model_key: string };
   readonly listings: readonly PublishListing[];
-  /** Category price floor in VND: a listing counts only when priced strictly above it. */
-  readonly categoryPriceFloor: number;
+  /** @deprecated Ignored: price never gates publishing. Kept so existing callers compile. */
+  readonly categoryPriceFloor?: number;
   /** Override the seed lookup (default {@link SOURCED_SEED_SETS}). */
   readonly seeds?: readonly SeedProvenance[];
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? normalizeZero(value) : null;
-  if (typeof value === 'string') {
-    if (value.length > 64 || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
-      return null;
-    }
-    const trimmed = value.trim();
-    if (trimmed === '' || /^[+-]?0[xbo]/i.test(trimmed)) return null;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
-  }
-  return null;
-}
-
-function isValidPriceFloor(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function chainKey(listing: unknown): string | null {
@@ -465,10 +450,12 @@ function chainKey(listing: unknown): string | null {
   return null;
 }
 
-/** Priced above the floor (and below the VND sanity cap), in stock, a crawl, VND. */
-function qualifies(listing: unknown, floor: number): boolean {
-  if (!isPlainRecord(listing) || !isValidPriceFloor(floor)) return false;
-  const safeFloor = normalizeZero(floor);
+/**
+ * A crawl listing in VND (or no currency) that names its retail chain or platform: evidence that
+ * the product exists. Its stock state, stock count and price are ignored.
+ */
+function isCrawledListing(listing: unknown): boolean {
+  if (!isPlainRecord(listing) || chainKey(listing) === null) return false;
 
   const origin = readOwnPropStrict(listing, 'origin');
   if (
@@ -479,66 +466,42 @@ function qualifies(listing: unknown, floor: number): boolean {
   }
 
   const currency = readOwnPropStrict(listing, 'currency');
-  if (
+  return !(
     currency === OWN_PROP_THREW ||
     (currency !== undefined && currency !== null && currency !== 'VND')
-  ) {
-    return false;
-  }
-
-  const availability = ownProp(listing, 'availability');
-  if (availability !== 'in_stock') return false;
-
-  const stock = readOwnPropStrict(listing, 'stock');
-  if (stock === OWN_PROP_THREW) return false;
-  if (stock !== undefined && stock !== null) {
-    const stockCount = toFiniteNumber(stock);
-    if (stockCount === null || stockCount <= 0) return false;
-  }
-
-  const price = toFiniteNumber(ownProp(listing, 'price_current'));
-  return price !== null && price > 0 && price > safeFloor && price <= MAX_VALID_VND_PRICE;
+  );
 }
 
-function collectQualifyingListings(
-  listings: unknown,
-  categoryPriceFloor: unknown
-): { chains: string[]; qualifyingListingCount: number } {
-  if (!isValidPriceFloor(categoryPriceFloor)) {
-    return { chains: [], qualifyingListingCount: 0 };
-  }
+function collectCrawledListings(listings: unknown): {
+  chains: string[];
+  crawledListingCount: number;
+} {
   const chains = new Set<string>();
-  let qualifyingListingCount = 0;
+  let crawledListingCount = 0;
   for (const listing of denseArrayElements(listings)) {
-    if (!qualifies(listing, categoryPriceFloor)) continue;
+    if (!isCrawledListing(listing)) continue;
+    crawledListingCount += 1;
     const chain = chainKey(listing);
-    if (chain === null) continue;
-    chains.add(chain);
-    qualifyingListingCount += 1;
+    if (chain !== null) chains.add(chain);
   }
-  return {
-    chains: [...chains].sort(),
-    qualifyingListingCount,
-  };
+  return { chains: [...chains].sort(), crawledListingCount };
 }
 
-/** Sorted distinct chain keys that have at least one qualifying listing. */
+/** Sorted distinct chain keys of the crawled listings (any stock state, any price). */
 export function qualifyingChains(
   listings: readonly PublishListing[],
-  categoryPriceFloor: number
+  _ignoredCategoryPriceFloor?: unknown
 ): string[] {
-  return collectQualifyingListings(listings, categoryPriceFloor).chains;
+  return collectCrawledListings(listings).chains;
 }
 
 /**
- * Whether a draft electronics master may publish: a fully sourced seed AND at least
- * {@link MIN_PUBLISH_CHAINS} distinct chains with a priced, in-stock listing above the
- * category floor. Two listings of one chain count once.
+ * Whether a draft master may publish on content: a fully sourced seed AND at least
+ * {@link MIN_PUBLISH_LISTINGS} crawled listing. Stock state, offer count, price and chain count
+ * never block (DOS/Rate#3487).
  */
 export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): PublishDecision {
   const safeInput = isPlainRecord(input) ? input : null;
-  const floor = safeInput ? ownProp(safeInput, 'categoryPriceFloor') : undefined;
-  const floorValid = isValidPriceFloor(floor);
 
   const rawMaster = safeInput ? ownProp(safeInput, 'master') : undefined;
   const rawModelKey = isPlainRecord(rawMaster) ? ownProp(rawMaster, 'model_key') : undefined;
@@ -549,30 +512,25 @@ export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): P
       : false;
 
   const rawListings = safeInput ? ownProp(safeInput, 'listings') : undefined;
-  const { chains, qualifyingListingCount } = collectQualifyingListings(
-    rawListings,
-    floorValid ? floor : Number.NaN
-  );
+  const { chains, crawledListingCount } = collectCrawledListings(rawListings);
 
   const blockers: PublishBlocker[] = [];
   if (!seedSourced) appendItem(blockers, 'seed_not_sourced');
-  if (!floorValid) appendItem(blockers, 'invalid_price_floor');
-  else if (chains.length < MIN_PUBLISH_CHAINS) appendItem(blockers, 'insufficient_chains');
+  if (crawledListingCount < MIN_PUBLISH_LISTINGS) appendItem(blockers, 'no_crawled_listing');
 
   const messages: Record<PublishBlocker, string> = {
     seed_not_sourced: 'model_key is not from a fully sourced seed',
-    invalid_price_floor: 'category price floor is not a finite number >= 0',
-    insufficient_chains: `${chains.length} of ${MIN_PUBLISH_CHAINS} required chains have a priced, in-stock listing above the floor`,
+    no_crawled_listing: `${crawledListingCount} of ${MIN_PUBLISH_LISTINGS} required crawled listings`,
   };
   return {
     publishable: blockers.length === 0,
     blockers,
     chains,
     seedSourced,
-    qualifyingListingCount,
+    qualifyingListingCount: crawledListingCount,
     reason:
       blockers.length === 0
-        ? `sourced seed and ${chains.length} chains with priced, in-stock listings`
+        ? `sourced seed and ${crawledListingCount} crawled listing(s)`
         : blockers.map(b => messages[b]).join('; '),
   };
 }

@@ -62,3 +62,20 @@ pnpm --filter @repo/crawlers exec tsx Scripts/enqueue-shopee.ts --file targets.t
 ## Database
 
 Schema `rate` dùng chung project Supabase `dos`. Migration chỉ được tạo và chạy qua CI của `DOS/DOS.Me` (`supabase/migrations/`). Không chạy DDL trực tiếp từ repo này.
+
+## Publish rule: content, never stock or price (DOS/Rate#3487)
+
+JOY, 2026-12-09: Rate is a review and directory site. A draft master publishes when its seed is
+fully sourced (`flagship-seed-sourced-*`), it has an image and a category, and it has at least 1
+crawled listing (`origin = 'crawl'`) as evidence that the product exists. The listing may be in any
+stock state (`in_stock`, `out_of_stock`, `discontinued`) and have any price or none. Chain count,
+offer count and price never gate publishing; they only change what the page displays.
+
+- `src/shopee/publish-predicate.ts` (`evaluateElectronicsDraftPublish`): sourced seed + at least
+  `MIN_PUBLISH_LISTINGS` (1) crawl listing that names its chain or platform. `categoryPriceFloor`
+  is accepted for older callers and ignored.
+- `src/shopee/jobs/publish-masters.ts --crawled`: at least 1 `origin = 'crawl'` listing in the
+  expected currency, any stock state or price.
+- No job may set a published master or Item to `draft` or `archived` because of stock, offers or
+  price. `src/shopee/__tests__/master-status-stock-price-guard.test.ts` enforces it; see
+  `AGENTS.md` rule 0.9.
