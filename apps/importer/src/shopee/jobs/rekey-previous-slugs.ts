@@ -652,8 +652,11 @@ export interface RekeyStore {
     toItemId: string,
     relationIds: readonly string[]
   ): Promise<number>;
-  /** Sets `status = 'archived'` on the listed relations (never deletes); returns rows changed. */
-  archiveItemRelations(relationIds: readonly string[]): Promise<number>;
+  /**
+   * Sets `status = 'archived'` on the listed relations that still touch `itemId` (never
+   * deletes); returns rows changed.
+   */
+  archiveItemRelations(itemId: string, relationIds: readonly string[]): Promise<number>;
   refreshStats(masterId: string, itemId: string): Promise<void>;
 }
 
@@ -904,6 +907,11 @@ export interface ItemRelationPlan {
   readonly move: readonly SnapshotRelation[];
   /** Would become a self-relation or a duplicate of one the survivor has: archived in place. */
   readonly drop: readonly SnapshotRelation[];
+  /**
+   * Published relations of the old Item whose twin on the survivor is not published: archiving
+   * them would leave no published relation, so the merge is blocked instead.
+   */
+  readonly lost: readonly SnapshotRelation[];
 }
 
 function relationKey(
@@ -927,21 +935,27 @@ export function planItemRelationMoves(
   mine: readonly SnapshotRelation[],
   survivors: readonly SnapshotRelation[]
 ): ItemRelationPlan {
-  const taken = new Set(survivors.map(r => relationKey(r.source_item_id, r.target_item_id, r)));
+  const taken = new Map(
+    survivors.map(r => [relationKey(r.source_item_id, r.target_item_id, r), r.status] as const)
+  );
   const move: SnapshotRelation[] = [];
   const drop: SnapshotRelation[] = [];
+  const lost: SnapshotRelation[] = [];
   for (const rel of [...mine].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     const source = rel.source_item_id === fromItemId ? toItemId : rel.source_item_id;
     const target = rel.target_item_id === fromItemId ? toItemId : rel.target_item_id;
     const key = relationKey(source, target, rel);
     if (source === target || taken.has(key)) {
       if (rel.status !== 'archived') drop.push(rel);
+      if (source !== target && rel.status === 'published' && taken.get(key) !== 'published') {
+        lost.push(rel);
+      }
       continue;
     }
-    taken.add(key);
+    taken.set(key, rel.status);
     move.push(rel);
   }
-  return { move, drop };
+  return { move, drop, lost };
 }
 
 function sanitizeRelations(raw: unknown, label: string): SnapshotRelation[] {
@@ -1275,6 +1289,12 @@ export async function planPair(
           await callStoreMethod<Promise<unknown>>(store, 'listItemRelations', survivor.id),
           'listItemRelations'
         )
+      );
+    }
+    if (relationPlan && relationPlan.lost.length > 0) {
+      return blocked(
+        safePair!,
+        `${relationPlan.lost.length} published item_relations would be archived as a duplicate of a non-published one on the surviving Item (ids ${relationPlan.lost.map(r => r.id).join(', ')}): publish or remove the survivor's copy first`
       );
     }
     const stuck = [
@@ -2072,6 +2092,11 @@ export function buildRevertPlan(snapshot: RekeySnapshot): RevertPlan {
               source_item_id: r.source_item_id,
               target_item_id: r.target_item_id,
             }));
+          if (before.length !== ids.size) {
+            throw new Error(
+              `revert: the snapshot lacks ${ids.size - before.length} of the item_relations rows its steps name`
+            );
+          }
           steps.push({
             kind: 'revert_item_relations',
             rows: step.relationIds.length,
@@ -2084,6 +2109,11 @@ export function buildRevertPlan(snapshot: RekeySnapshot): RevertPlan {
           const before = (pair.relations ?? [])
             .filter(r => ids.has(r.id))
             .map(r => ({ id: r.id, status: r.status }));
+          if (before.length !== ids.size) {
+            throw new Error(
+              `revert: the snapshot lacks ${ids.size - before.length} of the item_relations rows its steps name`
+            );
+          }
           steps.push({
             kind: 'revert_item_relations',
             rows: step.relationIds.length,
@@ -2247,7 +2277,7 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
       return changed;
     }
     case 'drop_item_relations': {
-      const changed = await store.archiveItemRelations(step.relationIds);
+      const changed = await store.archiveItemRelations(step.itemId, step.relationIds);
       checkRows(step, changed);
       return changed;
     }
@@ -2631,7 +2661,7 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         const source = row.source_item_id === fromItemId ? toItemId : row.source_item_id;
         const target = row.target_item_id === fromItemId ? toItemId : row.target_item_id;
         if (source === row.source_item_id && target === row.target_item_id) continue;
-        // Guarded by the endpoints the plan read: a row that changed since is not touched.
+        // Guarded by the endpoints read just now: a row another writer changed meanwhile is not touched.
         const { data, error } = await supabase
           .from('item_relations')
           .update({ source_item_id: source, target_item_id: target })
@@ -2644,13 +2674,14 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       }
       return changed;
     },
-    async archiveItemRelations(relationIds) {
+    async archiveItemRelations(itemId, relationIds) {
       let changed = 0;
       for (let i = 0; i < relationIds.length; i += 100) {
         const { data, error } = await supabase
           .from('item_relations')
           .update({ status: 'archived' })
           .in('id', relationIds.slice(i, i + 100))
+          .or(`source_item_id.eq.${itemId},target_item_id.eq.${itemId}`)
           .neq('status', 'archived')
           .select('id');
         if (error) throw new Error(`archive item_relations: ${describeDbError(error)}`);

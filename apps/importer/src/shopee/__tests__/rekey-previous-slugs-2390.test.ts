@@ -281,10 +281,15 @@ class FakeDb {
         }
         return changed;
       },
-      archiveItemRelations: async ids => {
+      archiveItemRelations: async (itemId, ids) => {
         let changed = 0;
         for (const id of ids) {
-          const rel = this.relations.find(r => r.id === id && r.status !== 'archived');
+          const rel = this.relations.find(
+            r =>
+              r.id === id &&
+              r.status !== 'archived' &&
+              (r.source_item_id === itemId || r.target_item_id === itemId)
+          );
           if (!rel) continue;
           this.guard(`relation:${id}`);
           rel.status = 'archived';
@@ -1817,4 +1822,52 @@ test('#3460 place_details and Item-direct reviews still block, relations no long
   db.itemRefs.set(oldItem, { itemReviews: 2 });
   assert.match(await blockedReason(db), /2 Item-direct review\(s\)/);
   assert.doesNotMatch(await blockedReason(db), /item_relations/);
+});
+
+test('#3460 a published relation whose survivor twin is not published blocks the merge', async () => {
+  const { db, survivorItem, oldItem, other } = relationFixture();
+  db.addRelation(survivorItem, other, { status: 'archived' });
+  db.addRelation(oldItem, other);
+  assert.match(
+    await blockedReason(db),
+    /1 published item_relations would be archived as a duplicate/
+  );
+  // An archived twin of an archived relation needs nothing: no block, no write.
+  const quiet = relationFixture();
+  quiet.db.addRelation(quiet.survivorItem, quiet.other, { status: 'archived' });
+  quiet.db.addRelation(quiet.oldItem, quiet.other, { status: 'archived' });
+  assert.equal((await planRekey(quiet.db.store(), LG_PAIR)).pairs[0]!.status, 'merge');
+});
+
+test('#3460 a drop does not archive a relation another writer moved off the old Item', async () => {
+  const { db, oldItem, survivorItem, other, another } = relationFixture();
+  const rel = db.addRelation(oldItem, survivorItem);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const racing: RekeyStore = {
+    ...store,
+    archiveItemRelations: async (...args) => {
+      rel.source_item_id = another;
+      rel.target_item_id = other;
+      return store.archiveItemRelations(...args);
+    },
+  };
+  await assert.rejects(
+    runRekey(racing, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /drop_item_relations changed 0 row\(s\), not 1/
+  );
+  assert.equal(rel.status, 'published');
+});
+
+test('#3460 a snapshot that lacks a relation its steps name cannot produce a revert plan', async () => {
+  const { db, oldItem, other } = relationFixture();
+  db.addRelation(oldItem, other);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const snapshot = JSON.parse(JSON.stringify(await buildRekeySnapshot(store, plan)));
+  snapshot.pairs[0].relations = [];
+  assert.throws(
+    () => buildRevertPlan(parseRekeySnapshot(snapshot)),
+    /lacks 1 of the item_relations/
+  );
 });

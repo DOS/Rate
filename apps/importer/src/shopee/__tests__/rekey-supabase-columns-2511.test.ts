@@ -131,7 +131,7 @@ async function everyRead(store: RekeyStore): Promise<void> {
   // DOS/Rate#3460: the relation reads and writes name real item_relations columns too.
   await store.listItemRelations('i1');
   assert.equal(await store.moveItemRelations('x', 'i2', ['r1']), 1);
-  assert.equal(await store.archiveItemRelations(['r1']), 1);
+  assert.equal(await store.archiveItemRelations('i1', ['r1']), 1);
   // patchRow reads the row by id, then updates it guarded by its key and updated_at.
   assert.equal(
     await store.updateItem('i1', { slug: 's', metadataMerge: { previous_slugs: ['a'] } }, 'a:b', {
