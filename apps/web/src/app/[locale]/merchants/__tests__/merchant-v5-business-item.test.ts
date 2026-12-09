@@ -211,12 +211,9 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     assert.equal(parseMerchantListingsPage('-2', 3), 1);
     assert.equal(parseMerchantListingsPage('abc', 3), 1);
 
-    const renderPage = async (pageParam?: string) => {
+    const renderPage = async () => {
       const el = await MerchantProfilePage({
         params: Promise.resolve({ locale: 'vi', id: activeMerchant.id }),
-        searchParams: pageParam
-          ? Promise.resolve({ page: pageParam })
-          : undefined,
       });
       return renderToStaticMarkup(
         React.createElement(
@@ -240,12 +237,7 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     assert.ok(page1.includes(viMessages.merchants.claimTitle));
     assert.ok(page1.includes('data-testid="merchant-sidebar-top-deals"'));
     assert.ok(page1.includes('class="imgFb"'));
-
-    // Page 2 shows listings 11..14
-    const page2 = await renderPage('2');
-    assert.ok(!page2.includes('Product Listing #1<'));
-    assert.ok(page2.includes('Product Listing #11'));
-    assert.ok(page2.includes('Product Listing #14'));
+    assert.ok(page1.includes('min-h-[24px]'));
 
     // Verified business subscription renders claimed state
     activeClaimStatus = { claimed: true, tier: 'pro', updatedAt: null };

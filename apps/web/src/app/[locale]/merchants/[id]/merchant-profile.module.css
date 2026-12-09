@@ -409,7 +409,7 @@
   .pagerActive {
     background: var(--rate-brand);
     border-color: var(--rate-brand);
-    color: var(--rate-fg-on-brand, var(--rate-fg-primary));
+    color: var(--rate-brand-fg, #ffffff);
   }
 
   .sCard {

@@ -1,5 +1,10 @@
 import { cache } from 'react';
 import { getRateClient } from '@/lib/rate-api';
+import {
+  RATE_CACHE_TAGS,
+  merchantCacheTag,
+  withRateDataCache,
+} from './cache-tags';
 
 export interface MerchantBusinessClaimStatus {
   readonly claimed: boolean;
@@ -16,56 +21,72 @@ interface BusinessSubscriptionRow {
   readonly updated_at?: string | null;
 }
 
-/**
- * Queries `rate.business_subscriptions` fail-open for verified business claim
- * status on `/merchants/[id]` (DOS/Rate#3466). Returns null when the table is
- * unconfigured, unavailable, or has no active subscription for the merchant.
- */
-export const getMerchantBusinessClaimStatus = cache(
-  async (merchantId: string): Promise<MerchantBusinessClaimStatus | null> => {
-    const cleanId = typeof merchantId === 'string' ? merchantId.trim() : '';
-    if (!UUID_RE.test(cleanId)) return null;
-    if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
-      return null;
-    }
-    try {
-      const client = getRateClient() as unknown as {
-        from: (table: string) => {
-          select: (cols: string) => {
-            eq: (
+async function _readMerchantBusinessClaim(
+  cleanId: string
+): Promise<MerchantBusinessClaimStatus | null> {
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
+    return null;
+  }
+  try {
+    const client = getRateClient() as unknown as {
+      from: (table: string) => {
+        select: (cols: string) => {
+          eq: (
+            col: string,
+            val: string
+          ) => {
+            in: (
               col: string,
-              val: string
+              vals: readonly string[]
             ) => {
-              in: (
-                col: string,
-                vals: readonly string[]
-              ) => {
-                limit: (n: number) => Promise<{
-                  data: readonly BusinessSubscriptionRow[] | null;
-                  error: unknown;
-                }>;
-              };
+              limit: (n: number) => Promise<{
+                data: readonly BusinessSubscriptionRow[] | null;
+                error: unknown;
+              }>;
             };
           };
         };
       };
-      const { data, error } = await client
-        .from('business_subscriptions')
-        .select('status, plan_tier, updated_at')
-        .eq('merchant_id', cleanId)
-        .in('status', ['active', 'verified', 'trialing'])
-        .limit(1);
-      if (error || !Array.isArray(data) || data.length === 0) {
-        return null;
-      }
-      const row = data[0];
-      return {
-        claimed: true,
-        tier: typeof row?.plan_tier === 'string' ? row.plan_tier : null,
-        updatedAt: typeof row?.updated_at === 'string' ? row.updated_at : null,
-      };
-    } catch {
+    };
+    const { data, error } = await client
+      .from('business_subscriptions')
+      .select('status, plan_tier, updated_at')
+      .eq('merchant_id', cleanId)
+      .in('status', ['active', 'verified', 'trialing'])
+      .limit(1);
+    if (error || !Array.isArray(data) || data.length === 0) {
       return null;
     }
+    const row = data[0];
+    return {
+      claimed: true,
+      tier: typeof row?.plan_tier === 'string' ? row.plan_tier : null,
+      updatedAt: typeof row?.updated_at === 'string' ? row.updated_at : null,
+    };
+  } catch {
+    return null;
   }
+}
+
+const _getCachedBusinessClaimById = cache(async (cleanId: string) =>
+  withRateDataCache(
+    _readMerchantBusinessClaim,
+    ['rate-merchant-business-claim', cleanId],
+    {
+      revalidate: 300,
+      tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
+    }
+  )(cleanId)
 );
+
+/**
+ * Queries `rate.business_subscriptions` fail-open and cached (`revalidate: 300`)
+ * for verified business claim status on `/merchants/[id]` (DOS/Rate#3466).
+ */
+export function getMerchantBusinessClaimStatus(
+  merchantId: string
+): Promise<MerchantBusinessClaimStatus | null> {
+  const cleanId = typeof merchantId === 'string' ? merchantId.trim() : '';
+  if (!UUID_RE.test(cleanId)) return Promise.resolve(null);
+  return _getCachedBusinessClaimById(cleanId);
+}

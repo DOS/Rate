@@ -39,6 +39,7 @@ import RadarBadge from '@/components/radar/RadarBadge';
 import PageShell from '../../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import MerchantShareAuditButton from '@/components/merchants/MerchantShareAuditButton';
+import MerchantListingsOverflow from '@/components/merchants/MerchantListingsOverflow';
 import {
   BsArrowDownCircle,
   BsBoxSeam,
@@ -99,7 +100,6 @@ export function generateStaticParams(): { id: string }[] {
 }
 
 type PageParams = Promise<{ locale: string; id: string }>;
-type PageSearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 export const MERCHANT_LISTINGS_PAGE_SIZE = 10;
 
@@ -115,17 +115,6 @@ export function parseMerchantListingsPage(
   const parsed = Number(trimmed);
   if (!Number.isSafeInteger(parsed) || parsed < 1) return 1;
   return Math.min(maxPage, parsed);
-}
-
-function buildPageWindow(current: number, total: number): number[] {
-  if (total <= 5) {
-    return Array.from({ length: total }, (_, idx) => idx + 1);
-  }
-  const start = Math.max(1, Math.min(current - 1, total - 2));
-  const end = Math.min(total, start + 2);
-  const pages = new Set<number>([1, total]);
-  for (let p = start; p <= end; p += 1) pages.add(p);
-  return Array.from(pages).sort((a, b) => a - b);
 }
 
 function extractStoreHost(rawUrl: string | null | undefined): string | null {
@@ -582,13 +571,10 @@ export async function generateMetadata({
 
 export default async function MerchantProfilePage({
   params,
-  searchParams,
 }: {
   params: PageParams;
-  searchParams?: PageSearchParams;
 }) {
   const { locale, id } = await params;
-  const resolvedSearch = searchParams ? await searchParams : undefined;
   setRequestLocale(locale);
   const t = await getTranslations({ locale, namespace: 'merchants' });
   const tVerdict = await getTranslations({
@@ -709,22 +695,10 @@ export default async function MerchantProfilePage({
   const cleanLocation = merchant.location?.trim() || null;
   const cleanShopId = merchant.platform_shop_id?.trim() || null;
 
-  // Server-side ?page= pagination (10 items/page = 0 KB added client JS).
+  // First 10 listings render in ISR SSR HTML; overflow pages load on demand so
+  // revalidate = 300 stays 100% ISR-cached (no searchParams opt-out).
   const totalListings = merchant.listings.length;
-  const totalPages = Math.max(
-    1,
-    Math.ceil(totalListings / MERCHANT_LISTINGS_PAGE_SIZE)
-  );
-  const currentPage = parseMerchantListingsPage(
-    resolvedSearch?.page,
-    totalPages
-  );
-  const pageStart = (currentPage - 1) * MERCHANT_LISTINGS_PAGE_SIZE;
-  const pagedListings = merchant.listings.slice(
-    pageStart,
-    pageStart + MERCHANT_LISTINGS_PAGE_SIZE
-  );
-  const pageNumbers = buildPageWindow(currentPage, totalPages);
+  const pagedListings = merchant.listings.slice(0, MERCHANT_LISTINGS_PAGE_SIZE);
 
   // Top 3 best-priced listings for the persistent right sidebar.
   const sidebarTopDeals: Array<{
@@ -760,14 +734,28 @@ export default async function MerchantProfilePage({
     const pricedInStock = merchant.listings
       .filter((item) => {
         if (isOfferUnavailable(item)) return false;
-        const safe = sanitizeMerchantPagePriceVnd(item.price_current);
+        const currency = resolveListingPriceCurrency({
+          currency: item.currency,
+          categorySlug: item.master_product?.category_slug,
+        });
+        const safe = sanitizeMerchantPagePriceVnd(item.price_current, currency);
         if (safe == null) return false;
         const slug = item.master_product?.slug;
         return !slug || !seenDealKeys.has(slug);
       })
       .sort((a, b) => {
-        const pa = sanitizeMerchantPagePriceVnd(a.price_current) ?? Infinity;
-        const pb = sanitizeMerchantPagePriceVnd(b.price_current) ?? Infinity;
+        const curA = resolveListingPriceCurrency({
+          currency: a.currency,
+          categorySlug: a.master_product?.category_slug,
+        });
+        const curB = resolveListingPriceCurrency({
+          currency: b.currency,
+          categorySlug: b.master_product?.category_slug,
+        });
+        const pa =
+          sanitizeMerchantPagePriceVnd(a.price_current, curA) ?? Infinity;
+        const pb =
+          sanitizeMerchantPagePriceVnd(b.price_current, curB) ?? Infinity;
         return pa - pb;
       });
     for (const item of pricedInStock) {
@@ -1852,56 +1840,22 @@ export default async function MerchantProfilePage({
                         </table>
                       </div>
 
-                      {totalPages > 1 && (
-                        <nav
-                          aria-label={t('paginationNavAria')}
-                          className={styles.pager}
-                          data-testid="merchant-listings-pagination"
-                        >
-                          <span>
-                            {t('paginationSummary', {
-                              page: currentPage,
-                              totalPages,
-                              total: totalListings,
-                            })}
-                          </span>
-                          <div className={styles.pagerBtns}>
-                            {currentPage > 1 && (
-                              <IntentLink
-                                href={`/merchants/${merchant.id}?page=${currentPage - 1}#mer-products`}
-                                className={styles.pagerBtn}
-                                aria-label={t('paginationPrev')}
-                              >
-                                ←
-                              </IntentLink>
-                            )}
-                            {pageNumbers.map((p) => (
-                              <IntentLink
-                                key={p}
-                                href={`/merchants/${merchant.id}?page=${p}#mer-products`}
-                                className={
-                                  p === currentPage
-                                    ? `${styles.pagerBtn} ${styles.pagerActive}`
-                                    : styles.pagerBtn
-                                }
-                                aria-current={
-                                  p === currentPage ? 'page' : undefined
-                                }
-                              >
-                                {p}
-                              </IntentLink>
-                            ))}
-                            {currentPage < totalPages && (
-                              <IntentLink
-                                href={`/merchants/${merchant.id}?page=${currentPage + 1}#mer-products`}
-                                className={styles.pagerBtn}
-                                aria-label={t('paginationNext')}
-                              >
-                                →
-                              </IntentLink>
-                            )}
-                          </div>
-                        </nav>
+                      {totalListings > MERCHANT_LISTINGS_PAGE_SIZE && (
+                        <MerchantListingsOverflow
+                          merchantId={merchant.id}
+                          locale={locale}
+                          totalListings={totalListings}
+                          pageSize={MERCHANT_LISTINGS_PAGE_SIZE}
+                          navAriaLabel={t('paginationNavAria')}
+                          prevLabel={t('paginationPrev')}
+                          nextLabel={t('paginationNext')}
+                          verifySourceLabel={t('verifySourceBtn')}
+                          summaryTemplate={t('paginationSummary', {
+                            page: '{page}',
+                            totalPages: '{totalPages}',
+                            total: '{total}',
+                          })}
+                        />
                       )}
                     </>
                   )}
@@ -2032,7 +1986,7 @@ export default async function MerchantProfilePage({
                               ? 'noopener noreferrer sponsored'
                               : 'noopener noreferrer'
                           }
-                          className="truncate font-semibold text-ink-primary no-underline hover:underline"
+                          className="inline-flex min-h-[24px] items-center truncate font-semibold text-ink-primary no-underline hover:underline"
                         >
                           {storeHost} ↗
                         </a>
@@ -2154,7 +2108,7 @@ export default async function MerchantProfilePage({
                             <IntentLink
                               href={deal.href}
                               data-slot="link"
-                              className="block truncate text-[13px] font-semibold text-fg-primary no-underline hover:underline"
+                              className="inline-flex min-h-[24px] max-w-full items-center truncate text-[13px] font-semibold text-fg-primary no-underline hover:underline"
                             >
                               {deal.title}
                             </IntentLink>
