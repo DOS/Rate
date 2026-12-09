@@ -11,7 +11,14 @@ import {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import StoreBadge from '@/components/elementary/StoreBadge';
+import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import { contentLang } from '@/lib/content-lang';
+import {
+  filterRadarItemsByStore,
+  filterRadarSpreadsByStore,
+  resolveActiveRadarStore,
+  summarizeRadarStores,
+} from '@/lib/deal-radar-store-filter';
 import {
   BsArrowLeftRight,
   BsExclamationTriangle,
@@ -1599,6 +1606,7 @@ export default function DealFinderWorkspace({
   const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(false);
   const [copiedMarkdown, setCopiedMarkdown] = useState<boolean>(false);
   const [copiedRadarMd, setCopiedRadarMd] = useState<boolean>(false);
+  const [selectedRadarStore, setSelectedRadarStore] = useState<string>('all');
   const mountedRef = useRef<boolean>(true);
   const copiedMarkdownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -1879,23 +1887,72 @@ export default function DealFinderWorkspace({
   const selectedPersonaLabel =
     personaOptions.find((opt) => opt.key === persona)?.label ?? persona;
 
-  const filteredGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
+  const categoryGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
     () => filterValidRadarDeals(safeDealRadar?.genuineDeals, categoryFilter),
     [safeDealRadar, categoryFilter]
   );
 
-  const filteredFakeSaleTraps = useMemo<CrossPlatformDealRadarItem[]>(
+  const categoryFakeSaleTraps = useMemo<CrossPlatformDealRadarItem[]>(
     () => filterValidRadarDeals(safeDealRadar?.fakeSaleTraps, categoryFilter),
     [safeDealRadar, categoryFilter]
   );
 
-  const filteredPriceSpreadLeaders = useMemo<CrossPlatformPriceSpreadItem[]>(
+  const categoryPriceSpreadLeaders = useMemo<CrossPlatformPriceSpreadItem[]>(
     () =>
       filterValidRadarSpreads(
         safeDealRadar?.priceSpreadLeaders,
         categoryFilter
       ),
     [safeDealRadar, categoryFilter]
+  );
+
+  const visibleCategoryGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
+    () =>
+      campaignFilter === 'inflated_presale_warnings'
+        ? []
+        : categoryGenuineDeals,
+    [campaignFilter, categoryGenuineDeals]
+  );
+
+  const visibleCategoryFakeSaleTraps = useMemo<CrossPlatformDealRadarItem[]>(
+    () =>
+      campaignFilter === 'genuine_sale_drops' ? [] : categoryFakeSaleTraps,
+    [campaignFilter, categoryFakeSaleTraps]
+  );
+
+  const radarStoreOptions = useMemo(
+    () =>
+      summarizeRadarStores(
+        visibleCategoryGenuineDeals,
+        visibleCategoryFakeSaleTraps,
+        categoryPriceSpreadLeaders
+      ),
+    [
+      visibleCategoryGenuineDeals,
+      visibleCategoryFakeSaleTraps,
+      categoryPriceSpreadLeaders,
+    ]
+  );
+
+  const activeRadarStore = useMemo(
+    () => resolveActiveRadarStore(selectedRadarStore, radarStoreOptions),
+    [selectedRadarStore, radarStoreOptions]
+  );
+
+  const filteredGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
+    () => filterRadarItemsByStore(categoryGenuineDeals, activeRadarStore),
+    [categoryGenuineDeals, activeRadarStore]
+  );
+
+  const filteredFakeSaleTraps = useMemo<CrossPlatformDealRadarItem[]>(
+    () => filterRadarItemsByStore(categoryFakeSaleTraps, activeRadarStore),
+    [categoryFakeSaleTraps, activeRadarStore]
+  );
+
+  const filteredPriceSpreadLeaders = useMemo<CrossPlatformPriceSpreadItem[]>(
+    () =>
+      filterRadarSpreadsByStore(categoryPriceSpreadLeaders, activeRadarStore),
+    [categoryPriceSpreadLeaders, activeRadarStore]
   );
 
   const handleCopyRadarMarkdown = async () => {
@@ -1954,10 +2011,14 @@ export default function DealFinderWorkspace({
       ...rows.map((r) => r.map(escapeCsv).join(',')),
     ].join('\n')}`;
     const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
+    const safeStore =
+      activeRadarStore !== 'all'
+        ? `-${sanitizeDealFinderExportFilename(activeRadarStore, 'all')}`
+        : '';
     triggerDealFinderDownload(
       csvContent,
       'text/csv;charset=utf-8;',
-      `rate-deal-radar-${safeCat}.csv`
+      `rate-deal-radar-${safeCat}${safeStore}.csv`
     );
   };
 
@@ -1967,6 +2028,7 @@ export default function DealFinderWorkspace({
       source:
         'Rate.vn cross-store price lows and fake-sale warnings (22 stores)',
       categoryFilter,
+      storeFilter: activeRadarStore,
       exportedAt: new Date().toISOString(),
       totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
       totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
@@ -1975,10 +2037,14 @@ export default function DealFinderWorkspace({
       priceSpreadLeaders: filteredPriceSpreadLeaders,
     };
     const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
+    const safeStore =
+      activeRadarStore !== 'all'
+        ? `-${sanitizeDealFinderExportFilename(activeRadarStore, 'all')}`
+        : '';
     triggerDealFinderDownload(
       JSON.stringify(payload, null, 2),
       'application/json;charset=utf-8;',
-      `rate-deal-radar-${safeCat}.json`
+      `rate-deal-radar-${safeCat}${safeStore}.json`
     );
   };
 
@@ -2386,9 +2452,9 @@ export default function DealFinderWorkspace({
 
       {/* Live Cross-Platform Deal & Fake-Sale Trap Radar */}
       {safeDealRadar &&
-        (filteredGenuineDeals.length > 0 ||
-          filteredFakeSaleTraps.length > 0 ||
-          filteredPriceSpreadLeaders.length > 0) && (
+        (categoryGenuineDeals.length > 0 ||
+          categoryFakeSaleTraps.length > 0 ||
+          categoryPriceSpreadLeaders.length > 0) && (
           <Card
             className="rate-card mb-[24px] p-[16px] md:p-[24px]"
             data-testid="cross-platform-deal-radar"
@@ -2451,6 +2517,60 @@ export default function DealFinderWorkspace({
                 </div>
               </details>
             </div>
+
+            {radarStoreOptions.length > 1 && (
+              <div
+                className="mb-[16px] flex flex-wrap items-center gap-[8px]"
+                role="group"
+                aria-label={t('radarStoreFilterAria')}
+                data-testid="radar-store-filter"
+              >
+                <span className="text-[12px] font-medium text-fg-muted">
+                  {t('radarStoreFilterLabel')}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  wrap
+                  variant={activeRadarStore === 'all' ? 'primary' : 'outline'}
+                  className="min-h-[44px] sm:min-h-9"
+                  aria-pressed={activeRadarStore === 'all'}
+                  onClick={() => setSelectedRadarStore('all')}
+                  data-testid="radar-store-chip-all"
+                >
+                  {t('radarAllStores')}
+                </Button>
+                {radarStoreOptions.map((store) => {
+                  const isSelected = activeRadarStore === store.key;
+                  return (
+                    <Button
+                      key={store.key}
+                      type="button"
+                      size="sm"
+                      wrap
+                      variant={isSelected ? 'primary' : 'outline'}
+                      className="min-h-[44px] gap-[6px] sm:min-h-9"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedRadarStore(store.key)}
+                      data-testid={`radar-store-chip-${store.key}`}
+                    >
+                      <StoreLogoIcon
+                        platform={store.key}
+                        brand={store.brand}
+                        size="2xs"
+                      />
+                      <span
+                        className="min-w-0 rate-wrap-phone"
+                        lang={contentLang(store.brand.label, locale)}
+                      >
+                        {store.brand.label}
+                      </span>
+                      <span className="tabular-nums">({store.count})</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
               {campaignFilter !== 'inflated_presale_warnings' && (
@@ -2572,9 +2692,25 @@ export default function DealFinderWorkspace({
                       })}
                     </ul>
                   ) : (
-                    <p className="rate-radar-empty m-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
-                      {t('radarNoGenuine')}
-                    </p>
+                    <div>
+                      <p className="rate-radar-empty m-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
+                        {activeRadarStore !== 'all'
+                          ? t('radarNoGenuineForStore')
+                          : t('radarNoGenuine')}
+                      </p>
+                      {activeRadarStore !== 'all' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          wrap
+                          variant="outline"
+                          className="mt-[8px] min-h-[44px] sm:min-h-9"
+                          onClick={() => setSelectedRadarStore('all')}
+                        >
+                          {t('radarShowAllStores')}
+                        </Button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -2678,9 +2814,25 @@ export default function DealFinderWorkspace({
                       })}
                     </ul>
                   ) : (
-                    <p className="rate-radar-empty m-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
-                      {t('radarNoTraps')}
-                    </p>
+                    <div>
+                      <p className="rate-radar-empty m-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
+                        {activeRadarStore !== 'all'
+                          ? t('radarNoTrapsForStore')
+                          : t('radarNoTraps')}
+                      </p>
+                      {activeRadarStore !== 'all' && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          wrap
+                          variant="outline"
+                          className="mt-[8px] min-h-[44px] sm:min-h-9"
+                          onClick={() => setSelectedRadarStore('all')}
+                        >
+                          {t('radarShowAllStores')}
+                        </Button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
