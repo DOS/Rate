@@ -8,8 +8,9 @@ import {
 /**
  * Wave 4b sourced seeds, home appliances (DOS/Rate#2435): the refrigerator, washing machine, air
  * conditioner and air purifier keys at the top of Docs/Reports/catalog-completeness-gaps-2026-12-03.md.
- * Spec-only, like every seed: no listing, price, merchant or review, and no `images`. 55 seeds:
- * 15 refrigerators, 14 washing machines, 11 air conditioners, 15 air purifiers.
+ * Spec-only, like every seed: no listing, price, merchant or review, and no `images`. 58 seeds:
+ * 15 refrigerators, 14 washing machines, 11 air conditioners, 18 air purifiers (the last three, LG
+ * AS55GGSY0.ABAE-be, Samsung AX34R3020WW/SV and Xiaomi BHR5274GL, were added by DOS/Rate#3461).
  *
  * Every spec group is cited in `sources` (a whole group -> URL), the manufacturer's own Vietnam
  * product page, read on 2026-12-03:
@@ -36,9 +37,15 @@ import {
  * is in the page's internal SKU) and `samsung:ar40h09d0atnsv` (the page writes F-AR40H09D0AT and
  * never the NSV market suffix).
  *
+ * `xiaomi:bhr5274gl` is the EU code of the Smart Air Purifier 4 Lite; the Vietnam page it cites
+ * lists the model as AC-M17-SC and states no colour, so no colour is carried (DOS/Rate#3461).
+ * `samsung:ax34r3020ww-sv` was first listed below as not on samsung.com/vn; the page exists under
+ * samsung.com/vn/business/air-care and is seeded by DOS/Rate#3461. `cuckoo:cac-af1110fw-whckv` is not
+ * seeded: Cuckoo Vietnam has no spec page for it, and the only manufacturer document found is its
+ * user manual hosted on a retailer's CDN (CADR 266.4 m³/h, 30 W, 3.15 kg).
+ *
  * Not seeded (16 of the 71 top-gap keys without a sourced seed):
- * - No readable official page for the exact code: `samsung:ax34r3020ww-sv` (not on samsung.com/vn),
- *   `panasonic:na-v90fc1wvt` (not on panasonic.com/vn), `electrolux:esv09c6cf` (electrolux.vn lists
+ * - No readable official page for the exact code: `panasonic:na-v90fc1wvt` (not on panasonic.com/vn), `electrolux:esv09c6cf` (electrolux.vn lists
  *   ESV09CRR-C2/C3/C6/C7 only), `funiki:ss8430sdg`, `funiki:hic09tmm-6`, `coex:rs-4007mib`,
  *   `coex:ca-09in35`, `coex:fw-11cw1413sg`, `livotec:dhv09j`.
  * - The page states no specification text: `casper:wt-e9ngr21` (no table), `koolman:kp-128bm`
@@ -1267,6 +1274,74 @@ const ROWS: readonly ApplianceRow[] = [
       power_supply: '220VAC',
     },
     aliases: ['Máy lọc không khí Elmich APE9325', 'Lọc không khí Elmich APE9325'],
+  },
+  // DOS/Rate#3461: three published masters with no custom fields (read 2026-12-09).
+  {
+    categorySlug: 'air-purifiers',
+    brand: 'LG',
+    model: 'AS55GGSY0.ABAE-be',
+    itemSlug: 'as55ggsy0abae-be',
+    url: 'https://www.lg.com/vn/cham-soc-khong-khi/may-loc-khong-khi/as55ggsy0/',
+    colors: ['Be'],
+    description:
+      'Máy lọc không khí LG PuriCare AeroBooster AS55GGSY0.ABAE, CADR 411 m³/giờ, diện tích đề xuất 52,8 m², bộ lọc H13, độ ồn 21 đến 52 dB, Wi-Fi (ThinQ), màu Be.',
+    dimensions: '240 x 997 x 240 mm (width x height x depth)',
+    weightG: 9300,
+    build: 'Features: ionizer, UVnano, Wi-Fi (ThinQ), pet mode, filter change alert',
+    custom: {
+      coverage_m2: 52.8,
+      cadr_m3h: 411,
+      noise_db_min: 21,
+      noise_db_max: 52,
+      hepa_grade: 'H13',
+      max_power_w: 55,
+      power_supply: '220V, 50Hz',
+      wifi: true,
+      ionizer: true,
+    },
+    aliases: [
+      'Máy lọc không khí LG Puricare Aero Booster AS55GGSY0.ABAE-be',
+      'Lọc không khí LG AS55GGSY0.ABAE-be',
+    ],
+  },
+  {
+    categorySlug: 'air-purifiers',
+    brand: 'Samsung',
+    model: 'AX34R3020WW/SV',
+    itemSlug: 'ax34r3020ww-sv',
+    url: 'https://www.samsung.com/vn/business/air-care/air-purifier/air-purifier-ax34r3020ww-sv',
+    colors: ['Trắng'],
+    description:
+      'Máy lọc không khí Samsung AX34R3020WW/SV, diện tích 34 m², hệ thống đa màng lọc (lọc trước, HEPA, than hoạt tính), công suất 30 W, màu Trắng.',
+    dimensions: '350 x 540 x 350 mm (width x height x depth)',
+    weightG: 8200,
+    custom: {
+      coverage_m2: 34,
+      hepa_grade: 'HEPA',
+      max_power_w: 30,
+    },
+    aliases: ['Máy lọc không khí Samsung AX34R3020WW/SV', 'Lọc không khí Samsung AX34R3020WW/SV'],
+  },
+  {
+    categorySlug: 'air-purifiers',
+    brand: 'Xiaomi',
+    model: 'BHR5274GL',
+    itemSlug: 'bhr5274gl',
+    url: 'https://www.mi.com/vn/product/xiaomi-smart-air-purifier-4-lite/specs/',
+    colors: [],
+    description:
+      'Máy lọc không khí Xiaomi Smart Air Purifier 4 Lite (BHR5274GL), PM CADR 360 m³/giờ, diện tích lọc hiệu quả 25 đến 43 m², độ ồn tối đa 61 dB(A).',
+    dimensions: '240 x 240 x 533.5 mm (width x depth x height)',
+    weightG: 4800,
+    custom: {
+      coverage_m2: 43,
+      cadr_m3h: 360,
+      noise_db_max: 61,
+    },
+    aliases: [
+      'Máy lọc không khí Xiaomi Smart Air Purifier 4 lite EU (BHR5274GL) 33W',
+      'Máy lọc không khí Xiaomi BHR5274GL',
+    ],
   },
 ];
 

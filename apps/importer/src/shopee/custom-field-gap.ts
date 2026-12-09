@@ -146,17 +146,51 @@ export function coerceAttributeValue(
   if (typeof raw !== 'string') return undefined;
   const text = raw.trim();
   if (!text) return undefined;
-  if (BOOLEAN_KEYS.has(key)) {
+  const names = keyNames(key);
+  if (names.some(name => BOOLEAN_KEYS.has(name))) {
     if (/^true$/i.test(text)) return true;
     if (/^false$/i.test(text)) return false;
     return undefined;
   }
-  if (NUMBER_KEYS.has(key)) {
+  if (names.some(name => NUMBER_KEYS.has(name))) {
     if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(text)) return undefined;
     const n = Number(text);
     return Number.isFinite(n) ? n : undefined;
   }
   return text;
+}
+
+/**
+ * Keys that name the same fact under two names: the importer extractors write the first, the
+ * product page shows the second. Mirrors CUSTOM_FIELD_KEY_ALIASES in
+ * apps/web/src/lib/custom-fields-display.ts (a test keeps the two in step). A master that stores
+ * one name already has the fact, so the other is never added (DOS/Rate#3461).
+ */
+export const GAP_KEY_ALIASES: Readonly<Record<string, string>> = {
+  btu: 'capacity_btu',
+  cooling_ways: 'two_way',
+  fridge_style: 'door_style',
+  coverage_m2: 'room_area_m2',
+  hepa_grade: 'filter_grades',
+  project_type: 'property_type',
+  land_area_ha: 'total_area_ha',
+  construction_density_pct: 'building_density_pct',
+  building_count: 'total_towers',
+  primary_segments: 'primary_segment',
+  specialty_scope: 'specialty',
+  operation_standard: 'operating_standard',
+  has_atm_24_7: 'atm_24_7',
+  has_cdm: 'cdm_deposit',
+};
+
+/** Every name of the same fact as `key`, `key` first. */
+function keyNames(key: string): string[] {
+  const names = [key];
+  for (const [from, to] of Object.entries(GAP_KEY_ALIASES)) {
+    if (to === key) names.push(from);
+    else if (from === key) names.push(to);
+  }
+  return names;
 }
 
 function ownCustomFields(value: unknown): CustomFields {
@@ -182,6 +216,7 @@ export function storedCustomFieldKeys(stored: unknown): Set<string> {
     );
   }
   for (const key of Object.keys(ownCustomFields(stored))) keys.add(key);
+  for (const key of [...keys]) for (const name of keyNames(key)) keys.add(name);
   return keys;
 }
 
@@ -215,7 +250,8 @@ function titleCustomFields(categorySlug: string, title: string): CustomFields {
  * The custom fields to add to a master so its page shows the facts its own sources state.
  * Precedence for one key: stored value (kept), master metadata, listing metadata, listing
  * `custom:*` attribute, marketplace "Made in" attribute, then the title of the master and
- * of its listings. Only keys the page shows for the category are planned.
+ * of its listings. Only keys the page shows for the category are planned, under the name the
+ * source states (`coverage_m2` for the page's `room_area_m2`); a stored alias counts as stored.
  */
 export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   const allowed = GAP_FILL_KEYS_BY_CATEGORY[master.categorySlug];
@@ -225,10 +261,12 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   const sources: Record<string, GapSource> = {};
   const offer = (fields: CustomFields, source: GapSource) => {
     for (const key of allowed) {
-      if (stored.has(key) || Object.hasOwn(add, key)) continue;
-      if (!Object.hasOwn(fields, key)) continue;
-      add[key] = fields[key]!;
-      sources[key] = source;
+      const names = keyNames(key);
+      if (names.some(name => stored.has(name) || Object.hasOwn(add, name))) continue;
+      const found = names.find(name => Object.hasOwn(fields, name));
+      if (found === undefined) continue;
+      add[found] = fields[found]!;
+      sources[found] = source;
     }
   };
   const listings = master.listings ?? [];

@@ -88,13 +88,16 @@ const PURIFIER_KEYS = [
   'elmich:ape9323:unknown',
   'elmich:ape9324:unknown',
   'elmich:ape9325:unknown',
+  'lg:as55ggsy0abae-be:unknown',
+  'samsung:ax34r3020ww-sv:unknown',
+  'xiaomi:bhr5274gl:unknown',
 ];
 
 const ALL = SOURCED_SEEDS_WAVE4B;
 
 /** The manufacturers' own Vietnam sites; a retailer or marketplace page never qualifies. */
 const MANUFACTURER_URL =
-  /^https:\/\/(?:www\.samsung\.com\/vn\/|www\.lg\.com\/vn\/|vn\.sharp\/|sunhouse\.com\.vn\/|shop\.nagakawa\.com\.vn\/|elmich\.vn\/|doux\.com\.vn\/|lenson\.vn\/|www\.toshiba-lifestyle\.com\/vn\/|(?:www\.)?casper-electric\.com\/|www\.electrolux\.vn\/|www\.philips\.com\.vn\/|www\.panasonic\.com\/vn\/|aquavietnam\.com\.vn\/)\S+$/;
+  /^https:\/\/(?:www\.samsung\.com\/vn\/|www\.lg\.com\/vn\/|www\.mi\.com\/vn\/|vn\.sharp\/|sunhouse\.com\.vn\/|shop\.nagakawa\.com\.vn\/|elmich\.vn\/|doux\.com\.vn\/|lenson\.vn\/|www\.toshiba-lifestyle\.com\/vn\/|(?:www\.)?casper-electric\.com\/|www\.electrolux\.vn\/|www\.philips\.com\.vn\/|www\.panasonic\.com\/vn\/|aquavietnam\.com\.vn\/)\S+$/;
 
 const normalizer = new ProductNormalizer();
 const normalize = (title: string, categorySlug?: string) =>
@@ -344,6 +347,21 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   assert.equal(j30.cadr_m3h, undefined, 'Sharp states airflow, not CADR');
   assert.equal(dims('sharp:ki-n40v-h:unknown'), '384 x 619 x 230 mm (width x height x depth)');
   assert.equal(at('elmich:ape9323:unknown').specifications.design?.weight_g, 1743);
+
+  // DOS/Rate#3461: LG VN spec table, Samsung VN business page, Xiaomi VN specs page (2026-12-09).
+  const as55 = custom('lg:as55ggsy0abae-be:unknown');
+  assert.deepEqual(
+    [as55.cadr_m3h, as55.coverage_m2, as55.hepa_grade, as55.noise_db_min, as55.noise_db_max],
+    [411, 52.8, 'H13', 21, 52]
+  );
+  assert.equal(at('lg:as55ggsy0abae-be:unknown').specifications.design?.weight_g, 9300);
+  const ax34 = custom('samsung:ax34r3020ww-sv:unknown');
+  assert.deepEqual([ax34.coverage_m2, ax34.max_power_w, ax34.hepa_grade], [34, 30, 'HEPA']);
+  assert.equal(ax34.cadr_m3h, undefined, 'the Vietnam page states no CADR');
+  assert.equal(ax34.noise_db_max, undefined, 'one unlabelled sound figure is not carried');
+  const bhr = custom('xiaomi:bhr5274gl:unknown');
+  assert.deepEqual([bhr.cadr_m3h, bhr.coverage_m2, bhr.noise_db_max], [360, 43, 61]);
+  assert.equal(at('xiaomi:bhr5274gl:unknown').specifications.design?.weight_g, 4800);
 
   // Toshiba, Casper, Electrolux, Panasonic and Aqua tables.
   const toshFridge = custom('toshiba:gr-rt236we-pmv:unknown');
