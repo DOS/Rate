@@ -1247,8 +1247,8 @@ export default function VersusInteractiveScoreboard({
             )}
           </div>
           <div className="rate-tabular font-bold text-ink-warning">
-            {scoreA.brand}: {summaryScore(overallResult.finalA)}
-            {sourceSuffix(overallResult.sourceA)} • {scoreB.brand}:{' '}
+            {scoreA.name}: {summaryScore(overallResult.finalA)}
+            {sourceSuffix(overallResult.sourceA)} • {scoreB.name}:{' '}
             {summaryScore(overallResult.finalB)}
             {sourceSuffix(overallResult.sourceB)}
           </div>
@@ -1327,11 +1327,12 @@ export default function VersusInteractiveScoreboard({
               {scoreA.name}
             </IntentLink>
             <div className="mt-[4px] flex flex-wrap gap-[8px]">
-              <StarRating value={overallResult.finalA} />
+              <StarRating value={overallResult.finalA} variant="single" />
               {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
               <ExpertStarRating
                 score10={scoreA.expertScore10}
                 size="sm"
+                variant="single"
                 emptyLabel={t('labScorePending')}
               />
             </div>
@@ -1350,11 +1351,12 @@ export default function VersusInteractiveScoreboard({
               {scoreB.name}
             </IntentLink>
             <div className="mt-[4px] flex flex-wrap justify-end gap-[8px]">
-              <StarRating value={overallResult.finalB} />
+              <StarRating value={overallResult.finalB} variant="single" />
               {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}
               <ExpertStarRating
                 score10={scoreB.expertScore10}
                 size="sm"
+                variant="single"
                 emptyLabel={t('labScorePending')}
               />
             </div>
@@ -1412,6 +1414,7 @@ export default function VersusInteractiveScoreboard({
                         <StarRating
                           value={row.aVal}
                           size="sm"
+                          variant="single"
                           emptyLabel={noData}
                         />
                         {aWins && (
@@ -1465,6 +1468,7 @@ export default function VersusInteractiveScoreboard({
                         <StarRating
                           value={row.bVal}
                           size="sm"
+                          variant="single"
                           emptyLabel={noData}
                         />
                       </span>

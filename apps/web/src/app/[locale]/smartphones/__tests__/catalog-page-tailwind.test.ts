@@ -904,6 +904,18 @@ async function main() {
       for (const cls of extractHtmlClasses(emptyFilteredHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} empty filtered class`);
       }
+      const emptyFilteredGraph =
+        (extractJsonLdObjects(emptyFilteredHtml)[0]?.['@graph'] as
+          Record<string, unknown>[] | undefined) ?? [];
+      assert.ok(
+        emptyFilteredGraph.some((n) => n['@type'] === 'BreadcrumbList'),
+        `${locale}: a search with no result keeps BreadcrumbList`
+      );
+      assert.equal(
+        emptyFilteredGraph.some((n) => n['@type'] === 'ItemList'),
+        false,
+        `${locale}: a search with no result emits no ItemList`
+      );
 
       // C. Empty syncing state (totalUnfiltered === 0).
       activeProducts = [];
@@ -916,6 +928,19 @@ async function main() {
       for (const cls of extractHtmlClasses(emptySyncHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} empty syncing class`);
       }
+      // DOS/Rate#3166: an empty category keeps its BreadcrumbList but emits no ItemList.
+      const emptyGraph =
+        (extractJsonLdObjects(emptySyncHtml)[0]?.['@graph'] as
+          Record<string, unknown>[] | undefined) ?? [];
+      assert.ok(
+        emptyGraph.some((n) => n['@type'] === 'BreadcrumbList'),
+        `${locale}: empty category keeps BreadcrumbList`
+      );
+      assert.equal(
+        emptyGraph.some((n) => n['@type'] === 'ItemList'),
+        false,
+        `${locale}: empty category emits no ItemList`
+      );
 
       // D. Chains & Banks strips.
       activeProducts = makeSampleProducts();

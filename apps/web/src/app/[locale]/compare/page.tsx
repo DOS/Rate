@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getComparePageSelection,
   getRequestedComparison,
@@ -172,25 +172,25 @@ export default async function ComparePhonesPage({
                 >
                   <ol className="m-[0px]! flex list-none! flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                     <li>
-                      <Link
+                      <IntentLink
                         href="/"
                         data-slot="link"
                         className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
                       >
                         {t('breadcrumbHome')}
-                      </Link>
+                      </IntentLink>
                     </li>
                     <li aria-hidden="true" className="text-fg-muted">
                       /
                     </li>
                     <li>
-                      <Link
+                      <IntentLink
                         href={`/${activeCategory}`}
                         data-slot="link"
                         className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
                       >
                         {t('breadcrumbCatalog')}
-                      </Link>
+                      </IntentLink>
                     </li>
                     <li aria-hidden="true" className="text-fg-muted">
                       /

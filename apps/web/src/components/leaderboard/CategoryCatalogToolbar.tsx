@@ -44,7 +44,8 @@ import {
   isParseableVersusPair,
   versusHref,
 } from '@/lib/item-compare';
-import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
+import { catalogRowSlug } from '@/lib/item-directory';
+import type { CatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 
 const CATALOG_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const CATALOG_SELECT_CLS =
@@ -247,7 +248,7 @@ export function resolveCatalogExportSlug(
 }
 
 export function buildCatalogJsonProductEntry(
-  p: MasterProduct & { item_slug?: string },
+  p: CatalogToolbarRow,
   rank: number,
   signal: RadarSignal | null | undefined,
   itemSlugBySlug?: Readonly<Record<string, string>> | null,
@@ -273,7 +274,7 @@ export function buildCatalogJsonProductEntry(
 }
 
 export function buildCatalogItemSlugMap(
-  products: readonly ItemCatalogRow[],
+  products: readonly CatalogToolbarRow[],
   itemSlugBySlug?: Readonly<Record<string, string>> | null
 ): Record<string, string> {
   const map: Record<string, string> = {};
@@ -356,7 +357,7 @@ function resolveCatalogExportCurrency(
 }
 
 export function resolveCatalogCsvCurrencyMode(
-  products: readonly ItemCatalogRow[],
+  products: readonly CatalogToolbarRow[],
   fallbackCategorySlug?: string | null
 ): CatalogExportCurrencyMode {
   if (products.length === 0) {
@@ -408,7 +409,7 @@ export function buildCatalogCsvHeaders(
 }
 
 export function buildCatalogCsvRow(
-  p: ItemCatalogRow,
+  p: CatalogToolbarRow,
   rank: number,
   safeCategorySlug: string,
   radar: RadarSignal | null | undefined,
@@ -462,7 +463,7 @@ export function formatCatalogMarkdownPriceHeader(
 }
 
 export function buildCatalogMarkdown(
-  products: readonly ItemCatalogRow[],
+  products: readonly CatalogToolbarRow[],
   categoryTitle: string,
   radarFor: (slug: string) => RadarSignal | null | undefined,
   locale: string,
@@ -557,7 +558,7 @@ export function buildCatalogMarkdown(
 interface CategoryCatalogToolbarProps {
   readonly categorySlug: string;
   readonly categoryTitle: string;
-  readonly products: readonly ItemCatalogRow[];
+  readonly products: readonly CatalogToolbarRow[];
   readonly dealRadar?: CrossPlatformDealRadarResponse | null;
   readonly itemSlugBySlug?: Readonly<Record<string, string>>;
 }

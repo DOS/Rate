@@ -15,6 +15,109 @@ export interface CompareCategoryChip<
   isActive: boolean;
 }
 
+export type CompareCategoryGroupKey =
+  'tech' | 'home' | 'finance' | 'health' | 'places' | 'realEstate';
+
+export interface CompareCategoryGroup<Slug extends string = string> {
+  key: CompareCategoryGroupKey;
+  chips: Array<CompareCategoryChip<Slug>>;
+}
+
+const COMPARE_CATEGORY_GROUP_BY_SLUG: Readonly<
+  Record<string, CompareCategoryGroupKey>
+> = {
+  smartphones: 'tech',
+  tablets: 'tech',
+  laptops: 'tech',
+  smartwatches: 'tech',
+  earbuds: 'tech',
+  monitors: 'tech',
+  cameras: 'tech',
+  tvs: 'home',
+  'air-conditioners': 'home',
+  refrigerators: 'home',
+  'washing-machines': 'home',
+  'air-purifiers': 'home',
+  'bank-savings': 'finance',
+  'credit-cards': 'finance',
+  'internet-telecom': 'finance',
+  'vps-hosting': 'finance',
+  banks: 'finance',
+  'bank-branches': 'finance',
+  'hosting-providers': 'finance',
+  'telecom-providers': 'finance',
+  supplements: 'health',
+  cosmetics: 'health',
+  'mother-baby': 'health',
+  'dental-clinics': 'health',
+  'gyms-fitness': 'health',
+  'spas-aesthetics': 'health',
+  'hospitals-clinics': 'health',
+  'english-centers': 'health',
+  schools: 'health',
+  restaurants: 'places',
+  cafes: 'places',
+  hotels: 'places',
+  homestays: 'places',
+  chains: 'places',
+  'real-estate-projects': 'realEstate',
+  'real-estate-developers': 'realEstate',
+  'real-estate-contractors': 'realEstate',
+  'property-management': 'realEstate',
+};
+
+const COMPARE_GROUP_ORDER: readonly CompareCategoryGroupKey[] = [
+  'tech',
+  'home',
+  'finance',
+  'health',
+  'places',
+  'realEstate',
+];
+
+export function resolveCompareCategoryGroupKey(
+  slug: string
+): CompareCategoryGroupKey {
+  if (Object.hasOwn(COMPARE_CATEGORY_GROUP_BY_SLUG, slug)) {
+    return COMPARE_CATEGORY_GROUP_BY_SLUG[slug]!;
+  }
+  return 'tech';
+}
+
+export function groupCompareCategoryChips<Slug extends string>(
+  chips: ReadonlyArray<CompareCategoryChip<Slug>>,
+  searchQuery = ''
+): Array<CompareCategoryGroup<Slug>> {
+  const q =
+    typeof searchQuery === 'string' ? searchQuery.trim().toLowerCase() : '';
+  const buckets = new Map<
+    CompareCategoryGroupKey,
+    Array<CompareCategoryChip<Slug>>
+  >();
+  for (const key of COMPARE_GROUP_ORDER) {
+    buckets.set(key, []);
+  }
+  for (const chip of chips) {
+    if (
+      q &&
+      !chip.label.toLowerCase().includes(q) &&
+      !chip.slug.toLowerCase().includes(q)
+    ) {
+      continue;
+    }
+    const groupKey = resolveCompareCategoryGroupKey(chip.slug);
+    buckets.get(groupKey)?.push(chip);
+  }
+  const result: Array<CompareCategoryGroup<Slug>> = [];
+  for (const key of COMPARE_GROUP_ORDER) {
+    const groupChips = buckets.get(key);
+    if (groupChips && groupChips.length > 0) {
+      result.push({ key, chips: groupChips });
+    }
+  }
+  return result;
+}
+
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =

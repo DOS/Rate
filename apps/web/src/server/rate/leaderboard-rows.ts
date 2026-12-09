@@ -4,12 +4,30 @@ import {
   getCachedFilteredReviewCountsByMaster,
   getCachedMasterProducts,
   getItemCatalogPage,
+  getRateClient,
 } from '@/server/rate';
 import { withLeaderboardRow } from '@/lib/hero-products';
 import { sumCountsByItemRow } from '@/lib/item-directory';
-import { VALID_LEADERBOARD_CATEGORIES } from '@/lib/leaderboard-engine';
+import {
+  VALID_LEADERBOARD_CATEGORIES,
+  displayedScore5,
+  scoreMasterProductForLeaderboard,
+} from '@/lib/leaderboard-engine';
+import type {
+  LeaderboardHubCategoryPreview,
+  LeaderboardHubPreviewItem,
+} from '@/lib/leaderboard-hub';
+import {
+  formatListingPrice,
+  sanitizeCurrencyPriceValue,
+} from '@/lib/locale-format';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
-import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import {
+  MAX_VALID_VND_PRICE,
+  isOrganizationCategorySlug,
+  resolveListingPriceCurrency,
+  type CanonicalCategorySlug,
+} from '@/lib/rate-domain-core';
 import type { FilteredReviewCountsByMaster } from '@/lib/leaderboard-engine';
 
 /** The tab the cached /leaderboard page renders (DOS/Rate#508). */
@@ -650,4 +668,188 @@ export function parseLeaderboardCategory(
   const slug = raw.replace(CONTROL_CHAR_RE, '').trim().toLowerCase();
   if (!slug || isUnsafeObjectKey(slug)) return null;
   return VALID_LEADERBOARD_CATEGORY_BY_SLUG.get(slug) ?? null;
+}
+
+/**
+ * Best-effort 30-day category view counts from `rate.get_most_viewed_categories`.
+ * Fails open to `{}` when the RPC is not yet deployed or returns an error so
+ * the Hub seamlessly falls back to authentic review + item count activity.
+ */
+export async function getLeaderboardCategoryViewCounts(options?: {
+  readonly days?: number;
+  readonly limit?: number;
+}): Promise<Record<string, number>> {
+  const days =
+    typeof options?.days === 'number' &&
+    Number.isFinite(options.days) &&
+    options.days > 0
+      ? Math.min(365, Math.trunc(options.days))
+      : 30;
+  const limit =
+    typeof options?.limit === 'number' &&
+    Number.isFinite(options.limit) &&
+    options.limit > 0
+      ? Math.min(200, Math.trunc(options.limit))
+      : 100;
+  try {
+    const client = getRateClient() as unknown as {
+      rpc?: (
+        fn: string,
+        args: Record<string, unknown>
+      ) => Promise<{ data?: unknown; error?: unknown }>;
+    };
+    if (!client || typeof client.rpc !== 'function') return {};
+    const result = await client.rpc('get_most_viewed_categories', {
+      p_days: days,
+      p_limit: limit,
+    });
+    if (!result || result.error || !Array.isArray(result.data)) {
+      return {};
+    }
+    const counts: Record<string, number> = {};
+    for (const row of result.data) {
+      if (!isPlainRecord(row)) continue;
+      const rawSlug =
+        safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
+      const slug = parseLeaderboardCategory(
+        typeof rawSlug === 'string' ? rawSlug : null
+      );
+      if (!slug) continue;
+      const rawViews =
+        safeGetOwn(row, 'view_count') ?? safeGetOwn(row, 'views');
+      const views = Number(rawViews);
+      if (Number.isFinite(views) && views > 0) {
+        setOwnProperty(counts, slug, Math.trunc(views), true);
+      }
+    }
+    return counts;
+  } catch {
+    return {};
+  }
+}
+
+const HUB_PREVIEW_TOP_N = 5;
+
+function formatHubPreviewPrice(
+  product: MasterProduct,
+  categorySlug: CanonicalCategorySlug,
+  locale: string
+): string | null {
+  const isOrg =
+    product.entity_type === 'organization' ||
+    isOrganizationCategorySlug(categorySlug);
+  if (isOrg) return null;
+  const currency = resolveListingPriceCurrency({
+    categorySlug,
+    metadata: product.metadata,
+  });
+  const rawPrice = Number(product.min_price);
+  const safePrice =
+    Number.isFinite(rawPrice) && rawPrice > 0 && rawPrice <= MAX_VALID_VND_PRICE
+      ? sanitizeCurrencyPriceValue(rawPrice, currency)
+      : 0;
+  if (safePrice <= 0) {
+    return null;
+  }
+  return formatListingPrice(safePrice, currency, locale, { categorySlug });
+}
+
+/**
+ * Builds compact Top-5 hub preview cards across all populated categories,
+ * ordered by 30-day view count with a deterministic fallback to authentic
+ * review + product count activity.
+ */
+export function buildLeaderboardHubPreviews(
+  productsByCategory: ReadonlyArray<readonly MasterProduct[]>,
+  locale: string,
+  filteredReviewCounts: Readonly<Record<string, number>>,
+  viewCounts: Readonly<Record<string, number>> = {}
+): LeaderboardHubCategoryPreview[] {
+  const safeLocale =
+    typeof locale === 'string' && locale.trim() ? locale.trim() : 'vi';
+  const previews: Array<LeaderboardHubCategoryPreview & { orderIdx: number }> =
+    [];
+
+  for (let i = 0; i < VALID_LEADERBOARD_CATEGORIES.length; i += 1) {
+    const slug = VALID_LEADERBOARD_CATEGORIES[i]!;
+    const rawRows = productsByCategory[i] ?? [];
+    if (rawRows.length === 0) continue;
+
+    const scored = rawRows
+      .map((row) => {
+        const formatted = withFormattedDisplayName(row, safeLocale, {
+          categorySlug: slug,
+        });
+        return scoreMasterProductForLeaderboard(
+          formatted,
+          'combined',
+          filteredReviewCounts
+        );
+      })
+      .filter((entry) => entry.combinedScore5 > 0)
+      .sort((a, b) => {
+        if (
+          displayedScore5(b.activeScore5) !== displayedScore5(a.activeScore5)
+        ) {
+          return (
+            displayedScore5(b.activeScore5) - displayedScore5(a.activeScore5)
+          );
+        }
+        if (b.combinedScore5 !== a.combinedScore5) {
+          return b.combinedScore5 - a.combinedScore5;
+        }
+        if (b.authenticReviewCount !== a.authenticReviewCount) {
+          return b.authenticReviewCount - a.authenticReviewCount;
+        }
+        return a.slug.localeCompare(b.slug);
+      });
+
+    if (scored.length === 0) continue;
+
+    let totalAuthenticReviews = 0;
+    for (const entry of scored) {
+      totalAuthenticReviews += entry.authenticReviewCount;
+    }
+
+    const items: LeaderboardHubPreviewItem[] = scored
+      .slice(0, HUB_PREVIEW_TOP_N)
+      .map((entry) => ({
+        id: entry.product.id,
+        slug: entry.slug,
+        name: entry.name,
+        brand: entry.brand,
+        productHref: entry.productHref,
+        thumbnail: entry.thumbnail,
+        userScore5: entry.userScore5,
+        expertScore10: entry.expertScore10,
+        authenticCount: entry.authenticReviewCount,
+        priceText: formatHubPreviewPrice(entry.product, slug, safeLocale),
+      }));
+
+    const rawViews = safeGetOwn(viewCounts as Record<string, unknown>, slug);
+    const viewCount =
+      typeof rawViews === 'number' && Number.isFinite(rawViews) && rawViews > 0
+        ? Math.trunc(rawViews)
+        : 0;
+    const activityScore = totalAuthenticReviews * 2 + scored.length * 5;
+
+    previews.push({
+      slug,
+      totalCount: rawRows.length,
+      viewCount,
+      activityScore,
+      items,
+      orderIdx: i,
+    });
+  }
+
+  previews.sort((a, b) => {
+    if (b.viewCount !== a.viewCount) return b.viewCount - a.viewCount;
+    if (b.activityScore !== a.activityScore) {
+      return b.activityScore - a.activityScore;
+    }
+    return a.orderIdx - b.orderIdx;
+  });
+
+  return previews.map(({ orderIdx: _idx, ...rest }) => rest);
 }

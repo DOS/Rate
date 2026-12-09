@@ -1,0 +1,222 @@
+@layer components {
+  .hubToolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .hubSearchWrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 220px;
+    min-width: 0;
+    max-width: 380px;
+  }
+
+  .hubSearchIcon {
+    position: absolute;
+    left: 12px;
+    font-size: 14px;
+    color: var(--rate-fg-muted);
+    pointer-events: none;
+  }
+
+  .hubHeader {
+    margin-bottom: 14px;
+  }
+
+  .hubGrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  @media (min-width: 768px) {
+    .hubGrid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .hubCard {
+    background-color: var(--rate-bg-surface);
+    border: 1px solid var(--rate-border-subtle);
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .hubCardHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--rate-border-subtle);
+  }
+
+  .hubCardTitle {
+    margin: 0 !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 800;
+    font-size: 15.5px;
+    line-height: 1.3;
+    color: var(--rate-fg-primary);
+    min-width: 0;
+  }
+
+  .hubCardRankMeta {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--rate-ink-warning);
+    white-space: nowrap;
+  }
+
+  .hubCardRankMetaMuted {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rate-fg-secondary);
+    white-space: nowrap;
+  }
+
+  .hubList {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .hubRow {
+    display: grid;
+    grid-template-columns: 24px 32px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--rate-border-subtle);
+    font-size: 13px;
+  }
+
+  .hubThumbLink {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background-color: var(--rate-bg-elevated);
+    padding: 3px;
+    flex-shrink: 0;
+  }
+
+  .hubRow:last-child {
+    border-bottom: 0;
+    padding-bottom: 2px;
+  }
+
+  .hubRank {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background-color: var(--rate-bg-elevated);
+    border: 1px solid var(--rate-border-subtle);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--rate-fg-secondary);
+    flex-shrink: 0;
+  }
+
+  .hubRankTop {
+    background-color: var(--rate-status-warn-bg);
+    border-color: color-mix(in srgb, var(--rate-ink-warning) 40%, transparent);
+    color: var(--rate-status-warn-fg);
+  }
+
+  .hubItemMain {
+    min-width: 0;
+  }
+
+  .hubItemLink {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    max-width: 100%;
+    font-weight: 600;
+    color: var(--rate-fg-primary);
+    text-decoration: none;
+  }
+
+  .hubItemName {
+    display: block;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .hubItemLink:hover {
+    color: var(--rate-ink-primary);
+    text-decoration: underline;
+  }
+
+  .hubItemMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .hubPrice {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--rate-fg-primary);
+    white-space: nowrap;
+  }
+
+  .hubCardFoot {
+    margin-top: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--rate-border-subtle);
+    font-size: 12px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .detailBackBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .podiumScores {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+
+  .podiumScoreRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+}

@@ -73,6 +73,7 @@ import {
 import { absoluteUrl, pageOpenGraph, SITE_URL } from '@/lib/seo';
 import {
   buildRadarIndex,
+  slimRadarForSlugs,
   getRadarSignal,
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
@@ -141,6 +142,7 @@ import {
   versusHref,
 } from '@/lib/item-compare';
 import { withoutSpecSheet } from '@/lib/hero-products';
+import { toCatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
@@ -1091,21 +1093,27 @@ export async function CategoryCatalogContent({
           },
         ],
       },
-      {
-        '@type': 'ItemList',
-        name: categoryLabel,
-        // The whole category, only while no search or filter narrows it: the
-        // exact size of a filtered list is not read (DOS/Rate#2254).
-        ...(activeChips.length === 0 && !q && facets.totalUnfiltered > 0
-          ? { numberOfItems: facets.totalUnfiltered }
-          : {}),
-        itemListElement: products.map((item, index) => ({
-          '@type': 'ListItem',
-          position: (page - 1) * CATALOG_PAGE_SIZE + index + 1,
-          name: formatProductDisplayTitle(item, locale, { categorySlug }),
-          url: absoluteUrl(`${basePath}/${catalogRowSlug(item)}`),
-        })),
-      },
+      // No ItemList while nothing is listed: an empty list is not valid structured
+      // data (DOS/Rate#3166).
+      ...(products.length > 0
+        ? [
+            {
+              '@type': 'ItemList',
+              name: categoryLabel,
+              // The whole category, only while no search or filter narrows it: the
+              // exact size of a filtered list is not read (DOS/Rate#2254).
+              ...(activeChips.length === 0 && !q && facets.totalUnfiltered > 0
+                ? { numberOfItems: facets.totalUnfiltered }
+                : {}),
+              itemListElement: products.map((item, index) => ({
+                '@type': 'ListItem',
+                position: (page - 1) * CATALOG_PAGE_SIZE + index + 1,
+                name: formatProductDisplayTitle(item, locale, { categorySlug }),
+                url: absoluteUrl(`${basePath}/${catalogRowSlug(item)}`),
+              })),
+            },
+          ]
+        : []),
     ],
   };
 
@@ -1625,7 +1633,13 @@ export async function CategoryCatalogContent({
                   )}
 
                 {(() => {
-                  const slimToolbarProducts = products.map(withoutSpecSheet);
+                  const toolbarRows = products.map((p) =>
+                    toCatalogToolbarRow(
+                      withFormattedDisplayName(withoutSpecSheet(p), locale, {
+                        categorySlug,
+                      })
+                    )
+                  );
                   return (
                     <CategoryCatalogToolbar
                       categorySlug={categorySlug}
@@ -1634,10 +1648,11 @@ export async function CategoryCatalogContent({
                           ? schema.categoryTitle
                           : facets.currentCategory?.name || schema.categoryTitle
                       }
-                      products={slimToolbarProducts.map((p) =>
-                        withFormattedDisplayName(p, locale, { categorySlug })
+                      products={toolbarRows}
+                      dealRadar={slimRadarForSlugs(
+                        categoryDealRadar,
+                        toolbarRows.map((row) => row.slug)
                       )}
-                      dealRadar={categoryDealRadar}
                       itemSlugBySlug={itemSlugBySlug}
                     />
                   );

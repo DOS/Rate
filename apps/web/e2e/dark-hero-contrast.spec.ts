@@ -16,6 +16,7 @@ const PAGES = [
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
   '/merchants',
   '/leaderboard',
+  '/leaderboard?cat=smartphones',
   '/deals',
 ];
 
@@ -23,7 +24,7 @@ const PAGES = [
 // some there, or it is passing without measuring anything.
 const MUST_MEASURE = new Set([
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
-  '/leaderboard',
+  '/leaderboard?cat=smartphones',
 ]);
 
 for (const path of PAGES) {

@@ -11,11 +11,14 @@ import {
   BsTrophy,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { getCrossPlatformDealRadar } from '@/server/rate';
 import {
   DEFAULT_LEADERBOARD_CATEGORY,
   buildLeaderboardCategoryPayload,
+  buildLeaderboardHubPreviews,
   getLeaderboardCategoryProducts,
+  getLeaderboardCategoryViewCounts,
   getLeaderboardFilteredCounts,
 } from '@/server/rate/leaderboard-rows';
 import { getMasterProductCategorySlug } from '@/lib/rate-domain-core';
@@ -87,26 +90,34 @@ export default async function LeaderboardPage({ params }: PageProps) {
   });
   const siteUrl = SITE_URL;
 
-  // The 100 best-rated models of each category are read here for the counts
-  // and the top 15 ItemList, but only the first tab's rows go to the browser:
-  // the explorer loads another tab's rows when it is opened (DOS/Rate#2229).
-  const [productsByCategory, dealRadar, filteredReviewCounts] =
-    await Promise.all([
-      Promise.all(
-        VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
-          getLeaderboardCategoryProducts(categorySlug)
-        )
-      ),
-      // No fallback: the page is cached, so a null radar would be served for
-      // the whole revalidate window (DOS/Rate#491).
-      getCrossPlatformDealRadar({
-        categorySlug: 'all',
-        limit: 36,
-      }),
-      // Real counts of excluded stored reviews (DOS/Rate#1139). On a read
-      // failure no product claims a blocked count, which is still true.
-      getLeaderboardFilteredCounts(),
-    ]);
+  // The 100 best-rated models of each category are read here for the counts,
+  // compact Top-5 hub previews, and the top 15 ItemList, while only the first
+  // tab's full rows go to the browser: the explorer loads another tab's rows
+  // on demand when it is opened (DOS/Rate#2229).
+  const [
+    productsByCategory,
+    dealRadar,
+    filteredReviewCounts,
+    categoryViewCounts,
+  ] = await Promise.all([
+    Promise.all(
+      VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
+        getLeaderboardCategoryProducts(categorySlug)
+      )
+    ),
+    // No fallback: the page is cached, so a null radar would be served for
+    // the whole revalidate window (DOS/Rate#491).
+    getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 36,
+    }),
+    // Real counts of excluded stored reviews (DOS/Rate#1139). On a read
+    // failure no product claims a blocked count, which is still true.
+    getLeaderboardFilteredCounts(),
+    // Best-effort 30-day category view counts; fails open to {} so the Hub
+    // falls back to authentic review + product count activity.
+    getLeaderboardCategoryViewCounts(),
+  ]);
   // Back in one best-rated-first list, ordered by the shown rating
   // (displayedScore5) then composite, matching the visible ranking (#1647).
   const allProducts = productsByCategory.flat().map((p) =>
@@ -135,6 +146,12 @@ export default async function LeaderboardPage({ params }: PageProps) {
     resolvedLocale,
     filteredReviewCounts,
     { namesFormatted: true }
+  );
+  const hubPreviews = buildLeaderboardHubPreviews(
+    productsByCategory,
+    resolvedLocale,
+    filteredReviewCounts,
+    categoryViewCounts
   );
 
   const copy = {
@@ -202,13 +219,13 @@ export default async function LeaderboardPage({ params }: PageProps) {
               >
                 <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                   <li>
-                    <Link
+                    <IntentLink
                       href="/"
                       data-slot="link"
                       className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline lg:min-h-0"
                     >
                       {copy.home}
-                    </Link>
+                    </IntentLink>
                   </li>
                   <li aria-hidden="true" className="text-fg-muted">
                     /
@@ -299,6 +316,8 @@ export default async function LeaderboardPage({ params }: PageProps) {
             <LeaderboardExplorer
               products={firstTab.rows}
               categoryCounts={categoryCounts}
+              hubPreviews={hubPreviews}
+              initialView="hub"
               dealRadar={dealRadar}
               filteredReviewCounts={firstTab.filteredReviewCounts}
               locale={resolvedLocale}
