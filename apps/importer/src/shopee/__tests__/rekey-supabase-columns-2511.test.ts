@@ -23,7 +23,16 @@ const SCHEMA: Record<string, readonly string[]> = {
   product_points: ['id', 'master_id', 'kind', 'label'],
   review_points: ['id', 'review_id', 'cluster_id', 'kind', 'body'],
   reviews: ['id', 'item_id', 'product_id'],
-  item_relations: ['id', 'source_item_id', 'target_item_id'],
+  item_relations: [
+    'id',
+    'source_item_id',
+    'target_item_id',
+    'relation_type',
+    'role_label',
+    'phase_or_scope',
+    'status',
+    'updated_at',
+  ],
 };
 
 interface Rejection {
@@ -61,7 +70,7 @@ function fakeSupabase(rejections: Rejection[]): RateSupabaseClient {
       check(String(cols).split(','), 'select');
       return builder;
     };
-    for (const op of ['eq', 'neq', 'is', 'contains', 'order']) {
+    for (const op of ['eq', 'neq', 'is', 'in', 'contains', 'order']) {
       builder[op] = chain(op, args => [String(args[0])]);
     }
     builder.or = chain('or', args =>
@@ -119,6 +128,10 @@ async function everyRead(store: RekeyStore): Promise<void> {
   await store.countReferences('m1', null);
   await store.listListings('m1');
   await store.listAlerts('m1');
+  // DOS/Rate#3460: the relation reads and writes name real item_relations columns too.
+  await store.listItemRelations('i1');
+  assert.equal(await store.moveItemRelations('x', 'i2', ['r1']), 1);
+  assert.equal(await store.archiveItemRelations(['r1']), 1);
   // patchRow reads the row by id, then updates it guarded by its key and updated_at.
   assert.equal(
     await store.updateItem('i1', { slug: 's', metadataMerge: { previous_slugs: ['a'] } }, 'a:b', {
