@@ -45,11 +45,13 @@ assert.equal(
   'no bare 10-point number'
 );
 
-// The header copies are marked and hidden on phones only.
+// The header Replace/Remove row is marked and hidden on phones only.
+// The old empty Add-slot column was removed from <thead> in v5.3 (#3465) and
+// moved to the compact top toolbar button (data-testid="compare-add-product-btn").
 assert.equal(
   workspace.match(/rate-compare-head-actions/g)?.length,
-  2,
-  'the header Replace/Remove row and the header Add button are marked'
+  1,
+  'the header Replace/Remove row is marked'
 );
 const phoneBlock = scss.slice(
   scss.indexOf('table thead:focus-within'),
@@ -60,14 +62,16 @@ assert.match(
   /table thead \.rate-compare-head-actions\s*\{[^}]*visibility:\s*hidden/
 );
 
-// The desktop table header still carries its own controls.
+// The desktop table header still carries its own Replace/Remove controls,
+// while the compact Add button lives in the top toolbar (no empty placeholder column).
 const thead = workspace.slice(
   workspace.indexOf('<thead className="bg-elevated">'),
   workspace.indexOf('</thead>')
 );
 assert.match(thead, /handleStartReplace\(idx\)/);
 assert.match(thead, /handleRemoveProduct\(p\.slug\)/);
-assert.match(thead, /data-compare-slot-trigger="add"/);
+assert.doesNotMatch(thead, /data-compare-slot-trigger="add"/);
+assert.match(workspace, /data-testid="compare-add-product-btn"/);
 
 // Focus restore picks a visible trigger, not a hidden copy.
 assert.match(workspace, /getClientRects\(\)\.length > 0/);

@@ -441,10 +441,20 @@ function main() {
       `${locale}: must include data-slot="link"`
     );
     assert.ok(
-      html.includes('overflow-x-auto') &&
-        html.includes('class="rate-tabular">(2)</span>') &&
-        html.includes('class="rate-tabular">(0)</span>'),
-      `${locale}: category rail must scroll horizontally and preserve basket counts`
+      html.includes('data-testid="compare-category-picker-btn"') &&
+        html.includes('data-testid="compare-category-badge"') &&
+        html.includes('data-testid="compare-add-product-btn"') &&
+        html.includes('data-collapsible-mode="fade"'),
+      `${locale}: v5.3 toolbar category picker, localized badge, compact add button, and fade-collapsible matrix must render`
+    );
+    // No empty 3rd/4th placeholder column in <thead> when comparing 2 products (only 1 meta th + 2 product th = 3 th)
+    const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/);
+    assert.ok(theadMatch, `${locale}: must render <thead>`);
+    const thCount = collectTagOpenings(theadMatch[0], 'th').length;
+    assert.equal(
+      thCount,
+      3,
+      `${locale}: 2-product matrix must have exactly 3 <th> cells (no empty placeholder column)`
     );
 
     // 5-star expert ratings, never bare /10 numbers
