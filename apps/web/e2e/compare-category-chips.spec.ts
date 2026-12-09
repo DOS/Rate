@@ -21,8 +21,13 @@ test.use({
 });
 
 const chipCounts = async (page: import('@playwright/test').Page) => {
+  const pickerBtn = page.getByTestId('compare-category-picker-btn');
+  await expect(pickerBtn).toBeVisible();
+  if ((await pickerBtn.getAttribute('aria-expanded')) !== 'true') {
+    await pickerBtn.click();
+  }
   const chips = page
-    .getByRole('group', { name: 'Select comparison category' })
+    .getByTestId('compare-category-picker-popover')
     .getByRole('button');
   await expect(chips.first()).toBeVisible();
   return chips.evaluateAll((els) =>

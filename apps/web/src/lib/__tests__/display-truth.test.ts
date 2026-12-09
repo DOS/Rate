@@ -218,8 +218,8 @@ for (const locale of LOCALES) {
   ] as const) {
     assert.match(
       String(messages[ns]![key]),
-      /trung vị|trung bình|median|medián/i,
-      `${locale}: ${ns}.${key} names the median or average`
+      /giá trung bình|trung vị|median|medián/i,
+      `${locale}: ${ns}.${key} names the benchmark price`
     );
   }
   // Deep inspect shows the floor pill only for a real floor; any other
