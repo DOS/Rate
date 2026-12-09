@@ -1,32 +1,5 @@
-// Test helper (DOS/Rate#2863; importer copy of apps/web/src/lib/__tests__/timing.ts): wall-clock guards that survive a loaded machine.
-//
-// The ReDoS tests assert that an adversarial input runs "in linear time" by
-// timing it against a small budget (20-100 ms). One measurement on a busy CI
-// worker or laptop picks up scheduler pauses and GC, so a correct function
-// read 100+ ms and the test failed. A quadratic regression is different: it
-// takes seconds on these inputs and is slow on every run.
-//
-// `timeBest` therefore runs `fn` up to `attempts` times, stops as soon as one
-// run is under `maxMs`, and reports the fastest run. The limit is unchanged; a
-// real regression still fails because no run gets under it.
-export interface Timed<T> {
-  result: T;
-  /** Fastest run, in milliseconds. */
-  ms: number;
-}
-
-export function timeBest<T>(fn: () => T, maxMs: number, attempts = 5): Timed<T> {
-  let best = Number.POSITIVE_INFINITY;
-  let result!: T;
-  for (let i = 0; i < attempts; i += 1) {
-    const start = performance.now();
-    result = fn();
-    const ms = performance.now() - start;
-    if (ms < best) best = ms;
-    if (best < maxMs) break;
-  }
-  return { result, ms: best };
-}
+// Test helper (DOS/Rate#2863; importer copy of apps/web/src/lib/__tests__/timing.ts, DOS/Rate#3497).
+// Only the growth-ratio check is kept; the web copy's `timeBest` is not used by the importer.
 
 // DOS/Rate#3117: a ReDoS test must not depend on how fast the runner is.
 //
@@ -135,3 +108,18 @@ export function assertLinearTime(
   }
   return result;
 }
+
+/**
+ * Options of the importer's ReDoS tests (DOS/Rate#3497). Small run = n/16, so linear is ~16 and
+ * quadratic 256 or more; the limit sits between them. Tuned against a machine at load average
+ * 30 to 84, where the default n/4 vs n, limit 10 read 11 to 14 for linear code. `minSmallMs`
+ * stops a sub-millisecond small run from inflating the ratio without turning the limit into an
+ * absolute budget (large / minSmallMs / ratio stays well under the cost of a real regression).
+ */
+export const REDOS_LINEAR_OPTIONS: LinearTimeOptions = {
+  attempts: 15,
+  noiseFloorMs: 5,
+  smallDivisor: 16,
+  minSmallMs: 1,
+  maxRatio: 80,
+};

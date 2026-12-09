@@ -4,18 +4,8 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { assertLinearTime, type LinearTimeOptions } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 
-// DOS/Rate#3497: more runs per size, a noise floor above timer jitter, and n large enough that the
-// n/16 run is several milliseconds, so scheduler pauses on a loaded machine do not decide the ratio.
-// A real quadratic blow-up on these inputs costs far more at n, so it is still judged and fails.
-const LINEAR_OPTIONS: LinearTimeOptions = {
-  attempts: 15,
-  noiseFloorMs: 5,
-  smallDivisor: 16,
-  minSmallMs: 3,
-  maxRatio: 150,
-};
 import {
   CustomFieldsSchema,
   KeySpecsSchema,
@@ -404,7 +394,7 @@ describe('Wave E6 category detection precision and anti-hijacking guards', () =>
         };
       },
       40_000,
-      LINEAR_OPTIONS
+      REDOS_LINEAR_OPTIONS
     );
   });
 });
@@ -760,7 +750,7 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
         };
       },
       40_000,
-      LINEAR_OPTIONS
+      REDOS_LINEAR_OPTIONS
     );
   });
 
@@ -827,7 +817,7 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
         };
       },
       40_000,
-      LINEAR_OPTIONS
+      REDOS_LINEAR_OPTIONS
     );
   });
 
@@ -1188,7 +1178,7 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
         };
       },
       40_000,
-      LINEAR_OPTIONS
+      REDOS_LINEAR_OPTIONS
     );
   });
 });

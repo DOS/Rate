@@ -1,17 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CustomFieldsSchema } from '@repo/shared-data';
-import { assertLinearTime, type LinearTimeOptions } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 
-// DOS/Rate#3497: more runs per size and a noise floor above timer jitter. A real quadratic blow-up
-// on these inputs costs tens of milliseconds at n, so it is still judged and still fails.
-const LINEAR_OPTIONS: LinearTimeOptions = {
-  attempts: 15,
-  noiseFloorMs: 5,
-  smallDivisor: 16,
-  minSmallMs: 3,
-  maxRatio: 150,
-};
 import {
   ProductNormalizer,
   detectApplianceBrand,
@@ -1410,7 +1401,7 @@ test('DOS/Rate#1953: Wave E1 structured brand fallback resolves genuine hints an
       return () => sanitizeWaveE3StructuredBrand(hint, redosContext);
     },
     50_000,
-    LINEAR_OPTIONS
+    REDOS_LINEAR_OPTIONS
   );
 });
 
