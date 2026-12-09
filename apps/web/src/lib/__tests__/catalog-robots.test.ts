@@ -215,11 +215,25 @@ assert.deepEqual(
   catalogRobotsMetadata({ page: '2' }, ['page'], { totalItems: 0 }),
   { index: false, follow: true }
 );
-assert.equal(
+// DOS/Rate#3166: a category with no published item is noindex, follow, and becomes
+// indexable by itself as soon as it has one.
+assert.deepEqual(
   catalogRobotsMetadata({}, ['page'], { totalItems: 0 }),
-  undefined,
-  'page 1 with 0 items stays indexable'
+  { index: false, follow: true },
+  'page 1 with 0 items is noindex'
 );
+assert.equal(
+  catalogRobotsMetadata({}, ['page'], { totalItems: 1 }),
+  undefined,
+  'page 1 with one item is indexable'
+);
+assert.deepEqual(
+  catalogRobotsMetadata({ page: '1' }, ['page'], { totalItems: 0 }),
+  { index: false, follow: true },
+  'an explicit page=1 with 0 items is noindex'
+);
+// An unknown total (no option) never flips a page to noindex.
+assert.equal(catalogRobotsMetadata({}, ['page'], {}), undefined);
 assert.deepEqual(
   catalogRobotsMetadata({ page: '999' }, ['page'], { totalItems: 420 }),
   { index: false, follow: true }
@@ -382,10 +396,10 @@ Object.defineProperty(Object.prototype, 'page', {
 });
 try {
   assert.equal(getCleanCatalogPageNumber({}), 1);
-  assert.equal(
-    catalogRobotsMetadata({}, ['page'], { totalItems: 0 }),
-    undefined
-  );
+  assert.deepEqual(catalogRobotsMetadata({}, ['page'], { totalItems: 0 }), {
+    index: false,
+    follow: true,
+  });
   const protoPollutedMeta = catalogPaginatedMetadata({
     locale: 'vi',
     baseTitle: 'Smartphones | Rate.vn',
@@ -395,7 +409,8 @@ try {
   });
   assert.equal(protoPollutedMeta.page, 1);
   assert.equal(protoPollutedMeta.isPaginated, false);
-  assert.equal(protoPollutedMeta.robots, undefined);
+  // Empty category: noindex comes from the 0 total, never from the polluted page.
+  assert.deepEqual(protoPollutedMeta.robots, { index: false, follow: true });
 } finally {
   delete (Object.prototype as Record<string, unknown>).page;
 }
