@@ -222,14 +222,22 @@ function buildOfferStoreBrandMap(
   const map: Record<string, OfferStoreBrandTile> = {};
   for (const offer of offers) {
     const p = offer.platform;
-    if (p && !Object.hasOwn(map, p)) {
-      const b = resolveStoreBrand(p);
-      map[p] = {
-        key: b.key,
-        monogram: b.monogram,
-        badgeClass: b.badgeClass,
-      };
+    if (
+      !p ||
+      p === '__proto__' ||
+      p === 'constructor' ||
+      p === 'prototype' ||
+      Object.hasOwn(Object.prototype, p) ||
+      Object.hasOwn(map, p)
+    ) {
+      continue;
     }
+    const b = resolveStoreBrand(p);
+    map[p] = {
+      key: b.key,
+      monogram: b.monogram,
+      badgeClass: b.badgeClass,
+    };
   }
   return map;
 }

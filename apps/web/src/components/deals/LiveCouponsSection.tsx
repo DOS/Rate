@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import { contentLang } from '@/lib/content-lang';
 import type { LiveCouponItem } from '@/lib/live-coupons';
 
 interface LiveCouponsSectionProps {
@@ -136,7 +137,9 @@ export default function LiveCouponsSection({
                 }}
               >
                 <StoreLogoIcon platform={store.domain} size="2xs" />
-                <span>{store.storeName}</span>
+                <span lang={contentLang(store.storeName, locale)}>
+                  {store.storeName}
+                </span>
               </Button>
             ))}
           </div>
