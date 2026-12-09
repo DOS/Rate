@@ -21,6 +21,8 @@ import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import StoreBadge from '@/components/elementary/StoreBadge';
+import ThumbImage from '@/components/elementary/ThumbImage';
 import {
   getBankItemIdsByType,
   getCachedBankProductCountsBatch,
@@ -94,7 +96,6 @@ import {
 import PageShell from '../components/page-shell';
 import ListSidebarOne from '../components/list-sidebar-one';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import ContentText from '@/components/elementary/ContentText';
 import { localizeSpecValue } from '@/lib/spec-localizer';
 import CategoryCatalogToolbar from '@/components/leaderboard/CategoryCatalogToolbar';
 import JsonLd from '@/components/seo/JsonLd';
@@ -1991,44 +1992,59 @@ export async function CategoryCatalogContent({
                             {t('page.radarDealsTitle')}
                           </h3>
                           <ul className="rate-radar-list">
-                            {validGenuineDeals.slice(0, 2).map((g) => (
-                              <li key={g.id}>
-                                <div className="rate-radar-item-main">
-                                  <Link
-                                    href={resolveRadarProductHref(g)}
-                                    className="truncate rate-wrap-phone"
-                                  >
-                                    {localizedDealProductName(g, locale)}
-                                  </Link>
-                                  <span className="rate-radar-item-meta truncate rate-wrap-phone">
-                                    <span className="rate-radar-platform">
-                                      {g.platform}
+                            {validGenuineDeals.slice(0, 2).map((g) => {
+                              const dealTitle = localizedDealProductName(
+                                g,
+                                locale
+                              );
+                              return (
+                                <li
+                                  key={g.id}
+                                  className="items-center gap-[12px]"
+                                >
+                                  <ThumbImage
+                                    src={g.imageUrl}
+                                    alt={dealTitle}
+                                    category={g.categorySlug}
+                                    className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                                    size={48}
+                                  />
+                                  <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
+                                    <Link
+                                      href={resolveRadarProductHref(g)}
+                                      className="truncate rate-wrap-phone"
+                                    >
+                                      {dealTitle}
+                                    </Link>
+                                    <div className="rate-radar-item-meta mt-[2px]">
+                                      <StoreBadge
+                                        platform={g.platform}
+                                        merchantName={g.merchantName}
+                                        locale={locale}
+                                        size="xs"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="rate-radar-item-side shrink-0">
+                                    <span className="rate-radar-price">
+                                      {formatCatalogRadarPriceVnd(
+                                        g.priceCurrent,
+                                        locale,
+                                        g.currency
+                                      )}
                                     </span>
-                                    <ContentText
-                                      text={g.merchantName}
-                                      locale={locale}
-                                    />
-                                  </span>
-                                </div>
-                                <div className="rate-radar-item-side">
-                                  <span className="rate-radar-price">
-                                    {formatCatalogRadarPriceVnd(
-                                      g.priceCurrent,
-                                      locale,
-                                      g.currency
-                                    )}
-                                  </span>
-                                  <span className="rate-radar-tag is-good">
-                                    {t('page.vsMedianBadge', {
-                                      pct: formatPlainPercent(
-                                        g.savingsVsMedianPct,
-                                        locale
-                                      ),
-                                    })}
-                                  </span>
-                                </div>
-                              </li>
-                            ))}
+                                    <span className="rate-radar-tag is-good">
+                                      {t('page.vsMedianBadge', {
+                                        pct: formatPlainPercent(
+                                          g.savingsVsMedianPct,
+                                          locale
+                                        ),
+                                      })}
+                                    </span>
+                                  </div>
+                                </li>
+                              );
+                            })}
                           </ul>
                         </>
                       )}
@@ -2039,44 +2055,59 @@ export async function CategoryCatalogContent({
                             {t('page.radarTrapsTitle')}
                           </h3>
                           <ul className="rate-radar-list">
-                            {validFakeSaleTraps.slice(0, 2).map((trap) => (
-                              <li key={trap.id}>
-                                <div className="rate-radar-item-main">
-                                  <Link
-                                    href={resolveRadarProductHref(trap)}
-                                    className="truncate rate-wrap-phone"
-                                  >
-                                    {localizedDealProductName(trap, locale)}
-                                  </Link>
-                                  <span className="rate-radar-item-meta truncate rate-wrap-phone">
-                                    <span className="rate-radar-platform">
-                                      {trap.platform}
+                            {validFakeSaleTraps.slice(0, 2).map((trap) => {
+                              const trapTitle = localizedDealProductName(
+                                trap,
+                                locale
+                              );
+                              return (
+                                <li
+                                  key={trap.id}
+                                  className="items-center gap-[12px]"
+                                >
+                                  <ThumbImage
+                                    src={trap.imageUrl}
+                                    alt={trapTitle}
+                                    category={trap.categorySlug}
+                                    className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                                    size={48}
+                                  />
+                                  <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
+                                    <Link
+                                      href={resolveRadarProductHref(trap)}
+                                      className="truncate rate-wrap-phone"
+                                    >
+                                      {trapTitle}
+                                    </Link>
+                                    <div className="rate-radar-item-meta mt-[2px]">
+                                      <StoreBadge
+                                        platform={trap.platform}
+                                        merchantName={trap.merchantName}
+                                        locale={locale}
+                                        size="xs"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="rate-radar-item-side shrink-0">
+                                    <span className="rate-radar-price">
+                                      {formatCatalogRadarPriceVnd(
+                                        trap.priceCurrent,
+                                        locale,
+                                        trap.currency
+                                      )}
                                     </span>
-                                    <ContentText
-                                      text={trap.merchantName}
-                                      locale={locale}
-                                    />
-                                  </span>
-                                </div>
-                                <div className="rate-radar-item-side">
-                                  <span className="rate-radar-price">
-                                    {formatCatalogRadarPriceVnd(
-                                      trap.priceCurrent,
-                                      locale,
-                                      trap.currency
-                                    )}
-                                  </span>
-                                  <span className="rate-radar-tag is-bad">
-                                    {t('page.fakeMarkupBadge', {
-                                      pct: formatPlainPercent(
-                                        trap.fakeMarkupPct,
-                                        locale
-                                      ),
-                                    })}
-                                  </span>
-                                </div>
-                              </li>
-                            ))}
+                                    <span className="rate-radar-tag is-bad">
+                                      {t('page.fakeMarkupBadge', {
+                                        pct: formatPlainPercent(
+                                          trap.fakeMarkupPct,
+                                          locale
+                                        ),
+                                      })}
+                                    </span>
+                                  </div>
+                                </li>
+                              );
+                            })}
                           </ul>
                         </>
                       )}
@@ -2114,27 +2145,44 @@ export async function CategoryCatalogContent({
                                         { includeUnitSuffix: false }
                                       )
                                     : formatNumber(safeSpread, locale);
+                              const spTitle = localizedDealProductName(
+                                sp,
+                                locale
+                              );
                               return (
                                 <div key={sp.productSlug}>
-                                  <div className="rate-radar-spread-item">
-                                    <div className="rate-radar-item-main">
+                                  <div className="rate-radar-spread-item items-center gap-[10px]">
+                                    <ThumbImage
+                                      src={sp.imageUrl}
+                                      alt={spTitle}
+                                      category={sp.categorySlug}
+                                      className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                                      size={48}
+                                    />
+                                    <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                                       <Link
                                         href={resolveRadarProductHref(sp)}
                                         className="truncate rate-wrap-phone"
                                       >
-                                        {localizedDealProductName(sp, locale)}
+                                        {spTitle}
                                       </Link>
-                                      <span className="rate-radar-item-meta">
-                                        <span className="rate-radar-platform">
-                                          {sp.cheapestPlatform}
+                                      <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
+                                        <StoreBadge
+                                          platform={sp.cheapestPlatform}
+                                          size="xs"
+                                          showSeller={false}
+                                        />
+                                        <span className="text-[12px] text-fg-muted">
+                                          vs
                                         </span>
-                                        vs{' '}
-                                        <span className="rate-radar-platform">
-                                          {sp.priciestPlatform}
-                                        </span>
-                                      </span>
+                                        <StoreBadge
+                                          platform={sp.priciestPlatform}
+                                          size="xs"
+                                          showSeller={false}
+                                        />
+                                      </div>
                                     </div>
-                                    <div className="rate-radar-item-side">
+                                    <div className="rate-radar-item-side shrink-0">
                                       <span className="rate-radar-tag is-warn">
                                         {sp.currency === 'PCT'
                                           ? t('page.spreadDiffBadgeCurrency', {

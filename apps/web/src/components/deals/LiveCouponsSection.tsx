@@ -4,8 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import StoreBadge from '@/components/elementary/StoreBadge';
-import { resolveStoreBrand } from '@/lib/store-brands';
+import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import type { LiveCouponItem } from '@/lib/live-coupons';
 
 interface LiveCouponsSectionProps {
@@ -121,35 +120,24 @@ export default function LiveCouponsSection({
             >
               {t('couponsAllStores')}
             </Button>
-            {storeOptions.map((store) => {
-              const brand = resolveStoreBrand(store.domain);
-              return (
-                <Button
-                  key={store.domain}
-                  type="button"
-                  size="sm"
-                  variant={
-                    selectedDomain === store.domain ? 'primary' : 'outline'
-                  }
-                  className="min-h-[44px] gap-[6px] sm:min-h-9"
-                  onClick={() => {
-                    setSelectedDomain(store.domain);
-                    setExpanded(false);
-                  }}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={[
-                      'inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[4px] text-[9px] leading-none font-bold',
-                      brand.badgeClass,
-                    ].join(' ')}
-                  >
-                    {brand.monogram}
-                  </span>
-                  <span>{store.storeName}</span>
-                </Button>
-              );
-            })}
+            {storeOptions.map((store) => (
+              <Button
+                key={store.domain}
+                type="button"
+                size="sm"
+                variant={
+                  selectedDomain === store.domain ? 'primary' : 'outline'
+                }
+                className="min-h-[44px] gap-[6px] sm:min-h-9"
+                onClick={() => {
+                  setSelectedDomain(store.domain);
+                  setExpanded(false);
+                }}
+              >
+                <StoreLogoIcon platform={store.domain} size="2xs" />
+                <span>{store.storeName}</span>
+              </Button>
+            ))}
           </div>
         )}
       </div>

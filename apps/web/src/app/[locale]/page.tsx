@@ -13,6 +13,8 @@ import {
 } from '@/lib/place-details';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
+import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import ThumbImage from '@/components/elementary/ThumbImage';
 import PageShell from './components/page-shell';
 import {
   EMPTY_RATE_PLATFORM_STATS,
@@ -694,25 +696,33 @@ export function HomeDealRadarBlock({
                   const savingsPct = sanitizePositiveRadarPct(
                     g.savingsVsMedianPct
                   );
+                  const productTitle = localizedDealProductName(g, locale);
                   return (
-                    <li key={g.id}>
-                      <div className="rate-radar-item-main">
+                    <li key={g.id} className="items-center gap-[12px]">
+                      <ThumbImage
+                        src={g.imageUrl}
+                        alt={productTitle}
+                        category={gCategorySlug}
+                        className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                        size={48}
+                      />
+                      <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                         <Link
                           href={gHref}
                           data-slot="link"
                           className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                         >
-                          {localizedDealProductName(g, locale)}
+                          {productTitle}
                         </Link>
-                        <span className="rate-radar-item-meta truncate rate-wrap-phone">
-                          <span className="rate-radar-platform">
-                            {g.platform}
-                          </span>
-                          <ContentText text={g.merchantName} locale={locale} />
+                        <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
+                          <StoreBadge
+                            platform={g.platform}
+                            merchantName={g.merchantName}
+                            locale={locale}
+                            size="xs"
+                          />
                           {medianPrice != null && (
-                            <>
-                              {' '}
-                              ·{' '}
+                            <span className="truncate text-[12px] text-fg-muted">
                               {gHasUnit
                                 ? tHome('medianPriceInlineCurrency', {
                                     price: formatListingPrice(
@@ -725,11 +735,11 @@ export function HomeDealRadarBlock({
                                 : tHome('medianPriceInline', {
                                     price: formatNumber(medianPrice, locale),
                                   })}
-                            </>
+                            </span>
                           )}
-                        </span>
+                        </div>
                       </div>
-                      <div className="rate-radar-item-side">
+                      <div className="rate-radar-item-side shrink-0">
                         <span className="rate-radar-price">
                           {gHasUnit
                             ? formatListingPrice(
@@ -783,25 +793,34 @@ export function HomeDealRadarBlock({
                     tCurrency
                   );
                   const markupPct = sanitizePositiveRadarPct(t.fakeMarkupPct);
+                  const trapTitle = localizedDealProductName(t, locale);
                   return (
-                    <li key={t.id}>
-                      <div className="rate-radar-item-main">
+                    <li key={t.id} className="items-center gap-[12px]">
+                      <ThumbImage
+                        src={t.imageUrl}
+                        alt={trapTitle}
+                        category={tCategorySlug}
+                        className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                        size={48}
+                      />
+                      <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                         <Link
                           href={tHref}
                           data-slot="link"
                           className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                         >
-                          {localizedDealProductName(t, locale)}
+                          {trapTitle}
                         </Link>
-                        <span className="rate-radar-item-meta truncate rate-wrap-phone">
-                          <span className="rate-radar-platform">
-                            {t.platform}
-                          </span>
-                          <ContentText text={t.merchantName} locale={locale} />
+                        <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
+                          <StoreBadge
+                            platform={t.platform}
+                            merchantName={t.merchantName}
+                            locale={locale}
+                            size="xs"
+                          />
                           {origPrice != null && (
-                            <>
-                              {' '}
-                              · {tHome('inflatedOrigInline')}{' '}
+                            <span className="truncate text-[12px] text-fg-muted">
+                              {tHome('inflatedOrigInline')}{' '}
                               <s>
                                 {tHasUnit
                                   ? formatListingPrice(
@@ -812,11 +831,11 @@ export function HomeDealRadarBlock({
                                     )
                                   : formatPriceVnd(origPrice, locale)}
                               </s>
-                            </>
+                            </span>
                           )}
-                        </span>
+                        </div>
                       </div>
-                      <div className="rate-radar-item-side">
+                      <div className="rate-radar-item-side shrink-0">
                         <span className="rate-radar-price">
                           {tHasUnit
                             ? formatListingPrice(
@@ -866,28 +885,40 @@ export function HomeDealRadarBlock({
               const sCurrency = s.currency;
               const spreadVnd = sanitizeHomePriceVnd(s.spreadVnd, sCurrency)!;
               const spreadPct = sanitizePositiveRadarPct(s.spreadPct);
+              const spreadTitle = localizedDealProductName(s, locale);
               return (
                 <div key={s.id}>
-                  <div className="rate-radar-spread-item">
-                    <div className="rate-radar-item-main">
+                  <div className="rate-radar-spread-item items-center gap-[10px]">
+                    <ThumbImage
+                      src={s.imageUrl}
+                      alt={spreadTitle}
+                      category={s.categorySlug}
+                      className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
+                      size={48}
+                    />
+                    <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                       <Link
                         href={resolveRadarProductHref(s)}
                         data-slot="link"
                         className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                       >
-                        {localizedDealProductName(s, locale)}
+                        {spreadTitle}
                       </Link>
-                      <span className="rate-radar-item-meta">
-                        <span className="rate-radar-platform">
-                          {s.cheapestPlatform}
-                        </span>
-                        vs{' '}
-                        <span className="rate-radar-platform">
-                          {s.priciestPlatform}
-                        </span>
-                      </span>
+                      <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
+                        <StoreBadge
+                          platform={s.cheapestPlatform}
+                          size="xs"
+                          showSeller={false}
+                        />
+                        <span className="text-[12px] text-fg-muted">vs</span>
+                        <StoreBadge
+                          platform={s.priciestPlatform}
+                          size="xs"
+                          showSeller={false}
+                        />
+                      </div>
                     </div>
-                    <div className="rate-radar-item-side">
+                    <div className="rate-radar-item-side shrink-0">
                       <span className="rate-radar-price">
                         -
                         {sCurrency === 'PCT'
@@ -990,18 +1021,22 @@ export function HomeMerchantCard({
       data-merchant-id={merchant.id}
     >
       <div className="rate-merchant-head">
-        <span className="rate-category-card-icon" aria-hidden="true">
-          <BsShop aria-hidden="true" />
-        </span>
+        <StoreLogoIcon platform={merchant.platform} size="md" />
         <div className="rate-merchant-id">
           <h3 className="rate-merchant-name">
             <Link href={`/merchants/${merchant.id}`} data-slot="link">
               <ContentText text={merchant.name} locale={locale} />
             </Link>
           </h3>
-          <div className="rate-merchant-meta">
-            <span className="rate-radar-platform">{merchant.platform}</span>
-            {tHome('shopIdLabel')} {merchant.platform_shop_id}
+          <div className="rate-merchant-meta flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
+            <StoreBadge
+              platform={merchant.platform}
+              size="xs"
+              showSeller={false}
+            />
+            <span>
+              {tHome('shopIdLabel')} {merchant.platform_shop_id}
+            </span>
             {merchant.is_official && (
               <span className="rate-merchant-official">
                 <BsCheckCircleFill aria-hidden="true" />

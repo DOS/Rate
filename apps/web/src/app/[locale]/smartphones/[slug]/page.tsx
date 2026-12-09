@@ -6,6 +6,7 @@ import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import InfoTip from '@/components/elementary/InfoTip';
+import StoreBadge from '@/components/elementary/StoreBadge';
 import { notFound, permanentRedirect } from 'next/navigation';
 import {
   getCachedCategorySlugById,
@@ -3290,9 +3291,11 @@ export async function ProductDetailView({
                               )}
                             </div>
                             <div className="rate-sb-sub">
-                              <span className="uppercase">
-                                {offer.platform}
-                              </span>
+                              <StoreBadge
+                                platform={offer.platform}
+                                size="xs"
+                                showSeller={false}
+                              />
                               {trustScore != null && (
                                 <StarRating
                                   variant="single"

@@ -8,6 +8,7 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import ExportMenu from '@/components/elementary/ExportMenu';
+import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
@@ -1147,9 +1148,7 @@ export default function ProductOffersExplorer({
                       className="overflow-hidden lg:overflow-visible"
                     >
                       <div className={styles.m}>
-                        <Badge variant="default" className="uppercase">
-                          {offer.platform}
-                        </Badge>
+                        <StoreLogoIcon platform={offer.platform} size="sm" />
                         <div>
                           <div className="font-semibold">
                             {offer.merchant.id ? (
