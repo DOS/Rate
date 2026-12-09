@@ -1353,7 +1353,7 @@ const ROWS: readonly ApplianceRow[] = [
   {
     categorySlug: 'air-purifiers',
     brand: 'Cuckoo',
-    model: 'CAC-AF1110FW',
+    model: 'CAC-AF1110FW-WHCKV',
     itemSlug: 'cac-af1110fw-whckv',
     // Manufacturer manual (hosted at cdn.tgdd.vn, a retailer CDN): Cuckoo Vietnam has no spec page.
     url: MANUAL_CUCKOO_CAC_AF1110FW,
