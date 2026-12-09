@@ -925,14 +925,14 @@ export function buildPlaceDescription(options: {
     lang === 'vi'
       ? shownStars
         ? `Đạt ${shownStars}/5 ${PLACE_STARS_WORD.vi} từ đánh giá thật, đã lọc đánh giá ảo, trên Rate.vn.`
-        : 'Đọc đánh giá thật đã lọc đánh giá ảo, xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+        : 'Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
       : lang === 'en'
         ? shownStars
           ? `Rated ${shownStars}/5 ${PLACE_STARS_WORD.en} from real reviews with fake ones filtered out, on Rate.vn.`
-          : 'Read real reviews with fake ones filtered out, plus the address and details, on Rate.vn.'
+          : 'See the address and details on Rate.vn.'
         : shownStars
           ? `Hodnocení ${shownStars}/5 ${PLACE_STARS_WORD.cs} ze skutečných recenzí bez falešných, na Rate.vn.`
-          : 'Čtěte skutečné recenze bez falešných, adresu a podrobnosti na Rate.vn.';
+          : 'Podívejte se na adresu a podrobnosti na Rate.vn.';
   return `${what} ${second}`;
 }
 

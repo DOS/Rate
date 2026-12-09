@@ -148,3 +148,15 @@ SELECT rate.refresh_item_stats(id) FROM rate.items WHERE item_key = 'e2e:item-me
 UPDATE rate.master_products SET status = 'archived'
 WHERE id = '17e00000-0000-4000-8000-0000000e0d64';
 UPDATE rate.items SET status = 'archived' WHERE item_key = 'e2e:item-merge-dup';
+
+-- A published master with no listing at all (DOS/Rate#3475): a data job once took the last
+-- offer away from three published masters and drafted them, so they 404ed. Rate is a
+-- directory: no offer, no price and no reviews never unpublish or hide a published product.
+INSERT INTO rate.master_products (id, brand, model, model_key, name, slug, category_id, status,
+                                  storage_gb, min_price, max_price, merchant_count)
+VALUES
+  ('17e00000-0000-4000-8000-0000000e0f00', 'E2E', 'Item No Offers', 'e2e:item-no-offers:128gb',
+   'E2E Item No Offers 128GB', 'e2e-item-no-offers-128gb',
+   'c0000000-0000-4000-8000-000000000001', 'published', 128, 0, 0, 0)
+ON CONFLICT (id) DO NOTHING;
+SELECT rate.refresh_item_stats(id) FROM rate.items WHERE item_key = 'e2e:item-no-offers';

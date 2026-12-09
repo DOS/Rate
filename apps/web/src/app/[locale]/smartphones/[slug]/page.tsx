@@ -349,21 +349,28 @@ function resolveEntityMetaDescription(
     readonly name: string;
     readonly brand: string;
     readonly merchantCount: number;
+    /** False for 0 reviews: the copy never promises reviews the page cannot show (#3473). */
+    readonly hasReviews: boolean;
     /** A place's own description, which never reads as a store listing. */
     readonly placeDescription?: string | null;
   }
 ): string {
   if (options.placeDescription) return options.placeDescription;
   if (options.isOrganization) {
-    return t('metaDescOrganization', { name: options.name });
+    return t(
+      options.hasReviews
+        ? 'metaDescOrganization'
+        : 'metaDescOrganizationNoReviews',
+      { name: options.name }
+    );
   }
   return options.hasPrice
-    ? t('metaDesc', {
+    ? t(options.hasReviews ? 'metaDesc' : 'metaDescNoReviews', {
         name: options.name,
         brand: options.brand,
         merchantCount: options.merchantCount,
       })
-    : t('metaDescNoStock', {
+    : t(options.hasReviews ? 'metaDescNoStock' : 'metaDescNoStockNoReviews', {
         name: options.name,
         brand: options.brand,
       });
@@ -477,6 +484,7 @@ export async function generateCategoryProductMetadata(
   // A place says what it is and where, not a price (DOS/Rate#2249, #2253).
   const metaIsPlace = product.entity_type === 'place';
   const metaStoredRating = resolveStoredRatingScore(product);
+  const metaHasReviews = (product.authentic_review_count ?? 0) > 0;
   const placeDescription = metaIsPlace
     ? buildPlaceDescription({
         name,
@@ -540,6 +548,7 @@ export async function generateCategoryProductMetadata(
         name,
         brand: product.brand,
         merchantCount: marketStats.sellerCount,
+        hasReviews: metaHasReviews,
         placeDescription,
       }),
       locale
@@ -553,7 +562,11 @@ export async function generateCategoryProductMetadata(
       description: placeDescription
         ? fitDescription(placeDescription, locale)
         : metaIsOrganization
-          ? t('ogDescOrganization')
+          ? t(
+              metaHasReviews
+                ? 'ogDescOrganization'
+                : 'ogDescOrganizationNoReviews'
+            )
           : hasPrice
             ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
                 minPrice,
@@ -1063,6 +1076,7 @@ export async function ProductDetailView({
     name: formattedProductName,
     brand: product.brand,
     merchantCount: sellerCount,
+    hasReviews: authenticCount > 0,
     placeDescription: isPlace
       ? buildPlaceDescription({
           name: formattedProductName,
@@ -1151,6 +1165,7 @@ export async function ProductDetailView({
               name: displayName,
               brand: itemPage.item.brand || product.brand,
               merchantCount: heroStats.sellerCount,
+              hasReviews: authenticCount > 0,
             }),
             images: jsonLdProductImages,
             variants: itemVariants.map((v) => {

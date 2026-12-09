@@ -379,6 +379,19 @@ export function sanitizeLeaderboardBarPercentage(score5: unknown): number {
   return Math.max(0, Math.min(100, Math.round((num / 5) * 100)));
 }
 
+function hasFinitePositiveScore(score: number | null | undefined): boolean {
+  return typeof score === 'number' && Number.isFinite(score) && score > 0;
+}
+
+export function resolveCriteriaToneClass(val: number | null): string {
+  if (val == null || !Number.isFinite(val) || val <= 0) return '';
+  if (val >= 4.3) return styles.toneExcellent ?? '';
+  if (val >= 3.8) return styles.toneGreat ?? '';
+  if (val >= 2.8) return styles.toneAverage ?? '';
+  if (val >= 1.8) return styles.tonePoor ?? '';
+  return styles.toneBad ?? '';
+}
+
 export type LeaderboardPersonaKey =
   | 'none'
   | 'photography'
@@ -2539,6 +2552,9 @@ export default function LeaderboardExplorer({
                               decoding="async"
                               src={item.thumbnail}
                               alt=""
+                              width={42}
+                              height={42}
+                              sizes="48px"
                               className="max-h-full max-w-full object-contain"
                               fallback={
                                 <ImagePlaceholder
@@ -2559,23 +2575,27 @@ export default function LeaderboardExplorer({
                               </span>
                             </IntentLink>
                             <div className={styles.hubItemMeta}>
-                              <StarRating
-                                value={item.userScore5}
-                                count={item.authenticCount}
-                                size="sm"
-                                variant="single"
-                                tone="auto"
-                                emptyLabel={t('unratedShort')}
-                              />
-                              {item.expertScore10 != null &&
-                                item.expertScore10 > 0 && (
-                                  <ExpertStarRating
-                                    score10={item.expertScore10}
-                                    size="sm"
-                                    variant="single"
-                                    compactLabel
-                                  />
-                                )}
+                              {(hasFinitePositiveScore(item.userScore5) ||
+                                !hasFinitePositiveScore(
+                                  item.expertScore10
+                                )) && (
+                                <StarRating
+                                  value={item.userScore5}
+                                  count={item.authenticCount}
+                                  size="sm"
+                                  variant="single"
+                                  tone="auto"
+                                  emptyLabel={t('unratedShort')}
+                                />
+                              )}
+                              {hasFinitePositiveScore(item.expertScore10) && (
+                                <ExpertStarRating
+                                  score10={item.expertScore10}
+                                  size="sm"
+                                  variant="single"
+                                  compactLabel
+                                />
+                              )}
                             </div>
                           </div>
                           {item.priceText && (
@@ -2786,7 +2806,7 @@ export default function LeaderboardExplorer({
 
             {/* 3. RTINGS-Style Category Use-Case Presets & Normalized Weight Sliders (#1864) */}
             {hasScoredCriteria && (
-              <div className="mb-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+              <div className="mb-[16px] border-0 border-t-[1px] border-solid border-border-subtle pt-[16px]">
                 <UseCaseWeightBar
                   categorySlug={activeCategory}
                   availableCriteria={scoredCategoryCriteria}
@@ -2815,7 +2835,7 @@ export default function LeaderboardExplorer({
             )}
 
             {/* Search + Price Segment + Brand Filter Bar */}
-            <div className="grid grid-cols-1 items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px] md:grid-cols-2 lg:grid-cols-12">
+            <div className="grid grid-cols-1 items-center gap-[8px] border-0 border-t-[1px] border-solid border-border-subtle pt-[16px] md:grid-cols-2 lg:grid-cols-12">
               <div
                 className={
                   activeEntityFlags.isNonRetail
@@ -2899,7 +2919,7 @@ export default function LeaderboardExplorer({
             {rankedEntries.length >= 2 &&
               effectiveVersusA &&
               effectiveVersusB && (
-                <div className="mt-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+                <div className="mt-[16px] border-0 border-t-[1px] border-solid border-border-subtle pt-[16px]">
                   <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-12">
                     <div className="md:col-span-12 lg:col-span-4">
                       <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
@@ -3162,78 +3182,97 @@ export default function LeaderboardExplorer({
                                 />
                               </div>
                             )}
-                            <div className={styles.podiumScoreRow}>
-                              {hasActivePersonaWeights && (
-                                <span
-                                  className="text-[0.8125rem] font-semibold text-fg-secondary"
-                                  data-testid="leaderboard-podium-official-label"
-                                >
-                                  {copy.officialRateScoreLabel}:
-                                </span>
-                              )}
-                              <StarRating
-                                value={entry.userScore5}
-                                count={entry.authenticCount}
-                                size="sm"
-                                emptyLabel={t('unratedShort')}
-                              />
-                            </div>
-                            {entry.expertScore10 != null &&
-                              entry.expertScore10 > 0 && (
-                                <div className={styles.podiumScoreRow}>
-                                  <ExpertStarRating
-                                    score10={entry.expertScore10}
-                                    size="sm"
-                                  />
-                                </div>
-                              )}
+                            {(hasActivePersonaWeights ||
+                              hasFinitePositiveScore(entry.userScore5) ||
+                              !hasFinitePositiveScore(entry.expertScore10)) && (
+                              <div className={styles.podiumScoreRow}>
+                                {hasActivePersonaWeights && (
+                                  <span
+                                    className="text-[0.8125rem] font-semibold text-fg-secondary"
+                                    data-testid="leaderboard-podium-official-label"
+                                  >
+                                    {copy.officialRateScoreLabel}:
+                                  </span>
+                                )}
+                                <StarRating
+                                  value={entry.userScore5}
+                                  count={entry.authenticCount}
+                                  size="sm"
+                                  emptyLabel={t('unratedShort')}
+                                />
+                              </div>
+                            )}
+                            {hasFinitePositiveScore(entry.expertScore10) && (
+                              <div className={styles.podiumScoreRow}>
+                                <ExpertStarRating
+                                  score10={entry.expertScore10}
+                                  size="sm"
+                                />
+                              </div>
+                            )}
                           </div>
 
                           {/* Mini Category-Driven Criteria Bars */}
                           {hasShownCriteria && (
-                            <div className="mb-[16px] rounded-[10px] bg-[var(--rate-glass-bg)] px-[12px] py-[8px]">
-                              <div className="mb-[4px] text-[0.8125rem] text-fg-secondary">
+                            <div className={styles.podiumCriteria}>
+                              <div className={styles.podiumCriteriaTitle}>
                                 {t('criteriaSourceExpert')}
                               </div>
-                              {activeCategoryCriteria
-                                .filter((criterion) =>
-                                  shownCriteria.includes(criterion.key)
-                                )
-                                .map((criterion) => {
-                                  const val =
-                                    entry.categoryCriteria[criterion.key] ??
-                                    null;
-                                  const pct =
-                                    sanitizeLeaderboardBarPercentage(val);
-                                  const label = getRatingCriterionLabel(
-                                    criterion,
-                                    locale
-                                  );
-                                  return (
-                                    <div
-                                      key={criterion.key}
-                                      className="mb-[4px] last:mb-[0px]"
-                                    >
-                                      <div className="flex flex-wrap items-center justify-between gap-[4px] text-[0.8125rem] text-fg-secondary">
-                                        <span>{label}</span>
-                                        <StarRating
-                                          value={val}
-                                          digits={2}
-                                          size="sm"
-                                          emptyLabel={t('criterionNoData')}
-                                        />
-                                      </div>
-                                      {val != null && (
-                                        <div className="h-[6px] overflow-hidden rounded-[6px] bg-border-strong/60">
-                                          <div
-                                            className="h-full bg-ink-warning"
-                                            style={{ width: `${pct}%` }}
+                              <div className={styles.podiumCriteriaList}>
+                                {activeCategoryCriteria
+                                  .filter((criterion) =>
+                                    shownCriteria.includes(criterion.key)
+                                  )
+                                  .map((criterion) => {
+                                    const val =
+                                      entry.categoryCriteria[criterion.key] ??
+                                      null;
+                                    const pct =
+                                      sanitizeLeaderboardBarPercentage(val);
+                                    const label = getRatingCriterionLabel(
+                                      criterion,
+                                      locale
+                                    );
+                                    const toneClass =
+                                      resolveCriteriaToneClass(val);
+                                    return (
+                                      <div
+                                        key={criterion.key}
+                                        className={`${styles.podiumCriteriaRow} ${toneClass}`}
+                                      >
+                                        <div
+                                          className={styles.podiumCriteriaHead}
+                                        >
+                                          <span
+                                            className={
+                                              styles.podiumCriteriaLabel
+                                            }
+                                            title={label}
+                                          >
+                                            {label}
+                                          </span>
+                                          <StarRating
+                                            value={val}
+                                            digits={2}
+                                            size="sm"
+                                            variant="single"
+                                            emptyLabel={t('criterionNoData')}
                                           />
                                         </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
+                                        {val != null && (
+                                          <div
+                                            className={styles.podiumBarTrack}
+                                          >
+                                            <div
+                                              className={styles.podiumBarFill}
+                                              style={{ width: `${pct}%` }}
+                                            />
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                              </div>
                             </div>
                           )}
 
@@ -3264,10 +3303,10 @@ export default function LeaderboardExplorer({
                         </div>
 
                         <div
-                          className={`flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px] ${
+                          className={`${styles.podiumFoot} ${
                             podiumPriceDisplay.priceText
-                              ? 'justify-between'
-                              : 'justify-end'
+                              ? styles.podiumFootBetween
+                              : styles.podiumFootEnd
                           }`}
                         >
                           {podiumPriceDisplay.priceText && (
@@ -3375,7 +3414,7 @@ export default function LeaderboardExplorer({
                           </div>
                         </div>
 
-                        <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px] text-right">
+                        <div className="mt-[8px] border-0 border-t-[1px] border-solid border-border-subtle pt-[8px] text-right">
                           <Button
                             variant="outline"
                             size="sm"
@@ -3549,18 +3588,8 @@ export default function LeaderboardExplorer({
 
                     {/* 5-Criteria JReviews Breakdown */}
                     <div className="md:col-span-7 lg:col-span-4">
-                      <div
-                        className={
-                          shownCriteria.length > 0
-                            ? 'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
-                            : 'px-[0px] py-[0px]'
-                        }
-                      >
-                        <div
-                          className={`${
-                            shownCriteria.length > 0 ? 'mb-[8px]' : 'mb-[0px]'
-                          } flex flex-wrap items-center gap-[8px]`}
-                        >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-[8px]">
                           {hasActivePersonaWeights && (
                             <span
                               className="text-[13px] font-semibold text-fg-secondary"
@@ -3569,19 +3598,23 @@ export default function LeaderboardExplorer({
                               {copy.officialRateScoreLabel}:
                             </span>
                           )}
-                          <StarRating
-                            value={entry.userScore5}
-                            count={entry.authenticCount}
-                            size="sm"
-                            emptyLabel={t('userUnrated')}
-                          />
+                          {(hasActivePersonaWeights ||
+                            hasFinitePositiveScore(entry.userScore5) ||
+                            !hasFinitePositiveScore(entry.expertScore10)) && (
+                            <StarRating
+                              value={entry.userScore5}
+                              count={entry.authenticCount}
+                              size="sm"
+                              emptyLabel={t('userUnrated')}
+                            />
+                          )}
                           <ExpertStarRating
                             score10={entry.expertScore10}
                             size="sm"
                           />
                         </div>
                         {shownCriteria.length > 0 && (
-                          <div className="grid grid-cols-1 gap-[4px] text-[13px] sm:grid-cols-2">
+                          <div className={styles.rowCriteriaGrid}>
                             {activeCategoryCriteria
                               .filter((criterion) =>
                                 shownCriteria.includes(criterion.key)
@@ -3595,24 +3628,27 @@ export default function LeaderboardExplorer({
                                 );
                                 const isActiveCrit =
                                   activeCriterion === criterion.key;
+                                const toneClass = resolveCriteriaToneClass(val);
                                 return (
                                   <div
                                     key={criterion.key}
-                                    className="flex flex-wrap items-center justify-between gap-[4px] pr-[8px]"
+                                    className={`${styles.rowCriteriaItem} ${toneClass}`}
                                   >
                                     <span
-                                      className={
+                                      className={`${styles.podiumCriteriaLabel} ${
                                         isActiveCrit
-                                          ? 'text-[0.8125rem] font-semibold text-ink-danger'
-                                          : 'text-[0.8125rem] text-fg-secondary'
-                                      }
+                                          ? 'font-semibold text-ink-danger'
+                                          : 'text-fg-secondary'
+                                      }`}
+                                      title={label}
                                     >
-                                      {label}:
+                                      {label}
                                     </span>
                                     <StarRating
                                       value={val}
                                       digits={2}
                                       size="sm"
+                                      variant="single"
                                       emptyLabel={t('criterionNoData')}
                                     />
                                   </div>
