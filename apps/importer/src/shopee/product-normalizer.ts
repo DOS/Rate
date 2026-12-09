@@ -2845,14 +2845,21 @@ export function storageFromProductUrl(url: unknown): number | null {
   }
   const segment = path.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
   const toGb = (n: string, unit: string): number => parseInt(n, 10) * (unit === 'tb' ? 1024 : 1);
-  const pair = /(?:^|-)(\d{1,3})gb-(\d{2,4})(gb|tb)(?=-|\.|$)/.exec(segment);
-  if (pair) {
-    const rom = toGb(pair[2]!, pair[3]!);
-    return rom >= 32 && rom <= MAX_VALID_STORAGE_GB && rom > parseInt(pair[1]!, 10) ? rom : null;
+  // More than two sizes in the segment is a list of options, not one product's size.
+  const sizes = [...segment.matchAll(/(?:^|-)(\d{1,4})(gb|tb)(?=-|\.|$)/g)];
+  if (sizes.length === 2) {
+    const ram = toGb(sizes[0]![1]!, sizes[0]![2]!);
+    const rom = toGb(sizes[1]![1]!, sizes[1]![2]!);
+    return sizes[0]![2] === 'gb' &&
+      ram <= 32 &&
+      rom >= 32 &&
+      rom <= MAX_VALID_STORAGE_GB &&
+      rom > ram
+      ? rom
+      : null;
   }
-  const lone = /(?:^|-)(\d{2,4})(gb|tb)(?=-|\.|$)/.exec(segment);
-  if (lone) {
-    const size = toGb(lone[1]!, lone[2]!);
+  if (sizes.length === 1) {
+    const size = toGb(sizes[0]![1]!, sizes[0]![2]!);
     return size >= 32 && size <= MAX_VALID_STORAGE_GB ? size : null;
   }
   return null;
@@ -9810,12 +9817,20 @@ export class ProductNormalizer {
     // The matches are unchanged: the leftmost one always starts at the run's
     // first digit.
     // A bare `G` or `T` (`128G`, `16G/1T`) also names a size when it is glued to a whole number,
-    // no letter follows, and the number is one a memory comes in: `8GB` stays the GB form, while
-    // `10GPU`, `5G` (a network), `10G` (a port), `15T` and `12T` (a model name) are no storage
-    // (DOS/Rate#3495).
+    // no letter follows, and the number is one a memory comes in (G: 8 to 512, T: 1 and 2). It
+    // counts only when the title has no `GB`/`TB` size at all, or when it sits next to one of the
+    // title's sizes (`4GB+64G`, `16G/1T`): a lone `8G` after a graphics card ("RTX 4060 8G") is
+    // VRAM, and `10GPU`, `5G`, `10G`, `15T` and `8T` (a model name) are no storage (DOS/Rate#3495).
     const BARE_G_SIZES = new Set([8, 12, 16, 24, 32, 48, 64, 128, 256, 512]);
-    const BARE_T_SIZES = new Set([1, 2, 4, 8]);
-    const bareSizeTokens = [...title.matchAll(/(?<![\p{L}\d.,])(\d{1,4})([GT])(?![\p{L}\d])/giu)]
+    const BARE_T_SIZES = new Set([1, 2]);
+    const explicitSizeTokens = [...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(
+      m => ({
+        value: parseFloat(m[1].replace(',', '.')) * (m[2].toUpperCase() === 'TB' ? 1024 : 1),
+        index: m.index ?? 0,
+        raw: m[0],
+      })
+    );
+    const bareCandidates = [...title.matchAll(/(?<![\p{L}\d.,])(\d{1,4})([GT])(?![\p{L}\d])/giu)]
       .filter(m =>
         (m[2]!.toUpperCase() === 'T' ? BARE_T_SIZES : BARE_G_SIZES).has(parseInt(m[1]!, 10))
       )
@@ -9824,14 +9839,33 @@ export class ProductNormalizer {
         index: m.index ?? 0,
         raw: m[0],
       }));
-    const sizeTokens = [
-      ...[...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(m => ({
-        value: parseFloat(m[1].replace(',', '.')) * (m[2].toUpperCase() === 'TB' ? 1024 : 1),
-        index: m.index ?? 0,
-        raw: m[0],
-      })),
-      ...bareSizeTokens,
-    ]
+    const BARE_SIZE_JOIN = /^[\s/,+|-]{0,4}$/;
+    const bareSizeTokens: typeof bareCandidates = [];
+    if (explicitSizeTokens.length === 0) {
+      bareSizeTokens.push(...bareCandidates);
+    } else {
+      // Grow the set from the explicit sizes: a bare size joins when a separator alone links it
+      // to a size already in (a chain such as `4GB+64G`, `12GB/256G/1T`).
+      const placed = [...explicitSizeTokens];
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const c of bareCandidates) {
+          if (bareSizeTokens.includes(c)) continue;
+          const linked = placed.some(p =>
+            c.index >= p.index + p.raw.length
+              ? BARE_SIZE_JOIN.test(title.slice(p.index + p.raw.length, c.index))
+              : p.index >= c.index + c.raw.length &&
+                BARE_SIZE_JOIN.test(title.slice(c.index + c.raw.length, p.index))
+          );
+          if (linked) {
+            bareSizeTokens.push(c);
+            placed.push(c);
+            grew = true;
+          }
+        }
+      }
+    }
+    const sizeTokens = [...explicitSizeTokens, ...bareSizeTokens]
       .filter(t => Number.isFinite(t.value) && t.value > 0)
       .sort((a, b) => a.index - b.index);
 
@@ -9943,7 +9977,10 @@ export class ProductNormalizer {
         /^[\s/,+|-]+(?:(?:SSD|ROM|NVMe|eMMC)\s+)?$/i.test(between) &&
         second.value >= 64 &&
         (first.value <= 32 ||
-          (first.value <= 128 && second.value >= 1024 && first.value < second.value))
+          (categorySlug === 'laptops' &&
+            first.value <= 128 &&
+            second.value >= 1024 &&
+            first.value < second.value))
       ) {
         first.claimed = true;
       } else if (first.value >= 64 && second.value <= 32 && /^\s*\/\s*$/.test(between)) {

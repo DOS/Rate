@@ -149,6 +149,24 @@ test('no new size appears where none is stated', () => {
   );
   // A model name or a port speed is no storage: "15T" is the Xiaomi 15T, "10G" a port.
   assert.equal(keyOf('smartphones', 'Xiaomi 15T tặng ốp lưng 256GB'), 'xiaomi:15t:256gb');
+  // VRAM after a graphics card, and a model name ending in T, are no storage.
+  assert.equal(
+    keyOf('laptops', 'Laptop Gaming Asus TUF F15 i7 16GB 512GB RTX 4060 8G'),
+    'asus:gaming-asus-tuf-f15:512gb'
+  );
+  assert.equal(keyOf('smartphones', 'OnePlus 8T 5G 256GB'), 'oneplus:8t:256gb');
+  assert.equal(keyOf('smartphones', 'OPPO Reno 8T 5G 256GB'), 'oppo:reno-8t:256gb');
+  assert.equal(keyOf('smartphones', 'OnePlus 8T'), 'oneplus:8t:unknown');
+  // A phone or tablet with two storages listed is a list, not RAM+ROM.
+  assert.equal(keyOf('tablets', 'iPad Pro 11 128GB 1TB'), 'apple:ipad-pro-11:unknown');
+  assert.equal(
+    keyOf('smartphones', 'iPhone 15', 'https://x.vn/iphone-15-128gb-256gb'),
+    'apple:iphone-15:unknown'
+  );
+  assert.equal(
+    keyOf('smartphones', 'Samsung A16', 'https://x.vn/samsung-a16-8gb-128gb-256gb'),
+    'samsung:a16:unknown'
+  );
   // Two storages in a list stay a list (unsized), and a title's own size beats the URL.
   assert.equal(
     keyOf('smartphones', 'Xiaomi 18 Pro 5G 12GB/256GB', 'https://x.vn/xiaomi-18-pro-12gb-512gb'),
