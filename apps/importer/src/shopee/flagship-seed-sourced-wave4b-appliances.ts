@@ -8,9 +8,10 @@ import {
 /**
  * Wave 4b sourced seeds, home appliances (DOS/Rate#2435): the refrigerator, washing machine, air
  * conditioner and air purifier keys at the top of Docs/Reports/catalog-completeness-gaps-2026-12-03.md.
- * Spec-only, like every seed: no listing, price, merchant or review, and no `images`. 58 seeds:
- * 15 refrigerators, 14 washing machines, 11 air conditioners, 18 air purifiers (the last three, LG
- * AS55GGSY0.ABAE-be, Samsung AX34R3020WW/SV and Xiaomi BHR5274GL, were added by DOS/Rate#3461).
+ * Spec-only, like every seed: no listing, price, merchant or review, and no `images`. 59 seeds:
+ * 15 refrigerators, 14 washing machines, 11 air conditioners, 19 air purifiers (the last four, LG
+ * AS55GGSY0.ABAE-be, Samsung AX34R3020WW/SV, Xiaomi BHR5274GL and Cuckoo CAC-AF1110FW, were added
+ * by DOS/Rate#3461).
  *
  * Every spec group is cited in `sources` (a whole group -> URL), the manufacturer's own Vietnam
  * product page, read on 2026-12-03:
@@ -40,9 +41,9 @@ import {
  * `xiaomi:bhr5274gl` is the EU code of the Smart Air Purifier 4 Lite; the Vietnam page it cites
  * lists the model as AC-M17-SC and states no colour, so no colour is carried (DOS/Rate#3461).
  * `samsung:ax34r3020ww-sv` was first listed below as not on samsung.com/vn; the page exists under
- * samsung.com/vn/business/air-care and is seeded by DOS/Rate#3461. `cuckoo:cac-af1110fw-whckv` is not
- * seeded: Cuckoo Vietnam has no spec page for it, and the only manufacturer document found is its
- * user manual hosted on a retailer's CDN (CADR 266.4 m³/h, 30 W, 3.15 kg).
+ * samsung.com/vn/business/air-care and is seeded by DOS/Rate#3461. `cuckoo:cac-af1110fw-whckv` is seeded
+ * from the manufacturer manual (hosted at the retailer CDN cdn.tgdd.vn, because Cuckoo Vietnam has
+ * no spec page for it): CADR 266.4 m³/h, 30 W, 3.15 kg, no colour or room area stated.
  *
  * Not seeded (16 of the 71 top-gap keys without a sourced seed):
  * - No readable official page for the exact code: `panasonic:na-v90fc1wvt` (not on panasonic.com/vn), `electrolux:esv09c6cf` (electrolux.vn lists
@@ -57,6 +58,12 @@ import {
  *   `philips:ac0650` and `philips:ac3420`, which Wave 3 already seeds from the same pages; a master
  *   keyed `-10` is a legacy key that needs a re-key, not a second seed.
  */
+
+/**
+ * Cuckoo Vietnam publishes no spec page for CAC-AF1110FW. The source is the manufacturer's own
+ * user manual (the "Product Specifications" table, read 2026-12-09), hosted on a retailer CDN.
+ */
+const MANUAL_CUCKOO_CAC_AF1110FW = 'https://cdn.tgdd.vn/Products/PDF/3/307344/HDSD/1.pdf';
 
 type Specs = FlagshipDeviceSeed['specifications'];
 type CustomFields = NonNullable<Specs['custom_fields']>;
@@ -1341,6 +1348,29 @@ const ROWS: readonly ApplianceRow[] = [
     aliases: [
       'Máy lọc không khí Xiaomi Smart Air Purifier 4 lite EU (BHR5274GL) 33W',
       'Máy lọc không khí Xiaomi BHR5274GL',
+    ],
+  },
+  {
+    categorySlug: 'air-purifiers',
+    brand: 'Cuckoo',
+    model: 'CAC-AF1110FW-WHCKV',
+    itemSlug: 'cac-af1110fw-whckv',
+    // Manufacturer manual (hosted at cdn.tgdd.vn, a retailer CDN): Cuckoo Vietnam has no spec page.
+    url: MANUAL_CUCKOO_CAC_AF1110FW,
+    colors: [],
+    description:
+      'Máy lọc không khí Cuckoo CAC-AF1110FW, bộ lọc True HEPA 3 lớp đặt ở đáy máy, CADR 266,4 m³/giờ, công suất 30 W, 3 màu đèn báo chất lượng không khí, hẹn giờ 1 đến 24 giờ, dùng trong nhà.',
+    dimensions: '247 x 366 x 245 mm (width x height x depth)',
+    weightG: 3150,
+    custom: {
+      cadr_m3h: 266.4,
+      hepa_grade: 'True HEPA',
+      max_power_w: 30,
+      power_supply: 'AC 100-240V, 50-60Hz',
+    },
+    aliases: [
+      'Lọc không khí Cuckoo CAC-AF1110FW/WHCKV - Trắng',
+      'Máy lọc không khí Cuckoo CAC-AF1110FW-WHCKV',
     ],
   },
 ];
