@@ -23,6 +23,13 @@ test('normalizeRadarStoreKey resolves known platforms, domains, and rejects blan
 
   assert.equal(normalizeRadarStoreKey(''), null);
   assert.equal(normalizeRadarStoreKey('   '), null);
+  assert.equal(normalizeRadarStoreKey('all'), null);
+  assert.equal(normalizeRadarStoreKey('all.vn'), null);
+  assert.equal(normalizeRadarStoreKey('store'), null);
+  assert.equal(normalizeRadarStoreKey('__proto__'), null);
+  assert.equal(normalizeRadarStoreKey('constructor'), null);
+  assert.equal(normalizeRadarStoreKey('prototype'), null);
+  assert.equal(normalizeRadarStoreKey('toString'), null);
   assert.equal(normalizeRadarStoreKey(null), null);
   assert.equal(normalizeRadarStoreKey(undefined), null);
   assert.equal(normalizeRadarStoreKey(123), null);

@@ -24,7 +24,7 @@ export function normalizeRadarStoreKey(
     return null;
   }
   const brand = resolveStoreBrand(platform);
-  if (!brand.key || brand.key === 'store') {
+  if (!brand.key || brand.key === 'store' || brand.key === 'all') {
     return null;
   }
   return brand;

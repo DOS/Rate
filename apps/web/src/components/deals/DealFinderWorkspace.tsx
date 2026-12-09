@@ -1906,14 +1906,32 @@ export default function DealFinderWorkspace({
     [safeDealRadar, categoryFilter]
   );
 
+  const visibleCategoryGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
+    () =>
+      campaignFilter === 'inflated_presale_warnings'
+        ? []
+        : categoryGenuineDeals,
+    [campaignFilter, categoryGenuineDeals]
+  );
+
+  const visibleCategoryFakeSaleTraps = useMemo<CrossPlatformDealRadarItem[]>(
+    () =>
+      campaignFilter === 'genuine_sale_drops' ? [] : categoryFakeSaleTraps,
+    [campaignFilter, categoryFakeSaleTraps]
+  );
+
   const radarStoreOptions = useMemo(
     () =>
       summarizeRadarStores(
-        categoryGenuineDeals,
-        categoryFakeSaleTraps,
+        visibleCategoryGenuineDeals,
+        visibleCategoryFakeSaleTraps,
         categoryPriceSpreadLeaders
       ),
-    [categoryGenuineDeals, categoryFakeSaleTraps, categoryPriceSpreadLeaders]
+    [
+      visibleCategoryGenuineDeals,
+      visibleCategoryFakeSaleTraps,
+      categoryPriceSpreadLeaders,
+    ]
   );
 
   const activeRadarStore = useMemo(
@@ -2513,6 +2531,7 @@ export default function DealFinderWorkspace({
                 <Button
                   type="button"
                   size="sm"
+                  wrap
                   variant={activeRadarStore === 'all' ? 'primary' : 'outline'}
                   className="min-h-[44px] sm:min-h-9"
                   aria-pressed={activeRadarStore === 'all'}
@@ -2528,6 +2547,7 @@ export default function DealFinderWorkspace({
                       key={store.key}
                       type="button"
                       size="sm"
+                      wrap
                       variant={isSelected ? 'primary' : 'outline'}
                       className="min-h-[44px] gap-[6px] sm:min-h-9"
                       aria-pressed={isSelected}
@@ -2540,7 +2560,7 @@ export default function DealFinderWorkspace({
                         size="2xs"
                       />
                       <span
-                        className="rate-wrap-phone"
+                        className="min-w-0 rate-wrap-phone"
                         lang={contentLang(store.brand.label, locale)}
                       >
                         {store.brand.label}
@@ -2682,6 +2702,7 @@ export default function DealFinderWorkspace({
                         <Button
                           type="button"
                           size="sm"
+                          wrap
                           variant="outline"
                           className="mt-[8px] min-h-[44px] sm:min-h-9"
                           onClick={() => setSelectedRadarStore('all')}
@@ -2803,6 +2824,7 @@ export default function DealFinderWorkspace({
                         <Button
                           type="button"
                           size="sm"
+                          wrap
                           variant="outline"
                           className="mt-[8px] min-h-[44px] sm:min-h-9"
                           onClick={() => setSelectedRadarStore('all')}
