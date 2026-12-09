@@ -178,6 +178,12 @@ describe('planCustomFieldGapFill', () => {
       assert.equal(plan.add.cadr_m3h, 300);
     });
 
+    it('types a custom:* attribute under an alias name like the page name', () => {
+      assert.equal(coerceAttributeValue('coverage_m2', '52.8'), 52.8);
+      assert.equal(coerceAttributeValue('btu', '12000'), 12000);
+      assert.equal(coerceAttributeValue('hepa_grade', 'H13'), 'H13');
+    });
+
     it('keeps GAP_KEY_ALIASES in step with the web display', () => {
       const file = path.resolve(
         path.dirname(fileURLToPath(import.meta.url)),

@@ -37,6 +37,8 @@ import {
  * is in the page's internal SKU) and `samsung:ar40h09d0atnsv` (the page writes F-AR40H09D0AT and
  * never the NSV market suffix).
  *
+ * `xiaomi:bhr5274gl` is the EU code of the Smart Air Purifier 4 Lite; the Vietnam page it cites
+ * lists the model as AC-M17-SC and states no colour, so no colour is carried (DOS/Rate#3461).
  * `samsung:ax34r3020ww-sv` was first listed below as not on samsung.com/vn; the page exists under
  * samsung.com/vn/business/air-care and is seeded by DOS/Rate#3461. `cuckoo:cac-af1110fw-whckv` is not
  * seeded: Cuckoo Vietnam has no spec page for it, and the only manufacturer document found is its
@@ -1326,9 +1328,9 @@ const ROWS: readonly ApplianceRow[] = [
     model: 'BHR5274GL',
     itemSlug: 'bhr5274gl',
     url: 'https://www.mi.com/vn/product/xiaomi-smart-air-purifier-4-lite/specs/',
-    colors: ['Trắng'],
+    colors: [],
     description:
-      'Máy lọc không khí Xiaomi Smart Air Purifier 4 Lite (BHR5274GL), PM CADR 360 m³/giờ, diện tích lọc hiệu quả 25 đến 43 m², độ ồn tối đa 61 dB(A), màu Trắng.',
+      'Máy lọc không khí Xiaomi Smart Air Purifier 4 Lite (BHR5274GL), PM CADR 360 m³/giờ, diện tích lọc hiệu quả 25 đến 43 m², độ ồn tối đa 61 dB(A).',
     dimensions: '240 x 240 x 533.5 mm (width x depth x height)',
     weightG: 4800,
     custom: {

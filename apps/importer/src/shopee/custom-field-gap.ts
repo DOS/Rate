@@ -146,12 +146,13 @@ export function coerceAttributeValue(
   if (typeof raw !== 'string') return undefined;
   const text = raw.trim();
   if (!text) return undefined;
-  if (BOOLEAN_KEYS.has(key)) {
+  const names = keyNames(key);
+  if (names.some(name => BOOLEAN_KEYS.has(name))) {
     if (/^true$/i.test(text)) return true;
     if (/^false$/i.test(text)) return false;
     return undefined;
   }
-  if (NUMBER_KEYS.has(key)) {
+  if (names.some(name => NUMBER_KEYS.has(name))) {
     if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(text)) return undefined;
     const n = Number(text);
     return Number.isFinite(n) ? n : undefined;
