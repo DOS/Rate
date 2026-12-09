@@ -472,7 +472,6 @@
     "maxProductsToolbarBtn": "✓ Plno ({count}/{max})",
     "categoryPickerSearchPlaceholder": "Hledat kategorii...",
     "categoryPickerEmpty": "Žádná odpovídající kategorie.",
-    "categoryPickerBtnAria": "Vybrat kategorii porovnání: {category}",
     "categoryGroupTech": "Technologie a zařízení",
     "categoryGroupHome": "Domácnost a spotřebiče",
     "categoryGroupFinance": "Finance a digitální služby",

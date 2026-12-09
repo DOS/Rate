@@ -27,7 +27,7 @@ const chipCounts = async (page: import('@playwright/test').Page) => {
     await pickerBtn.click();
   }
   const chips = page
-    .getByRole('group', { name: 'Select comparison category' })
+    .getByTestId('compare-category-picker-popover')
     .getByRole('button');
   await expect(chips.first()).toBeVisible();
   return chips.evaluateAll((els) =>

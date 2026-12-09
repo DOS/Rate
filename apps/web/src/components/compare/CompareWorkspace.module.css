@@ -55,18 +55,11 @@
     outline-offset: 2px;
   }
 
-  .catPickerCount {
-    display: inline-flex;
+  .quickCatGroup {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: center;
-    min-width: 22px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--rate-brand);
-    color: var(--rate-brand-fg);
-    font-size: 12px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
+    gap: 6px;
   }
 
   .catPopover {
@@ -166,13 +159,6 @@
     background: var(--rate-brand);
   }
 
-  .catOptionCount {
-    font-size: 12px;
-    opacity: 0.85;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
   .catEmpty {
     padding: 18px 8px;
     text-align: center;
@@ -206,7 +192,7 @@
 
     .stickyTh {
       position: sticky;
-      top: 64px;
+      top: 73px;
       z-index: 15;
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
     }
@@ -278,25 +264,25 @@
     flex: 1;
   }
 
-  .compactTopRow {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 6px;
-    min-width: 0;
-  }
-
   .compactTitle {
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    max-width: 100%;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-size: 14px;
     line-height: 1.3;
     font-weight: 700;
     color: var(--rate-fg-primary);
     text-decoration: none;
+  }
+
+  .compactTitleText {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .compactTitle:hover {
@@ -308,7 +294,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 8px;
+    gap: 4px 8px;
     min-width: 0;
   }
 
@@ -323,14 +309,35 @@
   .compactActionsRow {
     display: flex;
     align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 2px;
   }
 
   .compactReplaceBtn {
-    min-height: 26px;
+    min-height: 28px;
     padding: 2px 8px;
     font-size: 12px;
+  }
+
+  .desktopRemoveBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    flex-shrink: 0;
+    cursor: pointer;
+    border: 0;
+    border-radius: var(--rate-radius-btn);
+    background: transparent;
+    padding: 0;
+    color: var(--rate-fg-secondary);
+  }
+
+  .desktopRemoveBtn:focus-visible {
+    outline: 2px solid var(--rate-focus-ring);
+    outline-offset: 2px;
   }
 
   .groupRowTd {

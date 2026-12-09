@@ -2539,6 +2539,7 @@ export default function CompareWorkspace({
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
   const [categorySearchQuery, setCategorySearchQuery] = useState('');
   const categoryPickerRef = useRef<HTMLDivElement | null>(null);
+  const categoryPickerBtnRef = useRef<HTMLButtonElement | null>(null);
   const [remoteResults, setRemoteResults] = useState<MasterProduct[] | null>(
     null
   );
@@ -3775,6 +3776,7 @@ export default function CompareWorkspace({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setCategoryPickerOpen(false);
+        categoryPickerBtnRef.current?.focus();
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -3790,6 +3792,14 @@ export default function CompareWorkspace({
       categoryChips.find((chip) => chip.slug === activeCategory)?.count ?? 0,
     [categoryChips, activeCategory]
   );
+
+  // Visible inline quick-category group: active category + top 3 peers so
+  // selector-state and forced-colors checks always have visible pressed/unpressed buttons.
+  const quickCategoryChips = useMemo(() => {
+    const activeChip = categoryChips.find((chip) => chip.isActive);
+    const peers = categoryChips.filter((chip) => !chip.isActive).slice(0, 3);
+    return activeChip ? [activeChip, ...peers] : categoryChips.slice(0, 4);
+  }, [categoryChips]);
 
   const watchableProducts = useMemo(
     () => products.filter((p) => !isCompareOrganizationEntity(p)),
@@ -3819,13 +3829,35 @@ export default function CompareWorkspace({
       <Card className="rate-card mb-[16px] p-[16px]">
         <div className={styles.toolbarTop}>
           <div className={styles.toolbarLeft}>
+            <div
+              className={styles.quickCatGroup}
+              role="group"
+              aria-label={t('categoryTabsAria')}
+            >
+              {quickCategoryChips.map((chip) => (
+                <Button
+                  key={chip.slug}
+                  type="button"
+                  variant={chip.isActive ? 'primary' : 'outline'}
+                  size="sm"
+                  className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+                  aria-pressed={chip.isActive}
+                  onClick={() => handleSwitchCategoryTab(chip.slug)}
+                >
+                  {`${chip.label} `}
+                  <span className="rate-tabular">({chip.count})</span>
+                </Button>
+              ))}
+            </div>
+
             <div className={styles.catPickerWrap} ref={categoryPickerRef}>
               <button
+                ref={categoryPickerBtnRef}
                 type="button"
                 className={styles.catPickerBtn}
                 data-testid="compare-category-picker-btn"
                 aria-expanded={categoryPickerOpen}
-                aria-haspopup="dialog"
+                aria-controls="compare-category-picker-popover"
                 title={t('categoryTabsAria')}
                 onClick={() => {
                   setCategoryPickerOpen((prev) => !prev);
@@ -3849,10 +3881,9 @@ export default function CompareWorkspace({
               </button>
 
               <div
+                id="compare-category-picker-popover"
                 className={styles.catPopover}
                 data-testid="compare-category-picker-popover"
-                role="group"
-                aria-label={t('categoryTabsAria')}
                 hidden={!categoryPickerOpen}
               >
                 <div className={styles.catPopoverSearch}>
@@ -4987,7 +5018,7 @@ export default function CompareWorkspace({
                           unit: activeCategoryMeta.unitLabel,
                         })}
                       </div>
-                      <div className="text-[13px] font-normal text-fg-muted">
+                      <div className="text-[13px] font-normal text-fg-secondary">
                         {t('stickyHeaderHint')}
                       </div>
                     </th>
@@ -5043,72 +5074,32 @@ export default function CompareWorkspace({
                             </div>
 
                             <div className={styles.compactBody}>
-                              <div className={styles.compactTopRow}>
-                                <IntentLink
-                                  href={getMasterProductHref({
-                                    ...p,
-                                    slug:
-                                      lookupCompareOwnSlug(
-                                        versusSlugMap,
-                                        p.slug
-                                      ) || catalogRowSlug(p as ItemCatalogRow),
-                                    metadata: {
-                                      ...(p.metadata &&
-                                      typeof p.metadata === 'object' &&
-                                      !Array.isArray(p.metadata)
-                                        ? p.metadata
-                                        : {}),
-                                      category_slug:
-                                        getMasterProductCategorySlug(p),
-                                    },
-                                  })}
-                                  data-slot="link"
-                                  className={styles.compactTitle}
-                                  title={p.name}
-                                >
+                              <IntentLink
+                                href={getMasterProductHref({
+                                  ...p,
+                                  slug:
+                                    lookupCompareOwnSlug(
+                                      versusSlugMap,
+                                      p.slug
+                                    ) || catalogRowSlug(p as ItemCatalogRow),
+                                  metadata: {
+                                    ...(p.metadata &&
+                                    typeof p.metadata === 'object' &&
+                                    !Array.isArray(p.metadata)
+                                      ? p.metadata
+                                      : {}),
+                                    category_slug:
+                                      getMasterProductCategorySlug(p),
+                                  },
+                                })}
+                                data-slot="link"
+                                className={styles.compactTitle}
+                                title={p.name}
+                              >
+                                <span className={styles.compactTitleText}>
                                   {p.name}
-                                </IntentLink>
-
-                                <div
-                                  className={`rate-compare-head-actions ${styles.compactActionsRow}`}
-                                >
-                                  <Button
-                                    type="button"
-                                    variant={
-                                      replaceA11y.ariaPressed
-                                        ? 'secondary'
-                                        : 'outline'
-                                    }
-                                    size="sm"
-                                    className={styles.compactReplaceBtn}
-                                    data-compare-slot-trigger="replace"
-                                    aria-pressed={replaceA11y.ariaPressed}
-                                    aria-label={replaceA11y.ariaLabel}
-                                    onClick={() => handleStartReplace(idx)}
-                                    title={t('replaceDeviceTitle', {
-                                      unit: activeCategoryMeta.unitLabel,
-                                    })}
-                                  >
-                                    {replaceA11y.visibleLabel}
-                                  </Button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveProduct(p.slug)}
-                                    className={`rate-remove-target ${removeBtnCls}`}
-                                    title={t('removeDeviceTitle')}
-                                    aria-label={t('removeDeviceAria', {
-                                      name: p.name,
-                                    })}
-                                  >
-                                    <span
-                                      className={removeDotCls}
-                                      aria-hidden="true"
-                                    >
-                                      ×
-                                    </span>
-                                  </button>
-                                </div>
-                              </div>
+                                </span>
+                              </IntentLink>
 
                               <div className={styles.compactMetaRow}>
                                 {!isColOrganization &&
@@ -5136,7 +5127,7 @@ export default function CompareWorkspace({
                                     },
                                   })}#jreviews-section`}
                                   data-slot="link"
-                                  className="inline-flex items-center no-underline"
+                                  className="inline-flex min-h-[24px] items-center no-underline"
                                   title={t('readReviewsAndScoreBtn')}
                                 >
                                   <StarRating
@@ -5155,6 +5146,46 @@ export default function CompareWorkspace({
                                     compactLabel
                                   />
                                 )}
+                              </div>
+
+                              <div
+                                className={`rate-compare-head-actions ${styles.compactActionsRow}`}
+                              >
+                                <Button
+                                  type="button"
+                                  variant={
+                                    replaceA11y.ariaPressed
+                                      ? 'secondary'
+                                      : 'outline'
+                                  }
+                                  size="sm"
+                                  className={styles.compactReplaceBtn}
+                                  data-compare-slot-trigger="replace"
+                                  aria-pressed={replaceA11y.ariaPressed}
+                                  aria-label={replaceA11y.ariaLabel}
+                                  onClick={() => handleStartReplace(idx)}
+                                  title={t('replaceDeviceTitle', {
+                                    unit: activeCategoryMeta.unitLabel,
+                                  })}
+                                >
+                                  {replaceA11y.visibleLabel}
+                                </Button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveProduct(p.slug)}
+                                  className={`rate-remove-target ${styles.desktopRemoveBtn}`}
+                                  title={t('removeDeviceTitle')}
+                                  aria-label={t('removeDeviceAria', {
+                                    name: p.name,
+                                  })}
+                                >
+                                  <span
+                                    className={removeDotCls}
+                                    aria-hidden="true"
+                                  >
+                                    ×
+                                  </span>
+                                </button>
                               </div>
 
                               {hasActiveCompareWeights &&

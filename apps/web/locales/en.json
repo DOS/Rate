@@ -472,7 +472,6 @@
     "maxProductsToolbarBtn": "✓ Full ({count}/{max})",
     "categoryPickerSearchPlaceholder": "Search categories...",
     "categoryPickerEmpty": "No matching categories.",
-    "categoryPickerBtnAria": "Select comparison category: {category}",
     "categoryGroupTech": "Tech & devices",
     "categoryGroupHome": "Home & appliances",
     "categoryGroupFinance": "Finance & digital services",
