@@ -49,6 +49,20 @@
     gap: 8px;
   }
 
+  .sl {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 700;
+    user-select: none;
+  }
+
   .badges {
     margin-top: 4px;
     display: flex;

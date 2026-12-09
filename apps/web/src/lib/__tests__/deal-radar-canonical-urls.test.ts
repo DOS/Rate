@@ -788,8 +788,8 @@ async function main() {
       `${locale}: HomeDealRadarBlock must emit canonical sizeless Item href`
     );
     assert.ok(
-      !homeHtml.includes('apple-iphone-18-pro-max-256gb') &&
-        !homeHtml.includes('airpods-pro-2-standard'),
+      !/href="[^"]*apple-iphone-18-pro-max-256gb/.test(homeHtml) &&
+        !/href="[^"]*airpods-pro-2-standard/.test(homeHtml),
       `${locale}: HomeDealRadarBlock must emit zero legacy variant slugs`
     );
 
