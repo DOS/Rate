@@ -152,7 +152,12 @@ export function namesTitaniumCase(text: string): boolean {
 /** Two packs within this ratio are one pack with a rounded label (800 g and 850 g). */
 const PACK_LABEL_TOLERANCE = 0.08;
 
-/** The tin count a name states (2 to 99), or 1 when it states none. */
+/**
+ * The tin count a name states (2 to 99), or 1 when it states none. Known limit (DOS/Rate#2543,
+ * pinned by a test): a bare stage number before a container word ("Friso Gold 3 lon 800g") reads
+ * as 3 tins, so that title does not fuzzy-link to the same product listed as "Friso Gold 3 800g".
+ * That only splits a master, which is the safe failure; a later fix must change the test too.
+ */
 function readPackCount(text: string): number {
   for (const re of PACK_COUNT_RES) {
     const count = Number(re.exec(text)?.[1]);

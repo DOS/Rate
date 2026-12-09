@@ -57,6 +57,16 @@ test('readVariantAttributes: the tin count a name states', () => {
   assert.equal(count('Sữa bột Similac 800g 2 pack'), 2);
 });
 
+test('known limit: a bare stage number before a container word reads as a tin count', () => {
+  // Pins today's behaviour so a later fix is deliberate: the split is the safe failure.
+  assert.equal(readVariantAttributes('Sữa bột Friso Gold 3 lon 800g').packCount, 3);
+  assert.deepEqual(conflicts('Sữa bột Friso Gold 3 lon 800g', 'Sữa bột Friso Gold 3 800g'), [
+    'pack_count',
+  ]);
+  // The same title on both sides still links.
+  assert.deepEqual(conflicts('Sữa bột Friso Gold 3 lon 800g', 'Sữa bột Friso Gold 3 lon 800g'), []);
+});
+
 test('a 2-can combo and a one-can title of the same weight conflict on pack_count', () => {
   const single = 'Similac Sữa bột Total Protection 0+ 800g';
   assert.deepEqual(
