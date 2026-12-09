@@ -1,10 +1,15 @@
 import ContentText from '@/components/elementary/ContentText';
-import { formatStoreDisplayLabel, resolveStoreBrand } from '@/lib/store-brands';
+import {
+  formatStoreDisplayLabel,
+  resolveStoreBrand,
+  type StoreBrandMeta,
+} from '@/lib/store-brands';
 
 export type StoreLogoIconSize = '2xs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
 export interface StoreLogoIconProps {
   readonly platform: string;
+  readonly brand?: StoreBrandMeta;
   readonly size?: StoreLogoIconSize;
   readonly className?: string;
   readonly withBrandAttr?: boolean;
@@ -25,11 +30,12 @@ const STORE_LOGO_ICON_SIZE_CLASSES: Record<StoreLogoIconSize, string> = {
  */
 export function StoreLogoIcon({
   platform,
+  brand: preResolvedBrand,
   size = 'xs',
   className = '',
   withBrandAttr = true,
 }: StoreLogoIconProps) {
-  const brand = resolveStoreBrand(platform);
+  const brand = preResolvedBrand ?? resolveStoreBrand(platform);
   const sizeClass =
     STORE_LOGO_ICON_SIZE_CLASSES[size] ?? STORE_LOGO_ICON_SIZE_CLASSES.xs;
 
@@ -88,7 +94,8 @@ export default function StoreBadge({
         .join(' ')}
     >
       <StoreLogoIcon
-        platform={display.brand.key}
+        platform={platform}
+        brand={display.brand}
         size={size}
         withBrandAttr={false}
       />
