@@ -1,7 +1,260 @@
-/* Route-scoped MerchantProfilePage listing table helpers (DOS/Rate#2324)
-   extracted from global tailwind.css while matching style.scss's 992px
-   stacked-row breakpoint and keeping per-listing SSR HTML compact. */
+/* Route-scoped MerchantProfilePage v5.3 Trustpilot Business Item styles (DOS/Rate#3466)
+   Kept out of global style.scss and tailwind.css to preserve strict perf budgets. */
 @layer components {
+  .mp {
+    margin: 0 auto;
+    width: 100%;
+    max-width: 1320px;
+    padding: 0 12px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+
+  .main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .side {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .hero {
+    padding: 20px;
+  }
+
+  .heroTop {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+
+  .heroMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    font-size: 13px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--rate-glass-border, var(--rate-border-subtle));
+  }
+
+  .jump a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--rate-glass-border, var(--rate-border-subtle));
+    background: var(--rate-glass-bg, var(--rate-bg-elevated));
+    color: var(--rate-fg-secondary);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .jump a:hover {
+    color: var(--rate-fg-primary);
+    border-color: var(--rate-border-strong, var(--rate-border-subtle));
+  }
+
+  .card {
+    padding: 18px;
+  }
+
+  .cardHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .authBar {
+    display: flex;
+    height: 8px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--rate-bg-elevated);
+    margin: 0 0 10px;
+  }
+
+  .segGood {
+    background: var(--rate-status-good-fg);
+  }
+
+  .segWarn {
+    background: var(--rate-status-warn-fg);
+  }
+
+  .segBad {
+    background: var(--rate-status-bad-fg);
+  }
+
+  .authStats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-bottom: 14px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--rate-border-subtle);
+    font-size: 12.5px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .emptyLine {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--rate-bg-elevated);
+    font-size: 13px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .revList {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .revCard {
+    padding: 14px 0;
+    border-top: 1px solid var(--rate-border-subtle);
+  }
+
+  .revCard:first-child {
+    border-top: 0;
+    padding-top: 2px;
+  }
+
+  .revCardMuted {
+    padding: 12px 14px;
+    margin-top: 8px;
+    border-radius: 10px;
+    border: 1px solid var(--rate-border-subtle);
+    background: var(--rate-bg-elevated);
+  }
+
+  .revHead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .pcGrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    margin: 8px 0;
+  }
+
+  .pcGrid ul {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: 12.5px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .bizReply {
+    margin: 10px 0 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--rate-bg-elevated);
+    border-left: 3px solid var(--rate-status-good-fg);
+    font-size: 12.5px;
+  }
+
+  .revFoot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .infoGrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px 16px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--rate-border-subtle);
+    background: var(--rate-bg-elevated);
+    margin: 0 0 14px;
+  }
+
+  .infoRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 13px;
+  }
+
+  .infoRow dt {
+    color: var(--rate-fg-secondary);
+    margin: 0;
+  }
+
+  .infoRow dd {
+    margin: 0;
+    text-align: right;
+    font-weight: 600;
+    color: var(--rate-fg-primary);
+  }
+
+  .radarBox {
+    padding-top: 14px;
+    border-top: 1px solid var(--rate-border-subtle);
+  }
+
+  .radarGrid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .radarRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--rate-border-subtle);
+  }
+
+  .tblWrap {
+    overflow-x: auto;
+    border-radius: 10px;
+    border: 1px solid var(--rate-border-subtle);
+    background: var(--rate-bg-surface);
+  }
+
   .tbl {
     width: 100%;
     border-collapse: collapse;
@@ -12,11 +265,12 @@
 
   .tbl th {
     padding: 10px 12px;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
-    color: var(--rate-fg-primary);
+    color: var(--rate-fg-secondary);
     border-bottom: 1px solid var(--rate-border-subtle);
     background-color: var(--rate-bg-elevated);
+    white-space: nowrap;
   }
 
   .tbl tbody tr {
@@ -45,7 +299,7 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 12px;
+    gap: 10px;
     text-align: right;
   }
 
@@ -55,9 +309,23 @@
     flex-shrink: 0;
     border-radius: 8px;
     border: 1px solid var(--rate-border-subtle);
-    background-color: #ffffff;
+    background-color: var(--rate-bg-elevated);
     padding: 4px;
     object-fit: contain;
+  }
+
+  .imgFb {
+    width: 52px;
+    height: 52px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    border: 1px solid var(--rate-border-subtle);
+    background-color: var(--rate-bg-elevated);
+    color: var(--rate-fg-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
   }
 
   .m {
@@ -86,15 +354,158 @@
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 8px;
+    gap: 6px;
   }
 
   .obs {
     margin-top: 4px;
     margin-left: auto;
-    max-width: 280px;
-    font-size: 13px;
+    max-width: 240px;
+    font-size: 12px;
     color: var(--rate-fg-secondary);
+  }
+
+  .pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--rate-border-subtle);
+    font-size: 12.5px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .pagerBtns {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .pagerBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    min-height: 44px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--rate-border-subtle);
+    background: var(--rate-bg-elevated);
+    color: var(--rate-fg-primary);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .pagerBtn:hover {
+    border-color: var(--rate-border-strong, var(--rate-border-subtle));
+  }
+
+  .pagerActive {
+    background: var(--rate-brand);
+    border-color: var(--rate-brand);
+    color: var(--rate-brand-fg, #ffffff);
+  }
+
+  .sCard {
+    padding: 16px;
+  }
+
+  .sHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--rate-fg-secondary);
+  }
+
+  .sScoreRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+
+  .sRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--rate-border-subtle);
+    font-size: 13px;
+  }
+
+  .sRow:first-of-type {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .sRow:last-of-type {
+    padding-bottom: 0;
+  }
+
+  .claim {
+    border-color: color-mix(in srgb, var(--rate-brand) 38%, transparent);
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--rate-brand) 7%, transparent),
+      var(--rate-bg-surface) 55%
+    );
+  }
+
+  .claimList {
+    margin: 8px 0 12px;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--rate-fg-secondary);
+  }
+
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  @media (min-width: 640px) {
+    .mp {
+      padding: 0 16px;
+    }
+
+    .hero {
+      padding: 24px;
+    }
+
+    .heroTop {
+      flex-direction: row;
+    }
+
+    .card {
+      padding: 22px;
+    }
+
+    .pcGrid,
+    .infoGrid,
+    .radarGrid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .pagerBtn {
+      min-height: 32px;
+    }
   }
 
   @media (min-width: 992px) {
@@ -113,6 +524,17 @@
 
     .obs {
       margin-left: 0;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr) 330px;
+    }
+
+    .side {
+      position: sticky;
+      top: 80px;
     }
   }
 }
