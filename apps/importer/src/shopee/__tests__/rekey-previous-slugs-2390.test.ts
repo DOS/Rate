@@ -49,6 +49,7 @@ interface Listing {
   item_id: string | null;
   variant_source: 'auto' | 'manual';
 }
+type MutableRelation = { -readonly [K in keyof SnapshotRelation]: SnapshotRelation[K] };
 interface Alert {
   id: string;
   master_product_id: string;
@@ -62,7 +63,7 @@ class FakeDb {
   listings: Listing[] = [];
   alerts: Alert[] = [];
   /** rate.item_relations (DOS/Rate#3460), with the table's CHECK and UNIQUE NULLS NOT DISTINCT. */
-  relations: SnapshotRelation[] = [];
+  relations: MutableRelation[] = [];
   writes: string[] = [];
   refreshed: Array<[string, string]> = [];
   failAfterWrites: number | null = null;
@@ -81,8 +82,8 @@ class FakeDb {
       phase?: string | null;
       status?: string;
     } = {}
-  ): SnapshotRelation {
-    const relation: SnapshotRelation = {
+  ): MutableRelation {
+    const relation: MutableRelation = {
       id: `rel-${++this.n}`,
       source_item_id: source,
       target_item_id: target,
