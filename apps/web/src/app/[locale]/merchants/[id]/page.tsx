@@ -792,25 +792,36 @@ export default async function MerchantProfilePage({
                         {trustLevelLabel}
                       </Badge>
                     </div>
-                    {merchant.url && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        wrap
-                        className="min-h-[44px] sm:min-h-9"
-                        asChild
-                      >
-                        <a
-                          href={merchant.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {t('verifySourceOnPlatform', {
-                            platform: merchant.platform.toUpperCase(),
-                          })}
-                        </a>
-                      </Button>
-                    )}
+                    {merchant.url &&
+                      (() => {
+                        const outbound = buildAffiliateOutboundLink(
+                          merchant.url,
+                          { placement: 'merchant_profile' }
+                        );
+                        return (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            wrap
+                            className="min-h-[44px] sm:min-h-9"
+                            asChild
+                          >
+                            <a
+                              href={outbound.href}
+                              target="_blank"
+                              rel={
+                                outbound.isAffiliate
+                                  ? 'noopener noreferrer sponsored'
+                                  : 'noopener noreferrer'
+                              }
+                            >
+                              {t('verifySourceOnPlatform', {
+                                platform: merchant.platform.toUpperCase(),
+                              })}
+                            </a>
+                          </Button>
+                        );
+                      })()}
                     <MerchantShareAuditButton
                       merchantName={merchant.name}
                       platform={merchant.platform}

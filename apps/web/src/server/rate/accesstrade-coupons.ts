@@ -8,8 +8,10 @@ import type { LiveCouponItem } from '@/lib/live-coupons';
 
 export type { LiveCouponItem };
 
-const ACCESSTRADE_OFFERS_URL =
-  'https://api.accesstrade.vn/v1/offers_informations?limit=40';
+const ACCESSTRADE_OFFERS_URLS: readonly string[] = [
+  'https://api.accesstrade.vn/v1/offers_informations?limit=30',
+  'https://api.accesstrade.vn/v1/offers_informations?domain=tiki.vn&limit=10',
+];
 const FETCH_TIMEOUT_MS = 4_000;
 const REVALIDATE_SECONDS = 900;
 
@@ -207,6 +209,36 @@ export function parseAccesstradeCouponsPayload(
   return results;
 }
 
+function mergeInterleavedCoupons(
+  buckets: ReadonlyArray<readonly LiveCouponItem[]>,
+  limit: number
+): LiveCouponItem[] {
+  const maxItems = Math.max(1, Math.min(40, limit));
+  const seen = new Set<string>();
+  const merged: LiveCouponItem[] = [];
+  const cursors = buckets.map(() => 0);
+
+  while (merged.length < maxItems) {
+    let progressed = false;
+    for (let i = 0; i < buckets.length && merged.length < maxItems; i += 1) {
+      const list = buckets[i]!;
+      while (cursors[i]! < list.length) {
+        const item = list[cursors[i]!]!;
+        cursors[i]! += 1;
+        const key = `${item.domain}|${item.code}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(item);
+        progressed = true;
+        break;
+      }
+    }
+    if (!progressed) break;
+  }
+
+  return merged;
+}
+
 export async function getCachedLiveCoupons(
   options: {
     limit?: number;
@@ -222,31 +254,45 @@ export async function getCachedLiveCoupons(
   ).trim();
   if (!apiKey) return [];
 
+  const limit = Math.max(1, Math.min(40, options.limit ?? 18));
   const fetchImpl = options.fetchFn ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   try {
-    const response = await fetchImpl(ACCESSTRADE_OFFERS_URL, {
-      method: 'GET',
-      redirect: 'error',
-      headers: {
-        Authorization: `Token ${apiKey}`,
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-      next: { revalidate: REVALIDATE_SECONDS },
-    } as RequestInit);
+    const settled = await Promise.allSettled(
+      ACCESSTRADE_OFFERS_URLS.map(async (url) => {
+        const response = await fetchImpl(url, {
+          method: 'GET',
+          redirect: 'error',
+          headers: {
+            Authorization: `Token ${apiKey}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+          next: { revalidate: REVALIDATE_SECONDS },
+        } as RequestInit);
 
-    if (!response.ok) {
-      await cancelUnreadResponseBody(response);
-      return [];
-    }
-    const payload: unknown = await response.json();
-    return parseAccesstradeCouponsPayload(payload, {
-      limit: options.limit ?? 18,
-      affiliateEnv: options.affiliateEnv,
-    });
+        if (!response.ok) {
+          await cancelUnreadResponseBody(response);
+          return [] as LiveCouponItem[];
+        }
+        const payload: unknown = await response.json();
+        return parseAccesstradeCouponsPayload(payload, {
+          limit,
+          affiliateEnv: options.affiliateEnv,
+        });
+      })
+    );
+
+    const buckets = settled
+      .filter(
+        (res): res is PromiseFulfilledResult<LiveCouponItem[]> =>
+          res.status === 'fulfilled' && res.value.length > 0
+      )
+      .map((res) => res.value);
+
+    return mergeInterleavedCoupons(buckets, limit);
   } catch {
     return [];
   } finally {

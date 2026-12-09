@@ -111,6 +111,94 @@ async function runTests(): Promise<void> {
   });
   assert.deepEqual(emptyErr, []);
 
+  // 4. Multi-store interleaving (Shopee Direct + Tiki Accesstrade) & partial-failure resilience
+  const multiCoupons = await getCachedLiveCoupons({
+    apiKey: 'TestKey123',
+    limit: 6,
+    affiliateEnv: AFF_ENV,
+    fetchFn: async (input) => {
+      const url = String(input);
+      if (url.includes('domain=tiki.vn')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'tiki-live-1',
+                domain: 'tiki.vn',
+                content: 'Giam 20K Tiki',
+                link: 'https://tiki.vn/deal-hot',
+                end_time: '2099-12-31',
+                coupons: [
+                  { coupon_code: 'TIKI20K', coupon_desc: 'Giam 20K don 300K' },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'shopee-live-1',
+              domain: 'shopee.vn',
+              content: 'Giam 50K Shopee',
+              link: 'https://shopee.vn/voucher',
+              end_time: '2099-12-31',
+              coupons: [
+                { coupon_code: 'SHOPEE50K', coupon_desc: 'Giam 50K don 500K' },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(multiCoupons.length, 2);
+  assert.equal(multiCoupons[0]?.domain, 'shopee.vn');
+  assert.ok(
+    multiCoupons[0]?.outboundUrl.startsWith(
+      'https://shopee.vn/universal-link?url='
+    )
+  );
+  assert.equal(multiCoupons[1]?.domain, 'tiki.vn');
+  assert.ok(
+    multiCoupons[1]?.outboundUrl.startsWith(
+      'https://go.isclix.com/deep_link/4765292249722849072?url='
+    )
+  );
+
+  // Partial failure: if Tiki request rejects, Shopee coupons still return cleanly
+  const partialCoupons = await getCachedLiveCoupons({
+    apiKey: 'TestKey123',
+    limit: 6,
+    affiliateEnv: AFF_ENV,
+    fetchFn: async (input) => {
+      if (String(input).includes('domain=tiki.vn')) {
+        throw new Error('network timeout');
+      }
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'shopee-only-1',
+              domain: 'shopee.vn',
+              content: 'Giam 30K',
+              link: 'https://shopee.vn/sale',
+              end_time: '2099-12-31',
+              coupons: [{ coupon_code: 'SHOPEE30K', coupon_desc: 'Giam 30K' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(partialCoupons.length, 1);
+  assert.equal(partialCoupons[0]?.code, 'SHOPEE30K');
+
   console.log('✅ accesstrade-coupons unit tests passed');
 }
 
