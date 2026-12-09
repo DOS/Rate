@@ -248,6 +248,78 @@ const COMPARE_BREADCRUMB_FALLBACK: Record<'vi' | 'en' | 'cs', string> = {
   cs: 'Porovnat',
 };
 
+const COMPARE_CATEGORY_KEY_BY_SLUG: Readonly<Record<string, string>> = {
+  smartphones: 'catSmartphones',
+  tablets: 'catTablets',
+  laptops: 'catLaptops',
+  smartwatches: 'catSmartwatches',
+  earbuds: 'catEarbuds',
+  tvs: 'catTvs',
+  'air-conditioners': 'catAirConditioners',
+  refrigerators: 'catRefrigerators',
+  'washing-machines': 'catWashingMachines',
+  'air-purifiers': 'catAirPurifiers',
+  'bank-savings': 'catBankSavings',
+  'internet-telecom': 'catInternetTelecom',
+  supplements: 'catSupplements',
+  cosmetics: 'catCosmetics',
+  'mother-baby': 'catMotherBaby',
+  restaurants: 'catRestaurants',
+  cafes: 'catCafes',
+  hotels: 'catHotels',
+  homestays: 'catHomestays',
+  'dental-clinics': 'catDentalClinics',
+  'gyms-fitness': 'catGymsFitness',
+  'spas-aesthetics': 'catSpasAesthetics',
+  'english-centers': 'catEnglishCenters',
+  'credit-cards': 'catCreditCards',
+  monitors: 'catMonitors',
+  cameras: 'catCameras',
+  'vps-hosting': 'catVpsHosting',
+  'real-estate-projects': 'catRealEstateProjects',
+  'real-estate-developers': 'catRealEstateDevelopers',
+  'real-estate-contractors': 'catRealEstateContractors',
+  'property-management': 'catPropertyManagement',
+  chains: 'catChains',
+  banks: 'catBanks',
+  'bank-branches': 'catBankBranches',
+  'hosting-providers': 'catHostingProviders',
+  'telecom-providers': 'catTelecomProviders',
+  'hospitals-clinics': 'catHospitalsClinics',
+  schools: 'catSchools',
+};
+
+function resolveLocalizedCategoryLabel(
+  catSlug: string,
+  tCompare: (key: string) => string,
+  tNav: ((key: string) => string) | null
+): string {
+  const compareKey = Object.hasOwn(COMPARE_CATEGORY_KEY_BY_SLUG, catSlug)
+    ? COMPARE_CATEGORY_KEY_BY_SLUG[catSlug]
+    : undefined;
+  if (compareKey) {
+    try {
+      const resolved = tCompare(compareKey);
+      if (typeof resolved === 'string' && resolved.trim()) {
+        return resolved.trim();
+      }
+    } catch {
+      // Fallback to nav translation or slug.
+    }
+  }
+  if (tNav) {
+    try {
+      const resolved = tNav(catSlug);
+      if (typeof resolved === 'string' && resolved.trim()) {
+        return resolved.trim();
+      }
+    } catch {
+      // Fallback to slug.
+    }
+  }
+  return catSlug;
+}
+
 function safeNavLabel(
   tNav: ((key: 'home' | 'compare') => string) | null,
   key: 'home' | 'compare',
@@ -335,6 +407,11 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     { categorySlug: getMasterProductCategorySlug(prodB) }
   );
   const catSlug = getMasterProductCategorySlug(itemProdA);
+  const localizedCategoryLabel = resolveLocalizedCategoryLabel(
+    catSlug,
+    (key) => t(key as Parameters<typeof t>[0]),
+    tNav ? (key) => tNav(key as Parameters<typeof tNav>[0]) : null
+  );
   const scoreA = scoreMasterProductForLeaderboard(itemProdA, 'combined');
   const scoreB = scoreMasterProductForLeaderboard(itemProdB, 'combined');
   const itemSlugProps = itemSlugBySlug ? { itemSlugBySlug } : {};
@@ -400,7 +477,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
                 className="max-w-full px-[16px] py-[8px] text-[13px] font-bold whitespace-normal"
               >
                 {/* 1V1 HEAD-TO-HEAD AUDIT */}
-                {t('versusHeroBadge', { category: catSlug.toUpperCase() })}
+                {t('versusHeroBadge', { category: localizedCategoryLabel })}
               </Badge>
               <Button variant="outline" size="sm" wrap asChild>
                 <Link href={`/leaderboard?cat=${catSlug}`}>
