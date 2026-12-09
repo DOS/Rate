@@ -170,6 +170,52 @@ assert.equal(
   }),
   'Cafe: cafe in District 1, Ho Chi Minh City. Rated 4.5/5 stars from real reviews with fake ones filtered out, on Rate.vn.'
 );
+// --- #3473: 0 reviews never promises reviews, in every locale ---------------------------
+for (const locale of ['vi', 'en', 'cs'] as const) {
+  for (const ratingCount of [0, null, undefined]) {
+    const zero = buildPlaceDescription({
+      name: 'Cafe',
+      categorySlug: 'cafes',
+      districtCode: 'q1',
+      provinceCode: 'hcm',
+      ratingStars: 4.5,
+      ratingCount,
+      locale,
+    });
+    assert.ok(
+      !/đánh giá|review|recenz|hodnocen|\d\/5/i.test(
+        zero.replace(/^[^.]*\.\s*/, '')
+      ),
+      `${locale}/${String(ratingCount)}: no review promise: ${zero}`
+    );
+    assert.ok(!/[\u2013\u2014]/.test(zero), `${locale}: no em or en dash`);
+    assert.ok(zero.endsWith('Rate.vn.'), zero);
+  }
+  const some = buildPlaceDescription({
+    name: 'Cafe',
+    categorySlug: 'cafes',
+    districtCode: 'q1',
+    provinceCode: 'hcm',
+    ratingStars: 4.5,
+    ratingCount: 3,
+    locale,
+  });
+  assert.ok(
+    /4[.,]5\/5/.test(some) && /đánh giá|review|recenz/i.test(some),
+    some
+  );
+}
+assert.equal(
+  buildPlaceDescription({
+    name: 'Cafe',
+    categorySlug: 'cafes',
+    districtCode: 'q1',
+    provinceCode: 'hcm',
+    ratingCount: 0,
+    locale: 'en',
+  }),
+  'Cafe: cafe in District 1, Ho Chi Minh City. See the address and details on Rate.vn.'
+);
 assert.ok(
   buildPlaceDescription({
     name: 'Kavárna',
@@ -182,7 +228,7 @@ assert.ok(
 );
 assert.equal(
   buildPlaceDescription({ name: 'X', categorySlug: 'unknown', locale: 'vi' }),
-  'X. Đọc đánh giá thật đã lọc đánh giá ảo, xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+  'X. Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
 );
 
 // --- #2250: JSON-LD address holds names, not importer codes ------------
@@ -627,7 +673,7 @@ assert.equal(
       { name: 'Proto Cafe' }
     )
   ),
-  'Proto Cafe. Đọc đánh giá thật đã lọc đánh giá ảo, xem địa chỉ và thông tin chi tiết trên Rate.vn.'
+  'Proto Cafe. Xem địa chỉ và thông tin chi tiết trên Rate.vn.'
 );
 assert.deepEqual(
   resolveCardPricePair(
