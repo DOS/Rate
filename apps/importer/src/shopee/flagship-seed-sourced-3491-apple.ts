@@ -23,8 +23,8 @@ import type { FlagshipDeviceSeed } from './flagship-seed-data.js';
  *
  * Disagreements and notes: the Vietnamese and English Ultra 3 and Series 10 support pages agree
  * on every value they share. The Ultra 3 pages state the S10 chip (not the S11 an older Rate
- * template carried) and 42 h / 72 h battery. The Series 10 page lists one titanium weight for
- * both titanium sizes and does not say whether titanium comes without cellular; the master is
+ * template carried) and 42 h / 72 h battery. The Series 10 page lists 41.7 g for the 46 mm
+ * titanium case (34.4 g for 42 mm) and does not say whether titanium comes without cellular; the master is
  * the cellular titanium watch by its key. The SE 3 page does not say which of its two cellular
  * model numbers (A3326, A3328) fits 40 mm, so both are stated. The Ultra 3 pages list a Wi-Fi
  * and a cellular model only as A3281 (Ultra 3 is sold with cellular).
@@ -391,12 +391,12 @@ const WATCH_SERIES10_46_CELLULAR_TITANIUM: FlagshipDeviceSeed = {
       chipset:
         'Apple S10 SiP (64-bit dual-core processor), 4-core Neural Engine; Apple W3 wireless chip',
       storage_gb: 64,
-      os: 'watchOS (the page links watchOS 11); needs an iPhone Xs or later (including iPhone SE 2nd generation or later) with iOS 18 or later',
+      os: 'watchOS; needs an iPhone Xs or later (including iPhone SE 2nd generation or later) with iOS 18 or later',
     },
     battery: {
       type: 'Built-in rechargeable lithium-ion; up to 18 h normal use, up to 36 h in Low Power Mode',
       charging:
-        'Fast charge: up to 80% in about 30 min, 15 min for up to 8 h of normal use, 8 min for up to 8 h of sleep tracking; Apple Watch Magnetic Fast Charger to USB-C Cable (1 m) in the box, 20 W USB-C adapter (A2305) not included',
+        'Fast charge: up to 80% in about 30 min, 15 min for up to 8 h of normal use, 8 min for up to 8 h of sleep tracking; Apple Watch Magnetic Fast Charger to USB-C Cable (1 m) in the box',
     },
     connectivity: {
       bluetooth: '5.3',
