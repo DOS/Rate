@@ -48,6 +48,7 @@ import { useDealRadarPayload } from '@/components/radar/use-deal-radar';
 import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import {
   BsArrowCounterclockwise,
   BsBoxSeam,
@@ -2528,26 +2529,37 @@ export default function MerchantDirectoryExplorer({
                           {labels.viewTrustProfileCta}
                         </Link>
                       </Button>
-                      {safeStoreUrl && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          wrap
-                          className="min-h-[44px] sm:min-h-9"
-                          asChild
-                        >
-                          <a
-                            href={safeStoreUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={t('openStorefrontAria', {
-                              name: merchant.name,
-                            })}
-                          >
-                            {labels.openStorefrontCta}
-                          </a>
-                        </Button>
-                      )}
+                      {safeStoreUrl &&
+                        (() => {
+                          const outbound = buildAffiliateOutboundLink(
+                            safeStoreUrl,
+                            { placement: 'merchant_directory' }
+                          );
+                          return (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              wrap
+                              className="min-h-[44px] sm:min-h-9"
+                              asChild
+                            >
+                              <a
+                                href={outbound.href}
+                                target="_blank"
+                                rel={
+                                  outbound.isAffiliate
+                                    ? 'noopener noreferrer sponsored'
+                                    : 'noopener noreferrer'
+                                }
+                                aria-label={t('openStorefrontAria', {
+                                  name: merchant.name,
+                                })}
+                              >
+                                {labels.openStorefrontCta}
+                              </a>
+                            </Button>
+                          );
+                        })()}
                     </div>
                   </div>
                 </Card>
