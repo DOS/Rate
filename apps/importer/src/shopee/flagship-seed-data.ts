@@ -30,6 +30,9 @@ import { SOURCED_SEEDS_WAVE6B_APPLE } from './flagship-seed-sourced-wave6b-apple
 import { SOURCED_SEEDS_WAVE6B_SAMSUNG_OPPO_LENOVO } from './flagship-seed-sourced-wave6b-samsung-oppo-lenovo.js';
 import { SOURCED_SEEDS_WAVE6B_XIAOMI } from './flagship-seed-sourced-wave6b-xiaomi.js';
 import { SOURCED_SEEDS_WAVE6C_SAMSUNG } from './flagship-seed-sourced-wave6c-samsung.js';
+import { SOURCED_SEEDS_3491_APPLE } from './flagship-seed-sourced-3491-apple.js';
+import { SOURCED_SEEDS_3491_HONOR } from './flagship-seed-sourced-3491-honor.js';
+import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -666,121 +669,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
     retract_spec_fields: ['regulatory.certifications'],
   },
 
-  // 10. Apple AirPods Pro 2 USB-C MagSafe (Earbuds Flagship)
-  {
-    categorySlug: 'earbuds',
-    brand: 'Apple',
-    model: 'AirPods Pro 2 USB-C',
-    variant_name: 'Tiêu chuẩn',
-    model_key: 'apple:airpods-pro-2:unknown',
-    name: 'Apple AirPods Pro 2 USB-C',
-    slug: 'apple-airpods-pro-2-usb-c',
-    description:
-      'Tai nghe chống ồn chủ động Apple AirPods Pro 2 cổng sạc MagSafe USB-C trang bị chip H2, khử tiếng ồn ANC gấp 2 lần, Adaptive Audio, chuẩn kháng bụi nước IP54 và hỗ trợ Lossless với Vision Pro.',
-    ram_gb: null,
-    storage_gb: null,
-    screen_size_inch: null,
-    battery_mah: 523,
-    has_5g: false,
-    colors: ['Trắng'],
-    images: [
-      'https://store.storeimages.cdn-apple.com/8756/as-images.apple.com/is/MTJV3?wid=800&hei=800&fmt=jpeg',
-    ],
-    specifications: {
-      availability: {
-        announced: 'September 2023',
-        status: 'Available',
-        prices_msrp: '6.190.000₫ (VN/A)',
-      },
-      design: {
-        dimensions: '45.2 x 60.6 x 21.7 mm (Charging Case)',
-        weight_g: 50.8,
-        materials: 'Polycarbonate acoustic housing, silicone ear tips (XS, S, M, L)',
-        build:
-          'Tai nghe In-ear có đuôi cảm ứng vuốt chỉnh âm lượng, hộp sạc tích hợp móc dây đeo & loa',
-        resistance: 'IP54 dust, sweat, and water resistant (cả tai nghe và hộp sạc)',
-        keys: 'Touch Control stem (nhấn & vuốt tăng giảm âm lượng)',
-        colors: ['Trắng'],
-      },
-      // Earbuds have no display, cameras or cellular network. The groups stay as {}, as the
-      // spec audit expects of a master with no category_slug in its specs (DOS/Rate#1793).
-      display: {},
-      hardware: {
-        chipset: 'Apple H2 headphone chip + Apple U1 chip (trong hộp sạc MagSafe)',
-      },
-      battery: {
-        capacity_mah: 523,
-        type: 'Li-Ion 523 mAh (Case) + 2x 49.7 mAh (Buds) - 6h nghe liên tục / 30h kèm hộp sạc',
-        charging: 'USB-C, MagSafe, Apple Watch charger, hoặc chuẩn Qi (5 phút sạc nghe được 1 giờ)',
-        fast_charging_w: 5,
-        reverse_charging: false,
-      },
-      camera: {},
-      connectivity: {
-        bluetooth: '5.3',
-        usb: 'USB Type-C charging port',
-        sensors:
-          'Skin-detect sensor, motion-detecting accelerometer, speech-detecting accelerometer, touch control',
-        other:
-          'Conversation Awareness (tự giảm nhạc khi người dùng bắt đầu nói chuyện), Hearing Aid & Hearing Test',
-      },
-      cellular: {},
-      multimedia: {
-        loudspeaker: 'Custom high-excursion Apple driver + Custom high dynamic range amplifier',
-        audio_features:
-          'Active Noise Cancellation (2x), Adaptive Transparency, Personalized Spatial Audio with dynamic head tracking',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID BCG-A3047 / A3048',
-        sar_head: '0.09 W/kg',
-      },
-    },
-    key_specs: {
-      chip: 'Apple H2 + Apple U1 Ultra Wideband',
-      battery: '6h tai nghe / 30h hộp sạc (523 mAh)',
-    },
-    sources: {
-      'connectivity.bluetooth': 'https://support.apple.com/en-us/111836',
-    },
-    // Template text an earlier version of this seed wrote: a display, cameras, a cellular
-    // network and phone hardware earbuds do not have (DOS/Rate#1793).
-    retract_spec_fields: [
-      'design.biometrics',
-      'display.size_inch',
-      'display.type',
-      'display.resolution',
-      'display.refresh_rate_hz',
-      'display.ppi',
-      'display.protection',
-      'display.features',
-      'hardware.cpu',
-      'hardware.gpu',
-      'hardware.ram_gb',
-      'hardware.storage_gb',
-      'hardware.storage_expansion',
-      'hardware.os',
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'camera.front_camera',
-      'camera.video_recording',
-      'connectivity.wlan',
-      'connectivity.location',
-      'connectivity.nfc',
-      'cellular.has_5g',
-      'cellular.technology',
-      'cellular.sim_type',
-      'cellular.volte',
-      'cellular.vowifi',
-      'multimedia.headphone_jack_35mm',
-      'regulatory.certifications',
-      'key_specs.screen',
-      'key_specs.camera',
-      'key_specs.storage',
-      'key_specs.ram',
-    ],
-  },
-
   // 13. ASUS Zenbook S 14 OLED UX5406 32GB/1TB (Ultrabook Copilot+ PC Flagship)
   {
     categorySlug: 'laptops',
@@ -1114,116 +1002,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'cellular.vowifi',
       'hardware.storage_expansion',
       'regulatory.certifications',
-    ],
-  },
-
-  // 18. Sony WF-1000XM5 (True Wireless ANC Earbuds Flagship)
-  {
-    categorySlug: 'earbuds',
-    brand: 'Sony',
-    model: 'WF-1000XM5',
-    variant_name: 'Tiêu chuẩn',
-    model_key: 'sony:wf-1000xm5:unknown',
-    name: 'Sony WF-1000XM5',
-    slug: 'sony-wf-1000xm5',
-    description:
-      'Tai nghe chống ồn chủ động đầu bảng Sony WF-1000XM5 trang bị bộ đôi chip xử lý V2 + QN2e, màng loa Dynamic Driver X 8.4mm, chuẩn âm thanh Hi-Res Wireless LDAC và cảm biến dẫn truyền xương thu giọng nói.',
-    ram_gb: null,
-    storage_gb: null,
-    screen_size_inch: null,
-    battery_mah: 500,
-    has_5g: false,
-    colors: ['Đen', 'Bạc Platinum'],
-    images: [
-      'https://www.sony.com.vn/image/6145c1d32e6ac8e63a46c912dc33c5bb?fmt=pjpeg&wid=800&hei=800',
-    ],
-    specifications: {
-      availability: {
-        announced: 'July 2023',
-        status: 'Available',
-        prices_msrp: '6.990.000₫ (Chính hãng Sony Việt Nam)',
-      },
-      design: {
-        dimensions: '64.6 x 40.0 x 26.5 mm (Charging Case)',
-        weight_g: 49,
-        materials: 'Recycled ABS matte case, Noise Isolation Polyurethane foam ear tips',
-        build: 'Nhỏ hơn 25% và nhẹ hơn 20% so với thế hệ XM4 (5.9g mỗi bên tai nghe)',
-        resistance: 'IPX4 water and sweat resistant',
-        keys: 'Capacitive Touch Sensor panels on both earbuds + Pairing button on case',
-        colors: ['Đen', 'Bạc Platinum'],
-      },
-      // Earbuds have no display, cameras or cellular network. The groups stay as {}, as the
-      // spec audit expects of a master with no category_slug in its specs (DOS/Rate#1793).
-      display: {},
-      hardware: {
-        chipset: 'Sony Integrated Processor V2 + HD Noise Cancelling Processor QN2e',
-      },
-      battery: {
-        capacity_mah: 500,
-        type: 'Li-Ion 500 mAh (Case) - 8h nghe bật ANC (12h tắt ANC) / Tổng 24h-36h kèm hộp sạc',
-        charging: 'USB-C & Sạc không dây chuẩn Qi (Sạc nhanh 3 phút nghe được 60 phút)',
-        fast_charging_w: 5,
-        reverse_charging: false,
-      },
-      camera: {},
-      connectivity: {
-        usb: 'USB Type-C port',
-        sensors: 'Bone conduction sensor, IR proximity sensor, gyro head-tracking sensor',
-        other:
-          'Multipoint Connection (kết nối 2 thiết bị đồng thời), Speak-to-Chat, LE Audio Ready',
-      },
-      cellular: {},
-      multimedia: {
-        loudspeaker:
-          '8.4 mm Dynamic Driver X (Tần số đáp ứng 20Hz - 40,000Hz với LDAC 96kHz/24-bit)',
-        audio_features:
-          'Hi-Res Audio Wireless, LDAC, DSEE Extreme, 360 Reality Audio with Head Tracking',
-      },
-      regulatory: {
-        fcc_approval: 'FCC ID AK8YY2963',
-      },
-    },
-    key_specs: {
-      chip: 'Chip kép Sony V2 + HD ANC QN2e',
-      battery: '8h bật ANC / 24h kèm hộp sạc Qi',
-    },
-    // Template text an earlier version of this seed wrote: a display, cameras, a cellular
-    // network and phone hardware earbuds do not have (DOS/Rate#1793).
-    retract_spec_fields: [
-      'design.biometrics',
-      'display.size_inch',
-      'display.type',
-      'display.resolution',
-      'display.refresh_rate_hz',
-      'display.ppi',
-      'display.protection',
-      'display.features',
-      'hardware.cpu',
-      'hardware.gpu',
-      'hardware.ram_gb',
-      'hardware.storage_gb',
-      'hardware.storage_expansion',
-      'hardware.os',
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'camera.front_camera',
-      'camera.video_recording',
-      'connectivity.bluetooth',
-      'connectivity.wlan',
-      'connectivity.location',
-      'connectivity.nfc',
-      'cellular.has_5g',
-      'cellular.technology',
-      'cellular.sim_type',
-      'cellular.volte',
-      'cellular.vowifi',
-      'multimedia.headphone_jack_35mm',
-      'regulatory.certifications',
-      'key_specs.screen',
-      'key_specs.camera',
-      'key_specs.storage',
-      'key_specs.ram',
     ],
   },
 
@@ -1757,118 +1535,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'regulatory.certifications',
     ],
   },
-  // 34. Apple Watch Ultra 3 49mm 64GB (2025/2026 Flagship Adventure Smartwatch)
-  {
-    model_key: 'apple:watch-ultra-3:64gb',
-    categorySlug: 'smartwatches',
-    brand: 'Apple',
-    model: 'Watch Ultra 3',
-    variant_name: '49mm GPS+Cellular 64GB',
-    storage_gb: 64,
-    name: 'Apple Watch Ultra 3 49mm 64GB',
-    slug: 'apple-watch-ultra-3-49mm-64gb',
-    ram_gb: 2,
-    screen_size_inch: 1.98,
-    battery_mah: 580,
-    has_5g: true,
-    colors: ['Titan Đen (Black Titanium)', 'Titan Tự Nhiên (Natural Titanium)'],
-    images: ['/img/devices/apple-watch-ultra-3-49mm-64gb.jpg'],
-    description:
-      'Apple Watch Ultra 3 49mm vỏ Titan Cấp 5 hàng không vũ trụ trang bị chip S11 SiP, kết nối nhắn tin vệ tinh khẩn cấp & 5G RedCap, màn hình LTPO3 OLED phẳng Sapphire 3200 nits, chuẩn lặn biển 40m EN13319 và thời lượng pin lên đến 72 giờ.',
-    key_specs: {
-      screen: '1.98" LTPO3 OLED Sapphire 3200 nits',
-      chip: 'Apple S11 SiP + Satellite SOS & 5G RedCap',
-      ram: '2GB',
-      storage: '64GB',
-      battery: '580mAh (36h Normal / 72h Low Power)',
-    },
-    specifications: {
-      display: {
-        size_inch: 1.98,
-        type: 'Wide-angle LTPO3 OLED Always-On Retina, Flat Sapphire Crystal, 3200 nits (peak)',
-        resolution: '502 x 410 pixels (~338 ppi)',
-        refresh_rate_hz: 60,
-        ppi: 338,
-        protection: 'Flat sapphire crystal front',
-        features: 'Night Mode (Red OLED shift), 1 nit minimum brightness, 1Hz Always-On',
-      },
-      hardware: {
-        chipset: 'Apple S11 SiP + 5G RedCap & Satellite Modem',
-        cpu: 'Dual-core 64-bit processor + 4-core Neural Engine',
-        gpu: 'Apple Watch GPU',
-        ram_gb: 2,
-        storage_gb: 64,
-        storage_expansion: 'No',
-        os: 'watchOS 12',
-      },
-      // A watch has no camera, and its heart, ECG, depth and gesture sensors are not one. The group
-      // stays as {}, as the spec audit expects of a master with no category_slug in its specs
-      // (DOS/Rate#1796).
-      camera: {},
-      battery: {
-        capacity_mah: 580,
-        type: 'Li-Ion 580 mAh, non-removable (up to 36h normal / 72h Low Power Mode)',
-        charging: 'Wireless fast charging (0-80% in 45 min)',
-        fast_charging_w: 18,
-        reverse_charging: false,
-      },
-      design: {
-        dimensions: '49 x 44 x 14.2 mm',
-        weight_g: 61.2,
-        materials: 'Sapphire crystal front, ceramic/sapphire back, Grade 5 Titanium frame',
-        resistance:
-          'IP6X dust resistant, 100m water resistant (WR100), EN13319 dive 40m, MIL-STD 810H',
-        biometrics: 'Wrist Detection + Passcode',
-        keys: 'Customizable Action button, guarded Digital Crown, Side button',
-        colors: ['Black Titanium', 'Natural Titanium'],
-      },
-      cellular: {
-        has_5g: true,
-        bands_5g:
-          'FDD-5G NR n1/n2/n3/n5/n7/n8/n12/n14/n20/n25/n26/n28/n66/n71; TDD-5G NR n38/n40/n41/n53',
-        sim_type: 'eSIM',
-        technology: 'GSM / HSPA / LTE / 5G RedCap / Satellite',
-      },
-      connectivity: {
-        bluetooth: '5.3',
-        wlan: 'Wi-Fi 802.11 b/g/n, dual-band',
-        usb: 'Magnetic fast charging USB-C cable',
-        nfc: true,
-        location: 'Precision Dual-frequency GPS (L1 and L5), GLONASS, GALILEO, QZSS, BDS',
-        other: '2nd-gen Ultra Wideband (UWB) chip, Satellite SOS messaging',
-        sensors:
-          'Accelerometer, gyro, heart rate, barometer, always-on altimeter (-500m to 9000m), compass, SpO2, VO2max, temperature, depth gauge',
-      },
-      multimedia: {
-        loudspeaker: 'Dual speakers (40% louder) + 86-decibel Siren (audible up to 180m)',
-        headphone_jack_35mm: false,
-        audio_features: 'Three-microphone array with beamforming and wind noise mitigation',
-      },
-      availability: {
-        announced: '2025, September 09',
-        status: 'Available. Released 2025, September 19',
-        prices_msrp: '23.990.000₫',
-      },
-      regulatory: {
-        sar_head: '0.38 W/kg',
-        sar_body: '0.52 W/kg',
-      },
-    },
-    sources: {
-      'cellular.bands_5g': 'https://support.apple.com/en-us/125095',
-      'connectivity.bluetooth': 'https://support.apple.com/en-us/125095',
-    },
-    // Health sensors as cameras (DOS/Rate#1796).
-    retract_spec_fields: [
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'camera.front_camera',
-      'camera.video_recording',
-      'key_specs.camera',
-      'regulatory.certifications',
-    ],
-  },
   // 35. Apple AirPods Pro 3 USB-C (2025/2026 Flagship ANC Earbuds)
   {
     model_key: 'apple:airpods-pro-3:standard',
@@ -1969,112 +1635,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'key_specs.camera',
     ],
   },
-  // 36. Sony WF-1000XM6 (2025/2026 Flagship Hi-Res LDAC ANC Earbuds)
-  {
-    model_key: 'sony:wf-1000xm6:unknown',
-    categorySlug: 'earbuds',
-    brand: 'Sony',
-    model: 'WF-1000XM6',
-    variant_name: 'Tiêu chuẩn',
-    storage_gb: null,
-    name: 'Sony WF-1000XM6',
-    slug: 'sony-wf-1000xm6',
-    ram_gb: null,
-    screen_size_inch: null,
-    battery_mah: 550,
-    has_5g: false,
-    // Sony lists two colours for the XM6, Black and Platinum Silver; "Smoky Pink" was an XM5
-    // colour, and an earlier version of this seed wrote a stray Cyrillic word into the second
-    // one (DOS/Rate#1800).
-    colors: ['Đen (Black)', 'Bạc (Platinum Silver)'],
-    sources: {
-      colors: 'https://www.sony.ca/en/audio/headphones/all-headphones/p/wf1000xm6-s',
-      'design.colors': 'https://www.sony.co.uk/headphones/products/wf-1000xm6',
-    },
-    images: ['/img/devices/sony-wf-1000xm6.jpg'],
-    description:
-      'Sony WF-1000XM6 trang bị bộ đôi chip xử lý Integrated Processor V3 và QN3e HD Noise Cancelling Processor cùng màng loa Dynamic Driver X 8.4mm thế hệ mới, hỗ trợ Hi-Res Audio Wireless LDAC 990kbps, DSEE Ultimate AI và pin 8.5 giờ bật ANC.',
-    key_specs: {
-      chip: 'Sony V3 + QN3e HD Noise Cancelling Dual-Processor',
-      battery: '8.5h (ANC On) / 26h (Hộp sạc Qi USB-C)',
-    },
-    specifications: {
-      // Earbuds have no display, cameras or cellular network. The groups stay as {}, as the
-      // spec audit expects of a master with no category_slug in its specs (DOS/Rate#1793).
-      display: {},
-      hardware: {
-        chipset: 'Sony Integrated Processor V3 + QN3e HD Noise Cancelling Processor',
-      },
-      camera: {},
-      battery: {
-        capacity_mah: 550,
-        type: 'Rechargeable Li-Ion (8.5h ANC on / 12h ANC off / 26h total with case)',
-        charging: 'USB-C PD & Qi wireless charging (3 min quick charge = 60 min playback)',
-        fast_charging_w: 5,
-        reverse_charging: false,
-      },
-      design: {
-        dimensions: '64.0 x 40.0 x 25.8 mm (Case)',
-        weight_g: 46.8,
-        materials:
-          'Recycled ABS matte texture body + Polyurethane foam noise isolation earbud tips (SS, S, M, L)',
-        resistance: 'IPX4 splash and sweat resistant',
-        keys: 'Left/Right capacitive touch sensors, Case pairing button',
-        colors: ['Black', 'Platinum Silver'],
-      },
-      cellular: {},
-      connectivity: {
-        usb: 'USB Type-C + Qi Wireless Charging',
-        sensors:
-          'Bone conduction sensor, dual proximity sensors, gyro/accelerometer for head gestures',
-      },
-      multimedia: {
-        loudspeaker: '8.4mm Dynamic Driver X with dome-edge dual-layer diaphragm',
-        audio_features:
-          'Hi-Res Audio Wireless, LDAC 990kbps, DSEE Ultimate, Speak-to-Chat, Adaptive Sound Control, Auracast',
-      },
-      availability: {
-        announced: '2025, June 12',
-        status: 'Available. Released 2025, July',
-        prices_msrp: '6.990.000₫',
-      },
-      regulatory: {
-        sar_head: '0.08 W/kg',
-      },
-    },
-    // Template text an earlier version of this seed wrote: a display, cameras, a cellular
-    // network and phone hardware earbuds do not have (DOS/Rate#1793).
-    retract_spec_fields: [
-      'display.size_inch',
-      'display.type',
-      'display.resolution',
-      'display.refresh_rate_hz',
-      'display.features',
-      'hardware.cpu',
-      'hardware.gpu',
-      'hardware.ram_gb',
-      'hardware.storage_gb',
-      'hardware.storage_expansion',
-      'hardware.os',
-      'camera.rear_setup',
-      'camera.main_camera',
-      'camera.second_camera',
-      'camera.front_camera',
-      'design.biometrics',
-      'cellular.has_5g',
-      'cellular.sim_type',
-      'cellular.technology',
-      'connectivity.bluetooth',
-      'connectivity.wlan',
-      'connectivity.nfc',
-      'multimedia.headphone_jack_35mm',
-      'regulatory.certifications',
-      'key_specs.screen',
-      'key_specs.ram',
-      'key_specs.storage',
-      'key_specs.camera',
-    ],
-  },
   // Sourced iPhone 18 Pro, 18 Pro Max and Galaxy S26 Ultra 256GB seeds (flagship-seed-sourced-
   // 2026.ts), in place of the earlier unsourced entries.
   ...SOURCED_SEEDS_2026,
@@ -2132,6 +1692,11 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Wave 6c: the Galaxy A55 256GB hand seed, sourced (flagship-seed-sourced-wave6c-samsung.ts,
   // DOS/Rate#2646).
   ...SOURCED_SEEDS_WAVE6C_SAMSUNG,
+  // DOS/Rate#3491: sourced seeds for drafts that had listings and no sourced seed
+  // (flagship-seed-sourced-3491-*.ts); they replace the hand seeds of the same product.
+  ...SOURCED_SEEDS_3491_APPLE,
+  ...SOURCED_SEEDS_3491_HONOR,
+  ...SOURCED_SEEDS_3491_SONY,
 ];
 
 /**
