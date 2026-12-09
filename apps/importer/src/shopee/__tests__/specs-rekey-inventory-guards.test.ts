@@ -155,6 +155,7 @@ function makeMinimalRekeyStore(overrides: Partial<RekeyStore> = {}): RekeyStore 
       productPoints: 0,
       reviewPoints: 0,
     }),
+    findItemCategory: async () => null,
     listItemRelations: async () => [],
     moveItemRelations: async () => 0,
     archiveItemRelations: async () => 0,

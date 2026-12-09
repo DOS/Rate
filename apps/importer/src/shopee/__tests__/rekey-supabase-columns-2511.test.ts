@@ -16,7 +16,7 @@ import type { RateSupabaseClient } from '../types.js';
 /** Columns per table as the migrations define them (only those the job touches). */
 const SCHEMA: Record<string, readonly string[]> = {
   master_products: ['id', 'model_key', 'slug', 'status', 'item_id', 'metadata', 'updated_at'],
-  items: ['id', 'item_key', 'slug', 'status', 'metadata', 'updated_at'],
+  items: ['id', 'item_key', 'slug', 'status', 'metadata', 'updated_at', 'category_id'],
   products: ['id', 'cluster_id', 'item_id', 'variant_source', 'updated_at'],
   price_alerts: ['id', 'master_product_id', 'client_fingerprint', 'updated_at'],
   place_details: ['master_id', 'place_key', 'branch_group_key'],
@@ -129,6 +129,7 @@ async function everyRead(store: RekeyStore): Promise<void> {
   await store.listListings('m1');
   await store.listAlerts('m1');
   // DOS/Rate#3460: the relation reads and writes name real item_relations columns too.
+  await store.findItemCategory('i1');
   await store.listItemRelations('i1');
   assert.equal(await store.moveItemRelations('x', 'i2', ['r1']), 1);
   assert.equal(await store.archiveItemRelations('i1', ['r1']), 1);

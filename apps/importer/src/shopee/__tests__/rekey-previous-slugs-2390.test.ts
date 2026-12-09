@@ -64,6 +64,8 @@ class FakeDb {
   alerts: Alert[] = [];
   /** rate.item_relations (DOS/Rate#3460), with the table's CHECK and UNIQUE NULLS NOT DISTINCT. */
   relations: MutableRelation[] = [];
+  /** items.category_id by Item id (default one shared category). */
+  categories = new Map<string, string>();
   writes: string[] = [];
   refreshed: Array<[string, string]> = [];
   failAfterWrites: number | null = null;
@@ -261,6 +263,7 @@ class FakeDb {
           : 0;
         return live > 0 ? { ...refs, itemRelations: live } : refs;
       },
+      findItemCategory: async itemId => this.categories.get(itemId) ?? 'cat-a',
       listItemRelations: async itemId =>
         this.relations
           .filter(r => r.source_item_id === itemId || r.target_item_id === itemId)
@@ -1871,4 +1874,19 @@ test('#3460 a snapshot that lacks a relation its steps name cannot produce a rev
     () => buildRevertPlan(parseRekeySnapshot(snapshot)),
     /lacks 1 of the item_relations/
   );
+});
+
+test('#3460 relations that would move to an Item of another category block the pair', async () => {
+  const { db, oldItem, other } = relationFixture();
+  db.addRelation(oldItem, other);
+  db.categories.set(oldItem, 'cat-other');
+  assert.match(
+    await blockedReason(db),
+    /1 item_relations would move to an Item of another category/
+  );
+  // Only relations that move matter: a drop-only pair across categories still plans.
+  const dropOnly = relationFixture();
+  dropOnly.db.categories.set(dropOnly.oldItem, 'cat-other');
+  dropOnly.db.addRelation(dropOnly.oldItem, dropOnly.survivorItem);
+  assert.equal((await planRekey(dropOnly.db.store(), LG_PAIR)).pairs[0]!.status, 'merge');
 });

@@ -627,6 +627,8 @@ export interface RekeyStore {
   countMastersOfItem(itemId: string, exceptMasterId: string): Promise<number>;
   /** Rows that reference the old master or Item (reported; a merge moves the item_relations). */
   countReferences(masterId: string, itemId: string | null): Promise<RekeyReferences>;
+  /** `items.category_id` of the Item (null when it has none or the Item is unknown). */
+  findItemCategory(itemId: string): Promise<string | null>;
   /** Every `item_relations` row that has the Item as source or target, as it is now. */
   listItemRelations(itemId: string): Promise<SnapshotRelation[]>;
   /**
@@ -1290,6 +1292,20 @@ export async function planPair(
           'listItemRelations'
         )
       );
+    }
+    // The category trigger on item_relations judges the moved row against the survivor's category:
+    // a different category could reject a move in the middle of the apply, so block it here.
+    if (relationPlan && relationPlan.move.length > 0 && oldItem) {
+      const [fromCategory, toCategory] = [
+        await callStoreMethod<Promise<unknown>>(store, 'findItemCategory', oldItem.id),
+        await callStoreMethod<Promise<unknown>>(store, 'findItemCategory', survivor.id),
+      ];
+      if (fromCategory !== toCategory) {
+        return blocked(
+          safePair!,
+          `${relationPlan.move.length} item_relations would move to an Item of another category (the category trigger may reject them): not planned`
+        );
+      }
     }
     if (relationPlan && relationPlan.lost.length > 0) {
       return blocked(
@@ -2535,6 +2551,18 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     },
     async findItemBySlug(slug) {
       return normalizeItem(await one<ItemRow>('items', ITEM_COLUMNS, 'slug', slug));
+    },
+    async findItemCategory(itemId) {
+      const { data, error } = await supabase
+        .from('items')
+        .select('category_id')
+        .eq('id', itemId)
+        .limit(1);
+      if (error) throw new Error(`read items.category_id: ${describeDbError(error)}`);
+      const row = Array.isArray(data)
+        ? (data[0] as { category_id?: unknown } | undefined)
+        : undefined;
+      return typeof row?.category_id === 'string' ? row.category_id : null;
     },
     async findItemsWithPreviousSlug(slug) {
       const { data, error } = await supabase
