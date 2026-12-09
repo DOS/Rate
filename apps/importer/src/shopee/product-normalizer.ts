@@ -3944,7 +3944,7 @@ export function foldSharpColourList(sku: string): string {
 // A packaging label in front of a formula title ("Bao bì mới - Sữa Bột Anlene ...") says which tin
 // is on sale, not which product it is.
 const LEADING_PACKAGING_LABEL_RE =
-  /^\s*bao\s{0,2}b[iì]\s{1,2}(?:mới|moi|cũ|cu)(?![\p{L}\d])\s{0,2}[-–:|,]?\s{0,2}(?=\S)/iu;
+  /^\s*bao\s{0,2}b[iì]\s{1,2}(?:mới|moi|cũ|cu)(?![\p{L}\d])\s{0,2}[-\u2013:|,]?\s{0,2}(?=\S)/iu;
 
 /**
  * Drops a leading packaging label from a mother-baby title, so "Bao bì mới - Sữa Bột Anlene Gold
