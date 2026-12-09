@@ -2373,6 +2373,8 @@ export default function LeaderboardExplorer({
   const pickerCopy: CategoryPickerPopoverCopy = useMemo(
     () => ({
       ariaLabel: t('categoryTabsAria'),
+      popoverRegionAria: t('pickerRegionAria'),
+      triggerLabel: t('pickerTriggerLabel'),
       allHubLabel: t('pickerAllHubLabel'),
       categoriesCountLabel: t('pickerCategoriesCount', {
         count: pickerOptions.length,
@@ -2485,13 +2487,13 @@ export default function LeaderboardExplorer({
                     data-testid={`hub-card-${preview.slug}`}
                   >
                     <div className={styles.hubCardHead}>
-                      <div className={styles.hubCardTitle}>
+                      <h3 className={styles.hubCardTitle}>
                         <CatIcon aria-hidden="true" className="shrink-0" />
                         <span>{catLabel}</span>
                         <Badge variant="default" className="rate-tabular">
                           {t('hubItemCount', { count: preview.totalCount })}
                         </Badge>
-                      </div>
+                      </h3>
                       <span
                         className={`${
                           idx < 4
@@ -2521,13 +2523,36 @@ export default function LeaderboardExplorer({
                           >
                             {itemIdx + 1}
                           </span>
+                          <Link
+                            href={item.productHref}
+                            data-slot="link"
+                            className={styles.hubThumbLink}
+                            tabIndex={-1}
+                            aria-hidden="true"
+                          >
+                            <ProductImage
+                              loading="lazy"
+                              decoding="async"
+                              src={item.thumbnail}
+                              alt=""
+                              className="max-h-full max-w-full object-contain"
+                              fallback={
+                                <ImagePlaceholder
+                                  category={preview.slug}
+                                  size="fill"
+                                />
+                              }
+                            />
+                          </Link>
                           <div className={styles.hubItemMain}>
                             <IntentLink
                               href={item.productHref}
                               data-slot="link"
                               className={styles.hubItemLink}
                             >
-                              {item.name}
+                              <span className={styles.hubItemName}>
+                                {item.name}
+                              </span>
                             </IntentLink>
                             <div className={styles.hubItemMeta}>
                               <StarRating
@@ -2574,7 +2599,8 @@ export default function LeaderboardExplorer({
                         })}
                         data-testid={`hub-open-${preview.slug}`}
                       >
-                        {t('hubViewFullBtn')}
+                        <span>{t('hubViewFullBtn')}</span>
+                        <span aria-hidden="true">-&gt;</span>
                       </Button>
                     </div>
                   </article>

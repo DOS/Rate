@@ -25,7 +25,6 @@ import { withFormattedDisplayName } from '@/lib/product-display-title';
 import {
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
-  isPlaceCategorySlug,
   resolveListingPriceCurrency,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
@@ -750,7 +749,7 @@ function formatHubPreviewPrice(
       ? sanitizeCurrencyPriceValue(rawPrice, currency)
       : 0;
   if (safePrice <= 0) {
-    return isPlaceCategorySlug(categorySlug) ? null : null;
+    return null;
   }
   return formatListingPrice(safePrice, currency, locale, { categorySlug });
 }
@@ -820,6 +819,7 @@ export function buildLeaderboardHubPreviews(
         name: entry.name,
         brand: entry.brand,
         productHref: entry.productHref,
+        thumbnail: entry.thumbnail,
         userScore5: entry.userScore5,
         expertScore10: entry.expertScore10,
         authenticCount: entry.authenticReviewCount,

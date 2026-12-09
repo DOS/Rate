@@ -25,6 +25,8 @@ export interface CategoryPickerOption {
 
 export interface CategoryPickerPopoverCopy {
   readonly ariaLabel: string;
+  readonly popoverRegionAria: string;
+  readonly triggerLabel: string;
   readonly allHubLabel: string;
   readonly categoriesCountLabel: string;
   readonly searchPlaceholder: string;
@@ -107,6 +109,21 @@ export default function CategoryPickerPopover({
     [options, activeCategory]
   );
 
+  // Keep top 3 Most-Viewed categories visibly rendered inline (plus the active
+  // category if it is outside the top 3) so switching top categories is 1-click
+  // and aria-pressed="true"/"false" buttons are always visible even when the
+  // 100+ category popover is closed.
+  const inlineQuickOptions = useMemo(() => {
+    const quick = hotCategories.slice(0, 3);
+    if (
+      activeOption &&
+      !quick.some((item) => item.slug === activeOption.slug)
+    ) {
+      return [...quick, activeOption];
+    }
+    return quick;
+  }, [hotCategories, activeOption]);
+
   const normalizedQuery = normalizeCategorySearchText(query);
 
   const groupedOptions = useMemo(() => {
@@ -141,8 +158,6 @@ export default function CategoryPickerPopover({
     onSelectHub();
   };
 
-  const ActiveIcon = activeOption?.icon;
-
   return (
     <div
       ref={wrapRef}
@@ -151,6 +166,41 @@ export default function CategoryPickerPopover({
       aria-label={copy.ariaLabel}
       data-testid="category-picker-group"
     >
+      {showHubToggle && (
+        <Button
+          type="button"
+          variant={activeCategory === null ? 'primary' : 'outline'}
+          size="sm"
+          aria-pressed={activeCategory === null}
+          onClick={handleChooseHub}
+          data-testid="category-picker-inline-hub"
+        >
+          <BsGrid aria-hidden="true" />
+          <span>{copy.allHubLabel}</span>
+        </Button>
+      )}
+
+      {inlineQuickOptions.map((item) => {
+        const ItemIcon = item.icon;
+        const isSelected = item.slug === activeCategory;
+        return (
+          <Button
+            key={item.slug}
+            type="button"
+            variant={isSelected ? 'primary' : 'outline'}
+            size="sm"
+            aria-pressed={isSelected}
+            onClick={() => handleChooseCategory(item.slug)}
+            onPointerEnter={() => onPrefetchCategory?.(item.slug)}
+            onFocus={() => onPrefetchCategory?.(item.slug)}
+            data-testid={`category-quick-${item.slug}`}
+          >
+            <ItemIcon aria-hidden="true" />
+            <span>{item.label}</span>
+          </Button>
+        );
+      })}
+
       <Button
         ref={triggerRef}
         type="button"
@@ -158,21 +208,13 @@ export default function CategoryPickerPopover({
         size="sm"
         aria-expanded={isOpen}
         aria-controls={popoverId}
-        aria-pressed={!isOpen ? true : undefined}
         onClick={() => setIsOpen((prev) => !prev)}
         className={styles.trigger}
         data-testid="category-picker-trigger"
       >
-        {ActiveIcon ? (
-          <ActiveIcon aria-hidden="true" />
-        ) : (
-          <BsGrid aria-hidden="true" />
-        )}
-        <span className={styles.triggerLabel}>
-          {activeOption ? activeOption.label : copy.allHubLabel}
-        </span>
+        <span className={styles.triggerLabel}>{copy.triggerLabel}</span>
         <span className={`${styles.triggerCount} rate-tabular`}>
-          {activeOption ? activeOption.count : copy.categoriesCountLabel}
+          {copy.categoriesCountLabel}
         </span>
         <BsChevronDown aria-hidden="true" className={styles.chevron} />
       </Button>
@@ -188,7 +230,7 @@ export default function CategoryPickerPopover({
           isOpen ? `${styles.popover} ${styles.popoverOpen}` : styles.popover
         }
         role="region"
-        aria-label={copy.ariaLabel}
+        aria-label={copy.popoverRegionAria}
         data-testid="category-picker-popover"
       >
         <div className={styles.popHead}>
@@ -232,7 +274,7 @@ export default function CategoryPickerPopover({
                   type="button"
                   variant={activeCategory === null ? 'primary' : 'outline'}
                   size="sm"
-                  aria-pressed={activeCategory === null}
+                  aria-current={activeCategory === null ? 'true' : undefined}
                   onClick={handleChooseHub}
                   data-testid="category-picker-hub-btn"
                 >
@@ -292,7 +334,7 @@ export default function CategoryPickerPopover({
                         type="button"
                         variant={isSelected ? 'primary' : 'ghost'}
                         size="sm"
-                        aria-pressed={isSelected}
+                        aria-current={isSelected ? 'true' : undefined}
                         onClick={() => handleChooseCategory(item.slug)}
                         onPointerEnter={() => onPrefetchCategory?.(item.slug)}
                         onFocus={() => onPrefetchCategory?.(item.slug)}

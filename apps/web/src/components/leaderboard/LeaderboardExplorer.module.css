@@ -62,11 +62,13 @@
   }
 
   .hubCardTitle {
+    margin: 0 !important;
     display: inline-flex;
     align-items: center;
     gap: 8px;
     font-weight: 800;
     font-size: 15.5px;
+    line-height: 1.3;
     color: var(--rate-fg-primary);
     min-width: 0;
   }
@@ -92,12 +94,24 @@
 
   .hubRow {
     display: grid;
-    grid-template-columns: 24px minmax(0, 1fr) auto;
+    grid-template-columns: 24px 32px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     padding: 7px 0;
     border-bottom: 1px solid var(--rate-border-subtle);
     font-size: 13px;
+  }
+
+  .hubThumbLink {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background-color: var(--rate-bg-elevated);
+    padding: 3px;
+    flex-shrink: 0;
   }
 
   .hubRow:last-child {
@@ -131,10 +145,18 @@
   }
 
   .hubItemLink {
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    max-width: 100%;
     font-weight: 600;
     color: var(--rate-fg-primary);
     text-decoration: none;
+  }
+
+  .hubItemName {
+    display: block;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
