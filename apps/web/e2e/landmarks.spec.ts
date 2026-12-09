@@ -180,8 +180,11 @@ test('the leaderboard has no image-only link that repeats a title link', async (
   await page.goto('/leaderboard');
   await page.waitForLoadState('networkidle');
   const repeated = await page.evaluate(() => {
-    // Rows rendered: their image links are the hidden ones.
-    if (document.querySelectorAll('a[aria-hidden="true"] img').length === 0) {
+    // Rows rendered: their thumbnail links are the hidden ones (either an <img> or an <ImagePlaceholder> <svg>).
+    if (
+      document.querySelectorAll('a[aria-hidden="true"] :is(img, svg)')
+        .length === 0
+    ) {
       return ['no leaderboard image links rendered'];
     }
     const links = [
@@ -198,7 +201,7 @@ test('the leaderboard has no image-only link that repeats a title link', async (
       .filter(
         (a) =>
           (a.textContent ?? '').trim() === '' &&
-          a.querySelector('img') !== null &&
+          a.querySelector('img, svg') !== null &&
           textHrefs.has(a.getAttribute('href'))
       )
       .map((a) => a.getAttribute('href'))
