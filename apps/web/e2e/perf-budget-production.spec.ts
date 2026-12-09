@@ -19,6 +19,13 @@ import {
 // /smartphones 37 cards: html 73.4, js 405 to 408, css 29, prefetch 74 to 80;
 // /laptops 11 cards: html 45.9, js 407. An iPhone product page: html 79.7,
 // js 416.8, css 26.
+//
+// Measured 2026-12-09 on Production after DOS/Rate#3147 and DOS/Rate#3158
+// (KB, brotli on the wire): /smartphones 46 cards: html 61.1, js 316, css 32,
+// prefetch 0; /laptops 11 cards: html 39.6, js 312; an iPhone product page:
+// html 69.0, js 395, css 32, prefetch 0; /leaderboard 46 rows: html 96.7,
+// js 310, css 30.5, prefetch 2.8; /deals 152 rows: html 108.2, js 327, css 29,
+// prefetch 0. Each budget is about 8 to 10% above that (DOS/Rate#3474).
 test.skip(
   process.env.PERF_PRODUCTION !== '1',
   'Production budget: set PERF_PRODUCTION=1 and E2E_BASE_URL=https://rate.vn'
@@ -26,11 +33,33 @@ test.skip(
 const { defaultBrowserType: _, ...phone } = devices['Pixel 7'];
 test.use(phone);
 
-// The HTML of a category grows with its cards. Fitted on /smartphones (37
-// cards, 73.4 KB) and /laptops (11 cards, 45.9 KB): about 34 KB plus 1.06 KB a
-// card; the budget takes 34 KB plus 1.2 KB a card, so a heavier card shows up.
-const CATEGORY_HTML_BASE = 34 * KB;
-const CATEGORY_HTML_PER_CARD = 1.2 * KB;
+// The HTML of a category grows with its cards. Fitted on /smartphones (46
+// cards, 61.1 KB) and /laptops (11 cards, 39.6 KB): about 33 KB plus 0.61 KB a
+// card; the budget takes 36 KB plus 0.7 KB a card, so a heavier card shows up.
+const CATEGORY_HTML_BASE = 36 * KB;
+const CATEGORY_HTML_PER_CARD = 0.7 * KB;
+
+// /deals and /leaderboard send one product row per product in their HTML, so
+// their budgets grow with the catalogue instead of failing as it grows. /deals
+// ships every row: 152 rows, 108.2 KB, of which the rows are about 0.31 KB
+// each (a slim row, DOS/Rate#3158); the budget takes 66 KB plus 0.4 KB a row.
+// /leaderboard: 46 rows, 96.7 KB; 80 KB plus 0.7 KB a row.
+const DEALS_HTML_BASE = 66 * KB;
+const DEALS_HTML_PER_ROW = 0.4 * KB;
+const LEADERBOARD_HTML_BASE = 80 * KB;
+const LEADERBOARD_HTML_PER_ROW = 0.7 * KB;
+
+// The rows a page sends: every product row carries its model_key once. A page
+// with none fails, so a changed row shape cannot turn the per-row budget off.
+async function countRows(
+  request: import('@playwright/test').APIRequestContext,
+  path: string
+) {
+  const html = await (await request.get(path)).text();
+  const rows = html.match(/\\"model_key\\"/g)?.length ?? 0;
+  expect(rows, `${path} sends no product row`).toBeGreaterThan(0);
+  return rows;
+}
 
 async function load(page: import('@playwright/test').Page, path: string) {
   const { transfers, inFlight } = await recordTransfers(page);
@@ -70,11 +99,12 @@ test('category /smartphones stays within its Production budget', async ({
     'category (production)',
     {
       html: Math.round(CATEGORY_HTML_BASE + CATEGORY_HTML_PER_CARD * cards),
-      // Measured 404.9 to 407.6 KB; 425 leaves 4%.
-      js: 425 * KB,
-      css: 50 * KB,
-      // A page prefetches the links it shows, on idle: 74 to 80 KB measured.
-      prefetch: 100 * KB,
+      // Measured 316 KB on 2026-12-09 (405 to 408 before DOS/Rate#3147).
+      js: 340 * KB,
+      css: 36 * KB,
+      // The cards prefetch on intent only, so a page prefetches nothing on
+      // load (74 to 80 KB before DOS/Rate#3147); 25 KB fails an eager one.
+      prefetch: 25 * KB,
     },
     transfers
   );
@@ -93,12 +123,50 @@ test('the first product of /smartphones stays within its Production budget', asy
   check(
     'product (production)',
     {
-      // Measured 79.7 KB / 416.8 KB for one iPhone page; other products differ
-      // by their reviews and offers, so this is 10% above.
-      html: 88 * KB,
-      js: 460 * KB,
-      css: 40 * KB,
-      prefetch: 100 * KB,
+      // Measured 69.0 KB / 395 KB for one iPhone page on 2026-12-09; other
+      // products differ by their reviews and offers, so this is 10% above.
+      html: 76 * KB,
+      js: 430 * KB,
+      css: 36 * KB,
+      prefetch: 25 * KB,
+    },
+    transfers
+  );
+});
+
+test('/leaderboard stays within its Production budget', async ({
+  page,
+  request,
+}) => {
+  const rows = await countRows(request, '/leaderboard');
+  const transfers = await load(page, '/leaderboard');
+  check(
+    'leaderboard (production)',
+    {
+      html: Math.round(LEADERBOARD_HTML_BASE + LEADERBOARD_HTML_PER_ROW * rows),
+      // Measured 310 KB.
+      js: 340 * KB,
+      css: 34 * KB,
+      // Its Home, Compare and Inspect links prefetch on intent only: 72 KB
+      // before DOS/Rate#3158, 2.8 KB now.
+      prefetch: 15 * KB,
+    },
+    transfers
+  );
+});
+
+test('/deals stays within its Production budget', async ({ page, request }) => {
+  const rows = await countRows(request, '/deals');
+  const transfers = await load(page, '/deals');
+  check(
+    'deals (production)',
+    {
+      html: Math.round(DEALS_HTML_BASE + DEALS_HTML_PER_ROW * rows),
+      // Measured 327 KB.
+      js: 355 * KB,
+      css: 32 * KB,
+      // 74 KB before DOS/Rate#3158 (the Leaderboard button), 0 now.
+      prefetch: 15 * KB,
     },
     transfers
   );
