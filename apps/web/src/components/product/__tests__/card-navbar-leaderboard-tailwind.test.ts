@@ -388,11 +388,13 @@ async function main() {
         DEFAULT_LEADERBOARD_CATEGORY: 'smartphones',
         getLeaderboardCategoryProducts: async (categorySlug: string) =>
           categorySlug === 'smartphones' ? [sampleProduct] : [],
+        getLeaderboardCategoryViewCounts: async () => ({}),
         getLeaderboardFilteredCounts: async () => ({}),
         buildLeaderboardCategoryPayload: () => ({
           rows: [],
           filteredReviewCounts: {},
         }),
+        buildLeaderboardHubPreviews: () => [],
       };
     }
     if (req === '@/components/leaderboard/LeaderboardExplorer') {
