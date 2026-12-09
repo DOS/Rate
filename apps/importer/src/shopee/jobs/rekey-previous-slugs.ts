@@ -12,8 +12,10 @@
  *   first, so the master's sync trigger finds the renamed Item and creates no second one.
  * - Merge (a master already holds the new key): the old slugs go on the Item that stays
  *   (`previous_slugs`), the old master's listings and price alerts move to the surviving
- *   master and Item, the old master and old Item are archived (never deleted), and both
- *   stats are refreshed.
+ *   master and Item, the `item_relations` of the old Item are re-pointed to the surviving Item
+ *   (DOS/Rate#3460: a relation that would become a self-relation, or a copy of one the survivor
+ *   already has, is archived on the old Item instead, never deleted), the old master and old
+ *   Item are archived (never deleted), and both stats are refreshed.
  *
  * `previous_slugs` rules: deduplicated, existing entries are never removed or reordered, the
  * Item's current slug is never added, and a slug that is a live slug of another Item blocks
@@ -623,8 +625,12 @@ export interface RekeyStore {
   countAlertCollisions(fromMasterId: string, toMasterId: string): Promise<number>;
   /** Other masters (variants) that hang on the Item. */
   countMastersOfItem(itemId: string, exceptMasterId: string): Promise<number>;
-  /** Rows that reference the old master or Item and that a merge does not move. */
+  /** Rows that reference the old master or Item (reported; a merge moves the item_relations). */
   countReferences(masterId: string, itemId: string | null): Promise<RekeyReferences>;
+  /** `items.category_id` of the Item (null when it has none or the Item is unknown). */
+  findItemCategory(itemId: string): Promise<string | null>;
+  /** Every `item_relations` row that has the Item as source or target, as it is now. */
+  listItemRelations(itemId: string): Promise<SnapshotRelation[]>;
   /**
    * Each write returns the number of rows it changed (0 when a guard no longer holds).
    * `guard.previousSlugs`: the write only happens while the Item still carries exactly that
@@ -639,6 +645,20 @@ export interface RekeyStore {
   updateMaster(id: string, patch: Record<string, unknown>, expectedKey: string): Promise<number>;
   moveListings(fromMasterId: string, toMasterId: string, toItemId: string): Promise<number>;
   moveAlerts(fromMasterId: string, toMasterId: string): Promise<number>;
+  /**
+   * Re-points the listed relations from `fromItemId` to `toItemId` (source and/or target, one
+   * guarded UPDATE per row); returns how many rows changed.
+   */
+  moveItemRelations(
+    fromItemId: string,
+    toItemId: string,
+    relationIds: readonly string[]
+  ): Promise<number>;
+  /**
+   * Sets `status = 'archived'` on the listed relations that still touch `itemId` (never
+   * deletes); returns rows changed.
+   */
+  archiveItemRelations(itemId: string, relationIds: readonly string[]): Promise<number>;
   refreshStats(masterId: string, itemId: string): Promise<void>;
 }
 
@@ -688,6 +708,21 @@ export type RekeyStep =
       readonly rows: number;
       readonly fromMasterId: string;
       readonly toMasterId: string;
+    }
+  | {
+      /** `item_relations` of the old Item re-pointed to the survivor (DOS/Rate#3460). */
+      readonly kind: 'move_item_relations';
+      readonly rows: number;
+      readonly fromItemId: string;
+      readonly toItemId: string;
+      readonly relationIds: readonly string[];
+    }
+  | {
+      /** Relations that would become a self-relation or a duplicate: archived where they are. */
+      readonly kind: 'drop_item_relations';
+      readonly rows: number;
+      readonly itemId: string;
+      readonly relationIds: readonly string[];
     }
   | {
       readonly kind: 'archive_master';
@@ -866,6 +901,93 @@ async function slugConflict(
     return `slug ${slug} is the slug of published master ${master.model_key}`;
   }
   return null;
+}
+
+/** What a merge does with the `item_relations` of the old Item (DOS/Rate#3460). */
+export interface ItemRelationPlan {
+  /** Re-pointed to the survivor. */
+  readonly move: readonly SnapshotRelation[];
+  /** Would become a self-relation or a duplicate of one the survivor has: archived in place. */
+  readonly drop: readonly SnapshotRelation[];
+  /**
+   * Published relations of the old Item whose twin on the survivor is not published: archiving
+   * them would leave no published relation, so the merge is blocked instead.
+   */
+  readonly lost: readonly SnapshotRelation[];
+}
+
+function relationKey(
+  source: string,
+  target: string,
+  row: Pick<SnapshotRelation, 'relation_type' | 'role_label' | 'phase_or_scope'>
+): string {
+  // UNIQUE NULLS NOT DISTINCT (source, target, relation_type, role_label, phase_or_scope).
+  return JSON.stringify([source, target, row.relation_type, row.role_label, row.phase_or_scope]);
+}
+
+/**
+ * Pure. Each relation of the old Item has the old Item replaced by the survivor; one whose
+ * endpoints become equal (CHECK no-self) or whose key is already taken by a relation of the
+ * survivor (or by an earlier moved one) cannot move and is dropped. A dropped relation that is
+ * archived already needs no write and is left out. Order is by id, so the plan is stable.
+ */
+export function planItemRelationMoves(
+  fromItemId: string,
+  toItemId: string,
+  mine: readonly SnapshotRelation[],
+  survivors: readonly SnapshotRelation[]
+): ItemRelationPlan {
+  const taken = new Map(
+    survivors.map(r => [relationKey(r.source_item_id, r.target_item_id, r), r.status] as const)
+  );
+  const move: SnapshotRelation[] = [];
+  const drop: SnapshotRelation[] = [];
+  const lost: SnapshotRelation[] = [];
+  for (const rel of [...mine].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    const source = rel.source_item_id === fromItemId ? toItemId : rel.source_item_id;
+    const target = rel.target_item_id === fromItemId ? toItemId : rel.target_item_id;
+    const key = relationKey(source, target, rel);
+    if (source === target || taken.has(key)) {
+      if (rel.status !== 'archived') drop.push(rel);
+      if (source !== target && rel.status === 'published' && taken.get(key) !== 'published') {
+        lost.push(rel);
+      }
+      continue;
+    }
+    taken.set(key, rel.status);
+    move.push(rel);
+  }
+  return { move, drop, lost };
+}
+
+function sanitizeRelations(raw: unknown, label: string): SnapshotRelation[] {
+  const text = (row: Record<string, unknown>, field: string): string => {
+    const v = readOwnPropStrict(row, field);
+    if (typeof v !== 'string' || v.length === 0 || hasLoneSurrogate(v)) {
+      throw new Error(`${label} returned a malformed relation (${field})`);
+    }
+    return v;
+  };
+  const nullable = (row: Record<string, unknown>, field: string): string | null => {
+    const v = readOwnPropStrict(row, field);
+    if (v === null || v === undefined) return null;
+    if (typeof v !== 'string' || hasLoneSurrogate(v)) {
+      throw new Error(`${label} returned a malformed relation (${field})`);
+    }
+    return v;
+  };
+  return denseArrayElements<unknown>(raw, MAX_DENSE_ARRAY_ITEMS).map(entry => {
+    if (!isPlainRecord(entry)) throw new Error(`${label} returned a malformed relation`);
+    return {
+      id: text(entry, 'id'),
+      source_item_id: text(entry, 'source_item_id'),
+      target_item_id: text(entry, 'target_item_id'),
+      relation_type: text(entry, 'relation_type'),
+      role_label: nullable(entry, 'role_label'),
+      phase_or_scope: nullable(entry, 'phase_or_scope'),
+      status: text(entry, 'status'),
+    };
+  });
 }
 
 function sanitizeReferences(raw: unknown): RekeyReferences {
@@ -1079,6 +1201,7 @@ export async function planPair(
   );
   // A merge that already finished (old rows archived, nothing left to move) only refreshes.
   const pendingMerge = archiveMaster || archiveItem || listings > 0 || alerts > 0;
+  let relationPlan: ItemRelationPlan | null = null;
   if (pendingMerge) {
     if (archiveItem) {
       const siblings = requireSafeCount(
@@ -1155,10 +1278,44 @@ export async function planPair(
       }
       placeDetailsBlock = 0;
     }
+    // DOS/Rate#3460: item_relations move to the survivor instead of blocking the merge.
+    if (refs.itemRelations > 0 && oldItem) {
+      relationPlan = planItemRelationMoves(
+        oldItem.id,
+        survivor.id,
+        sanitizeRelations(
+          await callStoreMethod<Promise<unknown>>(store, 'listItemRelations', oldItem.id),
+          'listItemRelations'
+        ),
+        sanitizeRelations(
+          await callStoreMethod<Promise<unknown>>(store, 'listItemRelations', survivor.id),
+          'listItemRelations'
+        )
+      );
+    }
+    // The category trigger on item_relations judges the moved row against the survivor's category:
+    // a different category could reject a move in the middle of the apply, so block it here.
+    if (relationPlan && relationPlan.move.length > 0 && oldItem) {
+      const [fromCategory, toCategory] = [
+        await callStoreMethod<Promise<unknown>>(store, 'findItemCategory', oldItem.id),
+        await callStoreMethod<Promise<unknown>>(store, 'findItemCategory', survivor.id),
+      ];
+      if (fromCategory !== toCategory) {
+        return blocked(
+          safePair!,
+          `${relationPlan.move.length} item_relations would move to an Item of another category (the category trigger may reject them): not planned`
+        );
+      }
+    }
+    if (relationPlan && relationPlan.lost.length > 0) {
+      return blocked(
+        safePair!,
+        `${relationPlan.lost.length} published item_relations would be archived as a duplicate of a non-published one on the surviving Item (ids ${relationPlan.lost.map(r => r.id).join(', ')}): publish or remove the survivor's copy first`
+      );
+    }
     const stuck = [
       placeDetailsBlock > 0 ? `${placeDetailsBlock} place_details` : '',
       refs.itemReviews > 0 ? `${refs.itemReviews} Item-direct review(s)` : '',
-      refs.itemRelations > 0 ? `${refs.itemRelations} item_relations` : '',
     ].filter(Boolean);
     if (stuck.length > 0) {
       return blocked(safePair!, `rows that a merge does not move: ${stuck.join(', ')}`);
@@ -1206,6 +1363,23 @@ export async function planPair(
       rows: alerts,
       fromMasterId: old.id,
       toMasterId: newMaster.id,
+    });
+  }
+  if (relationPlan && oldItem && relationPlan.move.length > 0) {
+    steps.push({
+      kind: 'move_item_relations',
+      rows: relationPlan.move.length,
+      fromItemId: oldItem.id,
+      toItemId: survivor.id,
+      relationIds: relationPlan.move.map(r => r.id),
+    });
+  }
+  if (relationPlan && oldItem && relationPlan.drop.length > 0) {
+    steps.push({
+      kind: 'drop_item_relations',
+      rows: relationPlan.drop.length,
+      itemId: oldItem.id,
+      relationIds: relationPlan.drop.map(r => r.id),
     });
   }
   if (archiveMaster) {
@@ -1401,6 +1575,32 @@ export function formatRekeyPlan(plan: RekeyPlan): string {
           );
           break;
         }
+        case 'move_item_relations': {
+          const rows = ownProp(step, 'rows');
+          const n =
+            typeof rows === 'number' && Number.isSafeInteger(rows) && rows >= 0
+              ? Object.is(rows, -0)
+                ? 0
+                : rows
+              : 0;
+          lines.push(
+            `  item_relations: ${n} relation(s) re-pointed from Item ${cleanText(ownProp(step, 'fromItemId'))} to Item ${cleanText(ownProp(step, 'toItemId'))}`
+          );
+          break;
+        }
+        case 'drop_item_relations': {
+          const rows = ownProp(step, 'rows');
+          const n =
+            typeof rows === 'number' && Number.isSafeInteger(rows) && rows >= 0
+              ? Object.is(rows, -0)
+                ? 0
+                : rows
+              : 0;
+          lines.push(
+            `  item_relations: ${n} relation(s) of Item ${cleanText(ownProp(step, 'itemId'))} archived (would become a self-relation or a duplicate)`
+          );
+          break;
+        }
         case 'archive_master':
           lines.push(
             `  master_products(${cleanText(ownProp(step, 'masterId'))}) ${cleanText(ownProp(step, 'modelKey'))}: status -> archived`
@@ -1443,6 +1643,17 @@ export interface SnapshotAlert {
   readonly master_product_id: string;
 }
 
+/** An `item_relations` row as it is before a merge moves or archives it (DOS/Rate#3460). */
+export interface SnapshotRelation {
+  readonly id: string;
+  readonly source_item_id: string;
+  readonly target_item_id: string;
+  readonly relation_type: string;
+  readonly role_label: string | null;
+  readonly phase_or_scope: string | null;
+  readonly status: string;
+}
+
 export interface SnapshotMaster {
   readonly id: string;
   readonly model_key: string;
@@ -1472,6 +1683,11 @@ export interface RekeyPairSnapshot {
   readonly listings: readonly SnapshotListing[];
   /** Alerts a `move_alerts` step moves, as they are before the move. */
   readonly alerts: readonly SnapshotAlert[];
+  /**
+   * Every relation of the old Item as it is before the run, when the pair moves or archives
+   * relations (absent in snapshots taken before DOS/Rate#3460).
+   */
+  readonly relations?: readonly SnapshotRelation[];
   readonly steps: readonly RekeyStep[];
 }
 
@@ -1533,6 +1749,7 @@ export async function buildRekeySnapshot(
     }
     let listings: SnapshotListing[] = [];
     let alerts: SnapshotAlert[] = [];
+    let relations: SnapshotRelation[] = [];
     for (const step of pairPlan.steps) {
       if ('itemId' in step) itemIds.add(step.itemId);
       if (step.kind === 'move_listings') {
@@ -1541,6 +1758,18 @@ export async function buildRekeySnapshot(
         if (listings.length !== step.rows) {
           throw new Error(
             `snapshot: ${listings.length} listing(s) on ${pairPlan.pair.oldKey}, the plan moves ${step.rows}: the rows changed after the plan; re-run to re-plan`
+          );
+        }
+      } else if (step.kind === 'move_item_relations' || step.kind === 'drop_item_relations') {
+        const itemId = step.kind === 'move_item_relations' ? step.fromItemId : step.itemId;
+        itemIds.add(itemId);
+        if (step.kind === 'move_item_relations') itemIds.add(step.toItemId);
+        relations = await store.listItemRelations(itemId);
+        const known = new Set(relations.map(r => r.id));
+        const missing = step.relationIds.filter(id => !known.has(id));
+        if (missing.length > 0) {
+          throw new Error(
+            `snapshot: ${missing.length} item_relations row(s) of ${pairPlan.pair.oldKey} named by the plan are gone: the rows changed after the plan; re-run to re-plan`
           );
         }
       } else if (step.kind === 'move_alerts') {
@@ -1565,6 +1794,7 @@ export async function buildRekeySnapshot(
       items: [...items.values()],
       listings,
       alerts,
+      ...(relations.length > 0 ? { relations } : {}),
       steps: pairPlan.steps,
     });
   }
@@ -1607,6 +1837,7 @@ export type RevertStep =
   | { readonly kind: 'revert_master'; readonly rows: 1; readonly text: string }
   | { readonly kind: 'revert_listings'; readonly rows: number; readonly text: string }
   | { readonly kind: 'revert_alerts'; readonly rows: number; readonly text: string }
+  | { readonly kind: 'revert_item_relations'; readonly rows: number; readonly text: string }
   | { readonly kind: 'refresh_stats'; readonly rows: 0; readonly text: string };
 
 export interface RevertPairPlan {
@@ -1656,6 +1887,13 @@ const STEP_FIELDS: Record<RekeyStep['kind'], Record<string, FieldKind>> = {
     toItemId: 'string',
   },
   move_alerts: { rows: 'number', fromMasterId: 'string', toMasterId: 'string' },
+  move_item_relations: {
+    rows: 'number',
+    fromItemId: 'string',
+    toItemId: 'string',
+    relationIds: 'strings',
+  },
+  drop_item_relations: { rows: 'number', itemId: 'string', relationIds: 'strings' },
   archive_master: { masterId: 'string', modelKey: 'string', intoKey: 'string' },
   archive_item: { itemId: 'string', itemKey: 'string' },
   refresh_stats: { masterId: 'string', itemId: 'string' },
@@ -1727,6 +1965,7 @@ export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
     const items = p ? readOwnPropStrict(p, 'items') : undefined;
     const listings = p ? readOwnPropStrict(p, 'listings') : undefined;
     const alerts = p ? readOwnPropStrict(p, 'alerts') : undefined;
+    const relations = p ? readOwnPropStrict(p, 'relations') : undefined;
     const steps = p ? readOwnPropStrict(p, 'steps') : undefined;
     if (
       !p ||
@@ -1740,6 +1979,7 @@ export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
       !safeIsArray(items) ||
       !safeIsArray(listings) ||
       !safeIsArray(alerts) ||
+      (relations !== undefined && !safeIsArray(relations)) ||
       !safeIsArray(steps)
     ) {
       throw new Error(`re-key snapshot: ${at} is malformed`);
@@ -1784,6 +2024,19 @@ export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
         !hasLoneSurrogate(mpId)
       );
     });
+    if (relations !== undefined) {
+      expectEntries(
+        `${at}.relations`,
+        relations,
+        r =>
+          ['id', 'source_item_id', 'target_item_id', 'relation_type', 'status'].every(k => {
+            const v = readOwnPropStrict(r, k);
+            return typeof v === 'string' && v.length > 0 && !hasLoneSurrogate(v);
+          }) &&
+          nullableString(readOwnPropStrict(r, 'role_label')) &&
+          nullableString(readOwnPropStrict(r, 'phase_or_scope'))
+      );
+    }
     denseArrayElements<unknown>(steps, MAX_DENSE_ARRAY_ITEMS).forEach((step, stepIndex) => {
       const record = asRecord(step);
       const kind = record ? readOwnPropStrict(record, 'kind') : undefined;
@@ -1843,6 +2096,44 @@ export function buildRevertPlan(snapshot: RekeySnapshot): RevertPlan {
             kind: 'revert_master',
             rows: 1,
             text: `master_products(${step.masterId}) ${step.modelKey}: status archived -> ${before?.status ?? '(not in snapshot)'}; metadata.rekeyed_into ${before?.rekeyed_into === null || before === undefined ? 'removed' : `-> ${before.rekeyed_into}`}`,
+          });
+          break;
+        }
+        case 'move_item_relations': {
+          const ids = new Set(step.relationIds);
+          const before = (pair.relations ?? [])
+            .filter(r => ids.has(r.id))
+            .map(r => ({
+              id: r.id,
+              source_item_id: r.source_item_id,
+              target_item_id: r.target_item_id,
+            }));
+          if (before.length !== ids.size) {
+            throw new Error(
+              `revert: the snapshot lacks ${ids.size - before.length} of the item_relations rows its steps name`
+            );
+          }
+          steps.push({
+            kind: 'revert_item_relations',
+            rows: step.relationIds.length,
+            text: `item_relations: ${step.relationIds.length} relation(s) back to their snapshot source/target (Item ${step.toItemId} -> ${step.fromItemId}): ${JSON.stringify(before)}`,
+          });
+          break;
+        }
+        case 'drop_item_relations': {
+          const ids = new Set(step.relationIds);
+          const before = (pair.relations ?? [])
+            .filter(r => ids.has(r.id))
+            .map(r => ({ id: r.id, status: r.status }));
+          if (before.length !== ids.size) {
+            throw new Error(
+              `revert: the snapshot lacks ${ids.size - before.length} of the item_relations rows its steps name`
+            );
+          }
+          steps.push({
+            kind: 'revert_item_relations',
+            rows: step.relationIds.length,
+            text: `item_relations: ${step.relationIds.length} relation(s) status archived -> their snapshot status: ${JSON.stringify(before)}`,
           });
           break;
         }
@@ -1989,6 +2280,20 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
     }
     case 'move_alerts': {
       const changed = await store.moveAlerts(step.fromMasterId, step.toMasterId);
+      checkRows(step, changed);
+      return changed;
+    }
+    case 'move_item_relations': {
+      const changed = await store.moveItemRelations(
+        step.fromItemId,
+        step.toItemId,
+        step.relationIds
+      );
+      checkRows(step, changed);
+      return changed;
+    }
+    case 'drop_item_relations': {
+      const changed = await store.archiveItemRelations(step.itemId, step.relationIds);
       checkRows(step, changed);
       return changed;
     }
@@ -2247,6 +2552,18 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     async findItemBySlug(slug) {
       return normalizeItem(await one<ItemRow>('items', ITEM_COLUMNS, 'slug', slug));
     },
+    async findItemCategory(itemId) {
+      const { data, error } = await supabase
+        .from('items')
+        .select('category_id')
+        .eq('id', itemId)
+        .limit(1);
+      if (error) throw new Error(`read items.category_id: ${describeDbError(error)}`);
+      const row = Array.isArray(data)
+        ? (data[0] as { category_id?: unknown } | undefined)
+        : undefined;
+      return typeof row?.category_id === 'string' ? row.category_id : null;
+    },
     async findItemsWithPreviousSlug(slug) {
       const { data, error } = await supabase
         .from('items')
@@ -2335,6 +2652,70 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         );
       }
       return { placeDetails, itemReviews, itemRelations, productPoints, reviewPoints };
+    },
+    async listItemRelations(itemId) {
+      const out: SnapshotRelation[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from('item_relations')
+          .select(
+            'id, source_item_id, target_item_id, relation_type, role_label, phase_or_scope, status'
+          )
+          .or(`source_item_id.eq.${itemId},target_item_id.eq.${itemId}`)
+          .order('id')
+          .range(from, from + 999);
+        if (error) throw new Error(`read item_relations: ${describeDbError(error)}`);
+        const rows = (data ?? []) as unknown as SnapshotRelation[];
+        for (const row of rows) out.push({ ...row });
+        if (rows.length < 1000) return out;
+      }
+    },
+    async moveItemRelations(fromItemId, toItemId, relationIds) {
+      let changed = 0;
+      for (const id of relationIds) {
+        const { data: found, error: readError } = await supabase
+          .from('item_relations')
+          .select('id, source_item_id, target_item_id')
+          .eq('id', id)
+          .limit(2);
+        if (readError) throw new Error(`read item_relations: ${describeDbError(readError)}`);
+        const rows = (found ?? []) as unknown as {
+          id: string;
+          source_item_id: string;
+          target_item_id: string;
+        }[];
+        if (rows.length !== 1) continue;
+        const row = rows[0]!;
+        const source = row.source_item_id === fromItemId ? toItemId : row.source_item_id;
+        const target = row.target_item_id === fromItemId ? toItemId : row.target_item_id;
+        if (source === row.source_item_id && target === row.target_item_id) continue;
+        // Guarded by the endpoints read just now: a row another writer changed meanwhile is not touched.
+        const { data, error } = await supabase
+          .from('item_relations')
+          .update({ source_item_id: source, target_item_id: target })
+          .eq('id', id)
+          .eq('source_item_id', row.source_item_id)
+          .eq('target_item_id', row.target_item_id)
+          .select('id');
+        if (error) throw new Error(`move item_relations: ${describeDbError(error)}`);
+        changed += Array.isArray(data) ? data.length : 0;
+      }
+      return changed;
+    },
+    async archiveItemRelations(itemId, relationIds) {
+      let changed = 0;
+      for (let i = 0; i < relationIds.length; i += 100) {
+        const { data, error } = await supabase
+          .from('item_relations')
+          .update({ status: 'archived' })
+          .in('id', relationIds.slice(i, i + 100))
+          .or(`source_item_id.eq.${itemId},target_item_id.eq.${itemId}`)
+          .neq('status', 'archived')
+          .select('id');
+        if (error) throw new Error(`archive item_relations: ${describeDbError(error)}`);
+        changed += Array.isArray(data) ? data.length : 0;
+      }
+      return changed;
     },
     updateItem: (id, patch, expectedKey, guard) =>
       patchRow('items', id, patch, 'item_key', expectedKey, guard),

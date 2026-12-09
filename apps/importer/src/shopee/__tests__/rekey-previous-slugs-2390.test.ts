@@ -17,6 +17,7 @@ import {
   formatRevertPlan,
   parseRekeyArgs,
   parseRekeySnapshot,
+  planItemRelationMoves,
   planRekey,
   runRekey as runRekeyWithDeps,
   slugStemFromKey,
@@ -28,6 +29,7 @@ import {
   type RekeySnapshot,
   type RekeyStore,
   type RekeyReferences,
+  type SnapshotRelation,
   type SnapshotWriter,
 } from '../jobs/rekey-previous-slugs.js';
 
@@ -47,6 +49,7 @@ interface Listing {
   item_id: string | null;
   variant_source: 'auto' | 'manual';
 }
+type MutableRelation = { -readonly [K in keyof SnapshotRelation]: SnapshotRelation[K] };
 interface Alert {
   id: string;
   master_product_id: string;
@@ -59,6 +62,10 @@ class FakeDb {
   items: ItemRow[] = [];
   listings: Listing[] = [];
   alerts: Alert[] = [];
+  /** rate.item_relations (DOS/Rate#3460), with the table's CHECK and UNIQUE NULLS NOT DISTINCT. */
+  relations: MutableRelation[] = [];
+  /** items.category_id by Item id (default one shared category). */
+  categories = new Map<string, string>();
   writes: string[] = [];
   refreshed: Array<[string, string]> = [];
   failAfterWrites: number | null = null;
@@ -66,6 +73,49 @@ class FakeDb {
   masterRefs = new Map<string, Partial<RekeyReferences>>();
   itemRefs = new Map<string, Partial<RekeyReferences>>();
   private n = 0;
+
+  /** A relation between two Items (ids as `item.id`). */
+  addRelation(
+    source: string,
+    target: string,
+    opts: {
+      type?: string;
+      role?: string | null;
+      phase?: string | null;
+      status?: string;
+    } = {}
+  ): MutableRelation {
+    const relation: MutableRelation = {
+      id: `rel-${++this.n}`,
+      source_item_id: source,
+      target_item_id: target,
+      relation_type: opts.type ?? 'operator',
+      role_label: opts.role ?? null,
+      phase_or_scope: opts.phase ?? null,
+      status: opts.status ?? 'published',
+    };
+    this.relations.push(relation);
+    return relation;
+  }
+
+  private checkRelation(rel: SnapshotRelation, others: readonly SnapshotRelation[]) {
+    if (rel.source_item_id === rel.target_item_id) {
+      throw new Error('violates check constraint chk_item_relations_no_self');
+    }
+    const key = (r: SnapshotRelation) =>
+      JSON.stringify([
+        r.source_item_id,
+        r.target_item_id,
+        r.relation_type,
+        r.role_label,
+        r.phase_or_scope,
+      ]);
+    if (others.some(o => o.id !== rel.id && key(o) === key(rel))) {
+      throw new Error(
+        'duplicate key value violates unique constraint uq_item_relations_pair_role_scope'
+      );
+    }
+  }
 
   /** A further master (variant) on an existing master's Item. */
   addSibling(of: MasterRow, modelKey: string): MasterRow {
@@ -197,15 +247,60 @@ class FakeDb {
       },
       countMastersOfItem: async (itemId, except) =>
         this.masters.filter(m => m.item_id === itemId && m.id !== except).length,
-      countReferences: async (masterId, itemId) => ({
-        placeDetails: 0,
-        itemReviews: 0,
-        itemRelations: 0,
-        productPoints: 0,
-        reviewPoints: 0,
-        ...this.masterRefs.get(masterId),
-        ...(itemId ? this.itemRefs.get(itemId) : undefined),
-      }),
+      countReferences: async (masterId, itemId) => {
+        const refs: RekeyReferences = {
+          placeDetails: 0,
+          itemReviews: 0,
+          itemRelations: 0,
+          productPoints: 0,
+          reviewPoints: 0,
+          ...this.masterRefs.get(masterId),
+          ...(itemId ? this.itemRefs.get(itemId) : undefined),
+        };
+        const live = itemId
+          ? this.relations.filter(r => r.source_item_id === itemId || r.target_item_id === itemId)
+              .length
+          : 0;
+        return live > 0 ? { ...refs, itemRelations: live } : refs;
+      },
+      findItemCategory: async itemId => this.categories.get(itemId) ?? 'cat-a',
+      listItemRelations: async itemId =>
+        this.relations
+          .filter(r => r.source_item_id === itemId || r.target_item_id === itemId)
+          .map(r => ({ ...r })),
+      moveItemRelations: async (from, to, ids) => {
+        let changed = 0;
+        for (const id of ids) {
+          const rel = this.relations.find(r => r.id === id);
+          if (!rel || (rel.source_item_id !== from && rel.target_item_id !== from)) continue;
+          const next = {
+            ...rel,
+            source_item_id: rel.source_item_id === from ? to : rel.source_item_id,
+            target_item_id: rel.target_item_id === from ? to : rel.target_item_id,
+          };
+          this.checkRelation(next, this.relations);
+          this.guard(`relation:${id}`);
+          Object.assign(rel, next);
+          changed += 1;
+        }
+        return changed;
+      },
+      archiveItemRelations: async (itemId, ids) => {
+        let changed = 0;
+        for (const id of ids) {
+          const rel = this.relations.find(
+            r =>
+              r.id === id &&
+              r.status !== 'archived' &&
+              (r.source_item_id === itemId || r.target_item_id === itemId)
+          );
+          if (!rel) continue;
+          this.guard(`relation:${id}`);
+          rel.status = 'archived';
+          changed += 1;
+        }
+        return changed;
+      },
       updateItem: async (id, p, expectedKey, guard) => {
         const row = this.items.find(i => i.id === id && i.item_key === expectedKey);
         if (!row) return 0;
@@ -752,7 +847,6 @@ test('P2-9: rows a merge does not move block it', async () => {
   const cases: Array<[string, Partial<RekeyReferences>, RegExp]> = [
     ['place_details', { placeDetails: 2 }, /2 place_details/],
     ['item reviews', { itemReviews: 3 }, /3 Item-direct review\(s\)/],
-    ['item_relations', { itemRelations: 1 }, /1 item_relations/],
   ];
   for (const [label, refs, pattern] of cases) {
     const db = new FakeDb();
@@ -1511,4 +1605,288 @@ test('#3026: a target Item that already exists blocks the rename and nothing is 
   );
   assert.equal(JSON.stringify([db.masters, db.items, db.listings]), before);
   assert.deepEqual(db.writes, []);
+});
+
+/* ------------------------------------------------------------------------------------------ */
+/* DOS/Rate#3460: a merge moves the item_relations of the old Item to the survivor            */
+/* ------------------------------------------------------------------------------------------ */
+
+function relationFixture() {
+  const db = new FakeDb();
+  const survivorMaster = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const oldMaster = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const survivorItem = survivorMaster.item_id!;
+  const oldItem = oldMaster.item_id!;
+  const other = db.addMaster('lg:chain:unknown').item_id!;
+  const another = db.addMaster('lg:another:unknown').item_id!;
+  return { db, survivorItem, oldItem, other, another };
+}
+
+test('#3460 a relation of the old Item moves to the survivor, as source or as target', async () => {
+  const { db, survivorItem, oldItem, other, another } = relationFixture();
+  const asSource = db.addRelation(oldItem, other);
+  const asTarget = db.addRelation(another, oldItem, { type: 'brand', role: 'chain' });
+  const plan = await planRekey(db.store(), LG_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
+  const kinds = plan.pairs[0]!.steps.map(s => s.kind);
+  assert.ok(kinds.includes('move_item_relations'));
+  assert.ok(!kinds.includes('drop_item_relations'));
+  // The dry run prints the extra row writes.
+  assert.match(
+    formatRekeyPlan(plan),
+    /item_relations: 2 relation\(s\) re-pointed from Item .* to Item /
+  );
+  const result = await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(result.written, plan.rows);
+  assert.equal(db.relations.find(r => r.id === asSource.id)!.source_item_id, survivorItem);
+  assert.equal(db.relations.find(r => r.id === asSource.id)!.target_item_id, other);
+  assert.equal(db.relations.find(r => r.id === asTarget.id)!.target_item_id, survivorItem);
+  assert.equal(db.relations.find(r => r.id === asTarget.id)!.source_item_id, another);
+  // Nothing stays on the old Item, and the old Item is archived after the relations moved.
+  assert.equal(
+    db.relations.filter(r => r.source_item_id === oldItem || r.target_item_id === oldItem).length,
+    0
+  );
+  assert.equal(db.item('lg:as60ghwg0abae').status, 'archived');
+  const order = db.writes;
+  assert.ok(
+    order.findIndex(w => w.startsWith('relation:')) <
+      order.findIndex(w => w === `items:${oldItem}`),
+    'relations move before the old Item is archived'
+  );
+});
+
+test('#3460 a relation between the old Item and the survivor would be a self-relation: it is dropped', async () => {
+  const { db, survivorItem, oldItem } = relationFixture();
+  const between = db.addRelation(oldItem, survivorItem);
+  const plan = await planRekey(db.store(), LG_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
+  const kinds = plan.pairs[0]!.steps.map(s => s.kind);
+  assert.ok(kinds.includes('drop_item_relations'));
+  assert.ok(!kinds.includes('move_item_relations'));
+  await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  // Dropped = archived where it is, never deleted, never turned into survivor -> survivor.
+  const row = db.relations.find(r => r.id === between.id)!;
+  assert.equal(row.status, 'archived');
+  assert.equal(row.source_item_id, oldItem);
+  assert.equal(row.target_item_id, survivorItem);
+  assert.equal(db.relations.length, 1);
+});
+
+test('#3460 a relation the survivor already has is dropped, a different one moves', async () => {
+  const { db, survivorItem, oldItem, other } = relationFixture();
+  db.addRelation(survivorItem, other, { type: 'operator' });
+  const dup = db.addRelation(oldItem, other, { type: 'operator' });
+  const differentRole = db.addRelation(oldItem, other, { type: 'operator', role: 'franchise' });
+  const plan = await planRekey(db.store(), LG_PAIR);
+  const steps = plan.pairs[0]!.steps;
+  const move = steps.find(s => s.kind === 'move_item_relations');
+  const drop = steps.find(s => s.kind === 'drop_item_relations');
+  assert.deepEqual(move && 'relationIds' in move ? move.relationIds : null, [differentRole.id]);
+  assert.deepEqual(drop && 'relationIds' in drop ? drop.relationIds : null, [dup.id]);
+  await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(db.relations.find(r => r.id === dup.id)!.status, 'archived');
+  assert.equal(db.relations.find(r => r.id === differentRole.id)!.source_item_id, survivorItem);
+  // The unique key was never violated: the fake enforces it on every move.
+  assert.equal(db.relations.length, 3);
+});
+
+test('#3460 planItemRelationMoves: NULL labels count as equal, an archived duplicate needs no write', () => {
+  const rel = (id: string, source: string, target: string, over: Partial<SnapshotRelation> = {}) =>
+    ({
+      id,
+      source_item_id: source,
+      target_item_id: target,
+      relation_type: 't',
+      role_label: null,
+      phase_or_scope: null,
+      status: 'published',
+      ...over,
+    }) satisfies SnapshotRelation;
+  const plan = planItemRelationMoves(
+    'old',
+    'new',
+    [
+      rel('c', 'old', 'x'),
+      rel('a', 'old', 'x', { role_label: 'r' }),
+      rel('b', 'old', 'y', { status: 'archived' }),
+      rel('d', 'y', 'old'),
+    ],
+    [rel('s1', 'new', 'x'), rel('s2', 'new', 'y')]
+  );
+  // c duplicates s1 (NULL = NULL); b is a duplicate of s2 but already archived; a and d move.
+  assert.deepEqual(
+    plan.move.map(r => r.id),
+    ['a', 'd']
+  );
+  assert.deepEqual(
+    plan.drop.map(r => r.id),
+    ['c']
+  );
+});
+
+test('#3460 the snapshot holds the relations and --revert restores every one of them', async () => {
+  const { db, survivorItem, oldItem, other } = relationFixture();
+  const moved = db.addRelation(oldItem, other);
+  const dropped = db.addRelation(oldItem, survivorItem, { status: 'published' });
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const snapshot = await buildRekeySnapshot(store, plan, new Date('2026-12-09T10:00:00.000Z'));
+  const pair = snapshot.pairs[0]!;
+  assert.deepEqual(
+    (pair.relations ?? []).map(r => [r.id, r.source_item_id, r.target_item_id, r.status]).sort(),
+    [
+      [dropped.id, oldItem, survivorItem, 'published'],
+      [moved.id, oldItem, other, 'published'],
+    ].sort()
+  );
+  assert.ok(pair.items.some(i => i.id === oldItem) && pair.items.some(i => i.id === survivorItem));
+  // The file round trip keeps them, and the revert plan names each id with its old values.
+  const parsed = parseRekeySnapshot(JSON.parse(JSON.stringify(snapshot)));
+  const revert = buildRevertPlan(parsed);
+  const text = formatRevertPlan(revert, parsed);
+  assert.match(
+    text,
+    new RegExp(
+      `item_relations: 1 relation\\(s\\) back to their snapshot source/target.*${moved.id}`
+    )
+  );
+  assert.match(
+    text,
+    new RegExp(
+      `item_relations: 1 relation\\(s\\) status archived -> their snapshot status.*${dropped.id}.*published`
+    )
+  );
+  const relationRows = revert.pairs[0]!.steps.filter(
+    s => s.kind === 'revert_item_relations'
+  ).reduce((n, s) => n + s.rows, 0);
+  assert.equal(relationRows, 2);
+  // A snapshot taken before #3460 has no `relations` and still parses.
+  const legacy = JSON.parse(JSON.stringify(snapshot)) as { pairs: Array<Record<string, unknown>> };
+  delete legacy.pairs[0]!.relations;
+  assert.doesNotThrow(() => parseRekeySnapshot(legacy));
+  // A malformed relation entry is refused.
+  const broken = JSON.parse(JSON.stringify(snapshot)) as { pairs: Array<Record<string, unknown>> };
+  broken.pairs[0]!.relations = [{ id: 'x' }];
+  assert.throws(() => parseRekeySnapshot(broken), /relations\[0\] is malformed/);
+});
+
+test('#3460 a relation that vanished after the plan fails the snapshot, and a re-run re-plans', async () => {
+  const { db, oldItem, other } = relationFixture();
+  db.addRelation(oldItem, other);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  db.relations = [];
+  await assert.rejects(buildRekeySnapshot(store, plan), /item_relations row\(s\) of .* are gone/);
+  // A run plans again from the current rows: the plan differs, so --expect stops it.
+  await assert.rejects(
+    runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /--expect \d+ does not match the plan/
+  );
+  assert.deepEqual(db.writes, []);
+});
+
+test('#3460 a relation re-pointed by another writer after the plan is not clobbered', async () => {
+  const { db, oldItem, other, another } = relationFixture();
+  const rel = db.addRelation(oldItem, other);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  // Another writer moves the relation off the old Item between the plan and the write.
+  const racing: RekeyStore = {
+    ...store,
+    moveItemRelations: async (...args) => {
+      rel.source_item_id = another;
+      return store.moveItemRelations(...args);
+    },
+  };
+  await assert.rejects(
+    runRekey(racing, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /move_item_relations changed 0 row\(s\), not 1/
+  );
+});
+
+test('#3460 a second run after the apply plans no relation step', async () => {
+  const { db, oldItem, other, survivorItem } = relationFixture();
+  db.addRelation(oldItem, other);
+  db.addRelation(oldItem, survivorItem);
+  const first = await planRekey(db.store(), LG_PAIR);
+  await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: first.rows });
+  const again = await planRekey(db.store(), LG_PAIR);
+  assert.ok(
+    !again.pairs[0]!.steps.some(
+      s => s.kind === 'move_item_relations' || s.kind === 'drop_item_relations'
+    )
+  );
+  assert.equal(again.pairs[0]!.status, 'noop');
+});
+
+test('#3460 place_details and Item-direct reviews still block, relations no longer do', async () => {
+  const { db, oldItem, other } = relationFixture();
+  db.addRelation(oldItem, other);
+  db.itemRefs.set(oldItem, { itemReviews: 2 });
+  assert.match(await blockedReason(db), /2 Item-direct review\(s\)/);
+  assert.doesNotMatch(await blockedReason(db), /item_relations/);
+});
+
+test('#3460 a published relation whose survivor twin is not published blocks the merge', async () => {
+  const { db, survivorItem, oldItem, other } = relationFixture();
+  db.addRelation(survivorItem, other, { status: 'archived' });
+  db.addRelation(oldItem, other);
+  assert.match(
+    await blockedReason(db),
+    /1 published item_relations would be archived as a duplicate/
+  );
+  // An archived twin of an archived relation needs nothing: no block, no write.
+  const quiet = relationFixture();
+  quiet.db.addRelation(quiet.survivorItem, quiet.other, { status: 'archived' });
+  quiet.db.addRelation(quiet.oldItem, quiet.other, { status: 'archived' });
+  assert.equal((await planRekey(quiet.db.store(), LG_PAIR)).pairs[0]!.status, 'merge');
+});
+
+test('#3460 a drop does not archive a relation another writer moved off the old Item', async () => {
+  const { db, oldItem, survivorItem, other, another } = relationFixture();
+  const rel = db.addRelation(oldItem, survivorItem);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const racing: RekeyStore = {
+    ...store,
+    archiveItemRelations: async (...args) => {
+      rel.source_item_id = another;
+      rel.target_item_id = other;
+      return store.archiveItemRelations(...args);
+    },
+  };
+  await assert.rejects(
+    runRekey(racing, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /drop_item_relations changed 0 row\(s\), not 1/
+  );
+  assert.equal(rel.status, 'published');
+});
+
+test('#3460 a snapshot that lacks a relation its steps name cannot produce a revert plan', async () => {
+  const { db, oldItem, other } = relationFixture();
+  db.addRelation(oldItem, other);
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const snapshot = JSON.parse(JSON.stringify(await buildRekeySnapshot(store, plan)));
+  snapshot.pairs[0].relations = [];
+  assert.throws(
+    () => buildRevertPlan(parseRekeySnapshot(snapshot)),
+    /lacks 1 of the item_relations/
+  );
+});
+
+test('#3460 relations that would move to an Item of another category block the pair', async () => {
+  const { db, oldItem, other } = relationFixture();
+  db.addRelation(oldItem, other);
+  db.categories.set(oldItem, 'cat-other');
+  assert.match(
+    await blockedReason(db),
+    /1 item_relations would move to an Item of another category/
+  );
+  // Only relations that move matter: a drop-only pair across categories still plans.
+  const dropOnly = relationFixture();
+  dropOnly.db.categories.set(dropOnly.oldItem, 'cat-other');
+  dropOnly.db.addRelation(dropOnly.oldItem, dropOnly.survivorItem);
+  assert.equal((await planRekey(dropOnly.db.store(), LG_PAIR)).pairs[0]!.status, 'merge');
 });
