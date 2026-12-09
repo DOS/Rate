@@ -144,6 +144,22 @@ export function namesCeramicCase(text: string): boolean {
   return ceramicCase(foldLookalikes(String(text ?? '')).normalize('NFC'));
 }
 
+// A titanium CASE phrase in Vietnamese ("viền Titan", "vỏ titanium", "khung titan"). Beside a GPS
+// word a bare "Titan" is often a band ("dây Milan Titan"), and a trailing "Titanium Case" is a
+// size or option list ("45mm Sport Band, 46mm Titanium Case"), so only a case word before the
+// material counts there (DOS/Rate#3490).
+const TITANIUM_CASE_RE =
+  /(?<![\p{L}\d])(?:viền|vien|vỏ|vo|khung)\s{0,2}(?:titan|titanium)(?![\p{L}\d])/iu;
+
+/**
+ * True for a titanium case beside "GPS + Cellular": a cellular word, a titanium case phrase and no
+ * aluminium word. The material word wins over the GPS word (DOS/Rate#3490).
+ */
+export function namesTitaniumCaseBesideGps(text: string): boolean {
+  const value = String(text ?? '');
+  return CELLULAR_RE.test(value) && TITANIUM_CASE_RE.test(value) && !ALUMINIUM_RE.test(value);
+}
+
 /** True when the text names a titanium case. */
 export function namesTitaniumCase(text: string): boolean {
   return TITANIUM_RE.test(String(text ?? ''));
@@ -179,15 +195,18 @@ export function readVariantAttributes(name: string): VariantAttributes {
     packs.add(Math.round(unit === 'kg' || unit === 'l' ? value * 1000 : value));
   }
   const stageMatch = STAGE_RE.exec(text);
-  // "GPS + Cellular" offers both options: it states no connectivity (DOS/Rate#1422).
+  // "GPS + Cellular" offers both radios: it states no connectivity (DOS/Rate#1422). A case that
+  // only comes with cellular (ceramic, titanium) is not a radio option: the material word wins
+  // over the GPS word (DOS/Rate#3490), and then the watch is cellular.
   const gps = GPS_RE.test(text);
-  const cellular = CELLULAR_RE.test(text) && !gps;
+  const cellularWord = CELLULAR_RE.test(text);
   const titanium = TITANIUM_RE.test(text);
   const ceramic = ceramicCase(text);
-  // Titanium counts beside cellular only; ceramic counts on its own (a titanium word rules it out).
+  const titaniumCase = gps ? namesTitaniumCaseBesideGps(text) : cellularWord && titanium;
   let material: VariantAttributes['material'] = null;
-  if (ceramic && !gps) material = 'ceramic';
-  else if (cellular && titanium) material = 'titanium';
+  if (ceramic) material = 'ceramic';
+  else if (titaniumCase) material = 'titanium';
+  const cellular = (cellularWord && !gps) || (gps && material !== null && cellularWord);
   return {
     packs,
     packCount: readPackCount(text),

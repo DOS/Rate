@@ -303,6 +303,12 @@ test('the cellular Apple Watch masters of #2535 are distinct from the GPS ones (
       'Apple Watch Series 12 42mm (5G) Viền Titan vàng Dây Thép MJGL4SA/A',
       'apple:watch-series-12-42mm-cellular-titanium',
     ],
+    // Titanium only comes with cellular: a titanium case beside "GPS + Cellular" is that watch
+    // (DOS/Rate#3490).
+    [
+      'Apple Watch Series 12 GPS + Cellular 42mm Viền Titan',
+      'apple:watch-series-12-42mm-cellular-titanium',
+    ],
   ] as const) {
     assert.equal(splitModelKey(normalize(title).model_key)?.itemKey, itemKey, title);
   }
@@ -310,7 +316,7 @@ test('the cellular Apple Watch masters of #2535 are distinct from the GPS ones (
   for (const title of [
     'Apple Watch Series 12 GPS 42mm viền nhôm',
     'Apple Watch Series 12 GPS + Cellular 42mm viền nhôm',
-    'Apple Watch Series 12 GPS + Cellular 42mm Viền Titan',
+    'Apple Watch Series 12 GPS + Cellular 42mm dây Milan Titan',
   ]) {
     assert.equal(
       splitModelKey(normalize(title).model_key)?.itemKey,
