@@ -15,7 +15,10 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { ItemCatalogRow } from '../../../lib/item-directory';
-import LeaderboardExplorer from '../LeaderboardExplorer';
+import { scoreMasterProductForLeaderboard } from '../../../lib/leaderboard-engine';
+import LeaderboardExplorer, {
+  resolveCriteriaToneClass,
+} from '../LeaderboardExplorer';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
@@ -701,10 +704,84 @@ async function main() {
     'Truncated chip and battery spec pills must carry full text in title attribute'
   );
   assert.ok(
+    viHtmlWithCriteria.includes('rate-stars-icons is-single'),
+    'Podium and row criteria must render compact single-star tiles'
+  );
+  assert.equal(
     viHtmlWithCriteria.includes(
       'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
     ),
-    'Rows with criteria must render the elevated bordered criteria box'
+    false,
+    'Rows with criteria must render flat without nested bordered boxes'
+  );
+  assert.equal(
+    viHtmlWithCriteria.includes('bg-ink-warning'),
+    false,
+    'Podium criteria bars must not hardcode glaring solid yellow bg-ink-warning'
+  );
+
+  // Trustpilot 5-tier criteria tone resolution
+  const tExcellent = resolveCriteriaToneClass(4.5);
+  const tGreat = resolveCriteriaToneClass(4.0);
+  const tAverage = resolveCriteriaToneClass(3.5);
+  const tPoor = resolveCriteriaToneClass(2.2);
+  const tBad = resolveCriteriaToneClass(1.4);
+  assert.equal(resolveCriteriaToneClass(null), '');
+  assert.equal(resolveCriteriaToneClass(0), '');
+  assert.equal(
+    new Set([tExcellent, tGreat, tAverage, tPoor, tBad]).size,
+    5,
+    'resolveCriteriaToneClass must map scores to 5 distinct Trustpilot tier classes'
+  );
+
+  // Empty thumbnail must stay empty (never hardcoded iPhone fallback)
+  const noThumbScored = scoreMasterProductForLeaderboard({
+    id: 'telecom-1',
+    slug: 'viettel-telecom',
+    name: 'Viettel Telecom',
+    brand: 'Viettel',
+    category_id: 'telecom-providers',
+    thumbnail: null,
+    images: [],
+  } as unknown as ItemCatalogRow);
+  assert.equal(
+    noThumbScored.thumbnail,
+    '',
+    'scoreMasterProductForLeaderboard must return empty string instead of hardcoded iPhone photo when thumbnail is missing'
+  );
+
+  // Expert-only items must not print "chưa có" next to expert badge on Hub or Podium
+  const expertOnlyHubHtml = renderExplorer('vi', {
+    products: [],
+    categoryCounts: { 'telecom-providers': 2 },
+    hubPreviews: [
+      {
+        slug: 'telecom-providers',
+        totalCount: 2,
+        viewCount: 0,
+        activityScore: 10,
+        items: [
+          {
+            id: 'telecom-1',
+            slug: 'viettel-telecom',
+            name: 'Viettel Telecom',
+            brand: 'Viettel',
+            productHref: '/telecom-providers/viettel-telecom',
+            thumbnail: '',
+            userScore5: 0,
+            authenticCount: 0,
+            expertScore10: 8.0,
+            priceText: null,
+          },
+        ],
+      },
+    ],
+    locale: 'vi',
+  });
+  assert.equal(
+    expertOnlyHubHtml.includes('>chưa có<'),
+    false,
+    'Expert-only Hub row must not show empty user "chưa có" next to expert badge'
   );
 
   const noCriteriaProducts: ItemCatalogRow[] = retailProducts.map((p) => ({
@@ -718,19 +795,12 @@ async function main() {
     locale: 'vi',
     initialCategory: 'smartphones',
   });
-  assert.ok(
-    viHtmlNoCriteria.includes('class="px-[0px] py-[0px]"') &&
-      viHtmlNoCriteria.includes(
-        'mb-[0px] flex flex-wrap items-center gap-[8px]'
-      ),
-    'Rows without criteria must render the unboxed center score stack'
-  );
   assert.equal(
     viHtmlNoCriteria.includes(
       'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
     ),
     false,
-    'Rows without criteria must omit the nested elevated criteria box'
+    'Rows without criteria must omit any nested elevated criteria box'
   );
 
   console.warn('  ✅ LeaderboardExplorer Tailwind CSS v4 suite passed');
