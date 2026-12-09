@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { contentLang } from '@/lib/content-lang';
 import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
 
 interface ApiListingItem {
@@ -113,7 +114,10 @@ export default function MerchantListingsOverflow({
                 key={item.id ?? `p-${page}-${idx}`}
                 className="flex items-center justify-between gap-[10px] rounded-[8px] border border-solid border-border-subtle bg-elevated px-[12px] py-[8px] text-[13px]"
               >
-                <span className="min-w-0 flex-1 truncate font-medium text-fg-primary">
+                <span
+                  className="min-w-0 flex-1 truncate font-medium text-fg-primary"
+                  lang={contentLang(item.title, locale)}
+                >
                   {item.title || '-'}
                 </span>
                 <strong className="rate-tabular shrink-0 whitespace-nowrap text-fg-primary">

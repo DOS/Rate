@@ -1160,7 +1160,12 @@ export default async function MerchantProfilePage({
                                     </strong>
                                     <ul>
                                       {pros.slice(0, 4).map((p, i) => (
-                                        <li key={i}>{p}</li>
+                                        <li
+                                          key={i}
+                                          lang={contentLang(p, locale)}
+                                        >
+                                          {p}
+                                        </li>
                                       ))}
                                     </ul>
                                   </div>
@@ -1172,7 +1177,12 @@ export default async function MerchantProfilePage({
                                     </strong>
                                     <ul>
                                       {cons.slice(0, 4).map((c, i) => (
-                                        <li key={i}>{c}</li>
+                                        <li
+                                          key={i}
+                                          lang={contentLang(c, locale)}
+                                        >
+                                          {c}
+                                        </li>
                                       ))}
                                     </ul>
                                   </div>
@@ -1182,7 +1192,10 @@ export default async function MerchantProfilePage({
 
                             {sellerReply && (
                               <div className={styles.bizReply}>
-                                <div className="mb-[4px] font-semibold text-ink-success">
+                                <div
+                                  className="mb-[4px] font-semibold text-ink-success"
+                                  lang={contentLang(merchant.name, locale)}
+                                >
                                   {t('sellerReplyTitle', {
                                     name: merchant.name,
                                   })}
@@ -2110,11 +2123,11 @@ export default async function MerchantProfilePage({
                               data-slot="link"
                               className="inline-flex min-h-[24px] max-w-full items-center truncate text-[13px] font-semibold text-fg-primary no-underline hover:underline"
                             >
-                              {deal.title}
+                              <ContentText text={deal.title} locale={locale} />
                             </IntentLink>
                           ) : (
                             <div className="truncate text-[13px] font-semibold text-fg-primary">
-                              {deal.title}
+                              <ContentText text={deal.title} locale={locale} />
                             </div>
                           )}
                           {deal.rating != null && (
