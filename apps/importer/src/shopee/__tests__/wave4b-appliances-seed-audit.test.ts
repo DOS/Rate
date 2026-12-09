@@ -91,13 +91,14 @@ const PURIFIER_KEYS = [
   'lg:as55ggsy0abae-be:unknown',
   'samsung:ax34r3020ww-sv:unknown',
   'xiaomi:bhr5274gl:unknown',
+  'cuckoo:cac-af1110fw-whckv:unknown',
 ];
 
 const ALL = SOURCED_SEEDS_WAVE4B;
 
 /** The manufacturers' own Vietnam sites; a retailer or marketplace page never qualifies. */
 const MANUFACTURER_URL =
-  /^https:\/\/(?:www\.samsung\.com\/vn\/|www\.lg\.com\/vn\/|www\.mi\.com\/vn\/|vn\.sharp\/|sunhouse\.com\.vn\/|shop\.nagakawa\.com\.vn\/|elmich\.vn\/|doux\.com\.vn\/|lenson\.vn\/|www\.toshiba-lifestyle\.com\/vn\/|(?:www\.)?casper-electric\.com\/|www\.electrolux\.vn\/|www\.philips\.com\.vn\/|www\.panasonic\.com\/vn\/|aquavietnam\.com\.vn\/)\S+$/;
+  /^https:\/\/(?:www\.samsung\.com\/vn\/|www\.lg\.com\/vn\/|www\.mi\.com\/vn\/|cdn\.tgdd\.vn\/Products\/PDF\/3\/307344\/HDSD\/|vn\.sharp\/|sunhouse\.com\.vn\/|shop\.nagakawa\.com\.vn\/|elmich\.vn\/|doux\.com\.vn\/|lenson\.vn\/|www\.toshiba-lifestyle\.com\/vn\/|(?:www\.)?casper-electric\.com\/|www\.electrolux\.vn\/|www\.philips\.com\.vn\/|www\.panasonic\.com\/vn\/|aquavietnam\.com\.vn\/)\S+$/;
 
 const normalizer = new ProductNormalizer();
 const normalize = (title: string, categorySlug?: string) =>
@@ -362,6 +363,13 @@ test('values stated by the manufacturer pages are carried exactly', () => {
   const bhr = custom('xiaomi:bhr5274gl:unknown');
   assert.deepEqual([bhr.cadr_m3h, bhr.coverage_m2, bhr.noise_db_max], [360, 43, 61]);
   assert.equal(at('xiaomi:bhr5274gl:unknown').specifications.design?.weight_g, 4800);
+  const cuckoo = custom('cuckoo:cac-af1110fw-whckv:unknown');
+  assert.deepEqual(
+    [cuckoo.cadr_m3h, cuckoo.max_power_w, cuckoo.hepa_grade],
+    [266.4, 30, 'True HEPA']
+  );
+  assert.equal(cuckoo.coverage_m2, undefined, 'the manual states no room area');
+  assert.equal(at('cuckoo:cac-af1110fw-whckv:unknown').specifications.design?.weight_g, 3150);
 
   // Toshiba, Casper, Electrolux, Panasonic and Aqua tables.
   const toshFridge = custom('toshiba:gr-rt236we-pmv:unknown');
