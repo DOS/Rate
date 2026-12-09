@@ -9,6 +9,7 @@ import {
   buildPool,
   buildReport,
   DEFAULT_ARGS,
+  EXIT_ERROR,
   EXIT_OK,
   EXIT_UNHEALTHY,
   evaluate,
@@ -249,7 +250,7 @@ test('blank master share: probes pictures in order, stops at the first working o
   assert.equal(calls.length, 3);
   const verdict = evaluate(report, a);
   assert.equal(verdict.code, EXIT_UNHEALTHY);
-  assert.match(verdict.reasons[0]!, /75% of 4 sampled published masters/);
+  assert.match(verdict.reasons[0]!, /75% of 4 checked published masters/);
 });
 
 test('blank master share at the limit is healthy, and masterSample caps the sample', async () => {
@@ -258,12 +259,24 @@ test('blank master share at the limit is healthy, and masterSample caps the samp
     pictures: [i < 2 ? url('dead.com', i) : url('good.com', i)],
   }));
   const { probe } = probeBy({ dead: ['dead.com'] });
-  const full = await buildReport({ urls: [], masters }, args({ masterSample: 40 }), probe);
+  const full = await buildReport(
+    { urls: [], masters },
+    args({ masterSample: 40, masterPerHost: 200 }),
+    probe
+  );
   assert.equal(full.masters.blankPct, 5);
   assert.equal(evaluate(full, args()).code, EXIT_OK);
-  const capped = await buildReport({ urls: [], masters }, args({ masterSample: 10 }), probe);
+  const capped = await buildReport(
+    { urls: [], masters },
+    args({ masterSample: 10, masterPerHost: 200 }),
+    probe
+  );
   assert.equal(capped.masters.sampled, 10);
-  const off = await buildReport({ urls: [], masters }, args({ masterSample: 0 }), probe);
+  const off = await buildReport(
+    { urls: many('good.com', 3), masters },
+    args({ masterSample: 0 }),
+    probe
+  );
   assert.equal(off.masters.sampled, 0);
   assert.equal(evaluate(off, args()).code, EXIT_OK);
 });
@@ -279,6 +292,8 @@ test('parseHealthArgs: defaults, values and strict failures', () => {
     '10',
     '--master-sample',
     '0',
+    '--master-per-host',
+    '7',
     '--min-sample',
     '2',
     '--ignore-hosts',
@@ -293,6 +308,7 @@ test('parseHealthArgs: defaults, values and strict failures', () => {
     maxFailurePct: 2.5,
     maxBlankMasterPct: 10,
     masterSample: 0,
+    masterPerHost: 7,
     minSample: 2,
     ignoreHosts: ['a.com', 'b.com'],
     perHostConcurrency: 1,
@@ -449,4 +465,80 @@ test('imageHealthReportWith returns the code and the reasons end to end', async 
   const healthy = await imageHealthReportWith(client, args(), probeBy().probe);
   assert.equal(healthy.code, EXIT_OK);
   assert.deepEqual(healthy.reasons, []);
+});
+
+test('the master check never sends a host more than perHost + masterPerHost requests', async () => {
+  // 100 masters, every picture on one host: 600 distinct URLs.
+  const masters = Array.from({ length: 100 }, (_, m) => ({
+    slug: `m-${String(m).padStart(3, '0')}`,
+    pictures: Array.from({ length: 6 }, (_, i) => url('cdn.com', m * 10 + i)),
+  }));
+  const { probe, calls } = probeBy();
+  const a = args({ perHost: 5, masterPerHost: 7, masterSample: 100 });
+  const report = await buildReport({ urls: masters.flatMap(m => m.pictures), masters }, a, probe);
+  assert.equal(calls.length, 12);
+  assert.equal(report.probed, 12);
+  // Masters whose pictures were never probed are unknown, not blank.
+  assert.equal(report.masters.blank, 0);
+  assert.ok(report.masters.unknown > 0);
+  assert.equal(report.masters.checked + report.masters.unknown, 100);
+});
+
+test('master-phase requests also respect the per-host concurrency', async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const probe: ImageProbe = async () => {
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    await new Promise(r => setTimeout(r, 2));
+    inFlight -= 1;
+    return { verdict: 'ok' };
+  };
+  const masters = Array.from({ length: 20 }, (_, m) => ({
+    slug: `m-${m}`,
+    pictures: [url('cdn.com', m)],
+  }));
+  await buildReport(
+    { urls: [], masters },
+    args({ perHostConcurrency: 2, hostConcurrency: 8, masterPerHost: 50 }),
+    probe
+  );
+  assert.equal(peak, 2);
+});
+
+test('a URL shared by concurrent masters is probed once', async () => {
+  const shared = url('cdn.com', 1);
+  const masters = Array.from({ length: 8 }, (_, m) => ({ slug: `m-${m}`, pictures: [shared] }));
+  const { probe, calls } = probeBy();
+  const report = await buildReport({ urls: [], masters }, args({ hostConcurrency: 8 }), probe);
+  assert.equal(calls.length, 1);
+  assert.equal(report.probed, 1);
+});
+
+test('masters on unknown or ignored hosts are unknown, not blank', async () => {
+  const masters = [
+    { slug: 'm-flaky', pictures: [url('flaky.com', 1)] },
+    { slug: 'm-blocked', pictures: [url('blocked.com', 1)] },
+    { slug: 'm-dead', pictures: [url('dead.com', 1)] },
+    { slug: 'm-good', pictures: [url('good.com', 1)] },
+  ];
+  const { probe } = probeBy({ flaky: ['flaky.com'], dead: ['blocked.com', 'dead.com'] });
+  const a = args({ ignoreHosts: ['blocked.com'], minSample: 99 });
+  const report = await buildReport({ urls: [], masters }, a, probe);
+  assert.deepEqual(
+    [report.masters.sampled, report.masters.checked, report.masters.blank, report.masters.unknown],
+    [4, 2, 1, 2]
+  );
+  assert.deepEqual(report.masters.examples, ['m-dead']);
+  assert.equal(report.masters.blankPct, 50);
+});
+
+test('a run that read nothing is an error, not healthy', async () => {
+  const { probe } = probeBy();
+  const empty = await buildReport({ urls: [], masters: [] }, args(), probe);
+  const verdict = evaluate(empty, args());
+  assert.equal(verdict.code, EXIT_ERROR);
+  assert.match(verdict.reasons[0]!, /nothing was checked/);
+  const { client } = fakeClient({ master_products: [], items: [], products: [] });
+  assert.equal((await imageHealthReportWith(client, args(), probe)).code, EXIT_ERROR);
 });

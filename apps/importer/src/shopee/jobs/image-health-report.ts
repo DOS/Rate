@@ -11,19 +11,26 @@
  *
  * - Sampling is deterministic: the distinct URLs of a host are sorted and `--per-host` of them taken at
  *   even steps, so two runs over the same data probe the same URLs and a change is a change in the CDN.
- * - Polite load: at most `--per-host` URLs per host (default 20), `--per-host-concurrency` requests in
- *   flight per host (default 2), `--host-concurrency` hosts at once (default 4). The master check adds at
- *   most `--master-sample` masters times 6 pictures, reusing every verdict already known.
+ * - Polite load, a hard bound per host: `--per-host` sampled URLs (default 20) plus at most
+ *   `--master-per-host` extra URLs for the master check (default 20), so a host sees at most 40 requests
+ *   a run by default; `--per-host-concurrency` requests in flight per host (default 2, enforced by a lane
+ *   per host in both phases); `--host-concurrency` hosts at once (default 4). The master check reuses
+ *   every verdict already known and picks at most 6 pictures per master.
+ * - A master counts as blank only when every picture probed is proven dead (404, 410, not an image) or it
+ *   has no https picture. A master whose pictures could not be proven either way (403, 429, 5xx, timeout,
+ *   a host in `--ignore-hosts`, or a spent host budget) is reported as `unknown` and is left out of the
+ *   share.
  * - Exit code: 0 healthy; 2 when a host's failure rate (dead plus other) is above `--max-failure-pct`
- *   (default 5) or the share of sampled masters with no working picture is above `--max-blank-master-pct`
- *   (default 5); 1 for an error. A host with fewer than `--min-sample` sampled URLs (default 3) is shown
+ *   (default 5) or the share of checked masters with no working picture is above `--max-blank-master-pct`
+ *   (default 5); 1 for an error, including a run that read no pictures at all (a wrong key or RLS would
+ *   otherwise look healthy). A host with fewer than `--min-sample` sampled URLs (default 3) is shown
  *   but cannot trip the exit code, and `--ignore-hosts` names hosts that are shown and never trip it (a
  *   host that blocks probes by policy).
  * - The last log line, event `image.health.summary`, carries the whole result as JSON for a scheduler.
  *
  * Usage (from apps/importer, with the target database's env loaded):
  *   pnpm exec tsx src/shopee/jobs/image-health-report.ts [--per-host 20] [--max-failure-pct 5]
- *     [--max-blank-master-pct 5] [--master-sample 100] [--min-sample 3] [--ignore-hosts h1,h2]
+ *     [--max-blank-master-pct 5] [--master-sample 100] [--master-per-host 20] [--min-sample 3] [--ignore-hosts h1,h2]
  *     [--per-host-concurrency 2] [--host-concurrency 4]
  *
  * Unknown, repeated or `--flag=value` arguments fail.
@@ -38,7 +45,7 @@ import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 const logger = createImporterLogger('ImageHealthReportJob');
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_ARRAY_ITEMS = 200;
-const MAX_ROWS = 20_000;
+const MAX_ROWS = 200_000;
 const MAX_URL_LENGTH = 2000;
 const PAGE_SIZE = 500;
 const MASTER_PICTURES_PROBED = 6;
@@ -163,6 +170,7 @@ export interface HealthArgs {
   readonly maxFailurePct: number;
   readonly maxBlankMasterPct: number;
   readonly masterSample: number;
+  readonly masterPerHost: number;
   readonly minSample: number;
   readonly ignoreHosts: readonly string[];
   readonly perHostConcurrency: number;
@@ -174,6 +182,7 @@ export const DEFAULT_ARGS: HealthArgs = Object.freeze({
   maxFailurePct: 5,
   maxBlankMasterPct: 5,
   masterSample: 100,
+  masterPerHost: 20,
   minSample: 3,
   ignoreHosts: Object.freeze([] as string[]),
   perHostConcurrency: 2,
@@ -251,6 +260,9 @@ export function parseHealthArgs(argv: readonly string[]): HealthArgs {
         break;
       case '--master-sample':
         out.masterSample = parseIntegerFlag(flag, value, 0, 500);
+        break;
+      case '--master-per-host':
+        out.masterPerHost = parseIntegerFlag(flag, value, 0, 200);
         break;
       case '--min-sample':
         out.minSample = parseIntegerFlag(flag, value, 1, 200);
@@ -382,8 +394,15 @@ export interface HostReport {
 }
 
 export interface MasterReport {
+  /** Published masters picked for the check. */
   readonly sampled: number;
+  /** Of those, the ones proven one way or the other (working or blank). */
+  readonly checked: number;
+  /** Every picture proven dead, or no https picture at all. */
   readonly blank: number;
+  /** Not proven either way (403, 429, 5xx, timeout, ignored host, host budget spent). */
+  readonly unknown: number;
+  /** blank / checked, in percent. */
   readonly blankPct: number;
   readonly examples: readonly string[];
 }
@@ -395,24 +414,66 @@ export interface HealthReport {
   readonly probed: number;
 }
 
+/** At most `limit` jobs at once; a finished job hands its slot straight to the next waiter. */
+class Lane {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  constructor(private readonly limit: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.limit) await new Promise<void>(resolve => this.waiting.push(resolve));
+    else this.active += 1;
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active -= 1;
+    }
+  }
+}
+
+/** Probes each URL once (in-flight probes are shared), counts requests per host, one lane per host. */
 class VerdictCache {
-  private readonly map = new Map<string, Verdict>();
+  private readonly map = new Map<string, Promise<Verdict>>();
+  private readonly requests = new Map<string, number>();
+  private readonly lanes = new Map<string, Lane>();
   probed = 0;
-  constructor(private readonly probe: ImageProbe) {}
-  async get(url: string): Promise<Verdict> {
-    const known = this.map.get(url);
-    if (known) return known;
-    let verdict: Verdict;
+  constructor(
+    private readonly probe: ImageProbe,
+    private readonly perHostConcurrency: number
+  ) {}
+
+  private async run(url: string): Promise<Verdict> {
     try {
       const answer = await this.probe(url);
       const d: ImageProbeDetail = typeof answer === 'string' ? { verdict: answer } : answer;
-      verdict = { kind: toKind(d), reason: d.reason ?? d.verdict };
+      return { kind: toKind(d), reason: d.reason ?? d.verdict };
     } catch {
-      verdict = { kind: 'other', reason: 'probe threw' };
+      return { kind: 'other', reason: 'probe threw' };
     }
+  }
+
+  /** The verdict of a URL, or null when its host has already had `budget` requests and this is a new URL. */
+  async getWithin(url: string, budget: number): Promise<Verdict | null> {
+    const known = this.map.get(url);
+    if (known) return known;
+    const host = hostOf(url) ?? '';
+    const spent = this.requests.get(host) ?? 0;
+    if (spent >= budget) return null;
+    this.requests.set(host, spent + 1);
     this.probed += 1;
-    this.map.set(url, verdict);
-    return verdict;
+    let lane = this.lanes.get(host);
+    if (!lane) {
+      lane = new Lane(this.perHostConcurrency);
+      this.lanes.set(host, lane);
+    }
+    const pending = lane.run(() => this.run(url));
+    this.map.set(url, pending);
+    return pending;
+  }
+
+  async get(url: string): Promise<Verdict> {
+    return (await this.getWithin(url, Infinity))!;
   }
 }
 
@@ -431,7 +492,7 @@ export async function buildReport(
   args: HealthArgs,
   probe: ImageProbe
 ): Promise<HealthReport> {
-  const cache = new VerdictCache(probe);
+  const cache = new VerdictCache(probe, args.perHostConcurrency);
   const urlPool = buildPool(source.urls);
   const samples = sampleHosts(urlPool, args.perHost);
   const hosts: HostReport[] = [];
@@ -471,31 +532,43 @@ export async function buildReport(
     args.masterSample
   );
   let blank = 0;
+  let unknown = 0;
+  let checked = 0;
   const blankSlugs: string[] = [];
+  const ignored = new Set(args.ignoreHosts);
+  const masterBudget = args.perHost + args.masterPerHost;
   await pool(sampledMasters, args.hostConcurrency, async m => {
     const pictures = [...new Set(m.pictures.filter(u => hostOf(u) !== null))].slice(
       0,
       MASTER_PICTURES_PROBED
     );
     let working = false;
+    let proven = true;
     for (const url of pictures) {
-      if ((await cache.get(url)).kind === 'ok') {
+      const v = await cache.getWithin(url, masterBudget);
+      if (v?.kind === 'ok') {
         working = true;
         break;
       }
+      // Only a dead answer from a host that is not ignored proves a picture broken.
+      if (v?.kind !== 'dead' || ignored.has(hostOf(url) ?? '')) proven = false;
     }
-    if (!working) {
+    if (working) checked += 1;
+    else if (proven) {
+      checked += 1;
       blank += 1;
       blankSlugs.push(m.slug);
-    }
+    } else unknown += 1;
   });
   blankSlugs.sort();
   return {
     hosts,
     masters: {
       sampled: sampledMasters.length,
+      checked,
       blank,
-      blankPct: pct(blank, sampledMasters.length),
+      unknown,
+      blankPct: pct(blank, checked),
       examples: blankSlugs.slice(0, 10),
     },
     skippedUrls: urlPool.skipped,
@@ -509,6 +582,14 @@ export function evaluate(
   args: HealthArgs
 ): { code: number; reasons: string[] } {
   const reasons: string[] = [];
+  if (report.hosts.length === 0 && report.masters.sampled === 0) {
+    return {
+      code: EXIT_ERROR,
+      reasons: [
+        'no stored image URLs were read (wrong key, empty scope or RLS?), nothing was checked',
+      ],
+    };
+  }
   const ignored = new Set(args.ignoreHosts);
   for (const h of report.hosts) {
     if (ignored.has(h.host) || h.sampled < args.minSample) continue;
@@ -518,9 +599,9 @@ export function evaluate(
       );
     }
   }
-  if (report.masters.sampled > 0 && report.masters.blankPct > args.maxBlankMasterPct) {
+  if (report.masters.checked > 0 && report.masters.blankPct > args.maxBlankMasterPct) {
     reasons.push(
-      `${report.masters.blankPct}% of ${report.masters.sampled} sampled published masters have no working picture, limit ${args.maxBlankMasterPct}%`
+      `${report.masters.blankPct}% of ${report.masters.checked} checked published masters have no working picture, limit ${args.maxBlankMasterPct}%`
     );
   }
   return { code: reasons.length > 0 ? EXIT_UNHEALTHY : EXIT_OK, reasons };
@@ -618,12 +699,12 @@ export async function imageHealthReportWith(
   }
   logger.info(
     'image.health.masters',
-    `${report.masters.blank} of ${report.masters.sampled} sampled published masters have no working picture (${report.masters.blankPct}%)${report.masters.examples.length > 0 ? `: ${report.masters.examples.join(', ')}` : ''}`
+    `${report.masters.blank} of ${report.masters.checked} checked published masters have no working picture (${report.masters.blankPct}%), ${report.masters.unknown} unknown, ${report.masters.sampled} sampled${report.masters.examples.length > 0 ? `: ${report.masters.examples.join(', ')}` : ''}`
   );
   for (const r of reasons) logger.warn('image.health.alert', r);
   logger.info(
     'image.health.summary',
-    `${code === EXIT_OK ? 'healthy' : 'UNHEALTHY'}: ${report.hosts.length} host(s), ${report.probed} URL(s) probed, ${reasons.length} alert(s)`,
+    `${code === EXIT_OK ? 'healthy' : code === EXIT_ERROR ? 'NOTHING CHECKED' : 'UNHEALTHY'}: ${report.hosts.length} host(s), ${report.probed} URL(s) probed, ${reasons.length} alert(s)`,
     {
       code,
       reasons,
