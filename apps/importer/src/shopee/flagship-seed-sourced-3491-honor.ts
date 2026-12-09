@@ -83,8 +83,8 @@ const HONOR_400_RETRACT: readonly string[] = [
  * says IP66; the table's in-box charger is a 100W SuperCharge while the overview gives 80W as
  * the phone's maximum wired power. The Magic V5 weight and thickness differ by colour (217 g
  * and 8.8 mm folded for Moonlight White, 222 g and 9 mm for the other three).
- * `headphone_jack_35mm` is false on both because the tables list the headphone port as USB
- * Type-C.
+ * `headphone_jack_35mm` is left out: the tables list the headphone port as USB Type-C but never
+ * say there is no 3.5 mm jack.
  */
 export const SOURCED_SEEDS_3491_HONOR: FlagshipDeviceSeed[] = [
   {
@@ -172,7 +172,6 @@ export const SOURCED_SEEDS_3491_HONOR: FlagshipDeviceSeed[] = [
       },
       multimedia: {
         loudspeaker: 'Hỗ trợ âm thanh nổi (stereo)',
-        headphone_jack_35mm: false,
         audio_features: 'Công nghệ âm thanh của HONOR',
       },
       regulatory: {
@@ -272,7 +271,6 @@ export const SOURCED_SEEDS_3491_HONOR: FlagshipDeviceSeed[] = [
       },
       multimedia: {
         loudspeaker: 'Hỗ trợ âm thanh nổi (stereo)',
-        headphone_jack_35mm: false,
         audio_features: 'Công nghệ âm thanh của HONOR',
       },
       regulatory: {
@@ -383,7 +381,6 @@ export const SOURCED_SEEDS_3491_HONOR: FlagshipDeviceSeed[] = [
       },
       multimedia: {
         loudspeaker: 'Hỗ trợ âm thanh nổi (stereo)',
-        headphone_jack_35mm: false,
         audio_features:
           'HONOR Sound; phát audio mp3/mp4/3gp/ogg/amr/aac/flac/wav/midi; phát video 3gp/mp4',
       },

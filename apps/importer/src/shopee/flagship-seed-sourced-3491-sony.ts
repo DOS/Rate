@@ -177,7 +177,7 @@ function wf1000xm5(): FlagshipDeviceSeed {
       },
       multimedia: {
         audio_features:
-          'Codecs SBC, AAC, LDAC, LC3; frequency response 20 Hz - 20 000 Hz (44.1 kHz sampling), 20 Hz - 40 000 Hz (LDAC 96 kHz, 990 kbps); noise canceling function, Ambient Sound Mode, Quick Attention Mode, Speak-to-Chat, DSEE Extreme, 360 Reality Audio, multipoint connection to 2 devices, LE Audio pairing',
+          'Codecs SBC, AAC, LDAC, LC3; frequency response 20 Hz - 20 000 Hz (44.1 kHz sampling), 20 Hz - 40 000 Hz (LDAC 96 kHz, 990 kbps); noise canceling function, Ambient Sound Mode, Quick Attention Mode, Speak-to-Chat, 360 Reality Audio, multipoint connection to 2 devices, LE Audio pairing',
       },
     },
     keySpecs: {
@@ -238,7 +238,7 @@ function wf1000xm6(): FlagshipDeviceSeed {
       },
       multimedia: {
         audio_features:
-          'Codecs SBC, AAC, LDAC (Classic Audio A2DP) and LC3 (LE Audio); noise canceling function, Ambient Sound Mode, Quick Attention Mode, Speak-to-Chat, DSEE Extreme, 360 Reality Audio, multipoint connection to 2 devices, LE Audio',
+          'Codecs SBC, AAC, LDAC (Classic Audio A2DP) and LC3 (LE Audio); noise canceling function, Ambient Sound Mode, Quick Attention Mode, Speak-to-Chat, 360 Reality Audio, multipoint connection to 2 devices, LE Audio',
       },
     },
     keySpecs: {
