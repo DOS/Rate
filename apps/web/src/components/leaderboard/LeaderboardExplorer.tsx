@@ -1211,15 +1211,19 @@ function TabFromUrl({
 }) {
   const searchParams = useSearchParams();
   const rawCat = searchParams.get('cat');
+  const rawCrit = searchParams.get('criterion');
   const hasExplicitCat = typeof rawCat === 'string' && rawCat.trim().length > 0;
+  const hasExplicitCrit =
+    typeof rawCrit === 'string' && rawCrit.trim().length > 0;
   // Plain /leaderboard opens the Multi-Leaderboard Hub when hub previews are
-  // available; any explicit ?cat=<slug> drills into that category (unknown
-  // slugs normalize to smartphones).
-  const targetCategory: CanonicalCategorySlug | null = hasExplicitCat
-    ? normalizeLeaderboardCategory(rawCat)
-    : hasHub
-      ? null
-      : normalizeLeaderboardCategory(null);
+  // available; any explicit ?cat=<slug> or ?criterion=<key> drills into the
+  // single-category view (defaulting to smartphones when ?cat= is omitted).
+  const targetCategory: CanonicalCategorySlug | null =
+    hasExplicitCat || hasExplicitCrit
+      ? normalizeLeaderboardCategory(rawCat)
+      : hasHub
+        ? null
+        : normalizeLeaderboardCategory(null);
   const effectiveCatForWeights = targetCategory ?? 'smartphones';
   const crit = normalizeLeaderboardCriterion(searchParams.get('criterion'));
   const rawPreset = searchParams.get('preset');
