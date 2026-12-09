@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-// /leaderboard is cached with the default tab; the browser applies the tab
-// in the URL and keeps it there on a click (DOS/Rate#508).
+// /leaderboard is cached with the default Multi-Leaderboard Hub; the browser
+// applies ?cat= / ?criterion= in the URL and keeps it there on a click (DOS/Rate#508, #3464).
 test.use({
   storageState: {
     cookies: [
@@ -20,7 +20,7 @@ test.use({
   },
 });
 
-// The category switcher is a group of single-select buttons (DOS/Rate#1067).
+// The category picker exposes role="group" with aria-label="Chọn ngành hàng" (DOS/Rate#1067, #3464).
 const categories = (page: Page) =>
   page.getByRole('group', { name: 'Chọn ngành hàng' });
 const selectedTab = (page: Page) =>
@@ -36,26 +36,54 @@ test('/leaderboard is served from the page cache', async ({ request }) => {
   const res = await request.get('/leaderboard?cat=earbuds');
   expect(res.status()).toBe(200);
   expect(res.headers()['x-nextjs-cache']).toMatch(/^(HIT|STALE)$/);
-  // Only the URL reader is client-rendered: the category switcher is in the
+  // Only the URL reader is client-rendered: the category picker group is in the
   // server HTML.
   expect(await res.text()).toContain('aria-label="Chọn ngành hàng"');
 });
 
-test('a leaderboard deep link opens its tab, and a click updates the URL', async ({
+test('plain /leaderboard renders the Multi-Leaderboard Hub and drills into a category', async ({
+  page,
+}) => {
+  await page.goto('/leaderboard');
+  await expect(page.getByTestId('leaderboard-hub-view')).toBeVisible();
+  await expect(page.getByTestId('leaderboard-hub-grid')).toBeVisible();
+  await expect(selectedTab(page)).toContainText('Tất cả bảng xếp hạng');
+
+  // Drill down from a Hub card into single-category view
+  const firstOpenBtn = page
+    .locator('[data-testid^="hub-open-"]')
+    .first();
+  await expect(firstOpenBtn).toBeVisible();
+  await firstOpenBtn.click();
+
+  await expect(page.getByTestId('leaderboard-detail-view')).toBeVisible();
+  await expect(page).toHaveURL(/\/leaderboard\?cat=/);
+
+  // Return to the Multi-Leaderboard Hub via the compact back button
+  await page.getByTestId('leaderboard-back-to-hub').click();
+  await expect(page.getByTestId('leaderboard-hub-view')).toBeVisible();
+  await expect(page).toHaveURL(/\/leaderboard$/);
+});
+
+test('a leaderboard deep link opens its category, and CategoryPickerPopover updates the URL', async ({
   page,
 }) => {
   await page.goto('/leaderboard?cat=earbuds&criterion=user');
+  await expect(page.getByTestId('leaderboard-detail-view')).toBeVisible();
   await expect(selectedTab(page)).toContainText('Tai nghe ANC');
   await expect(activeCriterion(page)).toContainText('Điểm người dùng');
 
-  await categories(page)
-    .getByRole('button', { name: /Laptop & MacBook/ })
-    .click();
+  // Open the searchable grouped CategoryPickerPopover and select Laptop & MacBook
+  await page.getByTestId('category-picker-trigger').click();
+  await expect(page.getByTestId('category-picker-popover')).toBeVisible();
+  await page.getByTestId('category-picker-search').fill('Laptop');
+  await page.getByTestId('category-picker-opt-laptops').click();
+
   await expect(selectedTab(page)).toContainText('Laptop & MacBook');
   await expect(page).toHaveURL(/\/leaderboard\?cat=laptops&criterion=user$/);
 });
 
-test('a same-route link back to /leaderboard resets the tab', async ({
+test('a same-route link back to /leaderboard resets to the Hub', async ({
   page,
 }) => {
   await page.goto('/leaderboard?cat=earbuds');
@@ -68,10 +96,11 @@ test('a same-route link back to /leaderboard resets the tab', async ({
     link?.click();
   });
   await expect(page).toHaveURL(/\/leaderboard$/);
-  await expect(selectedTab(page)).toContainText('Điện thoại');
+  await expect(page.getByTestId('leaderboard-hub-view')).toBeVisible();
+  await expect(selectedTab(page)).toContainText('Tất cả bảng xếp hạng');
 });
 
-test('an unknown leaderboard tab falls back to the defaults', async ({
+test('an unknown leaderboard tab falls back to smartphones with criterion preserved', async ({
   page,
 }) => {
   await page.goto('/leaderboard?cat=nope&criterion=user');
@@ -82,7 +111,7 @@ test('an unknown leaderboard tab falls back to the defaults', async ({
 });
 
 test('a criterion click keeps the chosen brand', async ({ page }) => {
-  await page.goto('/leaderboard');
+  await page.goto('/leaderboard?cat=smartphones');
   const brand = page.getByLabel('Lọc theo thương hiệu');
   const criterion = page.locator('button', {
     hasText: 'Điểm người dùng',

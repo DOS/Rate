@@ -157,6 +157,16 @@ import {
 } from '@/lib/item-directory';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
+import CategoryPickerPopover, {
+  type CategoryPickerOption,
+  type CategoryPickerPopoverCopy,
+} from './CategoryPickerPopover';
+import {
+  formatCompactViewCount,
+  normalizeCategorySearchText,
+  type LeaderboardHubCategoryPreview,
+} from '@/lib/leaderboard-hub';
+import styles from './LeaderboardExplorer.module.css';
 
 export type { LeaderboardCriterionKey, LeaderboardPriceSegment };
 
@@ -906,6 +916,8 @@ interface LeaderboardExplorerProps {
   /** RATE_ITEM_MODEL on: variant slug to Item slug, for versus links. */
   readonly itemSlugBySlug?: Readonly<Record<string, string>>;
   readonly initialCategory?: CanonicalCategorySlug;
+  readonly initialView?: 'hub' | 'category';
+  readonly hubPreviews?: readonly LeaderboardHubCategoryPreview[];
   readonly initialWeightMode?: ActiveWeightMode;
   readonly initialCustomWeights?: CategoryCriterionWeights;
   readonly initialShowWeightSliders?: boolean;
@@ -1183,11 +1195,13 @@ function computeProductScores(
  * leaderboard itself stays in the cached server HTML.
  */
 function TabFromUrl({
+  hasHub,
   onCategory,
   onCriterion,
   onWeightQuery,
 }: {
-  readonly onCategory: (cat: CanonicalCategorySlug) => void;
+  readonly hasHub: boolean;
+  readonly onCategory: (cat: CanonicalCategorySlug | null) => void;
   readonly onCriterion: (crit: CategoryLeaderboardCriterionKey) => void;
   readonly onWeightQuery: (
     cat: CanonicalCategorySlug,
@@ -1196,18 +1210,25 @@ function TabFromUrl({
   ) => void;
 }) {
   const searchParams = useSearchParams();
-  // Normalized first, so the effects fire only when the effective tab
-  // changes: a criterion click that writes ?cat=smartphones onto a plain
-  // URL must not count as a category change (and reset the brand).
-  const cat = normalizeLeaderboardCategory(searchParams.get('cat'));
+  const rawCat = searchParams.get('cat');
+  const hasExplicitCat = typeof rawCat === 'string' && rawCat.trim().length > 0;
+  // Plain /leaderboard opens the Multi-Leaderboard Hub when hub previews are
+  // available; any explicit ?cat=<slug> drills into that category (unknown
+  // slugs normalize to smartphones).
+  const targetCategory: CanonicalCategorySlug | null = hasExplicitCat
+    ? normalizeLeaderboardCategory(rawCat)
+    : hasHub
+      ? null
+      : normalizeLeaderboardCategory(null);
+  const effectiveCatForWeights = targetCategory ?? 'smartphones';
   const crit = normalizeLeaderboardCriterion(searchParams.get('criterion'));
   const rawPreset = searchParams.get('preset');
   const rawWeights = searchParams.get('weights');
-  useEffect(() => onCategory(cat), [cat, onCategory]);
+  useEffect(() => onCategory(targetCategory), [targetCategory, onCategory]);
   useEffect(() => onCriterion(crit), [crit, onCriterion]);
   useEffect(
-    () => onWeightQuery(cat, rawPreset, rawWeights),
-    [cat, rawPreset, rawWeights, onWeightQuery]
+    () => onWeightQuery(effectiveCatForWeights, rawPreset, rawWeights),
+    [effectiveCatForWeights, rawPreset, rawWeights, onWeightQuery]
   );
   return null;
 }
@@ -1337,6 +1358,8 @@ export default function LeaderboardExplorer({
   filteredReviewCounts: initialFilteredCounts,
   itemSlugBySlug,
   initialCategory = 'smartphones',
+  initialView,
+  hubPreviews,
   initialWeightMode = 'default',
   initialCustomWeights,
   initialShowWeightSliders = false,
@@ -1347,6 +1370,11 @@ export default function LeaderboardExplorer({
 
   const radarIndex = useDealRadarIndex(dealRadar);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
+  const hasHub = (hubPreviews?.length ?? 0) > 0;
+  const [viewMode, setViewMode] = useState<'hub' | 'category'>(
+    initialView === 'hub' && hasHub ? 'hub' : 'category'
+  );
+  const [hubQuery, setHubQuery] = useState<string>('');
 
   const [activeCategory, setActiveCategory] =
     useState<CanonicalCategorySlug>(initialCategory);
@@ -1447,8 +1475,10 @@ export default function LeaderboardExplorer({
     };
   }, [locale]);
   useEffect(() => {
-    loadCategory(activeCategory);
-  }, [activeCategory, loadCategory]);
+    if (viewMode === 'category') {
+      loadCategory(activeCategory);
+    }
+  }, [viewMode, activeCategory, loadCategory]);
 
   const [priceSegment, setPriceSegment] =
     useState<LeaderboardPriceSegment>('all');
@@ -2055,6 +2085,7 @@ export default function LeaderboardExplorer({
   const handleSelectCategory = (cat: CanonicalCategorySlug) => {
     const crit = criterionForCategory(cat, activeCriterion);
     const nextDefaults = defaultCategoryWeights(cat);
+    setViewMode('category');
     setActiveCategory(cat);
     setActiveCriterion(crit);
     setSelectedBrand('all');
@@ -2066,6 +2097,17 @@ export default function LeaderboardExplorer({
     replaceTabUrl(cat, crit, 'default', nextDefaults, []);
   };
 
+  const handleBackToHub = () => {
+    if (!hasHub) return;
+    setViewMode('hub');
+    setSelectedBrand('all');
+    setPriceSegment('all');
+    setSearchQuery('');
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  };
+
   const handleSelectCriterion = (crit: CategoryLeaderboardCriterionKey) => {
     const nextDefaults = defaultCategoryWeights(activeCategory);
     setActiveCriterion(crit);
@@ -2074,16 +2116,26 @@ export default function LeaderboardExplorer({
     replaceTabUrl(activeCategory, crit, 'default', nextDefaults, []);
   };
 
-  // The page is cached with the default tab; TabFromUrl applies the URL's
+  // The page is cached with the default Hub view; TabFromUrl applies the URL's
   // ?cat=, ?criterion=, ?preset=, and ?weights= on load and on every later
   // navigation, including a same-route link to plain /leaderboard (DOS/Rate#508).
-  const applyUrlCategory = useCallback((cat: CanonicalCategorySlug) => {
-    setActiveCategory(cat);
-    setSelectedBrand('all');
-    if (resolveLeaderboardEntityFlags(cat).isNonRetail) {
-      setPriceSegment('all');
-    }
-  }, []);
+  const applyUrlCategory = useCallback(
+    (cat: CanonicalCategorySlug | null) => {
+      if (cat === null) {
+        if (hasHub) {
+          setViewMode('hub');
+        }
+        return;
+      }
+      setViewMode('category');
+      setActiveCategory(cat);
+      setSelectedBrand('all');
+      if (resolveLeaderboardEntityFlags(cat).isNonRetail) {
+        setPriceSegment('all');
+      }
+    },
+    [hasHub]
+  );
   const applyUrlCriterion = useCallback(
     (crit: CategoryLeaderboardCriterionKey) => {
       setActiveCriterion(crit);
@@ -2257,533 +2309,1122 @@ export default function LeaderboardExplorer({
       })),
   ];
 
+  const tabBySlug = useMemo(() => {
+    const map = new Map<CanonicalCategorySlug, (typeof categoryTabs)[number]>();
+    for (const tab of categoryTabs) {
+      map.set(tab.slug, tab);
+    }
+    return map;
+  }, [categoryTabs]);
+
+  const viewCountBySlug = useMemo(() => {
+    const map = new Map<CanonicalCategorySlug, number>();
+    if (hubPreviews) {
+      for (const preview of hubPreviews) {
+        map.set(preview.slug, preview.viewCount);
+      }
+    }
+    return map;
+  }, [hubPreviews]);
+
+  const pickerOptions: CategoryPickerOption[] = useMemo(() => {
+    return categoryTabs
+      .filter((tab) =>
+        isCategoryVisibleInDirectory(
+          tab.slug,
+          categoryCounts.get(tab.slug) ?? 0,
+          activeCategory
+        )
+      )
+      .map((tab) => ({
+        slug: tab.slug,
+        icon: tab.icon,
+        label: tab.label,
+        count: categoryCounts.get(tab.slug) ?? 0,
+        viewCount: viewCountBySlug.get(tab.slug) ?? 0,
+      }));
+  }, [categoryTabs, categoryCounts, activeCategory, viewCountBySlug]);
+
+  const hotCategories: CategoryPickerOption[] = useMemo(() => {
+    if (hubPreviews && hubPreviews.length > 0) {
+      const out: CategoryPickerOption[] = [];
+      for (const preview of hubPreviews) {
+        const tab = tabBySlug.get(preview.slug);
+        if (!tab) continue;
+        out.push({
+          slug: preview.slug,
+          icon: tab.icon,
+          label: tab.label,
+          count: preview.totalCount,
+          viewCount: preview.viewCount,
+        });
+        if (out.length >= 4) break;
+      }
+      if (out.length > 0) return out;
+    }
+    return pickerOptions.slice(0, 4);
+  }, [hubPreviews, tabBySlug, pickerOptions]);
+
+  const hasViewStats = useMemo(
+    () => hubPreviews?.some((p) => p.viewCount > 0) ?? false,
+    [hubPreviews]
+  );
+
+  const pickerCopy: CategoryPickerPopoverCopy = useMemo(
+    () => ({
+      ariaLabel: t('categoryTabsAria'),
+      allHubLabel: t('pickerAllHubLabel'),
+      categoriesCountLabel: t('pickerCategoriesCount', {
+        count: pickerOptions.length,
+      }),
+      searchPlaceholder: t('pickerSearchPlaceholder'),
+      closeAria: t('pickerCloseAria'),
+      mostViewedTitle: hasViewStats
+        ? t('pickerMostViewedTitle')
+        : t('pickerMostActiveTitle'),
+      allHubBtn: t('pickerAllHubBtn'),
+      emptySearch: t('pickerEmptySearch'),
+      rankHint: hasViewStats
+        ? t('pickerRankHintViews')
+        : t('pickerRankHintActivity'),
+      formatViewsShort: (viewsFormatted: string) =>
+        t('pickerViewsShort', { views: viewsFormatted }),
+      groupLabels: {
+        tech: t('groupTech'),
+        appliances: t('groupAppliances'),
+        foodStays: t('groupFoodStays'),
+        financeTelecom: t('groupFinanceTelecom'),
+        healthEducation: t('groupHealthEducation'),
+        realEstateLifestyle: t('groupRealEstateLifestyle'),
+      },
+    }),
+    [t, pickerOptions.length, hasViewStats]
+  );
+
+  const filteredHubPreviews = useMemo(() => {
+    if (!hubPreviews || hubPreviews.length === 0) return [];
+    const normalized = normalizeCategorySearchText(hubQuery);
+    if (!normalized) return hubPreviews;
+    return hubPreviews.filter((preview) => {
+      const tab = tabBySlug.get(preview.slug);
+      const catHay = normalizeCategorySearchText(
+        `${tab?.label ?? ''} ${preview.slug}`
+      );
+      if (catHay.includes(normalized)) return true;
+      return preview.items.some((item) =>
+        normalizeCategorySearchText(`${item.name} ${item.brand}`).includes(
+          normalized
+        )
+      );
+    });
+  }, [hubPreviews, hubQuery, tabBySlug]);
+
+  const activeCategoryTab = tabBySlug.get(activeCategory);
+  const ActiveCategoryIcon = activeCategoryTab?.icon;
+
   return (
     <div>
       <Suspense fallback={null}>
         <TabFromUrl
+          hasHub={hasHub}
           onCategory={applyUrlCategory}
           onCriterion={applyUrlCriterion}
           onWeightQuery={applyUrlWeightQuery}
         />
       </Suspense>
-      {/* 1. Directory -> 5-Category Hierarchy & Criterion Control Panel */}
-      <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
-        <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
-          <div className="flex flex-wrap items-center gap-[8px]">
-            <Badge variant="default" className="max-w-full whitespace-normal">
-              <BsFolder2Open aria-hidden="true" />
-              {copy.dirLabel}
-            </Badge>
-            <span className="text-[13px] font-semibold text-fg-secondary">
-              {copy.chooseCategory}
-            </span>
+
+      {viewMode === 'hub' && hasHub ? (
+        <div data-testid="leaderboard-hub-view">
+          <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+            <div className={styles.hubToolbar}>
+              <CategoryPickerPopover
+                options={pickerOptions}
+                hotCategories={hotCategories}
+                activeCategory={null}
+                showHubToggle={hasHub}
+                locale={locale}
+                copy={pickerCopy}
+                onSelectCategory={handleSelectCategory}
+                onSelectHub={handleBackToHub}
+                onPrefetchCategory={loadCategory}
+              />
+              <div className={styles.hubSearchWrap}>
+                <BsSearch aria-hidden="true" className={styles.hubSearchIcon} />
+                <Input
+                  type="search"
+                  value={hubQuery}
+                  onChange={(e) => setHubQuery(e.target.value)}
+                  placeholder={t('hubSearchPlaceholder')}
+                  aria-label={t('hubSearchPlaceholder')}
+                  className="min-h-[44px] pl-[36px] placeholder:text-fg-muted! sm:min-h-9"
+                  data-testid="leaderboard-hub-search"
+                />
+              </div>
+            </div>
+          </Card>
+
+          <div className={styles.hubHeader}>
+            <h2 className="m-[0px]! mb-[4px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+              {t('hubSectionTitle')}
+            </h2>
+            <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+              {t('hubSectionSubtitle')}
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-[8px]">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              onClick={handleCopyLeaderboardMarkdown}
-              data-testid="copy-leaderboard-md-btn"
-            >
-              {copiedLeaderboardMd
-                ? t('copiedLeaderboardMd')
-                : t('copyLeaderboardMdBtn')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              onClick={handleDownloadLeaderboardCsv}
-              data-testid="download-leaderboard-csv-btn"
-            >
-              {t('exportCsvBtn')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              wrap
-              onClick={handleDownloadLeaderboardJson}
-              data-testid="download-leaderboard-json-btn"
-            >
-              JSON
-            </Button>
-            {top3Compare.length >= 2 && (
-              <Button variant="primary" size="sm" wrap asChild>
-                <Link
-                  href={leaderboardCompareHref(
-                    top3Compare,
-                    activeCategory,
-                    'cat'
-                  )}
-                >
-                  <BsArrowLeftRight aria-hidden="true" />
-                  <span>{copy.compareTop3Btn}</span>
-                </Link>
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* 5-Category Switcher Pills: single-select buttons, not tabs (no
-            panels); the pressed one is exposed, not only its colour
-            (DOS/Rate#1067). */}
-        <div
-          className="mb-[16px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]"
-          role="group"
-          aria-label={t('categoryTabsAria')}
-        >
-          {categoryTabs
-            .filter((tab) =>
-              isCategoryVisibleInDirectory(
-                tab.slug,
-                categoryCounts.get(tab.slug) ?? 0,
-                activeCategory
-              )
-            )
-            .map((tab) => {
-              const isSelected = tab.slug === activeCategory;
-              const count = categoryCounts.get(tab.slug) ?? 0;
-              return (
-                <Button
-                  key={tab.slug}
-                  type="button"
-                  variant={isSelected ? 'primary' : 'outline'}
-                  size="sm"
-                  aria-pressed={isSelected}
-                  onClick={() => handleSelectCategory(tab.slug)}
-                  onPointerEnter={() => loadCategory(tab.slug)}
-                  onFocus={() => loadCategory(tab.slug)}
-                  className={
-                    isSelected
-                      ? 'shrink-0 whitespace-nowrap shadow-xs'
-                      : 'shrink-0 whitespace-nowrap'
-                  }
-                >
-                  <tab.icon aria-hidden="true" />
-                  <span>{tab.label}</span>
-                  <Badge
-                    variant={isSelected ? 'brand' : 'default'}
-                    className={
-                      isSelected
-                        ? 'rate-tabular bg-surface px-[8px] py-[0px]'
-                        : 'rate-tabular px-[8px] py-[0px]'
-                    }
+          {filteredHubPreviews.length > 0 ? (
+            <div className={styles.hubGrid} data-testid="leaderboard-hub-grid">
+              {filteredHubPreviews.map((preview, idx) => {
+                const tab = tabBySlug.get(preview.slug);
+                const CatIcon = tab?.icon ?? BsFolder2Open;
+                const catLabel = tab?.label ?? preview.slug;
+                return (
+                  <article
+                    key={preview.slug}
+                    className={styles.hubCard}
+                    data-testid={`hub-card-${preview.slug}`}
                   >
-                    {count}
-                  </Badge>
-                </Button>
-              );
-            })}
-        </div>
+                    <div className={styles.hubCardHead}>
+                      <div className={styles.hubCardTitle}>
+                        <CatIcon aria-hidden="true" className="shrink-0" />
+                        <span>{catLabel}</span>
+                        <Badge variant="default" className="rate-tabular">
+                          {t('hubItemCount', { count: preview.totalCount })}
+                        </Badge>
+                      </div>
+                      <span
+                        className={`${
+                          idx < 4
+                            ? styles.hubCardRankMeta
+                            : styles.hubCardRankMetaMuted
+                        } rate-tabular`}
+                      >
+                        #{idx + 1}
+                        {preview.viewCount > 0
+                          ? ` · ${t('pickerViewsShort', {
+                              views: formatCompactViewCount(
+                                preview.viewCount,
+                                locale
+                              ),
+                            })}`
+                          : ''}
+                      </span>
+                    </div>
 
-        {loadedRows[activeCategory] === undefined &&
-          (categoryLoad[activeCategory] === 'error' ? (
-            <div
-              className="mb-[16px] flex flex-wrap items-center gap-[8px]"
-              role="alert"
-              data-testid="leaderboard-category-error"
-            >
-              <span className="text-[13px] text-fg-secondary">
-                {t('categoryLoadError')}
-              </span>
+                    <div className={styles.hubList}>
+                      {preview.items.map((item, itemIdx) => (
+                        <div key={item.id} className={styles.hubRow}>
+                          <span
+                            className={`${styles.hubRank} ${
+                              itemIdx === 0 ? styles.hubRankTop : ''
+                            } rate-tabular`}
+                          >
+                            {itemIdx + 1}
+                          </span>
+                          <div className={styles.hubItemMain}>
+                            <IntentLink
+                              href={item.productHref}
+                              data-slot="link"
+                              className={styles.hubItemLink}
+                            >
+                              {item.name}
+                            </IntentLink>
+                            <div className={styles.hubItemMeta}>
+                              <StarRating
+                                value={item.userScore5}
+                                count={item.authenticCount}
+                                size="sm"
+                                variant="single"
+                                tone="auto"
+                                emptyLabel={t('unratedShort')}
+                              />
+                              {item.expertScore10 != null &&
+                                item.expertScore10 > 0 && (
+                                  <ExpertStarRating
+                                    score10={item.expertScore10}
+                                    size="sm"
+                                    variant="single"
+                                    compactLabel
+                                  />
+                                )}
+                            </div>
+                          </div>
+                          {item.priceText && (
+                            <span
+                              className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
+                            >
+                              {item.priceText}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className={styles.hubCardFoot}>
+                      <span>{t('hubTrustNote')}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleSelectCategory(preview.slug)}
+                        onPointerEnter={() => loadCategory(preview.slug)}
+                        onFocus={() => loadCategory(preview.slug)}
+                        aria-label={t('hubViewFullAria', {
+                          category: catLabel,
+                        })}
+                        data-testid={`hub-open-${preview.slug}`}
+                      >
+                        {t('hubViewFullBtn')}
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <Card className="p-[24px] text-center text-[13px] text-fg-secondary">
+              {t('hubEmptyFilter')}
+            </Card>
+          )}
+        </div>
+      ) : (
+        <div data-testid="leaderboard-detail-view">
+          {hasHub && (
+            <div className={styles.detailBackBar}>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => loadCategory(activeCategory)}
+                onClick={handleBackToHub}
+                data-testid="leaderboard-back-to-hub"
               >
-                {t('categoryRetry')}
+                {t('backToHubBtn')}
               </Button>
-            </div>
-          ) : (
-            <p
-              className="mt-[0px]! mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
-              role="status"
-              data-testid="leaderboard-category-loading"
-            >
-              {t('categoryLoading')}
-            </p>
-          ))}
-
-        {/* 8-Mode JReviews Ranking Criterion Selector */}
-        <div className="mb-[16px]">
-          <div
-            id="leaderboard-criterion-label"
-            className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
-          >
-            {copy.chooseCriterion}
-          </div>
-          <div
-            className="flex flex-wrap gap-[8px]"
-            role="group"
-            aria-labelledby="leaderboard-criterion-label"
-          >
-            {criterionOptions.map((opt) => {
-              const isSelected = opt.key === activeCriterion;
-              return (
-                <Button
-                  key={opt.key}
-                  type="button"
-                  variant={
-                    isSelected && !hasActivePersonaWeights
-                      ? 'primary'
-                      : 'outline'
-                  }
-                  size="sm"
-                  wrap
-                  aria-pressed={isSelected && !hasActivePersonaWeights}
-                  onClick={() => {
-                    handleSelectCriterion(opt.key);
-                  }}
-                  className={
-                    isSelected && !hasActivePersonaWeights
-                      ? 'shadow-xs'
-                      : undefined
-                  }
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 3. RTINGS-Style Category Use-Case Presets & Normalized Weight Sliders (#1864) */}
-        {hasScoredCriteria && (
-          <div className="mb-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
-            <UseCaseWeightBar
-              categorySlug={activeCategory}
-              availableCriteria={scoredCategoryCriteria}
-              mode={weightMode}
-              weights={customWeights}
-              showSliders={showWeightSliders}
-              onToggleSliders={() => setShowWeightSliders((v) => !v)}
-              onSelectPreset={applyPersonaPreset}
-              onUpdateWeight={updateSingleWeight}
-              onReset={resetCustomWeights}
-              locale={locale}
-              variant="light"
-              groupLabelId="leaderboard-persona-label"
-              slidersPanelId="leaderboard-weight-sliders"
-              testIdPrefix="leaderboard-weights"
-              copy={{
-                groupLabel: copy.personaTitle,
-                customizeBtn: copy.customWeightsBtn,
-                customActiveBadge: copy.personaLabels.custom,
-                resetBtn: copy.resetWeightsBtn,
-                normalizedSummaryPrefix: copy.normalizedWeightsPrefix,
-                officialKeepNote: copy.officialScoreKeepNote,
-              }}
-            />
-          </div>
-        )}
-
-        {/* Search + Price Segment + Brand Filter Bar */}
-        <div className="grid grid-cols-1 items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px] md:grid-cols-2 lg:grid-cols-12">
-          <div
-            className={
-              activeEntityFlags.isNonRetail
-                ? 'lg:col-span-9'
-                : 'md:col-span-2 lg:col-span-4'
-            }
-          >
-            <div className="relative flex items-center">
-              <BsSearch
-                aria-hidden="true"
-                className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
-              />
-              <Input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={copy.searchPlaceholder}
-                className="min-h-[44px] pl-[36px] placeholder:text-fg-muted! sm:min-h-9"
-                aria-label={copy.searchPlaceholder}
-              />
-            </div>
-          </div>
-
-          {!activeEntityFlags.isNonRetail && (
-            <div className="lg:col-span-5">
-              <div
-                className="flex flex-wrap gap-[4px]"
-                role="group"
-                aria-label={copy.priceSegmentAria}
-              >
-                {(
-                  [
-                    { id: 'all', label: copy.priceAll },
-                    { id: 'under15m', label: copy.priceUnder15 },
-                    { id: '15to25m', label: copy.price15to25 },
-                    { id: 'over25m', label: copy.priceOver25 },
-                  ] as const
-                ).map((seg) => (
-                  <Button
-                    key={seg.id}
-                    type="button"
-                    variant={priceSegment === seg.id ? 'primary' : 'outline'}
-                    size="sm"
-                    aria-pressed={priceSegment === seg.id}
-                    onClick={() => setPriceSegment(seg.id)}
-                    className="whitespace-nowrap px-2.5"
-                  >
-                    {seg.label}
-                  </Button>
-                ))}
-              </div>
+              {activeCategoryTab && (
+                <Badge variant="brand" className="rate-tabular">
+                  {ActiveCategoryIcon && (
+                    <ActiveCategoryIcon aria-hidden="true" />
+                  )}
+                  <span>
+                    {activeCategoryTab.label} ·{' '}
+                    {t('hubItemCount', {
+                      count: categoryCounts.get(activeCategory) ?? 0,
+                    })}
+                  </span>
+                </Badge>
+              )}
             </div>
           )}
 
-          <div className="lg:col-span-3">
-            <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
-              <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
-                <BsFunnel aria-hidden="true" />
-                <span>{t('brandFilterLabel')}</span>
-              </span>
-              <select
-                value={selectedBrand}
-                onChange={(e) => setSelectedBrand(e.target.value)}
-                className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
-                aria-label={t('brandFilterAria')}
-              >
-                <option value="all">{copy.allBrands}</option>
-                {availableBrands.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
+          {/* 1. Directory -> Searchable Category Picker & Criterion Control Panel */}
+          <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+            <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
+              <CategoryPickerPopover
+                options={pickerOptions}
+                hotCategories={hotCategories}
+                activeCategory={activeCategory}
+                showHubToggle={hasHub}
+                locale={locale}
+                copy={pickerCopy}
+                onSelectCategory={handleSelectCategory}
+                onSelectHub={handleBackToHub}
+                onPrefetchCategory={loadCategory}
+              />
 
-        {/* Interactive Same-Category 1v1 Matchup Picker (Issue #67) */}
-        {rankedEntries.length >= 2 && effectiveVersusA && effectiveVersusB && (
-          <div className="mt-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
-            <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-12">
-              <div className="md:col-span-12 lg:col-span-4">
-                <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
-                  <BsLightningCharge aria-hidden="true" className="shrink-0" />
-                  <span>{t('quick1v1PickerLabel')}</span>
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  onClick={handleCopyLeaderboardMarkdown}
+                  data-testid="copy-leaderboard-md-btn"
+                >
+                  {copiedLeaderboardMd
+                    ? t('copiedLeaderboardMd')
+                    : t('copyLeaderboardMdBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  onClick={handleDownloadLeaderboardCsv}
+                  data-testid="download-leaderboard-csv-btn"
+                >
+                  {t('exportCsvBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  onClick={handleDownloadLeaderboardJson}
+                  data-testid="download-leaderboard-json-btn"
+                >
+                  JSON
+                </Button>
+                {top3Compare.length >= 2 && (
+                  <Button variant="primary" size="sm" wrap asChild>
+                    <Link
+                      href={leaderboardCompareHref(
+                        top3Compare,
+                        activeCategory,
+                        'cat'
+                      )}
+                    >
+                      <BsArrowLeftRight aria-hidden="true" />
+                      <span>{copy.compareTop3Btn}</span>
+                    </Link>
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {loadedRows[activeCategory] === undefined &&
+              (categoryLoad[activeCategory] === 'error' ? (
+                <div
+                  className="mb-[16px] flex flex-wrap items-center gap-[8px]"
+                  role="alert"
+                  data-testid="leaderboard-category-error"
+                >
+                  <span className="text-[13px] text-fg-secondary">
+                    {t('categoryLoadError')}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadCategory(activeCategory)}
+                  >
+                    {t('categoryRetry')}
+                  </Button>
                 </div>
-              </div>
-              <div className="md:col-span-5 lg:col-span-3">
-                <select
-                  className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
-                  value={effectiveVersusA}
-                  onChange={(e) => setVersusSlugA(e.target.value)}
-                  aria-label={t('selectDeviceAAria')}
+              ) : (
+                <p
+                  className="mt-[0px]! mb-[16px]! text-[13px]! leading-[1.5]! text-fg-secondary!"
+                  role="status"
+                  data-testid="leaderboard-category-loading"
                 >
-                  {rankedEntries
-                    .map((entry, idx) => ({ entry, idx }))
-                    .filter(({ entry }) =>
-                      rankedEntries.some((other) =>
-                        isValidLeaderboardVersusPair(
-                          entry.product.slug,
-                          other.product.slug,
-                          resolvedItemSlugBySlug
-                        )
-                      )
-                    )
-                    .map(({ entry, idx }) => (
-                      <option
-                        key={entry.product.slug}
-                        value={entry.product.slug}
-                      >
-                        #{idx + 1} {entry.product.name} (
-                        {formatRatingValue(
-                          entry.activeScore5,
-                          locale,
-                          scoreDigits
-                        )}
-                        ★)
-                      </option>
-                    ))}
-                </select>
+                  {t('categoryLoading')}
+                </p>
+              ))}
+
+            {/* 8-Mode JReviews Ranking Criterion Selector */}
+            <div className="mb-[16px]">
+              <div
+                id="leaderboard-criterion-label"
+                className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
+              >
+                {copy.chooseCriterion}
               </div>
-              <div className="md:col-span-5 lg:col-span-3">
-                <select
-                  className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
-                  value={effectiveVersusB}
-                  onChange={(e) => setVersusSlugB(e.target.value)}
-                  aria-label={t('selectDeviceBAria')}
-                >
-                  {rankedEntries
-                    .filter((e) =>
-                      isValidLeaderboardVersusPair(
-                        e.product.slug,
-                        effectiveVersusA,
-                        resolvedItemSlugBySlug
-                      )
-                    )
-                    .map((entry) => {
-                      const rankIdx = rankedEntries.findIndex(
-                        (r) => r.product.slug === entry.product.slug
-                      );
-                      return (
-                        <option
-                          key={entry.product.slug}
-                          value={entry.product.slug}
-                        >
-                          #{rankIdx + 1} {entry.product.name} (
-                          {formatRatingValue(
-                            entry.activeScore5,
-                            locale,
-                            scoreDigits
-                          )}
-                          ★)
-                        </option>
-                      );
-                    })}
-                </select>
-              </div>
-              <div className="md:col-span-2 lg:col-span-2">
-                {effectiveVersusA &&
-                  effectiveVersusB &&
-                  isValidLeaderboardVersusPair(
-                    effectiveVersusA,
-                    effectiveVersusB,
-                    resolvedItemSlugBySlug
-                  ) && (
+              <div
+                className="flex flex-wrap gap-[8px]"
+                role="group"
+                aria-labelledby="leaderboard-criterion-label"
+              >
+                {criterionOptions.map((opt) => {
+                  const isSelected = opt.key === activeCriterion;
+                  return (
                     <Button
-                      variant="primary"
+                      key={opt.key}
+                      type="button"
+                      variant={
+                        isSelected && !hasActivePersonaWeights
+                          ? 'primary'
+                          : 'outline'
+                      }
                       size="sm"
                       wrap
-                      asChild
-                      className="w-full"
+                      aria-pressed={isSelected && !hasActivePersonaWeights}
+                      onClick={() => {
+                        handleSelectCriterion(opt.key);
+                      }}
+                      className={
+                        isSelected && !hasActivePersonaWeights
+                          ? 'shadow-xs'
+                          : undefined
+                      }
                     >
-                      <Link
-                        href={versusHref(
+                      {opt.icon}
+                      <span>{opt.label}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3. RTINGS-Style Category Use-Case Presets & Normalized Weight Sliders (#1864) */}
+            {hasScoredCriteria && (
+              <div className="mb-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+                <UseCaseWeightBar
+                  categorySlug={activeCategory}
+                  availableCriteria={scoredCategoryCriteria}
+                  mode={weightMode}
+                  weights={customWeights}
+                  showSliders={showWeightSliders}
+                  onToggleSliders={() => setShowWeightSliders((v) => !v)}
+                  onSelectPreset={applyPersonaPreset}
+                  onUpdateWeight={updateSingleWeight}
+                  onReset={resetCustomWeights}
+                  locale={locale}
+                  variant="light"
+                  groupLabelId="leaderboard-persona-label"
+                  slidersPanelId="leaderboard-weight-sliders"
+                  testIdPrefix="leaderboard-weights"
+                  copy={{
+                    groupLabel: copy.personaTitle,
+                    customizeBtn: copy.customWeightsBtn,
+                    customActiveBadge: copy.personaLabels.custom,
+                    resetBtn: copy.resetWeightsBtn,
+                    normalizedSummaryPrefix: copy.normalizedWeightsPrefix,
+                    officialKeepNote: copy.officialScoreKeepNote,
+                  }}
+                />
+              </div>
+            )}
+
+            {/* Search + Price Segment + Brand Filter Bar */}
+            <div className="grid grid-cols-1 items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px] md:grid-cols-2 lg:grid-cols-12">
+              <div
+                className={
+                  activeEntityFlags.isNonRetail
+                    ? 'lg:col-span-9'
+                    : 'md:col-span-2 lg:col-span-4'
+                }
+              >
+                <div className="relative flex items-center">
+                  <BsSearch
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
+                  />
+                  <Input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={copy.searchPlaceholder}
+                    className="min-h-[44px] pl-[36px] placeholder:text-fg-muted! sm:min-h-9"
+                    aria-label={copy.searchPlaceholder}
+                  />
+                </div>
+              </div>
+
+              {!activeEntityFlags.isNonRetail && (
+                <div className="lg:col-span-5">
+                  <div
+                    className="flex flex-wrap gap-[4px]"
+                    role="group"
+                    aria-label={copy.priceSegmentAria}
+                  >
+                    {(
+                      [
+                        { id: 'all', label: copy.priceAll },
+                        { id: 'under15m', label: copy.priceUnder15 },
+                        { id: '15to25m', label: copy.price15to25 },
+                        { id: 'over25m', label: copy.priceOver25 },
+                      ] as const
+                    ).map((seg) => (
+                      <Button
+                        key={seg.id}
+                        type="button"
+                        variant={
+                          priceSegment === seg.id ? 'primary' : 'outline'
+                        }
+                        size="sm"
+                        aria-pressed={priceSegment === seg.id}
+                        onClick={() => setPriceSegment(seg.id)}
+                        className="whitespace-nowrap px-2.5"
+                      >
+                        {seg.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="lg:col-span-3">
+                <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
+                  <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
+                    <BsFunnel aria-hidden="true" />
+                    <span>{t('brandFilterLabel')}</span>
+                  </span>
+                  <select
+                    value={selectedBrand}
+                    onChange={(e) => setSelectedBrand(e.target.value)}
+                    className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
+                    aria-label={t('brandFilterAria')}
+                  >
+                    <option value="all">{copy.allBrands}</option>
+                    {availableBrands.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Same-Category 1v1 Matchup Picker (Issue #67) */}
+            {rankedEntries.length >= 2 &&
+              effectiveVersusA &&
+              effectiveVersusB && (
+                <div className="mt-[16px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+                  <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-12">
+                    <div className="md:col-span-12 lg:col-span-4">
+                      <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
+                        <BsLightningCharge
+                          aria-hidden="true"
+                          className="shrink-0"
+                        />
+                        <span>{t('quick1v1PickerLabel')}</span>
+                      </div>
+                    </div>
+                    <div className="md:col-span-5 lg:col-span-3">
+                      <select
+                        className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
+                        value={effectiveVersusA}
+                        onChange={(e) => setVersusSlugA(e.target.value)}
+                        aria-label={t('selectDeviceAAria')}
+                      >
+                        {rankedEntries
+                          .map((entry, idx) => ({ entry, idx }))
+                          .filter(({ entry }) =>
+                            rankedEntries.some((other) =>
+                              isValidLeaderboardVersusPair(
+                                entry.product.slug,
+                                other.product.slug,
+                                resolvedItemSlugBySlug
+                              )
+                            )
+                          )
+                          .map(({ entry, idx }) => (
+                            <option
+                              key={entry.product.slug}
+                              value={entry.product.slug}
+                            >
+                              #{idx + 1} {entry.product.name} (
+                              {formatRatingValue(
+                                entry.activeScore5,
+                                locale,
+                                scoreDigits
+                              )}
+                              ★)
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="md:col-span-5 lg:col-span-3">
+                      <select
+                        className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
+                        value={effectiveVersusB}
+                        onChange={(e) => setVersusSlugB(e.target.value)}
+                        aria-label={t('selectDeviceBAria')}
+                      >
+                        {rankedEntries
+                          .filter((e) =>
+                            isValidLeaderboardVersusPair(
+                              e.product.slug,
+                              effectiveVersusA,
+                              resolvedItemSlugBySlug
+                            )
+                          )
+                          .map((entry) => {
+                            const rankIdx = rankedEntries.findIndex(
+                              (r) => r.product.slug === entry.product.slug
+                            );
+                            return (
+                              <option
+                                key={entry.product.slug}
+                                value={entry.product.slug}
+                              >
+                                #{rankIdx + 1} {entry.product.name} (
+                                {formatRatingValue(
+                                  entry.activeScore5,
+                                  locale,
+                                  scoreDigits
+                                )}
+                                ★)
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </div>
+                    <div className="md:col-span-2 lg:col-span-2">
+                      {effectiveVersusA &&
+                        effectiveVersusB &&
+                        isValidLeaderboardVersusPair(
                           effectiveVersusA,
                           effectiveVersusB,
                           resolvedItemSlugBySlug
+                        ) && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            wrap
+                            asChild
+                            className="w-full"
+                          >
+                            <Link
+                              href={versusHref(
+                                effectiveVersusA,
+                                effectiveVersusB,
+                                resolvedItemSlugBySlug
+                              )}
+                              data-testid="leaderboard-1v1-go-btn"
+                            >
+                              <BsArrowLeftRight aria-hidden="true" />
+                              {t('go1v1BattleBtn')}
+                            </Link>
+                          </Button>
                         )}
-                        data-testid="leaderboard-1v1-go-btn"
-                      >
-                        <BsArrowLeftRight aria-hidden="true" />
-                        {t('go1v1BattleBtn')}
-                      </Link>
-                    </Button>
-                  )}
+                    </div>
+                  </div>
+                </div>
+              )}
+          </Card>
+
+          {/* 2. Top 3 Podium (.rate-scoreboard-dark) */}
+          {rankedEntries.length > 0 && (
+            <Card className="rate-scoreboard-dark mb-[24px] p-[16px] md:p-[24px] lg:p-[48px]">
+              <div className="mb-[24px] flex flex-wrap items-center justify-between gap-[8px]">
+                <div className="flex items-center gap-[8px]">
+                  <BsTrophyFill
+                    aria-hidden="true"
+                    className="shrink-0 text-[24px] text-ink-warning"
+                  />
+                  <h2 className="m-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+                    {copy.podiumTitle}
+                  </h2>
+                </div>
+                <Badge
+                  variant="warning"
+                  className="max-w-full font-bold whitespace-normal"
+                >
+                  {activeScoreLabel}
+                </Badge>
               </div>
-            </div>
-          </div>
-        )}
-      </Card>
 
-      {/* 2. Top 3 Podium (.rate-scoreboard-dark) */}
-      {rankedEntries.length > 0 && (
-        <Card className="rate-scoreboard-dark mb-[24px] p-[16px] md:p-[24px] lg:p-[48px]">
-          <div className="mb-[24px] flex flex-wrap items-center justify-between gap-[8px]">
-            <div className="flex items-center gap-[8px]">
-              <BsTrophyFill
+              <div className="grid grid-cols-1 items-stretch gap-[24px] md:grid-cols-2 lg:grid-cols-3">
+                {rankedEntries.slice(0, 3).map((entry, idx) => {
+                  const rankBadgeStyle =
+                    idx === 0
+                      ? {
+                          background:
+                            'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                          color: '#0f172a',
+                        }
+                      : idx === 1
+                        ? {
+                            background:
+                              'linear-gradient(135deg, #e2e8f0 0%, #94a3b8 100%)',
+                            color: '#0f172a',
+                          }
+                        : {
+                            background:
+                              'linear-gradient(135deg, #c2410c 0%, #9a3412 100%)',
+                            color: '#ffffff',
+                          };
+                  const rankLabel =
+                    idx === 0
+                      ? copy.rank1Label
+                      : idx === 1
+                        ? copy.rank2Label
+                        : copy.rank3Label;
+                  const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
+                  const podiumPriceDisplay =
+                    resolveLeaderboardEntryPriceDisplay(entry, locale);
+                  const radarSignal = getRadarSignal(
+                    radarIndex,
+                    entry.product.slug
+                  );
+
+                  return (
+                    <div key={entry.product.id}>
+                      <Card
+                        className={
+                          idx === 0
+                            ? 'flex h-full flex-col justify-between p-[16px] md:p-[24px]'
+                            : 'flex h-full flex-col justify-between border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px] md:p-[24px]'
+                        }
+                        style={
+                          idx === 0
+                            ? {
+                                background: 'rgba(245, 158, 11, 0.10)',
+                                border: '1.5px solid rgba(245, 158, 11, 0.55)',
+                              }
+                            : undefined
+                        }
+                      >
+                        <div>
+                          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+                            <Badge
+                              variant="default"
+                              className="rate-tabular max-w-full border-0 font-bold whitespace-normal"
+                              style={rankBadgeStyle}
+                            >
+                              <BsTrophy aria-hidden="true" />
+                              {rankLabel}
+                            </Badge>
+                            {!podiumPriceDisplay.isNonRetail && (
+                              <RadarBadge
+                                signal={radarSignal}
+                                minSpreadPct={Infinity}
+                              />
+                            )}
+                          </div>
+
+                          <div className="mb-[12px] flex items-center gap-[12px]">
+                            <Link
+                              href={entry.productHref}
+                              data-slot="link"
+                              className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-surface p-[8px]"
+                              tabIndex={-1}
+                              aria-hidden="true"
+                            >
+                              <ProductImage
+                                loading="lazy"
+                                decoding="async"
+                                src={entry.thumbnail}
+                                alt=""
+                                className="max-h-full max-w-full object-contain"
+                                fallback={
+                                  <ImagePlaceholder
+                                    category={entry.categorySlug}
+                                    size="fill"
+                                  />
+                                }
+                              />
+                            </Link>
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-semibold text-fg-secondary uppercase">
+                                {formatPlaceBrandLabel(
+                                  entry.product.brand,
+                                  hookLocale
+                                )}
+                              </div>
+                              <h3 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
+                                <Link
+                                  href={entry.productHref}
+                                  data-slot="link"
+                                  className="rate-tap-link text-fg-primary! no-underline"
+                                >
+                                  {entry.product.name}
+                                </Link>
+                              </h3>
+                            </div>
+                          </div>
+
+                          <div className={styles.podiumScores}>
+                            {hasActivePersonaWeights && (
+                              <div className={styles.podiumScoreRow}>
+                                <span
+                                  className="text-[0.8125rem] font-semibold text-ink-warning"
+                                  data-testid="leaderboard-podium-custom-label"
+                                >
+                                  {copy.yourCustomScoreLabel}:
+                                </span>
+                                <StarRating
+                                  value={entry.activeScore5}
+                                  digits={scoreDigits}
+                                  size="sm"
+                                  emptyLabel={t('unratedShort')}
+                                />
+                              </div>
+                            )}
+                            <div className={styles.podiumScoreRow}>
+                              {hasActivePersonaWeights && (
+                                <span
+                                  className="text-[0.8125rem] font-semibold text-fg-secondary"
+                                  data-testid="leaderboard-podium-official-label"
+                                >
+                                  {copy.officialRateScoreLabel}:
+                                </span>
+                              )}
+                              <StarRating
+                                value={entry.userScore5}
+                                count={entry.authenticCount}
+                                size="sm"
+                                emptyLabel={t('unratedShort')}
+                              />
+                            </div>
+                            {entry.expertScore10 != null &&
+                              entry.expertScore10 > 0 && (
+                                <div className={styles.podiumScoreRow}>
+                                  <ExpertStarRating
+                                    score10={entry.expertScore10}
+                                    size="sm"
+                                  />
+                                </div>
+                              )}
+                          </div>
+
+                          {/* Mini Category-Driven Criteria Bars */}
+                          {hasShownCriteria && (
+                            <div className="mb-[16px] rounded-[10px] bg-[var(--rate-glass-bg)] px-[12px] py-[8px]">
+                              <div className="mb-[4px] text-[0.8125rem] text-fg-secondary">
+                                {t('criteriaSourceExpert')}
+                              </div>
+                              {activeCategoryCriteria
+                                .filter((criterion) =>
+                                  shownCriteria.includes(criterion.key)
+                                )
+                                .map((criterion) => {
+                                  const val =
+                                    entry.categoryCriteria[criterion.key] ??
+                                    null;
+                                  const pct =
+                                    sanitizeLeaderboardBarPercentage(val);
+                                  const label = getRatingCriterionLabel(
+                                    criterion,
+                                    locale
+                                  );
+                                  return (
+                                    <div
+                                      key={criterion.key}
+                                      className="mb-[4px] last:mb-[0px]"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-[4px] text-[0.8125rem] text-fg-secondary">
+                                        <span>{label}</span>
+                                        <StarRating
+                                          value={val}
+                                          digits={2}
+                                          size="sm"
+                                          emptyLabel={t('criterionNoData')}
+                                        />
+                                      </div>
+                                      {val != null && (
+                                        <div className="h-[6px] overflow-hidden rounded-[6px] bg-border-strong/60">
+                                          <div
+                                            className="h-full bg-ink-warning"
+                                            style={{ width: `${pct}%` }}
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          )}
+
+                          <div className="mb-[16px] flex flex-wrap gap-[4px]">
+                            {keySpecs.chip && (
+                              <Badge
+                                variant="secondary"
+                                className="max-w-full whitespace-normal"
+                              >
+                                <SpecText
+                                  text={keySpecs.chip}
+                                  locale={locale}
+                                />
+                              </Badge>
+                            )}
+                            {keySpecs.ram && (
+                              <Badge
+                                variant="secondary"
+                                className="rate-tabular max-w-full whitespace-normal"
+                              >
+                                {keySpecs.ram}
+                                {keySpecs.storage
+                                  ? ` / ${keySpecs.storage}`
+                                  : ''}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          className={`flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px] ${
+                            podiumPriceDisplay.priceText
+                              ? 'justify-between'
+                              : 'justify-end'
+                          }`}
+                        >
+                          {podiumPriceDisplay.priceText && (
+                            <span
+                              className="rate-tabular text-[13px] text-fg-secondary"
+                              data-testid="leaderboard-podium-price"
+                            >
+                              {podiumPriceDisplay.priceText}
+                            </span>
+                          )}
+                          <Button variant="warning" size="sm" wrap asChild>
+                            <Link
+                              href={entry.productHref}
+                              aria-label={t('viewAuditDetailAria', {
+                                name: entry.product.name,
+                              })}
+                            >
+                              {copy.viewAuditDetailBtn}
+                            </Link>
+                          </Button>
+                        </div>
+                      </Card>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+
+          {/* 2.5. Top 1v1 Head-to-Head Battles among Current Leaderboard */}
+          {showdownPairs.length > 0 && top3Compare.length >= 2 && (
+            <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+              <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+                <div>
+                  <div className="rate-eyebrow mb-[4px]">
+                    {t('showdownsEyebrow')}
+                  </div>
+                  <h3 className="m-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
+                    {t('showdownsHeading')}
+                  </h3>
+                </div>
+                <Button variant="outline" size="sm" wrap asChild>
+                  <Link
+                    href={leaderboardCompareHref(
+                      top3Compare.slice(0, 2),
+                      activeCategory,
+                      'category'
+                    )}
+                  >
+                    {t('openCompareMatrixBtn')}
+                  </Link>
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
+                {showdownPairs.map(({ iA, iB, a, b, vHref }) => {
+                  const deltaBadge = formatLeaderboardShowdownDelta(
+                    a.activeScore5,
+                    b.activeScore5,
+                    scoreDigits,
+                    locale
+                  );
+                  return (
+                    <div key={vHref}>
+                      <Card
+                        tone="elevated"
+                        className="flex h-full flex-col justify-between p-[16px]"
+                      >
+                        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[4px]">
+                          <Badge variant="default" className="rate-tabular">
+                            #{iA + 1} vs #{iB + 1}
+                          </Badge>
+                          {deltaBadge && (
+                            <Badge variant="danger" className="rate-tabular">
+                              {deltaBadge}
+                            </Badge>
+                          )}
+                        </div>
+
+                        <div className="my-[8px] flex items-center justify-between gap-[8px]">
+                          <div className="min-w-0 overflow-hidden">
+                            <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
+                              {a.product.name}
+                            </div>
+                            <StarRating
+                              value={a.activeScore5}
+                              digits={scoreDigits}
+                              size="sm"
+                              emptyLabel={t('unratedShort')}
+                            />
+                          </div>
+                          <Badge variant="secondary" className="shrink-0">
+                            VS
+                          </Badge>
+                          <div className="min-w-0 overflow-hidden text-right">
+                            <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
+                              {b.product.name}
+                            </div>
+                            <StarRating
+                              value={b.activeScore5}
+                              digits={scoreDigits}
+                              size="sm"
+                              emptyLabel={t('unratedShort')}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px] text-right">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            wrap
+                            asChild
+                            className="w-full"
+                          >
+                            <IntentLink
+                              href={vHref}
+                              aria-label={t('view1v1DeepAria', {
+                                a: a.product.name,
+                                b: b.product.name,
+                              })}
+                            >
+                              <BsArrowLeftRight aria-hidden="true" />
+                              {t('view1v1DeepBtn')}
+                            </IntentLink>
+                          </Button>
+                        </div>
+                      </Card>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
+
+          {/* 3. Full Ranked Leaderboard List (#1 .. #N) */}
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
+            <h3 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+              <BsAwardFill
                 aria-hidden="true"
-                className="shrink-0 text-[24px] text-ink-warning"
+                className="shrink-0 text-ink-danger"
               />
-              <h2 className="m-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
-                {copy.podiumTitle}
-              </h2>
-            </div>
-            <Badge
-              variant="warning"
-              className="max-w-full font-bold whitespace-normal"
-            >
-              {activeScoreLabel}
-            </Badge>
+              <span>
+                {copy.fullTableTitle} ({rankedEntries.length})
+              </span>
+            </h3>
           </div>
 
-          <div className="grid grid-cols-1 items-stretch gap-[24px] md:grid-cols-2 lg:grid-cols-3">
-            {rankedEntries.slice(0, 3).map((entry, idx) => {
-              const rankBadgeStyle =
-                idx === 0
-                  ? {
-                      background:
-                        'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
-                      color: '#0f172a',
-                    }
-                  : idx === 1
-                    ? {
-                        background:
-                          'linear-gradient(135deg, #e2e8f0 0%, #94a3b8 100%)',
-                        color: '#0f172a',
-                      }
-                    : {
-                        background:
-                          'linear-gradient(135deg, #c2410c 0%, #9a3412 100%)',
-                        color: '#ffffff',
-                      };
-              const rankLabel =
-                idx === 0
-                  ? copy.rank1Label
-                  : idx === 1
-                    ? copy.rank2Label
-                    : copy.rank3Label;
+          <div className="flex flex-col gap-[16px]">
+            {rankedEntries.map((entry, idx) => {
+              const rank = idx + 1;
               const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
-              const podiumPriceDisplay = resolveLeaderboardEntryPriceDisplay(
+              const rowPriceDisplay = resolveLeaderboardEntryPriceDisplay(
                 entry,
                 locale
               );
-              const radarSignal = getRadarSignal(
+              const entryCurrency = rowPriceDisplay.currency;
+              const rowRadarSignal = getRadarSignal(
                 radarIndex,
                 entry.product.slug
               );
 
               return (
-                <div key={entry.product.id}>
-                  <Card
-                    className={
-                      idx === 0
-                        ? 'flex h-full flex-col justify-between p-[16px] md:p-[24px]'
-                        : 'flex h-full flex-col justify-between border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px] md:p-[24px]'
-                    }
-                    style={
-                      idx === 0
-                        ? {
-                            background: 'rgba(245, 158, 11, 0.10)',
-                            border: '1.5px solid rgba(245, 158, 11, 0.55)',
-                          }
-                        : undefined
-                    }
-                  >
-                    <div>
-                      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-                        <Badge
-                          variant="default"
-                          className="rate-tabular max-w-full border-0 font-bold whitespace-normal"
-                          style={rankBadgeStyle}
+                <Card
+                  key={entry.product.id}
+                  className="p-[16px] shadow-xs md:p-[24px]"
+                >
+                  <div className="grid grid-cols-1 items-center gap-[16px] md:grid-cols-12">
+                    {/* Rank + Image + Product Identity */}
+                    <div className="md:col-span-12 lg:col-span-5">
+                      <div className="flex items-center gap-[16px]">
+                        <div
+                          className={`rate-tabular flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[50%] font-bold ${
+                            rank === 1
+                              ? 'border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg text-[18px] text-status-warn-fg'
+                              : rank <= 3
+                                ? 'bg-fg-primary text-[18px] text-canvas'
+                                : 'border-[1px] border-solid border-border-subtle bg-elevated text-[14px] text-fg-secondary'
+                          }`}
                         >
-                          <BsTrophy aria-hidden="true" />
-                          {rankLabel}
-                        </Badge>
-                        <div className="text-right">
-                          {hasActivePersonaWeights && (
-                            <div
-                              className="mb-[4px] text-[0.8125rem] font-semibold text-ink-warning"
-                              data-testid="leaderboard-podium-custom-label"
-                            >
-                              {copy.yourCustomScoreLabel}
-                            </div>
-                          )}
-                          <StarRating
-                            value={entry.activeScore5}
-                            digits={scoreDigits}
-                            size="lg"
-                            emptyLabel={t('unratedShort')}
-                          />
+                          #{rank}
                         </div>
-                      </div>
 
-                      <div className="mb-[16px] flex items-center gap-[12px]">
                         <Link
                           href={entry.productHref}
                           data-slot="link"
-                          className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-surface p-[8px]"
+                          className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-elevated p-[8px]"
                           tabIndex={-1}
                           aria-hidden="true"
                         >
@@ -2801,14 +3442,38 @@ export default function LeaderboardExplorer({
                             }
                           />
                         </Link>
-                        <div className="min-w-0">
-                          <div className="text-[13px] font-semibold text-fg-secondary uppercase">
-                            {formatPlaceBrandLabel(
-                              entry.product.brand,
-                              hookLocale
+
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
+                            <Badge
+                              variant="default"
+                              className="max-w-full whitespace-normal"
+                            >
+                              {formatPlaceBrandLabel(
+                                entry.product.brand,
+                                hookLocale
+                              )}
+                            </Badge>
+                            {entry.ignoredCount > 0 && (
+                              <Badge
+                                variant="secondary"
+                                className="max-w-full whitespace-normal"
+                              >
+                                <BsShieldCheck aria-hidden="true" />
+                                {t('blockedSpamCount', {
+                                  count: entry.ignoredCount,
+                                })}
+                              </Badge>
+                            )}
+                            {!rowPriceDisplay.isNonRetail && (
+                              <RadarBadge
+                                signal={rowRadarSignal}
+                                minSpreadPct={Infinity}
+                              />
                             )}
                           </div>
-                          <h3 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
+
+                          <h4 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
                             <Link
                               href={entry.productHref}
                               data-slot="link"
@@ -2816,62 +3481,104 @@ export default function LeaderboardExplorer({
                             >
                               {entry.product.name}
                             </Link>
-                          </h3>
-                          <div className="flex flex-wrap items-center gap-[4px]">
-                            {hasActivePersonaWeights && (
+                          </h4>
+
+                          <div className="flex flex-wrap gap-[4px]">
+                            {keySpecs.chip && (
                               <span
-                                className="mr-[4px] text-[0.8125rem] font-semibold text-fg-secondary"
-                                data-testid="leaderboard-podium-official-label"
+                                className="rate-spec-pill max-w-[260px] truncate"
+                                title={keySpecs.chip}
                               >
-                                {copy.officialRateScoreLabel}:
+                                <SpecText
+                                  text={keySpecs.chip}
+                                  locale={locale}
+                                />
                               </span>
                             )}
-                            <StarRating
-                              value={entry.userScore5}
-                              count={entry.authenticCount}
-                              size="sm"
-                              emptyLabel={t('unratedShort')}
-                            />
-                            <ExpertStarRating
-                              score10={entry.expertScore10}
-                              size="sm"
-                              emptyLabel={t('expertUnrated')}
-                            />
-                            {!podiumPriceDisplay.isNonRetail && (
-                              <RadarBadge
-                                signal={radarSignal}
-                                minSpreadPct={Infinity}
-                              />
+                            {keySpecs.ram && (
+                              <span className="rate-spec-pill rate-tabular">
+                                {keySpecs.ram}
+                                {keySpecs.storage ? `/${keySpecs.storage}` : ''}
+                              </span>
+                            )}
+                            {keySpecs.battery && (
+                              <span
+                                className="rate-spec-pill rate-tabular max-w-[260px] truncate"
+                                title={keySpecs.battery}
+                              >
+                                <SpecText
+                                  text={keySpecs.battery}
+                                  locale={locale}
+                                />
+                              </span>
                             )}
                           </div>
                         </div>
                       </div>
+                    </div>
 
-                      {/* Mini Category-Driven Criteria Bars */}
-                      {hasShownCriteria && (
-                        <div className="mb-[16px] rounded-[10px] bg-[var(--rate-glass-bg)] px-[12px] py-[8px]">
-                          <div className="mb-[4px] text-[0.8125rem] text-fg-secondary">
-                            {t('criteriaSourceExpert')}
-                          </div>
-                          {activeCategoryCriteria
-                            .filter((criterion) =>
-                              shownCriteria.includes(criterion.key)
-                            )
-                            .map((criterion) => {
-                              const val =
-                                entry.categoryCriteria[criterion.key] ?? null;
-                              const pct = sanitizeLeaderboardBarPercentage(val);
-                              const label = getRatingCriterionLabel(
-                                criterion,
-                                locale
-                              );
-                              return (
-                                <div
-                                  key={criterion.key}
-                                  className="mb-[4px] last:mb-[0px]"
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-[4px] text-[0.8125rem] text-fg-secondary">
-                                    <span>{label}</span>
+                    {/* 5-Criteria JReviews Breakdown */}
+                    <div className="md:col-span-7 lg:col-span-4">
+                      <div
+                        className={
+                          shownCriteria.length > 0
+                            ? 'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
+                            : 'px-[0px] py-[0px]'
+                        }
+                      >
+                        <div
+                          className={`${
+                            shownCriteria.length > 0 ? 'mb-[8px]' : 'mb-[0px]'
+                          } flex flex-wrap items-center gap-[8px]`}
+                        >
+                          {hasActivePersonaWeights && (
+                            <span
+                              className="text-[13px] font-semibold text-fg-secondary"
+                              data-testid="leaderboard-row-official-label"
+                            >
+                              {copy.officialRateScoreLabel}:
+                            </span>
+                          )}
+                          <StarRating
+                            value={entry.userScore5}
+                            count={entry.authenticCount}
+                            size="sm"
+                            emptyLabel={t('userUnrated')}
+                          />
+                          <ExpertStarRating
+                            score10={entry.expertScore10}
+                            size="sm"
+                          />
+                        </div>
+                        {shownCriteria.length > 0 && (
+                          <div className="grid grid-cols-1 gap-[4px] text-[13px] sm:grid-cols-2">
+                            {activeCategoryCriteria
+                              .filter((criterion) =>
+                                shownCriteria.includes(criterion.key)
+                              )
+                              .map((criterion) => {
+                                const val =
+                                  entry.categoryCriteria[criterion.key] ?? null;
+                                const label = getRatingCriterionLabel(
+                                  criterion,
+                                  locale
+                                );
+                                const isActiveCrit =
+                                  activeCriterion === criterion.key;
+                                return (
+                                  <div
+                                    key={criterion.key}
+                                    className="flex flex-wrap items-center justify-between gap-[4px] pr-[8px]"
+                                  >
+                                    <span
+                                      className={
+                                        isActiveCrit
+                                          ? 'text-[0.8125rem] font-semibold text-ink-danger'
+                                          : 'text-[0.8125rem] text-fg-secondary'
+                                      }
+                                    >
+                                      {label}:
+                                    </span>
                                     <StarRating
                                       value={val}
                                       digits={2}
@@ -2879,452 +3586,74 @@ export default function LeaderboardExplorer({
                                       emptyLabel={t('criterionNoData')}
                                     />
                                   </div>
-                                  {val != null && (
-                                    <div className="h-[6px] overflow-hidden rounded-[6px] bg-border-strong/60">
-                                      <div
-                                        className="h-full bg-ink-warning"
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                        </div>
-                      )}
-
-                      <div className="mb-[16px] flex flex-wrap gap-[4px]">
-                        {keySpecs.chip && (
-                          <Badge
-                            variant="secondary"
-                            className="max-w-full whitespace-normal"
-                          >
-                            <SpecText text={keySpecs.chip} locale={locale} />
-                          </Badge>
-                        )}
-                        {keySpecs.ram && (
-                          <Badge
-                            variant="secondary"
-                            className="rate-tabular max-w-full whitespace-normal"
-                          >
-                            {keySpecs.ram}
-                            {keySpecs.storage ? ` / ${keySpecs.storage}` : ''}
-                          </Badge>
+                                );
+                              })}
+                          </div>
                         )}
                       </div>
                     </div>
 
-                    <div
-                      className={`flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px] ${
-                        podiumPriceDisplay.priceText
-                          ? 'justify-between'
-                          : 'justify-end'
-                      }`}
-                    >
-                      {podiumPriceDisplay.priceText && (
-                        <span
-                          className="rate-tabular text-[13px] text-fg-secondary"
-                          data-testid="leaderboard-podium-price"
-                        >
-                          {podiumPriceDisplay.priceText}
-                        </span>
-                      )}
-                      <Button variant="warning" size="sm" wrap asChild>
-                        <Link
-                          href={entry.productHref}
-                          aria-label={t('viewAuditDetailAria', {
-                            name: entry.product.name,
-                          })}
-                        >
-                          {copy.viewAuditDetailBtn}
-                        </Link>
-                      </Button>
-                    </div>
-                  </Card>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
-      )}
-
-      {/* 2.5. Top 1v1 Head-to-Head Battles among Current Leaderboard */}
-      {showdownPairs.length > 0 && top3Compare.length >= 2 && (
-        <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
-          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-            <div>
-              <div className="rate-eyebrow mb-[4px]">
-                {t('showdownsEyebrow')}
-              </div>
-              <h3 className="m-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
-                {t('showdownsHeading')}
-              </h3>
-            </div>
-            <Button variant="outline" size="sm" wrap asChild>
-              <Link
-                href={leaderboardCompareHref(
-                  top3Compare.slice(0, 2),
-                  activeCategory,
-                  'category'
-                )}
-              >
-                {t('openCompareMatrixBtn')}
-              </Link>
-            </Button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
-            {showdownPairs.map(({ iA, iB, a, b, vHref }) => {
-              const deltaBadge = formatLeaderboardShowdownDelta(
-                a.activeScore5,
-                b.activeScore5,
-                scoreDigits,
-                locale
-              );
-              return (
-                <div key={vHref}>
-                  <Card
-                    tone="elevated"
-                    className="flex h-full flex-col justify-between p-[16px]"
-                  >
-                    <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[4px]">
-                      <Badge variant="default" className="rate-tabular">
-                        #{iA + 1} vs #{iB + 1}
-                      </Badge>
-                      {deltaBadge && (
-                        <Badge variant="danger" className="rate-tabular">
-                          {deltaBadge}
-                        </Badge>
-                      )}
-                    </div>
-
-                    <div className="my-[8px] flex items-center justify-between gap-[8px]">
-                      <div className="min-w-0 overflow-hidden">
-                        <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
-                          {a.product.name}
-                        </div>
-                        <StarRating
-                          value={a.activeScore5}
-                          digits={scoreDigits}
-                          size="sm"
-                          emptyLabel={t('unratedShort')}
-                        />
-                      </div>
-                      <Badge variant="secondary" className="shrink-0">
-                        VS
-                      </Badge>
-                      <div className="min-w-0 overflow-hidden text-right">
-                        <div className="truncate rate-wrap-phone text-[13px] font-bold text-fg-primary">
-                          {b.product.name}
-                        </div>
-                        <StarRating
-                          value={b.activeScore5}
-                          digits={scoreDigits}
-                          size="sm"
-                          emptyLabel={t('unratedShort')}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="mt-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px] text-right">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        wrap
-                        asChild
-                        className="w-full"
-                      >
-                        <IntentLink
-                          href={vHref}
-                          aria-label={t('view1v1DeepAria', {
-                            a: a.product.name,
-                            b: b.product.name,
-                          })}
-                        >
-                          <BsArrowLeftRight aria-hidden="true" />
-                          {t('view1v1DeepBtn')}
-                        </IntentLink>
-                      </Button>
-                    </div>
-                  </Card>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
-      )}
-
-      {/* 3. Full Ranked Leaderboard List (#1 .. #N) */}
-      <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-        <h3 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
-          <BsAwardFill
-            aria-hidden="true"
-            className="shrink-0 text-ink-danger"
-          />
-          <span>
-            {copy.fullTableTitle} ({rankedEntries.length})
-          </span>
-        </h3>
-      </div>
-
-      <div className="flex flex-col gap-[16px]">
-        {rankedEntries.map((entry, idx) => {
-          const rank = idx + 1;
-          const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
-          const rowPriceDisplay = resolveLeaderboardEntryPriceDisplay(
-            entry,
-            locale
-          );
-          const entryCurrency = rowPriceDisplay.currency;
-          const rowRadarSignal = getRadarSignal(radarIndex, entry.product.slug);
-
-          return (
-            <Card
-              key={entry.product.id}
-              className="p-[16px] shadow-xs md:p-[24px]"
-            >
-              <div className="grid grid-cols-1 items-center gap-[16px] md:grid-cols-12">
-                {/* Rank + Image + Product Identity */}
-                <div className="md:col-span-12 lg:col-span-5">
-                  <div className="flex items-center gap-[16px]">
-                    <div
-                      className={`rate-tabular flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[50%] font-bold ${
-                        rank === 1
-                          ? 'border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg text-[18px] text-status-warn-fg'
-                          : rank <= 3
-                            ? 'bg-fg-primary text-[18px] text-canvas'
-                            : 'border-[1px] border-solid border-border-subtle bg-elevated text-[14px] text-fg-secondary'
-                      }`}
-                    >
-                      #{rank}
-                    </div>
-
-                    <Link
-                      href={entry.productHref}
-                      data-slot="link"
-                      className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-elevated p-[8px]"
-                      tabIndex={-1}
-                      aria-hidden="true"
-                    >
-                      <ProductImage
-                        loading="lazy"
-                        decoding="async"
-                        src={entry.thumbnail}
-                        alt=""
-                        className="max-h-full max-w-full object-contain"
-                        fallback={
-                          <ImagePlaceholder
-                            category={entry.categorySlug}
-                            size="fill"
+                    {/* Active Criterion Score + Reference Price + Quick Actions */}
+                    <div className="md:col-span-5 md:text-right lg:col-span-3">
+                      <div className="flex flex-wrap items-center justify-between gap-[8px] md:flex-col md:items-end">
+                        <div>
+                          <div className="text-[13px] text-fg-secondary">
+                            {hasActivePersonaWeights
+                              ? `${copy.yourCustomScoreLabel} (${activeScoreLabel})`
+                              : activeScoreLabel}
+                          </div>
+                          <StarRating
+                            value={entry.activeScore5}
+                            digits={scoreDigits}
+                            emptyLabel={t('unratedShort')}
                           />
-                        }
-                      />
-                    </Link>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
-                        <Badge
-                          variant="default"
-                          className="max-w-full whitespace-normal"
-                        >
-                          {formatPlaceBrandLabel(
-                            entry.product.brand,
-                            hookLocale
+                          {(rowPriceDisplay.priceText ||
+                            rowPriceDisplay.showStoresTracked) && (
+                            <div
+                              className="rate-tabular text-[13px] text-fg-secondary"
+                              data-testid="leaderboard-row-price-footer"
+                            >
+                              {rowPriceDisplay.priceText}
+                              {rowPriceDisplay.showStoresTracked
+                                ? `${rowPriceDisplay.priceText ? ' ' : ''}(${rowPriceDisplay.merchantCount} ${copy.storesTrackedSuffix})`
+                                : ''}
+                            </div>
                           )}
-                        </Badge>
-                        {entry.ignoredCount > 0 && (
-                          <Badge
-                            variant="secondary"
-                            className="max-w-full whitespace-normal"
-                          >
-                            <BsShieldCheck aria-hidden="true" />
-                            {t('blockedSpamCount', {
-                              count: entry.ignoredCount,
-                            })}
-                          </Badge>
-                        )}
-                        {!rowPriceDisplay.isNonRetail && (
-                          <RadarBadge
-                            signal={rowRadarSignal}
-                            minSpreadPct={Infinity}
-                          />
-                        )}
-                      </div>
-
-                      <h4 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
-                        <Link
-                          href={entry.productHref}
-                          data-slot="link"
-                          className="rate-tap-link text-fg-primary! no-underline"
-                        >
-                          {entry.product.name}
-                        </Link>
-                      </h4>
-
-                      <div className="flex flex-wrap gap-[4px]">
-                        {keySpecs.chip && (
-                          <span
-                            className="rate-spec-pill max-w-[260px] truncate"
-                            title={keySpecs.chip}
-                          >
-                            <SpecText text={keySpecs.chip} locale={locale} />
-                          </span>
-                        )}
-                        {keySpecs.ram && (
-                          <span className="rate-spec-pill rate-tabular">
-                            {keySpecs.ram}
-                            {keySpecs.storage ? `/${keySpecs.storage}` : ''}
-                          </span>
-                        )}
-                        {keySpecs.battery && (
-                          <span
-                            className="rate-spec-pill rate-tabular max-w-[260px] truncate"
-                            title={keySpecs.battery}
-                          >
-                            <SpecText text={keySpecs.battery} locale={locale} />
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 5-Criteria JReviews Breakdown */}
-                <div className="md:col-span-7 lg:col-span-4">
-                  <div
-                    className={
-                      shownCriteria.length > 0
-                        ? 'rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]'
-                        : 'px-[0px] py-[0px]'
-                    }
-                  >
-                    <div
-                      className={`${
-                        shownCriteria.length > 0 ? 'mb-[8px]' : 'mb-[0px]'
-                      } flex flex-wrap items-center gap-[8px]`}
-                    >
-                      {hasActivePersonaWeights && (
-                        <span
-                          className="text-[13px] font-semibold text-fg-secondary"
-                          data-testid="leaderboard-row-official-label"
-                        >
-                          {copy.officialRateScoreLabel}:
-                        </span>
-                      )}
-                      <StarRating
-                        value={entry.userScore5}
-                        count={entry.authenticCount}
-                        size="sm"
-                        emptyLabel={t('userUnrated')}
-                      />
-                      <ExpertStarRating
-                        score10={entry.expertScore10}
-                        size="sm"
-                        emptyLabel={t('expertUnrated')}
-                      />
-                    </div>
-                    {shownCriteria.length > 0 && (
-                      <div className="grid grid-cols-1 gap-[4px] text-[13px] sm:grid-cols-2">
-                        {activeCategoryCriteria
-                          .filter((criterion) =>
-                            shownCriteria.includes(criterion.key)
-                          )
-                          .map((criterion) => {
-                            const val =
-                              entry.categoryCriteria[criterion.key] ?? null;
-                            const label = getRatingCriterionLabel(
-                              criterion,
-                              locale
-                            );
-                            const isActiveCrit =
-                              activeCriterion === criterion.key;
-                            return (
-                              <div
-                                key={criterion.key}
-                                className="flex flex-wrap items-center justify-between gap-[4px] pr-[8px]"
-                              >
-                                <span
-                                  className={
-                                    isActiveCrit
-                                      ? 'text-[0.8125rem] font-semibold text-ink-danger'
-                                      : 'text-[0.8125rem] text-fg-secondary'
-                                  }
-                                >
-                                  {label}:
-                                </span>
-                                <StarRating
-                                  value={val}
-                                  digits={2}
-                                  size="sm"
-                                  emptyLabel={t('criterionNoData')}
-                                />
-                              </div>
-                            );
-                          })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Active Criterion Score + Reference Price + Quick Actions */}
-                <div className="md:col-span-5 md:text-right lg:col-span-3">
-                  <div className="flex flex-wrap items-center justify-between gap-[8px] md:flex-col md:items-end">
-                    <div>
-                      <div className="text-[13px] text-fg-secondary">
-                        {hasActivePersonaWeights
-                          ? `${copy.yourCustomScoreLabel} (${activeScoreLabel})`
-                          : activeScoreLabel}
-                      </div>
-                      <StarRating
-                        value={entry.activeScore5}
-                        digits={scoreDigits}
-                        emptyLabel={t('unratedShort')}
-                      />
-                      {(rowPriceDisplay.priceText ||
-                        rowPriceDisplay.showStoresTracked) && (
-                        <div
-                          className="rate-tabular text-[13px] text-fg-secondary"
-                          data-testid="leaderboard-row-price-footer"
-                        >
-                          {rowPriceDisplay.priceText}
-                          {rowPriceDisplay.showStoresTracked
-                            ? `${rowPriceDisplay.priceText ? ' ' : ''}(${rowPriceDisplay.merchantCount} ${copy.storesTrackedSuffix})`
-                            : ''}
                         </div>
-                      )}
-                    </div>
 
-                    <div className="mt-[4px] flex flex-wrap gap-[4px] md:justify-end">
-                      <CompareQuickToggle
-                        includeWatchlist={!rowPriceDisplay.isOrganization}
-                        item={{
-                          slug: entry.product.slug,
-                          name: entry.product.name,
-                          brand: entry.product.brand,
-                          categoryPath: entry.categoryPath,
-                          thumbnail: entry.thumbnail,
-                          min_price: rowPriceDisplay.safePrice,
-                          currency: entryCurrency,
-                        }}
-                      />
-                      <Button variant="primary" size="sm" wrap asChild>
-                        <Link
-                          href={entry.productHref}
-                          aria-label={t('viewAuditDetailAria', {
-                            name: entry.product.name,
-                          })}
-                        >
-                          {copy.viewAuditDetailBtn}
-                        </Link>
-                      </Button>
+                        <div className="mt-[4px] flex flex-wrap gap-[4px] md:justify-end">
+                          <CompareQuickToggle
+                            includeWatchlist={!rowPriceDisplay.isOrganization}
+                            item={{
+                              slug: entry.product.slug,
+                              name: entry.product.name,
+                              brand: entry.product.brand,
+                              categoryPath: entry.categoryPath,
+                              thumbnail: entry.thumbnail,
+                              min_price: rowPriceDisplay.safePrice,
+                              currency: entryCurrency,
+                            }}
+                          />
+                          <Button variant="primary" size="sm" wrap asChild>
+                            <Link
+                              href={entry.productHref}
+                              aria-label={t('viewAuditDetailAria', {
+                                name: entry.product.name,
+                              })}
+                            >
+                              {copy.viewAuditDetailBtn}
+                            </Link>
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </div>
-            </Card>
-          );
-        })}
-      </div>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

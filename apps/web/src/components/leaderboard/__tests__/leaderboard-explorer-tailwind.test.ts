@@ -583,13 +583,29 @@ async function main() {
     );
   }
 
-  // 4. UI polish assertions (DOS/Rate#3398): compact 1-row category rail,
-  //    primary active criterion, single-row desktop filter bar + seamless select,
-  //    dark-mode-native 1v1 CTA, neutral spam badge, truncated spec pills,
-  //    and unboxed center score block when no criteria are shown.
+  // 4. UI polish & v5.3 Multi-Leaderboard Hub assertions (DOS/Rate#3398, #3464):
+  //    searchable grouped CategoryPickerPopover, primary active criterion,
+  //    single-row desktop filter bar + seamless select, truncated spec pills,
+  //    unboxed center score block when no criteria are shown, and clean Hub SSR.
+  const pickerSrc = readFileSync(
+    join(webSrcDir, 'components/leaderboard/CategoryPickerPopover.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /[\u2013\u2014]|&[mn]dash;/i.test(pickerSrc),
+    false,
+    'CategoryPickerPopover.tsx must contain zero em-dashes, en-dashes, or HTML dash entities'
+  );
+  assertNoLegacyBootstrap(
+    extractSourceClassStrings(pickerSrc),
+    'CategoryPickerPopover.tsx source',
+    SOURCE_AMBIGUOUS_BOOTSTRAP_PATTERNS
+  );
+
   for (const expectedPolish of [
-    'mb-[16px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]',
-    'shrink-0 whitespace-nowrap shadow-xs',
+    'CategoryPickerPopover',
+    'data-testid="leaderboard-hub-view"',
+    'data-testid="leaderboard-back-to-hub"',
     'md:col-span-2 lg:col-span-4',
     'lg:col-span-5',
     'whitespace-nowrap px-2.5',
@@ -599,8 +615,71 @@ async function main() {
   ]) {
     assert.ok(
       explorerSrc.includes(expectedPolish),
-      `LeaderboardExplorer.tsx must include #3398 polish class/pattern: ${expectedPolish}`
+      `LeaderboardExplorer.tsx must include #3398/#3464 class/pattern: ${expectedPolish}`
     );
+  }
+
+  // Hub default SSR check across vi / en / cs
+  const sampleHubPreviews = [
+    {
+      slug: 'smartphones' as const,
+      totalCount: 4,
+      viewCount: 42_800,
+      activityScore: 500,
+      items: [
+        {
+          id: 'sm-1',
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          productHref: '/smartphones/iphone-16-pro-max-256gb',
+          userScore5: 4.9,
+          expertScore10: 9.4,
+          authenticCount: 120,
+          priceText: '28.990.000 ₫',
+        },
+        {
+          id: 'sm-2',
+          slug: 'samsung-galaxy-s25-ultra-256gb',
+          name: 'Samsung Galaxy S25 Ultra 256GB',
+          brand: 'Samsung',
+          productHref: '/smartphones/samsung-galaxy-s25-ultra-256gb',
+          userScore5: 4.8,
+          expertScore10: null,
+          authenticCount: 95,
+          priceText: '26.490.000 ₫',
+        },
+      ],
+    },
+  ];
+  for (const locale of LOCALES) {
+    const hubHtml = renderExplorer(locale, {
+      products: retailProducts,
+      categoryCounts,
+      hubPreviews: sampleHubPreviews,
+      initialView: 'hub',
+      locale,
+    });
+    for (const hook of [
+      'data-testid="leaderboard-hub-view"',
+      'data-testid="leaderboard-hub-grid"',
+      'data-testid="hub-card-smartphones"',
+      'data-testid="hub-open-smartphones"',
+      'data-testid="category-picker-trigger"',
+      'role="group"',
+      'iPhone 16 Pro Max 256GB',
+    ]) {
+      assert.ok(
+        hubHtml.includes(hook),
+        `${locale}: Hub SSR HTML must include ${hook}`
+      );
+    }
+    assert.equal(
+      hubHtml.includes('Chuyên gia: chưa có'),
+      false,
+      `${locale}: Hub SSR must never render empty expert pill`
+    );
+    assertFiveStarRule(hubHtml, `${locale}: Hub SSR`);
   }
 
   const viHtmlWithCriteria = renderExplorer('vi', {
