@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import dynamic from 'next/dynamic';
+import { resolveEntityMetaDescription } from '@/lib/entity-meta-description';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
@@ -335,45 +336,6 @@ async function foreignCategoryHref(
     categoryBasePath,
     categorySlugById
   );
-}
-
-type ProductDetailTranslator = Awaited<
-  ReturnType<typeof getTranslations<'productDetail'>>
->;
-
-function resolveEntityMetaDescription(
-  t: ProductDetailTranslator,
-  options: {
-    readonly isOrganization: boolean;
-    readonly hasPrice: boolean;
-    readonly name: string;
-    readonly brand: string;
-    readonly merchantCount: number;
-    /** False for 0 reviews: the copy never promises reviews the page cannot show (#3473). */
-    readonly hasReviews: boolean;
-    /** A place's own description, which never reads as a store listing. */
-    readonly placeDescription?: string | null;
-  }
-): string {
-  if (options.placeDescription) return options.placeDescription;
-  if (options.isOrganization) {
-    return t(
-      options.hasReviews
-        ? 'metaDescOrganization'
-        : 'metaDescOrganizationNoReviews',
-      { name: options.name }
-    );
-  }
-  return options.hasPrice
-    ? t(options.hasReviews ? 'metaDesc' : 'metaDescNoReviews', {
-        name: options.name,
-        brand: options.brand,
-        merchantCount: options.merchantCount,
-      })
-    : t(options.hasReviews ? 'metaDescNoStock' : 'metaDescNoStockNoReviews', {
-        name: options.name,
-        brand: options.brand,
-      });
 }
 
 export async function generateCategoryProductMetadata(

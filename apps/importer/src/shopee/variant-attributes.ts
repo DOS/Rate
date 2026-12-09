@@ -11,6 +11,11 @@ import { foldLookalikes } from './lookalike-fold.js';
 export interface VariantAttributes {
   /** Pack sizes in g or ml (`1.5kg` is 1500). */
   readonly packs: ReadonlySet<number>;
+  /**
+   * Tins in the offer: `Combo 2`, `2 hộp`, `3 lon`, `thùng 6`, `x2`. 1 when the name states no
+   * count (DOS/Rate#2543: a 2-can combo must not link to a one-can master).
+   */
+  readonly packCount: number;
   /** Formula stage from a real token: `số 2`, `step 2`, `stage 2`, `bước 2`, `0+`, `2+`. */
   readonly stage: string | null;
   /** `cellular` when the name says cellular, LTE, 4G, 5G or eSIM and does not name GPS. */
@@ -26,6 +31,18 @@ const PACK_RE = /(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(kg|gram|gam|gr|g|ml|l)(?![
 // A word token ("số 2", "stage 2") or a glued "N+" ("0+", "2+"); never "2 + 1" or "2+1" (a promo).
 const STAGE_RE =
   /(?<![\p{L}\d])(?:(?:số|so|step|stage|bước)\s*(\d)(?![\p{L}\d])|(\d)\+(?![\p{L}\d]))/iu;
+// A tin count: "combo 2", "2 hộp", "3 lon", "thùng 6", "lốc 4", "x2" / "×2". Never an age range
+// ("0 - 12 tháng"), a stage ("số 2", "2+") or a pack weight. The count is 2 to 99.
+const COUNT_UNIT = 'hộp|hop|lon|tin|chai|gói|goi|bịch|bich';
+const PACK_COUNT_RES: readonly RegExp[] = [
+  /(?<![\p{L}\d])(?:combo|set|bộ|bo)\s*(\d{1,2})(?![\p{L}\d.,+]|\s*(?:tháng|thang|tuổi|tuoi|g(?![\p{L}\d])|kg|ml|%))/iu,
+  new RegExp(
+    `(?<![\\p{L}\\d.,])(?<!(?:số|so|step|stage|bước)\\s{0,2})(\\d{1,2})\\s*(?:${COUNT_UNIT})(?![\\p{L}\\d])`,
+    'iu'
+  ),
+  /(?<![\p{L}\d])(?:thùng|thung|lốc|loc)\s*(\d{1,2})(?![\p{L}\d.,])/iu,
+  /(?<![\p{L}\d])(?:x|×)\s*(\d{1,2})(?![\p{L}\d.,])/iu,
+];
 const CELLULAR_RE = /(?<![\p{L}\d])(?:cellular|lte|4g|5g|esim|e-sim)(?![\p{L}\d])/iu;
 const GPS_RE = /(?<![\p{L}\d])gps(?![\p{L}\d])/iu;
 const TITANIUM_RE = /(?<![\p{L}\d])(?:titan|titanium)(?![\p{L}\d])/iu;
@@ -133,6 +150,15 @@ export function namesTitaniumCase(text: string): boolean {
 /** Two packs within this ratio are one pack with a rounded label (800 g and 850 g). */
 const PACK_LABEL_TOLERANCE = 0.08;
 
+/** The tin count a name states (2 to 99), or 1 when it states none. */
+function readPackCount(text: string): number {
+  for (const re of PACK_COUNT_RES) {
+    const count = Number(re.exec(text)?.[1]);
+    if (Number.isInteger(count) && count >= 2) return count;
+  }
+  return 1;
+}
+
 /** Reads the variant facts a name states. A fact the name leaves out is absent, not guessed. */
 export function readVariantAttributes(name: string): VariantAttributes {
   const text = foldLookalikes(String(name ?? '')).normalize('NFC');
@@ -157,6 +183,7 @@ export function readVariantAttributes(name: string): VariantAttributes {
   else if (cellular && titanium) material = 'titanium';
   return {
     packs,
+    packCount: readPackCount(text),
     stage: stageMatch ? (stageMatch[1] ?? stageMatch[2] ?? null) : null,
     connectivity: cellular ? 'cellular' : null,
     material,
@@ -169,7 +196,7 @@ function samePack(a: number, b: number): boolean {
 
 /**
  * The variant facts on which two names of one category disagree. Formula names (mother-baby
- * names with "sữa", "milk" or "formula") disagree on pack size, unless a pack is a label away
+ * names with "sữa", "milk" or "formula") disagree on tin count (`Combo 2`, `2 lon`) and on pack size, unless a pack is a label away
  * from the other's, when exactly one states a pack, and on stage, when both state one. Apple Watch names disagree on
  * connectivity and case material when exactly one of them departs from the base. Samsung Galaxy
  * Watch names (Watch6 to Watch9) disagree on connectivity the same way and on case size when both
@@ -194,6 +221,9 @@ export function conflictingVariantAttributes(
       // (DOS/Rate#2543).
       conflicts.push('pack');
     }
+    // One tin and a 2-can combo of the same weight are other offers: a combo never links into
+    // the single-tin master (DOS/Rate#2543).
+    if (left.packCount !== right.packCount) conflicts.push('pack_count');
     if (left.stage !== null && right.stage !== null && left.stage !== right.stage) {
       conflicts.push('stage');
     }
