@@ -808,3 +808,40 @@ describe('leaderboard-engine prototype and ranking guards (DOS/Rate#3056)', () =
     assert.equal(ranked[1]!.rank, 2);
   });
 });
+
+describe('leaderboard-engine unrated rows (DOS/Rate#3518)', () => {
+  const marketplaceOnly = {
+    rating_score: null,
+    user_rating_weighted: 0,
+    expert_rating: null,
+    average_rating: 5,
+    total_reviews: 34,
+    authentic_review_count: 0,
+  };
+
+  it('does not turn a marketplace average with 0 authentic reviews into a rating', () => {
+    const row = scoreMasterProductForLeaderboard(
+      makeProduct(marketplaceOnly),
+      'combined'
+    );
+    assert.equal(row.userScore5, 0);
+    assert.equal(row.activeScore5, 0);
+    assert.equal(row.authenticReviewCount, 0);
+  });
+
+  it('keeps a stored Bayesian score with 0 counted reviews', () => {
+    const row = scoreMasterProductForLeaderboard(
+      makeProduct({ ...marketplaceOnly, rating_score: 4.2 }),
+      'combined'
+    );
+    assert.equal(row.userScore5, 4.2);
+  });
+
+  it('keeps the marketplace average once an authentic review stands behind it', () => {
+    const row = scoreMasterProductForLeaderboard(
+      makeProduct({ ...marketplaceOnly, authentic_review_count: 3 }),
+      'combined'
+    );
+    assert.equal(row.userScore5, 5);
+  });
+});
