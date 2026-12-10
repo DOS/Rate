@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import type { FlagshipDeviceSeed } from '../flagship-seed-data.js';
 import {
   buildInventoryReport,

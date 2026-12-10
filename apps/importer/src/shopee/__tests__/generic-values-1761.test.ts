@@ -315,5 +315,15 @@ test('the sensors split runs in linear time on a long run of "(" (CodeQL js/poly
       sensors.length,
       REDOS_LINEAR_OPTIONS
     );
+    // The split cuts its input at 2000 characters: a second check at the cut.
+    assertLinearTime(
+      `${sensors.length} chars of sensors at the input cut`,
+      count => {
+        const cut = sensors.slice(0, count);
+        return () => biometricsFromSensors(cut);
+      },
+      2_000,
+      REDOS_LINEAR_OPTIONS
+    );
   }
 });

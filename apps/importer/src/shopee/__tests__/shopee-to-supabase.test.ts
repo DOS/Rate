@@ -6,7 +6,7 @@
  * 4. Smart Delta Price Compression via record_price_observation RPC + client-side 7-day fallback & 23505 race recovery
  * 5. Review batch deduplication, 23505 unique-index race retry pass, is_verified_buyer refresh & AiReviewAnalyzer integration
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { trimTrailingSlashes } from '../ai-spec-enricher.js';
 import { errorDetail } from '../logger.js';
@@ -870,6 +870,16 @@ async function runTests() {
       return () => titleStorageSizesGb(longTitle);
     },
     4_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // The scan cuts a title at 500 characters (MAX_TITLE_SCAN): a second check at the cut.
+  assertLinearTime(
+    'size scan on a slash list at the title cut',
+    count => {
+      const longTitle = `Laptop ASUS Zenbook S 14 UX5406AA SSD 1TB ${'128 / '.repeat(count)}X`;
+      return () => titleStorageSizesGb(longTitle);
+    },
+    80,
     REDOS_LINEAR_OPTIONS
   );
   const { stub: listStub } = createPipelineStubSupabase({

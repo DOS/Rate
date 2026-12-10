@@ -392,7 +392,7 @@ describe('extractConsumableCustomFields (DOS/Rate#2261)', () => {
     );
   });
 
-  it('runs in linear time (<20ms) on adversarial 2,000+ character payloads', () => {
+  it('runs in linear time on adversarial 2,000+ character payloads', () => {
     const adversarialPayloads = [
       ' '.repeat(5000),
       '0'.repeat(5000),
@@ -422,6 +422,23 @@ describe('extractConsumableCustomFields (DOS/Rate#2261)', () => {
         };
       },
       1000,
+      REDOS_LINEAR_OPTIONS
+    );
+    // The extractor cuts its input at 256 characters, so a payload longer than that is
+    // judged only up to the cut: a second check at the cut itself keeps a quadratic pass after it visible.
+    assertLinearTime(
+      'extractConsumableCustomFields at the input cut',
+      count => {
+        const payloads = adversarialPayloads.map(payload => payload.slice(0, count));
+        return () => {
+          for (const payload of payloads) {
+            for (const slug of ['cosmetics', 'mother-baby', 'supplements'] as const) {
+              extractConsumableCustomFields(slug, payload);
+            }
+          }
+        };
+      },
+      256,
       REDOS_LINEAR_OPTIONS
     );
   });

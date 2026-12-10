@@ -3,7 +3,7 @@
  * a non-phone head such as a speaker or a robot with a watch tail, and "Samsung TabS9" with no
  * space. The title takes the category of its head product.
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 

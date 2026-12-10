@@ -3,7 +3,7 @@
  * and turned a Lazada cycle red. Look-alikes fold to ASCII before a title is keyed; Vietnamese
  * letters with diacritics and the characters a name displays (m², ™) are left as they are.
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { foldLookalikes } from '../lookalike-fold.js';

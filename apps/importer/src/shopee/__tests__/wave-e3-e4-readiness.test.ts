@@ -3,7 +3,7 @@
  * Wave E4 PA2 (places) Open-Core readiness across @repo/shared-data and @repo/crawlers.
  * Zero live network, zero prod DDL, and zero private collector logic.
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {

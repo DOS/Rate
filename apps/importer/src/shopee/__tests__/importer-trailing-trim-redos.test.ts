@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveProvinceCodeFromAddress } from '../place-province.js';
@@ -164,7 +163,7 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
     assert.equal(place.model.includes(';'), false);
   });
 
-  it('stays linear (< 25ms each) on 50k repeated-character adversarial inputs', () => {
+  it('stays linear on 50k repeated-character adversarial inputs', () => {
     // Warm up JIT once before measuring tight thresholds.
     resolveProvinceCodeFromAddress('Ha Noi 100000');
     trimTrailingCharSet('warmup.,;', '.,;');
@@ -187,6 +186,8 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
     const benchmarks: ReadonlyArray<{
       label: string;
       run: (n: number) => unknown;
+      /** Extra size at the normalizer's 1000-character title cut (default: only 50k). */
+      atCut?: boolean;
       assertValue?: (result: unknown) => void;
     }> = [
       {
@@ -244,6 +245,7 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
       },
       {
         label: 'ProductNormalizer monitor with 50k trailing brackets/commas',
+        atCut: true,
         run: (n: number) =>
           normalizer.normalize(
             makeBaseProduct({
@@ -255,6 +257,7 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
       },
       {
         label: 'ProductNormalizer service with 50k trailing commas/semicolons',
+        atCut: true,
         run: (n: number) =>
           normalizer.normalize(
             makeBaseProduct({
@@ -271,6 +274,16 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
       bench.assertValue?.(bench.run(50_000));
       // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
       assertLinearTime(bench.label, count => () => bench.run(count), 50_000, REDOS_LINEAR_OPTIONS);
+      if (bench.atCut) {
+        // normalize() cuts a title at 1000 characters: a second check at the cut (about 1000
+        // characters at n = 1000) keeps a quadratic pass after it visible.
+        assertLinearTime(
+          `${bench.label} at the title cut`,
+          count => () => bench.run(count),
+          1_000,
+          REDOS_LINEAR_OPTIONS
+        );
+      }
     }
   });
 

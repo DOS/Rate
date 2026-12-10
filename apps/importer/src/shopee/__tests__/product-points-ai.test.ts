@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import test from 'node:test';
 import { aggregateProductPoints, type PointLine } from '@repo/shared-data/rules';
 import {

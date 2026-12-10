@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import test from 'node:test';
 import {
   detectFuzzyIdentityConflict,
@@ -164,6 +164,14 @@ test('string helpers strip control chars and cap oversized inputs safely', () =>
     'oversized input handling',
     count => () => oversizedChecks(count, false),
     100_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // The helpers cut their input at 2000 characters: a second check at the cut keeps a quadratic
+  // pass after it visible.
+  assertLinearTime(
+    'oversized input handling at the input cut',
+    count => () => oversizedChecks(count, false),
+    2_000,
     REDOS_LINEAR_OPTIONS
   );
 });

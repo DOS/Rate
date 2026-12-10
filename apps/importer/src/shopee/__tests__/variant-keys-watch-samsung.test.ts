@@ -3,7 +3,7 @@
  * and Bluetooth and LTE watches (1.82x and 1.36x price spread). A Samsung Galaxy Watch keys by
  * case size (only when the title names exactly one) and LTE. The titles are the live listing titles.
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EntityMatcher } from '../entity-matcher.js';
@@ -475,6 +475,16 @@ test('readSamsungWatchVariant caps its input', () => {
       return () => readSamsungWatchVariant(hostile);
     },
     100_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // The reader cuts its input at 1000 characters: a second check at the cut.
+  assertLinearTime(
+    'readSamsungWatchVariant at the input cut',
+    count => {
+      const hostile = `Samsung Galaxy Watch8 ${'40 và '.repeat(count)}mm`;
+      return () => readSamsungWatchVariant(hostile);
+    },
+    160,
     REDOS_LINEAR_OPTIONS
   );
 });

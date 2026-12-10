@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { ProductSpecificationsSchema, KeySpecsSchema } from '@repo/shared-data';
 import {

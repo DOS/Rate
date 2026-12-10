@@ -4,7 +4,7 @@
  * the phone category; a real watch listing stays a smartwatch. Ceramic back wordings of an Apple
  * Watch are not a ceramic case.
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 

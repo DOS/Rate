@@ -401,6 +401,24 @@ async function runEntityMatcherSuite() {
     50_000,
     REDOS_LINEAR_OPTIONS
   );
+  // normalize() cuts a title at 1000 characters: a second check at the cut keeps a quadratic
+  // pass after it visible.
+  assertLinearTime(
+    'a title at the 1000-character cut must not hang the storage parser',
+    count => {
+      const titles = [
+        ...['1', 'ROM:', 'dung lượng'].map(
+          marker => `Samsung Galaxy ${marker}${' '.repeat(count)}x`
+        ),
+        `Samsung Galaxy ${'9'.repeat(count)}`,
+      ];
+      return () => {
+        for (const title of titles) normalizer.normalize(createShopeeListing(title));
+      };
+    },
+    1_000,
+    REDOS_LINEAR_OPTIONS
+  );
   console.log('  ✅ [1/7] ProductCondition & ProductOrigin detection (Audit C6) passed');
 
   // 2. Tier 1 Deterministic Exact Match

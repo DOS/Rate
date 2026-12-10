@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import { createHash } from 'node:crypto';
 import {
   comparablePoint,
@@ -1407,7 +1407,7 @@ async function testRedosHardening2589() {
   assert.equal(await trimmedClient.batchStatus('batch_ok'), 'ended');
   assert.equal(requestedUrls[0], 'https://api.dos.me/v1/batches/batch_ok');
 
-  // Adversarial 50,000-char payloads must complete linearly (< 50ms)
+  // Adversarial 50,000-char payloads must complete linearly
   const bang50k = '!'.repeat(50_000) + 'x';
   const dot50k = '.'.repeat(50_000) + 'x';
   const space50k = ' '.repeat(50_000) + 'x';

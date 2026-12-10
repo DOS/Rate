@@ -4,7 +4,7 @@
  * - the report does not depend on where page boundaries fall
  * - a read error rejects instead of reporting every flagship missing
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import {
   ArenaSpecSyncer,
@@ -222,7 +222,7 @@ async function run() {
   assert.equal(fullNumericSpec.specifications.battery?.fast_charging_w, 45);
   assert.equal(fullNumericSpec.specifications.design?.weight_g, 199);
 
-  // Adversarial 50,000-char inputs must complete linearly (< 50ms) without ReDoS backtracking (#2589)
+  // Adversarial 50,000-char inputs must complete linearly without ReDoS backtracking (#2589)
   const zeros50k = '0'.repeat(50_000) + 'x';
   const zeroSpaces50k = '0 '.repeat(25_000);
   const slashRun50k = '12/'.repeat(16_666);

@@ -255,6 +255,21 @@ test('extractExplicitScreenSizeInches and extractModelCodeTokens ignore non-mode
     50_000,
     REDOS_LINEAR_OPTIONS
   );
+  // The extractors cut their input at 2000 characters: a second check at the cut keeps a
+  // quadratic pass after it visible.
+  assertLinearTime(
+    'Token extraction at the input cut',
+    count => {
+      const tokens = `Samsung ${'a'.repeat(count / 2)}-${'1'.repeat(count / 2)}`;
+      const inches = `Dell ${' '.repeat(count)} inch`;
+      return () => {
+        extractModelCodeTokens(tokens);
+        extractExplicitScreenSizeInches(inches);
+      };
+    },
+    2_000,
+    REDOS_LINEAR_OPTIONS
+  );
 });
 
 test('EntityMatcher.resolveItemAndVariant rejects UA65M8XHA when matching UA55M8XHA and picks compatible fallback', async () => {
@@ -409,6 +424,16 @@ test('DOS/Rate#2618: stripGiftSuffix keeps Vietnamese parity and stays linear on
           return () => run(shrunk);
         },
         50_000,
+        REDOS_LINEAR_OPTIONS
+      );
+      // The helpers cut their input at 2000 characters: a second check at the cut.
+      assertLinearTime(
+        `${label} at the input cut`,
+        count => {
+          const cut = input.slice(0, count);
+          return () => run(cut);
+        },
+        2_000,
         REDOS_LINEAR_OPTIONS
       );
     }

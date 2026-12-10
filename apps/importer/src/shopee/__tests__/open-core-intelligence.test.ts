@@ -4,7 +4,7 @@
  * - RAM/ROM Disambiguation & Identity Safety (:unknown + needs_review)
  * - 10-Field-Groups Benchmark Enrichment & Zod Schema Conformance
  */
-import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { ProductSpecificationsSchema } from '@repo/shared-data';
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
@@ -999,7 +999,7 @@ async function runSuite() {
       const manyParts = `Apple Watch Series 10 GPS 42mm Sport Band${' | a'.repeat(count)}`;
       return () => keyOf(manyParts);
     },
-    2_000,
+    250,
     REDOS_LINEAR_OPTIONS
   );
   // The registry has one entry per line: a sized title keeps the line's benchmark, but
@@ -1462,7 +1462,7 @@ async function runSuite() {
         const title = 'Hot Sale '.repeat(count) + 'Galaxy S26 Ultra 256GB';
         return () => keyOf(title);
       },
-      2_000,
+      100,
       REDOS_LINEAR_OPTIONS
     );
   }
@@ -3295,25 +3295,34 @@ async function runSuite() {
     assert.equal(bareEarbud.model_key, 'khac:unkeyed:unknown');
 
     // ReDoS safety: adversarial long prefixes and long whitespace/tokens run in linear time
-    const earbudTitles = (scale: number): string[] => [
-      `Tai nghe ${'Bluetooth '.repeat(200 * scale)}JBL Live Beam 4`,
-      `Tai nghe True Wireless ${'sound '.repeat(500 * scale)}peats Air5 Pro`,
-      `Tai nghe ${'Anker '.repeat(200 * scale)}${'0'.repeat(2000 * scale)}`,
+    // The titles are `chars` long at most: normalize() cuts a title at 1000 characters, so the
+    // large end of the growth check sits at the cut and a quadratic pass after it stays visible.
+    const earbudTitles = (chars: number): string[] => [
+      `Tai nghe ${'Bluetooth '.repeat(Math.floor(chars / 10))}JBL Live Beam 4`,
+      `Tai nghe True Wireless ${'sound '.repeat(Math.floor(chars / 6))}peats Air5 Pro`,
+      `Tai nghe ${'Anker '.repeat(Math.floor(chars / 10))}${'0'.repeat(Math.floor(chars / 3))}`,
     ];
-    for (const title of earbudTitles(1)) normalizer.normalize(createDummyShopeeProduct(title));
-    // DOS/Rate#3510: judged by growth (1x against 16x the old inputs), not a millisecond budget.
-    // normalize() cuts a title at 1000 characters, so the large end checks the work before the cut.
-    assertLinearTime(
-      'earbud normalization ReDoS guard',
-      count => {
-        const titles = earbudTitles(count);
-        return () => {
-          for (const title of titles) normalizer.normalize(createDummyShopeeProduct(title));
-        };
-      },
-      16,
-      REDOS_LINEAR_OPTIONS
-    );
+    for (const title of [
+      `Tai nghe ${'Bluetooth '.repeat(200)}JBL Live Beam 4`,
+      `Tai nghe True Wireless ${'sound '.repeat(500)}peats Air5 Pro`,
+      `Tai nghe ${'Anker '.repeat(200)}${'0'.repeat(2000)}`,
+    ]) {
+      normalizer.normalize(createDummyShopeeProduct(title));
+    }
+    // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+    for (const n of [1_000, 50_000]) {
+      assertLinearTime(
+        `earbud normalization ReDoS guard at ${n} chars`,
+        count => {
+          const titles = earbudTitles(count);
+          return () => {
+            for (const title of titles) normalizer.normalize(createDummyShopeeProduct(title));
+          };
+        },
+        n,
+        REDOS_LINEAR_OPTIONS
+      );
+    }
 
     console.log(
       '  ✅ [19/19] Earbud Prefix Stripping, Audio Brands, Full Model Names & Galaxy Buds Normalization (#2030) passed'
