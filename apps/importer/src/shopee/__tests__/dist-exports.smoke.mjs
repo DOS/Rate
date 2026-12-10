@@ -96,9 +96,15 @@ assert.ok(Array.isArray(crawlers.SOURCED_SEED_SETS) && crawlers.SOURCED_SEED_SET
     price_current: 10_000_000,
     availability: 'in_stock',
   });
+  // A master needs a category and an image to publish (DOS/Rate#3573).
+  const goodMaster = model_key => ({
+    model_key,
+    category_id: '11111111-1111-4111-8111-111111111111',
+    images: ['https://cdn.example.com/p/a.jpg'],
+  });
   const publish = listings =>
     pp.evaluateElectronicsDraftPublish({
-      master: { model_key: 'apple:iphone-17e:256gb' },
+      master: goodMaster('apple:iphone-17e:256gb'),
       listings,
       categoryPriceFloor: 1_000_000,
     });
@@ -110,11 +116,18 @@ assert.ok(Array.isArray(crawlers.SOURCED_SEED_SETS) && crawlers.SOURCED_SEED_SET
     true
   );
   assert.equal(publish([]).publishable, false);
+  // Fail closed: a master with no category or no image never publishes (DOS/Rate#3573).
+  const bare = pp.evaluateElectronicsDraftPublish({
+    master: { model_key: 'apple:iphone-17e:256gb' },
+    listings: [listing('fptshop')],
+  });
+  assert.equal(bare.publishable, false);
+  assert.deepEqual(bare.blockers, ['no_category', 'no_image']);
   // Dual-variant tablet seed (has_5g: null) stays sourced and publishable (DOS/Rate#2027).
   assert.equal(pp.isSourcedSeedModelKey('apple:ipad-air-m4-11:128gb'), true);
   assert.equal(
     pp.evaluateElectronicsDraftPublish({
-      master: { model_key: 'apple:ipad-air-m4-11:128gb' },
+      master: goodMaster('apple:ipad-air-m4-11:128gb'),
       listings: [listing('fptshop'), listing('hoanghamobile')],
       categoryPriceFloor: 1_000_000,
     }).publishable,
