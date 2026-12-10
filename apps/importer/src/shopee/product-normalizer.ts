@@ -597,12 +597,15 @@ function ownProductPart(title: string): string {
 
 /** A gift or bundle marker, also without diacritics, as a whole word (DOS/Rate#3574). */
 const GIFT_SIZE_MARKER = String.raw`(?:t[aặ]ng|k[eè]m|qu[aà]|free|combo\s+k[eè]m|\+\s*ph[uụ]\s*ki[eệ]n)`;
-/** A gifted storage item: a memory card, USB stick, drive, or cloud or data allowance. */
-const GIFT_STORAGE_ITEM = String.raw`(?:th[eẻ]\s*nh[oớ]|th[eẻ]\s*(?:sd|tf)|micro\s*sd|sd\s*card|tf\s*card|memory\s*card|usb|[oổ]\s*c[uứ]ng|hdd|ssd|flash(?:\s*drive)?|google\s*(?:one|drive)|icloud|onedrive|dropbox|cloud|data)`;
+/**
+ * A gifted storage item: a memory card, USB stick or cloud allowance. Not "SSD", "HDD" or "ổ
+ * cứng" (a refurbished laptop's "kèm SSD 512GB" is its own disk) and not a bare "data" or "cloud".
+ */
+const GIFT_STORAGE_ITEM = String.raw`(?:th[eẻ]\s*nh[oớ]|th[eẻ]\s*(?:sd|tf)|micro\s*sd|sd\s*card|tf\s*card|memory\s*card|usb|flash\s*drive|google\s*(?:one|drive)|icloud|onedrive|dropbox)`;
 const GIFT_STORAGE_SIZE = String.raw`\d+(?:[.,]\d+)?\s*(?:TB|GB|G|T)(?![\p{L}\d])`;
 /** "Tặng thẻ nhớ 64G", "kèm USB 32GB", "Quà tặng ổ cứng 1TB": the item, then its size. */
 const GIFT_ITEM_THEN_SIZE_RE = new RegExp(
-  String.raw`(?<![\p{L}\d])${GIFT_SIZE_MARKER}(?:\s+[\p{L}-]+){0,3}?\s+${GIFT_STORAGE_ITEM}(?![\p{L}\d])(?:\s+[\p{L}-]+){0,2}?\s*${GIFT_STORAGE_SIZE}`,
+  String.raw`(?<![\p{L}\d])${GIFT_SIZE_MARKER}(?:\s+[\p{L}-]+){0,3}?\s+${GIFT_STORAGE_ITEM}(?![\p{L}\d])(?:\s+(?:dung\s*l[uượ]+ng|[23]\.\d))?\s*${GIFT_STORAGE_SIZE}`,
   'giu'
 );
 /** "Tặng 100GB Google One", "kèm 64G thẻ nhớ": the size, then the item. */
@@ -10021,7 +10024,9 @@ export class ProductNormalizer {
     const BARE_T_SIZES = new Set([1, 2]);
     // The storage and RAM scan reads the product's own part: a gifted or bundled item's size
     // ("Tặng thẻ nhớ 64G", "kèm USB 32G") is not the product's (DOS/Rate#3574).
-    const sizeTitle = withoutGiftSizes(title);
+    const sizeTitle = BARE_SIZE_MODEL_CATEGORIES.has(categorySlug)
+      ? withoutGiftSizes(title)
+      : title;
     const explicitSizeTokens = [...sizeTitle.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(
       m => ({
         value: parseFloat(m[1].replace(',', '.')) * (m[2].toUpperCase() === 'TB' ? 1024 : 1),

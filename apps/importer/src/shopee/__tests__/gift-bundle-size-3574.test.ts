@@ -84,6 +84,21 @@ test('a size stated after a gift that is not a storage item still counts', () =>
   );
 });
 
+test("a refurbished laptop's own SSD after a gift word keeps its size", () => {
+  const cases: Array<[string, string]> = [
+    ['Laptop Dell Latitude 5420 Free SSD 512GB', ':512gb'],
+    ['Laptop Dell Latitude i5 Ram 8GB, tặng SSD 256GB', ':256gb'],
+    ['Laptop Lenovo ThinkPad T480 8GB RAM + kèm SSD 512GB', ':512gb'],
+    ['Laptop Dell 5420 i5 16GB ram combo kèm SSD 512GB', ':512gb'],
+  ];
+  for (const [title, tail] of cases) assert.ok(keyOf('laptops', title).endsWith(tail), title);
+});
+
+test('"Free data" and a gifted-item bridge never blank the product\'s own size', () => {
+  assert.ok(keyOf('smartphones', 'Điện thoại Xiaomi 15 Free data 512G').endsWith(':512gb'));
+  assert.ok(keyOf('smartphones', 'Tặng USB Xiaomi Redmi 256GB').endsWith(':256gb'));
+});
+
 test('a size the title states without a gift marker is unchanged', () => {
   assert.equal(keyOf('smartphones', 'Xiaomi Redmi Note 14 64GB'), 'xiaomi:redmi-note-14:64gb');
   assert.equal(
