@@ -473,7 +473,13 @@ test('#3554 pick: a picture whose redirect ends on plain http is refused', async
   const got = await pickLogo(
     [{ url: 'https://a.vn/logo.png', source: 'jsonld', sizeHint: 0 }],
     'https://a.vn/',
-    { fetchImage: async () => ({ url: 'http://a.vn/logo.png', bytes: png(300, 300) }) }
+    {
+      fetchImage: async () => ({
+        url: 'http://a.vn/logo.png',
+        contentType: 'image/png',
+        bytes: png(300, 300),
+      }),
+    }
   );
   assert.equal(got.logo, null);
   assert.equal(got.rejected[0]?.reason, 'insecure');
