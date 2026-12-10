@@ -1966,6 +1966,10 @@ export async function runCrawledPublish(
         reasons: ['no master row'],
       });
     }
+    // An apply never goes on without a key it was told to publish (DOS/Rate#3558); a dry run reports it.
+    if (cfg.apply && missingKeys.length > 0) {
+      throw new Error(`--only names no master: ${missingKeys.join(', ')}: nothing written`);
+    }
   }
 
   const listingMasterIds = draftCandidates

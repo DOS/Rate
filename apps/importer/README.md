@@ -91,6 +91,8 @@ approved is the set that is written, even if more rows qualify between the dry r
 3. RS applies with exactly that list: `... --only <list> --apply --expect <n>`. The apply plans
    only those rows, so a row that appeared since the dry run is not touched. A key that no longer
    exists fails the run before any write (`--only names no ...`); nothing is skipped silently.
+   (`publish-masters --crawled` reports an unknown key as blocked in a dry run and fails the apply.)
+   A key that exists but is no longer in the plan is not an error: `--expect` catches the changed count.
 
 | Job                                                               | `--only` takes                                          |
 | ----------------------------------------------------------------- | ------------------------------------------------------- |
@@ -101,3 +103,7 @@ approved is the set that is written, even if more rows qualify between the dry r
 
 The last two rewrite rows that have no `model_key` of their own, so each row is named
 `<table>:<id>`, exactly as the dry run prints it. `--only` does not go with `--revert`.
+
+A pin line longer than 65,536 characters (about 1,300 `<table>:<id>` rows) is refused by the argument
+guard, so nothing is written; run the job in smaller batches (one `--only` list per approval).
+Masters with no `model_key` cannot be pinned and are left out of the pin line.

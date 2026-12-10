@@ -766,14 +766,32 @@ test('#3558 --only is the --keys list under the shared name', () => {
   }
 });
 
-test('#3558 --only restricts the plan to the named keys and reports an unknown one', async () => {
+test('#3558 --only restricts the plan to the named keys', async () => {
   const { client } = fakeClient(fresh());
-  const args = parseSetNamesArgs(['--only', `${W8},samsung:no-such-watch:1gb`]);
+  const args = parseSetNamesArgs(['--only', W8]);
   const plan = await planNames(client, args, SEED_NAMES);
   assert.deepEqual(
     plan.writes.map(w => `${w.table}:${w.id}`),
     ['items:i8', 'master_products:m8']
   );
-  assert.equal(plan.skipped.length, 1);
-  assert.equal(plan.skipped[0]!.key, 'samsung:no-such-watch:1gb');
+});
+
+test('#3558 --only: an unknown key fails the run before any write, unlike --keys which skips it', async () => {
+  const tables = fresh();
+  const { client, writes } = fakeClient(tables);
+  const only = parseSetNamesArgs([
+    '--only',
+    `${W8},samsung:no-such-watch:1gb`,
+    '--apply',
+    '--expect',
+    '2',
+  ]);
+  await assert.rejects(
+    setNamesFromSeedsWith(client, only, async () => '/x', SEED_NAMES),
+    /--only names no seed master: samsung:no-such-watch:1gb/
+  );
+  assert.deepEqual(writes, []);
+  const keys = parseSetNamesArgs(['--keys', `${W8},samsung:no-such-watch:1gb`]);
+  const result = await setNamesFromSeedsWith(client, keys, async () => '/x', SEED_NAMES);
+  assert.equal(result.plan.skipped.length, 1);
 });

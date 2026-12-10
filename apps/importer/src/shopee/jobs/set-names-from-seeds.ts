@@ -236,6 +236,11 @@ export interface SetNamesArgs {
    * from a seed.
    */
   readonly cleanNames?: boolean;
+  /**
+   * Set when the keys came from `--only`: a key with no seed or no master fails the run instead of
+   * being skipped, like the other guarded jobs (DOS/Rate#3558).
+   */
+  readonly strictKeys?: boolean;
 }
 
 export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
@@ -363,6 +368,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
     ...(cleanNames ? { cleanNames } : {}),
+    ...(onlyRaw !== undefined ? { strictKeys: true } : {}),
   };
 }
 
@@ -854,6 +860,19 @@ export async function setNamesFromSeedsWith(
       args,
       args.cleanNames ? await cleanedNamesByKey(supabase, args.keys) : seedNames
     );
+  }
+  if (args.strictKeys === true && args.revert === undefined) {
+    const unknown = plan.skipped
+      .filter(
+        s =>
+          s.reason === 'no master with this model key' ||
+          s.reason.startsWith('not a seed model key') ||
+          s.reason.startsWith('not a place or product master')
+      )
+      .map(s => s.key);
+    if (unknown.length > 0) {
+      throw new Error(`--only names no seed master: ${unknown.join(', ')}`);
+    }
   }
   for (const w of plan.writes) {
     logger.info(

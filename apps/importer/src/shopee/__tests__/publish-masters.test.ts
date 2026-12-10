@@ -1928,3 +1928,25 @@ test('#3558 --only plans only the named seed and reports an unknown key', async 
     /--only names 1 key\(s\) with no seed: "apple:no-such-phone:1gb"/
   );
 });
+
+test('#3558 crawled --only: an apply with an unknown key fails before any write, a dry run reports it', async () => {
+  const db = crawledMockDb({
+    masters: [makeCrawledMaster({ id: 'm1', model_key: 'samsung:tv-1:unknown' })],
+    products: [],
+  });
+  const dry = await runCrawledPublish(db.client, {
+    categories: ['tvs'],
+    only: ['samsung:tv-1:unknown', 'missing:key:unknown'],
+  });
+  assert.ok(dry.blocked.some(b => b.model_key === 'missing:key:unknown'));
+  await assert.rejects(
+    runCrawledPublish(db.client, {
+      categories: ['tvs'],
+      only: ['samsung:tv-1:unknown', 'missing:key:unknown'],
+      apply: true,
+      expect: 0,
+    }),
+    /--only names no master: missing:key:unknown/
+  );
+  assert.deepEqual(db.writes, []);
+});

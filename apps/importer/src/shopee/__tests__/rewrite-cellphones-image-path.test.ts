@@ -19,10 +19,12 @@ import {
   planRewrite,
   rewriteCellphonesImagePathWith,
   rewriteCellphonesUrl,
+  rowKey,
   type RewriteArgs,
   type RewriteSnapshot,
   type SnapshotWriter,
 } from '../jobs/rewrite-cellphones-image-path.js';
+import { onlyHint } from '../only-filter.js';
 import type { RateSupabaseClient } from '../types.js';
 
 type Row = Record<string, unknown>;
@@ -826,4 +828,16 @@ test('#3558 parseRewriteArgs reads --only and refuses a blank entry or --revert'
     assert.throws(() => parseRewriteArgs(bad), Error, bad.join(' '));
   }
   assert.throws(() => parseRewriteArgs(['--only', 'a,,b']), /comma-separated list of row keys/);
+});
+
+test('#3558 the pin line of a dry run parses back to the same plan', async () => {
+  const { client } = fakeClient(fresh());
+  const dry = await planRewrite(client, probe);
+  const line = onlyHint(dry.changes.map(c => rowKey(c.table, c.id)))!;
+  const args = parseRewriteArgs([...line.split(' ')]);
+  const pinned = await planRewrite(client, probe, args.only);
+  assert.deepEqual(
+    pinned.changes.map(c => `${c.table}:${c.id}`),
+    dry.changes.map(c => `${c.table}:${c.id}`)
+  );
 });
