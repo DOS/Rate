@@ -278,7 +278,7 @@ export function BaitPriceReportDialog({
         </DialogClose>
       </DialogHeader>
 
-      <div className="overflow-y-auto px-[20px] py-[16px]">
+      <div className="min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]">
         {existing?.status === 'active' && (
           <div className="mb-[12px] rounded-[8px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[10px] py-[8px] text-[12px] text-fg-primary">
             {t('baitReportAlreadyActive')}

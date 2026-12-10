@@ -54,6 +54,10 @@ function main() {
     /onOpenChange=\{\(nextOpen\)\s*=>\s*\{\s*if\s*\(!nextOpen\)\s*onClose\(\);\s*\}\}/,
     'BaitPriceReportModal.tsx must wire onOpenChange to call onClose() when closed'
   );
+  assert.ok(
+    source.includes('min-h-0 flex-1 overflow-y-auto'),
+    'BaitPriceReportModal.tsx body container must include min-h-0 flex-1 overflow-y-auto so header/footer stay pinned on short viewports'
+  );
 
   // 2. Preserves all existing data-testid hooks and trigger focus restoration.
   for (const testId of [
