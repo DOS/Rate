@@ -203,6 +203,18 @@ test('publishedCategoryIds: the category must be one of the published ones when 
   assert.deepEqual(run([]).blockers, ['no_category']);
   assert.deepEqual(run([7 as never, null as never]).blockers, ['no_category']);
   assert.equal(run(undefined).publishable, true);
+  // A failed fetch of the published categories must not turn the check off.
+  for (const bad of [null, 'cat', 7, {}]) {
+    assert.deepEqual(run(bad as never).blockers, ['no_category'], JSON.stringify(bad));
+  }
+  const throwing = {
+    master: goodMaster(),
+    listings: [listing('fptshop')],
+    get publishedCategoryIds(): readonly string[] {
+      throw new Error('getter trap');
+    },
+  };
+  assert.deepEqual(evaluateElectronicsDraftPublish(throwing).blockers, ['no_category']);
 });
 
 test('no image blocks: no usable http(s) URL on the master or its crawled listings (DOS/Rate#3573)', () => {

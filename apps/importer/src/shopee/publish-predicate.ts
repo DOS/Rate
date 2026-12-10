@@ -4,8 +4,9 @@
  * Rule (JOY, 2026-12-09, decision on DOS/Rate#3482, implemented in DOS/Rate#3487 and
  * DOS/Rate#3573): Rate is a review and directory site, so a draft master is publishable on
  * CONTENT: its seed is fully sourced, it has an image and a category, AND it has at least
- * {@link MIN_PUBLISH_LISTINGS} crawled listing as evidence that the product exists. Stock state, offer count, price and chain count never gate publishing; they
- * only change what the page displays. (Supersedes the 2026-11-28 rule of DOS/Rate#1996, which
+ * {@link MIN_PUBLISH_LISTINGS} crawled listing as evidence that the product exists. Stock state,
+ * offer count, price and chain count never gate publishing; they only change what the page
+ * displays. (Supersedes the 2026-11-28 rule of DOS/Rate#1996, which
  * required 2 priced, in-stock chains.)
  *
  * Everything here is pure: no database, no network, no clock. DOS/Rate-Services consumes it
@@ -584,11 +585,16 @@ function isUsableCategoryId(value: unknown): value is string {
   );
 }
 
-/** True when `category_id` is set and, if the caller names the published categories, one of them. */
+/**
+ * True when `category_id` is set and, if the caller names the published categories, one of them.
+ * Only an absent `publishedCategoryIds` means "the caller owns that check"; a throwing getter,
+ * `null` or a non-array (a failed fetch) blocks, so the check never fails open.
+ */
 function masterHasCategory(master: unknown, publishedCategoryIds: unknown): boolean {
   const categoryId = isPlainRecord(master) ? readOwnPropStrict(master, 'category_id') : undefined;
   if (!isUsableCategoryId(categoryId)) return false;
-  if (publishedCategoryIds === undefined || publishedCategoryIds === null) return true;
+  if (publishedCategoryIds === undefined) return true;
+  if (!safeIsArray(publishedCategoryIds)) return false;
   const key = categoryId.trim();
   return denseArrayElements(publishedCategoryIds).some(
     id => typeof id === 'string' && id.trim() === key
@@ -618,9 +624,13 @@ export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): P
   if (!seedSourced) appendItem(blockers, 'seed_not_sourced');
   if (crawledListingCount < MIN_PUBLISH_LISTINGS) appendItem(blockers, 'no_crawled_listing');
   const rawPublishedCategoryIds = safeInput
-    ? ownProp(safeInput, 'publishedCategoryIds')
+    ? readOwnPropStrict(safeInput, 'publishedCategoryIds')
     : undefined;
-  if (!masterHasCategory(rawMaster, rawPublishedCategoryIds)) appendItem(blockers, 'no_category');
+  if (
+    rawPublishedCategoryIds === OWN_PROP_THREW ||
+    !masterHasCategory(rawMaster, rawPublishedCategoryIds)
+  )
+    appendItem(blockers, 'no_category');
   if (!masterHasImage(rawMaster, rawListings)) appendItem(blockers, 'no_image');
 
   const messages: Record<ActivePublishBlocker, string> = {
