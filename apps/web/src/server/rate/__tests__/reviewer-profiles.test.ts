@@ -653,8 +653,13 @@ test('getPublicReviewerProfile filters expert_citations by status=published and 
       }
       if (table === 'expert_citations') {
         return {
-          select(_cols: string, opts?: { count?: string }) {
+          select(cols: string, opts?: { count?: string }) {
             assert.equal(opts?.count, 'exact');
+            assert.equal(cols.includes('category_slug'), false);
+            assert.ok(
+              cols.includes('master_products(name, slug, category_id)')
+            );
+            assert.ok(cols.includes('items(name, slug, category_id)'));
             return {
               eq(col1: string, val1: unknown) {
                 citationFilters.push([col1, val1]);
@@ -683,7 +688,22 @@ test('getPublicReviewerProfile filters expert_citations by status=published and 
                                   master_products: {
                                     name: 'ThinkPad X1 Carbon Gen 13',
                                     slug: 'thinkpad-x1-carbon-gen-13',
-                                    category_slug: 'laptops',
+                                    category_id: 'cat-laptops',
+                                  },
+                                  items: null,
+                                },
+                                {
+                                  id: 'cit-place-2',
+                                  source_url:
+                                    'https://rate.vn/places/highlands-coffee',
+                                  normalized_score_5: 4.2,
+                                  tested_variant_note: null,
+                                  published_at: '2026-12-02T00:00:00Z',
+                                  master_products: null,
+                                  items: {
+                                    name: 'Highlands Coffee Nguyen Hue',
+                                    slug: 'highlands-coffee-nguyen-hue',
+                                    category_id: 'cat-cafes',
                                   },
                                 },
                               ],
@@ -719,6 +739,10 @@ test('getPublicReviewerProfile filters expert_citations by status=published and 
 
   const profile = await getPublicReviewerProfile('notebookcheck', {
     client: mockClient,
+    categorySlugMap: new Map([
+      ['cat-laptops', 'laptops'],
+      ['cat-cafes', 'cafes'],
+    ]),
   });
   assert.ok(profile);
   assert.deepEqual(expertSourceFilters, [
@@ -734,5 +758,17 @@ test('getPublicReviewerProfile filters expert_citations by status=published and 
     false
   );
   assert.equal(profile.expertSource?.citationCount, 27);
-  assert.equal(profile.recentExpertScores.length, 1);
+  assert.equal(profile.recentExpertScores.length, 2);
+  assert.equal(
+    profile.recentExpertScores[0]?.targetHref,
+    '/laptops/thinkpad-x1-carbon-gen-13'
+  );
+  assert.equal(
+    profile.recentExpertScores[1]?.targetTitle,
+    'Highlands Coffee Nguyen Hue'
+  );
+  assert.equal(
+    profile.recentExpertScores[1]?.targetHref,
+    '/cafes/highlands-coffee-nguyen-hue'
+  );
 });
