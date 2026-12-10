@@ -198,7 +198,7 @@ test('SSR renders external_expert mode across vi, en, cs using ExpertStarRating 
       html.includes('data-testid="reviewer-profile-expert"'),
       `${locale}: expert root`
     );
-    assert.ok(html.includes('RTINGS.com'), `${locale}: expert display name`);
+    assert.match(html, />RTINGS\.com</, `${locale}: expert display name`);
     assert.ok(
       html.includes('data-testid="expert-claim-card"'),
       `${locale}: claim card`
