@@ -13,7 +13,6 @@ import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
-import { TableContainer } from '@/components/ui/table';
 import {
   BsBarChart,
   BsCheckCircle,
@@ -1036,9 +1035,13 @@ export default function ProductOffersExplorer({
           </Button>
         </Card>
       ) : (
-        <TableContainer
+        <div
+          data-slot="table-container"
+          role="region"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable table region requires keyboard focusability
+          tabIndex={0}
           aria-label={t('offersTitle', { count: filteredOffers.length })}
-          className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface"
+          className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
         >
           <table className={styles.tbl}>
             <thead>
@@ -1438,7 +1441,7 @@ export default function ProductOffersExplorer({
               })}
             </tbody>
           </table>
-        </TableContainer>
+        </div>
       )}
     </div>
   );

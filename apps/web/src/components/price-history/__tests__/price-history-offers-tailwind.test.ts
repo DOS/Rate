@@ -78,21 +78,8 @@ function messagesForLocale(locale: Locale) {
 
 function extractHtmlClasses(html: string): string[] {
   const classes: string[] = [];
-  for (const match of html.matchAll(/<([a-z0-9-]+)\b([^>]*)>/gi)) {
-    const attrs = match[2] ?? '';
-    const classMatch = attrs.match(/\bclass="([^"]*)"/);
-    if (!classMatch) continue;
-    let cls = classMatch[1] ?? '';
-    // CSS module stub maps table.module.css's .container to literal "container"
-    // on TableContainer (data-slot="table-container"); strip only that stub token
-    // so Bootstrap's .container check still guards all other elements.
-    if (attrs.includes('data-slot="table-container"')) {
-      cls = cls
-        .split(/\s+/)
-        .filter((token) => token !== 'container')
-        .join(' ');
-    }
-    classes.push(cls);
+  for (const match of html.matchAll(/\bclass="([^"]*)"/g)) {
+    classes.push(match[1] ?? '');
   }
   return classes;
 }
@@ -437,6 +424,8 @@ async function main() {
       'data-slot="link"',
       'data-slot="select"',
       'data-slot="table-container"',
+      'role="region"',
+      'tabindex="0"',
       'rate-tap-link lnk',
       'class="tbl"',
       'border-[var(--rate-input-border)]',
