@@ -4,6 +4,7 @@
  * - RAM/ROM Disambiguation & Identity Safety (:unknown + needs_review)
  * - 10-Field-Groups Benchmark Enrichment & Zod Schema Conformance
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import { ProductSpecificationsSchema } from '@repo/shared-data';
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
@@ -991,14 +992,16 @@ async function runSuite() {
   // The "| Case" check is linear in the parts: a 250-part title stays fast (it took
   // about 29 ms when it was cubic, DOS/Rate#1277).
   // Worst case: no sized part before the "|"s, so the old check rescanned them all.
-  const manyParts = `Apple Watch Series 10 GPS 42mm Sport Band${' | a'.repeat(250)}`;
-  keyOf(manyParts);
-  const runs = Array.from({ length: 5 }, () => {
-    const t0 = performance.now();
-    keyOf(manyParts);
-    return performance.now() - t0;
-  }).sort((x, y) => x - y);
-  assert.ok(runs[2]! < 10, `250-part title took ${runs[2]!.toFixed(1)} ms`);
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'a many-part "| Case" title',
+    count => {
+      const manyParts = `Apple Watch Series 10 GPS 42mm Sport Band${' | a'.repeat(count)}`;
+      return () => keyOf(manyParts);
+    },
+    2_000,
+    REDOS_LINEAR_OPTIONS
+  );
   // The registry has one entry per line: a sized title keeps the line's benchmark, but
   // the entry's screen and battery describe only the size it was written for. A watch
   // entry pinned to one case (`case_mm`) does not describe another case at all: the
@@ -1451,9 +1454,17 @@ async function runSuite() {
   }
   // A long run of promo words costs linear time (CodeQL js/polynomial-redos).
   {
-    const started = performance.now();
     keyOf('Hot Sale '.repeat(40) + 'Galaxy S26 Ultra 256GB');
-    assert.ok(performance.now() - started < 200, 'leading promo words take linear time');
+    // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+    assertLinearTime(
+      'leading promo words take linear time',
+      count => {
+        const title = 'Hot Sale '.repeat(count) + 'Galaxy S26 Ultra 256GB';
+        return () => keyOf(title);
+      },
+      2_000,
+      REDOS_LINEAR_OPTIONS
+    );
   }
   // A brand or model that only starts like a promo word is kept.
   assert.equal(keyOf('Hotwav Cyber 15 8GB/256GB'), 'khac:hotwav-cyber-15:256gb');
@@ -1654,11 +1665,22 @@ async function runSuite() {
     'apple:ipad-pro-m4-13:256gb'
   );
   // The cut stays linear on a long run of separators.
-  const cutStart = Date.now();
-  detectCategorySlug(`Apple Watch Series 10 46mm${','.repeat(64_000)}x`);
-  detectCategorySlug(`HomePod mini${' +'.repeat(32_000)}x`);
-  detectCategorySlug(`[${'['.repeat(64_000)}x`);
-  assert.ok(Date.now() - cutStart < 500, 'gift cut is linear');
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'gift cut is linear',
+    count => {
+      const titles = [
+        `Apple Watch Series 10 46mm${','.repeat(count)}x`,
+        `HomePod mini${' +'.repeat(count / 2)}x`,
+        `[${'['.repeat(count)}x`,
+      ];
+      return () => {
+        for (const title of titles) detectCategorySlug(title);
+      };
+    },
+    64_000,
+    REDOS_LINEAR_OPTIONS
+  );
   // The gifted AirPods no longer make the watch earbuds, so it keys like the bare title.
   assert.equal(keyOf('Apple Watch Ultra 2 49mm tặng AirPods'), keyOf('Apple Watch Ultra 2 49mm'));
   assert.equal(
@@ -1734,9 +1756,7 @@ async function runSuite() {
   assert.equal(keyOf('Apple Swatch band'), 'apple:iphone:unknown');
   assert.equal(keyOf('Apple watchOS 11 hướng dẫn'), 'apple:iphone:unknown');
   // Long whitespace stays linear in the Apple patterns (CodeQL js/polynomial-redos).
-  const appleRunStart = Date.now();
-  const spaces = ' '.repeat(50_000);
-  for (const title of [
+  const appleSpaceTitles = (spaces: string): string[] => [
     `Apple iPad${spaces}x`,
     `Apple iPad 11${spaces}x`,
     `Apple iPad 11 (${spaces}x`,
@@ -1744,10 +1764,20 @@ async function runSuite() {
     `Apple Watch SE${spaces}2`,
     `Apple iPad mini 7${spaces}inch`,
     `Apple Watch SE 2${spaces}mm`,
-  ]) {
-    keyOf(title);
-  }
-  assert.ok(Date.now() - appleRunStart < 1_000, 'a 50k-space Apple title must not hang');
+  ];
+  for (const title of appleSpaceTitles(' '.repeat(50_000))) keyOf(title);
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'a 50k-space Apple title must not hang',
+    count => {
+      const titles = appleSpaceTitles(' '.repeat(count));
+      return () => {
+        for (const title of titles) keyOf(title);
+      };
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
+  );
   // "Omen" only as a word: Sennheiser "Momentum" is not HP.
   assert.equal(brandOf('Tai nghe Sennheiser Momentum 4 Wireless'), 'Sennheiser');
   assert.equal(brandOf('Laptop HP Omen 16 512GB'), 'HP');
@@ -3265,17 +3295,25 @@ async function runSuite() {
     assert.equal(bareEarbud.model_key, 'khac:unkeyed:unknown');
 
     // ReDoS safety: adversarial long prefixes and long whitespace/tokens run in linear time
-    const startedRedos = performance.now();
-    normalizer.normalize(
-      createDummyShopeeProduct(`Tai nghe ${'Bluetooth '.repeat(200)}JBL Live Beam 4`)
+    const earbudTitles = (scale: number): string[] => [
+      `Tai nghe ${'Bluetooth '.repeat(200 * scale)}JBL Live Beam 4`,
+      `Tai nghe True Wireless ${'sound '.repeat(500 * scale)}peats Air5 Pro`,
+      `Tai nghe ${'Anker '.repeat(200 * scale)}${'0'.repeat(2000 * scale)}`,
+    ];
+    for (const title of earbudTitles(1)) normalizer.normalize(createDummyShopeeProduct(title));
+    // DOS/Rate#3510: judged by growth (1x against 16x the old inputs), not a millisecond budget.
+    // normalize() cuts a title at 1000 characters, so the large end checks the work before the cut.
+    assertLinearTime(
+      'earbud normalization ReDoS guard',
+      count => {
+        const titles = earbudTitles(count);
+        return () => {
+          for (const title of titles) normalizer.normalize(createDummyShopeeProduct(title));
+        };
+      },
+      16,
+      REDOS_LINEAR_OPTIONS
     );
-    normalizer.normalize(
-      createDummyShopeeProduct(`Tai nghe True Wireless ${'sound '.repeat(500)}peats Air5 Pro`)
-    );
-    normalizer.normalize(
-      createDummyShopeeProduct(`Tai nghe ${'Anker '.repeat(200)}${'0'.repeat(2000)}`)
-    );
-    assert.ok(performance.now() - startedRedos < 250, 'earbud normalization ReDoS guard');
 
     console.log(
       '  ✅ [19/19] Earbud Prefix Stripping, Audio Brands, Full Model Names & Galaxy Buds Normalization (#2030) passed'

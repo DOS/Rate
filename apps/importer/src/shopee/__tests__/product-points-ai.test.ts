@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import test from 'node:test';
 import { aggregateProductPoints, type PointLine } from '@repo/shared-data/rules';
 import {
@@ -525,7 +526,7 @@ test('runProductPointsAiJob dry-run writes nothing, --apply writes ai rows, skip
   assert.ok(!msgs[1].content.includes('[object Object]'));
 });
 
-test('formatGroundedProductVerdict runs in linear O(n) time (<10ms) on 20,000 repeated dots', () => {
+test('formatGroundedProductVerdict runs in linear O(n) time on 20,000 repeated dots', () => {
   const manyDots = '.'.repeat(20_000);
   const pathologicalCluster = {
     key: 'battery:pro:1',
@@ -541,18 +542,23 @@ test('formatGroundedProductVerdict runs in linear O(n) time (<10ms) on 20,000 re
     lineIds: ['1', '2'],
     visible: true,
   };
-  const start = performance.now();
-  const verdict = formatGroundedProductVerdict({
-    aiVerdict: `Pin bền${manyDots} Tóm tắt từ 2 review...`,
-    summary: { pros: [pathologicalCluster], cons: [] },
-    reviewCount: 2,
-    updatedAt: NOW,
-  });
-  const elapsedMs = performance.now() - start;
-  assert.ok(verdict);
-  assert.ok(
-    elapsedMs < 10,
-    `Expected linear execution under 10ms on 20k dots, took ${elapsedMs.toFixed(2)}ms`
+  const verdictFor = (dots: string) =>
+    formatGroundedProductVerdict({
+      aiVerdict: `Pin bền${dots} Tóm tắt từ 2 review...`,
+      summary: { pros: [{ ...pathologicalCluster, label: `Pin bền${dots} ổn` }], cons: [] },
+      reviewCount: 2,
+      updatedAt: NOW,
+    });
+  assert.ok(verdictFor(manyDots));
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'formatGroundedProductVerdict on repeated dots',
+    count => {
+      const dots = '.'.repeat(count);
+      return () => verdictFor(dots);
+    },
+    20_000,
+    REDOS_LINEAR_OPTIONS
   );
 
   // Falls back when AI returns more than 2 sentences

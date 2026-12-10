@@ -123,3 +123,11 @@ export const REDOS_LINEAR_OPTIONS: LinearTimeOptions = {
   minSmallMs: 1,
   maxRatio: 80,
 };
+
+/**
+ * The first `count / n` of `text` (never below 1 character): one adversarial payload on each side
+ * of the ratio, for a test whose payloads are fixed strings of a repeated unit. A prefix of a
+ * repeated unit keeps the shape that makes a backtracking pattern slow.
+ */
+export const shrink = (text: string, count: number, n: number): string =>
+  text.slice(0, Math.max(1, Math.floor((text.length * count) / n)));

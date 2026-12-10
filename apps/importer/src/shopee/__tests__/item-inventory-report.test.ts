@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import type { FlagshipDeviceSeed } from '../flagship-seed-data.js';
 import {
   buildInventoryReport,
@@ -164,24 +165,32 @@ function run() {
   // Adversarial 50,000-char digit-run input must not trigger ReDoS in sizedItemNames (#2589)
   const advZeroName = '0'.repeat(50_000) + 'x';
   const advDashName = '-' + '0'.repeat(50_000) + 'x';
-  const advStart = performance.now();
-  const advReport = buildInventoryReport({
-    categories: [{ id: 'phones', slug: 'smartphones' }],
-    masters: [
-      master('adv1', 'apple:iphone-16:128gb', 'apple-iphone-16-128gb', advZeroName),
-      master('adv2', 'apple:iphone-16:256gb', 'apple-iphone-16-256gb', `${advDashName} 12GB RAM`),
-    ],
-    listings: [],
-    seeds: [],
-  });
-  const advElapsedMs = performance.now() - advStart;
+  const buildAdversarialReport = (zeroName: string, dashName: string) =>
+    buildInventoryReport({
+      categories: [{ id: 'phones', slug: 'smartphones' }],
+      masters: [
+        master('adv1', 'apple:iphone-16:128gb', 'apple-iphone-16-128gb', zeroName),
+        master('adv2', 'apple:iphone-16:256gb', 'apple-iphone-16-256gb', `${dashName} 12GB RAM`),
+      ],
+      listings: [],
+      seeds: [],
+    });
+  const advReport = buildAdversarialReport(advZeroName, advDashName);
   assert.deepEqual(
     advReport.sized_item_names.map(r => r.model_key),
     ['apple:iphone-16:256gb']
   );
-  assert.ok(
-    advElapsedMs < 50,
-    `Expected adversarial inventory report < 50ms, took ${advElapsedMs.toFixed(2)}ms`
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'adversarial inventory report',
+    count =>
+      (() => {
+        const zeroName = '0'.repeat(count) + 'x';
+        const dashName = '-' + '0'.repeat(count) + 'x';
+        return () => buildAdversarialReport(zeroName, dashName);
+      })(),
+    50_000,
+    REDOS_LINEAR_OPTIONS
   );
 }
 

@@ -7,6 +7,7 @@
  * and the arena syncer wrote biometrics, 5G, SIM and card-slot text a page omits. Each
  * field now holds a sourced registry or seed value, or none.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { biometricsFromSensors, parseGsmArenaHtmlToSpecs } from '../arena-spec-syncer.js';
@@ -303,8 +304,16 @@ test('the arena syncer writes no biometrics, 5G, SIM or card-slot text the page 
 
 test('the sensors split runs in linear time on a long run of "(" (CodeQL js/polynomial-redos)', () => {
   for (const sensors of ['('.repeat(100_000), `(${'('.repeat(100_000)}x`, '(,'.repeat(50_000)]) {
-    const started = performance.now();
     assert.equal(biometricsFromSensors(sensors), undefined);
-    assert.ok(performance.now() - started < 200, `${sensors.length} chars took too long`);
+    // DOS/Rate#3510: judged by growth (the input shrinks with count), not a millisecond budget.
+    assertLinearTime(
+      `${sensors.length} chars of sensors`,
+      count => {
+        const shrunk = shrink(sensors, count, sensors.length);
+        return () => biometricsFromSensors(shrunk);
+      },
+      sensors.length,
+      REDOS_LINEAR_OPTIONS
+    );
   }
 });

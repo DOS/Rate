@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import { describe, it } from 'node:test';
 import { CustomFieldsSchema, ProductSpecificationsSchema } from '@repo/shared-data';
 import { ProductNormalizer, extractHardwareCustomFields } from '../product-normalizer.js';
@@ -545,16 +546,21 @@ describe('extractHardwareCustomFields (DOS/Rate#2268)', () => {
       extractHardwareCustomFields(slug, 'warmup');
     }
 
-    const start = performance.now();
-    for (const payload of adversarialPayloads) {
-      for (const slug of ['monitors', 'cameras'] as const) {
-        extractHardwareCustomFields(slug, payload);
-      }
-    }
-    const elapsedMs = performance.now() - start;
-    assert.ok(
-      elapsedMs < 20,
-      `Expected linear extractHardwareCustomFields runtime (<20ms), got ${elapsedMs.toFixed(2)}ms`
+    // DOS/Rate#3510: judged by growth (payloads shrink with count), not a millisecond budget.
+    assertLinearTime(
+      'extractHardwareCustomFields',
+      count => {
+        const payloads = adversarialPayloads.map(payload => shrink(payload, count, 1000));
+        return () => {
+          for (const payload of payloads) {
+            for (const slug of ['monitors', 'cameras'] as const) {
+              extractHardwareCustomFields(slug, payload);
+            }
+          }
+        };
+      },
+      1000,
+      REDOS_LINEAR_OPTIONS
     );
   });
 });

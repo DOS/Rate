@@ -3,6 +3,7 @@
  * Wave E4 PA2 (places) Open-Core readiness across @repo/shared-data and @repo/crawlers.
  * Zero live network, zero prod DDL, and zero private collector logic.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
@@ -869,20 +870,32 @@ describe('ProductNormalizer Wave E3 retail SKU and Wave E4 places', () => {
     );
 
     // Linear O(n) runtime on 50k adversarial inputs (CodeQL js/polynomial-redos guard).
-    const redosStart = performance.now();
+    const redosContext = {
+      identityTitle: 'Kem dưỡng da 50ml',
+      platform: 'tiki',
+      shopName: 'Tiki Trading',
+      isMall: true,
+    };
     assert.equal(
-      sanitizeWaveE3StructuredBrand('-'.repeat(50_000) + 'a official', {
-        identityTitle: 'Kem dưỡng da 50ml',
-        platform: 'tiki',
-        shopName: 'Tiki Trading',
-        isMall: true,
-      }),
+      sanitizeWaveE3StructuredBrand('-'.repeat(50_000) + 'a official', redosContext),
       null
     );
     assert.equal(detectWaveE3AllowlistBrand('rascal' + ' '.repeat(50_000) + 'x'), null);
     assert.equal(detectWaveE3AllowlistBrand('Rascal and Friends'), 'Rascal + Friends');
-    const redosElapsedMs = performance.now() - redosStart;
-    assert.ok(redosElapsedMs < 50, `Expected linear runtime < 50ms, got ${redosElapsedMs}ms`);
+    // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+    assertLinearTime(
+      'Wave E3 brand helpers on 50k inputs',
+      count => {
+        const dashes = '-'.repeat(count) + 'a official';
+        const spaces = 'rascal' + ' '.repeat(count) + 'x';
+        return () => {
+          sanitizeWaveE3StructuredBrand(dashes, redosContext);
+          detectWaveE3AllowlistBrand(spaces);
+        };
+      },
+      50_000,
+      REDOS_LINEAR_OPTIONS
+    );
 
     // 5. Grounding gate: non-Mall shopee requires word-bounded title grounding and rejects spam.
     const ungroundedShopee = normalizer.normalize(

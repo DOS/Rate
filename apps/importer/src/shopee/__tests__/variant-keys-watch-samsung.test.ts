@@ -3,6 +3,7 @@
  * and Bluetooth and LTE watches (1.82x and 1.36x price spread). A Samsung Galaxy Watch keys by
  * case size (only when the title names exactly one) and LTE. The titles are the live listing titles.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EntityMatcher } from '../entity-matcher.js';
@@ -466,10 +467,16 @@ test('Classic, FE, Pro and Ultra named anywhere in the title keep the title off 
 });
 
 test('readSamsungWatchVariant caps its input', () => {
-  const started = Date.now();
-  const hostile = `Samsung Galaxy Watch8 ${'40 và '.repeat(100_000)}mm`;
-  readSamsungWatchVariant(hostile);
-  assert.ok(Date.now() - started < 1000);
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'readSamsungWatchVariant on a hostile title',
+    count => {
+      const hostile = `Samsung Galaxy Watch8 ${'40 và '.repeat(count)}mm`;
+      return () => readSamsungWatchVariant(hostile);
+    },
+    100_000,
+    REDOS_LINEAR_OPTIONS
+  );
 });
 
 test('the size rule reads the key when a surviving master keeps its unsized name', () => {

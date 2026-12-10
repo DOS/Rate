@@ -3,6 +3,7 @@
  * a non-phone head such as a speaker or a robot with a watch tail, and "Samsung TabS9" with no
  * space. The title takes the category of its head product.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -172,21 +173,16 @@ test('a hostile run of dashes, commas or spaces grows linearly, not with its squ
     n => `Samsung${' '.repeat(n)}Tab`,
     n => `huawei${'- '.repeat(n / 2)}x`,
   ];
-  const best = (title: string): number => {
-    let fastest = Infinity;
-    for (let run = 0; run < 3; run++) {
-      const started = performance.now();
-      detectCategorySlug(title);
-      fastest = Math.min(fastest, performance.now() - started);
-    }
-    return fastest;
-  };
+  // DOS/Rate#3510: the shared growth check (n/16 against n, alternating runs).
   for (const shape of shapes) {
-    const small = best(shape(300_000));
-    const large = best(shape(1_200_000));
-    assert.ok(
-      large < 10 * small,
-      `${shape(6).slice(0, 14)}: ${small.toFixed(1)} ms at n, ${large.toFixed(1)} ms at 4n`
+    assertLinearTime(
+      shape(6).slice(0, 14),
+      count => {
+        const title = shape(count);
+        return () => detectCategorySlug(title);
+      },
+      1_200_000,
+      REDOS_LINEAR_OPTIONS
     );
   }
 });

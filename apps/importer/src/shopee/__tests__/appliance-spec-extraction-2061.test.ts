@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import { ProductSpecificationsSchema, KeySpecsSchema } from '@repo/shared-data';
 import {
@@ -242,10 +243,21 @@ test('TV extraction enforces panel_tech priority, resolution mapping, explicit-f
   ];
 
   // Ensure adversarial long TV model tokens run in linear O(n) time without ReDoS.
-  const t0 = performance.now();
   assert.equal(extractTvScreenSizeFromModelCode(`K-55A${'1'.repeat(10_000)}!`), null);
   assert.equal(extractTvScreenSizeFromModelCode(`K-55A${'('.repeat(10_000)}!`), null);
-  assert.ok(performance.now() - t0 < 50, 'TV model code matcher must remain linear');
+  assertLinearTime(
+    'TV model code matcher',
+    count => {
+      const digits = `K-55A${'1'.repeat(count)}!`;
+      const parens = `K-55A${'('.repeat(count)}!`;
+      return () => {
+        extractTvScreenSizeFromModelCode(digits);
+        extractTvScreenSizeFromModelCode(parens);
+      };
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
+  );
 
   for (const [title, expectedSize] of modelCodeCases) {
     assert.equal(extractTvScreenSizeFromModelCode(title), expectedSize, title);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import { describe, it } from 'node:test';
 import { CustomFieldsSchema, ProductSpecificationsSchema } from '@repo/shared-data';
 import { ProductNormalizer, extractBankBranchCustomFields } from '../product-normalizer.js';
@@ -264,14 +265,19 @@ describe('extractBankBranchCustomFields (DOS/Rate#2356)', () => {
 
     extractBankBranchCustomFields('bank-branches', 'warmup', 'warmup');
 
-    const start = performance.now();
-    for (const payload of adversarialPayloads) {
-      extractBankBranchCustomFields('bank-branches', payload, payload);
-    }
-    const elapsedMs = performance.now() - start;
-    assert.ok(
-      elapsedMs < 50,
-      `Expected linear extractBankBranchCustomFields runtime (<50ms), got ${elapsedMs.toFixed(2)}ms`
+    // DOS/Rate#3510: judged by growth (payloads scale with count), not a millisecond budget.
+    assertLinearTime(
+      'extractBankBranchCustomFields',
+      count => {
+        const payloads = adversarialPayloads.map(payload => shrink(payload, count, 1000));
+        return () => {
+          for (const payload of payloads) {
+            extractBankBranchCustomFields('bank-branches', payload, payload);
+          }
+        };
+      },
+      1000,
+      REDOS_LINEAR_OPTIONS
     );
   });
 });

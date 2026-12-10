@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import test from 'node:test';
 import { createClient } from '@supabase/supabase-js';
 import type { FlagshipDeviceSeed } from '../flagship-seed-data.js';
@@ -162,8 +163,7 @@ class MockClassFilterBuilder {
 
   then<TResult1 = { data?: unknown; error?: unknown }, TResult2 = never>(
     onFulfilled?:
-      | ((value: { data?: unknown; error?: unknown }) => TResult1 | PromiseLike<TResult1>)
-      | null,
+      ((value: { data?: unknown; error?: unknown }) => TResult1 | PromiseLike<TResult1>) | null,
     onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
   ): Promise<TResult1 | TResult2> {
     return Promise.resolve(
@@ -258,10 +258,7 @@ test('key/slug/name/normalizer helpers guard non-strings, prototype pollution, a
     () => {
       const normalizer = new ProductNormalizer();
       // Must ignore Object.prototype.brand / categorySlug / explicitModelKey / platform.
-      assert.equal(
-        normalizedKeyOf(normalizer, 'Apple iPhone 16 128GB'),
-        'apple:iphone-16:128gb'
-      );
+      assert.equal(normalizedKeyOf(normalizer, 'Apple iPhone 16 128GB'), 'apple:iphone-16:128gb');
       assert.equal(
         normalizedKeyOf(normalizer, null as unknown as string),
         normalizedKeyOf(normalizer, '')
@@ -326,12 +323,27 @@ test('key/slug/name/normalizer helpers guard non-strings, prototype pollution, a
       assert.equal(itemNameOf('Apple iPhone 16 128GB'), 'Apple iPhone 16');
 
       // Adversarial 50k inputs stay linear and fast.
-      const start = performance.now();
       assert.equal(itemKeyOf(':'.repeat(50_000)), ':');
       assert.equal(variantKeyOf(':'.repeat(50_000)), '');
       assert.equal(itemSlugOf(`-${'1'.repeat(50_000)}x`), `-${'1'.repeat(50_000)}x`);
       assert.equal(itemNameOf(` ${'1'.repeat(50_000)}x`), ` ${'1'.repeat(50_000)}x`);
-      assert.ok(performance.now() - start < 50);
+      // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+      assertLinearTime(
+        'inventory key helpers on 50k inputs',
+        count => {
+          const colons = ':'.repeat(count);
+          const slug = `-${'1'.repeat(count)}x`;
+          const name = ` ${'1'.repeat(count)}x`;
+          return () => {
+            itemKeyOf(colons);
+            variantKeyOf(colons);
+            itemSlugOf(slug);
+            itemNameOf(name);
+          };
+        },
+        50_000,
+        REDOS_LINEAR_OPTIONS
+      );
     }
   );
 });
@@ -599,7 +611,10 @@ test('buildInventoryReport guards prototype pollution, throwing getters, sparse/
         ],
         listings: [makeListing('l1', 'm1', 'Apple iPhone 16 256GB')],
         seeds: [
-          { model_key: 'apple:iphone-16:128gb', name: 'Apple iPhone 16 128GB' } as FlagshipDeviceSeed,
+          {
+            model_key: 'apple:iphone-16:128gb',
+            name: 'Apple iPhone 16 128GB',
+          } as FlagshipDeviceSeed,
         ],
       });
       assert.deepEqual(report.seed_drift, []);
@@ -704,7 +719,10 @@ test('loadInventory supports class-based and real @supabase/supabase-js clients 
       await assert.rejects(
         () =>
           loadInventory(
-            new MockClassSupabaseClient(() => ({ data: null, error: {} })) as unknown as RateSupabaseClient
+            new MockClassSupabaseClient(() => ({
+              data: null,
+              error: {},
+            })) as unknown as RateSupabaseClient
           ),
         /Failed to read categories: unknown error/
       );
