@@ -21,13 +21,18 @@ for (const m of [viMessages, enMessages, csMessages]) {
 }
 
 const sidebar = read('../../app/[locale]/components/list-sidebar-one.tsx');
-const focusEffect = sidebar.slice(sidebar.indexOf('const focusDrawer'));
-assert.match(focusEffect.slice(0, 400), /requestAnimationFrame\(focusDrawer\)/);
-assert.match(sidebar, /cancelAnimationFrame\(focusFrame\)/);
-assert.equal(
-  /const drawer = drawerRef\.current;\s*drawer\?\.focus\(\);/.test(sidebar),
-  false,
-  'no synchronous focus on a still-hidden drawer'
+assert.match(sidebar, /from '@\/components\/ui\/sheet'/);
+assert.match(sidebar, /<Sheet\b[\s\S]*side="left"/);
+assert.match(sidebar, /aria-labelledby="filterSliderTitle"/);
+assert.doesNotMatch(
+  sidebar,
+  /requestAnimationFrame\(focusDrawer\)/,
+  'native <dialog> Sheet manages initial modal focus without rAF polling'
+);
+assert.doesNotMatch(
+  sidebar,
+  /role:\s*'dialog'|'aria-modal':\s*true/,
+  'native <dialog> Sheet must not stamp manual role="dialog" or aria-modal'
 );
 assert.match(sidebar, /spokenUnit=\{t\('sidebar\.priceMillionSpoken'\)\}/);
 

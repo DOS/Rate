@@ -16,8 +16,9 @@
  * - `seed_not_sourced`: the seed is only in `flagship-seed-data.ts`, or some filled spec group
  *   has no https source.
  * - `seed_has_no_images`: the seed lists no image (a JOY decision, DOS/Rate#1756).
- * - `draft_has_no_images`, `no_listings`, `no_crawled_listing`: the draft itself. Stock, price and chain count never block
- *   (DOS/Rate#3487); only a missing crawled listing does.
+ * - `draft_has_no_images`, `no_listings`, `no_crawled_listing`, `no_category`: the draft itself.
+ *   Stock, price and chain count never block (DOS/Rate#3487); only a missing crawled listing,
+ *   image or category does (JOY #3482, DOS/Rate#3573).
  * - `publish_job_blockers`: nothing above applies but the seed-mode publish job would still
  *   refuse the draft. The verdict reuses the job's own `publishBlockers` (slug, category,
  *   images and thumbnail equal to the seed's, specification schema, required groups, cameras)
@@ -314,6 +315,7 @@ export type DraftReason =
   | 'draft_has_no_images'
   | 'no_listings'
   | 'no_crawled_listing'
+  | 'no_category'
   | 'publish_job_blockers';
 
 export interface DraftAuditInput {
@@ -411,16 +413,23 @@ function evaluateDraftDecision(
   modelKey: string,
   listings: readonly PublishListing[],
   categoryPriceFloor: number,
-  sourcedMatch: readonly FlagshipDeviceSeed[]
+  sourcedMatch: readonly FlagshipDeviceSeed[],
+  master: {
+    readonly category_id: string | null;
+    readonly images: readonly string[] | null;
+    readonly thumbnail: string | null;
+  }
 ): {
   readonly seedSourced: boolean;
   readonly chains: readonly string[];
   readonly crawledListingCount: number;
+  readonly hasCategory: boolean;
 } {
   const seeds = sourcedMatch.length > 0 ? sourcedMatch : [];
+  const predicateMaster = { model_key: modelKey, ...master };
   if (listings.length <= PREDICATE_LISTING_CHUNK) {
     const decision = evaluateElectronicsDraftPublish({
-      master: { model_key: modelKey },
+      master: predicateMaster,
       listings,
       categoryPriceFloor,
       seeds,
@@ -429,19 +438,24 @@ function evaluateDraftDecision(
       seedSourced: decision.seedSourced,
       chains: decision.chains,
       crawledListingCount: decision.qualifyingListingCount,
+      hasCategory: !decision.blockers.includes('no_category'),
     };
   }
   const chainSet = new Set<string>();
   let seedSourced = false;
+  let hasCategory = false;
   let crawledListingCount = 0;
   for (let i = 0; i < listings.length; i += PREDICATE_LISTING_CHUNK) {
     const chunkDecision = evaluateElectronicsDraftPublish({
-      master: { model_key: modelKey },
+      master: predicateMaster,
       listings: listings.slice(i, i + PREDICATE_LISTING_CHUNK),
       categoryPriceFloor,
       seeds,
     });
-    if (i === 0) seedSourced = chunkDecision.seedSourced;
+    if (i === 0) {
+      seedSourced = chunkDecision.seedSourced;
+      hasCategory = !chunkDecision.blockers.includes('no_category');
+    }
     crawledListingCount += chunkDecision.qualifyingListingCount;
     for (const chain of chunkDecision.chains) {
       chainSet.add(chain);
@@ -451,6 +465,7 @@ function evaluateDraftDecision(
     seedSourced,
     chains: [...chainSet].sort(),
     crawledListingCount,
+    hasCategory,
   };
 }
 
@@ -532,7 +547,11 @@ export function explainDraft(
     currency: null,
   }) as { categorySlug: string; entityType: null; currency: null };
   const floor = minimumListingPriceVnd([], priceFloorOpts);
-  const decision = evaluateDraftDecision(safeModelKey, safeListings, floor, sourcedMatch);
+  const decision = evaluateDraftDecision(safeModelKey, safeListings, floor, sourcedMatch, {
+    category_id: typeof rawCategoryId === 'string' ? rawCategoryId : null,
+    images: Array.isArray(rawImages) ? (rawImages as readonly string[]) : null,
+    thumbnail: typeof rawThumbnail === 'string' ? rawThumbnail : null,
+  });
 
   const reasons: DraftReason[] = [];
   if (!seedMatch) {
@@ -575,6 +594,7 @@ export function explainDraft(
 
   if (safeListings.length === 0) reasons.push('no_listings');
   else if (decision.crawledListingCount < MIN_PUBLISH_LISTINGS) reasons.push('no_crawled_listing');
+  if (!decision.hasCategory) reasons.push('no_category');
 
   const seedCategorySlug = seedMatch ? readOwnString(seedMatch, 'categorySlug') : null;
   const resolvedCategoryId =

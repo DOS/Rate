@@ -80,6 +80,20 @@ test('a sourced seed with an image and two chains has no blocker', () => {
   assert.equal(row.chains, 2);
 });
 
+test('a draft with no usable category_id is no_category (DOS/Rate#3573)', () => {
+  for (const category_id of [null, undefined, '', '   ', 7 as unknown as string]) {
+    const row = explain(draft('acme:alpha:128gb', { category_id }));
+    assert.ok(row.reasons.includes('no_category'), JSON.stringify(category_id));
+    assert.equal(row.publishable, false);
+  }
+  // A seedless draft reports both, and a draft with a category does not report it.
+  assert.deepEqual(explain(draft('acme:unseeded:128gb', { category_id: null })).reasons, [
+    'no_seed',
+    'no_category',
+  ]);
+  assert.ok(!explain(draft('acme:alpha:128gb')).reasons.includes('no_category'));
+});
+
 test('no seed for the key is no_seed', () => {
   const row = explain(draft('acme:unseeded:128gb'));
   assert.deepEqual(row.reasons, ['no_seed']);

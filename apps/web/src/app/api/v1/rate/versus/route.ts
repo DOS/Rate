@@ -1113,7 +1113,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return jsonApiError(
       500,
-      'Failed to compute 1v1 Head-to-Head JReviews versus verdict',
+      'Failed to compute 1v1 Head-to-Head Rate versus verdict',
       safeErrorForApi(err),
       ERROR_HEADERS
     );

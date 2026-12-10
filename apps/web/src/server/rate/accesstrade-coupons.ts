@@ -256,8 +256,7 @@ export async function getCachedLiveCoupons(
 
   const limit = Math.max(1, Math.min(40, options.limit ?? 18));
   const fetchImpl = options.fetchFn ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
 
   try {
     const settled = await Promise.allSettled(
@@ -269,7 +268,7 @@ export async function getCachedLiveCoupons(
             Authorization: `Token ${apiKey}`,
             Accept: 'application/json',
           },
-          signal: controller.signal,
+          signal,
           next: { revalidate: REVALIDATE_SECONDS },
         } as RequestInit);
 
@@ -295,7 +294,5 @@ export async function getCachedLiveCoupons(
     return mergeInterleavedCoupons(buckets, limit);
   } catch {
     return [];
-  } finally {
-    clearTimeout(timer);
   }
 }

@@ -616,7 +616,7 @@ function buildBaseRateOpenApiSpec(
       {
         name: 'Products & Specs',
         description:
-          'Standardized master products (`rate.master_products`) with category-scoped technical specifications and JReviews logarithmic scores.',
+          'Standardized master products (`rate.master_products`) with category-scoped technical specifications and Rate logarithmic scores.',
       },
       {
         name: 'Comparison & Watchlist',
@@ -651,7 +651,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'List standardized master products with category-scoped spec filters',
           description:
-            'Queries `rate.master_products` with multi-dimensional filtering across category, brand, price range, RAM/storage options, refresh rate, 5G, IP rating, charging wattage, and JReviews weighted score. Each product carries its category spec view (earbuds have no screen, RAM or storage; watches show no 5G). Percentage-rate categories such as `bank-savings` store `min_price`/`max_price` as percentage points (`PCT`, e.g. `5.4` for `5.4%/yr`, indicated by `metadata.price_currency: "PCT"` or `metadata.currency: "PCT"`), while `VND` is used for currency-priced categories. A spec filter the category does not have, such as `has5g` on `smartwatches` or `ramGb` and `compactScreen` on `earbuds`, returns 400. On `all` such a filter keeps only products whose own category has it (`has5g=1` returns 5G phones, tablets and laptops, never watches or earbuds).' +
+            'Queries `rate.master_products` with multi-dimensional filtering across category, brand, price range, RAM/storage options, refresh rate, 5G, IP rating, charging wattage, and Rate weighted score. Each product carries its category spec view (earbuds have no screen, RAM or storage; watches show no 5G). Percentage-rate categories such as `bank-savings` store `min_price`/`max_price` as percentage points (`PCT`, e.g. `5.4` for `5.4%/yr`, indicated by `metadata.price_currency: "PCT"` or `metadata.currency: "PCT"`), while `VND` is used for currency-priced categories. A spec filter the category does not have, such as `has5g` on `smartwatches` or `ramGb` and `compactScreen` on `earbuds`, returns 400. On `all` such a filter keeps only products whose own category has it (`has5g=1` returns 5G phones, tablets and laptops, never watches or earbuds).' +
             RATING_NOTE,
           tags: ['Products & Specs'],
           parameters: [
@@ -1386,7 +1386,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Compare up to 4 master products side-by-side across standardized spec groups',
           description:
-            'Fetches up to 4 standardized master products and aligns their category-scoped specifications (including split camera optical fields where applicable), JReviews scores, and lowest verified prices.' +
+            'Fetches up to 4 standardized master products and aligns their category-scoped specifications (including split camera optical fields where applicable), Rate scores, and lowest verified prices.' +
             RATING_NOTE,
           tags: ['Comparison & Watchlist'],
           parameters: [
@@ -1458,7 +1458,7 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getHeadToHeadVersusVerdict',
           summary:
-            'Get programmatic 1v1 Head-to-Head JReviews verdict, category criteria scoreboard & price delta',
+            'Get programmatic 1v1 Head-to-Head Rate verdict, category criteria scoreboard & price delta',
           description:
             'Evaluates two same-category master products (`?pair=<slugA>-vs-<slugB>` or `?slugA=...&slugB=...`) with optional persona/custom 5-criteria weights (`persona`, `w_screen`, `w_performance`, `w_camera`, `w_battery`, `w_value`) and returns the overall winner, picked exactly as the versus page picks it: always by the product rating as shown (`overall_score_5`: `rating_score_5`, or the combined score for a model with no buyer rating yet; `overall_score_source` says which, `buyers` or `expert_criteria`), whatever persona or weights are asked for. `is_tie` is true when both are equal at one decimal; `overall_winner` is then only the tie-break: the higher unrounded score, then the lower price, then the first slug of the canonical pair (so the pick does not depend on the order asked). `margin_10` is the gap between the two on 10, null when only one side has a score. `overall_winner` carries `overall_score_5` and `overall_score_10`, the deciding scores. A persona other than `balanced`/`default`, or any `w_*` weight, adds `persona_result`: the lead under those weights, 0.35 * that rating + 0.65 * the weighted criteria both products have a real score for; it never replaces `overall_winner`. A `w_*` weight changes that one of the persona weights (like the sliders on the page) and scores as custom weights. A page preset (`photography`, `gaming`, `endurance`, `business`, `value_hunter`/`budget`) whose heaviest criterion is not scored on both sides falls back to the default weights; custom weights (`creator`, `gamer`, `traveler`, any `w_*`) fall back only when no criterion is scored on both sides (`applied_persona`, `applied_weights`). `persona_result` is null with the default weights, after a fallback, or when the weights fall on no shared criterion. Also returns the per-criterion head-to-head breakdown, price delta, Deal Radar signals (`deal_radar`), and category-scoped specs.',
           tags: ['Comparison & Watchlist'],
@@ -1550,7 +1550,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                '1v1 head-to-head JReviews verdict, v7/v8 category criteria breakdown (`category_criteria_head_to_head`, `category_criteria_keys`, `category_criteria_scores`), legacy 5-criteria breakdown, Deal Radar signals (`deal_radar`), and price comparison.',
+                '1v1 head-to-head Rate verdict, v7/v8 category criteria breakdown (`category_criteria_head_to_head`, `category_criteria_keys`, `category_criteria_scores`), legacy 5-criteria breakdown, Deal Radar signals (`deal_radar`), and price comparison.',
               content: jsonBody({
                 type: 'object',
                 additionalProperties: true,
@@ -3439,7 +3439,7 @@ function buildBaseRateOpenApiSpec(
         post: {
           operationId: 'submitCommunityReview',
           summary:
-            'Submit a JReviews community review with automated anti-seeding check',
+            'Submit a Rate community review with automated anti-seeding check',
           description:
             "Submits a community review for the signed-in user. By default (ReviewFormV2 enabled), the body must carry `formVersion: 2`, `criteriaRatings` (the category's criteria in half stars), `verdict` (20-300 characters after normalization), `pros` (1-5 items) and `cons` (1-5 items), with optional `comment` and `criterionPoints`; it is stored through `rate.submit_community_review_v2`, the star is computed from the criteria, and a field error comes back as `code: INVALID_REVIEW` with `fieldErrors`. When `NEXT_PUBLIC_RATE_REVIEW_FORM_V2=0` is explicitly set, non-listing-less items accept the legacy v1 body (`masterProductId`, `comment`) via `rate.submit_community_review`. Requires a Supabase access token; the reviewer type is decided by the database and cannot claim `expert`.",
           tags: ['Community Reviews & Voting'],
@@ -4056,9 +4056,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getJReviewsLeaderboard',
           summary:
-            'Get 4-Tier JReviews Dual-Rating & Category Criteria Leaderboard rankings',
+            'Get 4-Tier Rate Dual-Rating & Category Criteria Leaderboard rankings',
           description:
-            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or the legacy 5 JReviews sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight, while each entry also exposes v7/v8 `category_criteria_keys` and `category_criteria_scores` plus the 38-category `directory` slug.',
+            'Ranks standardized master products within a category (or across all categories). The default `combined` view ranks by the one rating, `rating_score_5` (equal ratings broken by the combined score); other views rank by Verified User score, Expert score, or the legacy 5 Rate sub-criteria (screen, performance, camera, battery, value) with zero affiliate weight, while each entry also exposes v7/v8 `category_criteria_keys` and `category_criteria_scores` plus the 38-category `directory` slug.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -4076,7 +4076,7 @@ function buildBaseRateOpenApiSpec(
               name: 'criterion',
               in: 'query',
               description:
-                'JReviews ranking criterion (`combined`, `user`, `expert`, `screen`, `performance`, `camera`, `battery`, `value`).',
+                'Rate ranking criterion (`combined`, `user`, `expert`, `screen`, `performance`, `camera`, `battery`, `value`).',
               schema: {
                 type: 'string',
                 enum: [
@@ -4133,7 +4133,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                '4-Tier JReviews Leaderboard ranking with Top 3 Podium, per-item `deal_radar` and `radar_signal` (both the four export fields) under `data.items`, and Same-Category compare URL. The same payload is also repeated at the top level (`items`, `category`, ...) for older clients; read it from `data` (DOS/Rate#1377).',
+                '4-Tier Rate Leaderboard ranking with Top 3 Podium, per-item `deal_radar` and `radar_signal` (both the four export fields) under `data.items`, and Same-Category compare URL. The same payload is also repeated at the top level (`items`, `category`, ...) for older clients; read it from `data` (DOS/Rate#1377).',
               content: {
                 'application/json': {
                   schema: {

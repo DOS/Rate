@@ -570,7 +570,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     return jsonApiError(
       500,
-      'Failed to compute JReviews leaderboard ranking',
+      'Failed to compute Rate leaderboard ranking',
       safeIsError(err) ? err : undefined,
       PUBLIC_API_ERROR_HEADERS
     );

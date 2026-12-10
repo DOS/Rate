@@ -2004,7 +2004,7 @@ export default function DealFinderWorkspace({
       '10-Platform Median (VND)',
       'Savings vs Median (%)',
       'Fake Markup (%)',
-      'JReviews Score (/5.0)',
+      'Rate Score (/5.0)',
     ];
     const rows = buildDealRadarCsvRows(
       filteredGenuineDeals,
@@ -2168,7 +2168,7 @@ export default function DealFinderWorkspace({
       'Expert Score (/5.0)',
       'Lowest Price (VND)',
       'Spread Savings (VND)',
-      'Cost / JReviews star (VND)',
+      'Cost / Rate star (VND)',
       'URL',
       ...RADAR_CSV_HEADERS,
     ];

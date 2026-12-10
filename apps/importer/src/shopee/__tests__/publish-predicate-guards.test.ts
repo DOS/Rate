@@ -416,6 +416,15 @@ test('qualifyingChains guards non-arrays, sparse arrays, prototype pollution, no
   ]);
 });
 
+const GOOD_IMAGE = 'https://cdn.example.com/p/a.jpg';
+/** A master with a category and an image, so only the seed and the listings decide (#3573). */
+const goodMaster = (modelKey: string) => ({
+  model_key: modelKey,
+  category_id: '11111111-1111-4111-8111-111111111111',
+  images: [GOOD_IMAGE],
+  thumbnail: GOOD_IMAGE,
+});
+
 test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and malformed inputs', () => {
   for (const badInput of [null, undefined, 123, 'input', [], new Date(), new Map()]) {
     const decision = evaluateElectronicsDraftPublish(badInput as unknown as PublishPredicateInput);
@@ -429,7 +438,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
   withPollutedPrototype(
     Object.prototype,
     {
-      master: { model_key: SOURCED_KEY },
+      master: goodMaster(SOURCED_KEY),
       model_key: SOURCED_KEY,
       listings: [validListing('fptshop'), validListing('hoanghamobile')],
       categoryPriceFloor: FLOOR,
@@ -442,12 +451,17 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
     () => {
       const emptyInput = evaluateElectronicsDraftPublish({} as unknown as PublishPredicateInput);
       assert.equal(emptyInput.publishable, false);
-      assert.deepEqual(emptyInput.blockers, ['seed_not_sourced', 'no_crawled_listing']);
+      assert.deepEqual(emptyInput.blockers, [
+        'seed_not_sourced',
+        'no_crawled_listing',
+        'no_category',
+        'no_image',
+      ]);
       assert.equal(isDraftPublishable({} as unknown as PublishPredicateInput), false);
 
       // Unseeded model cannot gain seedSourced=true from polluted Object.prototype.seeds.
       const pollutedSeeds = evaluateElectronicsDraftPublish({
-        master: { model_key: 'acme:polluted:128gb' },
+        master: goodMaster('acme:polluted:128gb'),
         listings: [validListing('fptshop'), validListing('hoanghamobile')],
         categoryPriceFloor: FLOOR,
       });
@@ -456,7 +470,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
 
       // Empty listings cannot pass via polluted Object.prototype fields.
       const pollutedListings = evaluateElectronicsDraftPublish({
-        master: { model_key: SOURCED_KEY },
+        master: goodMaster(SOURCED_KEY),
         listings: [{} as unknown as PublishListing, {} as unknown as PublishListing],
         categoryPriceFloor: FLOOR,
       });
@@ -470,7 +484,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
     // eslint-disable-next-line no-sparse-arrays
     const sparse = [validListing('fptshop'), ,] as unknown as PublishListing[];
     const decision = evaluateElectronicsDraftPublish({
-      master: { model_key: SOURCED_KEY },
+      master: goodMaster(SOURCED_KEY),
       listings: sparse,
       categoryPriceFloor: FLOOR,
     });
@@ -483,7 +497,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
   // Throwing getters on top-level input fields fail closed without throwing.
   for (const field of ['master', 'listings', 'seeds'] as const) {
     const input = throwingGetterObject(field, {
-      master: { model_key: SOURCED_KEY },
+      master: goodMaster(SOURCED_KEY),
       listings: [validListing('fptshop'), validListing('hoanghamobile')],
       categoryPriceFloor: FLOOR,
     });
@@ -503,7 +517,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
   // The price floor is ignored: an invalid one neither blocks nor allows publishing.
   for (const badFloor of [Number.NaN, -1, Infinity, '1000000' as unknown as number]) {
     const decision = evaluateElectronicsDraftPublish({
-      master: { model_key: SOURCED_KEY },
+      master: goodMaster(SOURCED_KEY),
       listings: [validListing('fptshop'), validListing('hoanghamobile')],
       categoryPriceFloor: badFloor,
     });
@@ -516,7 +530,7 @@ test('valid publish and block parity remains identical after hardening', () => {
   assert.equal(MIN_PUBLISH_LISTINGS, 1);
 
   const publishable = evaluateElectronicsDraftPublish({
-    master: { model_key: SOURCED_KEY },
+    master: goodMaster(SOURCED_KEY),
     listings: [
       validListing('fptshop'),
       validListing('fptshop', { price_current: 16_000_000 }),
@@ -531,7 +545,7 @@ test('valid publish and block parity remains identical after hardening', () => {
   assert.equal(publishable.qualifyingListingCount, 3);
 
   const blockedNoListing = evaluateElectronicsDraftPublish({
-    master: { model_key: SOURCED_KEY },
+    master: goodMaster(SOURCED_KEY),
     listings: [],
     categoryPriceFloor: FLOOR,
   });
@@ -539,10 +553,71 @@ test('valid publish and block parity remains identical after hardening', () => {
   assert.deepEqual(blockedNoListing.blockers, ['no_crawled_listing']);
 
   const blockedUnseeded = evaluateElectronicsDraftPublish({
-    master: { model_key: 'unknown:model:128gb' },
+    master: goodMaster('unknown:model:128gb'),
     listings: [validListing('fptshop'), validListing('hoanghamobile')],
     categoryPriceFloor: FLOOR,
   });
   assert.equal(blockedUnseeded.publishable, false);
   assert.deepEqual(blockedUnseeded.blockers, ['seed_not_sourced']);
+});
+
+test('category and image cannot be borrowed from a polluted prototype or a throwing getter (#3573)', () => {
+  const listings = [validListing('fptshop')];
+  withPollutedPrototype(
+    Object.prototype,
+    {
+      category_id: '11111111-1111-4111-8111-111111111111',
+      images: [GOOD_IMAGE],
+      thumbnail: GOOD_IMAGE,
+      publishedCategoryIds: [],
+    },
+    () => {
+      const decision = evaluateElectronicsDraftPublish({
+        master: { model_key: SOURCED_KEY },
+        listings,
+      });
+      assert.deepEqual(decision.blockers, ['no_category', 'no_image']);
+      // A polluted publishedCategoryIds must not hide or add a category either.
+      const withCategory = evaluateElectronicsDraftPublish({
+        master: goodMaster(SOURCED_KEY),
+        listings,
+      });
+      assert.deepEqual(withCategory.blockers, []);
+    }
+  );
+
+  withPollutedPrototype(Array.prototype, { 0: GOOD_IMAGE }, () => {
+    const decision = evaluateElectronicsDraftPublish({
+      master: {
+        model_key: SOURCED_KEY,
+        category_id: '11111111-1111-4111-8111-111111111111',
+        // eslint-disable-next-line no-sparse-arrays
+        images: [,] as unknown as string[],
+      },
+      listings,
+    });
+    assert.deepEqual(decision.blockers, ['no_image']);
+  });
+
+  for (const field of ['category_id', 'images', 'thumbnail'] as const) {
+    const master = throwingGetterObject(field, goodMaster(SOURCED_KEY));
+    const decision = evaluateElectronicsDraftPublish({
+      master: master as unknown as PublishPredicateInput['master'],
+      listings,
+    });
+    // images and thumbnail back each other up; a category has no substitute.
+    assert.equal(decision.publishable, field !== 'category_id', field);
+  }
+
+  const throwingListingImages = throwingGetterObject('images', {
+    ...validListing('fptshop'),
+  });
+  const viaListing = evaluateElectronicsDraftPublish({
+    master: {
+      model_key: SOURCED_KEY,
+      category_id: '11111111-1111-4111-8111-111111111111',
+    },
+    listings: [throwingListingImages as unknown as PublishListing],
+  });
+  assert.deepEqual(viaListing.blockers, ['no_image']);
 });
