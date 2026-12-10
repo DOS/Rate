@@ -1,0 +1,1117 @@
+/**
+ * Official logos for organizations, their services, and the places of a chain (DOS/Rate#3554).
+ *
+ * All 97 published organizations and all 290 published services had no picture, so their pages
+ * show the default icon. This job takes each organization's logo from its OWN website (the
+ * `source_url` the importer stored; see logo-picker.ts for the order of the sources and what is
+ * rejected), never from a logo site or an image search. Pictures are hotlinked, as product pictures
+ * are: the URL goes into `images` and `thumbnail` of `rate.master_products` and of its `rate.items`
+ * row, and the source into `metadata.image_source`.
+ *
+ * - An organization takes its own logo.
+ * - A service takes the logo of the organization that offers it (the model key's first part names
+ *   the provider; a brand that begins with the service's brand is the fallback).
+ * - A published place that belongs to a chain (the brand or the branch group names the
+ *   organization) takes the chain's logo until it has a photo of its own: only a place with no
+ *   picture is touched, and `metadata.image_source.kind = 'official_logo'` marks the logo so a later
+ *   photo job can replace it.
+ * - A master that already has a picture is never changed. An organization with no official site, an
+ *   unreachable site or no usable logo is listed, not guessed.
+ *
+ * Usage (from apps/importer, with the target database's env loaded):
+ *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts                          (dry run: counts, samples, the lists)
+ *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts --apply --expect <n>     (n = masters to change; snapshot first)
+ *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts --revert <snapshot>      (dry run of the revert)
+ *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts --revert <snapshot> --apply --expect <n>
+ *       [--snapshot-dir <dir>]
+ *
+ * An apply fetches the sites again, so it can differ from the dry run: `--expect` must match the
+ * plan it just made, and the job stops before the first write when it does not. Every write is
+ * guarded by the state the plan read (the master's `updated_at`, an empty `thumbnail`), so a row
+ * that changed since is skipped and reported. A revert puts back each row's snapshot only where
+ * the row still holds the logo this job wrote. Unknown, repeated or `--flag=value` arguments fail.
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import dotenv from 'dotenv';
+import { createImporterLogger } from '../logger.js';
+import {
+  brandTokensOf,
+  extractLogoCandidates,
+  isAggregatorHost,
+  pickLogo,
+  type LogoPickResult,
+  type LogoRejection,
+  type LogoSource,
+  type PickedLogo,
+} from '../logo-picker.js';
+import { fetchImageBytes, fetchPage } from '../official-site-fetch.js';
+import type { RateSupabaseClient } from '../types.js';
+import {
+  DEFAULT_SNAPSHOT_DIR,
+  createRateSupabaseClientFromEnv,
+  describeDbError,
+} from './rekey-previous-slugs.js';
+
+const logger = createImporterLogger('SetOfficialLogosJob');
+
+const PAGE_SIZE = 1000;
+const IN_CHUNK = 100;
+const FETCH_CONCURRENCY = 4;
+const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_SAMPLES = 10;
+
+export type LogoEntity = 'organization' | 'service' | 'place';
+
+/* ------------------------------------------------------------------------------------------ */
+/* Arguments                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface LogoArgs {
+  readonly apply: boolean;
+  readonly expect?: number;
+  readonly snapshotDir?: string;
+  readonly revert?: string;
+  /** Dry run only: also write every organization's pick (and why the others failed) as JSON here. */
+  readonly reportJson?: string;
+}
+
+export function parseLogoArgs(argv: readonly string[]): LogoArgs {
+  const flags = new Set<string>();
+  const values = new Map<string, string>();
+  const valued = new Set(['--expect', '--snapshot-dir', '--revert', '--report-json']);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--apply') {
+      if (flags.has(arg)) throw new Error(`${arg} is repeated`);
+      flags.add(arg);
+    } else if (valued.has(arg)) {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
+      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value)) {
+        throw new Error(`${arg} has a value that is too long or holds a control character`);
+      }
+      if (values.has(arg)) throw new Error(`${arg} is repeated`);
+      values.set(arg, value);
+      i++;
+    } else {
+      throw new Error(`unknown or malformed argument ${JSON.stringify(arg)}`);
+    }
+  }
+  const apply = flags.has('--apply');
+  let expect: number | undefined;
+  const expectRaw = values.get('--expect');
+  if (expectRaw !== undefined) {
+    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
+      throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
+    }
+    expect = Number(expectRaw);
+  }
+  if (apply && expect === undefined) throw new Error('--apply needs --expect <masters>');
+  if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
+  if (!apply && values.has('--snapshot-dir')) {
+    throw new Error('--snapshot-dir only goes with --apply');
+  }
+  const revert = values.get('--revert');
+  if (revert !== undefined && values.has('--snapshot-dir')) {
+    throw new Error('--revert reads a snapshot: it takes no --snapshot-dir');
+  }
+  if (values.has('--report-json') && (apply || revert !== undefined)) {
+    throw new Error('--report-json only goes with a dry run of the plan');
+  }
+  return {
+    apply,
+    ...(values.has('--report-json') ? { reportJson: values.get('--report-json')! } : {}),
+    ...(expect !== undefined ? { expect } : {}),
+    ...(values.has('--snapshot-dir') ? { snapshotDir: values.get('--snapshot-dir')! } : {}),
+    ...(revert !== undefined ? { revert } : {}),
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Store                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface LogoMasterRow {
+  readonly id: string;
+  readonly model_key: string;
+  readonly name: string;
+  readonly brand: string;
+  readonly entity_type: LogoEntity;
+  readonly item_id: string | null;
+  readonly images: readonly string[];
+  readonly thumbnail: string | null;
+  readonly metadata: Record<string, unknown>;
+  readonly updated_at: string;
+  /** Places only: the chain's branch group and the place's own website. */
+  readonly branch_group_key: string | null;
+  readonly website: string | null;
+}
+
+export interface LogoItemRow {
+  readonly id: string;
+  readonly images: readonly string[];
+  readonly thumbnail: string | null;
+}
+
+export interface LogoWrite {
+  readonly masterId: string;
+  readonly itemId: string | null;
+  readonly entityType: LogoEntity;
+  readonly modelKey: string;
+  readonly name: string;
+  readonly ownerKey: string;
+  readonly logoUrl: string;
+  readonly imageSource: Record<string, unknown>;
+  readonly previous: {
+    readonly master: {
+      readonly images: readonly string[];
+      readonly thumbnail: string | null;
+      readonly metadata: Record<string, unknown>;
+      readonly updated_at: string;
+    };
+    readonly item: { readonly images: readonly string[]; readonly thumbnail: string | null } | null;
+  };
+}
+
+export interface LogoStore {
+  listMasters(): Promise<LogoMasterRow[]>;
+  listItems(ids: readonly string[]): Promise<Map<string, LogoItemRow>>;
+  /** Returns how many master rows and item rows changed (a guard that no longer holds changes none). */
+  writeLogo(w: LogoWrite): Promise<{ master: number; item: number }>;
+  restoreLogo(w: LogoWrite): Promise<{ master: number; item: number }>;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Matching                                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+/** Lower case, no accents, only letters and digits: "Wayne's Coffee" and "Waynes Coffee" agree. */
+export function compactName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+const MIN_PREFIX_LEN = 5;
+
+interface OrgIndex {
+  readonly byKey: Map<string, LogoMasterRow[]>;
+  readonly orgs: readonly LogoMasterRow[];
+}
+
+function orgNames(org: LogoMasterRow): string[] {
+  const chain = org.metadata.chain_cluster_key;
+  const second = org.model_key.split(':')[1] ?? '';
+  return [org.brand, org.name, typeof chain === 'string' ? chain : '', second]
+    .map(compactName)
+    .filter(Boolean);
+}
+
+function buildOrgIndex(orgs: readonly LogoMasterRow[]): OrgIndex {
+  const byKey = new Map<string, LogoMasterRow[]>();
+  for (const org of orgs) {
+    for (const key of new Set(orgNames(org))) {
+      byKey.set(key, [...(byKey.get(key) ?? []), org]);
+    }
+  }
+  return { byKey, orgs };
+}
+
+function single(rows: readonly LogoMasterRow[] | undefined): LogoMasterRow | null {
+  if (!rows) return null;
+  const ids = new Set(rows.map(r => r.id));
+  return ids.size === 1 ? rows[0]! : null;
+}
+
+/** The organization a place belongs to, or null (a place of no chain, or an ambiguous brand). */
+export function chainOrgOfPlace(place: LogoMasterRow, index: OrgIndex): LogoMasterRow | null {
+  const group = compactName(place.branch_group_key ?? '');
+  if (group) {
+    const hit = single(index.byKey.get(group));
+    if (hit) return hit;
+  }
+  if (!place.brand || place.brand === 'Independent') return null;
+  const brand = compactName(place.brand);
+  if (!brand) return null;
+  const exact = single(index.byKey.get(brand));
+  if (exact) return exact;
+  // "HSBC Việt Nam" and "IELTS Fighter Đà Nẵng" are branches of the organization their name begins with.
+  let best: LogoMasterRow | null = null;
+  let bestLen = 0;
+  let tie = false;
+  for (const [key, rows] of index.byKey) {
+    if (key.length < MIN_PREFIX_LEN || !brand.startsWith(key)) continue;
+    const org = single(rows);
+    if (!org) continue;
+    if (key.length > bestLen) {
+      best = org;
+      bestLen = key.length;
+      tie = false;
+    } else if (key.length === bestLen && best && best.id !== org.id) {
+      tie = true;
+    }
+  }
+  return tie ? null : best;
+}
+
+/** The organization a service belongs to: the model key's provider part, else a brand it begins. */
+export function providerOrgOfService(
+  service: LogoMasterRow,
+  index: OrgIndex
+): LogoMasterRow | null {
+  const provider = compactName(service.model_key.split(':')[0] ?? '');
+  if (provider) {
+    const hit = single(index.byKey.get(provider));
+    if (hit) return hit;
+  }
+  const brand = compactName(service.brand);
+  if (brand.length >= 3) {
+    const exact = single(index.byKey.get(brand));
+    if (exact) return exact;
+    const starts: LogoMasterRow[] = [];
+    for (const [key, rows] of index.byKey) {
+      if (key.startsWith(brand)) starts.push(...rows);
+    }
+    return single(starts);
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Plan                                                                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+export type OrgOutcome =
+  'logo' | 'no-site' | 'site-unreachable' | 'no-usable-logo' | 'has-image' | 'excluded';
+
+/**
+ * Organizations whose automatic pick was checked by eye (2026-12-10 visual QA of the Production
+ * dry run) and found wrong. They get no logo until one is sourced by hand. Each reason says why.
+ */
+export const EXCLUDED_ORGS: Readonly<Record<string, string>> = {
+  're-dev:dat-xanh-group:standard':
+    'its stored site is a sub-brand (bluemarq.com): the logo is BLUEMARQ GROUP, pale on transparent',
+  're-pm:masterise-property-management:standard':
+    'its page offers the logo of its sibling Masterise Homes, the same file',
+  're-dev:van-phu-invest:standard': 'the header logo is white on transparent: invisible on white',
+};
+
+export interface OrgReport {
+  readonly modelKey: string;
+  readonly name: string;
+  readonly site: string | null;
+  /** Where the site came from: the organization's stored `source_url`, or the websites of its own branches. */
+  readonly siteSource?: 'source_url' | 'branch-websites';
+  readonly outcome: OrgOutcome;
+  readonly logo?: PickedLogo;
+  readonly rejected: LogoPickResult['rejected'];
+}
+
+export interface TypeCounts {
+  /** Masters of this type that get a logo. */
+  planned: number;
+  /** Masters of this type that already have a picture and are left alone. */
+  hasImage: number;
+  /** Masters of this type whose organization has no logo (or none was found). */
+  noLogo: number;
+}
+
+export interface LogoPlan {
+  readonly writes: readonly LogoWrite[];
+  readonly orgs: readonly OrgReport[];
+  readonly byType: Record<LogoEntity, TypeCounts>;
+  /** Published services with no organization to take a logo from. */
+  readonly servicesWithoutOrg: readonly string[];
+  /** Places of a chain, counted per organization. */
+  readonly placesByOrg: ReadonlyMap<string, number>;
+  /** Brands with 2 or more published places that match no organization: candidates for an alias. */
+  readonly unmatchedBrands: ReadonlyArray<{ brand: string; places: number }>;
+}
+
+export interface PlanDeps {
+  readonly pickForSite: (
+    siteUrl: string,
+    brandTokens: readonly string[]
+  ) => Promise<{
+    readonly result: LogoPickResult;
+    /** The page could be read. */
+    readonly reachable: boolean;
+  }>;
+  readonly now?: () => Date;
+}
+
+function siteOf(org: LogoMasterRow): string | null {
+  const raw = org.metadata.source_url;
+  if (typeof raw !== 'string') return null;
+  try {
+    const u = new URL(raw.trim());
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password)
+      return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+const NOT_A_SITE_HOSTS: readonly string[] = [
+  'facebook.com',
+  'fb.com',
+  'fb.me',
+  'instagram.com',
+  'tiktok.com',
+  'youtube.com',
+  'youtu.be',
+  'zalo.me',
+  'twitter.com',
+  'x.com',
+  'linkedin.com',
+  'pinterest.com',
+  'bit.ly',
+  'linktr.ee',
+  'goo.gl',
+  'g.page',
+  'google.com',
+  'maps.app.goo.gl',
+  'shopee.vn',
+  'grab.com',
+  'foody.vn',
+  'tripadvisor.com',
+  'booking.com',
+  'agoda.com',
+  'wordpress.com',
+  'blogspot.com',
+  'wixsite.com',
+  'business.site',
+  'sites.google.com',
+];
+
+/**
+ * The official site of a chain that has none stored: the host most of its own branches name as
+ * their website. Two branches at least must agree, and that host must be at least 60% of the
+ * branch websites that are not a social page, a map or a delivery app. Returns the site's root.
+ */
+export function chainSiteFromBranches(websites: readonly (string | null)[]): string | null {
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const raw of websites) {
+    if (!raw) continue;
+    let host: string;
+    try {
+      const u = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`);
+      host = u.hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      continue;
+    }
+    if (
+      NOT_A_SITE_HOSTS.some(h => host === h || host.endsWith(`.${h}`)) ||
+      isAggregatorHost(host)
+    ) {
+      continue;
+    }
+    total += 1;
+    counts.set(host, (counts.get(host) ?? 0) + 1);
+  }
+  let best: [string, number] | null = null;
+  for (const [host, n] of counts) if (!best || n > best[1]) best = [host, n];
+  if (!best || best[1] < 2 || best[1] / total < 0.6) return null;
+  return `https://${best[0]}/`;
+}
+
+function hasImage(row: { images: readonly string[]; thumbnail: string | null }): boolean {
+  return (row.thumbnail ?? '').trim() !== '' || row.images.some(i => (i ?? '').trim() !== '');
+}
+
+async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i]!);
+      }
+    })
+  );
+  return out;
+}
+
+export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoPlan> {
+  const masters = await store.listMasters();
+  const orgs = masters.filter(m => m.entity_type === 'organization');
+  const services = masters.filter(m => m.entity_type === 'service');
+  const places = masters.filter(m => m.entity_type === 'place');
+  const index = buildOrgIndex(orgs);
+
+  const itemIds = [...new Set(masters.map(m => m.item_id).filter((v): v is string => !!v))];
+  const items = await store.listItems(itemIds);
+  const itemOf = (m: LogoMasterRow): LogoItemRow | null =>
+    m.item_id ? (items.get(m.item_id) ?? null) : null;
+  const masterHasPicture = (m: LogoMasterRow): boolean => {
+    const item = itemOf(m);
+    return hasImage(m) || (item !== null && hasImage(item));
+  };
+
+  // A chain with no stored site: the site its branches name.
+  const branchWebsites = new Map<string, Array<string | null>>();
+  for (const p of places) {
+    const owner = chainOrgOfPlace(p, index);
+    if (owner) branchWebsites.set(owner.id, [...(branchWebsites.get(owner.id) ?? []), p.website]);
+  }
+
+  // The logo of each organization: its own picture if it has one, else the one found on its site.
+  const reports = await mapLimit(orgs, FETCH_CONCURRENCY, async (org): Promise<OrgReport> => {
+    if (EXCLUDED_ORGS[org.model_key]) {
+      return {
+        modelKey: org.model_key,
+        name: org.name,
+        site: siteOf(org),
+        outcome: 'excluded',
+        rejected: [],
+      };
+    }
+    const stored = siteOf(org);
+    const site = stored ?? chainSiteFromBranches(branchWebsites.get(org.id) ?? []);
+    const siteSource: OrgReport['siteSource'] = stored ? 'source_url' : 'branch-websites';
+    if (hasImage(org) && org.thumbnail) {
+      return { modelKey: org.model_key, name: org.name, site, outcome: 'has-image', rejected: [] };
+    }
+    if (!site)
+      return { modelKey: org.model_key, name: org.name, site, outcome: 'no-site', rejected: [] };
+    const { result, reachable } = await deps.pickForSite(
+      site,
+      brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '')
+    );
+    if (result.logo) {
+      return {
+        modelKey: org.model_key,
+        name: org.name,
+        site,
+        siteSource,
+        outcome: 'logo',
+        logo: result.logo,
+        rejected: result.rejected,
+      };
+    }
+    return {
+      modelKey: org.model_key,
+      name: org.name,
+      site,
+      siteSource,
+      outcome: reachable ? 'no-usable-logo' : 'site-unreachable',
+      rejected: result.rejected,
+    };
+  });
+  const reportOf = new Map(reports.map(r => [r.modelKey, r]));
+  const logoOfOrg = (org: LogoMasterRow): { url: string; picked: PickedLogo | null } | null => {
+    const r = reportOf.get(org.model_key);
+    if (r?.outcome === 'logo' && r.logo) return { url: r.logo.url, picked: r.logo };
+    if (r?.outcome === 'has-image' && org.thumbnail) return { url: org.thumbnail, picked: null };
+    return null;
+  };
+
+  const byType: Record<LogoEntity, TypeCounts> = {
+    organization: { planned: 0, hasImage: 0, noLogo: 0 },
+    service: { planned: 0, hasImage: 0, noLogo: 0 },
+    place: { planned: 0, hasImage: 0, noLogo: 0 },
+  };
+  const writes: LogoWrite[] = [];
+  const pickedAt = (deps.now ?? (() => new Date()))().toISOString();
+
+  const consider = (m: LogoMasterRow, owner: LogoMasterRow | null): void => {
+    const counts = byType[m.entity_type];
+    if (masterHasPicture(m)) {
+      counts.hasImage += 1;
+      return;
+    }
+    const logo = owner ? logoOfOrg(owner) : null;
+    if (!owner || !logo) {
+      counts.noLogo += 1;
+      return;
+    }
+    const item = itemOf(m);
+    const picked = logo.picked ?? reportOf.get(owner.model_key)?.logo ?? null;
+    writes.push({
+      masterId: m.id,
+      itemId: m.item_id,
+      entityType: m.entity_type,
+      modelKey: m.model_key,
+      name: m.name,
+      ownerKey: owner.model_key,
+      logoUrl: logo.url,
+      imageSource: {
+        kind: 'official_logo',
+        url: logo.url,
+        page: reportOf.get(owner.model_key)?.site ?? null,
+        site_source: reportOf.get(owner.model_key)?.siteSource ?? null,
+        via: picked?.source ?? 'existing',
+        format: picked?.format ?? null,
+        width: picked?.width ?? null,
+        height: picked?.height ?? null,
+        owner: owner.model_key,
+        inherited: m.id !== owner.id,
+        picked_at: pickedAt,
+      },
+      previous: {
+        master: {
+          images: [...m.images],
+          thumbnail: m.thumbnail,
+          metadata: m.metadata,
+          updated_at: m.updated_at,
+        },
+        item: item ? { images: [...item.images], thumbnail: item.thumbnail } : null,
+      },
+    });
+    counts.planned += 1;
+  };
+
+  for (const org of orgs) consider(org, org);
+  const servicesWithoutOrg: string[] = [];
+  for (const s of services) {
+    const owner = providerOrgOfService(s, index);
+    if (!owner) servicesWithoutOrg.push(s.model_key);
+    consider(s, owner);
+  }
+  const placesByOrg = new Map<string, number>();
+  const unmatched = new Map<string, number>();
+  for (const p of places) {
+    const owner = chainOrgOfPlace(p, index);
+    if (!owner) {
+      if (p.brand && p.brand !== 'Independent')
+        unmatched.set(p.brand, (unmatched.get(p.brand) ?? 0) + 1);
+      continue;
+    }
+    placesByOrg.set(owner.model_key, (placesByOrg.get(owner.model_key) ?? 0) + 1);
+    consider(p, owner);
+  }
+  return {
+    writes,
+    orgs: reports,
+    byType,
+    servicesWithoutOrg,
+    placesByOrg,
+    unmatchedBrands: [...unmatched.entries()]
+      .filter(([, n]) => n >= 2)
+      .map(([brand, places]) => ({ brand, places }))
+      .sort((a, b) => b.places - a.places || a.brand.localeCompare(b.brand)),
+  };
+}
+
+/** The dry-run report: counts by type, samples, and the organizations that got no logo. */
+export function formatLogoPlan(plan: LogoPlan): string {
+  const lines: string[] = [];
+  const t = plan.byType;
+  lines.push(`masters to change: ${plan.writes.length}`);
+  for (const e of ['organization', 'service', 'place'] as const) {
+    lines.push(
+      `  ${e}: ${t[e].planned} get a logo, ${t[e].hasImage} already have a picture (left alone), ${t[e].noLogo} have no logo to take`
+    );
+  }
+  const by = new Map<OrgOutcome, number>();
+  for (const o of plan.orgs) by.set(o.outcome, (by.get(o.outcome) ?? 0) + 1);
+  lines.push(
+    `organizations: ${[...by.entries()].map(([k, v]) => `${v} ${k}`).join(', ') || 'none'}`
+  );
+  const sources = new Map<string, number>();
+  let offSite = 0;
+  for (const o of plan.orgs) {
+    if (o.logo) {
+      sources.set(o.logo.source, (sources.get(o.logo.source) ?? 0) + 1);
+      if (!o.logo.sameSite) offSite += 1;
+    }
+  }
+  lines.push(
+    `logo sources: ${[...sources.entries()].map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}; ${offSite} on a host other than the site's own (a CDN the page declares)`
+  );
+  const placeKinds = new Map<string, number>();
+  for (const w of plan.writes) {
+    if (w.entityType === 'place') {
+      const kind = w.ownerKey.split(':')[0] ?? '?';
+      placeKinds.set(kind, (placeKinds.get(kind) ?? 0) + 1);
+    }
+  }
+  lines.push(
+    `places by the kind of organization they take the logo of: ${[...placeKinds.entries()].map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`
+  );
+  const derived = plan.orgs.filter(o => o.siteSource === 'branch-websites' && o.site);
+  lines.push(
+    `organizations whose site was taken from their own branches' websites (no source_url): ${derived.length}${derived.length ? ` (${derived.map(o => `${o.name} ${o.site}`).join('; ')})` : ''}`
+  );
+  lines.push('samples:');
+  const sampleOf = (e: LogoEntity): LogoWrite[] => plan.writes.filter(w => w.entityType === e);
+  const perType = Math.max(1, Math.floor(MAX_SAMPLES / 3));
+  const samples = [
+    ...sampleOf('organization').slice(0, perType + 1),
+    ...sampleOf('service').slice(0, perType),
+    ...sampleOf('place').slice(0, perType),
+  ].slice(0, MAX_SAMPLES);
+  for (const w of samples) {
+    lines.push(
+      `  ${w.entityType} ${w.modelKey} "${w.name}" <- ${w.logoUrl} (via ${String(w.imageSource.via)}, owner ${w.ownerKey})`
+    );
+  }
+  const missing = plan.orgs.filter(o => o.outcome !== 'logo' && o.outcome !== 'has-image');
+  lines.push(`organizations without a logo (${missing.length}):`);
+  for (const o of missing) {
+    const why = EXCLUDED_ORGS[o.modelKey]
+      ? `; excluded after review: ${EXCLUDED_ORGS[o.modelKey]}`
+      : o.rejected.length
+        ? `; tried ${o.rejected.length}: ${[...new Set(o.rejected.map(r => r.reason))].join(', ')}`
+        : '';
+    lines.push(
+      `  ${o.outcome}: ${o.modelKey} "${o.name}" ${o.site ?? '(no official site stored)'}${why}`
+    );
+  }
+  if (plan.servicesWithoutOrg.length > 0) {
+    lines.push(
+      `services with no organization (${plan.servicesWithoutOrg.length}): ${plan.servicesWithoutOrg.join(', ')}`
+    );
+  }
+  if (plan.unmatchedBrands.length > 0) {
+    lines.push(
+      `place brands with 2+ places and no organization (not touched): ${plan.unmatchedBrands
+        .slice(0, 25)
+        .map(b => `${b.brand} (${b.places})`)
+        .join(', ')}`
+    );
+  }
+  return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Snapshot                                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface LogoSnapshot {
+  readonly version: 1;
+  readonly createdAt: string;
+  readonly writes: readonly LogoWrite[];
+}
+
+export type LogoSnapshotWriter = (snapshot: LogoSnapshot) => Promise<string>;
+
+export function buildLogoSnapshot(plan: LogoPlan, now: Date = new Date()): LogoSnapshot {
+  return { version: 1, createdAt: now.toISOString(), writes: plan.writes };
+}
+
+export function createLogoSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): LogoSnapshotWriter {
+  return async snapshot => {
+    const file = path.resolve(
+      dir,
+      `set-official-logos-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
+    );
+    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
+    const back = await readFile(file, 'utf8');
+    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    return file;
+  };
+}
+
+export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
+  const fail = (why: string): never => {
+    throw new Error(`not a logo snapshot: ${why}`);
+  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('not an object');
+  const rec = raw as Record<string, unknown>;
+  if (rec.version !== 1) return fail('version is not 1');
+  if (typeof rec.createdAt !== 'string') return fail('createdAt');
+  if (!Array.isArray(rec.writes)) return fail('writes');
+  const isObj = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v);
+  const writes = rec.writes.map((w, i) => {
+    if (!isObj(w)) return fail(`write ${i}`);
+    for (const k of ['masterId', 'entityType', 'modelKey', 'name', 'ownerKey', 'logoUrl']) {
+      if (typeof w[k] !== 'string' || !w[k]) return fail(`write ${i} ${k}`);
+    }
+    if (w.itemId !== null && typeof w.itemId !== 'string') return fail(`write ${i} itemId`);
+    if (!['organization', 'service', 'place'].includes(w.entityType as string)) {
+      return fail(`write ${i} entityType`);
+    }
+    const prev = w.previous;
+    if (!isObj(prev) || !isObj(prev.master)) return fail(`write ${i} previous`);
+    const pm = prev.master;
+    if (!Array.isArray(pm.images) || !pm.images.every(x => typeof x === 'string')) {
+      return fail(`write ${i} previous images`);
+    }
+    if (pm.thumbnail !== null && typeof pm.thumbnail !== 'string')
+      return fail(`write ${i} thumbnail`);
+    if (!isObj(pm.metadata)) return fail(`write ${i} metadata`);
+    if (typeof pm.updated_at !== 'string') return fail(`write ${i} updated_at`);
+    if (prev.item !== null && !isObj(prev.item)) return fail(`write ${i} previous item`);
+    return w as unknown as LogoWrite;
+  });
+  return { version: 1, createdAt: rec.createdAt, writes };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Run                                                                                        */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface LogoResult {
+  readonly dryRun: boolean;
+  readonly plan: LogoPlan;
+  readonly written: number;
+  /** Plan rows whose guard no longer held at the write: left as they were. */
+  readonly skipped: readonly string[];
+  readonly snapshotPath?: string;
+}
+
+export interface LogoRunDeps extends PlanDeps {
+  readonly writeSnapshot?: LogoSnapshotWriter;
+  readonly announce?: (line: string) => void;
+}
+
+export async function runLogos(
+  store: LogoStore,
+  args: LogoArgs,
+  deps: LogoRunDeps
+): Promise<LogoResult> {
+  const plan = await planLogos(store, deps);
+  if (!args.apply) return { dryRun: true, plan, written: 0, skipped: [] };
+  if (args.expect === undefined) throw new Error('apply needs expect: nothing written');
+  if (args.expect !== plan.writes.length) {
+    throw new Error(
+      `--expect ${args.expect} does not match the plan (${plan.writes.length} master(s)): nothing written`
+    );
+  }
+  let snapshotPath: string | undefined;
+  if (plan.writes.length > 0) {
+    if (!deps.writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
+    try {
+      snapshotPath = await deps.writeSnapshot(buildLogoSnapshot(plan));
+    } catch (err) {
+      throw new Error(
+        `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    deps.announce?.(`snapshot: ${snapshotPath}`);
+  }
+  let written = 0;
+  const skipped: string[] = [];
+  for (const w of plan.writes) {
+    let changed: { master: number; item: number };
+    try {
+      changed = await store.writeLogo(w);
+    } catch (err) {
+      throw new Error(
+        `write failed at ${w.modelKey}: ${err instanceof Error ? err.message : String(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
+      );
+    }
+    if (changed.master === 1) written += 1;
+    else skipped.push(`${w.modelKey} (the row changed since the plan)`);
+  }
+  return { dryRun: false, plan, written, skipped, ...(snapshotPath ? { snapshotPath } : {}) };
+}
+
+export interface RevertResult {
+  readonly dryRun: boolean;
+  readonly restored: number;
+  readonly skipped: readonly string[];
+}
+
+/** Puts a snapshot back where a row still holds the logo this job wrote. */
+export async function runRevert(
+  store: LogoStore,
+  snapshot: LogoSnapshot,
+  args: LogoArgs
+): Promise<RevertResult> {
+  if (!args.apply) return { dryRun: true, restored: 0, skipped: [] };
+  if (args.expect !== snapshot.writes.length) {
+    throw new Error(
+      `--expect ${args.expect ?? 'missing'} does not match the snapshot (${snapshot.writes.length} master(s)): nothing written`
+    );
+  }
+  let restored = 0;
+  const skipped: string[] = [];
+  for (const w of snapshot.writes) {
+    const changed = await store.restoreLogo(w);
+    if (changed.master === 1) restored += 1;
+    else skipped.push(`${w.modelKey} (no longer holds the logo this job wrote)`);
+  }
+  return { dryRun: false, restored, skipped };
+}
+
+export function formatRevert(snapshot: LogoSnapshot): string {
+  const lines = [
+    `revert of ${snapshot.createdAt}: ${snapshot.writes.length} master(s) would be put back where they still hold the logo this job wrote (nothing written)`,
+  ];
+  for (const w of snapshot.writes.slice(0, 50)) {
+    lines.push(
+      `  ${w.entityType} ${w.modelKey}: ${w.logoUrl} -> ${w.previous.master.thumbnail ?? 'no picture'}`
+    );
+  }
+  if (snapshot.writes.length > 50) lines.push(`  ... and ${snapshot.writes.length - 50} more`);
+  return lines.join('\n');
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Supabase store                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+const asStrings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+const asRecord = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+
+export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore {
+  return {
+    async listMasters() {
+      const rows: LogoMasterRow[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data, error } = await supabase
+          .from('master_products')
+          .select(
+            'id, model_key, name, brand, entity_type, item_id, images, thumbnail, metadata, updated_at'
+          )
+          .in('entity_type', ['organization', 'service', 'place'])
+          .eq('status', 'published')
+          .order('id')
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
+        const page = (data ?? []) as unknown as Array<Record<string, unknown>>;
+        for (const r of page) {
+          rows.push({
+            id: String(r.id),
+            model_key: String(r.model_key ?? ''),
+            name: String(r.name ?? ''),
+            brand: String(r.brand ?? ''),
+            entity_type: r.entity_type as LogoEntity,
+            item_id: typeof r.item_id === 'string' ? r.item_id : null,
+            images: asStrings(r.images),
+            thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : null,
+            metadata: asRecord(r.metadata),
+            updated_at: String(r.updated_at ?? ''),
+            branch_group_key: null,
+            website: null,
+          });
+        }
+        if (page.length < PAGE_SIZE) break;
+      }
+      const placeIds = rows.filter(r => r.entity_type === 'place').map(r => r.id);
+      const details = new Map<
+        string,
+        { branch_group_key: string | null; website: string | null }
+      >();
+      for (const part of chunks(placeIds, IN_CHUNK)) {
+        const { data, error } = await supabase
+          .from('place_details')
+          .select('master_id, branch_group_key, website')
+          .in('master_id', part);
+        if (error) throw new Error(`read place_details: ${describeDbError(error)}`);
+        for (const d of (data ?? []) as unknown as Array<Record<string, unknown>>) {
+          details.set(String(d.master_id), {
+            branch_group_key: typeof d.branch_group_key === 'string' ? d.branch_group_key : null,
+            website: typeof d.website === 'string' ? d.website : null,
+          });
+        }
+      }
+      return rows.map(r => {
+        const d = details.get(r.id);
+        return d ? { ...r, branch_group_key: d.branch_group_key, website: d.website } : r;
+      });
+    },
+    async listItems(ids) {
+      const out = new Map<string, LogoItemRow>();
+      for (const part of chunks(ids, IN_CHUNK)) {
+        const { data, error } = await supabase
+          .from('items')
+          .select('id, images, thumbnail')
+          .in('id', part);
+        if (error) throw new Error(`read items: ${describeDbError(error)}`);
+        for (const r of (data ?? []) as unknown as Array<Record<string, unknown>>) {
+          out.set(String(r.id), {
+            id: String(r.id),
+            images: asStrings(r.images),
+            thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : null,
+          });
+        }
+      }
+      return out;
+    },
+    async writeLogo(w) {
+      const metadata = { ...w.previous.master.metadata, image_source: w.imageSource };
+      const m = await supabase
+        .from('master_products')
+        .update({
+          images: [w.logoUrl],
+          thumbnail: w.logoUrl,
+          metadata,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', w.masterId)
+        .eq('updated_at', w.previous.master.updated_at)
+        .is('thumbnail', null)
+        .select('id');
+      if (m.error) throw new Error(`write master_products: ${describeDbError(m.error)}`);
+      const master = Array.isArray(m.data) ? m.data.length : 0;
+      let item = 0;
+      // The Item is only touched when its master was, and only while the Item has no picture.
+      if (master === 1 && w.itemId && w.previous.item && !w.previous.item.thumbnail) {
+        const i = await supabase
+          .from('items')
+          .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
+          .eq('id', w.itemId)
+          .is('thumbnail', null)
+          .select('id');
+        if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
+        item = Array.isArray(i.data) ? i.data.length : 0;
+      }
+      return { master, item };
+    },
+    async restoreLogo(w) {
+      const prev = w.previous.master;
+      const m = await supabase
+        .from('master_products')
+        .update({
+          images: [...prev.images],
+          thumbnail: prev.thumbnail,
+          metadata: prev.metadata,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', w.masterId)
+        .eq('thumbnail', w.logoUrl)
+        .select('id');
+      if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
+      const master = Array.isArray(m.data) ? m.data.length : 0;
+      let item = 0;
+      if (master === 1 && w.itemId && w.previous.item) {
+        const i = await supabase
+          .from('items')
+          .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
+          .eq('id', w.itemId)
+          .eq('thumbnail', w.logoUrl)
+          .select('id');
+        if (i.error) throw new Error(`restore items: ${describeDbError(i.error)}`);
+        item = Array.isArray(i.data) ? i.data.length : 0;
+      }
+      return { master, item };
+    },
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The network picker                                                                         */
+/* ------------------------------------------------------------------------------------------ */
+
+/** Reads the site, extracts the candidates and judges their pictures, over the real network. */
+export async function pickForSiteOverNetwork(
+  siteUrl: string,
+  brandTokens: readonly string[] = []
+): Promise<{
+  result: LogoPickResult;
+  reachable: boolean;
+}> {
+  // The stored URL is often a deep page that moved ("/gioi-thieu"): try it, then the site's root,
+  // each with and without "www.".
+  const tryUrls: string[] = [];
+  const addUrl = (u: URL): void => {
+    const text = u.toString();
+    if (!tryUrls.includes(text)) tryUrls.push(text);
+  };
+  try {
+    const stored = new URL(siteUrl);
+    const root = new URL('/', stored);
+    for (const base of [stored, root]) {
+      addUrl(base);
+      const alt = new URL(base.toString());
+      alt.hostname = base.hostname.startsWith('www.')
+        ? base.hostname.slice(4)
+        : `www.${base.hostname}`;
+      addUrl(alt);
+    }
+  } catch {
+    tryUrls.push(siteUrl);
+  }
+  let page: { url: string; html: string } | null = null;
+  for (const url of tryUrls) {
+    page = await fetchPage(url);
+    if (page) break;
+  }
+  if (!page) return { result: { logo: null, rejected: [], candidates: 0 }, reachable: false };
+  const candidates = extractLogoCandidates(page.html, page.url, brandTokens);
+  const result = await pickLogo(candidates, siteUrl, {
+    brandTokens,
+    fetchImage: async url => {
+      const got = await fetchImageBytes(url);
+      return got ? { url: got.url, contentType: got.contentType, bytes: got.bytes } : null;
+    },
+  });
+  return { result, reachable: true };
+}
+
+export async function setOfficialLogos(args: LogoArgs): Promise<LogoResult> {
+  const store = createSupabaseLogoStore(await createRateSupabaseClientFromEnv());
+  return runLogos(store, args, {
+    pickForSite: pickForSiteOverNetwork,
+    writeSnapshot: createLogoSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+    announce: line => process.stdout.write(`${line}\n`),
+  });
+}
+
+const isDirectExecution =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]!).href;
+
+if (isDirectExecution) {
+  (async () => {
+    dotenv.config({ quiet: true });
+    dotenv.config({ path: '../../.env', quiet: true });
+    const args = parseLogoArgs(process.argv.slice(2));
+    if (args.revert) {
+      const snapshot = parseLogoSnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+      if (!args.apply) {
+        process.stdout.write(`${formatRevert(snapshot)}\n`);
+        return;
+      }
+      const store = createSupabaseLogoStore(await createRateSupabaseClientFromEnv());
+      const result = await runRevert(store, snapshot, args);
+      process.stdout.write(
+        `reverted: ${result.restored} master(s)${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
+      );
+      return;
+    }
+    const result = await setOfficialLogos(args);
+    if (args.reportJson) {
+      await writeFile(args.reportJson, `${JSON.stringify(result.plan.orgs, null, 2)}\n`, {
+        flag: 'wx',
+        encoding: 'utf8',
+      });
+    }
+    process.stdout.write(`${formatLogoPlan(result.plan)}\n`);
+    if (result.dryRun) {
+      process.stdout.write(
+        `dry run: nothing written; to apply: --apply --expect ${result.plan.writes.length}\n`
+      );
+    } else {
+      process.stdout.write(
+        `applied: ${result.written} master(s) changed${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
+      );
+    }
+  })().catch((err: unknown) => {
+    logger.error(
+      'logos.fatal',
+      `Logo run failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    process.exit(1);
+  });
+}
+
+export type { LogoRejection, LogoSource };
