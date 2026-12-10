@@ -3108,6 +3108,8 @@ const APPLIANCE_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bsiemens\b/i, 'Siemens'],
   [/\bmiele\b/i, 'Miele'],
   [/\bdairry\b/i, 'Dairry'],
+  // DOS/Rate#3493: Roler air purifiers (Mediamart) fell through to the 'Khác' fallback.
+  [/\broler\b/i, 'Roler'],
 ];
 
 /**
@@ -3181,7 +3183,8 @@ function detectWaveE1AllowlistBrand(text: string): string | null {
   if (!normalized) return null;
   if (/\bsamsung\b/i.test(normalized)) return 'Samsung';
   if (/\bsony\b/i.test(normalized)) return 'Sony';
-  if (/\bxiaomi\b|\bredmi\b/i.test(normalized)) return 'Xiaomi';
+  // Mijia is Xiaomi's home-appliance line; retailers often drop the Xiaomi word (DOS/Rate#3493).
+  if (/\bxiaomi\b|\bredmi\b|\bmijia\b/i.test(normalized)) return 'Xiaomi';
   return detectApplianceBrand(normalized, { includeAmbiguousWaveE1Brands: true });
 }
 
@@ -3285,6 +3288,15 @@ const WAVE_E3_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bpharmaton\b/i, 'Pharmaton'],
   [/\btraphaco\b/i, 'Traphaco'],
   [/\bsanofi\b/i, 'Sanofi'],
+  // DOS/Rate#3493: Naruko and Sakura skincare (Tiki) fell through to the 'Khác' fallback.
+  [/\bnaruko\b/i, 'Naruko'],
+  // Sakura is also a scent/edition word ("hương Sakura", "Jeju Sakura", "Sakura scent"), so it
+  // only counts as the brand when no scent or edition word touches it. Keep it last so a
+  // listed brand in the same title always wins.
+  [
+    /(?<![\p{L}\d])(?<!h[uư][oơ]ng\s)(?<!m[uùủ]i\s)(?<!scent\s)(?<!jeju\s)(?<!vị\s)(?<!hoa\s)sakura(?![\p{L}\d])(?!\s*(?:scent|fragrance|blossom|edition|flower|extract|h[uư][oơ]ng|m[uùủ]i|v[ịi]))/iu,
+    'Sakura',
+  ],
 ];
 
 /**
