@@ -8,6 +8,7 @@ import viMessages from '../../../locales/vi.json';
 import JReviewsSection, {
   type JReviewsSectionProps,
 } from '../../components/reviews/JReviewsSection';
+import { ReportReasonDialog } from '../../components/reviews/ReviewReportDialog';
 import { pickClientMessages } from '../client-messages';
 import {
   REVIEW_IMAGES_MAX,
@@ -379,9 +380,32 @@ function testReportReasonPickerAndPayload() {
       )
     );
 
-    const openHtml = renderSection(loc, {
-      defaultReportReviewId: reviewId,
-    });
+    const openMessages = pickClientMessages(
+      (loc === 'en'
+        ? enMessages
+        : loc === 'cs'
+          ? csMessages
+          : viMessages) as unknown as Record<string, unknown>,
+      'productDetail'
+    );
+    const OpenProvider = NextIntlClientProvider as React.ComponentType<{
+      locale: string;
+      messages: typeof openMessages;
+      timeZone: string;
+      children?: React.ReactNode;
+    }>;
+    const openHtml = renderToStaticMarkup(
+      React.createElement(
+        OpenProvider,
+        { locale: loc, messages: openMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(ReportReasonDialog, {
+          dialogId: 'review-report-dialog-test',
+          reviewId,
+          onClose: () => {},
+          onSubmit: () => {},
+        })
+      )
+    );
     const openDialogs = findOpeningTags(openHtml, 'dialog');
     assert.ok(
       openDialogs.some(
