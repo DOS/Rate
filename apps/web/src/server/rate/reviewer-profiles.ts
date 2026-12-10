@@ -300,6 +300,7 @@ export function isMissingReviewerSchemaError(error: unknown): boolean {
 interface QueryResult<T> {
   readonly data: readonly T[] | null;
   readonly error: unknown;
+  readonly count?: number | null;
 }
 
 interface ReviewerQueryClient {
@@ -443,7 +444,10 @@ async function fetchExpertCitationsForSource(
 }> {
   try {
     const query = client.from('expert_citations') as {
-      select: (cols: string) => {
+      select: (
+        cols: string,
+        opts?: { count?: 'exact' | 'planned' | 'estimated' }
+      ) => {
         eq: (
           col: string,
           val: string
@@ -464,12 +468,13 @@ async function fetchExpertCitationsForSource(
         };
       };
     };
-    const { data, error } = await query
+    const { data, error, count } = await query
       .select(
-        'id, source_url, normalized_score_5, tested_variant_note, published_at, master_products(name, slug, category_slug)'
+        'id, source_url, normalized_score_5, tested_variant_note, published_at, master_products(name, slug, category_slug)',
+        { count: 'exact' }
       )
       .eq('source_id', sourceId)
-      .eq('status', 'active')
+      .eq('status', 'published')
       .order('published_at', { ascending: false })
       .limit(12);
 
@@ -512,7 +517,14 @@ async function fetchExpertCitationsForSource(
       });
     }
 
-    return { items, totalCount: items.length };
+    const totalCount =
+      typeof count === 'number' &&
+      Number.isFinite(count) &&
+      count >= items.length
+        ? Math.floor(count)
+        : items.length;
+
+    return { items, totalCount };
   } catch {
     return { items: [], totalCount: 0 };
   }
