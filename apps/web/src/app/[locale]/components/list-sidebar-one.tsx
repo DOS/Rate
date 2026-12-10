@@ -70,6 +70,12 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  Sheet,
+  SheetBody,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import styles from './list-sidebar-one.module.css';
 
 export interface ListSidebarOneProps {
@@ -733,14 +739,21 @@ export default function ListSidebarOne({
     setPriceRange([urlMinMillion, urlMaxMillion]);
   }, [urlMinMillion, urlMaxMillion]);
 
-  // The filter drawer on small screens, driven by React state instead of
-  // Bootstrap's JS bundle (DOS/Rate#1331). From 992px the panel is inline.
+  // Mobile filter drawer backed by native <dialog> Sheet (DOS/Rate#3580).
+  // From 992px the sidebar renders inline without opening a modal dialog.
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const drawerRef = useRef<HTMLDivElement>(null);
   const drawerTriggerRef = useRef<HTMLAnchorElement>(null);
+  const openDrawer = () => {
+    try {
+      if (window.matchMedia('(min-width: 992px)').matches) return;
+    } catch {
+      // Fall through if matchMedia is unavailable.
+    }
+    setDrawerOpen(true);
+  };
   const closeDrawer = () => {
     setDrawerOpen(false);
-    // After the effect cleanup has lifted `inert` from the trigger.
+    // Restore focus to the trigger after the modal Sheet unmounts.
     try {
       requestAnimationFrame(() => {
         try {
@@ -753,53 +766,18 @@ export default function ListSidebarOne({
       // Ignore if requestAnimationFrame is unavailable.
     }
   };
+  const handleDrawerOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      openDrawer();
+    } else {
+      closeDrawer();
+    }
+  };
   useEffect(() => {
     if (!drawerOpen) return;
-    const drawer = drawerRef.current;
-    // The drawer is still visibility:hidden when this effect runs (the
-    // transition starts on the next frame), and a hidden element cannot take
-    // focus: retry per frame until it does, else focus drops to <body> once
-    // the trigger goes inert (DOS/Rate#2302).
-    let focusFrame = 0;
-    let focusTries = 0;
-    const focusDrawer = () => {
-      try {
-        drawer?.focus();
-        if (drawer && document.activeElement !== drawer && focusTries++ < 12) {
-          focusFrame = requestAnimationFrame(focusDrawer);
-        }
-      } catch {
-        // Ignore DOM focus errors.
-      }
-    };
-    try {
-      focusFrame = requestAnimationFrame(focusDrawer);
-    } catch {
-      // Ignore if requestAnimationFrame is unavailable.
-    }
-    // aria-modal: the rest of the page is inert while the drawer is open
-    // (every sibling along the drawer's path to <body>), and comes back on close.
-    const madeInert: Element[] = [];
-    try {
-      for (
-        let node: Element | null = drawer;
-        node && node !== document.body;
-        node = node.parentElement
-      ) {
-        for (const sibling of Array.from(node.parentElement?.children ?? [])) {
-          if (sibling !== node && !sibling.hasAttribute('inert')) {
-            sibling.setAttribute('inert', '');
-            madeInert.push(sibling);
-          }
-        }
-      }
-    } catch {
-      // Ignore DOM traversal errors.
-    }
     // From 992px the panel is inline: a drawer left open would come back on
-    // its own when the window narrows again, so close it. Focus is not moved
-    // to the trigger here: at that width the trigger is hidden
-    // and the panel the focus is in stays on screen inline.
+    // its own when the window narrows again, so close it without moving focus
+    // to the hidden mobile trigger.
     let wide: MediaQueryList | null = null;
     try {
       wide = window.matchMedia('(min-width: 992px)');
@@ -813,59 +791,18 @@ export default function ListSidebarOne({
         // Ignore matchMedia errors.
       }
     };
-    // Escape closes; Tab stays inside the open drawer, as Bootstrap's did.
-    const onKeyDown = (e: KeyboardEvent) => {
-      try {
-        if (e.key === 'Escape') {
-          closeDrawer();
-          return;
-        }
-        if (e.key !== 'Tab' || !drawerRef.current) return;
-        const focusables = Array.from(
-          drawerRef.current.querySelectorAll<HTMLElement>(
-            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-          )
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const active = document.activeElement;
-        if (e.shiftKey && (active === first || active === drawerRef.current)) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && active === last) {
-          e.preventDefault();
-          first.focus();
-        } else if (!drawerRef.current.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      } catch {
-        // Guard keyboard focus trap against detached DOM nodes.
-      }
-    };
+    if (wide?.matches) {
+      setDrawerOpen(false);
+      return;
+    }
     try {
       wide?.addEventListener('change', onWide);
-      document.addEventListener('keydown', onKeyDown);
     } catch {
       // Ignore listener registration errors.
     }
     return () => {
       try {
-        cancelAnimationFrame(focusFrame);
-      } catch {
-        // Ignore cleanup errors.
-      }
-      for (const el of madeInert) {
-        try {
-          el.removeAttribute('inert');
-        } catch {
-          // Ignore attribute cleanup errors.
-        }
-      }
-      try {
         wide?.removeEventListener('change', onWide);
-        document.removeEventListener('keydown', onKeyDown);
       } catch {
         // Ignore listener cleanup errors.
       }
@@ -1078,685 +1015,665 @@ export default function ListSidebarOne({
     });
   };
 
-  return (
-    <>
+  const filterFormContent = (
+    <form className={styles.form} onSubmit={handleApplyForm}>
+      {/* 1. Keyword Search Box */}
       <div>
-        <div
-          ref={drawerRef}
-          className={styles.drawer}
-          data-open={drawerOpen ? 'true' : 'false'}
-          tabIndex={-1}
-          {...(drawerOpen
-            ? {
-                role: 'dialog',
-                'aria-modal': true,
-                'aria-labelledby': 'filterSliderTitle',
-              }
-            : {})}
-          id="filterSlider"
-        >
-          <div className={styles.head}>
-            <h2
-              id="filterSliderTitle"
-              className="mb-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
-            >
-              {t('sidebar.filterTitle')}
-            </h2>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              data-testid="filter-drawer-close"
-              className={styles.closeBtn}
-              aria-label={t('sidebar.closeAria')}
-              onClick={closeDrawer}
-            >
-              <BsXLg className="text-[16px]" aria-hidden="true" />
-            </Button>
-          </div>
-          <div className={styles.body} id="filterSliderLabel">
-            <form className={styles.form} onSubmit={handleApplyForm}>
-              {/* 1. Keyword Search Box */}
-              <div>
-                {/* Wraps in the 280px sidebar: the badge drops under the
+        {/* Wraps in the 280px sidebar: the badge drops under the
                 title instead of squeezing it onto three lines (#1132). */}
-                <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-                  <h3
-                    id={keywordHeaderId}
-                    className={`${styles.h3} mb-[0px]! whitespace-nowrap`}
-                  >
-                    {t(resolveSidebarKeywordHeaderKey(categorySlug))}
-                  </h3>
-                  <Badge variant="secondary">{schema.directoryName}</Badge>
-                </div>
-                <div>
-                  {/* Named by the heading above, not only by the
+        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+          <h3
+            id={keywordHeaderId}
+            className={`${styles.h3} mb-[0px]! whitespace-nowrap`}
+          >
+            {t(resolveSidebarKeywordHeaderKey(categorySlug))}
+          </h3>
+          <Badge variant="secondary">{schema.directoryName}</Badge>
+        </div>
+        <div>
+          {/* Named by the heading above, not only by the
                       placeholder (DOS/Rate#1077). */}
-                  <Input
-                    type="text"
-                    aria-labelledby={keywordHeaderId}
-                    placeholder={schema.searchPlaceholder}
-                    value={keyword}
-                    onChange={(e) => setKeyword(e.target.value)}
+          <Input
+            type="text"
+            aria-labelledby={keywordHeaderId}
+            placeholder={schema.searchPlaceholder}
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {/* 2. Rating Filter (JReviews Weighted Score) */}
+      <div>
+        <h3 className={styles.h3}>{t('sidebar.jreviewsRatingHeader')}</h3>
+        <div className={styles.seg}>
+          {RATING_FILTER_OPTIONS.map((opt) => {
+            const checked = currentMinRating === opt.value;
+            return (
+              <div className={styles.segItem} key={opt.id}>
+                <input
+                  type="radio"
+                  className={styles.segIn}
+                  name="ratingsfilter"
+                  id={opt.id}
+                  checked={checked}
+                  onChange={() => handleRatingChange(opt.value)}
+                />
+                <label className={styles.segLbl} htmlFor={opt.id}>
+                  <BsStarFill className="shrink-0" aria-hidden="true" />
+                  {opt.value === 0
+                    ? t('sidebar.ratingAll')
+                    : // "4,5+" on cs (DOS/Rate#1411).
+                      `${formatDecimal(opt.value, locale, 1)}+`}
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 3. Directory Categories Switcher (collapsed disclosure so filters stay above the fold) */}
+      {safeCategories.length > 0 && (
+        <div>
+          <h3 className={styles.h3}>{t('sidebar.categoryHeader')}</h3>
+          <details
+            className={styles.categoryDisclosure}
+            data-testid="sidebar-category-disclosure"
+          >
+            <summary className={styles.categorySummary}>
+              <span className={styles.categorySummaryMain}>
+                <span className={styles.categorySummaryLabel}>
+                  {activeCategory
+                    ? categoryLabel(activeCategory)
+                    : t('sidebar.categoryHeader')}
+                </span>
+                <span className={styles.categoryCount}>
+                  {formatNumber(safeCategories.length, locale)}
+                </span>
+              </span>
+              <BsChevronDown
+                className={styles.categoryChevron}
+                aria-hidden="true"
+              />
+            </summary>
+            <div className={styles.categoryGrid}>
+              {safeCategories.map((cat) => (
+                <FilterChip
+                  key={cat.id}
+                  type="radio"
+                  name="categorySwitcher"
+                  id={`cat-${cat.slug}`}
+                  checked={cat.slug === safeCategorySlug}
+                  onChange={() => {
+                    const href = isCanonicalCategorySlug(cat.slug)
+                      ? `/${cat.slug}`
+                      : `/smartphones?category=${encodeURIComponent(cat.slug)}`;
+                    // Outside the transition: inside it the bar's
+                    // update would wait for the navigation and never show.
+                    try {
+                      startNavigationProgress(href);
+                    } catch {
+                      // Ignore progress bar errors.
+                    }
+                    startTransition(() => {
+                      try {
+                        router.push(href);
+                      } catch {
+                        // Ignore router push errors.
+                      }
+                    });
+                  }}
+                  label={categoryLabel(cat)}
+                />
+              ))}
+            </div>
+          </details>
+        </div>
+      )}
+
+      {/* 4. Brands Filter (Multi-select pills) */}
+      {schema.defaultBrands.length > 0 && (
+        <div>
+          <h3 className={styles.h3}>
+            {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}
+          </h3>
+          <div className={styles.chips}>
+            {schema.defaultBrands.map((brand) => {
+              const checked = currentBrands.some(
+                (b) => b.toLowerCase() === brand.toLowerCase()
+              );
+              const count = brandCountMap.get(brand.toLowerCase());
+              const inputId = `brand-${brand.toLowerCase().replace(/\s+/g, '-')}`;
+              return (
+                <FilterChip
+                  key={brand}
+                  type="checkbox"
+                  id={inputId}
+                  checked={checked}
+                  onChange={() => toggleMultiString('brands', brand)}
+                  label={
+                    <>
+                      {formatPlaceBrandLabel(brand, locale)}
+                      {typeof count === 'number' && count > 0
+                        ? ` (${count})`
+                        : ''}
+                    </>
+                  }
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 4a. Chain Sector Taxonomy Filter (JReviews sector filter on /chains) */}
+      {safeCategorySlug === 'chains' && safeSectorFacets.length > 0 && (
+        <div data-testid="sidebar-chain-sector-facets">
+          <h3 className={styles.h3}>{t('sidebar.sectorHeader')}</h3>
+          <div className={styles.chips}>
+            <FilterChip
+              type="radio"
+              name="chainSectorFilter"
+              id="chain-sector-all"
+              checked={!currentSector}
+              onChange={() => handleSectorSelect(null)}
+              label={t('sidebar.allSectors')}
+            />
+            {safeSectorFacets.map((sector) => {
+              const checked = currentSector === sector.sector_slug;
+              const label =
+                locale !== 'vi' && isCanonicalCategorySlug(sector.sector_slug)
+                  ? tNav(sector.sector_slug)
+                  : sector.sector_name;
+              const inputId = `chain-sector-${sector.sector_slug}`;
+              return (
+                <FilterChip
+                  key={sector.sector_slug}
+                  type="radio"
+                  name="chainSectorFilter"
+                  id={inputId}
+                  checked={checked}
+                  onChange={() => handleSectorSelect(sector.sector_slug)}
+                  label={`${label} (${sector.chain_count})`}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 4a-bis. Bank Type Taxonomy Filter (JReviews bank_type filter on /banks) */}
+      {safeCategorySlug === 'banks' && safeBankTypeFacets.length > 0 && (
+        <div data-testid="sidebar-bank-type-facets">
+          <h3 className={styles.h3}>{t('sidebar.bankTypeHeader')}</h3>
+          <div className={styles.chips}>
+            <FilterChip
+              type="radio"
+              name="bankTypeFilter"
+              id="bank-type-all"
+              checked={!currentBankType}
+              onChange={() => handleBankTypeSelect(null)}
+              label={t('sidebar.allBankTypes')}
+            />
+            {safeBankTypeFacets.map((facet) => {
+              const checked = currentBankType === facet.bank_type;
+              const label =
+                formatBankTypeLabel(facet.bank_type, locale) ?? facet.bank_type;
+              const inputId = `bank-type-${facet.bank_type}`;
+              return (
+                <FilterChip
+                  key={facet.bank_type}
+                  type="radio"
+                  name="bankTypeFilter"
+                  id={inputId}
+                  checked={checked}
+                  onChange={() => handleBankTypeSelect(facet.bank_type)}
+                  label={`${label} (${formatNumber(facet.bank_count, locale)})`}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 4a-ter. Hosting Provider Type Filter (/hosting-providers) */}
+      {safeCategorySlug === 'hosting-providers' &&
+        safeHostingProviderTypeFacets.length > 0 && (
+          <div data-testid="sidebar-hosting-provider-type-facets">
+            <h3 className={styles.h3}>
+              {t('sidebar.hostingProviderTypeHeader')}
+            </h3>
+            <div className={styles.chips}>
+              <FilterChip
+                type="radio"
+                name="hostingProviderTypeFilter"
+                id="hosting-provider-type-all"
+                checked={!currentHostingProviderType}
+                onChange={() => handleProviderTypeSelect(null)}
+                label={t('sidebar.allHostingProviderTypes')}
+              />
+              {safeHostingProviderTypeFacets.map((facet) => {
+                const checked =
+                  currentHostingProviderType === facet.hosting_provider_type;
+                const label =
+                  formatHostingProviderTypeLabel(
+                    facet.hosting_provider_type,
+                    locale
+                  ) ?? facet.hosting_provider_type;
+                const inputId = `hosting-provider-type-${facet.hosting_provider_type}`;
+                return (
+                  <FilterChip
+                    key={facet.hosting_provider_type}
+                    type="radio"
+                    name="hostingProviderTypeFilter"
+                    id={inputId}
+                    checked={checked}
+                    onChange={() =>
+                      handleProviderTypeSelect(facet.hosting_provider_type)
+                    }
+                    label={`${label} (${formatNumber(facet.provider_count, locale)})`}
                   />
-                </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+      {/* 4a-quater. Telecom Provider Type Filter (/telecom-providers) */}
+      {safeCategorySlug === 'telecom-providers' &&
+        safeTelecomProviderTypeFacets.length > 0 && (
+          <div data-testid="sidebar-telecom-provider-type-facets">
+            <h3 className={styles.h3}>
+              {t('sidebar.telecomProviderTypeHeader')}
+            </h3>
+            <div className={styles.chips}>
+              <FilterChip
+                type="radio"
+                name="telecomProviderTypeFilter"
+                id="telecom-provider-type-all"
+                checked={!currentTelecomProviderType}
+                onChange={() => handleProviderTypeSelect(null)}
+                label={t('sidebar.allTelecomProviderTypes')}
+              />
+              {safeTelecomProviderTypeFacets.map((facet) => {
+                const checked =
+                  currentTelecomProviderType === facet.telecom_provider_type;
+                const label =
+                  formatTelecomProviderTypeLabel(
+                    facet.telecom_provider_type,
+                    locale
+                  ) ?? facet.telecom_provider_type;
+                const inputId = `telecom-provider-type-${facet.telecom_provider_type}`;
+                return (
+                  <FilterChip
+                    key={facet.telecom_provider_type}
+                    type="radio"
+                    name="telecomProviderTypeFilter"
+                    id={inputId}
+                    checked={checked}
+                    onChange={() =>
+                      handleProviderTypeSelect(facet.telecom_provider_type)
+                    }
+                    label={`${label} (${formatNumber(facet.provider_count, locale)})`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+      {/* 4b. Related-Item Partner Facets (e.g. Developer, Contractor, Management, #2082) */}
+      {safeRelationFacets.map((facet) => {
+        if (
+          !facet.targets ||
+          facet.targets.length === 0 ||
+          !isRelationTypeCode(facet.relation_type)
+        ) {
+          return null;
+        }
+        const paramKey = relationFilterParamName(facet.relation_type);
+        const activeValues = sanitizeSidebarRelationValues(
+          safeGetSearchParam(searchParams, paramKey)
+        );
+        const headingKey =
+          safeCategorySlug === 'bank-branches' &&
+          facet.relation_type === 'part_of_chain' &&
+          t.has('sidebar.rel_part_of_bank' as never)
+            ? 'sidebar.rel_part_of_bank'
+            : `sidebar.rel_${facet.relation_type}`;
+        const heading = t.has(headingKey as never)
+          ? t(headingKey as never)
+          : locale === 'vi'
+            ? facet.forward_label_vi
+            : facet.forward_label_en;
+        return (
+          <div
+            key={facet.relation_type}
+            data-testid={`sidebar-relation-facet-${facet.relation_type}`}
+          >
+            <h3 className={styles.h3}>{heading}</h3>
+            <div className={styles.chips}>
+              {facet.targets.map((target) => {
+                const checked = activeValues.some(
+                  (v) =>
+                    v.toLowerCase() === target.slug.toLowerCase() ||
+                    v.toLowerCase() === target.item_id.toLowerCase()
+                );
+                const inputId = `${paramKey}-${target.slug}`;
+                return (
+                  <FilterChip
+                    key={target.item_id}
+                    type="checkbox"
+                    id={inputId}
+                    checked={checked}
+                    onChange={() =>
+                      toggleRelationFilter(
+                        paramKey,
+                        target.slug,
+                        target.item_id
+                      )
+                    }
+                    label={
+                      <>
+                        {target.name}
+                        {target.count > 0 ? ` (${target.count})` : ''}
+                      </>
+                    }
+                  />
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+
+      {/* 4c. Nested Place Location Taxonomy (Province -> District) */}
+      {safeLocationFacets &&
+        safeLocationFacets.provinces.length > 0 &&
+        (() => {
+          const scopedDistricts = currentProvince
+            ? safeLocationFacets.districts.filter(
+                (d) => d.province_code === currentProvince
+              )
+            : [];
+          return (
+            <div data-testid="sidebar-place-location-facets">
+              <h3 className={styles.h3}>
+                {t('sidebar.locationProvinceHeader')}
+              </h3>
+              <div
+                className={styles.chips}
+                data-testid="sidebar-place-province-facets"
+              >
+                <FilterChip
+                  type="radio"
+                  name="placeProvinceFilter"
+                  id="place-province-all"
+                  checked={!currentProvince}
+                  onChange={() => handleProvinceSelect(null)}
+                  label={t('sidebar.allProvinces')}
+                />
+                {safeLocationFacets.provinces.map((prov) => {
+                  const checked = currentProvince === prov.code;
+                  const label =
+                    formatVietnamProvinceLabel(prov.code, locale) ?? prov.code;
+                  const inputId = `place-province-${prov.code}`;
+                  return (
+                    <FilterChip
+                      key={prov.code}
+                      type="radio"
+                      name="placeProvinceFilter"
+                      id={inputId}
+                      checked={checked}
+                      onChange={() => handleProvinceSelect(prov.code)}
+                      label={`${label} (${prov.count})`}
+                    />
+                  );
+                })}
               </div>
 
-              {/* 2. Rating Filter (JReviews Weighted Score) */}
-              <div>
-                <h3 className={styles.h3}>
-                  {t('sidebar.jreviewsRatingHeader')}
-                </h3>
-                <div className={styles.seg}>
-                  {RATING_FILTER_OPTIONS.map((opt) => {
-                    const checked = currentMinRating === opt.value;
-                    return (
-                      <div className={styles.segItem} key={opt.id}>
-                        <input
-                          type="radio"
-                          className={styles.segIn}
-                          name="ratingsfilter"
-                          id={opt.id}
-                          checked={checked}
-                          onChange={() => handleRatingChange(opt.value)}
-                        />
-                        <label className={styles.segLbl} htmlFor={opt.id}>
-                          <BsStarFill className="shrink-0" aria-hidden="true" />
-                          {opt.value === 0
-                            ? t('sidebar.ratingAll')
-                            : // "4,5+" on cs (DOS/Rate#1411).
-                              `${formatDecimal(opt.value, locale, 1)}+`}
-                        </label>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 3. Directory Categories Switcher (collapsed disclosure so filters stay above the fold) */}
-              {safeCategories.length > 0 && (
-                <div>
-                  <h3 className={styles.h3}>{t('sidebar.categoryHeader')}</h3>
-                  <details
-                    className={styles.categoryDisclosure}
-                    data-testid="sidebar-category-disclosure"
-                  >
-                    <summary className={styles.categorySummary}>
-                      <span className={styles.categorySummaryMain}>
-                        <span className={styles.categorySummaryLabel}>
-                          {activeCategory
-                            ? categoryLabel(activeCategory)
-                            : t('sidebar.categoryHeader')}
-                        </span>
-                        <span className={styles.categoryCount}>
-                          {formatNumber(safeCategories.length, locale)}
-                        </span>
-                      </span>
-                      <BsChevronDown
-                        className={styles.categoryChevron}
-                        aria-hidden="true"
-                      />
-                    </summary>
-                    <div className={styles.categoryGrid}>
-                      {safeCategories.map((cat) => (
-                        <FilterChip
-                          key={cat.id}
-                          type="radio"
-                          name="categorySwitcher"
-                          id={`cat-${cat.slug}`}
-                          checked={cat.slug === safeCategorySlug}
-                          onChange={() => {
-                            const href = isCanonicalCategorySlug(cat.slug)
-                              ? `/${cat.slug}`
-                              : `/smartphones?category=${encodeURIComponent(cat.slug)}`;
-                            // Outside the transition: inside it the bar's
-                            // update would wait for the navigation and never show.
-                            try {
-                              startNavigationProgress(href);
-                            } catch {
-                              // Ignore progress bar errors.
-                            }
-                            startTransition(() => {
-                              try {
-                                router.push(href);
-                              } catch {
-                                // Ignore router push errors.
-                              }
-                            });
-                          }}
-                          label={categoryLabel(cat)}
-                        />
-                      ))}
-                    </div>
-                  </details>
-                </div>
-              )}
-
-              {/* 4. Brands Filter (Multi-select pills) */}
-              {schema.defaultBrands.length > 0 && (
-                <div>
-                  <h3 className={styles.h3}>
-                    {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}
-                  </h3>
-                  <div className={styles.chips}>
-                    {schema.defaultBrands.map((brand) => {
-                      const checked = currentBrands.some(
-                        (b) => b.toLowerCase() === brand.toLowerCase()
-                      );
-                      const count = brandCountMap.get(brand.toLowerCase());
-                      const inputId = `brand-${brand.toLowerCase().replace(/\s+/g, '-')}`;
-                      return (
-                        <FilterChip
-                          key={brand}
-                          type="checkbox"
-                          id={inputId}
-                          checked={checked}
-                          onChange={() => toggleMultiString('brands', brand)}
-                          label={
-                            <>
-                              {formatPlaceBrandLabel(brand, locale)}
-                              {typeof count === 'number' && count > 0
-                                ? ` (${count})`
-                                : ''}
-                            </>
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* 4a. Chain Sector Taxonomy Filter (JReviews sector filter on /chains) */}
-              {safeCategorySlug === 'chains' && safeSectorFacets.length > 0 && (
-                <div data-testid="sidebar-chain-sector-facets">
-                  <h3 className={styles.h3}>{t('sidebar.sectorHeader')}</h3>
+              {currentProvince && scopedDistricts.length > 0 && (
+                <div
+                  className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[8px]"
+                  data-testid="sidebar-place-district-facets"
+                >
+                  <h4 className={styles.h3}>
+                    {t('sidebar.locationDistrictHeader')}
+                  </h4>
                   <div className={styles.chips}>
                     <FilterChip
                       type="radio"
-                      name="chainSectorFilter"
-                      id="chain-sector-all"
-                      checked={!currentSector}
-                      onChange={() => handleSectorSelect(null)}
-                      label={t('sidebar.allSectors')}
+                      name="placeDistrictFilter"
+                      id="place-district-all"
+                      checked={!currentDistrict}
+                      onChange={() => handleDistrictSelect(null)}
+                      label={t('sidebar.allDistricts')}
                     />
-                    {safeSectorFacets.map((sector) => {
-                      const checked = currentSector === sector.sector_slug;
+                    {scopedDistricts.map((dist) => {
+                      const checked = currentDistrict === dist.code;
                       const label =
-                        locale !== 'vi' &&
-                        isCanonicalCategorySlug(sector.sector_slug)
-                          ? tNav(sector.sector_slug)
-                          : sector.sector_name;
-                      const inputId = `chain-sector-${sector.sector_slug}`;
+                        formatVietnamDistrictLabel(dist.code, locale) ??
+                        dist.code;
+                      const inputId = `place-district-${dist.province_code}-${dist.code}`;
                       return (
                         <FilterChip
-                          key={sector.sector_slug}
+                          key={`${dist.province_code}:${dist.code}`}
                           type="radio"
-                          name="chainSectorFilter"
+                          name="placeDistrictFilter"
                           id={inputId}
                           checked={checked}
-                          onChange={() =>
-                            handleSectorSelect(sector.sector_slug)
-                          }
-                          label={`${label} (${sector.chain_count})`}
+                          onChange={() => handleDistrictSelect(dist.code)}
+                          label={`${label} (${dist.count})`}
                         />
                       );
                     })}
                   </div>
                 </div>
               )}
+            </div>
+          );
+        })()}
 
-              {/* 4a-bis. Bank Type Taxonomy Filter (JReviews bank_type filter on /banks) */}
-              {safeCategorySlug === 'banks' &&
-                safeBankTypeFacets.length > 0 && (
-                  <div data-testid="sidebar-bank-type-facets">
-                    <h3 className={styles.h3}>{t('sidebar.bankTypeHeader')}</h3>
-                    <div className={styles.chips}>
-                      <FilterChip
-                        type="radio"
-                        name="bankTypeFilter"
-                        id="bank-type-all"
-                        checked={!currentBankType}
-                        onChange={() => handleBankTypeSelect(null)}
-                        label={t('sidebar.allBankTypes')}
-                      />
-                      {safeBankTypeFacets.map((facet) => {
-                        const checked = currentBankType === facet.bank_type;
-                        const label =
-                          formatBankTypeLabel(facet.bank_type, locale) ??
-                          facet.bank_type;
-                        const inputId = `bank-type-${facet.bank_type}`;
-                        return (
-                          <FilterChip
-                            key={facet.bank_type}
-                            type="radio"
-                            name="bankTypeFilter"
-                            id={inputId}
-                            checked={checked}
-                            onChange={() =>
-                              handleBankTypeSelect(facet.bank_type)
-                            }
-                            label={`${label} (${formatNumber(facet.bank_count, locale)})`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-              {/* 4a-ter. Hosting Provider Type Filter (/hosting-providers) */}
-              {safeCategorySlug === 'hosting-providers' &&
-                safeHostingProviderTypeFacets.length > 0 && (
-                  <div data-testid="sidebar-hosting-provider-type-facets">
-                    <h3 className={styles.h3}>
-                      {t('sidebar.hostingProviderTypeHeader')}
-                    </h3>
-                    <div className={styles.chips}>
-                      <FilterChip
-                        type="radio"
-                        name="hostingProviderTypeFilter"
-                        id="hosting-provider-type-all"
-                        checked={!currentHostingProviderType}
-                        onChange={() => handleProviderTypeSelect(null)}
-                        label={t('sidebar.allHostingProviderTypes')}
-                      />
-                      {safeHostingProviderTypeFacets.map((facet) => {
-                        const checked =
-                          currentHostingProviderType ===
-                          facet.hosting_provider_type;
-                        const label =
-                          formatHostingProviderTypeLabel(
-                            facet.hosting_provider_type,
-                            locale
-                          ) ?? facet.hosting_provider_type;
-                        const inputId = `hosting-provider-type-${facet.hosting_provider_type}`;
-                        return (
-                          <FilterChip
-                            key={facet.hosting_provider_type}
-                            type="radio"
-                            name="hostingProviderTypeFilter"
-                            id={inputId}
-                            checked={checked}
-                            onChange={() =>
-                              handleProviderTypeSelect(
-                                facet.hosting_provider_type
-                              )
-                            }
-                            label={`${label} (${formatNumber(facet.provider_count, locale)})`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-              {/* 4a-quater. Telecom Provider Type Filter (/telecom-providers) */}
-              {safeCategorySlug === 'telecom-providers' &&
-                safeTelecomProviderTypeFacets.length > 0 && (
-                  <div data-testid="sidebar-telecom-provider-type-facets">
-                    <h3 className={styles.h3}>
-                      {t('sidebar.telecomProviderTypeHeader')}
-                    </h3>
-                    <div className={styles.chips}>
-                      <FilterChip
-                        type="radio"
-                        name="telecomProviderTypeFilter"
-                        id="telecom-provider-type-all"
-                        checked={!currentTelecomProviderType}
-                        onChange={() => handleProviderTypeSelect(null)}
-                        label={t('sidebar.allTelecomProviderTypes')}
-                      />
-                      {safeTelecomProviderTypeFacets.map((facet) => {
-                        const checked =
-                          currentTelecomProviderType ===
-                          facet.telecom_provider_type;
-                        const label =
-                          formatTelecomProviderTypeLabel(
-                            facet.telecom_provider_type,
-                            locale
-                          ) ?? facet.telecom_provider_type;
-                        const inputId = `telecom-provider-type-${facet.telecom_provider_type}`;
-                        return (
-                          <FilterChip
-                            key={facet.telecom_provider_type}
-                            type="radio"
-                            name="telecomProviderTypeFilter"
-                            id={inputId}
-                            checked={checked}
-                            onChange={() =>
-                              handleProviderTypeSelect(
-                                facet.telecom_provider_type
-                              )
-                            }
-                            label={`${label} (${formatNumber(facet.provider_count, locale)})`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-              {/* 4b. Related-Item Partner Facets (e.g. Developer, Contractor, Management, #2082) */}
-              {safeRelationFacets.map((facet) => {
-                if (
-                  !facet.targets ||
-                  facet.targets.length === 0 ||
-                  !isRelationTypeCode(facet.relation_type)
-                ) {
-                  return null;
-                }
-                const paramKey = relationFilterParamName(facet.relation_type);
-                const activeValues = sanitizeSidebarRelationValues(
-                  safeGetSearchParam(searchParams, paramKey)
-                );
-                const headingKey =
-                  safeCategorySlug === 'bank-branches' &&
-                  facet.relation_type === 'part_of_chain' &&
-                  t.has('sidebar.rel_part_of_bank' as never)
-                    ? 'sidebar.rel_part_of_bank'
-                    : `sidebar.rel_${facet.relation_type}`;
-                const heading = t.has(headingKey as never)
-                  ? t(headingKey as never)
-                  : locale === 'vi'
-                    ? facet.forward_label_vi
-                    : facet.forward_label_en;
+      {/* 5. Price Range in Million VND (Presets + rc-slider RangeSlider) */}
+      {(schema.pricePresets.length > 0 || schema.priceRangeMillion.max > 0) && (
+        <div>
+          <h3 className={styles.h3}>{t('sidebar.priceRangeHeader')}</h3>
+          {schema.pricePresets.length > 0 && (
+            <div className={`${styles.chips} mb-[12px]`}>
+              {schema.pricePresets.map((preset) => {
+                const active =
+                  (preset.minVnd
+                    ? currentMinPriceVnd === preset.minVnd
+                    : !rawMinPriceParam) &&
+                  (preset.maxVnd && preset.maxVnd < sliderMax * 1_000_000
+                    ? currentMaxPriceVnd === preset.maxVnd
+                    : !rawMaxPriceParam && Boolean(preset.minVnd));
                 return (
-                  <div
-                    key={facet.relation_type}
-                    data-testid={`sidebar-relation-facet-${facet.relation_type}`}
-                  >
-                    <h3 className={styles.h3}>{heading}</h3>
-                    <div className={styles.chips}>
-                      {facet.targets.map((target) => {
-                        const checked = activeValues.some(
-                          (v) =>
-                            v.toLowerCase() === target.slug.toLowerCase() ||
-                            v.toLowerCase() === target.item_id.toLowerCase()
-                        );
-                        const inputId = `${paramKey}-${target.slug}`;
-                        return (
-                          <FilterChip
-                            key={target.item_id}
-                            type="checkbox"
-                            id={inputId}
-                            checked={checked}
-                            onChange={() =>
-                              toggleRelationFilter(
-                                paramKey,
-                                target.slug,
-                                target.item_id
-                              )
-                            }
-                            label={
-                              <>
-                                {target.name}
-                                {target.count > 0 ? ` (${target.count})` : ''}
-                              </>
-                            }
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <FilterChip
+                    key={preset.id}
+                    type="checkbox"
+                    id={`price-${preset.id}`}
+                    checked={active}
+                    onChange={() =>
+                      handlePricePresetClick(preset.minVnd, preset.maxVnd)
+                    }
+                    label={preset.label}
+                  />
                 );
               })}
+            </div>
+          )}
+          {schema.priceRangeMillion.max > 0 && (
+            <RangeSlider
+              min={sliderMin}
+              max={sliderMax}
+              step={schema.priceRangeMillion.step}
+              value={priceRange}
+              unitSuffix={t('sidebar.priceMillionUnit')}
+              spokenUnit={t('sidebar.priceMillionSpoken')}
+              onChange={setPriceRange}
+              onChangeComplete={handlePriceSliderComplete}
+            />
+          )}
+        </div>
+      )}
 
-              {/* 4c. Nested Place Location Taxonomy (Province -> District) */}
-              {safeLocationFacets &&
-                safeLocationFacets.provinces.length > 0 &&
-                (() => {
-                  const scopedDistricts = currentProvince
-                    ? safeLocationFacets.districts.filter(
-                        (d) => d.province_code === currentProvince
-                      )
-                    : [];
-                  return (
-                    <div data-testid="sidebar-place-location-facets">
-                      <h3 className={styles.h3}>
-                        {t('sidebar.locationProvinceHeader')}
-                      </h3>
-                      <div
-                        className={styles.chips}
-                        data-testid="sidebar-place-province-facets"
-                      >
-                        <FilterChip
-                          type="radio"
-                          name="placeProvinceFilter"
-                          id="place-province-all"
-                          checked={!currentProvince}
-                          onChange={() => handleProvinceSelect(null)}
-                          label={t('sidebar.allProvinces')}
-                        />
-                        {safeLocationFacets.provinces.map((prov) => {
-                          const checked = currentProvince === prov.code;
-                          const label =
-                            formatVietnamProvinceLabel(prov.code, locale) ??
-                            prov.code;
-                          const inputId = `place-province-${prov.code}`;
-                          return (
-                            <FilterChip
-                              key={prov.code}
-                              type="radio"
-                              name="placeProvinceFilter"
-                              id={inputId}
-                              checked={checked}
-                              onChange={() => handleProvinceSelect(prov.code)}
-                              label={`${label} (${prov.count})`}
-                            />
-                          );
-                        })}
-                      </div>
-
-                      {currentProvince && scopedDistricts.length > 0 && (
-                        <div
-                          className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[8px]"
-                          data-testid="sidebar-place-district-facets"
-                        >
-                          <h4 className={styles.h3}>
-                            {t('sidebar.locationDistrictHeader')}
-                          </h4>
-                          <div className={styles.chips}>
-                            <FilterChip
-                              type="radio"
-                              name="placeDistrictFilter"
-                              id="place-district-all"
-                              checked={!currentDistrict}
-                              onChange={() => handleDistrictSelect(null)}
-                              label={t('sidebar.allDistricts')}
-                            />
-                            {scopedDistricts.map((dist) => {
-                              const checked = currentDistrict === dist.code;
-                              const label =
-                                formatVietnamDistrictLabel(dist.code, locale) ??
-                                dist.code;
-                              const inputId = `place-district-${dist.province_code}-${dist.code}`;
-                              return (
-                                <FilterChip
-                                  key={`${dist.province_code}:${dist.code}`}
-                                  type="radio"
-                                  name="placeDistrictFilter"
-                                  id={inputId}
-                                  checked={checked}
-                                  onChange={() =>
-                                    handleDistrictSelect(dist.code)
-                                  }
-                                  label={`${label} (${dist.count})`}
-                                />
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-              {/* 5. Price Range in Million VND (Presets + rc-slider RangeSlider) */}
-              {(schema.pricePresets.length > 0 ||
-                schema.priceRangeMillion.max > 0) && (
-                <div>
-                  <h3 className={styles.h3}>{t('sidebar.priceRangeHeader')}</h3>
-                  {schema.pricePresets.length > 0 && (
-                    <div className={`${styles.chips} mb-[12px]`}>
-                      {schema.pricePresets.map((preset) => {
-                        const active =
-                          (preset.minVnd
-                            ? currentMinPriceVnd === preset.minVnd
-                            : !rawMinPriceParam) &&
-                          (preset.maxVnd &&
-                          preset.maxVnd < sliderMax * 1_000_000
-                            ? currentMaxPriceVnd === preset.maxVnd
-                            : !rawMaxPriceParam && Boolean(preset.minVnd));
-                        return (
-                          <FilterChip
-                            key={preset.id}
-                            type="checkbox"
-                            id={`price-${preset.id}`}
-                            checked={active}
-                            onChange={() =>
-                              handlePricePresetClick(
-                                preset.minVnd,
-                                preset.maxVnd
-                              )
-                            }
-                            label={preset.label}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-                  {schema.priceRangeMillion.max > 0 && (
-                    <RangeSlider
-                      min={sliderMin}
-                      max={sliderMax}
-                      step={schema.priceRangeMillion.step}
-                      value={priceRange}
-                      unitSuffix={t('sidebar.priceMillionUnit')}
-                      spokenUnit={t('sidebar.priceMillionSpoken')}
-                      onChange={setPriceRange}
-                      onChangeComplete={handlePriceSliderComplete}
-                    />
-                  )}
-                </div>
-              )}
-
-              {/* 6. Hardware: RAM Filter */}
-              {schema.ramOptionsGb.length > 0 && (
-                <div>
-                  <h3 className={styles.h3}>{t('sidebar.ramHeader')}</h3>
-                  <div className={styles.chips}>
-                    {schema.ramOptionsGb.map((ram) => {
-                      const checked = currentRams.includes(ram);
-                      const id = `ram-${ram}gb`;
-                      return (
-                        <FilterChip
-                          key={id}
-                          type="checkbox"
-                          id={id}
-                          checked={checked}
-                          onChange={() => toggleMultiNumber('ram', ram)}
-                          label={`${ram}GB`}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* 7. Hardware: Storage (ROM) Filter */}
-              {schema.storageOptionsGb.length > 0 && (
-                <div>
-                  <h3 className={styles.h3}>{t('sidebar.storageHeader')}</h3>
-                  <div className={styles.chips}>
-                    {schema.storageOptionsGb.map((rom) => {
-                      const checked = currentStorages.includes(rom);
-                      const id = `rom-${rom}gb`;
-                      return (
-                        <FilterChip
-                          key={id}
-                          type="checkbox"
-                          id={id}
-                          checked={checked}
-                          onChange={() => toggleMultiNumber('storage', rom)}
-                          label={formatStorageLabel(rom)}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* 8. 10 Field Groups Feature Checkboxes (Display, Battery, Cellular, Connectivity) */}
-              {schema.featureCheckboxes.length > 0 && (
-                <div>
-                  <h3 className={styles.h3}>{t('sidebar.featuresHeader')}</h3>
-                  <div className="grid grid-cols-2 gap-[8px]">
-                    {schema.featureCheckboxes.map((feat) => {
-                      const checked =
-                        safeGetSearchParam(searchParams, feat.key) === '1';
-                      const id = `feat-${feat.key}`;
-                      return (
-                        <div
-                          className={styles.featRow}
-                          key={feat.key}
-                          title={feat.description}
-                        >
-                          <input
-                            className={styles.featCheck}
-                            type="checkbox"
-                            id={id}
-                            checked={checked}
-                            onChange={() => toggleFeatureCheckbox(feat.key)}
-                          />
-                          <label
-                            className="cursor-pointer text-[13px] font-medium text-fg-primary"
-                            htmlFor={id}
-                          >
-                            {feat.label}
-                          </label>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* 9. Submit / Reset Actions */}
-              <div className="grid gap-[8px]">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="default"
-                  className="w-full"
-                  disabled={isPending}
-                >
-                  {isPending
-                    ? t('sidebar.filteringBtn')
-                    : t('sidebar.applyFiltersBtn')}
-                </Button>
-                {safeSearchParamsString(searchParams).length > 0 && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="default"
-                    onClick={handleResetAll}
-                    className="w-full"
-                  >
-                    {t('sidebar.clearAllFiltersBtn')}
-                  </Button>
-                )}
-              </div>
-            </form>
+      {/* 6. Hardware: RAM Filter */}
+      {schema.ramOptionsGb.length > 0 && (
+        <div>
+          <h3 className={styles.h3}>{t('sidebar.ramHeader')}</h3>
+          <div className={styles.chips}>
+            {schema.ramOptionsGb.map((ram) => {
+              const checked = currentRams.includes(ram);
+              const id = `ram-${ram}gb`;
+              return (
+                <FilterChip
+                  key={id}
+                  type="checkbox"
+                  id={id}
+                  checked={checked}
+                  onChange={() => toggleMultiNumber('ram', ram)}
+                  label={`${ram}GB`}
+                />
+              );
+            })}
           </div>
         </div>
-      </div>
-      {drawerOpen && (
-        <div
-          className={styles.backdrop}
-          onClick={closeDrawer}
-          aria-hidden="true"
-        />
       )}
+
+      {/* 7. Hardware: Storage (ROM) Filter */}
+      {schema.storageOptionsGb.length > 0 && (
+        <div>
+          <h3 className={styles.h3}>{t('sidebar.storageHeader')}</h3>
+          <div className={styles.chips}>
+            {schema.storageOptionsGb.map((rom) => {
+              const checked = currentStorages.includes(rom);
+              const id = `rom-${rom}gb`;
+              return (
+                <FilterChip
+                  key={id}
+                  type="checkbox"
+                  id={id}
+                  checked={checked}
+                  onChange={() => toggleMultiNumber('storage', rom)}
+                  label={formatStorageLabel(rom)}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 8. 10 Field Groups Feature Checkboxes (Display, Battery, Cellular, Connectivity) */}
+      {schema.featureCheckboxes.length > 0 && (
+        <div>
+          <h3 className={styles.h3}>{t('sidebar.featuresHeader')}</h3>
+          <div className="grid grid-cols-2 gap-[8px]">
+            {schema.featureCheckboxes.map((feat) => {
+              const checked =
+                safeGetSearchParam(searchParams, feat.key) === '1';
+              const id = `feat-${feat.key}`;
+              return (
+                <div
+                  className={styles.featRow}
+                  key={feat.key}
+                  title={feat.description}
+                >
+                  <input
+                    className={styles.featCheck}
+                    type="checkbox"
+                    id={id}
+                    checked={checked}
+                    onChange={() => toggleFeatureCheckbox(feat.key)}
+                  />
+                  <label
+                    className="cursor-pointer text-[13px] font-medium text-fg-primary"
+                    htmlFor={id}
+                  >
+                    {feat.label}
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 9. Submit / Reset Actions */}
+      <div className="grid gap-[8px]">
+        <Button
+          type="submit"
+          variant="primary"
+          size="default"
+          className="w-full"
+          disabled={isPending}
+        >
+          {isPending ? t('sidebar.filteringBtn') : t('sidebar.applyFiltersBtn')}
+        </Button>
+        {safeSearchParamsString(searchParams).length > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="default"
+            onClick={handleResetAll}
+            className="w-full"
+          >
+            {t('sidebar.clearAllFiltersBtn')}
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+
+  return (
+    <>
+      <div>
+        {drawerOpen ? (
+          <Sheet
+            open={drawerOpen}
+            onOpenChange={handleDrawerOpenChange}
+            side="left"
+            id="filterSlider"
+            data-open="true"
+            aria-labelledby="filterSliderTitle"
+          >
+            <SheetHeader className="flex-row items-center justify-between gap-[8px] px-[16px] py-[12px]">
+              <SheetTitle
+                id="filterSliderTitle"
+                className="mb-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+              >
+                {t('sidebar.filterTitle')}
+              </SheetTitle>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                data-testid="filter-drawer-close"
+                className={styles.closeBtn}
+                aria-label={t('sidebar.closeAria')}
+                onClick={closeDrawer}
+              >
+                <BsXLg className="text-[16px]" aria-hidden="true" />
+              </Button>
+            </SheetHeader>
+            <SheetBody id="filterSliderLabel">{filterFormContent}</SheetBody>
+          </Sheet>
+        ) : (
+          <div id="filterSlider" data-open="false" className={styles.drawer}>
+            <div className={styles.head}>
+              <h2
+                id="filterSliderTitle"
+                className="mb-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+              >
+                {t('sidebar.filterTitle')}
+              </h2>
+            </div>
+            <div className={styles.body} id="filterSliderLabel">
+              {filterFormContent}
+            </div>
+          </div>
+        )}
+      </div>
       <a
         ref={drawerTriggerRef}
         data-slot="link"
@@ -1768,13 +1685,13 @@ export default function ListSidebarOne({
         className={styles.trigger}
         onClick={(e) => {
           e.preventDefault();
-          setDrawerOpen(true);
+          openDrawer();
         }}
         // A link opens on Enter only; as a button it opens on Space too.
         onKeyDown={(e) => {
           if (e.key === ' ') {
             e.preventDefault();
-            setDrawerOpen(true);
+            openDrawer();
           }
         }}
       >

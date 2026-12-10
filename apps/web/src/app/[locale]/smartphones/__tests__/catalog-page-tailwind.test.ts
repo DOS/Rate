@@ -499,16 +499,28 @@ async function main() {
     'id="filterSlider"',
     'data-testid="filter-drawer-trigger"',
     'data-testid="filter-drawer-close"',
-    "role: 'dialog'",
-    "'aria-modal': true",
-    "'aria-labelledby': 'filterSliderTitle'",
-    'requestAnimationFrame(focusDrawer)',
-    'cancelAnimationFrame(focusFrame)',
+    "from '@/components/ui/sheet'",
+    '<Sheet',
+    'side="left"',
+    'aria-labelledby="filterSliderTitle"',
     "spokenUnit={t('sidebar.priceMillionSpoken')}",
   ]) {
     assert.ok(
       sidebarSrc.includes(drawerToken),
       `list-sidebar-one.tsx must preserve ${drawerToken}`
+    );
+  }
+  for (const removedManualToken of [
+    "role: 'dialog'",
+    "'aria-modal': true",
+    'requestAnimationFrame(focusDrawer)',
+    'cancelAnimationFrame(focusFrame)',
+    'madeInert',
+  ]) {
+    assert.equal(
+      sidebarSrc.includes(removedManualToken),
+      false,
+      `list-sidebar-one.tsx must remove manual drawer token ${removedManualToken}`
     );
   }
   assert.ok(
