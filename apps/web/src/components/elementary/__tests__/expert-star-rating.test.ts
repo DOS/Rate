@@ -9,6 +9,7 @@ import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import ExpertStarRating from '../ExpertStarRating';
+import StarRating from '../StarRating';
 import {
   expertScore10ToStars5,
   formatExpertStarsText,
@@ -74,6 +75,12 @@ for (const [locale, label, stars, aria, forbidden] of [
   assert.ok(html.includes('role="img"'), `${locale}: one image role`);
   assert.ok(html.includes(`data-rating="${stars}"`), `${locale}: ${stars}`);
   assert.ok(html.includes(`aria-label="${aria}"`), `${locale}: aria label`);
+  assert.ok(html.includes('is-expert'), `${locale}: expert tone class`);
+  assert.doesNotMatch(
+    html,
+    /class="[^"]*\bt[1-5]\b[^"]*"/,
+    `${locale}: ExpertStarRating omits buyer star tier classes`
+  );
   // The star icons' SVG path data holds digits; the text is what users read.
   const visibleHtml = html.replace(/<svg[\s\S]*?<\/svg>/g, '');
   for (const text of forbidden) {
@@ -99,6 +106,42 @@ const emptyHtml = render(
 );
 assert.ok(emptyHtml.includes('Not rated by experts'));
 assert.equal(emptyHtml.includes('rate-stars-fill'), false);
+
+// DOS/Rate#3501: StarRating emits 5-tier classes (t5..t1) alongside the 3-band
+// tone for buyer ratings, and omits t1..t5 when tone="expert".
+for (const [value, expectedTone, expectedTier] of [
+  [4.8, 'is-good', 't5'],
+  [4.26, 'is-good', 't5'],
+  [4.0, 'is-good', 't4'],
+  [3.76, 'is-fair', 't4'],
+  [3.2, 'is-fair', 't3'],
+  [2.76, 'is-poor', 't3'],
+  [2.2, 'is-poor', 't2'],
+  [1.76, 'is-poor', 't2'],
+  [1.2, 'is-poor', 't1'],
+] as const) {
+  const buyerHtml = render(
+    'en',
+    React.createElement(StarRating, { value, count: 12 })
+  );
+  assert.ok(
+    buyerHtml.includes(`${expectedTone} ${expectedTier}`),
+    `StarRating(${value}) should include "${expectedTone} ${expectedTier}"`
+  );
+}
+const expertStarHtml = render(
+  'en',
+  React.createElement(StarRating, { value: 4.8, tone: 'expert' })
+);
+assert.ok(
+  expertStarHtml.includes('is-expert'),
+  'StarRating with tone="expert" keeps is-expert'
+);
+assert.doesNotMatch(
+  expertStarHtml,
+  /class="[^"]*\bt[1-5]\b[^"]*"/,
+  'StarRating with tone="expert" omits t1..t5'
+);
 
 // Screens use the component: no tsx file shows an expert score on 10, and the
 // old leaderboard / product card messages are gone from every locale.

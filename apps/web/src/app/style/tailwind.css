@@ -552,3 +552,24 @@
     }
   }
 }
+
+/* 5-tier Trustpilot star scale site-wide (theme-aware via --rate-hist-5..1). */
+.rate-stars.t5:not(.is-expert):not(.rate-stars-expert) {
+  --rate-star-on: var(--rate-hist-5, #00b67a);
+}
+.rate-stars.t4:not(.is-expert):not(.rate-stars-expert) {
+  --rate-star-on: var(--rate-hist-4, #65a30d);
+}
+.rate-stars.t3:not(.is-expert):not(.rate-stars-expert) {
+  --rate-star-on: var(--rate-hist-3, #ca8a04);
+}
+.rate-stars.t2:not(.is-expert):not(.rate-stars-expert) {
+  --rate-star-on: var(--rate-hist-2, #ea580c);
+}
+.rate-stars.t1:not(.is-expert):not(.rate-stars-expert) {
+  --rate-star-on: var(--rate-hist-1, #dc2626);
+}
+.rate-expert-stars .rate-stars,
+.rate-pdv-score.is-expert .rate-stars {
+  --rate-star-on: var(--rate-star-expert);
+}
