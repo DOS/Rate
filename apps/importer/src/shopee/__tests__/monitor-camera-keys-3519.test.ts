@@ -109,3 +109,25 @@ test('#3519 cameras: models that were already keyed by name keep their keys', ()
     'dji:osmo-pocket-3-creator-combo:unknown'
   );
 });
+
+test('#3519 cameras: "Action" and "360" stay model words, only DJI loses its order code', () => {
+  assert.equal(
+    camera('Camera hành động DJI Action 2 Power Combo'),
+    'dji:action-2-power-combo:unknown'
+  );
+  assert.equal(camera('Máy quay hành động DJI Action 2'), 'dji:action-2:unknown');
+  assert.equal(camera('Camera DJI Osmo Pocket 3 Combo _OP-031'), 'dji:osmo-pocket-3-combo:unknown');
+  assert.equal(
+    camera('Camera hành trình DJI Osmo Action 4 Standard Combo _AC003'),
+    'dji:osmo-action-4-standard-combo:unknown'
+  );
+  // Another brand's model written after an underscore is a model, not a retailer code.
+  assert.equal(camera('Máy ảnh Canon EOS_R100'), 'canon:eos_r100:unknown');
+  assert.equal(camera('Máy ảnh Nikon Coolpix_P950'), 'nikon:coolpix_p950:unknown');
+});
+
+test('#3519 monitors: a long run of spaces after "(27" does not stall the key', () => {
+  const started = Date.now();
+  monitor(`Màn hình Samsung G3 G31H LS27HG310EEXXV (27${' '.repeat(30_000)}x`);
+  assert.ok(Date.now() - started < 1000);
+});

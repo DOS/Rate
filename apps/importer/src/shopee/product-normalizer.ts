@@ -9346,7 +9346,7 @@ export class ProductNormalizer {
           // A parenthesised spec list ("(27 inch/FHD/IPS/144Hz/1ms)", "(Full HD/ IPS/
           // 144Hz)") describes the panel and is no part of the model (DOS/Rate#3519).
           .replace(
-            /\(\s*(?:\d{2}(?:[.,]\d)?\s*(?:"|''|″|-?\s*inch(?:es)?(?![\p{L}\d]))|(?:full\s*hd|fhd|qhd|wqhd|uhd|2k|4k|led|lcd|ips|va|tn|oled|\d{3,4}\s*x\s*\d{3,4})(?![\p{L}\d]))[^()]*\)/giu,
+            /\(\s*(?:\d{2}(?:[.,]\d)?(?:\s{0,2}(?:"|''|″)|[\s-]{0,3}inch(?:es)?(?![\p{L}\d]))|(?:full\s*hd|fhd|qhd|wqhd|uhd|2k|4k|led|lcd|ips|va|tn|oled|\d{3,4}\s*x\s*\d{3,4})(?![\p{L}\d-]))[^()]*\)/giu,
             ' '
           )
           .replace(/ {2,}/g, ' ')
@@ -9414,14 +9414,16 @@ export class ProductNormalizer {
       } else {
         cleanedE6 = cleanedE6
           .replace(
-            /^(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera|máy\s*quay)(?:\s+(?:hành\s*động|hanh\s*dong|hành\s*trình|kỹ\s*thuật\s*số|cầm\s*tay|thể\s*thao|vlog|360|phim|4k|chống\s*rung|action)){0,3}|action\s*cam(?:era)?)\s+/iu,
+            /^(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera|máy\s*quay)(?:\s+(?:hành\s*động|hanh\s*dong|hành\s*trình|kỹ\s*thuật\s*số|cầm\s*tay|thể\s*thao|vlog|360|phim|4k|chống\s*rung|action\s*cam(?:era)?)){0,3}|action\s*cam(?:era)?)\s+/iu,
             ''
           )
           .replace(/\(\s*(?:body(?:\s+only)?|thân\s*máy)\s*\)/giu, ' ')
           // A retailer's SKU after the name is no model word: "Osmo Pocket 4P Standard
           // Combo_PP-041STD" and "Combo PP-041STDW" are the Standard Combo; DJI writes its
           // order codes as two letters, a dash and three digits (DOS/Rate#3519).
-          .replace(/(?<=[\p{L}\d])_[A-Z]{1,3}-?\d{3}[A-Z0-9&+-]*(?![\p{L}\d])/gu, ' ')
+          .replace(/(?<=[\p{L}\d]) {0,2}_[A-Z]{1,3}-?\d{3}[A-Z0-9&+-]*(?![\p{L}\d])/gu, code =>
+            brand === 'DJI' ? ' ' : code
+          )
           .replace(
             /(?<![\p{L}\d])[A-Z]{2}-\d{3}[A-Z]{0,4}(?:&[A-Z]{2,4}\d{0,2})?(?![\p{L}\d])/gu,
             code => (brand === 'DJI' ? ' ' : code)
