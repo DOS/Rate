@@ -4207,6 +4207,7 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid review request payload.'),
             '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Reviewer profile required.'),
             '413': errorResponse('Request payload too large.'),
             '503': errorResponse(
               'Review requests temporarily unavailable during rollout.'
@@ -4241,7 +4242,10 @@ function buildBaseRateOpenApiSpec(
                       ok: { type: 'boolean', example: true },
                       request_id: { type: 'string', format: 'uuid' },
                       watching: { type: 'boolean' },
-                      watcher_count: { type: 'integer', minimum: 0 },
+                      watcher_count: {
+                        type: ['integer', 'null'],
+                        minimum: 0,
+                      },
                     },
                   },
                 },
@@ -4249,6 +4253,7 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid review request ID.'),
             '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Reviewer profile required.'),
             '503': errorResponse(
               'Review request watching temporarily unavailable during rollout.'
             ),

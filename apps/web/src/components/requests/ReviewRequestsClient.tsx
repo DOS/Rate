@@ -215,7 +215,7 @@ export default function ReviewRequestsClient({
       const body = (await res.json().catch(() => null)) as {
         ok?: boolean;
         watching?: boolean;
-        watcher_count?: number;
+        watcher_count?: number | null;
         error?: string;
       } | null;
 

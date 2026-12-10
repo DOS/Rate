@@ -226,21 +226,257 @@ async function runAsyncTests() {
     assert.equal(invalidWatch.status, 400);
   }
 
-  // Guard: never query reviewer_profile_bindings or leak user_id in server module
+  // Guard: public listReviewRequests must never query reviewer_profile_bindings or user_id
   const source = readFileSync(
     join(__dirname, '..', 'review-requests.ts'),
     'utf8'
   );
+  const listFnStart = source.indexOf('export async function listReviewRequests');
+  const createFnStart = source.indexOf(
+    'export async function createReviewRequest'
+  );
+  assert.ok(listFnStart > 0 && createFnStart > listFnStart);
+  const listFnSource = source.slice(listFnStart, createFnStart);
   assert.equal(
-    source.includes('reviewer_profile_bindings'),
+    listFnSource.includes('reviewer_profile_bindings'),
     false,
-    'Public server module must never query reviewer_profile_bindings'
+    'Public listReviewRequests must never query reviewer_profile_bindings'
   );
   assert.equal(
-    source.includes('user_id'),
+    listFnSource.includes('user_id'),
     false,
-    'Public server module must never select or leak user_id'
+    'Public listReviewRequests must never reference user_id'
   );
+
+  // 6. Per-user profile_id scoping on createReviewRequest & toggleReviewRequestWatch
+  interface RecordedCall {
+    table: string;
+    op: 'select' | 'insert' | 'delete';
+    payload?: Record<string, unknown>;
+    eqs: Array<[string, unknown]>;
+  }
+
+  function makeStatefulWriteClient(opts: {
+    bindingProfileId: string | null;
+    existingWatcher: boolean;
+    failCountRead?: boolean;
+    watcherCountAfter?: number;
+  }) {
+    const calls: RecordedCall[] = [];
+    return {
+      calls,
+      client: {
+        from(table: string) {
+          const call: RecordedCall = { table, op: 'select', eqs: [] };
+          calls.push(call);
+          const execute = () => {
+            if (table === 'reviewer_profile_bindings') {
+              return Promise.resolve({
+                data: opts.bindingProfileId
+                  ? { profile_id: opts.bindingProfileId }
+                  : null,
+                error: null,
+              });
+            }
+            if (table === 'reviewer_profiles') {
+              return Promise.resolve({
+                data: opts.bindingProfileId
+                  ? {
+                      id: opts.bindingProfileId,
+                      slug: 'minh-khoa',
+                      display_name: 'Minh Khoa N.',
+                      rank_tier: 'gold',
+                      level: 14,
+                      identity_level: 'phone',
+                    }
+                  : null,
+                error: null,
+              });
+            }
+            if (table === 'review_requests' && call.op === 'insert') {
+              return Promise.resolve({
+                data: {
+                  id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                  requester_profile_id: call.payload?.requester_profile_id ?? null,
+                  item_id: null,
+                  requested_title: call.payload?.requested_title ?? 'Untitled',
+                  source_url: call.payload?.source_url ?? null,
+                  category_slug: call.payload?.category_slug ?? null,
+                  question_note: call.payload?.question_note ?? null,
+                  bounty_rate: call.payload?.bounty_rate ?? 0,
+                  watcher_count: 1,
+                  status: 'open',
+                  fulfilled_review_id: null,
+                  created_at: '2026-12-10T02:00:00.000Z',
+                },
+                error: null,
+              });
+            }
+            if (table === 'review_requests' && call.op === 'select') {
+              if (opts.failCountRead) {
+                return Promise.resolve({
+                  data: null,
+                  error: { code: '57014', message: 'statement timeout' },
+                });
+              }
+              return Promise.resolve({
+                data: { watcher_count: opts.watcherCountAfter ?? 5 },
+                error: null,
+              });
+            }
+            if (table === 'review_request_watchers') {
+              if (call.op === 'select') {
+                return Promise.resolve({
+                  data: opts.existingWatcher
+                    ? { request_id: '11111111-2222-3333-4444-555555555555' }
+                    : null,
+                  error: null,
+                });
+              }
+              return Promise.resolve({ data: null, error: null });
+            }
+            return Promise.resolve({ data: null, error: null });
+          };
+
+          const builder: Record<string, unknown> = {
+            select() {
+              return builder;
+            },
+            insert(values: Record<string, unknown>) {
+              call.op = 'insert';
+              call.payload = values;
+              return builder;
+            },
+            delete() {
+              call.op = 'delete';
+              return builder;
+            },
+            eq(col: string, val: unknown) {
+              call.eqs.push([col, val]);
+              return builder;
+            },
+            maybeSingle() {
+              return execute();
+            },
+            single() {
+              return execute();
+            },
+            then(
+              onFulfilled?: (v: unknown) => unknown,
+              onRejected?: (e: unknown) => unknown
+            ) {
+              return execute().then(onFulfilled, onRejected);
+            },
+          };
+          return builder;
+        },
+      },
+    };
+  }
+
+  const userId = '00000000-0000-0000-0000-000000000099';
+  const profileId = '99999999-8888-7777-6666-555555555555';
+  const requestId = '11111111-2222-3333-4444-555555555555';
+
+  // 6a. createReviewRequest sets requester_profile_id and enriches requester
+  {
+    const mock = makeStatefulWriteClient({
+      bindingProfileId: profileId,
+      existingWatcher: false,
+    });
+    const res = await createReviewRequest(
+      { userId, rateClient: mock.client },
+      { requested_title: 'Breville Barista Express', bounty_rate: 50 }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.request.requester_profile_id, profileId);
+      assert.ok(res.request.requester, 'requester should be populated on 201');
+      assert.equal(res.request.requester?.slug, 'minh-khoa');
+    }
+    const insertCall = mock.calls.find(
+      (c) => c.table === 'review_requests' && c.op === 'insert'
+    );
+    assert.equal(insertCall?.payload?.requester_profile_id, profileId);
+  }
+
+  // 6b. Missing reviewer_profile_bindings returns 403 PROFILE_REQUIRED
+  {
+    const mock = makeStatefulWriteClient({
+      bindingProfileId: null,
+      existingWatcher: false,
+    });
+    const res = await createReviewRequest(
+      { userId, rateClient: mock.client },
+      { requested_title: 'Breville Barista Express' }
+    );
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 403);
+      assert.equal(res.code, 'PROFILE_REQUIRED');
+    }
+  }
+
+  // 6c. toggleReviewRequestWatch (watch) inserts with profile_id and preserves watcherCount: null on count read failure
+  {
+    const mock = makeStatefulWriteClient({
+      bindingProfileId: profileId,
+      existingWatcher: false,
+      failCountRead: true,
+    });
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: mock.client },
+      requestId
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, true);
+      assert.equal(
+        res.watcherCount,
+        null,
+        'Failed follow-up count read must return null instead of fabricating 1/0'
+      );
+    }
+    const lookupCall = mock.calls.find(
+      (c) => c.table === 'review_request_watchers' && c.op === 'select'
+    );
+    assert.deepEqual(lookupCall?.eqs, [
+      ['request_id', requestId],
+      ['profile_id', profileId],
+    ]);
+    const insertCall = mock.calls.find(
+      (c) => c.table === 'review_request_watchers' && c.op === 'insert'
+    );
+    assert.deepEqual(insertCall?.payload, {
+      request_id: requestId,
+      profile_id: profileId,
+    });
+  }
+
+  // 6d. toggleReviewRequestWatch (unwatch) scopes delete by both request_id and profile_id
+  {
+    const mock = makeStatefulWriteClient({
+      bindingProfileId: profileId,
+      existingWatcher: true,
+      watcherCountAfter: 46,
+    });
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: mock.client },
+      requestId
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, false);
+      assert.equal(res.watcherCount, 46);
+    }
+    const deleteCall = mock.calls.find(
+      (c) => c.table === 'review_request_watchers' && c.op === 'delete'
+    );
+    assert.deepEqual(deleteCall?.eqs, [
+      ['request_id', requestId],
+      ['profile_id', profileId],
+    ]);
+  }
 
   console.log('✅ review-requests server suite passed');
 }

@@ -115,7 +115,7 @@ export type CreateReviewRequestResult =
   | { readonly ok: true; readonly request: ReviewRequestItem }
   | {
       readonly ok: false;
-      readonly status: 400 | 401 | 503;
+      readonly status: 400 | 401 | 403 | 503;
       readonly code: string;
       readonly error: string;
     };
@@ -125,14 +125,89 @@ export type ToggleReviewRequestWatchResult =
       readonly ok: true;
       readonly requestId: string;
       readonly watching: boolean;
-      readonly watcherCount: number;
+      readonly watcherCount: number | null;
     }
   | {
       readonly ok: false;
-      readonly status: 400 | 401 | 404 | 503;
+      readonly status: 400 | 401 | 403 | 404 | 503;
       readonly code: string;
       readonly error: string;
     };
+
+type ResolveCallerProfileResult =
+  | { readonly ok: true; readonly profileId: string }
+  | {
+      readonly ok: false;
+      readonly status: 403 | 503;
+      readonly code: string;
+      readonly error: string;
+    };
+
+/**
+ * Server-only helper for authenticated write mutations (`createReviewRequest`,
+ * `toggleReviewRequestWatch`). Never called from public GET/SSR reads, and
+ * `user_id` / `reviewer_profile_bindings` are never returned to callers.
+ */
+async function resolveCallerProfileId(
+  client: ReviewRequestsSchemaClient,
+  userId: string
+): Promise<ResolveCallerProfileResult> {
+  if (!userId || !userId.trim()) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PROFILE_REQUIRED',
+      error: 'A reviewer profile is required to perform this action.',
+    };
+  }
+  const bindingRes = await client
+    .from('reviewer_profile_bindings')
+    .select('profile_id')
+    .eq('user_id', userId.trim())
+    .maybeSingle();
+
+  if (bindingRes.error) {
+    if (isMissingReviewRequestsSchemaError(bindingRes.error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'SCHEMA_NOT_READY',
+        error:
+          'Review requests are temporarily unavailable while database migration is rolling out.',
+      };
+    }
+    log.warn('resolveCallerProfileId lookup error', {
+      code: bindingRes.error.code,
+    });
+    return {
+      ok: false,
+      status: 503,
+      code: 'WRITE_UNAVAILABLE',
+      error: 'Unable to verify reviewer profile right now. Please try again.',
+    };
+  }
+
+  const rawProfileId =
+    bindingRes.data &&
+    typeof bindingRes.data === 'object' &&
+    'profile_id' in bindingRes.data
+      ? (bindingRes.data as Record<string, unknown>).profile_id
+      : null;
+
+  const profileId =
+    typeof rawProfileId === 'string' ? rawProfileId.trim() : '';
+
+  if (!profileId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PROFILE_REQUIRED',
+      error: 'A reviewer profile is required to perform this action.',
+    };
+  }
+
+  return { ok: true, profileId };
+}
 
 function asSchemaClient(raw: unknown): ReviewRequestsSchemaClient | null {
   if (
@@ -489,9 +564,16 @@ export async function createReviewRequest(
   }
 
   try {
+    const resolvedProfile = await resolveCallerProfileId(client, caller.userId);
+    if (!resolvedProfile.ok) {
+      return resolvedProfile;
+    }
+    const { profileId } = resolvedProfile;
+
     const insertRes = await client
       .from('review_requests')
       .insert({
+        requester_profile_id: profileId,
         requested_title: validated.data.requested_title,
         source_url: validated.data.source_url,
         item_id: validated.data.item_id,
@@ -523,7 +605,20 @@ export async function createReviewRequest(
       };
     }
 
-    const normalized = normalizeRequestRow(insertRes.data, new Map());
+    const profilesById = new Map<string, PublicReviewerProfileSummary>();
+    const profileRes = await client
+      .from('reviewer_profiles')
+      .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
+      .eq('id', profileId)
+      .maybeSingle();
+    if (!profileRes.error && profileRes.data) {
+      const normalizedProfile = normalizeProfileRow(profileRes.data);
+      if (normalizedProfile) {
+        profilesById.set(normalizedProfile.id, normalizedProfile);
+      }
+    }
+
+    const normalized = normalizeRequestRow(insertRes.data, profilesById);
     if (!normalized) {
       return {
         ok: false,
@@ -580,10 +675,17 @@ export async function toggleReviewRequestWatch(
   const normalizedId = requestId.trim().toLowerCase();
 
   try {
+    const resolvedProfile = await resolveCallerProfileId(client, caller.userId);
+    if (!resolvedProfile.ok) {
+      return resolvedProfile;
+    }
+    const { profileId } = resolvedProfile;
+
     const existingRes = await client
       .from('review_request_watchers')
       .select('request_id')
       .eq('request_id', normalizedId)
+      .eq('profile_id', profileId)
       .maybeSingle();
 
     if (existingRes.error) {
@@ -612,7 +714,8 @@ export async function toggleReviewRequestWatch(
       const delRes = await client
         .from('review_request_watchers')
         .delete()
-        .eq('request_id', normalizedId);
+        .eq('request_id', normalizedId)
+        .eq('profile_id', profileId);
       if (delRes.error) {
         if (isMissingReviewRequestsSchemaError(delRes.error)) {
           return {
@@ -634,6 +737,7 @@ export async function toggleReviewRequestWatch(
     } else {
       const insRes = await client.from('review_request_watchers').insert({
         request_id: normalizedId,
+        profile_id: profileId,
       });
       if (insRes.error) {
         if (isMissingReviewRequestsSchemaError(insRes.error)) {
@@ -667,9 +771,7 @@ export async function toggleReviewRequestWatch(
       typeof countRes.data === 'object' &&
       'watcher_count' in countRes.data
         ? toSafeInt((countRes.data as Record<string, unknown>).watcher_count, 0)
-        : watching
-          ? 1
-          : 0;
+        : null;
 
     return {
       ok: true,
