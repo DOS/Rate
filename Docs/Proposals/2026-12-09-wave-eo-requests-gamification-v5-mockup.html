@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Rate.vn Wave EO - Yêu cầu review, Hồ sơ Reviewer &amp; Gamification RATE</title>
+  <style>
+    :root {
+      --bg-canvas: #0f1113;
+      --bg-surface: #15181c;
+      --bg-elevated: #1c2026;
+      --bg-hover: #232830;
+      --border-subtle: #262b33;
+      --border-strong: #363d49;
+      --fg-primary: #f1f5f9;
+      --fg-secondary: #94a3b8;
+      --fg-muted: #64748b;
+      --brand: #ff2e29;
+      --brand-soft: rgba(255, 46, 41, 0.14);
+      --ink-brand: #ff6b6b;
+      --user-green: #00b67a;
+      --user-text: #34d399;
+      --user-soft: rgba(0, 182, 122, 0.14);
+      --expert-indigo: #6366f1;
+      --expert-text: #a5b4fc;
+      --expert-soft: rgba(99, 102, 241, 0.16);
+      --warn-amber: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.14);
+      --danger-red: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --sky-blue: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --star-empty: #334155;
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+    html[data-theme="light"] {
+      --bg-canvas: #f3f5f8;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f8fafc;
+      --bg-hover: #eef2f7;
+      --border-subtle: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --fg-primary: #0f172a;
+      --fg-secondary: #475569;
+      --fg-muted: #64748b;
+      --brand: #e11d1d;
+      --brand-soft: rgba(225, 29, 29, 0.1);
+      --ink-brand: #b91c1c;
+      --user-green: #009e68;
+      --user-text: #047857;
+      --user-soft: rgba(0, 158, 104, 0.12);
+      --expert-indigo: #4f46e5;
+      --expert-text: #4338ca;
+      --expert-soft: rgba(79, 70, 229, 0.12);
+      --warn-amber: #b45309;
+      --warn-soft: rgba(180, 83, 9, 0.12);
+      --danger-red: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.1);
+      --sky-blue: #0284c7;
+      --sky-soft: rgba(2, 132, 199, 0.1);
+      --star-empty: #cbd5e1;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg-canvas);
+      color: var(--fg-primary);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--ink-brand); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* Sticky Top Preview Bar */
+    .preview-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(15, 17, 19, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 10px 16px;
+    }
+    html[data-theme="light"] .preview-bar { background: rgba(255, 255, 255, 0.94); }
+    .preview-bar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+    .brand-dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: var(--brand);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+    }
+    .screen-tabs, .ctrl-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      padding: 3px;
+      border-radius: 10px;
+    }
+    .tab-btn, .ctrl-btn {
+      border: 0;
+      background: transparent;
+      color: var(--fg-secondary);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab-btn:hover, .ctrl-btn:hover { color: var(--fg-primary); }
+    .tab-btn.is-active { background: var(--brand); color: #fff; }
+    .ctrl-btn.is-active { background: var(--bg-surface); color: var(--fg-primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+
+    /* Shell & Layout */
+    .preview-shell {
+      max-width: 1320px;
+      margin: 18px auto 48px;
+      padding: 0 16px;
+      transition: max-width 0.2s ease;
+    }
+    .preview-shell.is-mobile {
+      max-width: 412px;
+      padding: 0 12px;
+    }
+    .screen-panel { display: none; }
+    .screen-panel.is-active { display: block; }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .layout-2col {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 330px;
+      gap: 18px;
+      align-items: start;
+    }
+    .preview-shell.is-mobile .layout-2col { grid-template-columns: 1fr; }
+    .sidebar {
+      position: sticky;
+      top: 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .preview-shell.is-mobile .sidebar { position: static; }
+    .col-stack {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Buttons, Inputs, Pills */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--fg-primary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--bg-hover); text-decoration: none; }
+    .btn.is-primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .btn.is-primary:hover { filter: brightness(1.06); }
+    .btn.is-good { background: var(--user-soft); border-color: rgba(0, 182, 122, 0.45); color: var(--user-text); }
+    .btn.is-sm { padding: 5px 10px; font-size: 12px; min-height: 30px; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 700;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      color: var(--fg-secondary);
+      white-space: nowrap;
+    }
+    .pill.is-brand { background: var(--brand-soft); border-color: rgba(255, 46, 41, 0.35); color: var(--ink-brand); }
+    .pill.is-good { background: var(--user-soft); border-color: rgba(0, 182, 122, 0.38); color: var(--user-text); }
+    .pill.is-expert { background: var(--expert-soft); border-color: rgba(99, 102, 241, 0.4); color: var(--expert-text); }
+    .pill.is-warn { background: var(--warn-soft); border-color: rgba(245, 158, 11, 0.4); color: var(--warn-amber); }
+    .pill.is-sky { background: var(--sky-soft); border-color: rgba(56, 189, 248, 0.4); color: var(--sky-blue); }
+
+    .input, .textarea, .select {
+      width: 100%;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--fg-primary);
+      border-radius: var(--radius-sm);
+      padding: 8px 11px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .textarea { resize: vertical; min-height: 66px; }
+    .seg-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      padding: 3px;
+      border-radius: 9px;
+    }
+    .seg-tab {
+      border: 0;
+      background: transparent;
+      color: var(--fg-secondary);
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg-tab.is-active { background: var(--bg-surface); color: var(--fg-primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
+
+    /* Boxed 5-Star Ratings (Rate v5 Standard) */
+    .boxed-stars {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      vertical-align: middle;
+    }
+    .star-box {
+      position: relative;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      background: var(--star-empty);
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .boxed-stars.is-sm .star-box { width: 15px; height: 15px; border-radius: 3px; }
+    .star-box-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      background: var(--user-green);
+    }
+    .boxed-stars.is-expert .star-box-fill,
+    .single-star.is-expert .star-box-fill { background: var(--expert-indigo); }
+    .star-box svg { position: relative; z-index: 1; width: 11px; height: 11px; fill: #fff; }
+    .single-star {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 700;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .single-star .ss-cnt { font-weight: 500; color: var(--fg-secondary); }
+
+    /* Sidebar Common */
+    .sb-title {
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--fg-secondary);
+      margin: 0 0 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .sb-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 0;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 13px;
+    }
+    .sb-row:first-of-type { border-top: 0; padding-top: 0; }
+    .sb-row:last-of-type { padding-bottom: 0; }
+
+    /* Progress Bars */
+    .prog-track {
+      height: 8px;
+      border-radius: 99px;
+      background: var(--bg-elevated);
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+    }
+    .prog-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--user-green);
+      transition: width 0.25s ease;
+    }
+    .prog-fill.is-amber { background: var(--warn-amber); }
+    .prog-fill.is-indigo { background: var(--expert-indigo); }
+
+    /* Screen 1: Review Requests */
+    .auto-preview {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--user-soft);
+      border: 1px solid rgba(0, 182, 122, 0.35);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .auto-thumb {
+      width: 48px;
+      height: 48px;
+      border-radius: 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      flex-shrink: 0;
+    }
+    .req-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .req-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .req-card-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .watch-btn.is-watching {
+      background: var(--brand-soft);
+      border-color: var(--brand);
+      color: var(--ink-brand);
+    }
+
+    /* Screen 2: Profile & Expert Claim */
+    .avatar-lg {
+      width: 64px;
+      height: 64px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #f59e0b, #ea580c);
+      color: #fff;
+      font-weight: 900;
+      font-size: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .avatar-lg.is-expert { background: linear-gradient(135deg, #6366f1, #3b82f6); }
+    .stats-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .preview-shell.is-mobile .stats-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stat-tile {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .stat-val { font-size: 20px; font-weight: 800; line-height: 1.2; }
+    .stat-lbl { font-size: 11.5px; color: var(--fg-secondary); margin-top: 2px; }
+
+    .ach-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .preview-shell.is-mobile .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ach-badge {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12.5px;
+    }
+    .ach-badge.is-locked { opacity: 0.45; }
+    .pros-cons-2col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .preview-shell.is-mobile .pros-cons-2col { grid-template-columns: 1fr; }
+    .pros-cons-2col ul { margin: 4px 0 0; padding-left: 16px; font-size: 12.5px; color: var(--fg-secondary); }
+
+    /* Screen 3: Gamification & Ledger */
+    .hud-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .preview-shell.is-mobile .hud-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .quest-item {
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .verify-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .preview-shell.is-mobile .verify-3 { grid-template-columns: 1fr; }
+    .ledger-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .ledger-table th {
+      text-align: left;
+      font-size: 11px;
+      text-transform: uppercase;
+      color: var(--fg-secondary);
+      padding: 8px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .ledger-table td {
+      padding: 9px 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+    }
+    .ledger-table tr:last-child td { border-bottom: 0; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="preview-bar">
+    <div class="preview-bar-inner">
+      <div class="brand-mark">
+        <span class="brand-dot">★</span>
+        <span>Rate.vn Wave EO Mockup</span>
+      </div>
+
+      <div class="screen-tabs" role="tablist" aria-label="Chọn màn hình Wave EO">
+        <button type="button" class="tab-btn is-active" data-screen="requests">🙋 Yêu cầu review</button>
+        <button type="button" class="tab-btn" data-screen="profile">🏅 Hồ sơ Reviewer</button>
+        <button type="button" class="tab-btn" data-screen="rewards">🎮 Nhiệm vụ &amp; RATE</button>
+      </div>
+
+      <div style="display:flex; gap:8px; align-items:center;">
+        <div class="ctrl-group">
+          <button type="button" class="ctrl-btn is-active" data-vp="desktop">🖥 Desktop</button>
+          <button type="button" class="ctrl-btn" data-vp="mobile">📱 Mobile</button>
+        </div>
+        <div class="ctrl-group">
+          <button type="button" class="ctrl-btn is-active" data-theme-btn="dark">🌙 Dark</button>
+          <button type="button" class="ctrl-btn" data-theme-btn="light">☀️ Light</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="preview-shell" id="shell">
+
+    <!-- ==================== SCREEN 1: REVIEW REQUESTS (/requests) ==================== -->
+    <section class="screen-panel is-active" id="screen-requests">
+      <div class="layout-2col">
+        <div class="col-stack">
+          <!-- Interactive Request Composer -->
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+              <h1 style="margin:0; font-size:20px;">Yêu cầu review</h1>
+              <span class="pill is-warn">⚡ 2 Energy</span>
+            </div>
+
+            <div class="seg-tabs" style="margin-bottom:10px;">
+              <button type="button" class="seg-tab is-active" data-req-mode="url">🔗 Dán link</button>
+              <button type="button" class="seg-tab" data-req-mode="existing">🔍 Sản phẩm có sẵn</button>
+            </div>
+
+            <div id="reqUrlMode">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input type="url" id="reqUrlInput" class="input" style="flex:1; min-width:220px;" placeholder="Dán link Shopee, Lazada, Google Maps hoặc web..." />
+                <button type="button" class="btn is-sm" id="fillDemoUrlBtn">✨ Link mẫu</button>
+              </div>
+              <div id="autoItemPreview" class="auto-preview hidden">
+                <div class="auto-thumb">☕</div>
+                <div style="min-width:0; flex:1;">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:2px;">
+                    <span class="pill is-good">✨ Tạo mục mới</span>
+                    <span class="pill">Gia dụng</span>
+                  </div>
+                  <strong id="autoItemTitle" style="font-size:14px;">Máy pha cà phê Breville Barista Express BES870</strong>
+                  <div style="font-size:12px; color:var(--fg-secondary);">shopee.vn</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="reqExistingMode" class="hidden">
+              <input type="search" id="reqExistingInput" class="input" placeholder="Tìm sản phẩm, địa điểm, gian hàng..." value="Sony WH-1000XM6" />
+            </div>
+
+            <div style="margin-top:10px;">
+              <textarea id="reqQuestionInput" class="textarea" style="min-height:54px;" placeholder="Bạn muốn hỏi điều gì?"></textarea>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-top:10px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-size:12px; font-weight:700; color:var(--fg-secondary);">Thưởng:</span>
+                <button type="button" class="btn is-sm is-good" data-bounty="0">0</button>
+                <button type="button" class="btn is-sm" data-bounty="20">+20</button>
+                <button type="button" class="btn is-sm" data-bounty="50">+50</button>
+                <button type="button" class="btn is-sm" data-bounty="100">+100 RATE</button>
+              </div>
+              <button type="button" class="btn is-primary" id="submitReqBtn">Gửi yêu cầu review (-2⚡)</button>
+            </div>
+          </div>
+
+          <!-- Filter Row -->
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div class="seg-tabs">
+              <button type="button" class="seg-tab is-active">🔥 Hóng nhiều</button>
+              <button type="button" class="seg-tab">💰 Có thưởng</button>
+              <button type="button" class="seg-tab">✨ Mới nhất</button>
+              <button type="button" class="seg-tab">✓ Đã có review</button>
+            </div>
+            <span style="font-size:12.5px; color:var(--fg-secondary);">142 yêu cầu</span>
+          </div>
+
+          <!-- Request Feed -->
+          <div id="reqFeed" class="col-stack" style="gap:12px;">
+            <article class="req-card">
+              <div class="req-card-head">
+                <div style="display:flex; gap:12px; min-width:0;">
+                  <div class="auto-thumb">☕</div>
+                  <div style="min-width:0;">
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:4px;">
+                      <span class="pill">Gia dụng</span>
+                      <span class="pill is-sky">Từ link</span>
+                      <span class="pill is-warn">💰 80 RATE</span>
+                    </div>
+                    <strong style="font-size:15px;">Máy pha cà phê Breville Barista Express BES870</strong>
+                    <p style="margin:4px 0 0; font-size:13px; color:var(--fg-secondary);">
+                      Dùng trên 1 năm có hay hỏng gioăng hoặc lỗi bơm không?
+                    </p>
+                    <div style="font-size:12px; color:var(--fg-muted); margin-top:4px;">@hoang.nam · 3g trước</div>
+                  </div>
+                </div>
+              </div>
+              <div class="req-card-foot">
+                <button type="button" class="btn is-sm watch-btn" data-watch-count="47">🔥 +1 (47)</button>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button type="button" class="btn is-sm">+ Thưởng</button>
+                  <button type="button" class="btn is-primary is-sm">✍️ Viết review · +80 RATE</button>
+                </div>
+              </div>
+            </article>
+
+            <article class="req-card">
+              <div class="req-card-head">
+                <div style="display:flex; gap:12px; min-width:0;">
+                  <div class="auto-thumb">🦷</div>
+                  <div style="min-width:0;">
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:4px;">
+                      <span class="pill">Nha khoa</span>
+                      <span class="pill is-warn">💰 50 RATE</span>
+                    </div>
+                    <strong style="font-size:15px;">Nha khoa Kim - Nguyễn Đình Chiểu Q.3</strong>
+                    <p style="margin:4px 0 0; font-size:13px; color:var(--fg-secondary);">
+                      Niềng mắc cài sứ ở đây có phát sinh chi phí ngoài hợp đồng không?
+                    </p>
+                    <div style="font-size:12px; color:var(--fg-muted); margin-top:4px;">@linh.chi · 8g trước</div>
+                  </div>
+                </div>
+              </div>
+              <div class="req-card-foot">
+                <button type="button" class="btn is-sm watch-btn" data-watch-count="31">🔥 +1 (31)</button>
+                <button type="button" class="btn is-primary is-sm">✍️ Viết review · +50 RATE</button>
+              </div>
+            </article>
+
+            <article class="req-card">
+              <div class="req-card-head">
+                <div style="display:flex; gap:12px; min-width:0;">
+                  <div class="auto-thumb">🎧</div>
+                  <div style="min-width:0;">
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:4px;">
+                      <span class="pill">Tai nghe</span>
+                      <span class="pill is-warn">💰 30 RATE</span>
+                    </div>
+                    <strong style="font-size:15px;">Sony WH-1000XM6</strong>
+                    <p style="margin:4px 0 0; font-size:13px; color:var(--fg-secondary);">
+                      Đeo 4 tiếng có bí tai không, micro họp Zoom quán cà phê ổn chứ?
+                    </p>
+                    <div style="font-size:12px; color:var(--fg-muted); margin-top:4px;">@tuan.anh · 1 ngày trước</div>
+                  </div>
+                </div>
+              </div>
+              <div class="req-card-foot">
+                <button type="button" class="btn is-sm watch-btn" data-watch-count="64">🔥 +1 (64)</button>
+                <button type="button" class="btn is-primary is-sm">✍️ Viết review · +30 RATE</button>
+              </div>
+            </article>
+
+            <article class="req-card" style="border-color:rgba(0,182,122,0.35);">
+              <div class="req-card-head">
+                <div style="display:flex; gap:12px; min-width:0;">
+                  <div class="auto-thumb">💳</div>
+                  <div style="min-width:0;">
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:4px;">
+                      <span class="pill">Thẻ tín dụng</span>
+                      <span class="pill is-good">✓ 2 review mới</span>
+                    </div>
+                    <strong style="font-size:15px;">Thẻ tín dụng VIB Family Link</strong>
+                    <p style="margin:4px 0 0; font-size:13px; color:var(--fg-secondary);">
+                      Hoàn tiền thực tế bao nhiêu %, phí thường niên năm 2 có dễ miễn không?
+                    </p>
+                    <div style="font-size:12px; color:var(--fg-muted); margin-top:4px;">Giải đáp: @minh.khoa · 29 lượt hóng</div>
+                  </div>
+                </div>
+              </div>
+              <div class="req-card-foot">
+                <span data-single-star="4.6" data-count="2" data-tone="user"></span>
+                <button type="button" class="btn is-good is-sm">Xem 2 review -></button>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- Sticky Right Sidebar -->
+        <aside class="sidebar">
+          <div class="card">
+            <h2 class="sb-title"><span>Tài khoản</span><span class="pill is-warn">🥇 Vàng · Lv.14</span></h2>
+            <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:5px;">
+              <span>⚡ Energy</span>
+              <strong class="tabular" id="reqHudEnergy">14 / 20 ⚡</strong>
+            </div>
+            <div class="prog-track" style="margin-bottom:12px;"><div class="prog-fill is-amber" id="reqHudEnergyBar" style="width:70%;"></div></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Số dư</span><strong class="tabular" id="reqHudBalance" style="color:var(--user-text);">320 RATE</strong></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Trust XP</span><strong class="tabular">4.280 XP</strong></div>
+            <button type="button" class="btn is-sm" style="width:100%; margin-top:10px;" data-jump-screen="rewards">Nhiệm vụ &amp; Quỹ thưởng -></button>
+          </div>
+
+          <div class="card">
+            <h2 class="sb-title"><span>Top giải đáp tuần</span></h2>
+            <div class="sb-row">
+              <div><strong>Minh Khoa N.</strong><div style="font-size:11.5px; color:var(--fg-secondary);">🥇 Vàng · 6 bài</div></div>
+              <span class="pill is-good">+420 XP</span>
+            </div>
+            <div class="sb-row">
+              <div><strong>Thảo Vy T.</strong><div style="font-size:11.5px; color:var(--fg-secondary);">💎 Kim cương · 5 bài</div></div>
+              <span class="pill is-good">+380 XP</span>
+            </div>
+            <div class="sb-row">
+              <div><strong>Quốc Bảo L.</strong><div style="font-size:11.5px; color:var(--fg-secondary);">🥈 Bạc · 4 bài</div></div>
+              <span class="pill is-good">+290 XP</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 2: REVIEWER & EXPERT PROFILE (/reviewers/[slug]) ==================== -->
+    <section class="screen-panel" id="screen-profile">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+        <div class="seg-tabs">
+          <button type="button" class="seg-tab is-active" data-prof-mode="member">👤 Thành viên</button>
+          <button type="button" class="seg-tab" data-prof-mode="expert">🎓 Chuyên gia (RTINGS.com)</button>
+        </div>
+      </div>
+
+      <!-- MODE A: RATE MEMBER PROFILE -->
+      <div id="profMemberView" class="layout-2col">
+        <div class="col-stack">
+          <div class="card">
+            <div style="display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap;">
+              <div class="avatar-lg">MK</div>
+              <div style="min-width:0; flex:1;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <span class="pill is-warn">🥇 Vàng · Lv.14</span>
+                  <span class="pill is-good">✓ SĐT</span>
+                  <span class="pill">VNeID (sắp có)</span>
+                </div>
+                <h1 style="margin:6px 0 4px; font-size:21px;">Minh Khoa N.</h1>
+                <p style="margin:0 0 10px; font-size:13px; color:var(--fg-secondary);">
+                  Đồ công nghệ, cà phê &amp; dịch vụ tại TP.HCM.
+                </p>
+                <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px;">
+                  <strong>Lv.15 Bạch kim</strong>
+                  <span class="tabular" style="color:var(--user-text); font-weight:700;">4.280 / 5.000 XP</span>
+                </div>
+                <div class="prog-track"><div class="prog-fill" style="width:85.6%;"></div></div>
+              </div>
+            </div>
+
+            <div class="stats-4" style="margin-top:14px;">
+              <div class="stat-tile"><div class="stat-val tabular">38</div><div class="stat-lbl">Đánh giá thật</div></div>
+              <div class="stat-tile"><div class="stat-val tabular" style="color:var(--user-text);">29</div><div class="stat-lbl">Đơn xác thực</div></div>
+              <div class="stat-tile"><div class="stat-val tabular">412</div><div class="stat-lbl">Hữu ích</div></div>
+              <div class="stat-tile"><div class="stat-val tabular" style="color:var(--sky-blue);">146</div><div class="stat-lbl">Giá Extension</div></div>
+            </div>
+          </div>
+
+          <!-- Achievements -->
+          <div class="card">
+            <h2 style="margin:0 0 10px; font-size:16px;">Huy hiệu (5/6)</h2>
+            <div class="ach-grid">
+              <div class="ach-badge"><span>★</span><div><strong>Review đầu tiên</strong><div style="font-size:11px; color:var(--user-text);">+50 XP</div></div></div>
+              <div class="ach-badge"><span>🛡️</span><div><strong>Người mua thật</strong><div style="font-size:11px; color:var(--user-text);">+100 XP</div></div></div>
+              <div class="ach-badge"><span>🐛</span><div><strong>Săn spam</strong><div style="font-size:11px; color:var(--user-text);">+150 XP</div></div></div>
+              <div class="ach-badge"><span>🧩</span><div><strong>Extension</strong><div style="font-size:11px; color:var(--user-text);">+120 XP</div></div></div>
+              <div class="ach-badge"><span>🏆</span><div><strong>Top cây viết</strong><div style="font-size:11px; color:var(--user-text);">+300 XP</div></div></div>
+              <div class="ach-badge is-locked"><span>💎</span><div><strong>Kim cương</strong><div style="font-size:11px; color:var(--fg-muted);">Lv.25+</div></div></div>
+            </div>
+          </div>
+
+          <!-- Member Reviews with Super Upvote -->
+          <div class="card">
+            <h2 style="margin:0 0 12px; font-size:16px;">Đánh giá gần đây</h2>
+            <article style="padding-bottom:14px; border-bottom:1px solid var(--border-subtle); margin-bottom:14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <strong>Apple iPhone 18 Pro Max</strong>
+                  <span class="pill is-good">✓ Đã mua (Shopee)</span>
+                  <span class="pill is-warn">3,0x</span>
+                </div>
+                <span data-boxed-stars="5" data-tone="user" data-size="sm"></span>
+              </div>
+              <p style="margin:0 0 6px; font-size:13px; color:var(--fg-secondary);">
+                Dùng 2 tháng: màn ngoài nắng đọc rõ, pin 1,5 ngày, mua rẻ hơn giá trung bình 500K.
+              </p>
+              <div class="pros-cons-2col">
+                <div><strong style="font-size:12px; color:var(--user-text);">Ưu điểm</strong><ul><li>Màn chống lóa tốt</li><li>Quay video chống rung mượt</li></ul></div>
+                <div><strong style="font-size:12px; color:var(--danger-red);">Nhược điểm</strong><ul><li>Cầm 1 tay hơi nặng</li></ul></div>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn is-sm" id="helpfulVoteBtn" data-votes="24">👍 Hữu ích (24) · -1⚡</button>
+                  <button type="button" class="btn is-sm is-good" id="superUpvoteBtn" data-supers="3" title="95% về tác giả (4,75 RATE), 5% phí sàn">⭐ Super Upvote (3) · 5 RATE</button>
+                </div>
+                <span style="font-size:11.5px; color:var(--user-text);" id="superVoteHint"></span>
+              </div>
+            </article>
+
+            <article>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <strong>Di Động Việt Official</strong>
+                  <span class="pill is-good">✓ Hóa đơn VAT</span>
+                  <span class="pill is-warn">3,0x</span>
+                </div>
+                <span data-boxed-stars="5" data-tone="user" data-size="sm"></span>
+              </div>
+              <p style="margin:0; font-size:13px; color:var(--fg-secondary);">
+                Thu cũ đổi mới minh bạch, xuất hóa đơn điện tử ngay tại quầy.
+              </p>
+            </article>
+          </div>
+        </div>
+
+        <!-- Member Sidebar -->
+        <aside class="sidebar">
+          <div class="card">
+            <h2 class="sb-title"><span>Trọng số</span><span class="pill is-good">3,0x</span></h2>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Crawl ngoài</span><strong class="tabular">1,0x</strong></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Rate thường</span><strong class="tabular">1,5x</strong></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Đã xác thực</span><strong class="tabular" style="color:var(--user-text);">3,0x</strong></div>
+          </div>
+
+          <div class="card">
+            <h2 class="sb-title"><span>Nguồn Trust XP</span></h2>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Review xác thực</span><strong class="tabular">2.050 XP</strong></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Giá Extension</span><strong class="tabular">1.030 XP</strong></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Hữu ích</span><strong class="tabular">770 XP</strong></div>
+            <div class="sb-row"><span style="color:var(--fg-secondary);">Báo spam</span><strong class="tabular">430 XP</strong></div>
+          </div>
+        </aside>
+      </div>
+
+      <!-- MODE B: EXPERT PROFILE (CLAIM EXPERT DEMO) -->
+      <div id="profExpertView" class="layout-2col hidden">
+        <div class="col-stack">
+          <div class="card">
+            <div style="display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap;">
+              <div class="avatar-lg is-expert">RT</div>
+              <div style="min-width:0; flex:1;">
+                <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                    <span class="pill is-expert">🎓 Lab Độc Lập</span>
+                    <span class="pill" id="expertClaimBadge">Chưa nhận quyền</span>
+                  </div>
+                  <button type="button" class="btn is-sm" id="toggleExpertClaimBtn">🔄 Xem trạng thái Đã xác minh</button>
+                </div>
+                <h1 style="margin:6px 0 4px; font-size:21px;">RTINGS.com</h1>
+                <p style="margin:0; font-size:13px; color:var(--fg-secondary);">
+                  Phòng Lab đo kiểm Điện thoại, TV, Màn hình, Laptop &amp; Tai nghe.
+                </p>
+              </div>
+            </div>
+            <div class="stats-4" style="margin-top:14px;">
+              <div class="stat-tile"><div class="stat-val tabular" style="color:var(--expert-text);">142</div><div class="stat-lbl">Bài trích dẫn</div></div>
+              <div class="stat-tile"><div class="stat-val tabular">1,20x</div><div class="stat-lbl">Hệ số Lab</div></div>
+              <div class="stat-tile"><div class="stat-val tabular">6</div><div class="stat-lbl">Ngành hàng</div></div>
+              <div class="stat-tile"><div class="stat-val tabular">rtings.com</div><div class="stat-lbl">Tên miền</div></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 style="margin:0 0 12px; font-size:16px;">Đánh giá gần đây</h2>
+            <div class="sb-row">
+              <div><strong>Apple iPhone 18 Pro Max</strong><div style="font-size:12px; color:var(--fg-secondary);">rtings.com ↗</div></div>
+              <span data-single-star="4.4" data-tone="expert"></span>
+            </div>
+            <div class="sb-row">
+              <div><strong>Samsung Galaxy S26 Ultra</strong><div style="font-size:12px; color:var(--fg-secondary);">rtings.com ↗</div></div>
+              <span data-single-star="4.5" data-tone="expert"></span>
+            </div>
+            <div class="sb-row">
+              <div><strong>MacBook Pro 14 M5 Pro</strong><div style="font-size:12px; color:var(--fg-secondary);">rtings.com ↗</div></div>
+              <span data-single-star="4.7" data-tone="expert"></span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="sidebar">
+          <div class="card" id="expertClaimCardUnclaimed" style="border-color:rgba(99,102,241,0.45);">
+            <h2 class="sb-title"><span>Đại diện RTINGS.com?</span><span class="pill is-expert">Claim</span></h2>
+            <div style="font-size:12.5px; color:var(--fg-secondary); display:flex; flex-direction:column; gap:5px; margin-bottom:12px;">
+              <div>✓ Xác minh qua <code>@rtings.com</code> hoặc DNS</div>
+              <div>✓ Gộp 142 bài cũ về tài khoản chính chủ</div>
+              <div>✓ Đăng review Chuyên gia trực tiếp</div>
+            </div>
+            <button type="button" class="btn is-primary" style="width:100%;">🎓 Nhận quyền Chuyên gia -></button>
+          </div>
+
+          <div class="card hidden" id="expertClaimCardClaimed" style="border-color:rgba(0,182,122,0.45);">
+            <h2 class="sb-title"><span>Chuyên gia xác minh</span><span class="pill is-good">✓ Chính chủ</span></h2>
+            <p style="margin:0 0 10px; font-size:12.5px; color:var(--fg-secondary);">
+              Đã xác minh tên miền <code>rtings.com</code> · Đồng bộ 142 bài đo.
+            </p>
+            <button type="button" class="btn is-sm" style="width:100%;">✍️ Đăng review Chuyên gia</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 3: GAMIFICATION, QUESTS & RATE LEDGER (/rewards) ==================== -->
+    <section class="screen-panel" id="screen-rewards">
+      <!-- 4-Card Top HUD -->
+      <div class="hud-4">
+        <div class="card">
+          <div style="font-size:11.5px; color:var(--fg-secondary); font-weight:700; text-transform:uppercase;">Hạng</div>
+          <div style="font-size:20px; font-weight:800; margin:4px 0;">🥇 Vàng · Lv.14</div>
+          <div class="tabular" id="rwXpText" style="font-size:12.5px; color:var(--user-text); font-weight:700;">4.280 / 5.000 XP</div>
+        </div>
+        <div class="card">
+          <div style="font-size:11.5px; color:var(--fg-secondary); font-weight:700; text-transform:uppercase;">Energy</div>
+          <div class="tabular" style="font-size:20px; font-weight:800; margin:4px 0; color:var(--warn-amber);">14 / 20 ⚡</div>
+          <div style="font-size:12px; color:var(--fg-secondary);">Hồi 00:00</div>
+        </div>
+        <div class="card">
+          <div style="font-size:11.5px; color:var(--fg-secondary); font-weight:700; text-transform:uppercase;">Số dư RATE</div>
+          <div class="tabular" style="font-size:20px; font-weight:800; margin:4px 0; color:var(--user-text);">340 RATE</div>
+          <div style="font-size:12px; color:var(--fg-secondary);">320 sẵn · 20 cọc</div>
+        </div>
+        <div class="card">
+          <div style="font-size:11.5px; color:var(--fg-secondary); font-weight:700; text-transform:uppercase;">Quỹ tuần #49</div>
+          <div class="tabular" style="font-size:20px; font-weight:800; margin:4px 0;">50.000 RATE</div>
+          <div style="font-size:12px; color:var(--fg-secondary);">Trần cứng · Chia CN</div>
+        </div>
+      </div>
+
+      <div class="layout-2col">
+        <div class="col-stack">
+          <!-- Quests -->
+          <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+              <h2 style="margin:0; font-size:16px;">Nhiệm vụ</h2>
+              <span class="pill is-sky">🧩 Extension đang bật</span>
+            </div>
+
+            <div class="col-stack" style="gap:10px;">
+              <div class="quest-item">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <span class="pill is-good">Tuần</span>
+                    <strong>Viết 1 review xác thực</strong>
+                    <span class="tabular" style="font-size:12px; color:var(--user-text);">1/1</span>
+                  </div>
+                  <button type="button" class="btn is-primary is-sm" id="claimQuestBtn">🎁 +120 XP</button>
+                </div>
+                <div class="prog-track"><div class="prog-fill" style="width:100%;"></div></div>
+              </div>
+
+              <div class="quest-item">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <span class="pill is-sky">Extension</span>
+                    <strong>Đóng góp 10 giá tự động</strong>
+                    <span class="tabular" style="font-size:12px; color:var(--fg-secondary);">7 / 10</span>
+                  </div>
+                  <span class="pill">+80 XP</span>
+                </div>
+                <div class="prog-track"><div class="prog-fill is-indigo" style="width:70%;"></div></div>
+              </div>
+
+              <div class="quest-item">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <span class="pill">Ngày</span>
+                    <strong>Vote 5 đánh giá hữu ích</strong>
+                    <span class="tabular" style="font-size:12px; color:var(--fg-secondary);">3/5</span>
+                  </div>
+                  <span class="pill">+25 XP</span>
+                </div>
+                <div class="prog-track"><div class="prog-fill is-amber" style="width:60%;"></div></div>
+              </div>
+
+              <div class="quest-item">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <span class="pill is-warn">Cột mốc</span>
+                    <strong>Trả lời 1 yêu cầu review</strong>
+                    <span class="tabular" style="font-size:12px; color:var(--fg-secondary);">0/1</span>
+                  </div>
+                  <span class="pill">+150 XP</span>
+                </div>
+                <div class="prog-track"><div class="prog-fill" style="width:0%;"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3 Verified Purchase Methods -->
+          <div class="card">
+            <h2 style="margin:0 0 10px; font-size:16px;">Xác thực mua hàng (2,5x - 3,0x)</h2>
+            <div class="verify-3">
+              <div class="stat-tile">
+                <strong>🧩 Rate Extension</strong>
+                <p style="margin:4px 0 0; font-size:12px; color:var(--fg-secondary);">1 chạm trên Shopee, Lazada, TikTok.</p>
+              </div>
+              <div class="stat-tile">
+                <strong>🧾 Chụp hóa đơn</strong>
+                <p style="margin:4px 0 0; font-size:12px; color:var(--fg-secondary);">AI duyệt, tự che thông tin nhạy cảm.</p>
+              </div>
+              <div class="stat-tile">
+                <strong>✉️ Forward email</strong>
+                <p style="margin:4px 0 0; font-size:12px; color:var(--fg-secondary);">Gửi email đơn về verify@rate.vn.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Append-Only RATE Ledger -->
+          <div class="card">
+            <h2 style="margin:0 0 10px; font-size:16px;">Lịch sử điểm RATE</h2>
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Hoạt động</th>
+                  <th>Loại</th>
+                  <th style="text-align:right;">Biến động</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style="color:var(--fg-muted); white-space:nowrap;">Hôm nay, 09:15</td>
+                  <td>Super Upvote từ @lan.anh</td>
+                  <td><span class="pill is-good">Super Upvote</span></td>
+                  <td class="tabular" style="text-align:right; color:var(--user-text); font-weight:700; white-space:nowrap;">+4,75</td>
+                </tr>
+                <tr>
+                  <td style="color:var(--fg-muted); white-space:nowrap;">Hôm qua</td>
+                  <td>Quỹ thưởng tuần #48</td>
+                  <td><span class="pill is-sky">Quỹ tuần</span></td>
+                  <td class="tabular" style="text-align:right; color:var(--user-text); font-weight:700; white-space:nowrap;">+45,00</td>
+                </tr>
+                <tr>
+                  <td style="color:var(--fg-muted); white-space:nowrap;">2 ngày trước</td>
+                  <td>Treo thưởng Breville BES870</td>
+                  <td><span class="pill is-warn">Bounty</span></td>
+                  <td class="tabular" style="text-align:right; color:var(--danger-red); font-weight:700; white-space:nowrap;">-20,00</td>
+                </tr>
+                <tr>
+                  <td style="color:var(--fg-muted); white-space:nowrap;">4 ngày trước</td>
+                  <td>Thưởng báo cáo spam</td>
+                  <td><span class="pill is-good">Săn spam</span></td>
+                  <td class="tabular" style="text-align:right; color:var(--user-text); font-weight:700; white-space:nowrap;">+7,00</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Rewards Sticky Sidebar -->
+        <aside class="sidebar">
+          <div class="card">
+            <h2 class="sb-title"><span>Chi tiêu RATE</span></h2>
+            <div class="sb-row"><span>🔍 AI kiểm tra link</span><strong class="tabular">10 RATE</strong></div>
+            <div class="sb-row"><span>🔔 Canh giá 30 ngày</span><strong class="tabular">50 RATE</strong></div>
+            <div class="sb-row"><span>📊 Xuất CSV / PDF</span><strong class="tabular">15 RATE</strong></div>
+            <div class="sb-row"><span>⭐ Super Upvote</span><strong class="tabular">5 RATE</strong></div>
+            <div class="sb-row"><span>🤖 Credit DOS AI</span><strong class="tabular">100 RATE</strong></div>
+          </div>
+
+          <div class="card">
+            <h2 class="sb-title"><span>Hạng &amp; Quyền lợi</span></h2>
+            <div class="sb-row"><span>🥉 Đồng</span><span style="font-size:12px; color:var(--fg-secondary);">10⚡ · 1,0x / 2,5x</span></div>
+            <div class="sb-row"><span>🥈 Bạc</span><span style="font-size:12px; color:var(--fg-secondary);">15⚡ · 1,5x / 2,5x</span></div>
+            <div class="sb-row"><strong style="color:var(--warn-amber);">🥇 Vàng</strong><strong style="font-size:12px; color:var(--user-text);">20⚡ · 1,5x / 3,0x</strong></div>
+            <div class="sb-row"><span>💠 Bạch kim</span><span style="font-size:12px; color:var(--fg-secondary);">25⚡ · 1,5x / 3,0x</span></div>
+            <div class="sb-row"><span>💎 Kim cương</span><span style="font-size:12px; color:var(--fg-secondary);">30⚡ · 1,5x / 3,0x</span></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const STAR_PATH = 'M12 2.2l2.9 6.1 6.7.9-4.9 4.7 1.2 6.6L12 17.3 6.1 20.5l1.2-6.6-4.9-4.7 6.7-.9L12 2.2z';
+
+      function makeStarBox(fillPct) {
+        const box = document.createElement('span');
+        box.className = 'star-box';
+        if (fillPct > 0) {
+          const fill = document.createElement('span');
+          fill.className = 'star-box-fill';
+          fill.style.width = fillPct + '%';
+          box.appendChild(fill);
+        }
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', STAR_PATH);
+        svg.appendChild(path);
+        box.appendChild(svg);
+        return box;
+      }
+
+      document.querySelectorAll('[data-boxed-stars]').forEach((el) => {
+        const val = parseFloat(el.getAttribute('data-boxed-stars') || '0');
+        const tone = el.getAttribute('data-tone') === 'expert' ? ' is-expert' : '';
+        const size = el.getAttribute('data-size') === 'sm' ? ' is-sm' : '';
+        el.className = 'boxed-stars' + tone + size;
+        el.textContent = '';
+        for (let i = 0; i < 5; i++) {
+          const pct = Math.round(Math.max(0, Math.min(1, val - i)) * 100);
+          el.appendChild(makeStarBox(pct));
+        }
+      });
+
+      document.querySelectorAll('[data-single-star]').forEach((el) => {
+        const val = parseFloat(el.getAttribute('data-single-star') || '0');
+        const cnt = el.getAttribute('data-count');
+        const tone = el.getAttribute('data-tone') === 'expert' ? ' is-expert' : '';
+        const pct = Math.round(Math.max(0, Math.min(1, val / 5)) * 100);
+        el.className = 'single-star' + tone;
+        el.textContent = '';
+        el.appendChild(makeStarBox(pct));
+        const num = document.createElement('span');
+        num.textContent = val.toFixed(1).replace('.', ',');
+        el.appendChild(num);
+        if (cnt) {
+          const c = document.createElement('span');
+          c.className = 'ss-cnt';
+          c.textContent = '(' + cnt + ')';
+          el.appendChild(c);
+        }
+      });
+
+      function switchScreen(target) {
+        document.querySelectorAll('[data-screen]').forEach((b) => {
+          b.classList.toggle('is-active', b.getAttribute('data-screen') === target);
+        });
+        document.querySelectorAll('.screen-panel').forEach((p) => {
+          p.classList.toggle('is-active', p.id === 'screen-' + target);
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      document.querySelectorAll('[data-screen]').forEach((btn) => {
+        btn.addEventListener('click', () => switchScreen(btn.getAttribute('data-screen')));
+      });
+      document.querySelectorAll('[data-jump-screen]').forEach((btn) => {
+        btn.addEventListener('click', () => switchScreen(btn.getAttribute('data-jump-screen')));
+      });
+
+      const shell = document.getElementById('shell');
+      document.querySelectorAll('[data-vp]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const vp = btn.getAttribute('data-vp');
+          document.querySelectorAll('[data-vp]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          shell.classList.toggle('is-mobile', vp === 'mobile');
+        });
+      });
+
+      document.querySelectorAll('[data-theme-btn]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const theme = btn.getAttribute('data-theme-btn');
+          document.querySelectorAll('[data-theme-btn]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          document.documentElement.setAttribute('data-theme', theme);
+        });
+      });
+
+      // Screen 1: Request Composer interactions
+      let reqMode = 'url';
+      let selectedBounty = 0;
+      let energyLeft = 14;
+      let rateBalance = 320;
+      const reqUrlInput = document.getElementById('reqUrlInput');
+      const autoPreview = document.getElementById('autoItemPreview');
+      const autoItemTitle = document.getElementById('autoItemTitle');
+      const fillDemoBtn = document.getElementById('fillDemoUrlBtn');
+      const submitReqBtn = document.getElementById('submitReqBtn');
+      const reqFeed = document.getElementById('reqFeed');
+
+      document.querySelectorAll('[data-req-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          reqMode = btn.getAttribute('data-req-mode') || 'url';
+          document.querySelectorAll('[data-req-mode]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          document.getElementById('reqUrlMode').classList.toggle('hidden', reqMode !== 'url');
+          document.getElementById('reqExistingMode').classList.toggle('hidden', reqMode !== 'existing');
+        });
+      });
+
+      function updateAutoPreview() {
+        const val = (reqUrlInput.value || '').trim();
+        if (val.length > 8) {
+          autoPreview.classList.remove('hidden');
+          autoItemTitle.textContent = val.includes('breville')
+            ? 'Máy pha cà phê Breville Barista Express BES870'
+            : 'Sản phẩm tự trích xuất từ đường dẫn (' + val.slice(0, 42) + ')';
+        } else {
+          autoPreview.classList.add('hidden');
+        }
+      }
+      if (reqUrlInput) reqUrlInput.addEventListener('input', updateAutoPreview);
+      if (fillDemoBtn) {
+        fillDemoBtn.addEventListener('click', () => {
+          reqUrlInput.value = 'https://shopee.vn/may-pha-ca-phe-breville-barista-express-bes870';
+          updateAutoPreview();
+        });
+      }
+
+      document.querySelectorAll('[data-bounty]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          selectedBounty = Number(btn.getAttribute('data-bounty')) || 0;
+          document.querySelectorAll('[data-bounty]').forEach((b) => b.classList.toggle('is-good', b === btn));
+        });
+      });
+
+      function wireWatchButton(btn) {
+        btn.addEventListener('click', () => {
+          const watching = btn.classList.toggle('is-watching');
+          const base = Number(btn.getAttribute('data-watch-count')) || 1;
+          const count = watching ? base + 1 : base;
+          btn.textContent = (watching ? '✓ Đang hóng (' : '🔥 +1 (') + count + ')';
+        });
+      }
+      document.querySelectorAll('.watch-btn').forEach(wireWatchButton);
+
+      if (submitReqBtn && reqFeed) {
+        submitReqBtn.addEventListener('click', () => {
+          const title = reqMode === 'url'
+            ? (autoItemTitle.textContent || 'Sản phẩm mới từ link')
+            : (document.getElementById('reqExistingInput').value.trim() || 'Sản phẩm đang hỏi');
+          const note = document.getElementById('reqQuestionInput').value.trim()
+            || 'Anh chị nào đã mua và sử dụng thực tế cho mình xin đánh giá ưu nhược điểm nhé!';
+
+          energyLeft = Math.max(0, energyLeft - 2);
+          rateBalance = Math.max(0, rateBalance - selectedBounty);
+          document.getElementById('reqHudEnergy').textContent = energyLeft + ' / 20 ⚡';
+          document.getElementById('reqHudEnergyBar').style.width = Math.round((energyLeft / 20) * 100) + '%';
+          document.getElementById('reqHudBalance').textContent = rateBalance + ' RATE';
+
+          const card = document.createElement('article');
+          card.className = 'req-card';
+          card.style.borderColor = 'rgba(255,46,41,0.45)';
+
+          const head = document.createElement('div');
+          head.className = 'req-card-head';
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex; gap:12px; min-width:0;';
+          const thumb = document.createElement('div');
+          thumb.className = 'auto-thumb';
+          thumb.textContent = '✨';
+          const body = document.createElement('div');
+          body.style.minWidth = '0';
+
+          const pills = document.createElement('div');
+          pills.style.cssText = 'display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:4px;';
+          const pNew = document.createElement('span');
+          pNew.className = 'pill is-brand';
+          pNew.textContent = 'Vừa tạo';
+          pills.appendChild(pNew);
+          if (selectedBounty > 0) {
+            const pBounty = document.createElement('span');
+            pBounty.className = 'pill is-warn';
+            pBounty.textContent = '💰 Thưởng ' + selectedBounty + ' RATE';
+            pills.appendChild(pBounty);
+          }
+
+          const strong = document.createElement('strong');
+          strong.style.fontSize = '15.5px';
+          strong.textContent = title;
+          const p = document.createElement('p');
+          p.style.cssText = 'margin:4px 0 0; font-size:13px; color:var(--fg-secondary);';
+          p.textContent = '"' + note + '"';
+          const meta = document.createElement('div');
+          meta.style.cssText = 'font-size:12px; color:var(--fg-muted); margin-top:4px;';
+          meta.textContent = 'Hỏi bởi Bạn (🥇 Vàng) · Vừa xong';
+
+          body.appendChild(pills);
+          body.appendChild(strong);
+          body.appendChild(p);
+          body.appendChild(meta);
+          row.appendChild(thumb);
+          row.appendChild(body);
+          head.appendChild(row);
+
+          const foot = document.createElement('div');
+          foot.className = 'req-card-foot';
+          const wBtn = document.createElement('button');
+          wBtn.type = 'button';
+          wBtn.className = 'btn is-sm watch-btn is-watching';
+          wBtn.setAttribute('data-watch-count', '1');
+          wBtn.textContent = '✓ Đang hóng (1)';
+          wireWatchButton(wBtn);
+          const cta = document.createElement('button');
+          cta.type = 'button';
+          cta.className = 'btn is-primary is-sm';
+          cta.textContent = '✍️ Viết review (+150 XP)';
+          foot.appendChild(wBtn);
+          foot.appendChild(cta);
+
+          card.appendChild(head);
+          card.appendChild(foot);
+          reqFeed.insertBefore(card, reqFeed.firstChild);
+          document.getElementById('reqQuestionInput').value = '';
+        });
+      }
+
+      // Screen 2: Profile mode switcher + Super Upvote + Expert Claim toggle
+      document.querySelectorAll('[data-prof-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-prof-mode');
+          document.querySelectorAll('[data-prof-mode]').forEach((b) => b.classList.toggle('is-active', b === btn));
+          document.getElementById('profMemberView').classList.toggle('hidden', mode !== 'member');
+          document.getElementById('profExpertView').classList.toggle('hidden', mode !== 'expert');
+        });
+      });
+
+      const helpfulBtn = document.getElementById('helpfulVoteBtn');
+      if (helpfulBtn) {
+        helpfulBtn.addEventListener('click', () => {
+          const active = helpfulBtn.classList.toggle('is-good');
+          const base = Number(helpfulBtn.getAttribute('data-votes')) || 24;
+          helpfulBtn.textContent = '👍 Hữu ích (' + (active ? base + 1 : base) + ') · -1⚡';
+        });
+      }
+
+      const superBtn = document.getElementById('superUpvoteBtn');
+      if (superBtn) {
+        let superCount = 3;
+        superBtn.addEventListener('click', () => {
+          superCount += 1;
+          superBtn.textContent = '⭐ Super Upvote (' + superCount + ')';
+          document.getElementById('superVoteHint').textContent = '✓ +4,75 RATE cho tác giả';
+        });
+      }
+
+      const toggleExpertBtn = document.getElementById('toggleExpertClaimBtn');
+      let expertClaimed = false;
+      if (toggleExpertBtn) {
+        toggleExpertBtn.addEventListener('click', () => {
+          expertClaimed = !expertClaimed;
+          const badge = document.getElementById('expertClaimBadge');
+          badge.textContent = expertClaimed ? '✓ Chính chủ' : 'Chưa nhận quyền';
+          badge.className = expertClaimed ? 'pill is-good' : 'pill';
+          document.getElementById('expertClaimCardUnclaimed').classList.toggle('hidden', expertClaimed);
+          document.getElementById('expertClaimCardClaimed').classList.toggle('hidden', !expertClaimed);
+          toggleExpertBtn.textContent = expertClaimed ? '🔄 Xem Chưa nhận quyền' : '🔄 Xem Đã xác minh';
+        });
+      }
+
+      // Screen 3: Quest Claim demo
+      const claimQuestBtn = document.getElementById('claimQuestBtn');
+      if (claimQuestBtn) {
+        claimQuestBtn.addEventListener('click', () => {
+          claimQuestBtn.disabled = true;
+          claimQuestBtn.textContent = '✓ +120 XP';
+          document.getElementById('rwXpText').textContent = '4.400 / 5.000 XP';
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

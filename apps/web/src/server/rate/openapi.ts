@@ -4042,6 +4042,224 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/requests': {
+        get: {
+          operationId: 'listReviewRequests',
+          summary: 'List community review requests',
+          description:
+            'Returns public community review requests enriched with public reviewer profile metadata (`slug`, `display_name`, `rank_tier`, `level`, `identity_level`). Fails open cleanly when migration tables are not yet deployed.',
+          tags: ['Community Reviews & Voting'],
+          parameters: [
+            {
+              name: 'sort',
+              in: 'query',
+              description: 'Sort order for review requests.',
+              schema: {
+                type: 'string',
+                enum: ['hot', 'bounty', 'newest', 'answered'],
+                default: 'hot',
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              description: 'Maximum number of requests to return (1-50).',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 50,
+                default: 24,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'List of community review requests.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      sort: {
+                        type: 'string',
+                        enum: ['hot', 'bounty', 'newest', 'answered'],
+                      },
+                      schema_ready: { type: 'boolean' },
+                      total_open_count: { type: 'integer', minimum: 0 },
+                      requests: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            id: { type: 'string', format: 'uuid' },
+                            requester_profile_id: {
+                              type: ['string', 'null'],
+                              format: 'uuid',
+                            },
+                            item_id: {
+                              type: ['string', 'null'],
+                              format: 'uuid',
+                            },
+                            requested_title: { type: 'string' },
+                            source_url: { type: ['string', 'null'] },
+                            source_hostname: { type: ['string', 'null'] },
+                            category_slug: { type: ['string', 'null'] },
+                            question_note: { type: ['string', 'null'] },
+                            bounty_rate: { type: 'integer', minimum: 0 },
+                            watcher_count: { type: 'integer', minimum: 0 },
+                            status: {
+                              type: 'string',
+                              enum: ['open', 'fulfilled', 'closed'],
+                            },
+                            fulfilled_review_id: {
+                              type: ['string', 'null'],
+                              format: 'uuid',
+                            },
+                            created_at: {
+                              type: 'string',
+                              format: 'date-time',
+                            },
+                          },
+                        },
+                      },
+                      top_respondents: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            id: { type: 'string', format: 'uuid' },
+                            slug: { type: 'string' },
+                            display_name: { type: 'string' },
+                            rank_tier: { type: 'string' },
+                            level: { type: 'integer', minimum: 1 },
+                            identity_level: { type: 'string' },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        post: {
+          operationId: 'createReviewRequest',
+          summary: 'Submit a new community review request',
+          description:
+            'Authenticated endpoint to submit a review request for an external http(s) URL or an existing item, with optional question note and RATE bounty.',
+          tags: ['Community Reviews & Voting'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    requested_title: { type: 'string', maxLength: 200 },
+                    source_url: { type: 'string', format: 'uri' },
+                    item_id: { type: 'string', format: 'uuid' },
+                    category_slug: { type: 'string', maxLength: 64 },
+                    question_note: { type: 'string', maxLength: 1000 },
+                    bounty_rate: {
+                      type: 'integer',
+                      minimum: 0,
+                      maximum: 1000,
+                      default: 0,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'Created review request.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      request: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          requested_title: { type: 'string' },
+                          source_url: { type: ['string', 'null'] },
+                          source_hostname: { type: ['string', 'null'] },
+                          category_slug: { type: ['string', 'null'] },
+                          question_note: { type: ['string', 'null'] },
+                          bounty_rate: { type: 'integer', minimum: 0 },
+                          watcher_count: { type: 'integer', minimum: 0 },
+                          status: {
+                            type: 'string',
+                            enum: ['open', 'fulfilled', 'closed'],
+                          },
+                          created_at: { type: 'string', format: 'date-time' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid review request payload.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Reviewer profile required.'),
+            '413': errorResponse('Request payload too large.'),
+            '503': errorResponse(
+              'Review requests temporarily unavailable during rollout.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/requests/{id}/watch': {
+        post: {
+          operationId: 'toggleReviewRequestWatch',
+          summary: 'Toggle +1 watch on a review request',
+          description:
+            'Authenticated endpoint to toggle the caller watch status on a specific review request UUID.',
+          tags: ['Community Reviews & Voting'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Review request UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Updated watch state.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      request_id: { type: 'string', format: 'uuid' },
+                      watching: { type: 'boolean' },
+                      watcher_count: {
+                        type: ['integer', 'null'],
+                        minimum: 0,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid review request ID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Reviewer profile required.'),
+            '503': errorResponse(
+              'Review request watching temporarily unavailable during rollout.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/openapi': {
         get: {
           operationId: 'getOpenApiSpecification',
