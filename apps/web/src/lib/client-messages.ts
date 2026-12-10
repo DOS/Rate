@@ -91,6 +91,7 @@ export const CLIENT_MESSAGE_SCOPES = {
   watchlist: ['watchlist'],
   developers: ['developers'],
   auth: ['authPortal'],
+  reviewers: ['reviewers'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type ClientMessageScope = keyof typeof CLIENT_MESSAGE_SCOPES;
