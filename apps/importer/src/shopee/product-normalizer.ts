@@ -595,6 +595,42 @@ function ownProductPart(title: string): string {
   return at > 0 ? body.slice(0, at) : body;
 }
 
+/** A gift or bundle marker, also without diacritics, as a whole word (DOS/Rate#3574). */
+const GIFT_SIZE_MARKER = String.raw`(?:t[aặ]ng|k[eè]m|qu[aà]|free|combo\s+k[eè]m|\+\s*ph[uụ]\s*ki[eệ]n)`;
+/** A gifted storage item: a memory card, USB stick, drive, or cloud or data allowance. */
+const GIFT_STORAGE_ITEM = String.raw`(?:th[eẻ]\s*nh[oớ]|th[eẻ]\s*(?:sd|tf)|micro\s*sd|sd\s*card|tf\s*card|memory\s*card|usb|[oổ]\s*c[uứ]ng|hdd|ssd|flash(?:\s*drive)?|google\s*(?:one|drive)|icloud|onedrive|dropbox|cloud|data)`;
+const GIFT_STORAGE_SIZE = String.raw`\d+(?:[.,]\d+)?\s*(?:TB|GB|G|T)(?![\p{L}\d])`;
+/** "Tặng thẻ nhớ 64G", "kèm USB 32GB", "Quà tặng ổ cứng 1TB": the item, then its size. */
+const GIFT_ITEM_THEN_SIZE_RE = new RegExp(
+  String.raw`(?<![\p{L}\d])${GIFT_SIZE_MARKER}(?:\s+[\p{L}-]+){0,3}?\s+${GIFT_STORAGE_ITEM}(?![\p{L}\d])(?:\s+[\p{L}-]+){0,2}?\s*${GIFT_STORAGE_SIZE}`,
+  'giu'
+);
+/** "Tặng 100GB Google One", "kèm 64G thẻ nhớ": the size, then the item. */
+const GIFT_SIZE_THEN_ITEM_RE = new RegExp(
+  String.raw`(?<![\p{L}\d])${GIFT_SIZE_MARKER}(?:\s+[\p{L}-]+){0,2}?\s*${GIFT_STORAGE_SIZE}\s*${GIFT_STORAGE_ITEM}(?![\p{L}\d])`,
+  'giu'
+);
+
+/**
+ * The title as the storage scan reads it: the size of a gifted or bundled storage item is not the
+ * product's own ("Xiaomi Redmi Note 14 Tặng thẻ nhớ 64G", "iPhone 15 Pro Max 256GB kèm USB 32G",
+ * "tặng 100GB Google One"). Only the gift clause is blanked, so a size the title states elsewhere,
+ * also after a gift ("Xiaomi 15T tặng ốp lưng 256GB"), still counts. Length is kept (blanks, not
+ * cuts) so token positions stay valid (DOS/Rate#3574).
+ */
+function withoutGiftSizes(title: string): string {
+  const blank = (whole: string): string => ' '.repeat(whole.length);
+  return title.replace(GIFT_ITEM_THEN_SIZE_RE, blank).replace(GIFT_SIZE_THEN_ITEM_RE, blank);
+}
+
+/** Categories with a storage axis where a bare `512G` / `1T` names the size (DOS/Rate#3495, #3574). */
+const BARE_SIZE_MODEL_CATEGORIES: ReadonlySet<string> = new Set([
+  'smartphones',
+  'tablets',
+  'laptops',
+]);
+const BARE_SIZE_MODEL_STOP_RE = /^(?:(?:8|12|16|24|32|48|64|128|256|512)G|[12]T)(?![\p{L}\d])/iu;
+
 const PROMO_SIM_BRACKET_RE = /\[[^[\]]{0,160}\]|\([^()]{0,160}\)|【[^】]{0,160}】/gu;
 const PROMO_BRACKET_CONTENT_RE =
   /(?<![\p{L}\d])(?:sim|e-?sim|tặng|tang|kèm|kem|ưu\s*đãi|uu\s*dai|quà|qua\s*tang|khuyến\s*mãi|khuyen\s*mai|km|data|gói\s*cước|goi\s*cuoc|voucher)(?![\p{L}\d])/iu;
@@ -9871,7 +9907,11 @@ export class ProductNormalizer {
         const stop =
           /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+\/\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm(?![\p{L}\d])|5G|4G|LTE|GPS|RAM|ROM|OLED|WiFi|Chính|Quốc|Bản|Mới|Fullbox|Likenew|Like|Cũ|99%|98%|VN\/A|VNA|LL\/A|\(|\[|-)/iu.exec(
             tok
-          );
+          ) ??
+          // A bare `512G` or `1T` right after the model name is the storage, not part of the
+          // slug ("Xiaomi 15 512G"); only on a storage axis: "12T" in a savings term and "24g" of
+          // a lipstick are not sizes (DOS/Rate#3574).
+          (BARE_SIZE_MODEL_CATEGORIES.has(categorySlug) ? BARE_SIZE_MODEL_STOP_RE.exec(tok) : null);
         // As the model's first word, a stop word only counts whole: "Garmin GPSMAP 67"
         // is the GPSMAP, not a "GPS" option (DOS/Rate#1429).
         const startsWithStopWord =
@@ -9979,14 +10019,19 @@ export class ProductNormalizer {
     // VRAM, and `10GPU`, `5G`, `10G`, `15T` and `8T` (a model name) are no storage (DOS/Rate#3495).
     const BARE_G_SIZES = new Set([8, 12, 16, 24, 32, 48, 64, 128, 256, 512]);
     const BARE_T_SIZES = new Set([1, 2]);
-    const explicitSizeTokens = [...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(
+    // The storage and RAM scan reads the product's own part: a gifted or bundled item's size
+    // ("Tặng thẻ nhớ 64G", "kèm USB 32G") is not the product's (DOS/Rate#3574).
+    const sizeTitle = withoutGiftSizes(title);
+    const explicitSizeTokens = [...sizeTitle.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(
       m => ({
         value: parseFloat(m[1].replace(',', '.')) * (m[2].toUpperCase() === 'TB' ? 1024 : 1),
         index: m.index ?? 0,
         raw: m[0],
       })
     );
-    const bareCandidates = [...title.matchAll(/(?<![\p{L}\d.,])(\d{1,4})([GT])(?![\p{L}\d])/giu)]
+    const bareCandidates = [
+      ...sizeTitle.matchAll(/(?<![\p{L}\d.,])(\d{1,4})([GT])(?![\p{L}\d])/giu),
+    ]
       .filter(m =>
         (m[2]!.toUpperCase() === 'T' ? BARE_T_SIZES : BARE_G_SIZES).has(parseInt(m[1]!, 10))
       )
@@ -10009,9 +10054,9 @@ export class ProductNormalizer {
           if (bareSizeTokens.includes(c)) continue;
           const linked = placed.some(p =>
             c.index >= p.index + p.raw.length
-              ? BARE_SIZE_JOIN.test(title.slice(p.index + p.raw.length, c.index))
+              ? BARE_SIZE_JOIN.test(sizeTitle.slice(p.index + p.raw.length, c.index))
               : p.index >= c.index + c.raw.length &&
-                BARE_SIZE_JOIN.test(title.slice(c.index + c.raw.length, p.index))
+                BARE_SIZE_JOIN.test(sizeTitle.slice(c.index + c.raw.length, p.index))
           );
           if (linked) {
             bareSizeTokens.push(c);
@@ -10025,7 +10070,7 @@ export class ProductNormalizer {
       .filter(t => Number.isFinite(t.value) && t.value > 0)
       .sort((a, b) => a.index - b.index);
 
-    const ramPhrases = [...title.matchAll(/bộ\s*nhớ\s*RAM|dung\s*lượng\s*RAM|RAM\b/gi)].map(
+    const ramPhrases = [...sizeTitle.matchAll(/bộ\s*nhớ\s*RAM|dung\s*lượng\s*RAM|RAM\b/gi)].map(
       m => m.index ?? 0
     );
     const claimable = sizeTokens.map(t => ({ ...t, claimed: false }));
@@ -10035,7 +10080,7 @@ export class ProductNormalizer {
           t =>
             !t.claimed &&
             t.index + t.raw.length <= p &&
-            /^\s*$/.test(title.slice(t.index + t.raw.length, p))
+            /^\s*$/.test(sizeTitle.slice(t.index + t.raw.length, p))
         )
         .sort((a, b) => b.index - a.index)[0];
       const after = [...claimable]
@@ -10051,10 +10096,10 @@ export class ProductNormalizer {
     // `\s*(?:X\s*)?` rather than `\s*X?\s*` (here and in the ROM patterns
     // below): the same strings, without the two adjacent \s* that made long
     // whitespace runs quadratic (CodeQL polynomial regex, DOS/Rate#537).
-    const romExplicit = title.match(
+    const romExplicit = sizeTitle.match(
       /(?:ROM|bộ nhớ trong)\s*(?:[:-]\s*)?(\d+(?:[.,]\d+)?)\s*(TB|GB)/i
     );
-    const romLoose = title.match(
+    const romLoose = sizeTitle.match(
       /dung lượng\s*(?:[:-]\s*)?(\d+(?:[.,]\d+)?)\s*(TB|GB)(?!\s*(?:RAM|bộ\s*nhớ\s*RAM|dung\s*lượng\s*RAM))/i
     );
 
@@ -10068,14 +10113,14 @@ export class ProductNormalizer {
     // before another storage ("128GB/256GB" lists two) or a workstation RAM ("RAM
     // 128GB/32GB") (DOS/Rate#1467).
     const slashPairs = [
-      ...title.matchAll(
+      ...sizeTitle.matchAll(
         /(?=(\b(\d{1,2}|\d{3,4}(?=\s*GB\s*\/\s*(?:[1-9]|[12]\d)\s*GB\b))\s*(GB\s*)?\/\s*(\d+(?:[.,]\d+)?)\s*(TB|GB)\b))/gi
       ),
     ].filter(
       m =>
         m[2]!.length < 3 ||
         !/\bRAM(?:\s*[:\-–]?\s*(?:LP)?DDR\w*(?:\s+\d+\s*MHz)?)?\s*[:\-–]?\s*$/i.test(
-          title.slice(0, m.index)
+          sizeTitle.slice(0, m.index)
         )
     );
     const lastSlashPair =
@@ -10087,17 +10132,17 @@ export class ProductNormalizer {
           // 32GB/…").
           (Boolean(m[3]) &&
             !/\bRAM(?:\s*[:\-–]?\s*(?:LP)?DDR\w*(?:\s+\d+\s*MHz)?)?\s*[:\-–]?\s*$/i.test(
-              title.slice(0, m.index)
+              sizeTitle.slice(0, m.index)
             ) &&
             parseInt(m[2]!, 10) >= 32 &&
             parseInt(m[2]!, 10) > parseFloat(m[4]!.replace(',', '.')))
       ) ??
-      slashPairs.find(m => !/^\s*\/\s*\d/.test(title.slice(m.index + m[1]!.length))) ??
+      slashPairs.find(m => !/^\s*\/\s*\d/.test(sizeTitle.slice(m.index + m[1]!.length))) ??
       slashPairs[0];
     // "16/2GB RAM": the RAM word names the second number, so the first is the storage.
     const ramAfterSlashPair =
       lastSlashPair !== undefined &&
-      /^\s*RAM\b/i.test(title.slice(lastSlashPair.index + lastSlashPair[1]!.length));
+      /^\s*RAM\b/i.test(sizeTitle.slice(lastSlashPair.index + lastSlashPair[1]!.length));
     const slashRamRom = lastSlashPair
       ? ([lastSlashPair[1]!, lastSlashPair[2]!, lastSlashPair[4]!, lastSlashPair[5]!] as const)
       : null;
@@ -10125,7 +10170,7 @@ export class ProductNormalizer {
       }
     } else if (ramPhrases.length === 0 && claimable.filter(t => !t.claimed).length === 2) {
       const [first, second] = claimable.filter(t => !t.claimed);
-      const between = title.slice(first.index + first.raw.length, second.index);
+      const between = sizeTitle.slice(first.index + first.raw.length, second.index);
       // The RAM and the storage may join by `+` or `|`, with the disk word before the storage
       // ("24GB | SSD 512GB"). A RAM above 32GB is the first when a TB storage follows it
       // ("36GB 2TB", "128GB 2TB"): a TB is never a RAM (DOS/Rate#3495).
