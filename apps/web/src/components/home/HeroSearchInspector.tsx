@@ -528,7 +528,8 @@ export function resolveHeroMerchantTrustBadge(
 export function sanitizeHeroInspectorRating(
   userRatingWeighted: unknown,
   averageRating: unknown,
-  totalReviews?: unknown
+  totalReviews?: unknown,
+  authenticReviews?: unknown
 ): number {
   const w = parseSafeDecimalNumber(userRatingWeighted);
   if (w !== null && w > 0) {
@@ -543,6 +544,12 @@ export function sanitizeHeroInspectorRating(
   const avg = resolveMarketplaceAverageRating5({
     average_rating: parsedAvg,
     total_reviews: Math.floor(parsedReviews),
+    ...(authenticReviews !== undefined && authenticReviews !== null
+      ? {
+          authentic_review_count:
+            parseSafeDecimalNumber(authenticReviews) ?? undefined,
+        }
+      : {}),
   });
   return Number.isFinite(avg) && avg > 0 ? normalizeZero(Math.min(5, avg)) : 0;
 }
@@ -851,6 +858,9 @@ export function sanitizeHeroProductSuggestions(
     const totalReviews = sanitizeHeroInspectorCount(
       readSafeOwnProp(entry, 'total_reviews')
     );
+    const authenticReviews = parseSafeDecimalNumber(
+      readSafeOwnProp(entry, 'authentic_review_count')
+    );
     out.push({
       ...clean,
       id: id || slug,
@@ -901,6 +911,9 @@ export function sanitizeHeroProductSuggestions(
           ? normalizeZero(Math.min(5, averageRating))
           : null,
       total_reviews: totalReviews,
+      ...(authenticReviews !== null
+        ? { authentic_review_count: authenticReviews }
+        : {}),
     } as unknown as HeroProductSuggestion);
   });
   return out;
@@ -2156,7 +2169,8 @@ export default function HeroSearchInspector({
                       const rating = sanitizeHeroInspectorRating(
                         item.rating_score || item.user_rating_weighted,
                         item.average_rating,
-                        item.total_reviews
+                        item.total_reviews,
+                        item.authentic_review_count
                       );
 
                       const itemDisplayName = resolveHeroProductDisplayName(

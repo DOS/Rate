@@ -190,6 +190,9 @@ describe('HeroSearchInspector numeric and display guards', () => {
     assert.equal(sanitizeHeroInspectorRating(9.2, 0), 5);
     assert.equal(Object.is(sanitizeHeroInspectorRating(-0, -0, 0), 0), true);
     assert.equal(sanitizeHeroInspectorRating(Symbol('r'), 4.5, 10), 4.5);
+    // The marketplace average with 0 authentic reviews is unrated (#3518).
+    assert.equal(sanitizeHeroInspectorRating(0, 5, 34, 0), 0);
+    assert.equal(sanitizeHeroInspectorRating(0, 5, 34, 2), 5);
     assert.equal(sanitizeHeroInspectorRating('0x4', '0x4', 10), 0);
     assert.equal(sanitizeHeroInspectorRating(0, 4.6, 0), 0);
     assert.equal(

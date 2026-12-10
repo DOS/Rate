@@ -2,9 +2,11 @@ import {
   getCategoryRouteHref,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
+  resolveStoredRatingScore,
 } from './rate-domain-core';
 import { sanitizeCurrencyPriceValue } from './locale-format';
 import { catalogRowSlug, type ItemCatalogRow } from './item-directory';
@@ -681,6 +683,7 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
   const rawUserRatingWeighted = ownEntry(rawItem, 'user_rating_weighted');
   const rawAverageRating = ownEntry(rawItem, 'average_rating');
   const rawTotalReviews = ownEntry(rawItem, 'total_reviews');
+  const rawAuthenticReviews = ownEntry(rawItem, 'authentic_review_count');
 
   return {
     slug: typeof rawSlug === 'string' ? rawSlug : '',
@@ -704,6 +707,9 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
     // The marketplace average counts only with reviews behind it (DOS/Rate#2872).
     ...(rawTotalReviews !== undefined
       ? { total_reviews: rawTotalReviews }
+      : {}),
+    ...(rawAuthenticReviews !== undefined
+      ? { authentic_review_count: rawAuthenticReviews }
       : {}),
   } as unknown as MasterProduct;
 }
@@ -981,14 +987,39 @@ export function scoreMasterProductForLeaderboard(
       ? rawThumbnail
       : '';
 
+  const rawAuthentic = toSafeNonNegativeNumber(
+    ownEntry(safeItem, 'authentic_review_count')
+  );
+  const rawTotal = toSafePositiveNumber(ownEntry(safeItem, 'total_reviews'));
+  const safeTotal =
+    rawTotal > 0
+      ? Math.min(Math.floor(rawTotal), MAX_LEADERBOARD_COUNT_CEILING)
+      : 0;
+  const authenticReviewCount =
+    Number.isFinite(rawAuthentic) && rawAuthentic >= 0
+      ? Math.min(Math.floor(rawAuthentic), MAX_LEADERBOARD_COUNT_CEILING)
+      : safeTotal;
   // The rating every page shows (D3): the stored Bayesian score, kept
   // unrounded so a page rounds once, else the weighted user rating, then the
   // marketplace average, each read as the pages read them (DOS/Rate#1545).
+  // Without a stored score, a weighted user rating or a review that passed
+  // the filter, the only value left is the marketplace's own unfiltered
+  // average (5.00 on a 34-rating listing whose every review was filtered
+  // out). It is not a Rate rating, so the row is unrated and shows no stars
+  // (DOS/Rate#3518).
   const rawUserScore5 = resolveCompareEffectiveUserRating(snapshot);
+  const hasRateRating =
+    authenticReviewCount > 0 ||
+    resolveStoredRatingScore(snapshot) > 0 ||
+    normalizeCompareFiveStarRating(
+      ownEntry(safeItem, 'user_rating_weighted') as
+        number | string | null | undefined
+    ) > 0;
   const userScore5 =
     typeof rawUserScore5 === 'number' &&
     Number.isFinite(rawUserScore5) &&
-    rawUserScore5 > 0
+    rawUserScore5 > 0 &&
+    hasRateRating
       ? normalizeZero(rawUserScore5)
       : 0;
 
@@ -1076,18 +1107,6 @@ export function scoreMasterProductForLeaderboard(
     activeScore5 = resolvedCategoryScore ?? resolvedLegacyScore ?? 0;
   }
 
-  const rawAuthentic = toSafeNonNegativeNumber(
-    ownEntry(safeItem, 'authentic_review_count')
-  );
-  const rawTotal = toSafePositiveNumber(ownEntry(safeItem, 'total_reviews'));
-  const safeTotal =
-    rawTotal > 0
-      ? Math.min(Math.floor(rawTotal), MAX_LEADERBOARD_COUNT_CEILING)
-      : 0;
-  const authenticReviewCount =
-    Number.isFinite(rawAuthentic) && rawAuthentic >= 0
-      ? Math.min(Math.floor(rawAuthentic), MAX_LEADERBOARD_COUNT_CEILING)
-      : safeTotal;
   // Only reviews Rate.vn stored and the analyser excluded. total_reviews is
   // the marketplaces' own rating count, so total minus authentic is not a
   // number of blocked reviews (DOS/Rate#1139).
