@@ -90,7 +90,10 @@ test('#3554 fetch: a redirect to an internal host is not followed; a public redi
   assert.equal(page?.url, 'https://www.acb.vn/home');
   assert.equal(page?.html, '<html>ok</html>');
   assert.equal(await fetchPage('https://evil.vn/', opts), null);
-  assert.ok(!seen.includes('https://internal.vn/admin'));
+  assert.deepEqual(
+    seen.filter(u => new URL(u).hostname === 'internal.vn'),
+    []
+  );
 });
 
 test('#3554 fetch: redirect loops stop, a non-html page is no page, the body is capped', async () => {

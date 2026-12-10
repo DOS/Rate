@@ -180,15 +180,25 @@ function codePoint(n: number): string {
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
 }
 
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+};
+
+/** One pass, so "&amp;lt;" becomes "&lt;" and no further (no double unescaping). */
 function decodeEntities(value: string): string {
   return value
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h: string) => codePoint(parseInt(h, 16)))
-    .replace(/&#(\d{1,7});/g, (_m, d: string) => codePoint(parseInt(d, 10)))
+    .replace(
+      /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,5}));/gi,
+      (whole, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+        if (hex !== undefined) return codePoint(parseInt(hex, 16));
+        if (dec !== undefined) return codePoint(parseInt(dec, 10));
+        return NAMED_ENTITIES[(name ?? '').toLowerCase()] ?? whole;
+      }
+    )
     .trim();
 }
 

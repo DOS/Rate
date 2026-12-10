@@ -484,3 +484,12 @@ test('#3554 pick: a picture whose redirect ends on plain http is refused', async
   assert.equal(got.logo, null);
   assert.equal(got.rejected[0]?.reason, 'insecure');
 });
+
+test('#3554 candidates: an escaped ampersand is decoded once, not twice', () => {
+  const c = extractLogoCandidates(
+    '<link rel="icon" sizes="180x180" href="/i.png?a=1&amp;lt;b">',
+    'https://a.vn/',
+    []
+  );
+  assert.equal(c[0]?.url, 'https://a.vn/i.png?a=1&lt;b');
+});

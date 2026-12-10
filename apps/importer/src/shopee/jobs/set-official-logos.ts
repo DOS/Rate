@@ -482,6 +482,13 @@ export function chainSiteFromBranches(
   return `https://${best[0]}/`;
 }
 
+/** The picture a row already shows: its thumbnail, else its first image. */
+function pictureOf(row: { images: readonly string[]; thumbnail: string | null }): string | null {
+  const t = (row.thumbnail ?? '').trim();
+  if (t) return t;
+  return row.images.map(i => (i ?? '').trim()).find(Boolean) ?? null;
+}
+
 function hasImage(row: { images: readonly string[]; thumbnail: string | null }): boolean {
   return (row.thumbnail ?? '').trim() !== '' || row.images.some(i => (i ?? '').trim() !== '');
 }
@@ -542,7 +549,7 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
     const tokens = brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '');
     const site = stored ?? chainSiteFromBranches(branchWebsites.get(org.id) ?? [], tokens);
     const siteSource: OrgReport['siteSource'] = stored ? 'source_url' : 'branch-websites';
-    if (hasImage(org) && org.thumbnail?.startsWith('https://')) {
+    if (pictureOf(org)?.startsWith('https://')) {
       return { modelKey: org.model_key, name: org.name, site, outcome: 'has-image', rejected: [] };
     }
     if (!site)
@@ -572,7 +579,10 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
   const logoOfOrg = (org: LogoMasterRow): { url: string; picked: PickedLogo | null } | null => {
     const r = reportOf.get(org.model_key);
     if (r?.outcome === 'logo' && r.logo) return { url: r.logo.url, picked: r.logo };
-    if (r?.outcome === 'has-image' && org.thumbnail) return { url: org.thumbnail, picked: null };
+    if (r?.outcome === 'has-image') {
+      const own = pictureOf(org);
+      if (own) return { url: own, picked: null };
+    }
     return null;
   };
 
