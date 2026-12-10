@@ -43,11 +43,12 @@
 }
 
 .trigger:hover {
-  background-color: var(--rate-brand-bg);
+  background-color: var(--rate-bg-elevated);
   color: var(--rate-ink-primary);
 }
 
 .trigger:focus-visible {
+  background-color: var(--rate-bg-surface);
   outline: 2px solid var(--rate-focus-ring);
   outline-offset: -2px !important;
 }

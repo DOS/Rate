@@ -183,6 +183,16 @@ function main() {
 
   assert.match(
     dialogSheetCode,
+    /\.dialog\s*\{[^}]*overflow:\s*hidden;/,
+    'dialog-sheet.module.css must set overflow: hidden on .dialog to avoid double scrollbars'
+  );
+  assert.match(
+    dialogSheetCode,
+    /\.sheet\s*\{[^}]*overflow:\s*hidden;/,
+    'dialog-sheet.module.css must set overflow: hidden on .sheet to avoid double scrollbars'
+  );
+  assert.match(
+    dialogSheetCode,
     /:modal\s*\{[^}]*overscroll-behavior:\s*contain;/,
     'dialog-sheet.module.css must set overscroll-behavior: contain on :modal'
   );
