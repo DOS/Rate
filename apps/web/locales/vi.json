@@ -2029,6 +2029,7 @@
     "offersReviewRiskLabel": "Rủi ro đánh giá",
     "offersReviewRiskNoData": "chưa đủ dữ liệu",
     "offersBaitWarningTag": "Cảnh báo giá mồi",
+    "offersReportBaitBtn": "Báo giá ảo",
     "offersDiscontinuedBadge": "Ngừng bán",
     "offersTrustBadge": "Độ tin cậy: {score}%",
     "offersTrustBadgeNoData": "Độ tin cậy: chưa có dữ liệu",

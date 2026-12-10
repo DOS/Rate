@@ -1,7 +1,6 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   hasReviewRiskEvidence,
@@ -10,14 +9,6 @@ import {
 } from '@/lib/merchant-risk-tone';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
-
-const LazyBaitPriceReportDialog = dynamic(
-  () =>
-    import('@/components/merchants/BaitPriceReportModal').then(
-      (mod) => mod.BaitPriceReportDialog
-    ),
-  { ssr: false }
-);
 import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -543,7 +534,6 @@ export default function ProductOffersExplorer({
 }: ProductOffersExplorerProps) {
   const t = useTranslations('productDetail');
   const tVerdict = useTranslations('priceVerdict');
-  const tBait = useTranslations('baitReport');
   const locale = useLocale();
   const [selectedPlatform, setSelectedPlatform] = useState<string>('all');
   const [officialOnly, setOfficialOnly] = useState(false);
@@ -553,13 +543,6 @@ export default function ProductOffersExplorer({
   const [highTrustOnly, setHighTrustOnly] = useState(initialHighTrustOnly);
   const [sortBy, setSortBy] = useState<OfferSortKey>('price_asc');
   const [copiedOffersMd, setCopiedOffersMd] = useState(false);
-  const [activeBaitOffer, setActiveBaitOffer] = useState<{
-    merchantId: string;
-    merchantName: string;
-    productId: string;
-    productTitle: string;
-    listedPriceVnd: number;
-  } | null>(null);
 
   const safeOffers = useMemo(
     () => (Array.isArray(offers) ? offers : []),
@@ -1331,22 +1314,13 @@ export default function ProductOffersExplorer({
                             </Badge>
                           )}
                           {offer.merchant.id && (
-                            <button
-                              type="button"
+                            <Link
+                              href={`/merchants/${encodeURIComponent(offer.merchant.id)}?report_bait=1&product=${encodeURIComponent(offer.id)}&price=${Math.round(offer.price_current)}#mer-reviews`}
                               data-testid="offer-report-bait-btn"
-                              onClick={() =>
-                                setActiveBaitOffer({
-                                  merchantId: offer.merchant.id,
-                                  merchantName: offer.merchant.name,
-                                  productId: offer.id,
-                                  productTitle: offer.title,
-                                  listedPriceVnd: offer.price_current,
-                                })
-                              }
-                              className="inline-flex cursor-pointer items-center gap-[4px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-transparent px-[8px] py-[4px] text-[11px] font-medium text-fg-secondary transition-colors hover:border-status-warn-fg/50 hover:text-status-warn-fg"
+                              className="inline-flex items-center gap-[4px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-transparent px-[8px] py-[4px] text-[11px] font-medium text-fg-secondary no-underline transition-colors hover:border-status-warn-fg/50 hover:text-status-warn-fg"
                             >
-                              {tBait('baitReportCompactButton')}
-                            </button>
+                              {t('offersReportBaitBtn')}
+                            </Link>
                           )}
                         </div>
                         <div className="text-fg-secondary">
@@ -1458,16 +1432,6 @@ export default function ProductOffersExplorer({
             </tbody>
           </table>
         </div>
-      )}
-      {activeBaitOffer && (
-        <LazyBaitPriceReportDialog
-          merchantId={activeBaitOffer.merchantId}
-          merchantName={activeBaitOffer.merchantName}
-          productId={activeBaitOffer.productId}
-          productTitle={activeBaitOffer.productTitle}
-          listedPriceVnd={activeBaitOffer.listedPriceVnd}
-          onClose={() => setActiveBaitOffer(null)}
-        />
       )}
     </div>
   );
