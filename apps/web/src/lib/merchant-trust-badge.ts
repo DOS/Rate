@@ -32,13 +32,18 @@ type MerchantTrustBadgeReason =
   | 'trust_score_below_threshold'
   | 'no_active_offers'
   | 'missing_fake_discount_audit'
-  | 'active_fake_discounts_detected';
+  | 'active_fake_discounts_detected'
+  | 'bait_price_pattern_detected';
 
 export interface MerchantTrustBadgeInput {
   dosafe_risk_score?: number | string | null;
   dosafe_risk_known?: boolean;
   review_risk_score?: number | string | null;
-  review_risk_breakdown?: { total_reviews?: unknown } | null;
+  review_risk_breakdown?: {
+    total_reviews?: unknown;
+    reason_codes?: unknown;
+  } | null;
+  bait_price_signal?: { readonly hasAnyBaitWarning?: boolean } | null;
   risk_score?: number | string | null;
   trust_score?: number | string | null;
   is_official?: boolean | null;
@@ -312,6 +317,46 @@ export function evaluateMerchantTrustBadge(
     appendItem(failedReasons, 'active_fake_discounts_detected');
   } else {
     appendItem(passedReasons, 'no_active_fake_discounts');
+  }
+
+  const rawBaitSignal = ownProp(input, 'bait_price_signal');
+  const explicitBaitWarning =
+    isPlainRecord(rawBaitSignal) &&
+    ownProp(rawBaitSignal, 'hasAnyBaitWarning') === true;
+  const rawReasonCodes = sanitizedReviewBreakdown
+    ? ownProp(sanitizedReviewBreakdown, 'reason_codes')
+    : undefined;
+  let breakdownBaitWarning = false;
+  if (safeIsArray(rawReasonCodes)) {
+    let codeLimit = 0;
+    try {
+      const len = rawReasonCodes.length;
+      if (typeof len === 'number' && Number.isFinite(len) && len > 0) {
+        codeLimit = Math.min(Math.floor(len), 50);
+      }
+    } catch {
+      codeLimit = 0;
+    }
+    for (let i = 0; i < codeLimit; i += 1) {
+      let code: unknown;
+      try {
+        code = Object.hasOwn(rawReasonCodes, i) ? rawReasonCodes[i] : undefined;
+      } catch {
+        continue;
+      }
+      if (typeof code !== 'string') continue;
+      const trimmed = code.trim();
+      if (
+        trimmed === 'HIGH_BAIT_PRICE_LISTING_RATIO' ||
+        trimmed === 'SEO_BAIT_OUT_OF_STOCK_PATTERN'
+      ) {
+        breakdownBaitWarning = true;
+        break;
+      }
+    }
+  }
+  if (explicitBaitWarning || breakdownBaitWarning) {
+    appendItem(failedReasons, 'bait_price_pattern_detected');
   }
 
   const verifiedSafe = failedReasons.length === 0;

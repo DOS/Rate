@@ -29,6 +29,11 @@ import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { getMerchantBusinessClaimStatus } from '@/server/rate/business-claim';
 import { cleanVariantKey } from '@/lib/item-page';
 import {
+  EMPTY_MERCHANT_BAIT_SIGNAL,
+  evaluateListingSeoBaitFallback,
+  mergeMerchantBaitSignals,
+} from '@/lib/merchant-bait-signals';
+import {
   EMPTY_RADAR_SIGNAL,
   buildRadarIndex,
   getRadarSignal,
@@ -640,6 +645,10 @@ export default async function MerchantProfilePage({
           : 'danger';
 
   const brk = merchant.review_risk_breakdown;
+  const baitSignal = mergeMerchantBaitSignals(
+    merchant.bait_price_signal ?? EMPTY_MERCHANT_BAIT_SIGNAL,
+    evaluateListingSeoBaitFallback(merchant.listings)
+  );
   // No ratio without analysed reviews: 0 of 0 is not "100% authentic".
   const authenticPct =
     brk.total_reviews > 0
@@ -1004,6 +1013,35 @@ export default async function MerchantProfilePage({
                       </>
                     )}
                   </p>
+
+                  {baitSignal.hasAnyBaitWarning && (
+                    <div
+                      role="note"
+                      data-testid="merchant-bait-price-warning"
+                      className="mb-[14px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[10px] text-[13px] leading-[1.5] text-fg-primary"
+                    >
+                      <div className="mb-[4px] flex flex-wrap items-center gap-[6px]">
+                        <Badge variant="warning">
+                          {t('baitPriceWarningTitle')}
+                        </Badge>
+                      </div>
+                      <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!">
+                        {baitSignal.hasSeoBaitOutOfStock &&
+                        baitSignal.baitPriceCount > 0
+                          ? t('baitPriceWarningBoth', {
+                              seoCount: baitSignal.seoBaitOosCount,
+                              baitCount: baitSignal.baitPriceCount,
+                            })
+                          : baitSignal.hasSeoBaitOutOfStock
+                            ? t('baitPriceWarningSeoOos', {
+                                seoCount: baitSignal.seoBaitOosCount,
+                              })
+                            : t('baitPriceWarningLowRatio', {
+                                pct: baitSignal.baitPriceRatioPct,
+                              })}
+                      </p>
+                    </div>
+                  )}
 
                   {brk.total_reviews > 0 && (
                     <>

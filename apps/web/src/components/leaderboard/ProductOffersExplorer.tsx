@@ -1305,6 +1305,14 @@ export default function ProductOffersExplorer({
                               {trustBadgeText}
                             </Badge>
                           )}
+                          {offer.merchant.bait_price_warning === true && (
+                            <Badge
+                              variant="warning"
+                              data-testid="offer-bait-price-warning"
+                            >
+                              {t('offersBaitWarningTag')}
+                            </Badge>
+                          )}
                         </div>
                         <div className="text-fg-secondary">
                           {/* Every label from the catalogue (DOS/Rate#1269). */}
