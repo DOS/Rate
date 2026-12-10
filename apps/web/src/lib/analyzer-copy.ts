@@ -107,7 +107,7 @@ const TEMPLATES: ReadonlyArray<readonly [RegExp, AnalyzerCopyKey]> = [
   ],
   // Rows stored before DOS/Rate#1225, read the same way.
   [
-    /^Đã phân tích (?<total>\d+) đánh giá: giữ lại (?<kept>\d+) đánh giá thực chất \(điểm JReviews có trọng số: (?<rating>\d+(?:\.\d+)?)\/5★\) và loại bỏ (?<removed>\d+) đánh giá rác\/nhận xu\/seeding\/bom hàng khỏi điểm tổng\.$/u,
+    /^Đã phân tích (?<total>\d+) đánh giá: giữ lại (?<kept>\d+) đánh giá thực chất \(điểm (?:JReviews|Rate) có trọng số: (?<rating>\d+(?:\.\d+)?)\/5★\) và loại bỏ (?<removed>\d+) đánh giá rác\/nhận xu\/seeding\/bom hàng khỏi điểm tổng\.$/u,
     'summaryDefault',
   ],
   [
@@ -124,7 +124,7 @@ const TEMPLATES: ReadonlyArray<readonly [RegExp, AnalyzerCopyKey]> = [
     'reasonCommunityAccepted',
   ],
   [
-    /^Phát hiện cụm từ bình luận cày xu mẫu, tự động loại khỏi điểm trung bình JReviews\.$/u,
+    /^Phát hiện cụm từ bình luận cày xu mẫu, tự động loại khỏi điểm trung bình (?:JReviews|Rate)\.$/u,
     'reasonCommunityCoinSpam',
   ],
   [

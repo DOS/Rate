@@ -236,7 +236,7 @@ for (const sample of [
   '★ {rating} / 5.0',
   'Giá trên mỗi sao (VND / 1.0 sao)',
   'Chênh {delta}',
-  '({cost} ₫ / sao JReviews)',
+  '({cost} ₫ / sao Rate)',
   '{cost} ₫ / 1.0 sao',
   '{delta} apart',
   'Hơn {delta} ở sao tổng',
