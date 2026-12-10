@@ -144,6 +144,25 @@ test('a listed brand in the same title still wins over Sakura', () => {
   );
 });
 
+test('the structured brand hint beats a Sakura word in the title (Sakura is only a last resort)', () => {
+  for (const [title, hint] of [
+    ['Sữa tắm Lifebuoy Sakura 500ml', 'Lifebuoy'],
+    ['Kem dưỡng Hatomugi Sakura 200g', 'Hatomugi'],
+    ['Dầu gội Tsubaki Sakura 450ml', 'Tsubaki'],
+  ] as const) {
+    const n = normalizer.normalize({
+      ...product(title, 'cosmetics'),
+      brand: hint,
+    } as ShopeeProduct);
+    assert.equal(n.brand, hint, title);
+    assert.ok(!n.slug.startsWith('sakura-'), title);
+  }
+  // Cherry-blossom wording is a scent, not the brand.
+  assert.equal(run('Nước hoa hồng Cherry Blossom Sakura 150ml', 'cosmetics').brand, 'Khác');
+  // With no hint at all, Sakura as the brand word is still the brand.
+  assert.equal(run('Sakura Matcha tea 100g', 'cosmetics').brand, 'Sakura');
+});
+
 test('the new brands only apply inside their own categories and spellings', () => {
   // Sakura and Naruko are cosmetics brands here: other Wave E1 categories do not take them.
   assert.equal(run('Máy hút mùi Sakura 70cm', 'air-conditioners').brand, 'Khác');
