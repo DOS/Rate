@@ -104,6 +104,133 @@ export function readSamsungWatchVariant(name: string): SamsungWatchVariant {
   return { sizes, lte: CELLULAR_RE.test(text) && !BLUETOOTH_RE.test(text) };
 }
 
+// Huawei Watch 5 (DOS/Rate#3498): two case sizes and a steel or titanium case, sold at 6.59M to
+// 11.77M under one key. The material counts only beside a case word ("viền thép", "khung thép
+// 904L", "viền Titanium"), never as a strap ("dây thép 904L", "dây Composite").
+// One case size or a list of sizes ("46mm", "42/46mm", "42 & 46mm").
+const HUAWEI_SIZE_RE =
+  /(?<![\p{L}\d])(?<!\d[.,])(\d{2}(?:\s*(?:\/|&|,|\+|-|và|va|hoặc|hoac|or|and)\s*\d{2})*)\s?mm(?![\p{L}\d])/giu;
+const HUAWEI_STEEL_RE =
+  /(?<![\p{L}\d])(?:(?:viền|vien|vỏ|vo|khung)\s{0,2}(?:thép|thep|stainless))(?![\p{L}\d])/iu;
+const HUAWEI_TITANIUM_RE =
+  /(?<![\p{L}\d])(?:viền|vien|vỏ|vo|khung)\s{0,2}(?:titan|titanium)(?![\p{L}\d])/iu;
+
+/** The case size in mm of the Huawei Watch 5 seed and so of its base key. */
+export const HUAWEI_WATCH_5_BASE_SIZE = 46;
+
+export interface HuaweiWatchVariant {
+  /** Case sizes in mm the name states (42 or 46). */
+  readonly sizes: ReadonlySet<number>;
+  /** The case material the name states beside a case word, or null. */
+  readonly material: 'steel' | 'titanium' | null;
+}
+
+/** The case size and material a Huawei Watch 5 name states (DOS/Rate#3498). */
+export function readHuaweiWatchVariant(name: string): HuaweiWatchVariant {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  const sizes = new Set<number>();
+  for (const match of text.matchAll(HUAWEI_SIZE_RE)) {
+    for (const digits of match[1]!.match(/\d{2}/g) ?? []) {
+      const size = Number(digits);
+      if (size === 42 || size === 46) sizes.add(size);
+    }
+  }
+  const steel = HUAWEI_STEEL_RE.test(text);
+  const titanium = HUAWEI_TITANIUM_RE.test(text);
+  // Both words name no single case.
+  return { sizes, material: steel === titanium ? null : steel ? 'steel' : 'titanium' };
+}
+
+/** True for a Huawei Watch 5 name (not GT, Fit, Ultimate or another generation). */
+export function isHuaweiWatch5(name: string): boolean {
+  return /^\s*huawei\s+watch\s?5(?![\p{L}\d])/iu.test(String(name ?? '').slice(0, 1000));
+}
+
+// A MacBook Pro with a Pro or Max chip comes with several CPU and GPU core counts and RAM sizes
+// under one chip name (DOS/Rate#3498): 15 or 18 CPU cores, 16 or 20 GPU cores, 24 or 48 GB. Only
+// a configuration that differs from the line's base is keyed apart (MACBOOK_PRO_BASE_CONFIGS):
+// most shops omit the cores, and the base master must keep them.
+const MAC_CPU_RE = /(?<![\p{L}\d])(\d{1,2})[\s-]{0,2}(?:core[\s-]{0,2})?cpu(?![\p{L}\d])/iu;
+const MAC_GPU_RE = /(?<![\p{L}\d])(\d{2})[\s-]{0,2}(?:core[\s-]{0,2})?gpu(?![\p{L}\d])/iu;
+const MAC_RAM_RE = /(?<![\p{L}\d.,])(8|16|18|24|32|36|48|64|96|128|192)\s?gb(?![\p{L}\d])/giu;
+const MAC_PRO_CHIP_RE = /(?<![\p{L}\d])m\d{1,2}\s?(?:pro|max)(?![\p{L}\d])/iu;
+
+export interface MacbookProConfig {
+  readonly cpu: number | null;
+  readonly gpu: number | null;
+  /** The RAM in GB, or null when the name states none or lists more than one size. */
+  readonly ram: number | null;
+}
+
+/** True for a MacBook Pro name with an M-series Pro or Max chip. */
+export function isMacbookProWithProChip(name: string): boolean {
+  const text = String(name ?? '').slice(0, 1000);
+  return /(?<![\p{L}\d])macbook\s+pro(?![\p{L}\d])/iu.test(text) && MAC_PRO_CHIP_RE.test(text);
+}
+
+/** The CPU and GPU core counts and RAM a MacBook Pro name states (DOS/Rate#3498). */
+export function readMacbookProConfig(name: string): MacbookProConfig {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  const rams = new Set<number>();
+  for (const match of text.matchAll(MAC_RAM_RE)) rams.add(Number(match[1]));
+  const cpu = MAC_CPU_RE.exec(text)?.[1];
+  const gpu = MAC_GPU_RE.exec(text)?.[1];
+  return {
+    cpu: cpu ? Number(cpu) : null,
+    gpu: gpu ? Number(gpu) : null,
+    ram: rams.size === 1 ? [...rams][0]! : null,
+  };
+}
+
+/**
+ * The base configuration of each MacBook Pro line with a Pro or Max chip, as Apple sells it:
+ * `<chip> <size>` to CPU cores, GPU cores and RAM in GB (DOS/Rate#3498). The one place to add a
+ * line; a chip that is not here gets no qualifier and no conflict from unstated facts.
+ */
+export const MACBOOK_PRO_BASE_CONFIGS: Readonly<Record<string, Required<MacbookProConfig>>> = {
+  'm5 pro 14': { cpu: 15, gpu: 16, ram: 24 },
+  'm5 pro 16': { cpu: 18, gpu: 20, ram: 24 },
+  'm5 max 14': { cpu: 18, gpu: 32, ram: 36 },
+  'm5 max 16': { cpu: 18, gpu: 32, ram: 36 },
+} as const;
+
+const MAC_LINE_SIZE_RE = /(?<![\p{L}\d.,/])(14|16)(?![\p{L}\d]|[\s-]{0,2}(?:cpu|gpu|gb|tb|core))/iu;
+const MAC_LINE_CHIP_RE = /(?<![\p{L}\d])(m\d{1,2})\s?(pro|max)(?![\p{L}\d])/iu;
+
+/** The `<chip> <size>` line of a MacBook Pro name (`m5 pro 14`), or null when it names none. */
+export function macbookProLine(name: string): string | null {
+  const text = String(name ?? '').slice(0, 1000);
+  const chip = MAC_LINE_CHIP_RE.exec(text);
+  const size = MAC_LINE_SIZE_RE.exec(text);
+  return chip && size ? `${chip[1]!.toLowerCase()} ${chip[2]!.toLowerCase()} ${size[1]}` : null;
+}
+
+/**
+ * The facts a name states about its configuration that differ from the line's base, as
+ * `{ cpu?, gpu?, ram? }`. A fact the name omits is the base one; RAM decides on its own, so
+ * "M5 Pro 14 48GB" is qualified without cores. Empty for a base configuration and for a line
+ * that is not in the table (DOS/Rate#3498). `line` overrides the line read from the name (the
+ * normalizer passes the one its model names).
+ */
+export function macbookProDeviations(
+  name: string,
+  line: string | null = macbookProLine(name)
+): Partial<MacbookProConfig> {
+  const base = MACBOOK_PRO_BASE_CONFIGS[line ?? ''];
+  if (!base) return {};
+  const config = readMacbookProConfig(name);
+  const deviations: { cpu?: number; gpu?: number; ram?: number } = {};
+  for (const fact of ['cpu', 'gpu', 'ram'] as const) {
+    const stated = config[fact];
+    if (stated !== null && stated !== base[fact]) deviations[fact] = stated;
+  }
+  return deviations;
+}
+
 /** True when the text names another Galaxy Watch line (Classic, FE, Pro, Ultra). */
 export function namesSamsungOtherWatchLine(text: string): boolean {
   return SAMSUNG_OTHER_LINE_RE.test(String(text ?? '').slice(0, 1000));
@@ -274,6 +401,31 @@ export function conflictingVariantAttributes(
       if (l !== r) conflicts.push('size');
     }
     if (left.lte !== right.lte) conflicts.push('connectivity');
+  }
+  if (categorySlug === 'smartwatches' && isHuaweiWatch5(a) && isHuaweiWatch5(b)) {
+    const left = readHuaweiWatchVariant(a);
+    const right = readHuaweiWatchVariant(b);
+    // Like the Samsung size: it conflicts only when both names state exactly one size.
+    if (left.sizes.size === 1 && right.sizes.size === 1) {
+      const [l] = left.sizes;
+      const [r] = right.sizes;
+      if (l !== r) conflicts.push('size');
+    }
+    if (left.material !== null && right.material !== null && left.material !== right.material) {
+      conflicts.push('material');
+    }
+  } else if (
+    categorySlug === 'laptops' &&
+    isMacbookProWithProChip(a) &&
+    isMacbookProWithProChip(b)
+  ) {
+    const left = macbookProDeviations(a);
+    const right = macbookProDeviations(b);
+    // An omitted fact is the base one, so "48GB" against no RAM at all conflicts. A line that is
+    // not in the table has no deviations and never conflicts.
+    for (const fact of ['cpu', 'gpu', 'ram'] as const) {
+      if (left[fact] !== right[fact]) conflicts.push(fact);
+    }
   }
   return conflicts;
 }
