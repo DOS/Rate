@@ -48,7 +48,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
-import { assertOnlyKnown, onlyHint, parseOnlyList } from '../only-filter.js';
+import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
 import type { RateSupabaseClient } from '../types.js';
 import {
   DEFAULT_SNAPSHOT_DIR,
@@ -390,7 +390,7 @@ export async function runStrip(
   args: StripArgs,
   deps: StripDeps = {}
 ): Promise<StripResult> {
-  const plan = await planStrip(store, args.only);
+  const plan = await planStrip(store, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
   if (!args.apply) return { dryRun: true, plan, written: 0 };
   if (args.expect === undefined) {
     throw new Error('apply needs expect (the number of rows the plan changes): nothing written');
