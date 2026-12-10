@@ -554,6 +554,8 @@ test('publish-predicate: unsourcedSpecGroups and isFullySourcedSeed reject non-p
   assert.equal(pollutedRes.fully, false);
 });
 
+const PUBLISH_IMAGE = 'https://cdn.example.com/p/a.jpg';
+
 test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectronicsDraftPublish guard sparse arrays, -0, hex, and prototype traps', () => {
   const seed = makeValidSeed('acme:phone-z:256gb');
   const sparseSeeds = makeHoleWatchSparseArray<SeedProvenance>(200_000, [[9, seed]]);
@@ -587,7 +589,7 @@ test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectr
   assert.deepEqual(sparseListings.probedHoles, []);
 
   const decisionOk = evaluateElectronicsDraftPublish({
-    master: { model_key: 'acme:phone-z:256gb' },
+    master: { model_key: 'acme:phone-z:256gb', category_id: 'cat-1', images: [PUBLISH_IMAGE] },
     listings: sparseListings.array,
     categoryPriceFloor: -0,
     seeds: [seed],
@@ -595,7 +597,7 @@ test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectr
   assert.equal(decisionOk.publishable, true);
   assert.equal(
     isDraftPublishable({
-      master: { model_key: 'acme:phone-z:256gb' },
+      master: { model_key: 'acme:phone-z:256gb', category_id: 'cat-1', images: [PUBLISH_IMAGE] },
       listings: [makeListing('fptshop'), makeListing('hoanghamobile')],
       categoryPriceFloor: 5_000_000,
       seeds: [seed],
@@ -628,7 +630,12 @@ test('publish-predicate: isSourcedSeedModelKey, qualifyingChains, evaluateElectr
       })
   );
   assert.equal(blocked.publishable, false);
-  assert.deepEqual(blocked.blockers, ['seed_not_sourced', 'no_crawled_listing']);
+  assert.deepEqual(blocked.blockers, [
+    'seed_not_sourced',
+    'no_crawled_listing',
+    'no_category',
+    'no_image',
+  ]);
 });
 
 // ---------------------------------------------------------------------------
