@@ -9355,6 +9355,13 @@ export class ProductNormalizer {
         .trim();
       if (categorySlug === 'monitors') {
         cleanedE6 = cleanedE6
+          // A parenthesised spec list ("(27 inch/FHD/IPS/144Hz/1ms)", "(Full HD/ IPS/
+          // 144Hz)") describes the panel and is no part of the model (DOS/Rate#3519).
+          .replace(
+            /\(\s*(?:\d{2}(?:[.,]\d)?(?:\s{0,2}(?:"|''|″)|[\s-]{0,3}inch(?:es)?(?![\p{L}\d]))|(?:full\s*hd|fhd|qhd|wqhd|uhd|2k|4k|led|lcd|ips|va|tn|oled|\d{3,4}\s*x\s*\d{3,4})(?![\p{L}\d-]))[^()]*\)/giu,
+            ' '
+          )
+          .replace(/ {2,}/g, ' ')
           .replace(
             /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
             ''
@@ -9366,7 +9373,7 @@ export class ProductNormalizer {
         const isMonitorSizeTok = (val: string, nextVal?: string): boolean =>
           /^\d{2}(?:[.,]\d)?(?:"|''|″|-?inch(?:es)?)?$/i.test(val) &&
           (/(?:"|''|″|-?inch(?:es)?)$/i.test(val) ||
-            (nextVal !== undefined && /^(?:inch(?:es)?|in)$/i.test(nextVal)));
+            (nextVal !== undefined && /^(?:inch(?:es)?|in)[,;|]?$/i.test(nextVal)));
         const hasUpcomingMonitorModelCode = (startIdx: number): boolean => {
           for (let j = startIdx; j < rawTokens.length; j += 1) {
             const look = rawTokens[j]!.normalize('NFC');
@@ -9404,7 +9411,7 @@ export class ProductNormalizer {
               continue;
             }
             if (
-              /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdmi|displayport|type-?c|usb-?c|chính|bảo|tặng|kèm|\+|\(|\[|-)$/iu.test(
+              /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
                 normTok
               ) ||
               (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? ''))
@@ -9419,10 +9426,20 @@ export class ProductNormalizer {
       } else {
         cleanedE6 = cleanedE6
           .replace(
-            /^(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera\s*(?:hành\s*động|hanh\s*dong|thể\s*thao|the\s*thao|vlog|360)|action\s*cam(?:era)?|máy\s*quay(?:\s+(?:phim|vlog|cầm\s*tay|hành\s*động|360))?))\s+/iu,
+            /^(?:(?:máy\s*ảnh|may\s*anh)(?:\s+(?:mirrorless|dslr|kỹ\s*thuật\s*số|du\s*lịch|chụp\s*lấy\s*liền|lấy\s*liền|compact|film|chuyên\s*nghiệp|quay\s*vlog)){0,2}|(?:camera|máy\s*quay)(?:\s+(?:hành\s*động|hanh\s*dong|hành\s*trình|kỹ\s*thuật\s*số|cầm\s*tay|thể\s*thao|vlog|360|phim|4k|chống\s*rung|action\s*cam(?:era)?)){0,3}|action\s*cam(?:era)?)\s+/iu,
             ''
           )
           .replace(/\(\s*(?:body(?:\s+only)?|thân\s*máy)\s*\)/giu, ' ')
+          // A retailer's SKU after the name is no model word: "Osmo Pocket 4P Standard
+          // Combo_PP-041STD" and "Combo PP-041STDW" are the Standard Combo; DJI writes its
+          // order codes as two letters, a dash and three digits (DOS/Rate#3519).
+          .replace(/(?<=[\p{L}\d]) {0,2}_[A-Z]{1,3}-?\d{3}[A-Z0-9&+-]*(?![\p{L}\d])/gu, code =>
+            brand === 'DJI' ? ' ' : code
+          )
+          .replace(
+            /(?<![\p{L}\d])[A-Z]{2}-\d{3}[A-Z]{0,4}(?:&[A-Z]{2,4}\d{0,2})?(?![\p{L}\d])/gu,
+            code => (brand === 'DJI' ? ' ' : code)
+          )
           .replace(
             /(?<![\p{L}\d])(?:body(?:\s+only)?|thân\s*máy|mirrorless|dslr)(?![\p{L}\d])/giu,
             ' '
@@ -9437,7 +9454,7 @@ export class ProductNormalizer {
           const normTok = tok.normalize('NFC');
           if (tokens.length > 0) {
             if (
-              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới)$/iu.test(
+              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới)$/iu.test(
                 normTok
               )
             ) {
