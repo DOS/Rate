@@ -1,4 +1,4 @@
-import { getRateClient } from '@/lib/rate-api';
+import { getCategorySlugMap, getRateClient } from '@/lib/rate-api';
 import {
   EXPERT_CITATIONS_MISSING_SCHEMA_CODES,
   type ExpertSourceKind,
@@ -437,7 +437,8 @@ async function fetchExpertSourceById(
 async function fetchExpertCitationsForSource(
   client: ReviewerQueryClient,
   sourceId: string,
-  sourceDomain: string
+  sourceDomain: string,
+  categorySlugMapOverride?: ReadonlyMap<string, string>
 ): Promise<{
   readonly items: readonly ReviewerExpertScoreItem[];
   readonly totalCount: number;
@@ -470,7 +471,7 @@ async function fetchExpertCitationsForSource(
     };
     const { data, error, count } = await query
       .select(
-        'id, source_url, normalized_score_5, tested_variant_note, published_at, master_products(name, slug, category_slug)',
+        'id, source_url, normalized_score_5, tested_variant_note, published_at, master_products(name, slug, category_id), items(name, slug, category_id)',
         { count: 'exact' }
       )
       .eq('source_id', sourceId)
@@ -480,6 +481,30 @@ async function fetchExpertCitationsForSource(
 
     if (error || !Array.isArray(data)) {
       return { items: [], totalCount: 0 };
+    }
+
+    let categorySlugMap: ReadonlyMap<string, string> =
+      categorySlugMapOverride ?? new Map();
+    if (!categorySlugMapOverride) {
+      const needsCategoryLookup = data.some((row) => {
+        if (!isPlainRecord(row)) return false;
+        const mp = ownProp(row, 'master_products');
+        const it = ownProp(row, 'items');
+        const mpCatId = isPlainRecord(mp)
+          ? sanitizeText(ownProp(mp, 'category_id'), 80)
+          : '';
+        const itCatId = isPlainRecord(it)
+          ? sanitizeText(ownProp(it, 'category_id'), 80)
+          : '';
+        return Boolean(mpCatId || itCatId);
+      });
+      if (needsCategoryLookup) {
+        try {
+          categorySlugMap = (await getCategorySlugMap()) ?? new Map();
+        } catch {
+          categorySlugMap = new Map();
+        }
+      }
     }
 
     const items: ReviewerExpertScoreItem[] = [];
@@ -495,15 +520,23 @@ async function fetchExpertCitationsForSource(
       if (!id || score5 <= 0) continue;
 
       const mpRaw = ownProp(row, 'master_products');
+      const itemRaw = ownProp(row, 'items');
       const mp = isPlainRecord(mpRaw) ? mpRaw : null;
-      const mpName = sanitizeText(ownProp(mp, 'name'), 160);
-      const mpSlug = sanitizeText(ownProp(mp, 'slug'), 120);
-      const mpCategory = sanitizeText(ownProp(mp, 'category_slug'), 64);
+      const itemTarget = isPlainRecord(itemRaw) ? itemRaw : null;
+      const target = mp ?? itemTarget;
+      const targetName = sanitizeText(ownProp(target, 'name'), 160);
+      const targetSlug = sanitizeText(ownProp(target, 'slug'), 120);
+      const targetCategoryId = sanitizeText(ownProp(target, 'category_id'), 80);
+      const targetCategory =
+        sanitizeText(ownProp(target, 'category_slug'), 64) ||
+        (targetCategoryId ? (categorySlugMap.get(targetCategoryId) ?? '') : '');
       const variantNote =
         sanitizeText(ownProp(row, 'tested_variant_note'), 140) || null;
-      const targetTitle = mpName || variantNote || sourceDomain;
+      const targetTitle = targetName || variantNote || sourceDomain;
       const targetHref =
-        mpCategory && mpSlug ? `/${mpCategory}/${mpSlug}` : null;
+        targetCategory && targetSlug
+          ? `/${targetCategory}/${targetSlug}`
+          : null;
 
       items.push({
         id,
@@ -654,7 +687,10 @@ function buildExpertSourceMeta(
 
 export async function getPublicReviewerProfile(
   slug: string,
-  deps?: { client?: ReviewerQueryClient | null }
+  deps?: {
+    client?: ReviewerQueryClient | null;
+    categorySlugMap?: ReadonlyMap<string, string>;
+  }
 ): Promise<PublicReviewerProfile | null> {
   if (!isValidReviewerSlug(slug)) {
     return null;
@@ -713,7 +749,8 @@ export async function getPublicReviewerProfile(
       const citations = await fetchExpertCitationsForSource(
         client,
         sanitizeText(ownProp(expertSourceRow, 'id'), 80) || expertSourceId,
-        domain
+        domain,
+        deps?.categorySlugMap
       );
       expertSource = buildExpertSourceMeta(
         expertSourceRow,
@@ -778,7 +815,8 @@ export async function getPublicReviewerProfile(
   const citations = await fetchExpertCitationsForSource(
     client,
     sourceId,
-    sourceDomain
+    sourceDomain,
+    deps?.categorySlugMap
   );
   const expertSource = buildExpertSourceMeta(sourceRow, citations.totalCount);
   const rankProgress = computeRankProgress(0);
