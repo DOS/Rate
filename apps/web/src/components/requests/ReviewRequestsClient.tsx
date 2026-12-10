@@ -1,0 +1,684 @@
+'use client';
+
+import { useState, useMemo, type FormEvent } from 'react';
+import { useTranslations } from 'next-intl';
+import { Link } from '@/lib/navigation';
+import StarRating from '@/components/elementary/StarRating';
+import {
+  parseRequestSourceUrl,
+  type PublicReviewerProfileSummary,
+  type ReviewRequestItem,
+  type ReviewRequestSort,
+} from '@/lib/review-requests-shared';
+import styles from './ReviewRequests.module.css';
+
+const BOUNTY_PRESETS = [0, 20, 50, 100] as const;
+const DEMO_REQUEST_URL =
+  'https://shopee.vn/May-pha-ca-phe-Breville-Barista-Express-BES870-i.123456.789012';
+
+export interface ReviewRequestsClientProps {
+  readonly initialRequests: readonly ReviewRequestItem[];
+  readonly initialTotalOpenCount: number;
+  readonly initialTopRespondents: readonly PublicReviewerProfileSummary[];
+  readonly initialSort?: ReviewRequestSort;
+  readonly schemaReady?: boolean;
+}
+
+function formatCategoryLabel(slug: string | null): string | null {
+  if (!slug) return null;
+  return slug
+    .split('-')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function formatRequestDate(iso: string): string {
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return '';
+  const date = new Date(parsed);
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function buildWriteReviewHref(req: ReviewRequestItem): string {
+  const query = req.source_url || req.requested_title;
+  return `/inspect?q=${encodeURIComponent(query)}`;
+}
+
+export default function ReviewRequestsClient({
+  initialRequests,
+  initialTotalOpenCount,
+  initialTopRespondents,
+  initialSort = 'hot',
+  schemaReady = true,
+}: ReviewRequestsClientProps) {
+  const t = useTranslations('requests');
+
+  const [mode, setMode] = useState<'url' | 'existing'>('url');
+  const [urlInput, setUrlInput] = useState('');
+  const [titleInput, setTitleInput] = useState('');
+  const [questionInput, setQuestionInput] = useState('');
+  const [bounty, setBounty] = useState<number>(0);
+
+  const [activeSort, setActiveSort] = useState<ReviewRequestSort>(initialSort);
+  const [requests, setRequests] = useState<readonly ReviewRequestItem[]>(
+    initialRequests
+  );
+  const [totalOpenCount, setTotalOpenCount] = useState<number>(
+    initialTotalOpenCount
+  );
+  const [watchedIds, setWatchedIds] = useState<Record<string, boolean>>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLoadingFeed, setIsLoadingFeed] = useState(false);
+  const [watchingBusyId, setWatchingBusyId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    readonly tone: 'error' | 'success';
+    readonly text: string;
+  } | null>(null);
+
+  const parsedUrlPreview = useMemo(() => {
+    const trimmed = urlInput.trim();
+    if (!trimmed) return null;
+    return parseRequestSourceUrl(trimmed);
+  }, [urlInput]);
+
+  const hasInvalidUrl =
+    mode === 'url' && urlInput.trim().length > 0 && parsedUrlPreview === null;
+
+  async function handleSortChange(nextSort: ReviewRequestSort) {
+    if (nextSort === activeSort) return;
+    setActiveSort(nextSort);
+    setIsLoadingFeed(true);
+    try {
+      const res = await fetch(
+        `/api/v1/rate/requests?sort=${encodeURIComponent(nextSort)}`,
+        { method: 'GET', headers: { Accept: 'application/json' } }
+      );
+      if (res.ok) {
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          requests?: ReviewRequestItem[];
+          total_open_count?: number;
+        };
+        if (payload.ok && Array.isArray(payload.requests)) {
+          setRequests(payload.requests);
+          if (typeof payload.total_open_count === 'number') {
+            setTotalOpenCount(payload.total_open_count);
+          }
+        }
+      }
+    } catch {
+      // Keep current list on transient network error
+    } finally {
+      setIsLoadingFeed(false);
+    }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFeedback(null);
+
+    if (mode === 'url') {
+      if (!urlInput.trim() || !parsedUrlPreview) {
+        setFeedback({ tone: 'error', text: t('errorInvalidUrl') });
+        return;
+      }
+    } else if (titleInput.trim().length < 2) {
+      setFeedback({ tone: 'error', text: t('errorTitleRequired') });
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const payload =
+        mode === 'url'
+          ? {
+              source_url: parsedUrlPreview!.url,
+              requested_title:
+                titleInput.trim() || parsedUrlPreview!.suggestedTitle,
+              question_note: questionInput.trim() || undefined,
+              bounty_rate: bounty,
+            }
+          : {
+              requested_title: titleInput.trim(),
+              question_note: questionInput.trim() || undefined,
+              bounty_rate: bounty,
+            };
+
+      const res = await fetch('/api/v1/rate/requests', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: string;
+        error?: string;
+        request?: ReviewRequestItem;
+      } | null;
+
+      if (res.status === 401) {
+        setFeedback({ tone: 'error', text: t('errorSignInRequired') });
+        return;
+      }
+      if (res.status === 503) {
+        setFeedback({ tone: 'error', text: t('errorMigrationPending') });
+        return;
+      }
+      if (!res.ok || !body?.ok || !body.request) {
+        setFeedback({
+          tone: 'error',
+          text: body?.error || t('errorSubmitFailed'),
+        });
+        return;
+      }
+
+      setRequests((prev) => [body.request!, ...prev]);
+      setTotalOpenCount((prev) => prev + 1);
+      setUrlInput('');
+      setTitleInput('');
+      setQuestionInput('');
+      setBounty(0);
+      setFeedback({ tone: 'success', text: t('submitSuccess') });
+    } catch {
+      setFeedback({ tone: 'error', text: t('errorSubmitFailed') });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleToggleWatch(requestId: string) {
+    if (watchingBusyId) return;
+    setWatchingBusyId(requestId);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/rate/requests/${encodeURIComponent(requestId)}/watch`,
+        {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+        }
+      );
+      const body = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        watching?: boolean;
+        watcher_count?: number;
+        error?: string;
+      } | null;
+
+      if (res.status === 401) {
+        setFeedback({ tone: 'error', text: t('errorSignInRequired') });
+        return;
+      }
+      if (res.status === 503) {
+        setFeedback({ tone: 'error', text: t('errorMigrationPending') });
+        return;
+      }
+      if (!res.ok || !body?.ok) {
+        setFeedback({
+          tone: 'error',
+          text: body?.error || t('errorWatchFailed'),
+        });
+        return;
+      }
+
+      const nextWatching = Boolean(body.watching);
+      const nextCount =
+        typeof body.watcher_count === 'number' ? body.watcher_count : undefined;
+
+      setWatchedIds((prev) => ({ ...prev, [requestId]: nextWatching }));
+      setRequests((prev) =>
+        prev.map((item) =>
+          item.id === requestId
+            ? {
+                ...item,
+                watcher_count:
+                  nextCount !== undefined
+                    ? nextCount
+                    : Math.max(0, item.watcher_count + (nextWatching ? 1 : -1)),
+              }
+            : item
+        )
+      );
+    } catch {
+      setFeedback({ tone: 'error', text: t('errorWatchFailed') });
+    } finally {
+      setWatchingBusyId(null);
+    }
+  }
+
+  return (
+    <div className={styles.pageWrap}>
+      <div className={styles.container}>
+        <div className={styles.layout}>
+          <div className={styles.mainStack}>
+            {/* Composer Card */}
+            <section
+              id="compose"
+              className={styles.card}
+              aria-labelledby="requests-heading"
+            >
+              <div className={styles.composerHeader}>
+                <h1 id="requests-heading" className={styles.heading}>
+                  {t('heading')}
+                </h1>
+                <span className={`${styles.pill} ${styles.pillWarn}`}>
+                  ⚡ {t('energyCostPill')}
+                </span>
+              </div>
+
+              <div
+                className={styles.segTabs}
+                role="tablist"
+                aria-label={t('modeAriaLabel')}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'url'}
+                  className={`${styles.segTab} ${mode === 'url' ? styles.segTabActive : ''}`}
+                  onClick={() => setMode('url')}
+                >
+                  {t('modeUrl')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'existing'}
+                  className={`${styles.segTab} ${mode === 'existing' ? styles.segTabActive : ''}`}
+                  onClick={() => setMode('existing')}
+                >
+                  {t('modeExisting')}
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmit}>
+                {mode === 'url' ? (
+                  <div>
+                    <div className={styles.composerRow}>
+                      <input
+                        type="url"
+                        value={urlInput}
+                        onChange={(e) => setUrlInput(e.target.value)}
+                        className={`${styles.input} ${styles.urlInput}`}
+                        placeholder={t('urlPlaceholder')}
+                        aria-label={t('urlPlaceholder')}
+                      />
+                      <button
+                        type="button"
+                        className={`${styles.btn} ${styles.btnSm}`}
+                        onClick={() => setUrlInput(DEMO_REQUEST_URL)}
+                      >
+                        {t('demoUrlBtn')}
+                      </button>
+                    </div>
+
+                    {parsedUrlPreview && (
+                      <div
+                        className={styles.autoPreview}
+                        data-testid="auto-item-preview"
+                      >
+                        <div className={styles.autoThumb} aria-hidden="true">
+                          ★
+                        </div>
+                        <div className={styles.autoBody}>
+                          <div className={styles.pillRow}>
+                            <span
+                              className={`${styles.pill} ${styles.pillGood}`}
+                            >
+                              {t('autoCreateBadge')}
+                            </span>
+                          </div>
+                          <strong className={styles.autoTitle}>
+                            {parsedUrlPreview.suggestedTitle}
+                          </strong>
+                          <div className={styles.autoDomain}>
+                            {parsedUrlPreview.hostname}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {hasInvalidUrl && (
+                      <div className={styles.autoPreviewInvalid} role="alert">
+                        {t('errorInvalidUrl')}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className={styles.composerRow}>
+                    <input
+                      type="text"
+                      value={titleInput}
+                      onChange={(e) => setTitleInput(e.target.value)}
+                      maxLength={200}
+                      className={styles.input}
+                      placeholder={t('existingPlaceholder')}
+                      aria-label={t('existingPlaceholder')}
+                    />
+                  </div>
+                )}
+
+                <textarea
+                  value={questionInput}
+                  onChange={(e) => setQuestionInput(e.target.value)}
+                  maxLength={1000}
+                  className={styles.textarea}
+                  placeholder={t('questionPlaceholder')}
+                  aria-label={t('questionPlaceholder')}
+                />
+
+                <div className={styles.composerFooter}>
+                  <div className={styles.bountyGroup}>
+                    <span className={styles.bountyLabel}>
+                      {t('bountyLabel')}
+                    </span>
+                    {BOUNTY_PRESETS.map((amount) => {
+                      const isActive = bounty === amount;
+                      const label =
+                        amount === 0
+                          ? '0'
+                          : amount === 100
+                            ? '+100 RATE'
+                            : `+${amount}`;
+                      return (
+                        <button
+                          key={amount}
+                          type="button"
+                          aria-pressed={isActive}
+                          className={`${styles.btn} ${styles.btnSm} ${isActive ? styles.btnGood : ''}`}
+                          onClick={() => setBounty(amount)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className={`${styles.btn} ${styles.btnPrimary}`}
+                  >
+                    {isSubmitting ? t('submitting') : t('submitBtn')}
+                  </button>
+                </div>
+
+                {feedback && (
+                  <div
+                    role="status"
+                    className={`${styles.statusMessage} ${
+                      feedback.tone === 'error'
+                        ? styles.statusError
+                        : styles.statusSuccess
+                    }`}
+                  >
+                    {feedback.text}
+                  </div>
+                )}
+              </form>
+            </section>
+
+            {/* Filter Bar */}
+            <div className={styles.filterBar}>
+              <div
+                className={styles.segTabs}
+                role="tablist"
+                aria-label={t('sortAriaLabel')}
+              >
+                {(
+                  [
+                    ['hot', t('sortHot')],
+                    ['bounty', t('sortBounty')],
+                    ['newest', t('sortNewest')],
+                    ['answered', t('sortAnswered')],
+                  ] as const
+                ).map(([sortKey, label]) => (
+                  <button
+                    key={sortKey}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSort === sortKey}
+                    className={`${styles.segTab} ${activeSort === sortKey ? styles.segTabActive : ''}`}
+                    onClick={() => handleSortChange(sortKey)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className={styles.openCount}>
+                {t('openCount', { count: totalOpenCount })}
+              </span>
+            </div>
+
+            {/* Request Feed */}
+            <div
+              className={styles.feed}
+              aria-busy={isLoadingFeed}
+              data-testid="review-requests-feed"
+            >
+              {requests.length === 0 ? (
+                <div className={styles.emptyCard}>
+                  <h2 className={styles.emptyTitle}>
+                    {schemaReady ? t('emptyTitle') : t('emptyPendingTitle')}
+                  </h2>
+                  <p className={styles.emptyDesc}>
+                    {schemaReady ? t('emptyDesc') : t('emptyPendingDesc')}
+                  </p>
+                </div>
+              ) : (
+                requests.map((req) => {
+                  const isAnswered = req.status === 'fulfilled';
+                  const isWatching = Boolean(watchedIds[req.id]);
+                  const catLabel = formatCategoryLabel(req.category_slug);
+                  const dateLabel = formatRequestDate(req.created_at);
+                  const reviewHref = buildWriteReviewHref(req);
+
+                  return (
+                    <article
+                      key={req.id}
+                      className={`${styles.reqCard} ${isAnswered ? styles.reqCardAnswered : ''}`}
+                    >
+                      <div className={styles.reqCardHead}>
+                        <div className={styles.autoThumb} aria-hidden="true">
+                          {req.requested_title.charAt(0).toUpperCase()}
+                        </div>
+                        <div className={styles.reqCardBody}>
+                          <div className={styles.pillRow}>
+                            {catLabel && (
+                              <span className={styles.pill}>{catLabel}</span>
+                            )}
+                            {req.source_url && (
+                              <span
+                                className={`${styles.pill} ${styles.pillInfo}`}
+                              >
+                                {t('fromLinkPill')}
+                              </span>
+                            )}
+                            {!isAnswered && req.bounty_rate > 0 && (
+                              <span
+                                className={`${styles.pill} ${styles.pillWarn}`}
+                              >
+                                {req.bounty_rate} RATE
+                              </span>
+                            )}
+                            {isAnswered && (
+                              <span
+                                className={`${styles.pill} ${styles.pillGood}`}
+                              >
+                                ✓ {t('answeredBadge')}
+                              </span>
+                            )}
+                          </div>
+
+                          <h2 className={styles.reqTitle}>
+                            {req.requested_title}
+                          </h2>
+
+                          {req.question_note && (
+                            <p className={styles.reqQuestion}>
+                              {req.question_note}
+                            </p>
+                          )}
+
+                          <div className={styles.reqMeta}>
+                            {req.requester ? (
+                              <Link
+                                href={`/reviewers/${req.requester.slug}`}
+                                data-slot="link"
+                                className={styles.authorLink}
+                              >
+                                @{req.requester.slug}
+                              </Link>
+                            ) : (
+                              <span>{t('communityMember')}</span>
+                            )}
+                            {req.source_hostname && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{req.source_hostname}</span>
+                              </>
+                            )}
+                            {dateLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className={styles.tabular}>
+                                  {dateLabel}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className={styles.reqCardFoot}>
+                        {isAnswered ? (
+                          <>
+                            <StarRating
+                              variant="single"
+                              value={req.fulfilled_rating_5 ?? 5}
+                              count={1}
+                              size="sm"
+                            />
+                            <Link
+                              href={reviewHref}
+                              data-slot="link"
+                              className={`${styles.btn} ${styles.btnGood} ${styles.btnSm}`}
+                            >
+                              {t('viewReviewCta')}
+                            </Link>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={watchingBusyId === req.id}
+                              aria-pressed={isWatching}
+                              className={`${styles.btn} ${styles.btnSm} ${isWatching ? styles.btnWatching : ''}`}
+                              onClick={() => handleToggleWatch(req.id)}
+                            >
+                              +1 ({req.watcher_count})
+                            </button>
+
+                            <div className={styles.reqActions}>
+                              <Link
+                                href={reviewHref}
+                                data-slot="link"
+                                className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                              >
+                                {req.bounty_rate > 0
+                                  ? t('writeReviewWithBountyCta', {
+                                      bounty: req.bounty_rate,
+                                    })
+                                  : t('writeReviewCta')}
+                              </Link>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Sticky Right Sidebar */}
+          <aside className={styles.sidebar} aria-label={t('sidebarAriaLabel')}>
+            <section className={styles.card}>
+              <h2 className={styles.sbTitle}>
+                <span>{t('accountTitle')}</span>
+                <span className={`${styles.pill} ${styles.pillWarn}`}>
+                  ⚡ {t('energyBadge')}
+                </span>
+              </h2>
+              <div className={styles.energyHeader}>
+                <span>⚡ Energy</span>
+                <strong className={styles.tabular}>20 / 20 ⚡</strong>
+              </div>
+              <div className={styles.progTrack} aria-hidden="true">
+                <div className={styles.progFill} style={{ width: '100%' }} />
+              </div>
+              <div className={`${styles.sbRow} ${styles.sbRowFirst}`}>
+                <span className={styles.sbLabel}>{t('requestCostLabel')}</span>
+                <strong className={styles.sbValue}>2 ⚡</strong>
+              </div>
+              <div className={styles.sbRow}>
+                <span className={styles.sbLabel}>{t('bountyRewardLabel')}</span>
+                <strong className={`${styles.sbValue} ${styles.sbValueGood}`}>
+                  RATE + XP
+                </strong>
+              </div>
+              <Link
+                href="/rewards"
+                data-slot="link"
+                className={`${styles.btn} ${styles.btnSm} ${styles.btnFull}`}
+              >
+                {t('rewardsLinkCta')}
+              </Link>
+            </section>
+
+            <section className={styles.card}>
+              <h2 className={styles.sbTitle}>
+                <span>{t('topRespondentsTitle')}</span>
+              </h2>
+              {initialTopRespondents.length === 0 ? (
+                <p className={styles.emptyDesc}>{t('topRespondentsEmpty')}</p>
+              ) : (
+                initialTopRespondents.map((person, index) => (
+                  <div
+                    key={person.id}
+                    className={`${styles.sbRow} ${index === 0 ? styles.sbRowFirst : ''}`}
+                  >
+                    <div>
+                      <Link
+                        href={`/reviewers/${person.slug}`}
+                        data-slot="link"
+                        className={styles.respondentName}
+                      >
+                        {person.display_name}
+                      </Link>
+                      <div className={styles.respondentSub}>
+                        Lv.{person.level} · {person.rank_tier}
+                      </div>
+                    </div>
+                    <span className={`${styles.pill} ${styles.pillGood}`}>
+                      Lv.{person.level}
+                    </span>
+                  </div>
+                ))
+              )}
+            </section>
+          </aside>
+        </div>
+      </div>
+    </div>
+  );
+}
