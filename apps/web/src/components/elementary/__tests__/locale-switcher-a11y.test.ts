@@ -153,10 +153,20 @@ for (const legacyClass of [
   );
 }
 
-// Source-level guard on CatalogSortDropdown Tailwind migration & pruned Bootstrap partials (#2181).
+// Source-level guard on CatalogSortDropdown native popover DropdownMenu migration (#2181, #3593).
 const sortDropdownSource = fs.readFileSync(
   path.join(webRoot, 'src/app/[locale]/components/catalog-sort-dropdown.tsx'),
   'utf8'
+);
+assert.match(
+  sortDropdownSource,
+  /<DropdownMenu\b[\s\S]*triggerId="shortfilter"/,
+  'CatalogSortDropdown uses native popover DropdownMenu with triggerId="shortfilter"'
+);
+assert.match(
+  sortDropdownSource,
+  /<DropdownMenuTrigger\s+asChild>/,
+  'CatalogSortDropdown wraps trigger Button via DropdownMenuTrigger asChild'
 );
 assert.match(
   sortDropdownSource,
@@ -165,8 +175,13 @@ assert.match(
 );
 assert.match(
   sortDropdownSource,
-  /data-slot="link"/,
-  'CatalogSortDropdown item links opt out of unlayered style.scss link colors via data-slot="link"'
+  /<DropdownMenuContent\b[\s\S]*align="end"/,
+  'CatalogSortDropdown uses DropdownMenuContent aligned to end'
+);
+assert.match(
+  sortDropdownSource,
+  /<DropdownMenuLink\b[\s\S]*asChild/,
+  'CatalogSortDropdown item links use DropdownMenuLink asChild (emitting data-slot="dropdown-menu-link")'
 );
 assert.match(
   sortDropdownSource,
@@ -174,6 +189,7 @@ assert.match(
   'CatalogSortDropdown item links enforce 44px mobile touch targets'
 );
 for (const legacySortToken of [
+  'dropdown-item',
   'dropdown-toggle',
   'toogleDrops',
   'd-inline-flex',
@@ -187,6 +203,11 @@ for (const legacySortToken of [
     `catalog-sort-dropdown.tsx must not contain legacy Bootstrap token: ${legacySortToken}`
   );
 }
+assert.doesNotMatch(
+  sortDropdownSource.replace(/@\/components\/ui\/dropdown-menu/g, ''),
+  /\bdropdown-menu\b/,
+  'catalog-sort-dropdown.tsx must not contain legacy Bootstrap .dropdown-menu class'
+);
 
 const bootstrapScss = fs.readFileSync(
   path.join(webRoot, 'src/app/style/scss/bootstrap.scss'),

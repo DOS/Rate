@@ -8,27 +8,29 @@ const bootstrapLoaded = () =>
 test('the catalog sort dropdown opens and closes', async ({ page }) => {
   await page.goto('/smartphones');
   const toggle = page.locator('#shortfilter');
-  const menu = page.locator('.dropdown-menu').first();
+  const menu = page.locator('[data-slot="dropdown-menu-content"]').first();
+  const items = menu.locator('[data-slot="dropdown-menu-link"]');
   await toggle.click();
-  await expect(menu).toHaveClass(/\bshow\b/);
+  await expect(menu).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(menu.locator('.dropdown-item').first()).toBeVisible();
+  await expect(items.first()).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(menu).not.toHaveClass(/\bshow\b/);
+  await expect(menu).not.toBeVisible();
   await expect(toggle).toBeFocused();
   await toggle.click();
+  await expect(menu).toBeVisible();
   await page.locator('h1').first().click();
-  await expect(menu).not.toHaveClass(/\bshow\b/);
+  await expect(menu).not.toBeVisible();
   // Keyboard: ArrowDown opens on the first item, arrows move, Tab out closes.
   await toggle.focus();
   await page.keyboard.press('ArrowDown');
-  await expect(menu).toHaveClass(/\bshow\b/);
-  await expect(menu.locator('.dropdown-item').first()).toBeFocused();
+  await expect(menu).toBeVisible();
+  await expect(items.first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(menu.locator('.dropdown-item').nth(1)).toBeFocused();
+  await expect(items.nth(1)).toBeFocused();
   await page.keyboard.press('End');
   await page.keyboard.press('Tab');
-  await expect(menu).not.toHaveClass(/\bshow\b/);
+  await expect(menu).not.toBeVisible();
 });
 
 test('the catalog filter drawer opens and closes on a phone', async ({
