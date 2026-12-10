@@ -84,12 +84,13 @@ test('a RAM+ROM pair joined by +, | or a space names the ROM', () => {
     [
       'laptops',
       'MacBook Pro M5 Max 14 inch 2026 18CPU 40GPU 128GB 2TB | Chính hãng Apple Việt Nam',
-      'apple:macbook-pro-m5-max-14:2048gb',
+      // 2TB is the ROM; the 40GPU/128GB configuration is not the base one (DOS/Rate#3498).
+      'apple:macbook-pro-m5-max-14-40gpu-128gb:2048gb',
     ],
     [
       'laptops',
       'MacBook Pro M5 Max 16 inch 2026 18CPU 40GPU 48GB 2TB Sạc 140W | Chính hãng Apple Việt Nam',
-      'apple:macbook-pro-m5-max-16:2048gb',
+      'apple:macbook-pro-m5-max-16-40gpu-48gb:2048gb',
     ],
   ];
   for (const [cat, title, key] of cases) assert.equal(keyOf(cat, title), key, title);
