@@ -25,6 +25,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import {
   BsCheck2,
   BsClipboard,
@@ -1849,17 +1850,17 @@ export default function ApiPlaygroundClient({
         {/* Request Bar */}
         <form onSubmit={handleRunRequest} className="mb-[16px]">
           <div className="flex flex-col gap-[8px] sm:flex-row sm:items-stretch">
-            <select
+            <Select
               value={customMethod}
               onChange={(e) =>
                 setCustomMethod(sanitizePlaygroundMethod(e.target.value))
               }
-              className="h-10 shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[12px] text-[14px] font-bold text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:w-[105px]"
+              className="shrink-0 bg-elevated font-bold sm:w-[105px]"
               aria-label={t('pgHttpMethodAria')}
             >
               <option value="GET">GET</option>
               <option value="POST">POST</option>
-            </select>
+            </Select>
             <Input
               type="text"
               value={customPath}

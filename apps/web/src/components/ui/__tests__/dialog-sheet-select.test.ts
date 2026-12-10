@@ -309,6 +309,7 @@ function main() {
   for (const rel of [
     'components/leaderboard/CategoryCatalogToolbar.tsx',
     'components/compare/VersusMatchupSwitcher.tsx',
+    'components/developers/ApiPlaygroundClient.tsx',
   ]) {
     const src = readFileSync(join(webSrcDir, rel), 'utf8');
     assert.ok(

@@ -230,6 +230,7 @@ async function main() {
     '<Button',
     '<Badge',
     '<Card',
+    '<TableContainer',
     'data-slot="link"',
     'min-h-[44px]',
     'bg-canvas',
@@ -409,6 +410,8 @@ async function main() {
       'data-slot="button"',
       'data-slot="input"',
       'data-slot="link"',
+      'data-slot="table-container"',
+      'aria-labelledby="inspect-offers-heading"',
       'data-testid="inspect-copy-md-btn"',
       'data-testid="inspect-export-csv-btn"',
       'data-testid="inspect-export-json-btn"',
@@ -455,10 +458,22 @@ async function main() {
       `${locale}: migrated SSR HTML must never render raw /10 scores`
     );
 
-    const visibleClassAttrs = Array.from(
-      richHtml.matchAll(/class="([^"]+)"/g),
-      (m) => m[1]
-    ).join(' ');
+    const visibleClassAttrs = Array.from(richHtml.matchAll(/<[^>]+>/g), (m) => {
+      const tag = m[0];
+      const clsMatch = /\bclass="([^"]+)"/.exec(tag);
+      if (!clsMatch) return '';
+      const cls = clsMatch[1] ?? '';
+      // register-css-module-stub maps table.module.css `.container` to literal "container".
+      if (tag.includes('data-slot="table-container"')) {
+        return cls
+          .split(/\s+/)
+          .filter((token) => token !== 'container')
+          .join(' ');
+      }
+      return cls;
+    })
+      .filter(Boolean)
+      .join(' ');
     for (const [patternLabel, re] of [
       ...LEGACY_BOOTSTRAP_PATTERNS.filter(
         ([label]) =>
