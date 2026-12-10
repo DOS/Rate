@@ -5,6 +5,7 @@ import {
   formatRatingAttr,
   formatRatingValue,
   ratingFillPercent,
+  ratingStarTier,
   ratingTone,
 } from '@/lib/rating-display';
 import { SingleStarTile, StarRow } from './IconSprite';
@@ -152,7 +153,7 @@ export default function StarRating({
   const toneClass =
     safeTone === 'expert'
       ? 'is-expert'
-      : `is-${ratingTone(rating, safeDigits)}`;
+      : `is-${ratingTone(rating, safeDigits)} ${ratingStarTier(rating, safeDigits)}`;
   const iconClass =
     safeVariant === 'single'
       ? 'rate-stars-icons is-single'
