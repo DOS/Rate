@@ -338,14 +338,12 @@ async function main() {
   for (const token of [
     '<Card',
     '<Button',
+    '<Select',
     'bg-[var(--rate-glass-bg)]!',
     'border-[var(--rate-glass-border)]',
-    'border-[var(--rate-input-border)]',
-    'bg-surface',
     'text-fg-primary',
     'text-fg-secondary',
     'text-ink-info!',
-    'focus-visible:outline-focus-ring',
     'min-h-[44px]',
     'sm:min-h-9',
     'w-full',
@@ -630,10 +628,16 @@ async function main() {
         readAttr(selectTag, 'aria-label'),
         `${locale}: matchup select has aria-label`
       );
+      assert.equal(
+        readAttr(selectTag, 'data-slot'),
+        'select',
+        `${locale}: matchup select renders shadcn Select primitive`
+      );
       const cls = readAttr(selectTag, 'class') ?? '';
       assert.ok(cls.includes('border-[var(--rate-input-border)]'));
       assert.ok(cls.includes('bg-surface'));
       assert.ok(cls.includes('text-fg-primary'));
+      assert.ok(cls.includes('focus-visible:outline-focus-ring'));
     }
 
     const submitSameBtn = collectTagOpenings(switcherSameHtml, 'button').find(
