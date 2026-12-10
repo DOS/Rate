@@ -11,6 +11,7 @@ import { pickClientMessages } from '../../../lib/client-messages';
 import type { ReviewItem } from '../../../lib/rate-domain';
 import JReviewsSection, { type JReviewsSectionProps } from '../JReviewsSection';
 import ReviewFormV2 from '../ReviewFormV2';
+import { ReportReasonDialog } from '../ReviewReportDialog';
 
 type Locale = 'vi' | 'en' | 'cs';
 
@@ -134,6 +135,28 @@ function renderForm(locale: Locale, editingReview?: ReviewItem): string {
   );
 }
 
+function renderReportDialog(locale: Locale, reviewId: string): string {
+  const messages = getMessages(locale);
+  const Provider = NextIntlClientProvider as React.ComponentType<{
+    locale: string;
+    messages: typeof messages;
+    timeZone: string;
+    children?: React.ReactNode;
+  }>;
+  return renderToStaticMarkup(
+    React.createElement(
+      Provider,
+      { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(ReportReasonDialog, {
+        dialogId: 'review-report-dialog-test',
+        reviewId,
+        onClose: () => {},
+        onSubmit: () => {},
+      })
+    )
+  );
+}
+
 const LEGACY_CLASS_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ['btn-group / btn-close', /\b(?:btn-group|btn-close)(?:-\w+)?\b/],
   [
@@ -218,6 +241,7 @@ function main() {
   for (const rel of [
     '../JReviewsSection.tsx',
     '../ReviewFormV2.tsx',
+    '../ReviewReportDialog.tsx',
   ] as const) {
     const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.equal(
@@ -274,8 +298,6 @@ function main() {
       'review-authenticity-bar',
       'review-card',
       'review-6axis-breakdown',
-      'review-report-dialog',
-      'review-report-submit-btn',
     ]) {
       assert.ok(
         sectionHtml.includes(`data-testid="${testId}"`),
@@ -291,7 +313,31 @@ function main() {
     );
     assert.match(sectionHtml, /data-slot="button"/);
     assert.match(sectionHtml, /data-slot="badge"/);
+    assert.match(sectionHtml, /data-slot="select"/);
     assert.match(sectionHtml, /<a[^>]*data-slot="link"/);
+
+    const reportDialogHtml = renderReportDialog(
+      locale,
+      '44444444-4444-4444-8444-444444444400'
+    );
+    assert.ok(
+      reportDialogHtml.includes('data-testid="review-report-dialog"'),
+      `${locale}: ReportReasonDialog must preserve data-testid="review-report-dialog"`
+    );
+    assert.ok(
+      reportDialogHtml.includes('data-testid="review-report-submit-btn"'),
+      `${locale}: ReportReasonDialog must preserve data-testid="review-report-submit-btn"`
+    );
+    assert.match(reportDialogHtml, /data-slot="dialog"/);
+    for (const cls of extractHtmlClasses(reportDialogHtml)) {
+      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+        assert.doesNotMatch(
+          cls,
+          re,
+          `${locale}: rendered ReportReasonDialog class "${cls}" must not contain ${label}`
+        );
+      }
+    }
     assert.match(sectionHtml, /\bgrid-cols-1\b/);
     assert.match(sectionHtml, /\bmd:grid-cols-2\b/);
     assert.match(sectionHtml, /\bbg-status-good-fg\b/);
@@ -367,7 +413,7 @@ function main() {
   const rawBytes = Buffer.byteLength(viSectionHtml);
   const gzipBytes = zlib.gzipSync(viSectionHtml).length;
   assert.ok(
-    gzipBytes <= 8500,
+    gzipBytes <= 8600,
     `JReviewsSection SSR HTML gzip (${gzipBytes} B) must stay compact near baseline (8086 B)`
   );
 

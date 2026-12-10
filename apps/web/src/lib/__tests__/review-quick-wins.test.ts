@@ -8,6 +8,7 @@ import viMessages from '../../../locales/vi.json';
 import JReviewsSection, {
   type JReviewsSectionProps,
 } from '../../components/reviews/JReviewsSection';
+import { ReportReasonDialog } from '../../components/reviews/ReviewReportDialog';
 import { pickClientMessages } from '../client-messages';
 import {
   REVIEW_IMAGES_MAX,
@@ -379,16 +380,41 @@ function testReportReasonPickerAndPayload() {
       )
     );
 
-    const openHtml = renderSection(loc, {
-      defaultReportReviewId: reviewId,
-    });
-    const openDialogs = findOpeningTags(openHtml, 'div');
+    const openMessages = pickClientMessages(
+      (loc === 'en'
+        ? enMessages
+        : loc === 'cs'
+          ? csMessages
+          : viMessages) as unknown as Record<string, unknown>,
+      'productDetail'
+    );
+    const OpenProvider = NextIntlClientProvider as React.ComponentType<{
+      locale: string;
+      messages: typeof openMessages;
+      timeZone: string;
+      children?: React.ReactNode;
+    }>;
+    const openHtml = renderToStaticMarkup(
+      React.createElement(
+        OpenProvider,
+        { locale: loc, messages: openMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(ReportReasonDialog, {
+          dialogId: 'review-report-dialog-test',
+          reviewId,
+          onClose: () => {},
+          onSubmit: () => {},
+        })
+      )
+    );
+    const openDialogs = findOpeningTags(openHtml, 'dialog');
     assert.ok(
       openDialogs.some(
         (tag) =>
-          tag.includes('role="dialog"') &&
-          tag.includes('aria-modal="true"') &&
-          tag.includes('data-testid="review-report-dialog"')
+          tag.includes('data-slot="dialog"') &&
+          tag.includes('data-testid="review-report-dialog"') &&
+          tag.includes('closedby="any"') &&
+          !tag.includes('role="dialog"') &&
+          !tag.includes('aria-modal=')
       )
     );
     const fsStart = openHtml.indexOf('<fieldset');

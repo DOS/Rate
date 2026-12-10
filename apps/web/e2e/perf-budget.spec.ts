@@ -50,7 +50,8 @@ const PAGES: Record<string, { path: string; budget: Budget; photo?: string }> =
       // Bumped html from 58 * KB after adding #2382 Wave 3 /hosting-providers & /telecom-providers nav/footer/i18n metadata (CI run 47037694860 measured 58.0 KB / 59431 bytes, 39 bytes over 58 KB).
       // Bumped js from 388 * KB after adding #2382 Wave 3 categories, provided_by relation, and v8 criteria to shared domain bundles (CI run 47035086630 measured 389.0 KB).
       // Bumped html from 62 * KB and js from 395 * KB after #3452 sitewide StoreBadge rollout (dev baseline run 48191430676 was 61.9 KB html / 395.0 KB js; CI run 48208883400 measured 62.3 KB html / 396.0 KB js).
-      budget: { html: 64 * KB, js: 398 * KB, css: 48 * KB, prefetch: 8 * KB },
+      // Bumped js from 398 * KB to 400 * KB after #3566 adopted shadcn Select on Product views (with ReviewReportDialog lazy-loaded via React.lazy; CI run 48569908363 measured 398.6 KB / 408197 bytes).
+      budget: { html: 64 * KB, js: 400 * KB, css: 48 * KB, prefetch: 8 * KB },
     },
     merchant: {
       path: '/merchants/11111111-1111-4111-8111-111111111111',
