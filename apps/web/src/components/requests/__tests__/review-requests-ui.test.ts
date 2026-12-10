@@ -156,7 +156,7 @@ for (const locale of LOCALES) {
       'VI should render submit CTA'
     );
   } else if (locale === 'en') {
-    assert.ok(html.includes('Review Requests'), 'EN should render heading');
+    assert.ok(html.includes('Review requests'), 'EN should render heading');
   } else if (locale === 'cs') {
     assert.ok(html.includes('Žádosti o recenzi'), 'CS should render heading');
   }

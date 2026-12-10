@@ -3570,9 +3570,9 @@
     "amenityUnavailable": "No"
   },
   "requests": {
-    "metaTitle": "Community Review Requests | Rate.vn",
+    "metaTitle": "Community review requests | Rate.vn",
     "metaDescription": "Paste a product, place, or shop link to request authentic reviews from the Rate.vn community and earn RATE rewards.",
-    "heading": "Review Requests",
+    "heading": "Review requests",
     "energyCostPill": "2 Energy",
     "modeAriaLabel": "Choose review request input mode",
     "modeUrl": "Paste link",
@@ -3607,7 +3607,7 @@
     "energyBadge": "Energy",
     "requestCostLabel": "Request cost",
     "bountyRewardLabel": "Answer reward",
-    "rewardsLinkCta": "Quests & Rewards ->",
+    "rewardsLinkCta": "Quests & rewards ->",
     "topRespondentsTitle": "Top respondents this week",
     "topRespondentsEmpty": "No respondent rankings for this week yet.",
     "errorInvalidUrl": "Please paste a valid public http or https link.",

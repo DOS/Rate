@@ -3571,7 +3571,7 @@
   },
   "requests": {
     "metaTitle": "Yêu cầu review cộng đồng | Rate.vn",
-    "metaDescription": "Dán link sản phẩm, địa điểm hoặc gian hàng để cộng đồng Rate.vn chia sẻ Đánh giá thật và nhận thưởng RATE.",
+    "metaDescription": "Dán link sản phẩm, địa điểm hoặc gian hàng để cộng đồng Rate.vn chia sẻ đánh giá thật và nhận thưởng RATE.",
     "heading": "Yêu cầu review",
     "energyCostPill": "2 Energy",
     "modeAriaLabel": "Chọn cách tạo yêu cầu review",
@@ -3607,7 +3607,7 @@
     "energyBadge": "Energy",
     "requestCostLabel": "Phí tạo yêu cầu",
     "bountyRewardLabel": "Thưởng giải đáp",
-    "rewardsLinkCta": "Nhiệm vụ & Quỹ thưởng ->",
+    "rewardsLinkCta": "Nhiệm vụ & quỹ thưởng ->",
     "topRespondentsTitle": "Top giải đáp tuần",
     "topRespondentsEmpty": "Chưa có thống kê giải đáp trong tuần này.",
     "errorInvalidUrl": "Vui lòng dán đường dẫn http hoặc https công khai hợp lệ.",

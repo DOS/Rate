@@ -95,7 +95,11 @@ export default function ReviewRequestsClient({
     try {
       const res = await fetch(
         `/api/v1/rate/requests?sort=${encodeURIComponent(nextSort)}`,
-        { method: 'GET', headers: { Accept: 'application/json' } }
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+        }
       );
       if (res.ok) {
         const payload = (await res.json()) as {
@@ -155,6 +159,7 @@ export default function ReviewRequestsClient({
           Accept: 'application/json',
         },
         body: JSON.stringify(payload),
+        redirect: 'error',
       });
 
       const body = (await res.json().catch(() => null)) as {
@@ -204,6 +209,7 @@ export default function ReviewRequestsClient({
         {
           method: 'POST',
           headers: { Accept: 'application/json' },
+          redirect: 'error',
         }
       );
       const body = (await res.json().catch(() => null)) as {
