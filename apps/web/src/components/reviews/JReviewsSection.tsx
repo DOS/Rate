@@ -1,6 +1,13 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
@@ -9,6 +16,7 @@ import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { trimOuterChars } from '@/lib/string-trim';
 import {
   BsAward,
@@ -60,7 +68,6 @@ import {
   jsonWriteHeaders,
 } from '@/lib/auth/access-token';
 import {
-  REVIEW_REPORT_OPTION_COPY,
   blendNoteKey,
   buildReviewVoteRequestBody,
   isFilteredOutReview,
@@ -74,7 +81,6 @@ import {
   weightExplanationCopy,
   type ReviewBadgeKind,
 } from '@/lib/review-display';
-import { inertOutside, tabbableIn, wrapFocusTarget } from '@/lib/focus-trap';
 import AnalyzerText, { analyzerText } from './AnalyzerText';
 import ProductPointsBlock from './ProductPointsBlock';
 import ReviewFormV2 from './ReviewFormV2';
@@ -728,185 +734,11 @@ function ReviewPhotoStrip({
   );
 }
 
-function ReportReasonDialog({
-  dialogId,
-  reviewId,
-  onClose,
-  onSubmit,
-}: {
-  dialogId: string;
-  reviewId: string;
-  onClose: (restoreFocus: boolean) => void;
-  onSubmit: (reviewId: string, reason: ReviewReportReason) => void;
-}) {
-  const t = useTranslations('reviews');
-  const titleId = `${dialogId}-title`;
-  const descId = `${dialogId}-desc`;
-  const radioName = `${dialogId}-reason`;
-  const [selectedReason, setSelectedReason] =
-    useState<ReviewReportReason>('spam');
-  const backdropRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const firstRadioRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const restore = inertOutside([dialog]);
-    firstRadioRef.current?.focus({ preventScroll: true });
-
-    let pressedOutside = false;
-    const isBackdropPress = (e: Event) => e.target === backdropRef.current;
-
-    const onPointerDown = (e: PointerEvent) => {
-      pressedOutside = isBackdropPress(e);
-    };
-
-    const onClick = (e: MouseEvent) => {
-      if (e.button === 0 && pressedOutside && isBackdropPress(e)) {
-        onClose(true);
-      }
-      pressedOutside = false;
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose(true);
-        return;
-      }
-      if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
-      const items = tabbableIn(dialog);
-      const active =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-      const target = wrapFocusTarget(items, active, e.shiftKey);
-      if (!target) return;
-      e.preventDefault();
-      target.focus();
-    };
-
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('click', onClick);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('click', onClick);
-      document.removeEventListener('keydown', onKeyDown);
-      restore();
-    };
-  }, [onClose]);
-
-  return (
-    <div ref={backdropRef} className="rate-report-dialog-backdrop">
-      <div
-        ref={dialogRef}
-        id={dialogId}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        className="rate-report-dialog"
-        data-testid="review-report-dialog"
-      >
-        <div className="mb-[8px] flex items-center justify-between gap-[8px]">
-          <h3
-            id={titleId}
-            className="mb-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!"
-          >
-            {t('reportDialogTitle')}
-          </h3>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="min-h-11 min-w-11 shrink-0"
-            aria-label={t('closeAlertAria')}
-            onClick={() => onClose(true)}
-          >
-            <BsX aria-hidden="true" size={20} />
-          </Button>
-        </div>
-        <p
-          id={descId}
-          className="rate-report-dialog-desc mb-[12px]! text-[13px]!"
-        >
-          {t('reportDialogDesc')}
-        </p>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSubmit(reviewId, selectedReason);
-          }}
-        >
-          <fieldset className="m-[0px] border-[0px] p-[0px]">
-            <legend className="sr-only">{t('reportReasonsLegend')}</legend>
-            <div className="mb-[12px] flex flex-col gap-[8px]">
-              {REVIEW_REPORT_OPTION_COPY.map((opt, idx) => {
-                const inputId = `${dialogId}-opt-${opt.reason}`;
-                const optDescId = `${inputId}-desc`;
-                const isSelected = selectedReason === opt.reason;
-                return (
-                  <div
-                    key={opt.reason}
-                    className={`rate-report-option${isSelected ? ' is-selected' : ''}`}
-                  >
-                    <input
-                      ref={idx === 0 ? firstRadioRef : undefined}
-                      id={inputId}
-                      type="radio"
-                      name={radioName}
-                      value={opt.reason}
-                      checked={isSelected}
-                      onChange={() => setSelectedReason(opt.reason)}
-                      aria-describedby={optDescId}
-                      className="relative z-2 mt-[3px] h-[16px] w-[16px] shrink-0 accent-[var(--rate-brand)]"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <label
-                        htmlFor={inputId}
-                        className="block cursor-pointer text-[13px] font-semibold text-fg-primary after:absolute after:inset-0 after:z-1 after:content-['']"
-                      >
-                        {t(opt.labelKey)}
-                      </label>
-                      <span
-                        id={optDescId}
-                        className="rate-report-option-desc block text-[13px]"
-                      >
-                        {t(opt.descKey)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </fieldset>
-
-          <div className="flex justify-end gap-[8px]">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onClose(true)}
-            >
-              {t('reportCancelBtn')}
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              data-testid="review-report-submit-btn"
-            >
-              {t('reportSubmitBtn')}
-            </Button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
+const LazyReportReasonDialog = React.lazy(() =>
+  import('./ReviewReportDialog').then((mod) => ({
+    default: mod.ReportReasonDialog,
+  }))
+);
 
 export default function JReviewsSection({
   masterProductId,
@@ -3246,21 +3078,22 @@ export default function JReviewsSection({
               className={`${styles.si} border-[1px] border-solid border-[var(--rate-input-border)] focus-visible:outline-2 focus-visible:outline-focus-ring`}
               aria-label={t('searchReviewsAria')}
             />
-            <select
+            <Select
               id="review-sort-select"
+              size="sm"
               value={sortMode}
               onChange={(e) => {
                 setSortMode(e.target.value as SortMode);
                 setCurrentPage(1);
               }}
               aria-label={t('sortByLabel')}
-              className={styles.ss}
+              className={`w-auto ${styles.ss}`}
             >
               <option value="weight_desc">{t('sortMostHelpful')}</option>
               <option value="newest">{t('sortNewest')}</option>
               <option value="rating_desc">{t('sortRatingDesc')}</option>
               <option value="rating_asc">{t('sortRatingAsc')}</option>
-            </select>
+            </Select>
           </div>
         </div>
 
@@ -4190,15 +4023,17 @@ export default function JReviewsSection({
       )}
 
       {reportingReviewId && (
-        <ReportReasonDialog
-          dialogId={reportDialogId}
-          reviewId={reportingReviewId}
-          onClose={closeReportDialog}
-          onSubmit={(reviewId, reason) => {
-            closeReportDialog(true);
-            void handleVote(reviewId, 'report', reason);
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyReportReasonDialog
+            dialogId={reportDialogId}
+            reviewId={reportingReviewId}
+            onClose={closeReportDialog}
+            onSubmit={(reviewId, reason) => {
+              closeReportDialog(true);
+              void handleVote(reviewId, 'report', reason);
+            }}
+          />
+        </Suspense>
       )}
     </Card>
   );

@@ -12,6 +12,7 @@ import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Select } from '@/components/ui/select';
 import {
   BsBarChart,
   BsCheckCircle,
@@ -997,8 +998,9 @@ export default function ProductOffersExplorer({
             <span className="text-[13px] text-fg-secondary">
               {t('offersSortLabel')}
             </span>
-            <select
-              className="h-9 w-auto rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
+            <Select
+              size="sm"
+              className="w-auto"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as OfferSortKey)}
               aria-label={t('offersSortAria')}
@@ -1008,7 +1010,7 @@ export default function ProductOffersExplorer({
               <option value="discount_desc">
                 {t('offersSortDiscountDesc')}
               </option>
-            </select>
+            </Select>
           </div>
         </div>
       </Card>
@@ -1033,7 +1035,14 @@ export default function ProductOffersExplorer({
           </Button>
         </Card>
       ) : (
-        <div className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface">
+        <div
+          data-slot="table-container"
+          role="region"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable table region requires keyboard focusability
+          tabIndex={0}
+          aria-label={t('offersTitle', { count: filteredOffers.length })}
+          className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        >
           <table className={styles.tbl}>
             <thead>
               <tr>

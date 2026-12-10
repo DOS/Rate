@@ -422,6 +422,10 @@ async function main() {
       'data-testid="offer-unavailable"',
       'href="#price-history-section"',
       'data-slot="link"',
+      'data-slot="select"',
+      'data-slot="table-container"',
+      'role="region"',
+      'tabindex="0"',
       'rate-tap-link lnk',
       'class="tbl"',
       'border-[var(--rate-input-border)]',
@@ -520,7 +524,7 @@ async function main() {
         `PriceHistorySection gzipped SSR HTML (${phGz} B) must stay compact`
       );
       assert.ok(
-        oeGz <= 4100,
+        oeGz <= 4200,
         `ProductOffersExplorer gzipped SSR HTML (${oeGz} B) must stay compact`
       );
     }

@@ -22,6 +22,7 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Select } from '@/components/ui/select';
 import { formatNumber, toFormatLocale } from '@/lib/locale-format';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
@@ -908,10 +909,11 @@ export default function ChainBranchesSection({
               >
                 {t('chainBranchesSortLabel')}
               </label>
-              <select
+              <Select
                 id="chain-branches-sort-select"
                 data-testid="chain-branches-sort"
-                className="min-h-11 max-w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[12px] py-[6px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 sm:min-h-9"
+                size="sm"
+                className="h-auto min-h-11 w-auto max-w-full min-w-0 bg-elevated px-[12px] py-[6px] font-medium sm:min-h-9"
                 value={sort}
                 disabled={loading}
                 onChange={(e) =>
@@ -928,7 +930,7 @@ export default function ChainBranchesSection({
                   {t('chainBranchesSortExpert')}
                 </option>
                 <option value="name_asc">{t('chainBranchesSortName')}</option>
-              </select>
+              </Select>
             </div>
           </div>
 
