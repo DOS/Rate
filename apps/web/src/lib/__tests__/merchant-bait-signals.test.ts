@@ -6,7 +6,9 @@ import {
   SEO_BAIT_OOS_REASON_CODE,
   evaluateListingSeoBaitFallback,
   extractMerchantBaitSignal,
+  mergeCommunityBaitSummary,
   mergeMerchantBaitSignals,
+  parseCommunityBaitSummaryRow,
 } from '../merchant-bait-signals';
 import { evaluateMerchantTrustBadge } from '../merchant-trust-badge';
 
@@ -166,6 +168,11 @@ test('bait-signal helpers survive revoked Proxies, throwing getters, sparse arra
         baitPriceRatioPct: Number.NaN,
         seoBaitOosCount: Number.NaN,
         seoBaitOosRatioPct: Number.NaN,
+        communityReporters90d: Number.NaN,
+        communityMessagedOosCount: Number.NaN,
+        communityQuotedHigherCount: Number.NaN,
+        communityBaitSwitchCount: Number.NaN,
+        hasCommunityBaitWarning: false,
         hasAnyBaitWarning: false,
       },
       revoked as never
@@ -192,4 +199,53 @@ test('bait-signal helpers survive revoked Proxies, throwing getters, sparse arra
     activeFakeDiscountCount: 0,
   });
   assert.equal(badgeRes.verifiedSafe, true);
+});
+
+test('parseCommunityBaitSummaryRow & mergeCommunityBaitSummary enforce >= 3 unique reporters threshold', () => {
+  const validId = '11111111-1111-4111-8111-111111111111';
+  assert.equal(
+    parseCommunityBaitSummaryRow({
+      merchant_id: validId,
+      unique_reporters_90d: 2,
+      messaged_oos_reporters_90d: 2,
+      quoted_higher_reporters_90d: 0,
+      bait_switch_reporters_90d: 0,
+      total_reports_90d: 5,
+    }),
+    null
+  );
+
+  const parsed = parseCommunityBaitSummaryRow({
+    merchant_id: validId,
+    unique_reporters_90d: 4,
+    messaged_oos_reporters_90d: 3,
+    quoted_higher_reporters_90d: 1,
+    bait_switch_reporters_90d: 0,
+    total_reports_90d: 6,
+    last_reported_at: '2026-12-10T10:00:00Z',
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.merchantId, validId);
+  assert.equal(parsed.uniqueReporters90d, 4);
+
+  const merged = mergeCommunityBaitSummary(EMPTY_MERCHANT_BAIT_SIGNAL, parsed);
+  assert.equal(merged.hasCommunityBaitWarning, true);
+  assert.equal(merged.hasAnyBaitWarning, true);
+  assert.equal(merged.communityReporters90d, 4);
+  assert.equal(merged.communityMessagedOosCount, 3);
+  assert.equal(merged.communityQuotedHigherCount, 1);
+
+  const badge = evaluateMerchantTrustBadge({
+    dosafe_risk_score: 5,
+    dosafe_risk_known: true,
+    review_risk_score: 8,
+    review_risk_breakdown: { total_reviews: 20 },
+    trust_score: 92,
+    is_official: true,
+    offerCount: 10,
+    activeFakeDiscountCount: 0,
+    bait_price_signal: merged,
+  });
+  assert.equal(badge.verifiedSafe, false);
+  assert.ok(badge.failedReasons.includes('bait_price_pattern_detected'));
 });

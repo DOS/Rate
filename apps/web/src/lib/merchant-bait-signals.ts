@@ -1,6 +1,17 @@
 export const BAIT_PRICE_REASON_CODE = 'HIGH_BAIT_PRICE_LISTING_RATIO';
 export const SEO_BAIT_OOS_REASON_CODE = 'SEO_BAIT_OUT_OF_STOCK_PATTERN';
+export const COMMUNITY_BAIT_WARNING_MIN_REPORTERS = 3;
 
+export const BAIT_REPORT_REASONS = [
+  'messaged_out_of_stock',
+  'quoted_higher_price',
+  'bait_switch_model',
+] as const;
+
+export type BaitReportReason = (typeof BAIT_REPORT_REASONS)[number];
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_VALID_VND_PRICE = 5_000_000_000;
 const MAX_SCAN_LISTINGS = 5_000;
 const MAX_REASON_CODES = 50;
@@ -10,6 +21,15 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+export interface CommunityBaitReportSummary {
+  readonly uniqueReporters90d: number;
+  readonly messagedOosReporters90d: number;
+  readonly quotedHigherReporters90d: number;
+  readonly baitSwitchReporters90d: number;
+  readonly totalReports90d: number;
+  readonly lastReportedAt: string | null;
+}
+
 export interface MerchantBaitPriceSignal {
   readonly hasHighBaitPriceRatio: boolean;
   readonly hasSeoBaitOutOfStock: boolean;
@@ -17,6 +37,11 @@ export interface MerchantBaitPriceSignal {
   readonly baitPriceRatioPct: number;
   readonly seoBaitOosCount: number;
   readonly seoBaitOosRatioPct: number;
+  readonly communityReporters90d: number;
+  readonly communityMessagedOosCount: number;
+  readonly communityQuotedHigherCount: number;
+  readonly communityBaitSwitchCount: number;
+  readonly hasCommunityBaitWarning: boolean;
   readonly hasAnyBaitWarning: boolean;
 }
 
@@ -34,6 +59,11 @@ export const EMPTY_MERCHANT_BAIT_SIGNAL: MerchantBaitPriceSignal =
     baitPriceRatioPct: 0,
     seoBaitOosCount: 0,
     seoBaitOosRatioPct: 0,
+    communityReporters90d: 0,
+    communityMessagedOosCount: 0,
+    communityQuotedHigherCount: 0,
+    communityBaitSwitchCount: 0,
+    hasCommunityBaitWarning: false,
     hasAnyBaitWarning: false,
   });
 
@@ -138,6 +168,11 @@ function parseCandidate(raw: unknown): MerchantBaitPriceSignal | null {
     baitPriceRatioPct,
     seoBaitOosCount,
     seoBaitOosRatioPct,
+    communityReporters90d: 0,
+    communityMessagedOosCount: 0,
+    communityQuotedHigherCount: 0,
+    communityBaitSwitchCount: 0,
+    hasCommunityBaitWarning: false,
     hasAnyBaitWarning: hasHighBaitPriceRatio || hasSeoBaitOutOfStock,
   };
 }
@@ -255,6 +290,21 @@ export function mergeMerchantBaitSignals(
     ownProp(persisted, 'hasHighBaitPriceRatio') === true;
   const baitPriceCount = toSafeCount(ownProp(persisted, 'baitPriceCount'));
   const baitPriceRatioPct = toSafePct(ownProp(persisted, 'baitPriceRatioPct'));
+  const communityReporters90d = toSafeCount(
+    ownProp(persisted, 'communityReporters90d')
+  );
+  const communityMessagedOosCount = toSafeCount(
+    ownProp(persisted, 'communityMessagedOosCount')
+  );
+  const communityQuotedHigherCount = toSafeCount(
+    ownProp(persisted, 'communityQuotedHigherCount')
+  );
+  const communityBaitSwitchCount = toSafeCount(
+    ownProp(persisted, 'communityBaitSwitchCount')
+  );
+  const hasCommunityBaitWarning =
+    ownProp(persisted, 'hasCommunityBaitWarning') === true ||
+    communityReporters90d >= COMMUNITY_BAIT_WARNING_MIN_REPORTERS;
 
   return {
     hasHighBaitPriceRatio,
@@ -263,6 +313,93 @@ export function mergeMerchantBaitSignals(
     baitPriceRatioPct,
     seoBaitOosCount,
     seoBaitOosRatioPct,
-    hasAnyBaitWarning: hasHighBaitPriceRatio || hasSeoBaitOutOfStock,
+    communityReporters90d,
+    communityMessagedOosCount,
+    communityQuotedHigherCount,
+    communityBaitSwitchCount,
+    hasCommunityBaitWarning,
+    hasAnyBaitWarning:
+      hasHighBaitPriceRatio || hasSeoBaitOutOfStock || hasCommunityBaitWarning,
+  };
+}
+
+/**
+ * Safely parses a single row returned by `rate.get_merchant_bait_report_summary(uuid[])`.
+ */
+export function parseCommunityBaitSummaryRow(
+  raw: unknown
+): (CommunityBaitReportSummary & { readonly merchantId: string }) | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawId = ownProp(raw, 'merchant_id');
+  if (typeof rawId !== 'string') return null;
+  const merchantId = rawId.trim();
+  if (!UUID_REGEX.test(merchantId)) return null;
+  const uniqueReporters90d = toSafeCount(ownProp(raw, 'unique_reporters_90d'));
+  if (uniqueReporters90d < COMMUNITY_BAIT_WARNING_MIN_REPORTERS) return null;
+  const rawLast = ownProp(raw, 'last_reported_at');
+  const lastReportedAt =
+    typeof rawLast === 'string' &&
+    rawLast.trim().length > 0 &&
+    rawLast.length <= 64
+      ? rawLast.trim()
+      : null;
+
+  return {
+    merchantId,
+    uniqueReporters90d,
+    messagedOosReporters90d: toSafeCount(
+      ownProp(raw, 'messaged_oos_reporters_90d')
+    ),
+    quotedHigherReporters90d: toSafeCount(
+      ownProp(raw, 'quoted_higher_reporters_90d')
+    ),
+    baitSwitchReporters90d: toSafeCount(
+      ownProp(raw, 'bait_switch_reporters_90d')
+    ),
+    totalReports90d: toSafeCount(ownProp(raw, 'total_reports_90d')),
+    lastReportedAt,
+  };
+}
+
+/**
+ * Merges 90-day community bait-price report aggregates into a merchant's bait signal.
+ * Only activates `hasCommunityBaitWarning` when >= 3 distinct eligible reporters exist.
+ */
+export function mergeCommunityBaitSummary(
+  signal: MerchantBaitPriceSignal,
+  summary: CommunityBaitReportSummary | null | undefined
+): MerchantBaitPriceSignal {
+  const base = mergeMerchantBaitSignals(signal, {
+    seoBaitOosCount: 0,
+    seoBaitOosRatioPct: 0,
+    hasSeoBaitOutOfStock: false,
+  });
+  if (!isPlainRecord(summary)) return base;
+
+  const uniqueReporters90d = toSafeCount(
+    ownProp(summary, 'uniqueReporters90d')
+  );
+  if (uniqueReporters90d < COMMUNITY_BAIT_WARNING_MIN_REPORTERS) {
+    return base;
+  }
+
+  const communityMessagedOosCount = toSafeCount(
+    ownProp(summary, 'messagedOosReporters90d')
+  );
+  const communityQuotedHigherCount = toSafeCount(
+    ownProp(summary, 'quotedHigherReporters90d')
+  );
+  const communityBaitSwitchCount = toSafeCount(
+    ownProp(summary, 'baitSwitchReporters90d')
+  );
+
+  return {
+    ...base,
+    communityReporters90d: uniqueReporters90d,
+    communityMessagedOosCount,
+    communityQuotedHigherCount,
+    communityBaitSwitchCount,
+    hasCommunityBaitWarning: true,
+    hasAnyBaitWarning: true,
   };
 }

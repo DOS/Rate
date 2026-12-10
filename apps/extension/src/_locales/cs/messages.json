@@ -939,5 +939,55 @@
         "content": "$1"
       }
     }
+  },
+  "baitWarningPill": {
+    "message": "Pozor: lákavá SEO cena / vyprodáno"
+  },
+  "baitWarningCommunityDetail": {
+    "message": "$COUNT$ kupujících nahlásilo lákavé ceny za 90 dní",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "baitReportToggle": {
+    "message": "Nahlásit lákavou cenu / nedostupnost"
+  },
+  "baitReportReasonOos": {
+    "message": "Při dotazu obchod hlásí vyprodáno"
+  },
+  "baitReportReasonHigher": {
+    "message": "Uvedl vyšší cenu než na webu"
+  },
+  "baitReportReasonSwitch": {
+    "message": "Snaha prodat jiný / použitý kus"
+  },
+  "baitReportQuotedPlaceholder": {
+    "message": "Skutečná cena (VND, volitelné)"
+  },
+  "baitReportSubmit": {
+    "message": "Odeslat hlášení"
+  },
+  "baitReportSending": {
+    "message": "Odesílání..."
+  },
+  "baitReportSuccess": {
+    "message": "Hlášení uloženo (varování se zobrazí od 3 kupujících)."
+  },
+  "baitReportAuthCta": {
+    "message": "Přihlásit se na Rate.vn pro odeslání"
+  },
+  "baitReportEligibilityErr": {
+    "message": "Vyžaduje ověřený účet starý alespoň 7 dní."
+  },
+  "baitReportRateLimitErr": {
+    "message": "Dosažen limit 10 hlášení za 24 hodin."
+  },
+  "baitReportGenericErr": {
+    "message": "Hlášení se nyní nepodařilo odeslat."
+  },
+  "baitReportDismissedErr": {
+    "message": "Toto hlášení již bylo vyřešeno moderací a nelze jej upravit."
   }
 }

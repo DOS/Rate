@@ -3165,6 +3165,176 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/merchants/{id}/bait-report': {
+        get: {
+          operationId: 'getMyMerchantBaitReport',
+          summary: 'Read caller own SEO bait-price report for a merchant',
+          description:
+            'Returns the authenticated caller own active or retracted bait-price report for the given merchant (and optional `?productId=<uuid>`). Never exposes other users reports. Always responds with `Cache-Control: private, no-store`.',
+          tags: ['Merchants & Dual Risk Score'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Merchant UUID',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'productId',
+              in: 'query',
+              required: false,
+              description: 'Optional listing UUID to scope the report',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Caller own bait report or null.',
+              content: jsonBody({
+                type: 'object',
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      report: {
+                        type: ['object', 'null'],
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          merchant_id: { type: 'string', format: 'uuid' },
+                          product_id: {
+                            type: ['string', 'null'],
+                            format: 'uuid',
+                          },
+                          reason: {
+                            type: 'string',
+                            enum: [
+                              'messaged_out_of_stock',
+                              'quoted_higher_price',
+                              'bait_switch_model',
+                            ],
+                          },
+                          listed_price_vnd: { type: ['integer', 'null'] },
+                          quoted_price_vnd: { type: ['integer', 'null'] },
+                          status: {
+                            type: 'string',
+                            enum: ['active', 'retracted', 'dismissed'],
+                          },
+                          updated_at: { type: 'string', format: 'date-time' },
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse('Invalid merchant or product UUID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Origin not allowed.'),
+          },
+        },
+        post: {
+          operationId: 'submitMerchantBaitReport',
+          summary:
+            'Submit, update, or retract a shopper SEO bait-price / out-of-stock report',
+          description:
+            'Authenticated endpoint for Rate.vn Web and Browser Extension users to report a merchant advertising a low SEO bait price while reporting out of stock or quoting a higher price on inquiry. Enforces verified >= 7-day account eligibility, 10 reports/24h rate limit, strict Web/Extension CORS/CSRF allowlist, and `Cache-Control: private, no-store`. Public warnings appear only once at least 3 distinct eligible buyers report within 90 days.',
+          tags: ['Merchants & Dual Risk Score'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Merchant UUID',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: ['report', 'retract'],
+                      default: 'report',
+                    },
+                    productId: { type: ['string', 'null'], format: 'uuid' },
+                    reason: {
+                      type: 'string',
+                      enum: [
+                        'messaged_out_of_stock',
+                        'quoted_higher_price',
+                        'bait_switch_model',
+                      ],
+                    },
+                    listedPriceVnd: { type: ['integer', 'null'], minimum: 1 },
+                    quotedPriceVnd: { type: ['integer', 'null'], minimum: 1 },
+                    note: { type: ['string', 'null'], maxLength: 280 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Report recorded or retracted.',
+              content: jsonBody({
+                type: 'object',
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      report: {
+                        type: ['object', 'null'],
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          merchant_id: { type: 'string', format: 'uuid' },
+                          product_id: {
+                            type: ['string', 'null'],
+                            format: 'uuid',
+                          },
+                          reason: {
+                            type: 'string',
+                            enum: [
+                              'messaged_out_of_stock',
+                              'quoted_higher_price',
+                              'bait_switch_model',
+                            ],
+                          },
+                          listed_price_vnd: { type: ['integer', 'null'] },
+                          quoted_price_vnd: { type: ['integer', 'null'] },
+                          status: {
+                            type: 'string',
+                            enum: ['active', 'retracted', 'dismissed'],
+                          },
+                          updated_at: { type: 'string', format: 'date-time' },
+                        },
+                      },
+                      status: {
+                        type: 'string',
+                        enum: ['active', 'retracted'],
+                      },
+                      changed: { type: 'boolean' },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse('Invalid input payload or product ownership.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Account ineligible (< 7 days or unverified), report dismissed, or disallowed Origin.'
+            ),
+            '404': errorResponse('Merchant or product not found.'),
+            '429': errorResponse('Rate limit exceeded (10 reports / 24h).'),
+          },
+        },
+      },
       '/api/v1/rate/reviews': {
         get: {
           operationId: 'listProductReviews',

@@ -87,7 +87,7 @@ export const CLIENT_MESSAGE_SCOPES = {
     'productDetail.offersDiscontinued*',
   ],
   merchants: ['merchants'],
-  merchantProfile: [...MERCHANT_PROFILE_PICKS, 'analyzerCopy'],
+  merchantProfile: [...MERCHANT_PROFILE_PICKS, 'analyzerCopy', 'baitReport'],
   watchlist: ['watchlist'],
   rewards: ['rewards'],
   developers: ['developers'],

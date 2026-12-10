@@ -1885,6 +1885,119 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       return true;
     }
 
+    if (msgType === 'RATE_SUBMIT_BAIT_REPORT') {
+      if (!isPrivilegedExtensionSender(sender)) {
+        reply({ ok: false, status: 403, error: 'Unauthorized sender' });
+        return false;
+      }
+      const UUID_RE =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const VALID_REASONS = new Set([
+        'messaged_out_of_stock',
+        'quoted_higher_price',
+        'bait_switch_model',
+      ]);
+      const rawMerchantId = safeGetOwn(message, 'merchantId');
+      const merchantId =
+        typeof rawMerchantId === 'string'
+          ? stripLoneSurrogates(rawMerchantId).trim()
+          : '';
+      if (!UUID_RE.test(merchantId)) {
+        reply({ ok: false, status: 400, error: 'Invalid merchantId' });
+        return false;
+      }
+      const rawProductId = safeGetOwn(message, 'productId');
+      const productId =
+        typeof rawProductId === 'string' &&
+        UUID_RE.test(stripLoneSurrogates(rawProductId).trim())
+          ? stripLoneSurrogates(rawProductId).trim()
+          : null;
+      const rawAction = safeGetOwn(message, 'action');
+      const action = rawAction === 'retract' ? 'retract' : 'report';
+      const rawReason = safeGetOwn(message, 'reason');
+      if (
+        action === 'report' &&
+        (typeof rawReason !== 'string' || !VALID_REASONS.has(rawReason))
+      ) {
+        reply({ ok: false, status: 400, error: 'Invalid reason' });
+        return false;
+      }
+      const listedPriceVnd = safeNonNegativeSafeNumber(
+        safeGetOwn(message, 'listedPriceVnd')
+      );
+      const quotedPriceVnd = safeNonNegativeSafeNumber(
+        safeGetOwn(message, 'quotedPriceVnd')
+      );
+
+      (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8_000);
+        try {
+          const settings = await getSettings();
+          const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
+          const extVersion =
+            typeof chrome?.runtime?.getManifest === 'function'
+              ? String(chrome.runtime.getManifest()?.version || '2.0.0')
+              : '2.0.0';
+          const endpoint = `${apiBaseUrl}/api/v1/rate/merchants/${encodeURIComponent(merchantId)}/bait-report`;
+          const payload: Record<string, unknown> = {
+            action,
+            productId,
+          };
+          if (action === 'report') {
+            payload.reason = rawReason;
+            if (listedPriceVnd !== null && listedPriceVnd > 0) {
+              payload.listedPriceVnd = Math.round(listedPriceVnd);
+            }
+            if (
+              rawReason === 'quoted_higher_price' &&
+              quotedPriceVnd !== null &&
+              quotedPriceVnd > 0
+            ) {
+              payload.quotedPriceVnd = Math.round(quotedPriceVnd);
+            }
+          }
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            credentials: 'include',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Extension-Version': extVersion,
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            const rawJson: unknown = await res.json();
+            parsed = isPlainRecord(rawJson) ? rawJson : null;
+          } catch {
+            releaseResponseBody(res);
+          }
+          const code =
+            parsed && typeof safeGetOwn(parsed, 'code') === 'string'
+              ? String(safeGetOwn(parsed, 'code'))
+              : '';
+          reply({
+            ok: res.ok,
+            status: res.status,
+            code,
+            data: parsed ? (safeGetOwn(parsed, 'data') ?? null) : null,
+          });
+        } catch (err) {
+          reply({
+            ok: false,
+            status: 0,
+            error: sanitizeErrorMessage(err, 'Bait report request failed'),
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      return true;
+    }
+
     return false;
   });
 }

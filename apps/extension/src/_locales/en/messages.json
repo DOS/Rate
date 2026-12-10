@@ -939,5 +939,55 @@
         "content": "$1"
       }
     }
+  },
+  "baitWarningPill": {
+    "message": "SEO bait-price / OOS warning"
+  },
+  "baitWarningCommunityDetail": {
+    "message": "$COUNT$ buyers reported bait pricing in the last 90 days",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "baitReportToggle": {
+    "message": "Report bait price / OOS"
+  },
+  "baitReportReasonOos": {
+    "message": "Messaged and told out of stock"
+  },
+  "baitReportReasonHigher": {
+    "message": "Quoted higher than listed price"
+  },
+  "baitReportReasonSwitch": {
+    "message": "Pushed different / used model"
+  },
+  "baitReportQuotedPlaceholder": {
+    "message": "Quoted price (VND, optional)"
+  },
+  "baitReportSubmit": {
+    "message": "Submit report"
+  },
+  "baitReportSending": {
+    "message": "Sending..."
+  },
+  "baitReportSuccess": {
+    "message": "Report recorded (public warning shows at 3+ unique buyers)."
+  },
+  "baitReportAuthCta": {
+    "message": "Sign in on Rate.vn to submit report"
+  },
+  "baitReportEligibilityErr": {
+    "message": "Requires a verified account at least 7 days old."
+  },
+  "baitReportRateLimitErr": {
+    "message": "Reached limit of 10 reports per 24 hours."
+  },
+  "baitReportGenericErr": {
+    "message": "Could not submit report right now."
+  },
+  "baitReportDismissedErr": {
+    "message": "This report was resolved by moderation and cannot be modified."
   }
 }
