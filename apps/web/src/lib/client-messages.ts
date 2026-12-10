@@ -93,6 +93,7 @@ export const CLIENT_MESSAGE_SCOPES = {
   developers: ['developers'],
   auth: ['authPortal'],
   requests: ['requests'],
+  reviewers: ['reviewers'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type ClientMessageScope = keyof typeof CLIENT_MESSAGE_SCOPES;
