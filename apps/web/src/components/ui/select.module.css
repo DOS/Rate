@@ -1,0 +1,60 @@
+/* Progressive branded <select> styling using appearance: base-select (Modern Web Guidance).
+   Browsers without base-select support (e.g. Firefox) ignore these rules and render the native OS picker.
+   Zero hardcoded hex colors: all colors derive from semantic --rate-* tokens. */
+
+@layer components {
+  .select,
+  .select::picker(select) {
+    appearance: base-select;
+  }
+
+  .select {
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .select::picker(select) {
+    margin-block-start: 4px;
+    padding: 4px;
+    border: 1px solid var(--rate-border-strong);
+    border-radius: var(--rate-radius-btn);
+    background-color: var(--rate-bg-surface);
+    color: var(--rate-fg-primary);
+    box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.28);
+  }
+
+  .select::picker-icon {
+    color: var(--rate-fg-secondary);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .select::picker-icon {
+      transition: rotate 0.16s ease-out;
+    }
+
+    .select:open::picker-icon {
+      rotate: 180deg;
+    }
+  }
+
+  .select option {
+    padding: 6px 10px;
+    border-radius: calc(var(--rate-radius-btn) - 2px);
+    color: var(--rate-fg-primary);
+    cursor: pointer;
+  }
+
+  .select option:hover,
+  .select option:focus-visible {
+    background-color: var(--rate-bg-elevated);
+  }
+
+  .select option:checked {
+    background-color: color-mix(in srgb, var(--rate-brand) 12%, transparent);
+    font-weight: 600;
+  }
+
+  .select option::checkmark {
+    color: var(--rate-brand);
+  }
+}

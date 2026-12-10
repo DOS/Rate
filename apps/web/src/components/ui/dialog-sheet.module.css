@@ -1,0 +1,161 @@
+/* Native <dialog> modal and slide-over sheet styles following Modern Web Guidance.
+   All colors derive from semantic --rate-* tokens or alpha-mixed primitives (zero hex literals). */
+
+@layer components {
+  .surface {
+    padding: 0;
+    background-color: var(--rate-bg-surface);
+    color: var(--rate-fg-primary);
+    opacity: 0;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: 0.2s;
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+  }
+
+  dialog.surface:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.surface::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(0 0 0 / 0);
+    transition-property: background-color, display, overlay;
+    transition-duration: 0.2s;
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+  }
+
+  dialog.surface[open]::backdrop {
+    background: rgb(0 0 0 / 0.52);
+
+    @starting-style {
+      background: rgb(0 0 0 / 0);
+    }
+  }
+
+  /* Centered modal dialog */
+  .dialog {
+    margin: auto;
+    width: min(32rem, calc(100vw - 2rem));
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+    border: 1px solid var(--rate-border-strong);
+    border-radius: 14px;
+    box-shadow: 0 24px 48px -12px rgb(0 0 0 / 0.32);
+  }
+
+  dialog.dialog[open] {
+    display: flex;
+    flex-direction: column;
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  /* Slide-over sheet built on native <dialog> */
+  .sheet {
+    margin: 0;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    box-shadow: 0 24px 48px -12px rgb(0 0 0 / 0.36);
+  }
+
+  dialog.sheet[open] {
+    display: flex;
+    flex-direction: column;
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  .sheetRight {
+    inset: 0 0 0 auto;
+    width: min(28rem, calc(100vw - 2rem));
+    height: 100dvh;
+    border-left: 1px solid var(--rate-border-strong);
+  }
+
+  .sheetLeft {
+    inset: 0 auto 0 0;
+    width: min(28rem, calc(100vw - 2rem));
+    height: 100dvh;
+    border-right: 1px solid var(--rate-border-strong);
+  }
+
+  .sheetBottom {
+    inset: auto 0 0 0;
+    width: 100%;
+    max-height: 85dvh;
+    border-top: 1px solid var(--rate-border-strong);
+    border-top-left-radius: 16px;
+    border-top-right-radius: 16px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .dialog {
+      transform: scale(0.96);
+    }
+
+    dialog.dialog[open] {
+      transform: scale(1);
+
+      @starting-style {
+        opacity: 0;
+        transform: scale(0.96);
+      }
+    }
+
+    .sheetRight {
+      transform: translateX(100%);
+    }
+
+    dialog.sheetRight[open] {
+      transform: translateX(0);
+
+      @starting-style {
+        opacity: 0;
+        transform: translateX(100%);
+      }
+    }
+
+    .sheetLeft {
+      transform: translateX(-100%);
+    }
+
+    dialog.sheetLeft[open] {
+      transform: translateX(0);
+
+      @starting-style {
+        opacity: 0;
+        transform: translateX(-100%);
+      }
+    }
+
+    .sheetBottom {
+      transform: translateY(100%);
+    }
+
+    dialog.sheetBottom[open] {
+      transform: translateY(0);
+
+      @starting-style {
+        opacity: 0;
+        transform: translateY(100%);
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .surface,
+    dialog.surface::backdrop {
+      transition-duration: 0.1s;
+    }
+  }
+}
