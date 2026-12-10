@@ -9465,6 +9465,11 @@ export class ProductNormalizer {
           if (cleanTok) tokens.push(cleanTok);
         }
         model = tokens.join(' ');
+        // DJI sells the Osmo Action 4 as the Standard Combo by default, so a plain "Osmo Action
+        // 4" (or "... Standard") title is that master, not a separate one (DOS/Rate#3519).
+        if (brand === 'DJI' && /^osmo\s+action\s+4(?:\s+standard)?$/iu.test(model)) {
+          model = 'Osmo Action 4 Standard Combo';
+        }
       }
       if (!slugify(model)) {
         model = ownWaveE6Title || title;

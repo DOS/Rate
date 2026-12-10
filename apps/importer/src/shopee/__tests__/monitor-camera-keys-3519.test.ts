@@ -89,7 +89,7 @@ test('#3519 DJI Osmo Pocket 4P: prefixes and SKUs give one Standard and one Vlog
 });
 
 test('#3519 cameras: a bare "Camera" or "Máy quay" before the name is no part of it', () => {
-  assert.equal(camera('Camera DJI Osmo Action 4'), 'dji:osmo-action-4:unknown');
+  assert.equal(camera('Camera DJI Osmo Action 4'), 'dji:osmo-action-4-standard-combo:unknown');
   assert.equal(camera('Camera hành trình GoPro Hero 13 Black'), 'gopro:hero-13-black:unknown');
   assert.equal(camera('Camera GoPro Hero 9'), 'gopro:hero-9:unknown');
   assert.equal(
@@ -130,4 +130,23 @@ test('#3519 monitors: a long run of spaces after "(27" does not stall the key', 
   const started = Date.now();
   monitor(`Màn hình Samsung G3 G31H LS27HG310EEXXV (27${' '.repeat(30_000)}x`);
   assert.ok(Date.now() - started < 1000);
+});
+
+test('#3519 cameras: a plain DJI Osmo Action 4 is the Standard Combo, a named larger combo is not', () => {
+  for (const title of [
+    'Camera DJI Osmo Action 4',
+    'Camera hành động DJI Osmo Action 4',
+    'DJI Osmo Action 4 | Camera Hành Động Quay Video 4K 120fps góc siêu rộng, máy quay hành trình hoạt động tốt nhiệt độ thấp (DJI OA 4)',
+    'Camera DJI Osmo Action 4 Standard',
+    'Camera hành trình DJI Osmo Action 4 Standard Combo_AC003',
+  ]) {
+    assert.equal(camera(title), 'dji:osmo-action-4-standard-combo:unknown', title);
+  }
+  assert.equal(
+    camera('Camera hành trình DJI Osmo Action 4 Adventure Combo_AC003'),
+    'dji:osmo-action-4-adventure-combo:unknown'
+  );
+  // Only the DJI Osmo Action 4 folds: another brand or another generation keeps its own key.
+  assert.equal(camera('Camera DJI Osmo Action 3'), 'dji:osmo-action-3:unknown');
+  assert.equal(camera('Camera DJI Osmo Action 5 Pro'), 'dji:osmo-action-5-pro:unknown');
 });
