@@ -28,6 +28,12 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
   DEALS_PAGE_SIZE,
@@ -2255,49 +2261,33 @@ export default function DealFinderWorkspace({
                 count: rankedDeals.length,
               })}
             </strong>
-            <details className="relative" data-testid="deals-export-menu">
-              <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary sm:min-h-9">
-                {t('exportMenuLabel')}
-              </summary>
-              <div className="absolute left-[0px] z-20 mt-[6px] flex min-w-[210px] max-w-[calc(100vw-48px)] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg sm:right-[0px] sm:left-auto">
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] w-full justify-start sm:min-h-9"
+            <DropdownMenu data-testid="deals-export-menu">
+              <DropdownMenuTrigger>{t('exportMenuLabel')}</DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[210px]">
+                <DropdownMenuItem
+                  variant="primary"
                   disabled={rankedDeals.length === 0}
-                  onClick={handleCopyDealsMarkdown}
+                  onSelect={handleCopyDealsMarkdown}
                   data-testid="deals-copy-md-btn"
                 >
                   {copiedMarkdown ? t('copiedMdBtn') : t('copyMdBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] w-full justify-start sm:min-h-9"
+                </DropdownMenuItem>
+                <DropdownMenuItem
                   disabled={rankedDeals.length === 0}
-                  onClick={handleDownloadDealsCsv}
+                  onSelect={handleDownloadDealsCsv}
                   data-testid="deals-export-csv-btn"
                 >
                   {t('exportCsvBtn', { count: rankedDeals.length })}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] w-full justify-start sm:min-h-9"
+                </DropdownMenuItem>
+                <DropdownMenuItem
                   disabled={rankedDeals.length === 0}
-                  onClick={handleDownloadDealsJson}
+                  onSelect={handleDownloadDealsJson}
                   data-testid="deals-export-json-btn"
                 >
                   {t('exportJsonBtn', { count: rankedDeals.length })}
-                </Button>
-              </div>
-            </details>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
@@ -2474,48 +2464,34 @@ export default function DealFinderWorkspace({
                   })}
                 </span>
               </h2>
-              <details className="relative" data-testid="radar-export-menu">
-                <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary sm:min-h-9">
+              <DropdownMenu data-testid="radar-export-menu">
+                <DropdownMenuTrigger>
                   {t('exportMenuLabel')}
-                </summary>
-                <div className="absolute left-[0px] z-20 mt-[6px] flex min-w-[230px] max-w-[calc(100vw-48px)] flex-col gap-[6px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] shadow-lg sm:right-[0px] sm:left-auto">
-                  <Button
-                    type="button"
-                    variant="outline-primary"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] w-full justify-start sm:min-h-9"
-                    onClick={handleCopyRadarMarkdown}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-[230px]">
+                  <DropdownMenuItem
+                    variant="primary"
+                    onSelect={handleCopyRadarMarkdown}
                     data-testid="radar-copy-md-btn"
                   >
                     {copiedRadarMd
                       ? t('copiedRadarMdBtn')
                       : t('copyRadarMdBtn')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] w-full justify-start sm:min-h-9"
-                    onClick={handleDownloadRadarCsv}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={handleDownloadRadarCsv}
                     data-testid="radar-export-csv-btn"
                   >
                     {t('exportRadarCsvBtn')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] w-full justify-start sm:min-h-9"
-                    onClick={handleDownloadRadarJson}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={handleDownloadRadarJson}
                     data-testid="radar-export-json-btn"
                   >
                     {t('exportRadarJsonBtn')}
-                  </Button>
-                </div>
-              </details>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             {radarStoreOptions.length > 1 && (
