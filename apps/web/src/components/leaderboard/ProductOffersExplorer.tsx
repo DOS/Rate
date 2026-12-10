@@ -1314,13 +1314,14 @@ export default function ProductOffersExplorer({
                             </Badge>
                           )}
                           {offer.merchant.id && (
-                            <Link
-                              href={`/merchants/${encodeURIComponent(offer.merchant.id)}?report_bait=1&product=${encodeURIComponent(offer.id)}&price=${Math.round(offer.price_current)}#mer-reviews`}
-                              data-testid="offer-report-bait-btn"
-                              className="inline-flex items-center gap-[4px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-transparent px-[8px] py-[4px] text-[11px] font-medium text-fg-secondary no-underline transition-colors hover:border-status-warn-fg/50 hover:text-status-warn-fg"
-                            >
-                              {t('offersReportBaitBtn')}
-                            </Link>
+                            <Badge variant="secondary" asChild>
+                              <Link
+                                href={`/merchants/${encodeURIComponent(offer.merchant.id)}?report_bait=1&product=${encodeURIComponent(offer.id)}${hasPositiveOfferPrice(offer.price_current) ? `&price=${Math.round(Number(offer.price_current))}` : ''}#mer-reviews`}
+                                data-testid="offer-report-bait-btn"
+                              >
+                                {t('offersReportBaitBtn')}
+                              </Link>
+                            </Badge>
                           )}
                         </div>
                         <div className="text-fg-secondary">
