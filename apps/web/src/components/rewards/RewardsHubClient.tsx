@@ -3,13 +3,15 @@
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
-import type {
-  QuestFrequency,
-  RewardLedgerEntryType,
-  RewardQuestItem,
-  RewardRankTier,
-  RewardsHubSummary,
-} from '@/server/rate/rewards-hub';
+import {
+  formatRateAmount,
+  resolveRewardsIntlLocale,
+  type QuestFrequency,
+  type RewardLedgerEntryType,
+  type RewardQuestItem,
+  type RewardRankTier,
+  type RewardsHubSummary,
+} from '@/lib/rewards-hub-shared';
 import styles from './RewardsHub.module.css';
 
 interface RewardsHubClientProps {
@@ -32,42 +34,14 @@ const TIER_ICONS: Readonly<Record<RewardRankTier, string>> = {
   diamond: '💎',
 };
 
-function resolveIntlLocale(locale: string): string {
-  const normalized = (locale || 'vi').trim().toLowerCase();
-  if (normalized.startsWith('en')) return 'en-US';
-  if (normalized.startsWith('cs')) return 'cs-CZ';
-  return 'vi-VN';
-}
-
-function formatNumber(
-  value: number,
-  locale: string,
-  options?: { signed?: boolean; decimals?: number }
-): string {
-  const safe = Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : 0;
-  const decimals =
-    typeof options?.decimals === 'number'
-      ? options.decimals
-      : Number.isInteger(safe)
-        ? 0
-        : 2;
-  const formatted = new Intl.NumberFormat(resolveIntlLocale(locale), {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  }).format(Math.abs(safe));
-  if (safe < 0) return `-${formatted}`;
-  if (options?.signed && safe > 0) return `+${formatted}`;
-  return formatted;
-}
-
 function formatWeight(value: number, locale: string): string {
-  return `${formatNumber(value, locale, { decimals: 1 })}x`;
+  return `${formatRateAmount(value, locale, { decimals: 1 })}x`;
 }
 
 function formatLedgerTime(iso: string, locale: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(resolveIntlLocale(locale), {
+  return new Intl.DateTimeFormat(resolveRewardsIntlLocale(locale), {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -126,6 +100,7 @@ export default function RewardsHubClient({
     fetch('/api/v1/rate/rewards/summary', {
       method: 'GET',
       credentials: 'same-origin',
+      redirect: 'error',
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
@@ -188,7 +163,7 @@ export default function RewardsHubClient({
           </div>
           <div className={account ? styles.hudMetaGood : styles.hudMeta}>
             {account
-              ? `${formatNumber(account.trustXp, locale)} / ${formatNumber(account.nextLevelXp, locale)} XP`
+              ? `${formatRateAmount(account.trustXp, locale)} / ${formatRateAmount(account.nextLevelXp, locale)} XP`
               : t('hud.signInToTrackXp')}
           </div>
         </div>
@@ -207,13 +182,13 @@ export default function RewardsHubClient({
           <div className={styles.hudLabel}>{t('hud.balanceLabel')}</div>
           <div className={`${styles.hudValue} ${styles.hudValueGood}`}>
             {account
-              ? `${formatNumber(account.rateTotal, locale)} RATE`
+              ? `${formatRateAmount(account.rateTotal, locale)} RATE`
               : '0 RATE'}
           </div>
           <div className={styles.hudMeta}>
             {t('hud.balanceBreakdown', {
-              available: formatNumber(account?.rateAvailable ?? 0, locale),
-              locked: formatNumber(account?.rateLocked ?? 0, locale),
+              available: formatRateAmount(account?.rateAvailable ?? 0, locale),
+              locked: formatRateAmount(account?.rateLocked ?? 0, locale),
             })}
           </div>
         </div>
@@ -223,7 +198,7 @@ export default function RewardsHubClient({
             {t('hud.epochLabel', { epoch: summary.epoch.epochNumber })}
           </div>
           <div className={styles.hudValue}>
-            {`${formatNumber(summary.epoch.poolRate, locale)} RATE`}
+            {`${formatRateAmount(summary.epoch.poolRate, locale)} RATE`}
           </div>
           <div className={styles.hudMeta}>{t('hud.epochMeta')}</div>
         </div>
@@ -395,7 +370,7 @@ export default function RewardsHubClient({
                               : styles.deltaNeg
                           }`}
                         >
-                          {formatNumber(entry.deltaRate, locale, {
+                          {formatRateAmount(entry.deltaRate, locale, {
                             signed: true,
                             decimals: 2,
                           })}
@@ -441,7 +416,7 @@ export default function RewardsHubClient({
               <div key={item.id} className={styles.sbRow}>
                 <span>{t(`spend.items.${item.id}` as never)}</span>
                 <strong className={styles.sbValue}>
-                  {`${formatNumber(item.costRate, locale)} RATE`}
+                  {`${formatRateAmount(item.costRate, locale)} RATE`}
                 </strong>
               </div>
             ))}

@@ -3572,10 +3572,10 @@
     "amenityUnavailable": "Không"
   },
   "rewards": {
-    "metaTitle": "Nhiệm vụ & Điểm RATE | Rate.vn",
-    "metaDescription": "Hoàn thành nhiệm vụ Đánh giá thật, quản lý Energy hàng ngày, nhận điểm RATE từ quỹ tuần trần cứng và xem lịch sử sổ cái minh bạch.",
+    "metaTitle": "Nhiệm vụ & điểm RATE | Rate.vn",
+    "metaDescription": "Hoàn thành nhiệm vụ đánh giá thật, quản lý năng lượng hàng ngày, nhận điểm RATE từ quỹ tuần trần cứng và xem lịch sử sổ cái minh bạch.",
     "title": "Nhiệm vụ & RATE",
-    "subtitle": "Tích lũy Trust XP, hoàn thành nhiệm vụ cộng đồng và sử dụng điểm RATE cho công cụ người mua.",
+    "subtitle": "Tích lũy điểm tin cậy XP, hoàn thành nhiệm vụ cộng đồng và sử dụng điểm RATE cho công cụ người mua.",
     "actions": {
       "openRequests": "Yêu cầu review",
       "answerRequests": "Trả lời yêu cầu review",
@@ -3610,7 +3610,7 @@
       },
       "items": {
         "weekly_verified_review": "Viết 1 review xác thực",
-        "extension_price_obs_10": "Đóng góp 10 giá tự động qua Rate Extension",
+        "extension_price_obs_10": "Đóng góp 10 giá tự động qua tiện ích Rate",
         "daily_helpful_votes_5": "Vote 5 đánh giá hữu ích",
         "milestone_answer_request_1": "Trả lời 1 yêu cầu review"
       }
@@ -3634,7 +3634,7 @@
       "emptyAuthed": "Chưa có giao dịch RATE nào. Hoàn thành nhiệm vụ hoặc trả lời yêu cầu review để nhận thưởng.",
       "signInPrompt": "Đăng nhập để xem số dư RATE, tiến độ nhiệm vụ cá nhân và lịch sử sổ cái bất biến của bạn.",
       "types": {
-        "super_upvote": "Super Upvote",
+        "super_upvote": "Super upvote",
         "weekly_pool": "Quỹ tuần",
         "bounty": "Bounty",
         "spam_bounty": "Săn spam",
@@ -3652,17 +3652,17 @@
         "ai_link_check": "AI kiểm tra link",
         "price_watch_30d": "Canh giá 30 ngày",
         "export_csv_pdf": "Xuất CSV / PDF",
-        "super_upvote": "Super Upvote",
+        "super_upvote": "Super upvote",
         "dos_ai_credit": "Credit DOS AI"
       }
     },
     "ranks": {
-      "heading": "Hạng & Quyền lợi"
+      "heading": "Hạng & quyền lợi"
     },
     "requestsShortcut": {
       "heading": "Yêu cầu review",
       "desc": "Trả lời câu hỏi người mua và nhận thưởng RATE từ cộng đồng.",
-      "cta": "Mở Yêu cầu review ->"
+      "cta": "Mở yêu cầu review ->"
     }
   }
 }

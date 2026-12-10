@@ -3572,10 +3572,10 @@
     "amenityUnavailable": "No"
   },
   "rewards": {
-    "metaTitle": "Quests & RATE Rewards | Rate.vn",
+    "metaTitle": "Quests & RATE rewards | Rate.vn",
     "metaDescription": "Complete community quests, manage daily Energy, earn RATE from the fixed-cap weekly pool, and inspect your immutable RATE ledger.",
     "title": "Quests & RATE",
-    "subtitle": "Build Trust XP, complete community quests, and spend RATE on real buyer tools.",
+    "subtitle": "Build trust XP, complete community quests, and spend RATE on real buyer tools.",
     "actions": {
       "openRequests": "Review requests",
       "answerRequests": "Answer review requests",
@@ -3589,7 +3589,7 @@
       "energyReset": "Resets 00:00",
       "balanceLabel": "RATE Balance",
       "balanceBreakdown": "{available} ready · {locked} staked",
-      "epochLabel": "Weekly Pool #{epoch}",
+      "epochLabel": "Weekly pool #{epoch}",
       "epochMeta": "Fixed cap · Sun payout"
     },
     "tiers": {
@@ -3625,7 +3625,7 @@
       "emailDesc": "Forward order confirmation email to verify@rate.vn."
     },
     "ledger": {
-      "heading": "RATE Ledger History",
+      "heading": "RATE ledger history",
       "immutableBadge": "Append-only",
       "colTime": "Time",
       "colActivity": "Activity",
@@ -3634,7 +3634,7 @@
       "emptyAuthed": "No RATE ledger entries yet. Complete a quest or answer a review request to start earning.",
       "signInPrompt": "Sign in to view your live RATE balance, personal quest progress, and immutable ledger history.",
       "types": {
-        "super_upvote": "Super Upvote",
+        "super_upvote": "Super upvote",
         "weekly_pool": "Weekly pool",
         "bounty": "Bounty",
         "spam_bounty": "Spam bounty",
@@ -3652,17 +3652,17 @@
         "ai_link_check": "AI link check",
         "price_watch_30d": "30-day price watch",
         "export_csv_pdf": "CSV / PDF export",
-        "super_upvote": "Super Upvote",
+        "super_upvote": "Super upvote",
         "dos_ai_credit": "DOS AI credit"
       }
     },
     "ranks": {
-      "heading": "Ranks & Perks"
+      "heading": "Ranks & perks"
     },
     "requestsShortcut": {
       "heading": "Review requests",
       "desc": "Answer buyer questions and earn community RATE bounties.",
-      "cta": "Open Review requests ->"
+      "cta": "Open review requests ->"
     }
   }
 }
