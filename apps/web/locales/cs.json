@@ -3585,7 +3585,7 @@
       "ariaLabel": "Přehled odměn",
       "rankLabel": "Hodnost",
       "signInToTrackXp": "Přihlaste se pro sledování XP",
-      "energyLabel": "Energy",
+      "energyLabel": "Energie",
       "energyReset": "Obnova 00:00",
       "balanceLabel": "Zůstatek RATE",
       "balanceBreakdown": "{available} volné · {locked} záloha",
@@ -3601,10 +3601,10 @@
     },
     "quests": {
       "heading": "Úkoly",
-      "extensionBadge": "Rate Extension",
+      "extensionBadge": "Rozšíření Rate",
       "frequency": {
         "weekly": "Týdenní",
-        "extension": "Extension",
+        "extension": "Rozšíření",
         "daily": "Denní",
         "milestone": "Milník"
       },
@@ -3617,7 +3617,7 @@
     },
     "verify": {
       "heading": "Ověření nákupu",
-      "extensionTitle": "Rate Extension",
+      "extensionTitle": "Rozšíření Rate",
       "extensionDesc": "Jedním kliknutím na Shopee, Lazada, TikTok.",
       "receiptTitle": "Nahrát účtenku",
       "receiptDesc": "AI ověření s automatickým zakrytím citlivých údajů.",
@@ -3634,7 +3634,7 @@
       "emptyAuthed": "Zatím žádné záznamy RATE. Splňte úkol nebo odpovězte na žádost o recenzi.",
       "signInPrompt": "Přihlaste se a zobrazte svůj zůstatek RATE, postup úkolů a neměnnou historii.",
       "types": {
-        "super_upvote": "Super Upvote",
+        "super_upvote": "Super hlas",
         "weekly_pool": "Týdenní fond",
         "bounty": "Odměna",
         "spam_bounty": "Hlášení spamu",
@@ -3652,7 +3652,7 @@
         "ai_link_check": "AI kontrola odkazu",
         "price_watch_30d": "Hlídání ceny na 30 dní",
         "export_csv_pdf": "Export CSV / PDF",
-        "super_upvote": "Super Upvote",
+        "super_upvote": "Super hlas",
         "dos_ai_credit": "Kredit DOS AI"
       }
     },
