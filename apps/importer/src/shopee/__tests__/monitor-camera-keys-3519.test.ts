@@ -146,6 +146,18 @@ test('#3519 cameras: a plain DJI Osmo Action 4 is the Standard Combo, a named la
     camera('Camera hành trình DJI Osmo Action 4 Adventure Combo_AC003'),
     'dji:osmo-action-4-adventure-combo:unknown'
   );
+  // A combo named after a separator or filler word is cut from the model but still names it.
+  for (const title of [
+    'DJI Osmo Action 4 | Adventure Combo',
+    'DJI Osmo Action 4 / Adventure Combo',
+    'DJI Osmo Action 4 + Adventure Combo',
+    'DJI Osmo Action 4 4K Adventure Combo',
+    'DJI Osmo Action 4 [Adventure Combo]',
+    'DJI Osmo Action 4 Hàng mới Vlog Combo',
+    'DJI Osmo Action 4 | Vlog Combo',
+  ]) {
+    assert.notEqual(camera(title), 'dji:osmo-action-4-standard-combo:unknown', title);
+  }
   // Only the DJI Osmo Action 4 folds: another brand or another generation keeps its own key.
   assert.equal(camera('Camera DJI Osmo Action 3'), 'dji:osmo-action-3:unknown');
   assert.equal(camera('Camera DJI Osmo Action 5 Pro'), 'dji:osmo-action-5-pro:unknown');
