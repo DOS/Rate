@@ -127,7 +127,9 @@
         "hosting-providers": "Hosting & cloud providers",
         "telecom-providers": "Telecom & ISP providers",
         "hospitals-clinics": "Hospitals & clinics",
-        "schools": "Schools"
+        "schools": "Schools",
+        "requests": "Review requests",
+        "rewards": "Quests & RATE"
       },
       "bannerTitle": "Check the real price and filtered reviews before you buy",
       "bannerDesc": "Paste any Shopee, Lazada, or Tiki listing link or set a target price alert to avoid inflated fake sales.",
@@ -3568,6 +3570,148 @@
     "amenitiesShowLess": "Show fewer amenities",
     "amenityAvailable": "Yes",
     "amenityUnavailable": "No"
+  },
+  "rewards": {
+    "metaTitle": "Quests & RATE rewards | Rate.vn",
+    "metaDescription": "Complete community quests, manage daily Energy, earn RATE from the fixed-cap weekly pool, and inspect your immutable RATE ledger.",
+    "title": "Quests & RATE",
+    "subtitle": "Build trust XP, complete community quests, and spend RATE on real buyer tools.",
+    "actions": {
+      "openRequests": "Review requests",
+      "answerRequests": "Answer review requests",
+      "signIn": "Sign in"
+    },
+    "hud": {
+      "ariaLabel": "Rewards overview",
+      "rankLabel": "Rank",
+      "signInToTrackXp": "Sign in to track XP",
+      "energyLabel": "Energy",
+      "energyReset": "Resets 00:00",
+      "balanceLabel": "RATE Balance",
+      "balanceBreakdown": "{available} ready · {locked} staked",
+      "epochLabel": "Weekly pool #{epoch}",
+      "epochMeta": "Fixed cap · Sun payout"
+    },
+    "tiers": {
+      "bronze": "Bronze",
+      "silver": "Silver",
+      "gold": "Gold",
+      "platinum": "Platinum",
+      "diamond": "Diamond"
+    },
+    "quests": {
+      "heading": "Quests",
+      "extensionBadge": "Rate Extension",
+      "frequency": {
+        "weekly": "Weekly",
+        "extension": "Extension",
+        "daily": "Daily",
+        "milestone": "Milestone"
+      },
+      "items": {
+        "weekly_verified_review": "Write 1 verified review",
+        "extension_price_obs_10": "Contribute 10 passive price observations via Rate Extension",
+        "daily_helpful_votes_5": "Cast 5 helpful review votes",
+        "milestone_answer_request_1": "Answer 1 review request"
+      }
+    },
+    "verify": {
+      "heading": "Verified purchase boost",
+      "extensionTitle": "Rate Extension",
+      "extensionDesc": "One-click verification on Shopee, Lazada, TikTok.",
+      "receiptTitle": "Upload receipt",
+      "receiptDesc": "AI verification with automatic sensitive-data masking.",
+      "emailTitle": "Forward email",
+      "emailDesc": "Forward order confirmation email to verify@rate.vn."
+    },
+    "ledger": {
+      "heading": "RATE ledger history",
+      "immutableBadge": "Append-only",
+      "colTime": "Time",
+      "colActivity": "Activity",
+      "colType": "Type",
+      "colDelta": "Change",
+      "emptyAuthed": "No RATE ledger entries yet. Complete a quest or answer a review request to start earning.",
+      "signInPrompt": "Sign in to view your live RATE balance, personal quest progress, and immutable ledger history.",
+      "types": {
+        "super_upvote": "Super upvote",
+        "weekly_pool": "Weekly pool",
+        "bounty": "Bounty",
+        "spam_bounty": "Spam bounty",
+        "quest": "Quest",
+        "spend": "Spend",
+        "other": "Other"
+      }
+    },
+    "sidebar": {
+      "ariaLabel": "RATE utilities and rank perks"
+    },
+    "spend": {
+      "heading": "Spend RATE",
+      "items": {
+        "ai_link_check": "AI link check",
+        "price_watch_30d": "30-day price watch",
+        "export_csv_pdf": "CSV / PDF export",
+        "super_upvote": "Super upvote",
+        "dos_ai_credit": "DOS AI credit"
+      }
+    },
+    "ranks": {
+      "heading": "Ranks & perks"
+    },
+    "requestsShortcut": {
+      "heading": "Review requests",
+      "desc": "Answer buyer questions and earn community RATE bounties.",
+      "cta": "Open review requests ->"
+    }
+  },
+  "requests": {
+    "metaTitle": "Community review requests | Rate.vn",
+    "metaDescription": "Paste a product, place, or shop link to request authentic reviews from the Rate.vn community and earn RATE rewards.",
+    "heading": "Review requests",
+    "energyCostPill": "2 Energy",
+    "modeAriaLabel": "Choose review request input mode",
+    "modeUrl": "Paste link",
+    "modeExisting": "Existing item",
+    "urlPlaceholder": "Paste a Shopee, Lazada, Google Maps, or web link...",
+    "demoUrlBtn": "Sample link",
+    "autoCreateBadge": "Auto item",
+    "existingPlaceholder": "Search products, places, or shops...",
+    "questionPlaceholder": "What would you like reviewers to check?",
+    "bountyLabel": "Bounty:",
+    "submitBtn": "Submit request (-2⚡)",
+    "submitting": "Submitting...",
+    "submitSuccess": "Review request submitted.",
+    "sortAriaLabel": "Filter review requests",
+    "sortHot": "Most watched",
+    "sortBounty": "With bounty",
+    "sortNewest": "Newest",
+    "sortAnswered": "Answered",
+    "openCount": "{count} requests",
+    "fromLinkPill": "From link",
+    "answeredBadge": "Answered",
+    "communityMember": "Community member",
+    "writeReviewCta": "Write review",
+    "writeReviewWithBountyCta": "Write review · +{bounty} RATE",
+    "viewReviewCta": "View review ->",
+    "emptyTitle": "No requests in this view yet",
+    "emptyDesc": "Paste a link or enter an item name above to post the first review request.",
+    "emptyPendingTitle": "No review requests yet",
+    "emptyPendingDesc": "The review requests hub is ready for the first community request.",
+    "sidebarAriaLabel": "Account overview and top respondents",
+    "accountTitle": "Account",
+    "energyBadge": "Energy",
+    "requestCostLabel": "Request cost",
+    "bountyRewardLabel": "Answer reward",
+    "rewardsLinkCta": "Quests & rewards ->",
+    "topRespondentsTitle": "Top respondents this week",
+    "topRespondentsEmpty": "No respondent rankings for this week yet.",
+    "errorInvalidUrl": "Please paste a valid public http or https link.",
+    "errorTitleRequired": "Please enter a product, place, or shop title.",
+    "errorSignInRequired": "Please sign in to perform this action.",
+    "errorMigrationPending": "This feature is rolling out right now. Please try again shortly.",
+    "errorSubmitFailed": "Unable to submit your request right now. Please try again.",
+    "errorWatchFailed": "Unable to update watch status right now."
   },
   "reviewers": {
     "metaFallbackTitle": "Reviewer Profile | Rate.vn",

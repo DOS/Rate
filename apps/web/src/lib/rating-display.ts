@@ -12,6 +12,9 @@ import {
 /** The colour band of a rating: green, orange or red stars. */
 export type RatingTone = 'good' | 'fair' | 'poor';
 
+/** 5-tier Trustpilot-style star colour band (DOS/Rate#3501). */
+export type StarTier = 't5' | 't4' | 't3' | 't2' | 't1';
+
 /** At or above this the stars are green. */
 const RATING_GOOD_MIN = 4.0;
 /** At or above this (and below good) the stars are orange; below, red. */
@@ -170,6 +173,19 @@ export function ratingTone(value: number, digits = 1): RatingTone {
   if (shown >= RATING_GOOD_MIN) return 'good';
   if (shown >= RATING_FAIR_MIN) return 'fair';
   return 'poor';
+}
+
+/**
+ * 5-tier star colour band judged on the printed value so a displayed score
+ * always matches its star colour (DOS/Rate#3501).
+ */
+export function ratingStarTier(value: number, digits = 1): StarTier {
+  const shown = shownValue(value, digits);
+  if (shown >= 4.3) return 't5';
+  if (shown >= 3.8) return 't4';
+  if (shown >= 2.8) return 't3';
+  if (shown >= 1.8) return 't2';
+  return 't1';
 }
 
 /** Filled share of the five stars, 0-100, as printed. */

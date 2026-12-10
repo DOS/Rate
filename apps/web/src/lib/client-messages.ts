@@ -89,8 +89,10 @@ export const CLIENT_MESSAGE_SCOPES = {
   merchants: ['merchants'],
   merchantProfile: [...MERCHANT_PROFILE_PICKS, 'analyzerCopy'],
   watchlist: ['watchlist'],
+  rewards: ['rewards'],
   developers: ['developers'],
   auth: ['authPortal'],
+  requests: ['requests'],
   reviewers: ['reviewers'],
 } as const satisfies Record<string, readonly string[]>;
 
