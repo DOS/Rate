@@ -531,7 +531,6 @@ function main() {
     '.drawer',
     '.head',
     '.body',
-    '.backdrop',
     '.trigger',
     '.h3',
     '.seg',
@@ -543,6 +542,11 @@ function main() {
       `list-sidebar-one.module.css must define ${expectedCssToken} for ListSidebarOne`
     );
   }
+  assert.equal(
+    listSidebarCss.includes('.backdrop'),
+    false,
+    'list-sidebar-one.module.css must remove manual .backdrop (replaced by native dialog::backdrop in Sheet)'
+  );
 
   const listSidebarSrc = readFileSync(
     new URL(
@@ -555,6 +559,10 @@ function main() {
     '<Input',
     '<Button',
     '<Badge',
+    '<Sheet',
+    '<SheetHeader',
+    '<SheetTitle',
+    '<SheetBody',
     'data-slot="link"',
     'data-testid="filter-drawer-close"',
     'data-testid="filter-drawer-trigger"',

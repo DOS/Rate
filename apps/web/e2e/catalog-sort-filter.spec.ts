@@ -55,16 +55,18 @@ test('the catalog filter drawer opens and closes on a phone', async ({
   await expect(drawer).toHaveAttribute('data-open', 'true');
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveAttribute('data-open', 'false');
-  // While open it is a modal dialog and Tab stays inside it.
+  // While open it is a native modal dialog and Tab stays inside it.
   await trigger.click();
-  await expect(drawer).toHaveAttribute('role', 'dialog');
-  await expect(drawer).toHaveAttribute('aria-modal', 'true');
+  await expect(drawer).toHaveRole('dialog');
   await expect(drawer).toHaveAttribute('aria-labelledby', 'filterSliderTitle');
-  const pageInert = () =>
+  const isModal = () =>
     page.evaluate(
-      () => !!document.querySelector('#shortfilter')?.closest('[inert]')
+      () => document.getElementById('filterSlider')?.matches(':modal') ?? false
     );
-  expect(await pageInert(), 'the page behind the drawer is inert').toBe(true);
+  expect(
+    await isModal(),
+    'the open drawer runs in the native modal top layer'
+  ).toBe(true);
   for (let i = 0; i < 40; i++) await page.keyboard.press('Tab');
   expect(
     await page.evaluate(() =>
@@ -74,7 +76,7 @@ test('the catalog filter drawer opens and closes on a phone', async ({
   // Widening past 992px closes the drawer, so it does not come back later.
   await page.setViewportSize({ width: 1200, height: 844 });
   await expect(drawer).toHaveAttribute('data-open', 'false');
-  expect(await pageInert(), 'closing lifts inert').toBe(false);
+  expect(await isModal(), 'closing leaves the modal top layer').toBe(false);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(drawer).toHaveAttribute('data-open', 'false');
 });

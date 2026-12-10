@@ -11,7 +11,11 @@ test('the phone filter drawer takes focus when it opens', async ({ page }) => {
   await page.keyboard.press('Enter');
   const drawer = page.locator('#filterSlider');
   await expect(drawer).toHaveAttribute('data-open', 'true');
-  await expect(drawer).toBeFocused();
+  expect(
+    await page.evaluate(() =>
+      document.getElementById('filterSlider')?.contains(document.activeElement)
+    )
+  ).toBe(true);
   // Escape closes it and returns focus to the trigger.
   await page.keyboard.press('Escape');
   await expect(drawer).toHaveAttribute('data-open', 'false');
