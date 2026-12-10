@@ -125,6 +125,8 @@ function main() {
       'Nội dung sao chép / xào nấu văn mẫu seeding giữa các tài khoản (tương đồng cấu trúc {pct}%).',
     reasonCommunityAdLink:
       'Phát hiện đường dẫn quảng cáo hoặc điều hướng ngoài luồng nghi vấn Seeding.',
+    reasonCommunityCoinSpam:
+      'Phát hiện cụm từ bình luận cày xu mẫu, tự động loại khỏi điểm trung bình JReviews.',
   };
   const covered = new Set<string>();
   for (const [text, key] of samples) {

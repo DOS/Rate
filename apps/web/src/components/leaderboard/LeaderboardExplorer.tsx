@@ -2022,7 +2022,7 @@ export default function LeaderboardExplorer({
       )
     );
     const md = [
-      `### 🏆 Rate.vn JReviews Leaderboard (${activeCategory.toUpperCase()} - ${activeScoreLabel})`,
+      `### 🏆 Rate.vn Leaderboard (${activeCategory.toUpperCase()} - ${activeScoreLabel})`,
       '',
       `| ${headers.join(' | ')} |`,
       `| ${sep.join(' | ')} |`,
@@ -2075,7 +2075,7 @@ export default function LeaderboardExplorer({
   const handleDownloadLeaderboardJson = () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
     const payload = {
-      source: 'Rate.vn JReviews Leaderboard',
+      source: 'Rate.vn Leaderboard',
       category: activeCategory,
       criterion: activeCriterion,
       persona: weightMode,

@@ -635,7 +635,7 @@ export function buildJReviewsMarkdown({
     'Author',
     'Type',
     'Rating',
-    'JReviews Weight',
+    'Rate Weight',
     'AI Flag Category',
     'Upvotes',
     'Comment',
@@ -651,7 +651,7 @@ export function buildJReviewsMarkdown({
     sanitizeJReviewsMarkdownCell(r.comment, 120),
   ]);
   return [
-    `### ⭐ Rate.vn JReviews AI-checked buyer reviews: ${sanitizeJReviewsMarkdownCell(productName, 160)} (${reviews.length} reviews)`,
+    `### ⭐ Rate.vn AI-checked buyer reviews: ${sanitizeJReviewsMarkdownCell(productName, 160)} (${reviews.length} reviews)`,
     `- **Price signal:** ${radarMarkdownCell(radarSignal, locale)}`,
     '',
     `| ${headers.join(' | ')} |`,
@@ -2055,7 +2055,7 @@ export default function JReviewsSection({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `rate-jreviews-${safeExportSlug}.csv`;
+    a.download = `rate-reviews-${safeExportSlug}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -2070,7 +2070,7 @@ export default function JReviewsSection({
       return;
     const safeExportSlug = sanitizeJReviewsExportSlug(productSlug);
     const payload = {
-      source: 'Rate.vn JReviews AI-checked buyer reviews',
+      source: 'Rate.vn AI-checked buyer reviews',
       productSlug: safeExportSlug,
       productName,
       exportedAt: new Date().toISOString(),
@@ -2084,7 +2084,7 @@ export default function JReviewsSection({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `rate-jreviews-${safeExportSlug}.json`;
+    a.download = `rate-reviews-${safeExportSlug}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
