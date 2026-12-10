@@ -127,7 +127,9 @@
         "hosting-providers": "Poskytovatelé hostingu a cloudu",
         "telecom-providers": "Telekomunikační operátoři",
         "hospitals-clinics": "Nemocnice a kliniky",
-        "schools": "Školy"
+        "schools": "Školy",
+        "requests": "Žádosti o recenzi",
+        "rewards": "Úkoly a RATE"
       },
       "bannerTitle": "Ověřte skutečnou cenu a filtrované recenze před nákupem",
       "bannerDesc": "Vložte odkaz na produkt nebo si nastavte cílovou cenu a vyhněte se uměle navýšeným slevám.",
@@ -3568,6 +3570,100 @@
     "amenitiesShowLess": "Zobrazit méně",
     "amenityAvailable": "Ano",
     "amenityUnavailable": "Ne"
+  },
+  "rewards": {
+    "metaTitle": "Úkoly a odměny RATE | Rate.vn",
+    "metaDescription": "Plňte komunitní úkoly, spravujte denní Energy, získávejte RATE z týdenního fondu s pevným stropem a sledujte neměnnou historii.",
+    "title": "Úkoly a RATE",
+    "subtitle": "Sbírejte Trust XP, plňte komunitní úkoly a využívejte RATE pro nástroje kupujících.",
+    "actions": {
+      "openRequests": "Žádosti o recenzi",
+      "answerRequests": "Odpovědět na žádosti",
+      "signIn": "Přihlásit se"
+    },
+    "hud": {
+      "ariaLabel": "Přehled odměn",
+      "rankLabel": "Hodnost",
+      "signInToTrackXp": "Přihlaste se pro sledování XP",
+      "energyLabel": "Energie",
+      "energyReset": "Obnova 00:00",
+      "balanceLabel": "Zůstatek RATE",
+      "balanceBreakdown": "{available} volné · {locked} záloha",
+      "epochLabel": "Týdenní fond #{epoch}",
+      "epochMeta": "Pevný strop · Nedělní výplata"
+    },
+    "tiers": {
+      "bronze": "Bronz",
+      "silver": "Stříbro",
+      "gold": "Zlato",
+      "platinum": "Platina",
+      "diamond": "Diamant"
+    },
+    "quests": {
+      "heading": "Úkoly",
+      "extensionBadge": "Rozšíření Rate",
+      "frequency": {
+        "weekly": "Týdenní",
+        "extension": "Rozšíření",
+        "daily": "Denní",
+        "milestone": "Milník"
+      },
+      "items": {
+        "weekly_verified_review": "Napište 1 ověřenou recenzi",
+        "extension_price_obs_10": "Přispějte 10 pozorováními cen přes Rate Extension",
+        "daily_helpful_votes_5": "Označte 5 užitečných recenzí",
+        "milestone_answer_request_1": "Odpovězte na 1 žádost o recenzi"
+      }
+    },
+    "verify": {
+      "heading": "Ověření nákupu",
+      "extensionTitle": "Rozšíření Rate",
+      "extensionDesc": "Jedním kliknutím na Shopee, Lazada, TikTok.",
+      "receiptTitle": "Nahrát účtenku",
+      "receiptDesc": "AI ověření s automatickým zakrytím citlivých údajů.",
+      "emailTitle": "Přeposlat e-mail",
+      "emailDesc": "Přepošlete potvrzení objednávky na verify@rate.vn."
+    },
+    "ledger": {
+      "heading": "Historie bodů RATE",
+      "immutableBadge": "Neměnný záznam",
+      "colTime": "Čas",
+      "colActivity": "Aktivita",
+      "colType": "Typ",
+      "colDelta": "Změna",
+      "emptyAuthed": "Zatím žádné záznamy RATE. Splňte úkol nebo odpovězte na žádost o recenzi.",
+      "signInPrompt": "Přihlaste se a zobrazte svůj zůstatek RATE, postup úkolů a neměnnou historii.",
+      "types": {
+        "super_upvote": "Super hlas",
+        "weekly_pool": "Týdenní fond",
+        "bounty": "Odměna",
+        "spam_bounty": "Hlášení spamu",
+        "quest": "Úkol",
+        "spend": "Útrata",
+        "other": "Ostatní"
+      }
+    },
+    "sidebar": {
+      "ariaLabel": "Využití RATE a výhody hodností"
+    },
+    "spend": {
+      "heading": "Využití RATE",
+      "items": {
+        "ai_link_check": "AI kontrola odkazu",
+        "price_watch_30d": "Hlídání ceny na 30 dní",
+        "export_csv_pdf": "Export CSV / PDF",
+        "super_upvote": "Super hlas",
+        "dos_ai_credit": "Kredit DOS AI"
+      }
+    },
+    "ranks": {
+      "heading": "Hodnosti a výhody"
+    },
+    "requestsShortcut": {
+      "heading": "Žádosti o recenzi",
+      "desc": "Odpovídejte na dotazy kupujících a získávejte komunitní odměny RATE.",
+      "cta": "Otevřít Žádosti o recenzi ->"
+    }
   },
   "requests": {
     "metaTitle": "Žádosti o recenzi komunity | Rate.vn",

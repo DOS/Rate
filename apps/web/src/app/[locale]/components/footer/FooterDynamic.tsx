@@ -126,6 +126,8 @@ const FOOTER_TEXT_FALLBACKS: Readonly<Record<string, string>> = {
   'links.compare': 'Compare',
   'links.merchants': 'Merchants',
   'links.watchlist': 'Watchlist',
+  'links.requests': 'Requests',
+  'links.rewards': 'Rewards',
   'links.developers': 'Developers',
   'links.about': 'About Us',
   'links.faq': 'FAQ',
@@ -594,6 +596,18 @@ export default async function FooterDynamic({
         id: 'watchlist',
         label: tFooter('links.watchlist'),
         href: '/watchlist',
+        newTab: false,
+      },
+      {
+        id: 'requests',
+        label: tFooter('links.requests'),
+        href: '/requests',
+        newTab: false,
+      },
+      {
+        id: 'rewards',
+        label: tFooter('links.rewards'),
+        href: '/rewards',
         newTab: false,
       },
       {

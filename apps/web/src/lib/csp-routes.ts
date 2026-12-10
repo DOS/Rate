@@ -26,6 +26,7 @@ export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'privacy',
   'privacy-policy',
   'requests',
+  'rewards',
   'terms',
   'watchlist',
 ];

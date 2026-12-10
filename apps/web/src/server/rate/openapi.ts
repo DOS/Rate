@@ -3632,6 +3632,160 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/rewards/summary': {
+        get: {
+          operationId: 'getRewardsSummary',
+          summary:
+            'Get /rewards gamification hub summary (open weekly pool, active quests, and optional authenticated account/ledger)',
+          description:
+            'Returns the active weekly fixed-cap RATE pool, public quest catalog, rank perks table, and RATE spend utilities. When called with a valid session cookie or Bearer token, also includes the caller account HUD, quest progress, and recent 25 immutable RATE ledger entries. Fails open to the public catalog if reward tables are not yet provisioned and always responds with `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description:
+                'Rewards hub summary payload (public catalog or personalized when authenticated).',
+              content: jsonBody({
+                type: 'object',
+                required: [
+                  'ok',
+                  'liveSchema',
+                  'authenticated',
+                  'account',
+                  'epoch',
+                  'quests',
+                  'ledger',
+                  'rankPerks',
+                  'spendUtilities',
+                ],
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  liveSchema: { type: 'boolean' },
+                  authenticated: { type: 'boolean' },
+                  account: {
+                    type: ['object', 'null'],
+                    properties: {
+                      rankTier: {
+                        type: 'string',
+                        enum: [
+                          'bronze',
+                          'silver',
+                          'gold',
+                          'platinum',
+                          'diamond',
+                        ],
+                      },
+                      level: { type: 'integer' },
+                      trustXp: { type: 'integer' },
+                      nextLevelXp: { type: 'integer' },
+                      energyCurrent: { type: 'integer' },
+                      energyMax: { type: 'integer' },
+                      energyResetsAtUtc: { type: 'string' },
+                      rateAvailable: { type: 'number' },
+                      rateLocked: { type: 'number' },
+                      rateTotal: { type: 'number' },
+                    },
+                  },
+                  epoch: {
+                    type: 'object',
+                    properties: {
+                      epochNumber: { type: 'integer' },
+                      poolRate: { type: 'number' },
+                      status: {
+                        type: 'string',
+                        enum: ['open', 'settling', 'settled'],
+                      },
+                      startsAt: { type: ['string', 'null'] },
+                      endsAt: { type: ['string', 'null'] },
+                      fixedCap: { type: 'boolean' },
+                    },
+                  },
+                  quests: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        code: { type: 'string' },
+                        frequency: {
+                          type: 'string',
+                          enum: ['daily', 'weekly', 'extension', 'milestone'],
+                        },
+                        title: { type: 'string' },
+                        progress: { type: 'integer' },
+                        target: { type: 'integer' },
+                        xpReward: { type: 'integer' },
+                        rateReward: { type: 'number' },
+                        status: {
+                          type: 'string',
+                          enum: ['active', 'completed', 'claimed'],
+                        },
+                      },
+                    },
+                  },
+                  ledger: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        createdAt: { type: 'string' },
+                        description: { type: 'string' },
+                        entryType: {
+                          type: 'string',
+                          enum: [
+                            'super_upvote',
+                            'weekly_pool',
+                            'bounty',
+                            'spam_bounty',
+                            'quest',
+                            'spend',
+                            'other',
+                          ],
+                        },
+                        deltaRate: { type: 'number' },
+                        balanceAfter: { type: ['number', 'null'] },
+                      },
+                    },
+                  },
+                  rankPerks: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        tier: {
+                          type: 'string',
+                          enum: [
+                            'bronze',
+                            'silver',
+                            'gold',
+                            'platinum',
+                            'diamond',
+                          ],
+                        },
+                        minLevel: { type: 'integer' },
+                        minXp: { type: 'integer' },
+                        dailyEnergy: { type: 'integer' },
+                        standardWeight: { type: 'number' },
+                        verifiedWeight: { type: 'number' },
+                      },
+                    },
+                  },
+                  spendUtilities: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        costRate: { type: 'number' },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+          },
+        },
+      },
       '/api/v1/rate/stats': {
         get: {
           operationId: 'getPlatformStats',
@@ -5513,8 +5667,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
     });
     setOwnProperty(list, 'parameters', params);
     const ok = ownRecordProp(list.responses, '200') as
-      | OpenApiResponse
-      | undefined;
+      OpenApiResponse | undefined;
     if (ok) {
       setOwnProperty(
         ok,
@@ -5526,8 +5679,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const detailPath = ownRecordProp(spec.paths, '/api/v1/rate/products/{slug}');
   const detail = ownRecordProp(detailPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   if (detail) {
     const existingDetailParams = ownRecordProp(detail, 'parameters');
     const detailParams = Array.isArray(existingDetailParams)
@@ -5590,8 +5742,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const reviewsPath = ownRecordProp(spec.paths, '/api/v1/rate/reviews');
   const reviews = ownRecordProp(reviewsPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   if (reviews) {
     const existingReviewsParams = ownRecordProp(reviews, 'parameters');
     const params = Array.isArray(existingReviewsParams)
@@ -5619,8 +5770,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const lookupPath = ownRecordProp(spec.paths, '/api/v1/rate/extension/lookup');
   const lookup = ownRecordProp(lookupPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   // The lookup fields sit under `data`, as the route answers them.
   const lookupDataSchema = ownRecordProp(
     propertiesOf(responseSchema(lookup)),
