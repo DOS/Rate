@@ -174,6 +174,9 @@ test('fail-open when reviewer_profiles does not exist (PGRST205) and falls back 
   assert.equal(isMissingReviewerSchemaError({ code: '42P01' }), true);
   assert.equal(isMissingReviewerSchemaError({ status: 404 }), true);
 
+  const citationFilters: Array<[string, unknown]> = [];
+  let citationSelectOpts: unknown = null;
+
   const mockClient = {
     from(table: string) {
       if (table === 'reviewer_profiles') {
@@ -234,11 +237,14 @@ test('fail-open when reviewer_profiles does not exist (PGRST205) and falls back 
         };
       }
       return {
-        select() {
+        select(_cols: string, opts?: unknown) {
+          citationSelectOpts = opts ?? null;
           return {
-            eq() {
+            eq(col1: string, val1: unknown) {
+              citationFilters.push([col1, val1]);
               return {
-                eq() {
+                eq(col2: string, val2: unknown) {
+                  citationFilters.push([col2, val2]);
                   return {
                     order() {
                       return {
@@ -259,6 +265,7 @@ test('fail-open when reviewer_profiles does not exist (PGRST205) and falls back 
                               },
                             ],
                             error: null,
+                            count: 42,
                           };
                         },
                       };
@@ -280,8 +287,14 @@ test('fail-open when reviewer_profiles does not exist (PGRST205) and falls back 
   assert.equal(profile.profileKind, 'external_expert');
   assert.equal(profile.displayName, 'RTINGS.com');
   assert.equal(profile.expertSource?.domain, 'rtings.com');
+  assert.equal(profile.expertSource?.citationCount, 42);
   assert.equal(profile.recentExpertScores.length, 1);
   assert.equal(profile.recentExpertScores[0]?.score10, 8.8);
+  assert.deepEqual(citationSelectOpts, { count: 'exact' });
+  assert.deepEqual(citationFilters, [
+    ['source_id', 'src-rtings'],
+    ['status', 'published'],
+  ]);
 });
 
 test('fail-open returns null when all tables are missing', async () => {
@@ -578,4 +591,148 @@ test('getPublicReviewerProfile loads live achievement_definitions columns (title
   assert.equal(profile.achievements[0]?.icon, 'shield-check');
   assert.equal(profile.achievements[0]?.xpBonus, 100);
   assert.equal(profile.achievements[0]?.unlocked, true);
+});
+
+test('getPublicReviewerProfile filters expert_citations by status=published and preserves exact totalCount', async () => {
+  const expertSourceFilters: Array<[string, unknown]> = [];
+  const citationFilters: Array<[string, unknown]> = [];
+
+  const mockClient = {
+    from(table: string) {
+      if (table === 'reviewer_profiles') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  eq() {
+                    return {
+                      async limit() {
+                        return { data: [], error: null };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'expert_sources') {
+        return {
+          select() {
+            return {
+              eq(col1: string, val1: unknown) {
+                expertSourceFilters.push([col1, val1]);
+                return {
+                  eq(col2: string, val2: unknown) {
+                    expertSourceFilters.push([col2, val2]);
+                    return {
+                      async limit() {
+                        return {
+                          data: [
+                            {
+                              id: 'src-notebookcheck',
+                              slug: 'notebookcheck',
+                              name: 'Notebookcheck',
+                              domain: 'notebookcheck.net',
+                              source_kind: 'lab_benchmark',
+                              is_active: true,
+                            },
+                          ],
+                          error: null,
+                        };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'expert_citations') {
+        return {
+          select(_cols: string, opts?: { count?: string }) {
+            assert.equal(opts?.count, 'exact');
+            return {
+              eq(col1: string, val1: unknown) {
+                citationFilters.push([col1, val1]);
+                return {
+                  eq(col2: string, val2: unknown) {
+                    citationFilters.push([col2, val2]);
+                    return {
+                      order() {
+                        return {
+                          async limit() {
+                            const statusEntry = citationFilters.find(
+                              ([col]) => col === 'status'
+                            );
+                            if (statusEntry?.[1] !== 'published') {
+                              return { data: [], error: null, count: 0 };
+                            }
+                            return {
+                              data: [
+                                {
+                                  id: 'cit-nb-1',
+                                  source_url:
+                                    'https://www.notebookcheck.net/review-1.html',
+                                  normalized_score_5: 4.5,
+                                  tested_variant_note: '16GB / 512GB',
+                                  published_at: '2026-12-01T00:00:00Z',
+                                  master_products: {
+                                    name: 'ThinkPad X1 Carbon Gen 13',
+                                    slug: 'thinkpad-x1-carbon-gen-13',
+                                    category_slug: 'laptops',
+                                  },
+                                },
+                              ],
+                              error: null,
+                              count: 27,
+                            };
+                          },
+                        };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                async limit() {
+                  return { data: [], error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const profile = await getPublicReviewerProfile('notebookcheck', {
+    client: mockClient,
+  });
+  assert.ok(profile);
+  assert.deepEqual(expertSourceFilters, [
+    ['slug', 'notebookcheck'],
+    ['is_active', true],
+  ]);
+  assert.deepEqual(citationFilters, [
+    ['source_id', 'src-notebookcheck'],
+    ['status', 'published'],
+  ]);
+  assert.equal(
+    citationFilters.some(([col, val]) => col === 'status' && val === 'active'),
+    false
+  );
+  assert.equal(profile.expertSource?.citationCount, 27);
+  assert.equal(profile.recentExpertScores.length, 1);
 });
