@@ -3460,6 +3460,65 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/reviewers/{slug}/claim': {
+        post: {
+          operationId: 'initiateExpertProfileClaim',
+          summary:
+            'Submit a verification claim for an unclaimed external expert profile',
+          description:
+            'Initiates an ownership claim for an unclaimed external expert profile (`rate.reviewer_profiles` / `rate.expert_sources`) via official domain email (`email_domain`) or DNS TXT record (`dns_txt`). Requires a signed-in Rate account; responses are never cached (`Cache-Control: private, no-store`).',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description:
+                'Public reviewer/expert profile slug (lowercase alphanumeric and hyphens, max 80 chars).',
+              schema: {
+                type: 'string',
+                maxLength: 80,
+              },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['method'],
+                  properties: {
+                    method: {
+                      type: 'string',
+                      enum: ['email_domain', 'dns_txt'],
+                    },
+                    contactEmail: { type: 'string', format: 'email' },
+                    domain: { type: 'string' },
+                    note: { type: 'string', maxLength: 300 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Claim request recorded in `pending` state with verification target details.',
+            },
+            '400': errorResponse(
+              'Invalid slug, verification method, email/domain format, or domain mismatch.'
+            ),
+            '401': errorResponse('Missing or invalid bearer token or session.'),
+            '404': errorResponse('Expert profile not found.'),
+            '409': errorResponse('Expert profile has already been claimed.'),
+            '503': errorResponse(
+              'Expert claim service schema is not yet live.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/reviews/my-ids': {
         post: {
           operationId: 'getMyReviewIds',
@@ -5300,8 +5359,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
     });
     setOwnProperty(list, 'parameters', params);
     const ok = ownRecordProp(list.responses, '200') as
-      | OpenApiResponse
-      | undefined;
+      OpenApiResponse | undefined;
     if (ok) {
       setOwnProperty(
         ok,
@@ -5313,8 +5371,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const detailPath = ownRecordProp(spec.paths, '/api/v1/rate/products/{slug}');
   const detail = ownRecordProp(detailPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   if (detail) {
     const existingDetailParams = ownRecordProp(detail, 'parameters');
     const detailParams = Array.isArray(existingDetailParams)
@@ -5377,8 +5434,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const reviewsPath = ownRecordProp(spec.paths, '/api/v1/rate/reviews');
   const reviews = ownRecordProp(reviewsPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   if (reviews) {
     const existingReviewsParams = ownRecordProp(reviews, 'parameters');
     const params = Array.isArray(existingReviewsParams)
@@ -5406,8 +5462,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const lookupPath = ownRecordProp(spec.paths, '/api/v1/rate/extension/lookup');
   const lookup = ownRecordProp(lookupPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   // The lookup fields sit under `data`, as the route answers them.
   const lookupDataSchema = ownRecordProp(
     propertiesOf(responseSchema(lookup)),

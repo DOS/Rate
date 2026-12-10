@@ -10,7 +10,7 @@ import type {
   ExpertClaimMethod,
   PublicReviewerProfile,
   ReviewerRankTier,
-} from '@/server/rate/reviewer-profiles';
+} from '@/lib/reviewer-profiles-shared';
 import styles from './ReviewerProfile.module.css';
 
 export interface ReviewerProfileClientProps {
@@ -99,6 +99,7 @@ export default function ReviewerProfileClient({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
+          redirect: 'error',
         }
       );
 

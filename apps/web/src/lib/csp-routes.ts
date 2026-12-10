@@ -61,6 +61,7 @@ export const CACHED_DETAIL_PAGE_SEGMENTS: readonly string[] = [
   'real-estate-projects',
   'refrigerators',
   'restaurants',
+  'reviewers',
   'schools',
   'smartphones',
   'smartwatches',
