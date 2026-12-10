@@ -206,7 +206,12 @@ export function resolveStoredRatingScore(
  */
 export function resolveCompareEffectiveUserRating(
   p: Pick<MasterProduct, 'user_rating_weighted' | 'average_rating'> &
-    Partial<Pick<MasterProduct, 'rating_score' | 'total_reviews'>>
+    Partial<
+      Pick<
+        MasterProduct,
+        'rating_score' | 'total_reviews' | 'authentic_review_count'
+      >
+    >
 ): number {
   if (!isPlainRecord(p)) return 0;
   const stored = resolveStoredRatingScore(p);
@@ -228,11 +233,18 @@ export function resolveCompareEffectiveUserRating(
  */
 export function resolveMarketplaceAverageRating5(
   p: Pick<MasterProduct, 'average_rating'> &
-    Partial<Pick<MasterProduct, 'total_reviews'>>
+    Partial<Pick<MasterProduct, 'total_reviews' | 'authentic_review_count'>>
 ): number {
   if (!isPlainRecord(p)) return 0;
   const count = parseFiniteNumericSpec(safeOwnProp(p, 'total_reviews'));
   if (!Number.isFinite(count) || count <= 0) return 0;
+  // A row whose every review was filtered out (authentic count stored as 0)
+  // keeps only the marketplace's own unfiltered average, which is not a Rate
+  // rating: no star (DOS/Rate#3518). A row without the count is unchanged.
+  const authentic = parseFiniteNumericSpec(
+    safeOwnProp(p, 'authentic_review_count')
+  );
+  if (Number.isFinite(authentic) && authentic <= 0) return 0;
   return normalizeCompareFiveStarRating(
     safeOwnProp(p, 'average_rating') as number | string | null | undefined
   );

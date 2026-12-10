@@ -46,6 +46,8 @@ export type HeroProductSuggestion = Pick<
 > & {
   /** Review count behind `average_rating`; without it the average shows no star (#2872). */
   total_reviews?: number | null;
+  /** Reviews that passed the filter; 0 leaves the marketplace average unrated (#3518). */
+  authentic_review_count?: number | null;
   screen_size_inch?: number | null;
   currency?: string | null;
   price_unit?: string | null;
@@ -436,6 +438,7 @@ export function toHeroProductSuggestions(
       const userRatingWeighted = ownProp(p, 'user_rating_weighted');
       const averageRating = ownProp(p, 'average_rating');
       const totalReviews = ownProp(p, 'total_reviews');
+      const authenticReviews = ownProp(p, 'authentic_review_count');
       const categoryId = ownProp(p, 'category_id');
       const rawEntityType = ownProp(p, 'entity_type');
       const rawCurrency = ownProp(p, 'currency');
@@ -524,6 +527,12 @@ export function toHeroProductSuggestions(
         average_rating:
           averageRating as HeroProductSuggestion['average_rating'],
         total_reviews: totalReviews as HeroProductSuggestion['total_reviews'],
+        ...(authenticReviews !== undefined
+          ? {
+              authentic_review_count:
+                authenticReviews as HeroProductSuggestion['authentic_review_count'],
+            }
+          : {}),
         category_id: categoryId as HeroProductSuggestion['category_id'],
         ...(entityType ? { entity_type: entityType } : {}),
         ...(hasExplicitCurrency ? { currency: resolvedCurrency } : {}),
