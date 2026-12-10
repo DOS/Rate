@@ -163,30 +163,65 @@ function normalizeQuestStatus(
 
 function normalizeLedgerType(raw: unknown): RewardLedgerEntryType {
   if (typeof raw === 'string') {
-    const lower = raw.trim().toLowerCase() as RewardLedgerEntryType;
-    if (VALID_LEDGER_TYPES.has(lower)) return lower;
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'epoch_mint') return 'weekly_pool';
+    if (lower === 'super_upvote_send' || lower === 'super_upvote_receive') {
+      return 'super_upvote';
+    }
+    if (
+      lower === 'bounty_payout' ||
+      lower === 'bounty_lock' ||
+      lower === 'bounty_refund'
+    ) {
+      return 'bounty';
+    }
+    if (
+      lower === 'spend_feature' ||
+      lower === 'spend_utility' ||
+      lower === 'platform_fee' ||
+      lower === 'stake_lock' ||
+      lower === 'stake_forfeit'
+    ) {
+      return 'spend';
+    }
+    if (VALID_LEDGER_TYPES.has(lower as RewardLedgerEntryType)) {
+      return lower as RewardLedgerEntryType;
+    }
   }
   return 'other';
+}
+
+function parseEpochNumber(row: Record<string, unknown>): number {
+  const key = toSafeString(row.epoch_key);
+  if (key) {
+    const match = /(\d+)$/.exec(key);
+    if (match?.[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+    }
+  }
+  return Math.max(
+    1,
+    Math.floor(
+      toFiniteNumber(row.epoch_number, DEFAULT_REWARD_EPOCH.epochNumber)
+    )
+  );
 }
 
 function mapEpochRow(row: Record<string, unknown>): RewardEpochSummary {
   const rawStatus = toSafeString(row.status, 'open').toLowerCase();
   const status: RewardEpochSummary['status'] =
-    rawStatus === 'settling' || rawStatus === 'settled' ? rawStatus : 'open';
+    rawStatus === 'settling'
+      ? 'settling'
+      : rawStatus === 'settled' || rawStatus === 'closed'
+        ? 'settled'
+        : 'open';
   return {
-    epochNumber: Math.max(
-      1,
-      Math.floor(
-        toFiniteNumber(
-          row.epoch_number ?? row.id,
-          DEFAULT_REWARD_EPOCH.epochNumber
-        )
-      )
-    ),
+    epochNumber: parseEpochNumber(row),
     poolRate: Math.max(
       0,
       toFiniteNumber(
-        row.pool_rate ?? row.cap_rate,
+        row.cap_rate ?? row.pool_rate,
         DEFAULT_REWARD_EPOCH.poolRate
       )
     ),
@@ -209,11 +244,19 @@ function mapQuestDefinitionRows(
       1,
       Math.floor(toFiniteNumber(row.target_count ?? row.target, 1))
     );
+    const frequency: QuestFrequency =
+      code === 'weekly_extension_checks'
+        ? 'extension'
+        : normalizeFrequency(row.frequency ?? row.cadence);
+    const title = toSafeString(
+      row.title_en ?? row.title ?? row.title_vi ?? row.name,
+      code
+    );
     out.push({
       id,
       code,
-      frequency: normalizeFrequency(row.frequency ?? row.cadence),
-      title: toSafeString(row.title ?? row.name, code),
+      frequency,
+      title,
       progress: 0,
       target,
       xpReward: Math.max(0, Math.floor(toFiniteNumber(row.xp_reward, 0))),
@@ -224,27 +267,59 @@ function mapQuestDefinitionRows(
   return out;
 }
 
-function mapAccountRow(row: Record<string, unknown>): RewardAccountSummary {
-  const trustXp = Math.max(0, Math.floor(toFiniteNumber(row.trust_xp, 0)));
-  const rankTier = normalizeTier(row.rank_tier ?? row.tier, trustXp);
+function formatResetUtc(raw: unknown): string {
+  const str = toSafeString(raw);
+  if (!str) return '00:00';
+  if (/^\d{2}:\d{2}$/.test(str)) return str;
+  const date = new Date(str);
+  if (Number.isNaN(date.getTime())) return '00:00';
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function mapAccountRow(
+  profileRow: Record<string, unknown> | null,
+  accountRow: Record<string, unknown> | null
+): RewardAccountSummary {
+  const p = profileRow ?? {};
+  const a = accountRow ?? {};
+  const trustXp = Math.max(
+    0,
+    Math.floor(toFiniteNumber(p.trust_xp ?? a.trust_xp, 0))
+  );
+  const rankTier = normalizeTier(p.rank_tier ?? a.rank_tier ?? a.tier, trustXp);
   const energyMax = Math.max(
     1,
     Math.floor(
-      toFiniteNumber(row.energy_max, resolveMaxEnergyForTier(rankTier))
+      toFiniteNumber(
+        p.energy_max ?? a.energy_max,
+        resolveMaxEnergyForTier(rankTier)
+      )
     )
   );
   const energyCurrent = Math.max(
     0,
     Math.min(
       energyMax,
-      Math.floor(toFiniteNumber(row.energy_current, energyMax))
+      Math.floor(
+        toFiniteNumber(p.energy_current ?? a.energy_current, energyMax)
+      )
     )
   );
-  const rateAvailable = Math.max(0, toFiniteNumber(row.rate_available, 0));
-  const rateLocked = Math.max(0, toFiniteNumber(row.rate_locked, 0));
+  const rateAvailable = Math.max(
+    0,
+    toFiniteNumber(a.balance_rate ?? a.rate_available, 0)
+  );
+  const rateLocked = Math.max(
+    0,
+    toFiniteNumber(a.locked_stake_rate ?? a.rate_locked, 0)
+  );
   const level = Math.max(
     1,
-    Math.floor(toFiniteNumber(row.level, Math.floor(trustXp / 300) + 1))
+    Math.floor(
+      toFiniteNumber(p.level ?? a.level, Math.floor(trustXp / 300) + 1)
+    )
   );
   return {
     rankTier,
@@ -252,15 +327,52 @@ function mapAccountRow(row: Record<string, unknown>): RewardAccountSummary {
     trustXp,
     nextLevelXp: Math.max(
       trustXp + 1,
-      Math.floor(toFiniteNumber(row.next_level_xp, resolveNextLevelXp(trustXp)))
+      Math.floor(toFiniteNumber(a.next_level_xp, resolveNextLevelXp(trustXp)))
     ),
     energyCurrent,
     energyMax,
-    energyResetsAtUtc: toSafeString(row.energy_resets_at, '00:00'),
+    energyResetsAtUtc: formatResetUtc(p.energy_reset_at ?? a.energy_resets_at),
     rateAvailable,
     rateLocked,
     rateTotal: Number((rateAvailable + rateLocked).toFixed(2)),
   };
+}
+
+function defaultLedgerDescription(entryType: RewardLedgerEntryType): string {
+  switch (entryType) {
+    case 'super_upvote':
+      return 'Super Upvote';
+    case 'weekly_pool':
+      return 'Weekly pool payout';
+    case 'bounty':
+      return 'Review bounty';
+    case 'spam_bounty':
+      return 'Spam bounty';
+    case 'quest':
+      return 'Quest reward';
+    case 'spend':
+      return 'RATE utility spend';
+    default:
+      return 'RATE activity';
+  }
+}
+
+function resolveLedgerDescription(
+  row: Record<string, unknown>,
+  entryType: RewardLedgerEntryType
+): string {
+  const direct = toSafeString(row.description ?? row.memo ?? row.reason);
+  if (direct) return direct;
+  if (
+    row.metadata &&
+    typeof row.metadata === 'object' &&
+    !Array.isArray(row.metadata)
+  ) {
+    const meta = row.metadata as Record<string, unknown>;
+    const fromMeta = toSafeString(meta.description ?? meta.memo ?? meta.reason);
+    if (fromMeta) return fromMeta;
+  }
+  return defaultLedgerDescription(entryType);
 }
 
 function mapLedgerRows(
@@ -269,14 +381,12 @@ function mapLedgerRows(
   const out: RewardLedgerEntry[] = [];
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
+    const entryType = normalizeLedgerType(row.entry_type ?? row.kind);
     out.push({
       id: toSafeString(row.id, `ledger-${i}`),
       createdAt: toSafeString(row.created_at, new Date(0).toISOString()),
-      description: toSafeString(
-        row.description ?? row.memo ?? row.reason,
-        'RATE activity'
-      ),
-      entryType: normalizeLedgerType(row.entry_type ?? row.kind),
+      description: resolveLedgerDescription(row, entryType),
+      entryType,
       deltaRate: toFiniteNumber(row.delta_rate ?? row.amount, 0),
       balanceAfter:
         row.balance_after === null || row.balance_after === undefined
@@ -324,10 +434,10 @@ export async function getRewardsHubSummary(options?: {
           publicClient
             .from('reward_epochs')
             .select(
-              'id, epoch_number, pool_rate, cap_rate, status, starts_at, ends_at, fixed_cap'
+              'id, epoch_key, cap_rate, distributed_rate, status, starts_at, ends_at'
             )
             .eq('status', 'open')
-            .order('epoch_number', { ascending: false })
+            .order('starts_at', { ascending: false })
             .limit(1)
         )
         .catch((err) => ({ data: null, error: err })),
@@ -336,10 +446,10 @@ export async function getRewardsHubSummary(options?: {
           publicClient
             .from('quest_definitions')
             .select(
-              'id, code, slug, title, name, frequency, cadence, target_count, target, xp_reward, rate_reward, is_active'
+              'code, cadence, title_en, title_vi, target_count, xp_reward, is_active'
             )
             .eq('is_active', true)
-            .order('sort_order', { ascending: true })
+            .order('code', { ascending: true })
             .limit(20)
         )
         .catch((err) => ({ data: null, error: err })),
@@ -366,84 +476,140 @@ export async function getRewardsHubSummary(options?: {
   let ledger: RewardLedgerEntry[] = [];
 
   if (userId && authedClient) {
-    const [accountRes, profileQuestsRes, ledgerRes] = await Promise.all([
-      Promise.resolve()
-        .then(() =>
-          authedClient
-            .from('reward_accounts')
-            .select(
-              'rank_tier, tier, level, trust_xp, next_level_xp, energy_current, energy_max, energy_resets_at, rate_available, rate_locked'
-            )
-            .eq('user_id', userId)
-            .limit(1)
-        )
-        .catch((err) => ({ data: null, error: err })),
-      Promise.resolve()
-        .then(() =>
-          authedClient
-            .from('profile_quests')
-            .select('quest_id, quest_code, progress, target, status')
-            .eq('user_id', userId)
-            .limit(50)
-        )
-        .catch((err) => ({ data: null, error: err })),
-      Promise.resolve()
-        .then(() =>
-          authedClient
-            .from('reward_ledger')
-            .select(
-              'id, created_at, description, memo, reason, entry_type, kind, delta_rate, amount, balance_after'
-            )
-            .eq('user_id', userId)
-            .order('created_at', { ascending: false })
-            .limit(25)
-        )
-        .catch((err) => ({ data: null, error: err })),
-    ]);
+    const bindingRes = await Promise.resolve()
+      .then(() =>
+        authedClient
+          .from('reviewer_profile_bindings')
+          .select('profile_id')
+          .eq('user_id', userId)
+          .limit(1)
+      )
+      .catch((err) => ({ data: null, error: err }));
 
-    if (!accountRes.error && Array.isArray(accountRes.data)) {
+    const profileId =
+      !bindingRes.error &&
+      Array.isArray(bindingRes.data) &&
+      bindingRes.data.length > 0 &&
+      bindingRes.data[0]
+        ? toSafeString(bindingRes.data[0].profile_id)
+        : '';
+
+    if (!bindingRes.error && Array.isArray(bindingRes.data)) {
       liveSchema = true;
-      if (accountRes.data.length > 0 && accountRes.data[0]) {
-        account = mapAccountRow(accountRes.data[0]);
-      }
     }
 
-    if (
-      !profileQuestsRes.error &&
-      Array.isArray(profileQuestsRes.data) &&
-      profileQuestsRes.data.length > 0
-    ) {
-      liveSchema = true;
-      const byQuestKey = new Map<string, Record<string, unknown>>();
-      for (const row of profileQuestsRes.data) {
-        const qId = toSafeString(row.quest_id);
-        const qCode = toSafeString(row.quest_code);
-        if (qId) byQuestKey.set(qId, row);
-        if (qCode) byQuestKey.set(qCode, row);
-      }
-      quests = quests.map((quest) => {
-        const match = byQuestKey.get(quest.id) ?? byQuestKey.get(quest.code);
-        if (!match) return quest;
-        const target = Math.max(
-          1,
-          Math.floor(toFiniteNumber(match.target, quest.target))
-        );
-        const progress = Math.max(
-          0,
-          Math.min(target, Math.floor(toFiniteNumber(match.progress, 0)))
-        );
-        return {
-          ...quest,
-          progress,
-          target,
-          status: normalizeQuestStatus(match.status, progress, target),
-        };
-      });
-    }
+    if (profileId) {
+      const [profileRes, accountRes, profileQuestsRes, ledgerRes] =
+        await Promise.all([
+          Promise.resolve()
+            .then(() =>
+              authedClient
+                .from('reviewer_profiles')
+                .select(
+                  'id, rank_tier, level, trust_xp, energy_current, energy_max, energy_reset_at'
+                )
+                .eq('id', profileId)
+                .limit(1)
+            )
+            .catch((err) => ({ data: null, error: err })),
+          Promise.resolve()
+            .then(() =>
+              authedClient
+                .from('reward_accounts')
+                .select(
+                  'profile_id, balance_rate, locked_stake_rate, lifetime_earned_rate, lifetime_spent_rate'
+                )
+                .eq('profile_id', profileId)
+                .limit(1)
+            )
+            .catch((err) => ({ data: null, error: err })),
+          Promise.resolve()
+            .then(() =>
+              authedClient
+                .from('profile_quests')
+                .select('quest_code, period_key, progress, completed_at')
+                .eq('profile_id', profileId)
+                .order('period_key', { ascending: false })
+                .limit(50)
+            )
+            .catch((err) => ({ data: null, error: err })),
+          Promise.resolve()
+            .then(() =>
+              authedClient
+                .from('reward_ledger')
+                .select(
+                  'id, created_at, entry_type, delta_rate, balance_after, metadata'
+                )
+                .eq('profile_id', profileId)
+                .order('created_at', { ascending: false })
+                .limit(25)
+            )
+            .catch((err) => ({ data: null, error: err })),
+        ]);
 
-    if (!ledgerRes.error && Array.isArray(ledgerRes.data)) {
-      liveSchema = true;
-      ledger = mapLedgerRows(ledgerRes.data);
+      const profileRow =
+        !profileRes.error &&
+        Array.isArray(profileRes.data) &&
+        profileRes.data.length > 0
+          ? (profileRes.data[0] ?? null)
+          : null;
+      const accountRow =
+        !accountRes.error &&
+        Array.isArray(accountRes.data) &&
+        accountRes.data.length > 0
+          ? (accountRes.data[0] ?? null)
+          : null;
+
+      if (profileRow || accountRow) {
+        liveSchema = true;
+        account = mapAccountRow(profileRow, accountRow);
+      }
+
+      if (
+        !profileQuestsRes.error &&
+        Array.isArray(profileQuestsRes.data) &&
+        profileQuestsRes.data.length > 0
+      ) {
+        liveSchema = true;
+        const byQuestKey = new Map<string, Record<string, unknown>>();
+        for (const row of profileQuestsRes.data) {
+          const qCode = toSafeString(row.quest_code);
+          if (!qCode) continue;
+          const existing = byQuestKey.get(qCode);
+          if (!existing) {
+            byQuestKey.set(qCode, row);
+            continue;
+          }
+          const nextPeriod = toSafeString(row.period_key);
+          const prevPeriod = toSafeString(existing.period_key);
+          if (nextPeriod > prevPeriod) {
+            byQuestKey.set(qCode, row);
+          }
+        }
+        quests = quests.map((quest) => {
+          const match = byQuestKey.get(quest.code) ?? byQuestKey.get(quest.id);
+          if (!match) return quest;
+          const target = Math.max(1, quest.target);
+          const progress = Math.max(
+            0,
+            Math.min(target, Math.floor(toFiniteNumber(match.progress, 0)))
+          );
+          const status = match.completed_at
+            ? 'completed'
+            : normalizeQuestStatus(match.status, progress, target);
+          return {
+            ...quest,
+            progress,
+            target,
+            status,
+          };
+        });
+      }
+
+      if (!ledgerRes.error && Array.isArray(ledgerRes.data)) {
+        liveSchema = true;
+        ledger = mapLedgerRows(ledgerRes.data);
+      }
     }
   }
 

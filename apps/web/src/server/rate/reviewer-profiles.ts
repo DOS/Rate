@@ -550,7 +550,7 @@ async function fetchProfileAchievements(
         .eq('profile_id', profileId)
         .limit(50),
       defsQuery
-        .select('code, title, icon, xp_bonus, unlock_hint')
+        .select('code, title_en, title_vi, icon, xp_reward')
         .eq('is_active', true)
         .limit(50),
     ]);
@@ -578,14 +578,20 @@ async function fetchProfileAchievements(
       const def = defsRes.data[i];
       if (!isPlainRecord(def)) continue;
       const code = sanitizeText(ownProp(def, 'code'), 64);
-      const title = sanitizeText(ownProp(def, 'title'), 80);
+      const title =
+        sanitizeText(ownProp(def, 'title_en'), 80) ||
+        sanitizeText(ownProp(def, 'title_vi'), 80) ||
+        sanitizeText(ownProp(def, 'title'), 80);
       if (!code || !title) continue;
       const unlocked = unlockedMap.has(code);
       items.push({
         code,
         title,
-        icon: sanitizeText(ownProp(def, 'icon'), 8) || '★',
-        xpBonus: toNonNegativeInt(ownProp(def, 'xp_bonus'), 0),
+        icon: sanitizeText(ownProp(def, 'icon'), 32) || '★',
+        xpBonus: toNonNegativeInt(
+          ownProp(def, 'xp_reward') ?? ownProp(def, 'xp_bonus'),
+          0
+        ),
         unlocked,
         unlockedAt: unlockedMap.get(code) ?? null,
         unlockHint: sanitizeText(ownProp(def, 'unlock_hint'), 60) || null,

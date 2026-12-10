@@ -216,6 +216,60 @@ function main(): void {
     );
   }
 
+  // 3. Live DB quest codes map to localized i18n titles across locales
+  const liveCodeSummary: RewardsHubSummary = {
+    ...anon,
+    liveSchema: true,
+    quests: [
+      {
+        id: 'daily_helpful_votes',
+        code: 'daily_helpful_votes',
+        frequency: 'daily',
+        title: 'Vote on 5 helpful reviews',
+        progress: 0,
+        target: 5,
+        xpReward: 25,
+        rateReward: 0,
+        status: 'active',
+      },
+      {
+        id: 'weekly_extension_checks',
+        code: 'weekly_extension_checks',
+        frequency: 'extension',
+        title: 'Contribute 10 price observations via Extension',
+        progress: 2,
+        target: 10,
+        xpReward: 80,
+        rateReward: 0,
+        status: 'active',
+      },
+      {
+        id: 'milestone_answer_request',
+        code: 'milestone_answer_request',
+        frequency: 'milestone',
+        title: 'Fulfill a community Review Request',
+        progress: 0,
+        target: 1,
+        xpReward: 150,
+        rateReward: 0,
+        status: 'active',
+      },
+    ],
+  };
+  const viLiveHtml = renderRewards('vi', liveCodeSummary);
+  assert.ok(
+    !viLiveHtml.includes('Vote on 5 helpful reviews'),
+    '[vi] maps live daily_helpful_votes code to Vietnamese i18n title'
+  );
+  assert.ok(
+    !viLiveHtml.includes('Contribute 10 price observations via Extension'),
+    '[vi] maps live weekly_extension_checks code to Vietnamese i18n title'
+  );
+  assert.ok(
+    !viLiveHtml.includes('Fulfill a community Review Request'),
+    '[vi] maps live milestone_answer_request code to Vietnamese i18n title'
+  );
+
   console.warn('  ✅ rewards-hub UI SSR suite passed (vi/en/cs)');
 }
 
