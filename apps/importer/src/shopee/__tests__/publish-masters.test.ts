@@ -1910,3 +1910,43 @@ test('DOS/Rate#2530: a crawled apply refreshes the Item of every published maste
   );
   assert.ok(applied.masters.every(m => m.status === 'published'));
 });
+
+test('#3558 --only plans only the named seed and reports an unknown key', async () => {
+  const rows = [draftRow(0), draftRow(1)];
+  const { client, writes } = tableClient(rows);
+  const result = await publishSeedMastersWith(client, {
+    seeds,
+    only: [KEYS[0]!],
+    apply: true,
+    expect: 1,
+  });
+  assert.deepEqual(result.planned, [KEYS[0]]);
+  assert.equal(writes.length, 1);
+  assert.equal(rows[1]!.status, 'draft');
+  await assert.rejects(
+    publishSeedMastersWith(client, { seeds, only: [KEYS[0]!, 'apple:no-such-phone:1gb'] }),
+    /--only names 1 key\(s\) with no seed: "apple:no-such-phone:1gb"/
+  );
+});
+
+test('#3558 crawled --only: an apply with an unknown key fails before any write, a dry run reports it', async () => {
+  const db = crawledMockDb({
+    masters: [makeCrawledMaster({ id: 'm1', model_key: 'samsung:tv-1:unknown' })],
+    products: [],
+  });
+  const dry = await runCrawledPublish(db.client, {
+    categories: ['tvs'],
+    only: ['samsung:tv-1:unknown', 'missing:key:unknown'],
+  });
+  assert.ok(dry.blocked.some(b => b.model_key === 'missing:key:unknown'));
+  await assert.rejects(
+    runCrawledPublish(db.client, {
+      categories: ['tvs'],
+      only: ['samsung:tv-1:unknown', 'missing:key:unknown'],
+      apply: true,
+      expect: 0,
+    }),
+    /--only names no master: missing:key:unknown/
+  );
+  assert.deepEqual(db.writes, []);
+});

@@ -19,7 +19,8 @@
  *   --crawled              Explicit opt-in for crawled Wave E1-E6 master audit/publish mode.
  *   --category <slugs>     Wave E1-E6 category slug(s), comma-separated. Core 5 tech device
  *                          categories are rejected (use strict seed `--only` mode instead).
- *   --only <keys>          In seed mode: required seed model_keys. In --crawled mode: optional
+ *   --only <keys>          (The dry run prints its plan as `--only ...`: paste it into the apply so the
+ *                          approved set cannot drift.) In seed mode: required seed model_keys. In --crawled mode: optional
  *                          filter to specific model_keys.
  *   --limit <n>            Optional positive integer cap (1..1000) on eligible crawled drafts
  *                          selected after deterministic sorting, applied before --expect.
@@ -46,6 +47,7 @@ import { RATING_DEVICE_CATEGORIES, foreignBranchLabelInBrand } from '@repo/share
 import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-seed-data.js';
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import { onlyHint } from '../only-filter.js';
 import {
   BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
@@ -1068,6 +1070,8 @@ export async function publishSeedMastersWith(
     `Plan [mode=${apply ? 'APPLY' : 'DRY-RUN'}]: ${planned.length} draft(s) to publish, ${alreadyPublished.length} already published${expect === undefined ? '' : `, expected ${expect}${matches ? '' : ' (MISMATCH)'}`}`,
     { planned: plannedKeys, alreadyPublished, expect }
   );
+  const seedPin = onlyHint(plannedKeys);
+  if (seedPin !== null) logger.info('publish.only', `To pin this plan: ${seedPin}`);
   if (!apply && expect === undefined)
     return { planned: plannedKeys, alreadyPublished, published: 0 };
   if (!matches) {
@@ -1962,6 +1966,10 @@ export async function runCrawledPublish(
         reasons: ['no master row'],
       });
     }
+    // An apply never goes on without a key it was told to publish (DOS/Rate#3558); a dry run reports it.
+    if (cfg.apply && missingKeys.length > 0) {
+      throw new Error(`--only names no master: ${missingKeys.join(', ')}: nothing written`);
+    }
   }
 
   const listingMasterIds = draftCandidates
@@ -2083,6 +2091,8 @@ export async function runCrawledPublish(
       skipped,
     }
   );
+  const crawledPin = onlyHint(eligible.map(item => item.model_key).filter(Boolean));
+  if (crawledPin !== null) logger.info('publish.crawled_only', `To pin this plan: ${crawledPin}`);
   logBatchMeta('publish.crawled_eligible_batch', 'Crawled eligible masters', eligible);
   logBatchMeta('publish.crawled_blocked_batch', 'Crawled blocked masters', blocked);
   logBatchMeta('publish.crawled_skipped_batch', 'Crawled skipped masters', skipped);

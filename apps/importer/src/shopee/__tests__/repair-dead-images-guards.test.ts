@@ -265,7 +265,7 @@ test('parseDeadImageArgs guards non-array, sparse, oversized, non-string, contro
 
       assert.throws(() => parseDeadImageArgs(['--apply\u0000']), /invalid characters/);
       assert.throws(() => parseDeadImageArgs(['--expect', '3\n']), /invalid characters/);
-      assert.throws(() => parseDeadImageArgs(['x'.repeat(1025)]), /length bounds/);
+      assert.throws(() => parseDeadImageArgs(['x'.repeat(65_537)]), /length bounds/);
       assert.throws(() => parseDeadImageArgs(['--apply', '--apply']), /repeated/);
       assert.throws(() => parseDeadImageArgs(['--expect', '1', '--expect', '2']), /repeated/);
       assert.throws(() => parseDeadImageArgs(['--expect']), /needs a value/);
