@@ -1,10 +1,10 @@
 /**
  * Publish predicate for sourced electronics drafts (DOS/Rate#1996).
  *
- * Rule (JOY, 2026-12-09, decision on DOS/Rate#3482, implemented in DOS/Rate#3487): Rate is a
- * review and directory site, so a draft master is publishable on CONTENT: its seed is fully
- * sourced AND it has at least {@link MIN_PUBLISH_LISTINGS} crawled listing as evidence that the
- * product exists. Stock state, offer count, price and chain count never gate publishing; they
+ * Rule (JOY, 2026-12-09, decision on DOS/Rate#3482, implemented in DOS/Rate#3487 and
+ * DOS/Rate#3573): Rate is a review and directory site, so a draft master is publishable on
+ * CONTENT: its seed is fully sourced, it has an image and a category, AND it has at least
+ * {@link MIN_PUBLISH_LISTINGS} crawled listing as evidence that the product exists. Stock state, offer count, price and chain count never gate publishing; they
  * only change what the page displays. (Supersedes the 2026-11-28 rule of DOS/Rate#1996, which
  * required 2 priced, in-stock chains.)
  *
@@ -413,9 +413,16 @@ export interface PublishListing {
   readonly stock?: number | string | null;
   /** `rate.products.origin`; null/undefined counts as a crawl, any other value is excluded. */
   readonly origin?: string | null;
+  /**
+   * `rate.products.images`: a crawled listing's photos count as an image the master can take
+   * (DOS/Rate#3573). The caller's SELECT must include it, or a master with no image of its own
+   * is blocked as `no_image`.
+   */
+  readonly images?: readonly (string | null)[] | null;
 }
 
-export type ActivePublishBlocker = 'seed_not_sourced' | 'no_crawled_listing';
+export type ActivePublishBlocker =
+  'seed_not_sourced' | 'no_crawled_listing' | 'no_category' | 'no_image';
 
 /**
  * `insufficient_chains` and `invalid_price_floor` are deprecated: they are never produced since
@@ -436,7 +443,21 @@ export interface PublishDecision {
 }
 
 export interface PublishPredicateInput {
-  readonly master: { readonly model_key: string };
+  readonly master: {
+    readonly model_key: string;
+    /** `rate.master_products.category_id`; missing or not a published category blocks (`no_category`). */
+    readonly category_id?: string | null;
+    /** `rate.master_products.images`; with `thumbnail` and the listings' images, one http(s) URL is needed. */
+    readonly images?: readonly (string | null)[] | null;
+    /** `rate.master_products.thumbnail`. */
+    readonly thumbnail?: string | null;
+  };
+  /**
+   * Ids of the published categories. When given, `master.category_id` must be one of them; when
+   * omitted, any non-empty `category_id` passes (the caller then owns that check). Pass it from
+   * production callers so a draft pointing at an unpublished or deleted category cannot publish.
+   */
+  readonly publishedCategoryIds?: readonly string[];
   readonly listings: readonly PublishListing[];
   /** @deprecated Ignored: price never gates publishing. Kept so existing callers compile. */
   readonly categoryPriceFloor?: number;
@@ -509,10 +530,75 @@ export function qualifyingChains(
   return collectCrawledListings(listings).chains;
 }
 
+const MAX_IMAGE_URL_LENGTH = 2048;
+
+/** A non-empty http(s) URL with no credentials, control characters or lone surrogates. */
+function isUsableImageUrl(value: unknown): boolean {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_IMAGE_URL_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname !== '' &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasUsableImage(images: unknown): boolean {
+  return denseArrayElements(images, 50).some(isUsableImageUrl);
+}
+
+/** True when the master or one of its crawled listings carries a usable image. */
+function masterHasImage(master: unknown, listings: unknown): boolean {
+  if (isPlainRecord(master)) {
+    if (hasUsableImage(readOwnPropStrict(master, 'images'))) return true;
+    if (isUsableImageUrl(readOwnPropStrict(master, 'thumbnail'))) return true;
+  }
+  for (const listing of denseArrayElements(listings)) {
+    if (!isCrawledListing(listing)) continue;
+    if (hasUsableImage(readOwnPropStrict(listing, 'images'))) return true;
+  }
+  return false;
+}
+
+function isUsableCategoryId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= 256 &&
+    !/\p{Cc}/u.test(value) &&
+    !hasLoneSurrogate(value) &&
+    !isUnsafeObjectKey(value.trim())
+  );
+}
+
+/** True when `category_id` is set and, if the caller names the published categories, one of them. */
+function masterHasCategory(master: unknown, publishedCategoryIds: unknown): boolean {
+  const categoryId = isPlainRecord(master) ? readOwnPropStrict(master, 'category_id') : undefined;
+  if (!isUsableCategoryId(categoryId)) return false;
+  if (publishedCategoryIds === undefined || publishedCategoryIds === null) return true;
+  const key = categoryId.trim();
+  return denseArrayElements(publishedCategoryIds).some(
+    id => typeof id === 'string' && id.trim() === key
+  );
+}
+
 /**
- * Whether a draft master may publish on content: a fully sourced seed AND at least
- * {@link MIN_PUBLISH_LISTINGS} crawled listing. Stock state, offer count, price and chain count
- * never block (DOS/Rate#3487).
+ * Whether a draft master may publish on content: a fully sourced seed, a category, an image (its
+ * own or one of its crawled listings') AND at least {@link MIN_PUBLISH_LISTINGS} crawled listing
+ * (JOY #3482). Stock state, offer count, price and chain count never block (DOS/Rate#3487).
  */
 export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): PublishDecision {
   const safeInput = isPlainRecord(input) ? input : null;
@@ -531,10 +617,17 @@ export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): P
   const blockers: ActivePublishBlocker[] = [];
   if (!seedSourced) appendItem(blockers, 'seed_not_sourced');
   if (crawledListingCount < MIN_PUBLISH_LISTINGS) appendItem(blockers, 'no_crawled_listing');
+  const rawPublishedCategoryIds = safeInput
+    ? ownProp(safeInput, 'publishedCategoryIds')
+    : undefined;
+  if (!masterHasCategory(rawMaster, rawPublishedCategoryIds)) appendItem(blockers, 'no_category');
+  if (!masterHasImage(rawMaster, rawListings)) appendItem(blockers, 'no_image');
 
   const messages: Record<ActivePublishBlocker, string> = {
     seed_not_sourced: 'model_key is not from a fully sourced seed',
     no_crawled_listing: `${crawledListingCount} of ${MIN_PUBLISH_LISTINGS} required crawled listings`,
+    no_category: 'category_id is missing or not a published category',
+    no_image: 'no usable http(s) image on the master or its crawled listings',
   };
   return {
     publishable: blockers.length === 0,
@@ -544,7 +637,7 @@ export function evaluateElectronicsDraftPublish(input: PublishPredicateInput): P
     qualifyingListingCount: crawledListingCount,
     reason:
       blockers.length === 0
-        ? `sourced seed and ${crawledListingCount} crawled listing(s)`
+        ? `sourced seed, category, image and ${crawledListingCount} crawled listing(s)`
         : blockers.map(b => messages[b]).join('; '),
   };
 }

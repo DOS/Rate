@@ -473,6 +473,7 @@ test('explainDraft guards prototype pollution, throwing getters, sparse arrays, 
         nullProto({
           model_key: 'acme:unseeded:128gb',
           category_slug: 'smartphones',
+          category_id: 'cat-smartphones',
           images: BASE_SEED.images,
           listings: [makeListing('fptshop', 500_000), makeListing('hoanghamobile', 500_000)],
         }),

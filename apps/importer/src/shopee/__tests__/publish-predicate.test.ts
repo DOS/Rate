@@ -33,9 +33,20 @@ const listing = (platform: string, overrides: Partial<PublishListing> = {}): Pub
   ...overrides,
 });
 
+const CATEGORY_ID = '11111111-1111-4111-8111-111111111111';
+const IMAGE = 'https://cdn.example.com/p/iphone-17e.jpg';
+
+/** A master that has a category and an image, so only the seed and the listings decide. */
+const goodMaster = (modelKey = SOURCED_KEY) => ({
+  model_key: modelKey,
+  category_id: CATEGORY_ID,
+  images: [IMAGE],
+  thumbnail: IMAGE,
+});
+
 function decide(listings: PublishListing[], modelKey = SOURCED_KEY, floor = FLOOR) {
   return evaluateElectronicsDraftPublish({
-    master: { model_key: modelKey },
+    master: goodMaster(modelKey),
     listings,
     categoryPriceFloor: floor,
   });
@@ -56,10 +67,7 @@ test('1 listing from 1 chain with a sourced seed: publishable (DOS/Rate#3487)', 
   assert.deepEqual(d.blockers, []);
   assert.deepEqual(d.chains, ['fptshop']);
   assert.equal(MIN_PUBLISH_LISTINGS, 1);
-  assert.equal(
-    isDraftPublishable({ master: { model_key: SOURCED_KEY }, listings: [listing('a')] }),
-    true
-  );
+  assert.equal(isDraftPublishable({ master: goodMaster(), listings: [listing('a')] }), true);
 });
 
 test('stock state never gates: 0 in stock, discontinued-only and stock 0 all publish', () => {
@@ -136,7 +144,7 @@ test('an unsourced seed or an unseeded model never publishes, even on 3 chains',
     sources: { display: 'https://example.com/spec' },
   };
   const d = evaluateElectronicsDraftPublish({
-    master: { model_key: 'acme:phone:128gb' },
+    master: goodMaster('acme:phone:128gb'),
     listings,
     categoryPriceFloor: FLOOR,
     seeds: [unsourced],
@@ -149,6 +157,123 @@ test('an unsourced seed or an unseeded model never publishes, even on 3 chains',
 test('both blockers are reported together', () => {
   const d = decide([], 'khac:no-such-model:128gb');
   assert.deepEqual(d.blockers, ['seed_not_sourced', 'no_crawled_listing']);
+});
+
+test('no category blocks: missing, blank, non-string or unsafe category_id (DOS/Rate#3573)', () => {
+  const run = (category_id: unknown) =>
+    evaluateElectronicsDraftPublish({
+      master: { ...goodMaster(), category_id } as never,
+      listings: [listing('fptshop')],
+    });
+  for (const bad of [
+    undefined,
+    null,
+    '',
+    '   ',
+    7,
+    {},
+    [],
+    '__proto__',
+    'a\u0000b',
+    'a'.repeat(300),
+  ]) {
+    const d = run(bad);
+    assert.equal(d.publishable, false, JSON.stringify(bad));
+    assert.deepEqual(d.blockers, ['no_category'], JSON.stringify(bad));
+  }
+  assert.equal(run(CATEGORY_ID).publishable, true);
+  // a master without a category field at all
+  const noField = evaluateElectronicsDraftPublish({
+    master: { model_key: SOURCED_KEY, images: [IMAGE] },
+    listings: [listing('fptshop')],
+  });
+  assert.deepEqual(noField.blockers, ['no_category']);
+});
+
+test('publishedCategoryIds: the category must be one of the published ones when given', () => {
+  const run = (publishedCategoryIds?: readonly string[]) =>
+    evaluateElectronicsDraftPublish({
+      master: goodMaster(),
+      listings: [listing('fptshop')],
+      publishedCategoryIds,
+    });
+  assert.equal(run([CATEGORY_ID, 'other']).publishable, true);
+  assert.equal(run([` ${CATEGORY_ID} `]).publishable, true);
+  assert.deepEqual(run(['other']).blockers, ['no_category']);
+  assert.deepEqual(run([]).blockers, ['no_category']);
+  assert.deepEqual(run([7 as never, null as never]).blockers, ['no_category']);
+  assert.equal(run(undefined).publishable, true);
+});
+
+test('no image blocks: no usable http(s) URL on the master or its crawled listings (DOS/Rate#3573)', () => {
+  const run = (master: Record<string, unknown>, listings: PublishListing[] = [listing('a')]) =>
+    evaluateElectronicsDraftPublish({
+      master: { model_key: SOURCED_KEY, category_id: CATEGORY_ID, ...master } as never,
+      listings,
+    });
+  const noImage = ['no_image'];
+  assert.deepEqual(run({}).blockers, noImage);
+  assert.deepEqual(run({ images: [], thumbnail: null }).blockers, noImage);
+  assert.deepEqual(run({ images: ['', '  ', null], thumbnail: '' }).blockers, noImage);
+  for (const bad of [
+    'ftp://cdn.example.com/a.jpg',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+    '/relative/a.jpg',
+    'https://user:pw@cdn.example.com/a.jpg',
+    'https://',
+    'https://cdn.example.com/a\u0000.jpg',
+    `https://cdn.example.com/${'a'.repeat(2100)}`,
+  ]) {
+    assert.deepEqual(run({ images: [bad], thumbnail: bad }).blockers, noImage, bad);
+  }
+  assert.deepEqual(run({ images: 'https://cdn.example.com/a.jpg' }).blockers, noImage);
+  assert.equal(run({ images: [IMAGE] }).publishable, true);
+  assert.equal(run({ thumbnail: IMAGE }).publishable, true);
+  assert.equal(run({ images: [null, IMAGE] }).publishable, true);
+});
+
+test('an image on a crawled listing counts; one on a foreign or non-crawl listing does not', () => {
+  const run = (listings: PublishListing[]) =>
+    evaluateElectronicsDraftPublish({
+      master: { model_key: SOURCED_KEY, category_id: CATEGORY_ID, images: [], thumbnail: null },
+      listings,
+    });
+  assert.equal(run([listing('fptshop', { images: [IMAGE] })]).publishable, true);
+  assert.deepEqual(run([listing('fptshop'), listing('b', { images: [IMAGE] })]).blockers, []);
+  assert.deepEqual(run([listing('fptshop', { origin: 'seed', images: [IMAGE] })]).blockers, [
+    'no_crawled_listing',
+    'no_image',
+  ]);
+  assert.deepEqual(run([listing('fptshop', { currency: 'USD', images: [IMAGE] })]).blockers, [
+    'no_crawled_listing',
+    'no_image',
+  ]);
+  assert.deepEqual(run([listing('fptshop', { images: ['ftp://x/a.jpg', ''] })]).blockers, [
+    'no_image',
+  ]);
+});
+
+test('all four blockers are reported together, and a fully good draft has none', () => {
+  const d = evaluateElectronicsDraftPublish({
+    master: { model_key: 'khac:no-such-model:128gb' },
+    listings: [],
+  });
+  assert.deepEqual(d.blockers, [
+    'seed_not_sourced',
+    'no_crawled_listing',
+    'no_category',
+    'no_image',
+  ]);
+  assert.match(d.reason, /category_id is missing/);
+  assert.match(d.reason, /no usable http\(s\) image/);
+  const ok = decide([listing('fptshop')]);
+  assert.match(ok.reason, /sourced seed, category, image and 1 crawled listing/);
+});
+
+test('price and stock still never block a draft that has its category and image', () => {
+  const d = decide([listing('fptshop', { price_current: null, availability: 'out_of_stock' })]);
+  assert.equal(d.publishable, true);
 });
 
 test('fully sourced: a group is covered by itself, a field path or nothing else', () => {

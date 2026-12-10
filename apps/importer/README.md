@@ -71,9 +71,16 @@ crawled listing (`origin = 'crawl'`) as evidence that the product exists. The li
 stock state (`in_stock`, `out_of_stock`, `discontinued`) and have any price or none. Chain count,
 offer count and price never gate publishing; they only change what the page displays.
 
-- `src/shopee/publish-predicate.ts` (`evaluateElectronicsDraftPublish`): sourced seed + at least
-  `MIN_PUBLISH_LISTINGS` (1) crawl listing that names its chain or platform. `categoryPriceFloor`
-  is accepted for older callers and ignored.
+- `src/shopee/publish-predicate.ts` (`evaluateElectronicsDraftPublish`): sourced seed + a category
+  - an image + at least `MIN_PUBLISH_LISTINGS` (1) crawl listing that names its chain or platform.
+    Blockers: `seed_not_sourced`, `no_crawled_listing`, `no_category`, `no_image` (DOS/Rate#3573).
+    The caller passes `master.category_id`, `master.images`, `master.thumbnail` and, optionally,
+    `publishedCategoryIds` (when given, the category must be one of them; pass it from production
+    callers); each crawled listing's `images` also count as an image the master can take. An image
+    is a non-empty http(s) URL (no credentials, no control characters). A caller that omits these
+    fields is blocked (`no_category` / `no_image`): select `category_id, images, thumbnail` on the
+    master and `images` on the listings. `categoryPriceFloor` is accepted for older callers and
+    ignored. `audit-electronics-drafts` reports a missing category as `no_category`.
 - `src/shopee/jobs/publish-masters.ts --crawled`: at least 1 `origin = 'crawl'` listing in the
   expected currency, any stock state or price.
 - No job may set a published master or Item to `draft` or `archived` because of stock, offers or
