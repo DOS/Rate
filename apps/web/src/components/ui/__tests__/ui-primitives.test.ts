@@ -547,6 +547,21 @@ function main() {
     false,
     'list-sidebar-one.module.css must remove manual .backdrop (replaced by native dialog::backdrop in Sheet)'
   );
+  assert.doesNotMatch(
+    listSidebarCss,
+    /\.trigger:hover\s*\{[^}]*var\(--rate-brand-bg\)/,
+    'list-sidebar-one.module.css .trigger:hover must not use translucent --rate-brand-bg'
+  );
+  assert.match(
+    listSidebarCss,
+    /\.trigger:hover\s*\{[^}]*background-color:\s*var\(--rate-bg-elevated\);/,
+    'list-sidebar-one.module.css .trigger:hover must use opaque --rate-bg-elevated'
+  );
+  assert.match(
+    listSidebarCss,
+    /\.trigger:focus-visible\s*\{[^}]*background-color:\s*var\(--rate-bg-surface\);/,
+    'list-sidebar-one.module.css .trigger:focus-visible must preserve opaque --rate-bg-surface'
+  );
 
   const listSidebarSrc = readFileSync(
     new URL(
