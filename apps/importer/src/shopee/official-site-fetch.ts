@@ -1,0 +1,233 @@
+/**
+ * Reads a page or a picture from an official website for the logo job (DOS/Rate#3554).
+ *
+ * The URLs come from the database and from the pages themselves, so every hop is held to the
+ * rules of the image probe: http(s) only, no credentials, every address of the host public, and the
+ * connection pinned to the addresses that were checked (a resolver that answers differently the
+ * second time is never asked). Redirects are followed by hand, at most MAX_REDIRECTS, each hop
+ * checked again. The body is capped; the server may compress it, which is undone here.
+ */
+import http from 'node:http';
+import https from 'node:https';
+import { pipeline, type Readable } from 'node:stream';
+import zlib from 'node:zlib';
+import { createPinnedLookup, resolveProbeTarget, type HostLookup } from './image-probe.js';
+
+export const MAX_REDIRECTS = 4;
+export const MAX_PAGE_BYTES = 600_000;
+export const MAX_IMAGE_BYTES = 1_500_000;
+const USER_AGENT = 'Mozilla/5.0 (compatible; RateLogoBot/1.0; +https://rate.vn)';
+
+export interface FetchedBody {
+  readonly url: string;
+  readonly status: number;
+  readonly contentType: string;
+  readonly bytes: Uint8Array;
+}
+
+export interface FetchBodyOptions {
+  readonly maxBytes: number;
+  /** Idle timeout of the socket. */
+  readonly timeoutMs?: number;
+  /** Wall-clock limit of one hop, however slowly the server keeps sending. */
+  readonly deadlineMs?: number;
+  readonly accept?: string;
+  readonly lookup?: HostLookup;
+  /** Replaces `http.request` / `https.request` (tests). */
+  readonly requestImpl?: typeof http.request;
+}
+
+function readOnce(
+  url: URL,
+  addresses: readonly string[],
+  options: FetchBodyOptions,
+  cookie: string
+): Promise<{
+  status: number;
+  location: string | null;
+  contentType: string;
+  bytes: Uint8Array;
+  setCookies: string[];
+}> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      fn();
+    };
+    const impl = options.requestImpl ?? (url.protocol === 'https:' ? https.request : http.request);
+    const req = impl(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          'user-agent': USER_AGENT,
+          accept: options.accept ?? '*/*',
+          'accept-encoding': 'gzip, deflate, br',
+          'accept-language': 'vi,en;q=0.8',
+          ...(cookie ? { cookie } : {}),
+        },
+        lookup: createPinnedLookup(addresses) as never,
+        timeout: options.timeoutMs ?? 12_000,
+      },
+      res => {
+        const status = res.statusCode ?? 0;
+        const location = typeof res.headers.location === 'string' ? res.headers.location : null;
+        const rawCookies = res.headers['set-cookie'];
+        const setCookies = Array.isArray(rawCookies) ? rawCookies : [];
+        const contentType = String(res.headers['content-type'] ?? '')
+          .split(';')[0]!
+          .trim()
+          .toLowerCase();
+        if (status >= 300 && status < 400) {
+          res.destroy();
+          settle(() =>
+            resolve({ status, location, contentType, bytes: new Uint8Array(0), setCookies })
+          );
+          return;
+        }
+        const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase();
+        let decoder: zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null = null;
+        if (encoding === 'gzip' || encoding === 'x-gzip') decoder = zlib.createGunzip();
+        else if (encoding === 'deflate') decoder = zlib.createInflate();
+        else if (encoding === 'br') decoder = zlib.createBrotliDecompress();
+        else if (encoding && encoding !== 'identity') {
+          res.destroy();
+          settle(() => reject(new Error(`unsupported content-encoding ${encoding}`)));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let done = false;
+        const finish = (): void => {
+          if (done) return;
+          done = true;
+          decoder?.destroy();
+          res.destroy();
+          settle(() =>
+            resolve({
+              status,
+              location,
+              contentType,
+              bytes: new Uint8Array(Buffer.concat(chunks)),
+              setCookies,
+            })
+          );
+        };
+        const fail = (err: Error): void => {
+          if (done) return;
+          done = true;
+          decoder?.destroy();
+          res.destroy();
+          settle(() => reject(err));
+        };
+        const stream: Readable = decoder ?? res;
+        // pipeline() carries an error or an early close of the socket to the decoder too.
+        if (decoder) pipeline(res, decoder, err => err && fail(err));
+        else res.on('error', fail);
+        stream.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          total += chunk.length;
+          // The cap is a limit, not an error: a long page is read as far as the cap.
+          if (total >= options.maxBytes) finish();
+        });
+        stream.on('end', finish);
+        stream.on('error', fail);
+        res.on('close', () => {
+          if (!res.complete) fail(new Error('connection closed before the end of the body'));
+        });
+      }
+    );
+    const deadlineTimer = setTimeout(
+      () => req.destroy(new Error('deadline')),
+      options.deadlineMs ?? 30_000
+    );
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', err => settle(() => reject(err)));
+    req.end();
+  });
+}
+
+/**
+ * GET `rawUrl`, following redirects by hand. Returns null for a blocked or unresolved host, a
+ * transport failure, too many redirects, or a non-2xx answer; the caller reports "fetch failed".
+ */
+export async function fetchBody(
+  rawUrl: string,
+  options: FetchBodyOptions
+): Promise<FetchedBody | null> {
+  let current = rawUrl;
+  // Some sites answer the first request with a redirect to the same URL that sets a cookie
+  // (a bot check by cookie). The cookies of one fetch go back to the host that set them, nowhere else.
+  const jar = new Map<string, Map<string, string>>();
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const target = await resolveProbeTarget(current, options.lookup);
+    if (target.kind !== 'public') return null;
+    let result;
+    const host = new URL(current).hostname;
+    const cookie = [...(jar.get(host) ?? new Map<string, string>()).entries()]
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+    try {
+      result = await readOnce(new URL(current), target.addresses, options, cookie);
+    } catch {
+      return null;
+    }
+    for (const line of result.setCookies.slice(0, 20)) {
+      const pair = /^\s*([^=;\s]{1,64})=([^;]{0,512})/.exec(line);
+      if (pair) {
+        const forHost = jar.get(host) ?? new Map<string, string>();
+        forHost.set(pair[1]!, pair[2]!);
+        jar.set(host, forHost);
+      }
+    }
+    if (result.status >= 300 && result.status < 400) {
+      if (!result.location) return null;
+      try {
+        current = new URL(result.location, current).toString();
+      } catch {
+        return null;
+      }
+      continue;
+    }
+    if (result.status < 200 || result.status >= 300) return null;
+    return {
+      url: current,
+      status: result.status,
+      contentType: result.contentType,
+      bytes: result.bytes,
+    };
+  }
+  return null;
+}
+
+/** An HTML page as text and the URL it ended on, or null. */
+export async function fetchPage(
+  rawUrl: string,
+  options: Partial<FetchBodyOptions> = {}
+): Promise<{ url: string; html: string } | null> {
+  const body = await fetchBody(rawUrl, {
+    ...options,
+    maxBytes: MAX_PAGE_BYTES,
+    accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+  });
+  if (!body) return null;
+  if (body.contentType && !/html|xml|text\/plain/.test(body.contentType)) return null;
+  return { url: body.url, html: new TextDecoder('utf-8', { fatal: false }).decode(body.bytes) };
+}
+
+/** A picture's bytes and the type the server named, or null. */
+export async function fetchImageBytes(
+  rawUrl: string,
+  options: Partial<FetchBodyOptions> = {}
+): Promise<{ url: string; contentType: string; bytes: Uint8Array } | null> {
+  const body = await fetchBody(rawUrl, {
+    ...options,
+    maxBytes: MAX_IMAGE_BYTES,
+    accept: 'image/svg+xml,image/png,image/webp,image/*;q=0.8,*/*;q=0.3',
+  });
+  if (!body) return null;
+  return { url: body.url, contentType: body.contentType, bytes: body.bytes };
+}

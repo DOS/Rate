@@ -6,6 +6,7 @@ import { BsLightningCharge } from 'react-icons/bs';
 import { useRouter } from '@/lib/navigation';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Select } from '@/components/ui/select';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import {
   MAX_VALID_VND_PRICE,
@@ -328,11 +329,12 @@ export default function VersusMatchupSwitcher({
 
         <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-2 lg:grid-cols-12">
           <div className="min-w-0 lg:col-span-5">
-            <select
+            <Select
+              size="sm"
               aria-label={t('selectDeviceAAria')}
               value={effectiveSlugA}
               onChange={(e) => setSlugA(e.target.value)}
-              className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
+              className="min-h-[44px] py-[6px] sm:min-h-9"
             >
               {sameCategoryPeers.map((peer) => {
                 const peerCurrency = resolveListingPriceCurrency({
@@ -361,15 +363,16 @@ export default function VersusMatchupSwitcher({
                   </option>
                 );
               })}
-            </select>
+            </Select>
           </div>
 
           <div className="min-w-0 lg:col-span-5">
-            <select
+            <Select
+              size="sm"
               aria-label={t('selectDeviceBAria')}
               value={effectiveSlugB}
               onChange={(e) => setSlugB(e.target.value)}
-              className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
+              className="min-h-[44px] py-[6px] sm:min-h-9"
             >
               {sameCategoryPeers.map((peer) => {
                 const peerCurrency = resolveListingPriceCurrency({
@@ -398,7 +401,7 @@ export default function VersusMatchupSwitcher({
                   </option>
                 );
               })}
-            </select>
+            </Select>
           </div>
 
           <div className="md:col-span-2 lg:col-span-2">

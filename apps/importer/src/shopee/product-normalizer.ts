@@ -14,6 +14,7 @@ import {
   type CustomFields,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
+import { SELLER_CLAIM_RE } from './display-name-cleanup.js';
 import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
 import {
@@ -805,6 +806,10 @@ const DEVICE_LINE_OPENERS: readonly RegExp[] = [
 ];
 // The promo words ACCESSORY_OPENER lets come before the accessory.
 const OPENER_PROMO = /^(?:(?:combo|bộ|set|hàng\s*chính\s*hãng)\s+)?/iu;
+// Phone and watch accessories named first that ACCESSORY_OPENER leaves out: a battery, a selfie
+// stick, a mount, a bag or an accessory set. A phone or watch title never opens with these words.
+const DEVICE_ACCESSORY_OPENER_RE =
+  /^(?:pin|battery|gậy|gay|mounts?|phụ\s*kiện|phu\s*kien|túi|tui|giá\s*đỡ|gia\s*do)(?![\p{L}\d])/iu;
 // Accessories that ACCESSORY_OPENER does not name, typed with or without diacritics, and
 // fit words, right after a laptop name: "Folio 13 HP sleeve", "Folio 13 HP tui chong soc",
 // "Folio 13 HP sac 45W". "cho" is not one: "Folio 13 HP cho sinh viên" is the laptop.
@@ -863,9 +868,15 @@ function openingWords(text: string): string {
 }
 
 const CAMERA_ACCESSORY_COMPAT_ITEM_RE =
-  /(?<![\p{L}\d])(?:lens|ống[\s-]{0,2}kính|ong[\s-]{0,2}kinh|tripods?|chân[\s-]{0,2}máy|chan[\s-]{0,2}may|túi|tui|ba[\s-]{0,2}lô|balo|filters?|kính[\s-]{0,2}lọc|kinh[\s-]{0,2}loc|đèn[\s-]{0,2}flash|den[\s-]{0,2}flash|flash|gimbals?|cage|khung[\s-]{0,2}bảo[\s-]{0,2}vệ|khung[\s-]{0,2}bao[\s-]{0,2}ve|pin|sạc|sac|hoods?|ngàm[\s-]{0,2}chuyển|ngam[\s-]{0,2}chuyen|micro|mic)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:lens|ống[\s-]{0,2}kính|ong[\s-]{0,2}kinh|tripods?|chân[\s-]{0,2}máy|chan[\s-]{0,2}may|túi|tui|ba[\s-]{0,2}lô|balo|filters?|kính[\s-]{0,2}lọc|kinh[\s-]{0,2}loc|đèn[\s-]{0,2}flash|den[\s-]{0,2}flash|flash|gimbals?|cage|khung[\s-]{0,2}bảo[\s-]{0,2}vệ|khung[\s-]{0,2}bao[\s-]{0,2}ve|pin|sạc|sac|hoods?|ngàm[\s-]{0,2}chuyển|ngam[\s-]{0,2}chuyen|micro|mic|gậy|gay|mounts?|ốp|case|cover|dán|dan|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|dây[\s-]{0,2}đeo|day[\s-]{0,2}deo|bao[\s-]{0,2}(?:da|đựng|dung)|phụ[\s-]{0,2}kiện|phu[\s-]{0,2}kien|battery|adapters?)(?![\p{L}\d])/iu;
 const CAMERA_ACCESSORY_COMPAT_TARGET_RE =
-  /(?<![\p{L}\d])(?:cho|for|dành[\s-]{0,2}cho|danh[\s-]{0,2}cho)[\s-]{1,2}(?:máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|mirrorless|dslr|sony|canon|nikon|fujifilm|gopro|dji|insta360)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:cho|for|dành[\s-]{0,2}cho|danh[\s-]{0,2}cho)[\s-]{1,2}(?:máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|osmo|mirrorless|dslr|sony|canon|nikon|fujifilm|gopro|hero[\s-]{0,2}\d|dji|insta360)(?![\p{L}\d])/iu;
+// An accessory named first, then a DJI, GoPro or Insta360 device it is for, with no "cho" between
+// them: "Pin DJI Osmo Action 4 chính hãng", "Combo phụ kiện DJI Osmo Pocket 4P" (DOS/Rate#3557).
+const CAMERA_ACCESSORY_OPENER_RE =
+  /^(?:pin|battery|gậy|gay|mounts?|phụ[\s-]{0,2}kiện|phu[\s-]{0,2}kien|dây[\s-]{0,2}đeo|day[\s-]{0,2}deo|ốp|case|dán|kính[\s-]{0,2}cường[\s-]{0,2}lực|bao[\s-]{0,2}(?:da|đựng)|sạc|sac)(?![\p{L}\d])/iu;
+const CAMERA_ACTION_DEVICE_RE =
+  /(?<![\p{L}\d])(?:dji|osmo|gopro|hero[\s-]{0,2}\d|insta360|action[\s-]{0,2}\d)(?![\p{L}\d])/iu;
 const CAMERA_BODY_NOUN_OPENER_RE =
   /^\s{0,4}(?:(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}){0,3}(?:máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|camera[\s-]{0,2}hành[\s-]{0,2}động|camera[\s-]{0,2}hanh[\s-]{0,2}dong|action[\s-]{0,2}cam(?:era)?|máy[\s-]{0,2}quay|may[\s-]{0,2}quay|mirrorless|dslr|gopro[\s-]{0,2}(?:hero|max)|dji[\s-]{0,2}(?:osmo[\s-]{0,2}(?:action|pocket)|action[\s-]{0,2}\d|pocket[\s-]{0,2}\d)|insta360[\s-]{0,2}(?:x\d|ace|go[\s-]{0,2}\d|one))(?![\p{L}\d])/iu;
 const CAMERA_BODY_LINE_OPENER_RE =
@@ -1001,13 +1012,26 @@ export function isAccessoryTitle(
     }
     if (
       !opensWithCameraBody &&
+      CAMERA_ACCESSORY_OPENER_RE.test(cameraOpening) &&
+      CAMERA_ACTION_DEVICE_RE.test(ownPart)
+    ) {
+      return true;
+    }
+    if (
+      !opensWithCameraBody &&
       (CAMERA_LENS_WORD_RE.test(ownPart) || isBareStandaloneLens(ownPart, opensWithCameraBody))
     ) {
       return true;
     }
   }
+  // A phone or watch accessory that ACCESSORY_OPENER does not name: "Pin cho Apple Watch Series
+  // 10", "Gậy selfie cho iPhone 16", "Combo phụ kiện cho iPhone 16 Pro Max" (DOS/Rate#3557). It
+  // goes through the same "+" bundle check below, so "Pin + iPhone 16 Pro Max" sells the device.
+  const opensWithDeviceAccessory =
+    (categorySlug === 'smartphones' || categorySlug === 'smartwatches') &&
+    DEVICE_ACCESSORY_OPENER_RE.test(opening.replace(OPENER_PROMO, ''));
   if (
-    !ACCESSORY_OPENER.test(opening) ||
+    !(ACCESSORY_OPENER.test(opening) || opensWithDeviceAccessory) ||
     opensWithApplePencil(opening) ||
     opensWithDeviceLine(opening)
   ) {
@@ -9440,6 +9464,12 @@ export class ProductNormalizer {
             /(?<![\p{L}\d])[A-Z]{2}-\d{3}[A-Z]{0,4}(?:&[A-Z]{2,4}\d{0,2})?(?![\p{L}\d])/gu,
             code => (brand === 'DJI' ? ' ' : code)
           )
+          // DJI's own titles join the combo with a separator: "Osmo Action 4 | Standard Combo".
+          // The model would stop at the separator and key the body alone (DOS/Rate#3557).
+          .replace(
+            /\s*[|/–—-]\s*(?=(?:standard|adventure|creator|vlog|travel|diving|motorcycling|cycling)\s+combo(?![\p{L}\d]))/giu,
+            separator => (brand === 'DJI' ? ' ' : separator)
+          )
           .replace(
             /(?<![\p{L}\d])(?:body(?:\s+only)?|thân\s*máy|mirrorless|dslr)(?![\p{L}\d])/giu,
             ' '
@@ -9465,6 +9495,19 @@ export class ProductNormalizer {
           if (cleanTok) tokens.push(cleanTok);
         }
         model = tokens.join(' ');
+        // DJI sells the Osmo Action 4 as the Standard Combo by default, so a plain "Osmo Action
+        // 4" (or "... Standard") title is that master, not a separate one (DOS/Rate#3519).
+        // The model stops at a separator ("Action 4 | Adventure Combo"), so the whole title
+        // must name no other combo or variant for the fold to apply.
+        if (
+          brand === 'DJI' &&
+          /^osmo\s+action\s+4(?:\s+standard)?$/iu.test(model) &&
+          !/(?<![\p{L}\d])(?:adventure|vlog|creator|diving|motorcycling|cycling|combo|pro|plus|max)(?![\p{L}\d])/iu.test(
+            modelTitle
+          )
+        ) {
+          model = 'Osmo Action 4 Standard Combo';
+        }
       }
       if (!slugify(model)) {
         model = ownWaveE6Title || title;
@@ -9496,6 +9539,8 @@ export class ProductNormalizer {
       )
         .replace(/\[[^[\]]*\]/g, ' ')
         .replace(/\(\s*(?:tặng|kèm|quà|km|khuyến\s*mãi|free)[^()]*\)/giu, ' ')
+        // "Hàng chính hãng" is the seller's claim, not the product (DOS/Rate#3527).
+        .replace(SELLER_CLAIM_RE, ' ')
         .replace(/\(([^()]*)\)/g, (_, inner: string) =>
           /\d+(?:[.,]\d+)?\s*(?:ml|l|g|kg|mg|mcg|iu|viên|gói|miếng|chai|tuýp|hộp|lon|túi|ống|lốc|thùng|vỉ)(?![\p{L}\d])|\bcombo\s*\d+\b/iu.test(
             inner

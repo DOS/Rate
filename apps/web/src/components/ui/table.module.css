@@ -1,0 +1,126 @@
+/* Responsive Table primitive styles using CSS Container Queries and --rate-* tokens.
+   Base rules live in @layer components so Tailwind utility classes override them cleanly. */
+
+@layer components {
+  .container {
+    overflow: auto;
+    max-inline-size: 100%;
+    container-type: inline-size;
+  }
+
+  .container:focus-visible {
+    outline: 2px solid var(--rate-focus-ring);
+    outline-offset: 2px;
+  }
+
+  .table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    text-align: left;
+    font-size: 13px;
+    color: var(--rate-fg-primary);
+  }
+
+  .caption {
+    caption-side: bottom;
+    padding-block: 8px;
+    font-size: 12px;
+    color: var(--rate-fg-muted);
+    text-align: left;
+  }
+
+  .header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+  }
+
+  .body {
+    background-color: transparent;
+  }
+
+  .row {
+    transition: background-color 150ms ease;
+  }
+
+  .body .row:hover {
+    background-color: var(--rate-bg-elevated);
+  }
+
+  .head {
+    background-color: var(--rate-bg-elevated);
+    color: var(--rate-fg-primary);
+    font-weight: 600;
+    border-block-end: 1px solid var(--rate-border-subtle);
+    padding: 10px 14px;
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .cell {
+    border-block-end: 1px solid var(--rate-border-subtle);
+    padding: 10px 14px;
+    vertical-align: middle;
+  }
+
+  .rowHead {
+    position: sticky;
+    inset-inline-start: 0;
+    background-color: var(--rate-bg-surface);
+    color: var(--rate-fg-primary);
+    font-weight: 600;
+    border-block-end: 1px solid var(--rate-border-subtle);
+    padding: 10px 14px;
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .body .row:last-child .cell,
+  .body .row:last-child .rowHead {
+    border-block-end: 0;
+  }
+
+  @container (width < 600px) {
+    .head,
+    .cell,
+    .rowHead {
+      padding: 8px 10px;
+    }
+
+    .stacked .table,
+    .stacked .header,
+    .stacked .body,
+    .stacked .row,
+    .stacked .head,
+    .stacked .cell,
+    .stacked .rowHead {
+      display: block;
+    }
+
+    .stacked .header {
+      display: none;
+    }
+
+    .stacked .row {
+      margin-block-end: 12px;
+      border: 1px solid var(--rate-border-subtle);
+      border-radius: var(--rate-radius-btn);
+      background-color: var(--rate-bg-surface);
+    }
+
+    .stacked .rowHead {
+      position: sticky;
+      inset-block-start: 0;
+      inset-inline-start: auto;
+      z-index: 2;
+      background-color: var(--rate-bg-elevated);
+    }
+
+    .stacked .cell[data-label]::before {
+      content: attr(data-label) ': ';
+      font-weight: 600;
+      color: var(--rate-fg-secondary);
+    }
+  }
+}

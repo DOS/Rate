@@ -7,6 +7,7 @@ import ExportMenu from '@/components/elementary/ExportMenu';
 import { trimOuterChars } from '@/lib/string-trim';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Select } from '@/components/ui/select';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   formatListingPrice,
@@ -48,8 +49,6 @@ import { catalogRowSlug } from '@/lib/item-directory';
 import type { CatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 
 const CATALOG_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const CATALOG_SELECT_CLS =
-  'h-9 w-auto max-w-[190px] min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[14px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring';
 const SAFE_CATALOG_VERSUS_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const UNSAFE_CATALOG_VERSUS_SLUG_KEYS = new Set([
   '0',
@@ -733,8 +732,9 @@ export default function CategoryCatalogToolbar({
             <span className="text-[14px] font-semibold text-fg-primary">
               {t('toolbar.quick1v1Label', { title: safeCategoryTitle })}
             </span>
-            <select
-              className={CATALOG_SELECT_CLS}
+            <Select
+              size="sm"
+              className="w-auto max-w-[190px] text-[14px]"
               value={effectiveSlugA}
               onChange={(e) => setSlugA(e.target.value)}
               aria-label={t('toolbar.selectDeviceAAria')}
@@ -744,15 +744,16 @@ export default function CategoryCatalogToolbar({
                   {p.name}
                 </option>
               ))}
-            </select>
+            </Select>
             <span
               className="text-[var(--rate-text-min)] font-bold text-fg-muted uppercase"
               aria-hidden="true"
             >
               vs
             </span>
-            <select
-              className={CATALOG_SELECT_CLS}
+            <Select
+              size="sm"
+              className="w-auto max-w-[190px] text-[14px]"
               value={effectiveSlugB}
               onChange={(e) => setSlugB(e.target.value)}
               aria-label={t('toolbar.selectDeviceBAria')}
@@ -762,7 +763,7 @@ export default function CategoryCatalogToolbar({
                   {p.name}
                 </option>
               ))}
-            </select>
+            </Select>
             <Button variant="primary" size="sm" asChild>
               <IntentLink
                 href={versusHref(

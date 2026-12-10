@@ -1123,7 +1123,9 @@ for (const tag of [...playgroundBsTags, ...pageBsTags]) {
   );
 }
 
-const thTags = [...page.matchAll(/<th\b[^>]*>/g)].map((m) => m[0]);
+const thTags = [...page.matchAll(/<(?:th|TableHead)\b[^>]*>/g)].map(
+  (m) => m[0]
+);
 assert.equal(
   thTags.length,
   5,
