@@ -5,6 +5,7 @@
  * - Tier 3 creation: benchmark_registry -> published; ai_unverified / crawled_title / non-new condition -> draft
  * - Race condition recovery: ignoreDuplicates winner refetch without overwriting status
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import { MasterProductSchema } from '@repo/shared-data';
 import {
@@ -384,14 +385,39 @@ async function runEntityMatcherSuite() {
     normalizer.normalize(createShopeeListing('Xiaomi Redmi Note 13 8GB / 512 GB')).storage_gb,
     512
   );
-  const longRunStart = Date.now();
-  for (const marker of ['1', 'ROM:', 'dung lượng']) {
-    normalizer.normalize(createShopeeListing(`Samsung Galaxy ${marker}${' '.repeat(50_000)}x`));
-  }
-  normalizer.normalize(createShopeeListing(`Samsung Galaxy ${'9'.repeat(50_000)}`));
-  assert.ok(
-    Date.now() - longRunStart < 1_000,
-    'a 50k-digit title must not hang the storage parser'
+  assertLinearTime(
+    'a 50k-digit title must not hang the storage parser',
+    count => {
+      const titles = [
+        ...['1', 'ROM:', 'dung lượng'].map(
+          marker => `Samsung Galaxy ${marker}${' '.repeat(count)}x`
+        ),
+        `Samsung Galaxy ${'9'.repeat(count)}`,
+      ];
+      return () => {
+        for (const title of titles) normalizer.normalize(createShopeeListing(title));
+      };
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // normalize() cuts a title at 1000 characters: a second check at the cut keeps a quadratic
+  // pass after it visible.
+  assertLinearTime(
+    'a title at the 1000-character cut must not hang the storage parser',
+    count => {
+      const titles = [
+        ...['1', 'ROM:', 'dung lượng'].map(
+          marker => `Samsung Galaxy ${marker}${' '.repeat(count)}x`
+        ),
+        `Samsung Galaxy ${'9'.repeat(count)}`,
+      ];
+      return () => {
+        for (const title of titles) normalizer.normalize(createShopeeListing(title));
+      };
+    },
+    1_000,
+    REDOS_LINEAR_OPTIONS
   );
   console.log('  ✅ [1/7] ProductCondition & ProductOrigin detection (Audit C6) passed');
 
@@ -1089,11 +1115,17 @@ async function runEntityMatcherSuite() {
     ['a'.repeat(50_000), 'a'.repeat(200)],
   ];
   for (const [input, expected] of adversarialSlugInputs) {
-    const t0 = performance.now();
-    const slug = itemSlugFromExplicitItemKey(input);
-    const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 50, `itemSlugFromExplicitItemKey took ${elapsedMs.toFixed(2)}ms`);
-    assert.equal(slug, expected);
+    assert.equal(itemSlugFromExplicitItemKey(input), expected);
+    // DOS/Rate#3510: judged by growth (the input shrinks with count), not a millisecond budget.
+    assertLinearTime(
+      `itemSlugFromExplicitItemKey on ${input.length} chars`,
+      count => {
+        const shrunk = shrink(input, count, 50_000);
+        return () => itemSlugFromExplicitItemKey(shrunk);
+      },
+      50_000,
+      REDOS_LINEAR_OPTIONS
+    );
   }
   console.log(
     '  ✅ [11/11] DOS/Rate#2618 itemSlugFromExplicitItemKey parity & 50k linear time passed'

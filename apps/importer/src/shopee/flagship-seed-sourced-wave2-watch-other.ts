@@ -381,11 +381,7 @@ function huaweiWatch5(): FlagshipDeviceSeed {
       screen: 'AMOLED LTPO 2.0 466 x 466 px, 1.5 in (46 mm) or 1.38 in (42 mm), up to 3000 nits',
       battery: 'Up to 11 days power-saving (46 mm), 7 days (42 mm)',
     },
-    aliases: [
-      'Đồng hồ thông minh Huawei Watch 5 - 46mm',
-      'Đồng hồ thông minh Huawei Watch 5 42mm',
-      'Smartwatch Huawei Watch 5',
-    ],
+    aliases: ['Đồng hồ thông minh Huawei Watch 5 - 46mm', 'Smartwatch Huawei Watch 5'],
   });
 }
 

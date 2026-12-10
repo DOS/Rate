@@ -18,7 +18,12 @@ import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
 import {
   namesCeramicCase,
+  isMacbookProWithProChip,
   namesSamsungOtherWatchLine,
+  HUAWEI_WATCH_5_BASE_SIZE,
+  readHuaweiWatchVariant,
+  macbookProDeviations,
+  macbookProLine,
   namesTitaniumCaseBesideGps,
   namesTitaniumCase,
   readSamsungWatchVariant,
@@ -2831,7 +2836,43 @@ const isSpacedStoragePair = (tok: string, nextTok: string | undefined): boolean 
   /^\d+(?:[.,]\d+)?$/.test(tok) && /^(?:GB|TB)\b/i.test(nextTok ?? '');
 const isSpacedCaseMmPair = (tok: string, nextTok: string | undefined): boolean =>
   /^\d{2}(?:[.,]\d{1,2})?$/.test(tok) && /^mm(?![\p{L}\d])/iu.test(nextTok ?? '');
+/**
+ * The storage a retailer product URL names in its last path segment: "...-12gb-512gb" (RAM then
+ * ROM) or "...-256gb" (a lone size of 32GB or more; a lone smaller size is a RAM). Null when the
+ * URL names none, so a title with no size and a URL with none stays unsized (DOS/Rate#3495).
+ */
+export function storageFromProductUrl(url: unknown): number | null {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 2048) return null;
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const segment = path.split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+  const toGb = (n: string, unit: string): number => parseInt(n, 10) * (unit === 'tb' ? 1024 : 1);
+  // More than two sizes in the segment is a list of options, not one product's size.
+  const sizes = [...segment.matchAll(/(?:^|-)(\d{1,4})(gb|tb)(?=-|\.|$)/g)];
+  if (sizes.length === 2) {
+    const ram = toGb(sizes[0]![1]!, sizes[0]![2]!);
+    const rom = toGb(sizes[1]![1]!, sizes[1]![2]!);
+    return sizes[0]![2] === 'gb' &&
+      ram <= 32 &&
+      rom >= 32 &&
+      rom <= MAX_VALID_STORAGE_GB &&
+      rom > ram
+      ? rom
+      : null;
+  }
+  if (sizes.length === 1) {
+    const size = toGb(sizes[0]![1]!, sizes[0]![2]!);
+    return size >= 32 && size <= MAX_VALID_STORAGE_GB ? size : null;
+  }
+  return null;
+}
 const SINGLE_STORAGE_GB_BY_ITEM_KEY: Readonly<Record<string, number>> = {
+  // Apple sells the Watch SE 3 in 64GB only (DOS/Rate#3495).
+  'apple:watch-se-3': 64,
   'samsung:galaxy-watch8': 32,
   'samsung:galaxy-watch9': 32,
 };
@@ -3072,6 +3113,8 @@ const APPLIANCE_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bsiemens\b/i, 'Siemens'],
   [/\bmiele\b/i, 'Miele'],
   [/\bdairry\b/i, 'Dairry'],
+  // DOS/Rate#3493: Roler air purifiers (Mediamart) fell through to the 'Khác' fallback.
+  [/\broler\b/i, 'Roler'],
 ];
 
 /**
@@ -3145,7 +3188,8 @@ function detectWaveE1AllowlistBrand(text: string): string | null {
   if (!normalized) return null;
   if (/\bsamsung\b/i.test(normalized)) return 'Samsung';
   if (/\bsony\b/i.test(normalized)) return 'Sony';
-  if (/\bxiaomi\b|\bredmi\b/i.test(normalized)) return 'Xiaomi';
+  // Mijia is Xiaomi's home-appliance line; retailers often drop the Xiaomi word (DOS/Rate#3493).
+  if (/\bxiaomi\b|\bredmi\b|\bmijia\b/i.test(normalized)) return 'Xiaomi';
   return detectApplianceBrand(normalized, { includeAmbiguousWaveE1Brands: true });
 }
 
@@ -3249,6 +3293,9 @@ const WAVE_E3_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bpharmaton\b/i, 'Pharmaton'],
   [/\btraphaco\b/i, 'Traphaco'],
   [/\bsanofi\b/i, 'Sanofi'],
+  // DOS/Rate#3493: Naruko skincare (Tiki) fell through to the 'Khác' fallback (Sakura: see
+  // WAVE_E3_SAKURA_FALLBACK_RE).
+  [/\bnaruko\b/i, 'Naruko'],
 ];
 
 /**
@@ -3263,6 +3310,19 @@ export function detectWaveE3AllowlistBrand(text: string): string | null {
     if (pattern.test(normalized)) return canonical;
   }
   return null;
+}
+
+/**
+ * Sakura skincare (DOS/Rate#3493). Sakura is also a scent/edition word ("hương Sakura", "Jeju
+ * Sakura", "Lifebuoy Sakura 500ml"), so it is NOT in the title allowlist: a title match would
+ * beat the structured brand hint and relabel another brand's product. It is only a last
+ * resort after the structured hints found nothing, and never next to a scent or edition word.
+ */
+const WAVE_E3_SAKURA_FALLBACK_RE =
+  /(?<![\p{L}\d])(?<!h[uư][oơ]ng\s)(?<!m[uùủ]i\s)(?<!scent\s)(?<!jeju\s)(?<!vị\s)(?<!hoa\s)(?<!blossom\s)(?<!cherry\s)sakura(?![\p{L}\d])(?!\s*(?:scent|fragrance|blossom|edition|flower|extract|h[uư][oơ]ng|m[uùủ]i|v[ịi]))/iu;
+
+function detectWaveE3SakuraFallbackBrand(identityTitle: string): string | null {
+  return WAVE_E3_SAKURA_FALLBACK_RE.test(identityTitle) ? 'Sakura' : null;
 }
 
 const WAVE_E3_BRAND_ATTR_NAME_RE =
@@ -4029,6 +4089,20 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
     if (variant.lte) parts.push('LTE');
     return parts.join(' ');
   }
+  if (brand === 'Huawei') {
+    // Huawei Watch 5 comes in 42 and 46 mm with a steel or titanium case under one key
+    // (DOS/Rate#3498); GT, Fit and Ultimate are other lines and keep their keys. The seed is the
+    // 46 mm watch, so only a configuration that differs from it is keyed apart: 42 mm, a steel
+    // or titanium case.
+    if (!/^watch\s?5$/i.test(model)) return '';
+    const variant = readHuaweiWatchVariant(ownTitle);
+    const parts: string[] = [];
+    // The size counts only when the title names exactly one.
+    const [size] = variant.sizes;
+    if (variant.sizes.size === 1 && size !== HUAWEI_WATCH_5_BASE_SIZE) parts.push(`${size}mm`);
+    if (variant.material) parts.push(variant.material === 'steel' ? 'Steel' : 'Titanium');
+    return parts.join(' ');
+  }
   if (brand !== 'Apple') return '';
   if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
   const text = ownTitle.normalize('NFC');
@@ -4050,6 +4124,22 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
   // with cellular, so the case counts only beside it.
   if (cellular && namesTitaniumCase(text)) parts.push('Titanium');
   if (ceramic) parts.push('Ceramic');
+  return parts.join(' ');
+}
+
+/**
+ * A MacBook Pro with a Pro or Max chip keys apart only a configuration that differs from the
+ * line's base (`MACBOOK_PRO_BASE_CONFIGS`): `18CPU 20GPU 48GB`, or just `48GB`, because one chip
+ * name covers configurations 67M to 102M apart (DOS/Rate#3498). A title that states the base, or
+ * nothing, keeps the base key, which is what most shops write. Only the product's own part counts.
+ */
+export function macbookVariantQualifier(brand: string, model: string, ownTitle: string): string {
+  if (brand !== 'Apple' || !isMacbookProWithProChip(model)) return '';
+  const deviations = macbookProDeviations(ownTitle, macbookProLine(model));
+  const parts: string[] = [];
+  if (deviations.cpu !== undefined) parts.push(`${deviations.cpu}CPU`);
+  if (deviations.gpu !== undefined) parts.push(`${deviations.gpu}GPU`);
+  if (deviations.ram !== undefined) parts.push(`${deviations.ram}GB`);
   return parts.join(' ');
 }
 
@@ -8532,6 +8622,7 @@ export class ProductNormalizer {
             break;
           }
         }
+        if (brand === 'Khác') brand = detectWaveE3SakuraFallbackBrand(identityTitle) ?? 'Khác';
       }
     } else if (
       REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
@@ -9118,6 +9209,18 @@ export class ProductNormalizer {
       model = 'Galaxy Buds3 Pro';
     } else if (brand === 'Samsung' && /galaxy\s*tab\s*s10\s*ultra/i.test(modelTitle)) {
       model = 'Galaxy Tab S10 Ultra';
+    } else if (
+      brand === 'Samsung' &&
+      /galaxy\s*tab\s*a11(?![\p{L}\d+])(?!\s*(?:\+|plus))/iu.test(modelTitle) &&
+      /(?<![\p{L}\d])wi[\s-]?fi(?![\p{L}\d])|(?<![\p{L}\d])x133n?(?![\p{L}\d])/iu.test(
+        modelTitle
+      ) &&
+      !/(?<![\p{L}\d])(?:4g|5g|lte|sim|cellular|x135g?)(?![\p{L}\d])/iu.test(modelTitle)
+    ) {
+      // The Tab A11 sells as a Wi-Fi model (SM-X133N) and an LTE model (SM-X135G) with different
+      // prices and weights; the LTE master already exists as `galaxy-tab-a11`, so the Wi-Fi
+      // one keys apart (DOS/Rate#3514). Other tablets keep one key for both (DOS/Rate#2027).
+      model = 'Galaxy Tab A11 Wi-Fi';
     } else if (brand === 'Xiaomi' && /pad\s*6s\s*pro/i.test(modelTitle)) {
       model = 'Pad 6S Pro';
     } else if (brand === 'Xiaomi' && /pad\s*7\s*pro/i.test(modelTitle)) {
@@ -9781,6 +9884,12 @@ export class ProductNormalizer {
         ? watchVariantQualifier(brand, model, ownProductPart(title))
         : '';
     if (watchQualifier) model = `${model} ${watchQualifier}`.slice(0, 120).trim();
+    // A MacBook Pro with a Pro or Max chip keys apart a non-base configuration (DOS/Rate#3498).
+    const macQualifier =
+      categorySlug === 'laptops'
+        ? macbookVariantQualifier(brand, model, ownProductPart(title))
+        : '';
+    if (macQualifier) model = `${model} ${macQualifier}`.slice(0, 120).trim();
     // A formula tin takes its pack from the listing data when the title names none (DOS/Rate#2543).
     const formulaPack = formulaPackQualifier(categorySlug, title, safeRawRecord.metadata);
     if (formulaPack) model = `${model} ${formulaPack}`.slice(0, 120).trim();
@@ -9801,13 +9910,58 @@ export class ProductNormalizer {
     // unit costs one pass instead of one per digit (CodeQL polynomial regex).
     // The matches are unchanged: the leftmost one always starts at the run's
     // first digit.
-    const sizeTokens = [...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)]
-      .map(m => ({
+    // A bare `G` or `T` (`128G`, `16G/1T`) also names a size when it is glued to a whole number,
+    // no letter follows, and the number is one a memory comes in (G: 8 to 512, T: 1 and 2). It
+    // counts only when the title has no `GB`/`TB` size at all, or when it sits next to one of the
+    // title's sizes (`4GB+64G`, `16G/1T`): a lone `8G` after a graphics card ("RTX 4060 8G") is
+    // VRAM, and `10GPU`, `5G`, `10G`, `15T` and `8T` (a model name) are no storage (DOS/Rate#3495).
+    const BARE_G_SIZES = new Set([8, 12, 16, 24, 32, 48, 64, 128, 256, 512]);
+    const BARE_T_SIZES = new Set([1, 2]);
+    const explicitSizeTokens = [...title.matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(TB|GB)/gi)].map(
+      m => ({
         value: parseFloat(m[1].replace(',', '.')) * (m[2].toUpperCase() === 'TB' ? 1024 : 1),
         index: m.index ?? 0,
         raw: m[0],
-      }))
-      .filter(t => Number.isFinite(t.value) && t.value > 0);
+      })
+    );
+    const bareCandidates = [...title.matchAll(/(?<![\p{L}\d.,])(\d{1,4})([GT])(?![\p{L}\d])/giu)]
+      .filter(m =>
+        (m[2]!.toUpperCase() === 'T' ? BARE_T_SIZES : BARE_G_SIZES).has(parseInt(m[1]!, 10))
+      )
+      .map(m => ({
+        value: parseInt(m[1]!, 10) * (m[2]!.toUpperCase() === 'T' ? 1024 : 1),
+        index: m.index ?? 0,
+        raw: m[0],
+      }));
+    const BARE_SIZE_JOIN = /^[\s/,+|-]{0,4}$/;
+    const bareSizeTokens: typeof bareCandidates = [];
+    if (explicitSizeTokens.length === 0) {
+      bareSizeTokens.push(...bareCandidates);
+    } else {
+      // Grow the set from the explicit sizes: a bare size joins when a separator alone links it
+      // to a size already in (a chain such as `4GB+64G`, `12GB/256G/1T`).
+      const placed = [...explicitSizeTokens];
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const c of bareCandidates) {
+          if (bareSizeTokens.includes(c)) continue;
+          const linked = placed.some(p =>
+            c.index >= p.index + p.raw.length
+              ? BARE_SIZE_JOIN.test(title.slice(p.index + p.raw.length, c.index))
+              : p.index >= c.index + c.raw.length &&
+                BARE_SIZE_JOIN.test(title.slice(c.index + c.raw.length, p.index))
+          );
+          if (linked) {
+            bareSizeTokens.push(c);
+            placed.push(c);
+            grew = true;
+          }
+        }
+      }
+    }
+    const sizeTokens = [...explicitSizeTokens, ...bareSizeTokens]
+      .filter(t => Number.isFinite(t.value) && t.value > 0)
+      .sort((a, b) => a.index - b.index);
 
     const ramPhrases = [...title.matchAll(/bộ\s*nhớ\s*RAM|dung\s*lượng\s*RAM|RAM\b/gi)].map(
       m => m.index ?? 0
@@ -9910,7 +10064,18 @@ export class ProductNormalizer {
     } else if (ramPhrases.length === 0 && claimable.filter(t => !t.claimed).length === 2) {
       const [first, second] = claimable.filter(t => !t.claimed);
       const between = title.slice(first.index + first.raw.length, second.index);
-      if (first.value <= 32 && second.value >= 64 && /^[\s/,-]+$/.test(between)) {
+      // The RAM and the storage may join by `+` or `|`, with the disk word before the storage
+      // ("24GB | SSD 512GB"). A RAM above 32GB is the first when a TB storage follows it
+      // ("36GB 2TB", "128GB 2TB"): a TB is never a RAM (DOS/Rate#3495).
+      if (
+        /^[\s/,+|-]+(?:(?:SSD|ROM|NVMe|eMMC)\s+)?$/i.test(between) &&
+        second.value >= 64 &&
+        (first.value <= 32 ||
+          (categorySlug === 'laptops' &&
+            first.value <= 128 &&
+            second.value >= 1024 &&
+            first.value < second.value))
+      ) {
         first.claimed = true;
       } else if (first.value >= 64 && second.value <= 32 && /^\s*\/\s*$/.test(between)) {
         // Storage first, RAM second: "256GB/12GB" is 256GB with 12GB RAM (DOS/Rate#1421).
@@ -9980,6 +10145,12 @@ export class ProductNormalizer {
       (Object.hasOwn(SINGLE_STORAGE_GB_BY_ITEM_KEY, registryKey)
         ? SINGLE_STORAGE_GB_BY_ITEM_KEY[registryKey]
         : undefined);
+    // A phone or tablet title that states no size takes it from the product URL's last segment
+    // ("xiaomi-18-pro-12gb-512gb"): a RAM-ROM pair, or a lone size of 32GB or more (DOS/Rate#3495).
+    const urlStorageGb =
+      categorySlug === 'smartphones' || categorySlug === 'tablets'
+        ? storageFromProductUrl(safeRaw.url)
+        : null;
     if (isSizeless) {
       // Earbuds, Wave E1 appliances, and Wave E2 services have no storage axis
       // and key as :unknown with null storage.
@@ -10002,6 +10173,9 @@ export class ProductNormalizer {
       }
     } else if (storageCandidates.length === 1) {
       storageGb = storageCandidates[0].value;
+      storageConfident = true;
+    } else if (storageCandidates.length === 0 && urlStorageGb !== null) {
+      storageGb = urlStorageGb;
       storageConfident = true;
     } else if (storageCandidates.length === 0 && singleStorageGb != null) {
       storageGb = singleStorageGb;

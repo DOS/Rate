@@ -4,6 +4,7 @@
  * the phone category; a real watch listing stays a smartwatch. Ceramic back wordings of an Apple
  * Watch are not a ceramic case.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -186,21 +187,16 @@ test('a hostile run of spaces or separators grows linearly, not with its square'
     n => `huawei${'- '.repeat(n / 2)}x`,
     n => `${'Samsung | '.repeat(n / 10)}Galaxy Watch`,
   ];
-  const best = (title: string): number => {
-    let fastest = Infinity;
-    for (let run = 0; run < 3; run++) {
-      const started = performance.now();
-      detectCategorySlug(title);
-      fastest = Math.min(fastest, performance.now() - started);
-    }
-    return fastest;
-  };
+  // DOS/Rate#3510: the shared growth check (n/16 against n, alternating runs).
   for (const shape of shapes) {
-    const small = best(shape(50_000));
-    const large = best(shape(200_000));
-    assert.ok(
-      large < 10 * Math.max(small, 10),
-      `${shape(5).slice(0, 12)}: ${small.toFixed(1)} ms at n, ${large.toFixed(1)} ms at 4n`
+    assertLinearTime(
+      shape(5).slice(0, 12),
+      count => {
+        const title = shape(count);
+        return () => detectCategorySlug(title);
+      },
+      200_000,
+      REDOS_LINEAR_OPTIONS
     );
   }
 });

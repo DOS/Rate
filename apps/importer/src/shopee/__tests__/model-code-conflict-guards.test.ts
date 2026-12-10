@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import test from 'node:test';
 import {
   detectFuzzyIdentityConflict,
@@ -142,14 +143,37 @@ test('string helpers strip control chars and cap oversized inputs safely', () =>
   assert.equal(extractExplicitScreenSizeInches('MacBook Air\n15.6\u0000 inch M3'), 15.6);
 
   // Oversized strings (including leading null bytes and adversarial patterns) stay bounded and fast.
-  const startedAt = performance.now();
-  assert.equal(stripGiftSuffix('\u0000'.repeat(100_000)), '');
-  assert.deepEqual(extractModelCodeTokens(`${'\u0000'.repeat(100_000)}Dell U2724D`), []);
+  const oversizedChecks = (count: number, checkValues: boolean): void => {
+    const nulls = '\u0000'.repeat(count);
+    const oversized = [
+      stripGiftSuffix(nulls),
+      extractModelCodeTokens(`${nulls}Dell U2724D`),
+      extractExplicitScreenSizeInches(`${' '.repeat(count)}55 inch`),
+      stripGiftSuffix(`${'a'.repeat(count / 2)} quà tặng loa`),
+    ];
+    if (!checkValues) return;
+    assert.equal(oversized[0], '');
+    assert.deepEqual(oversized[1], []);
+    assert.equal(oversized[2], null);
+    assert.equal((oversized[3] as string).length, 2000);
+  };
+  oversizedChecks(100_000, true);
   assert.deepEqual(extractModelCodeTokens(`${'\u0000'.repeat(1000)}Dell U2724D`), ['u2724d']);
-  assert.equal(extractExplicitScreenSizeInches(`${' '.repeat(100_000)}55 inch`), null);
-  assert.equal(stripGiftSuffix(`${'a'.repeat(50_000)} quà tặng loa`).length, 2000);
-  const elapsedMs = performance.now() - startedAt;
-  assert.ok(elapsedMs < 100, `Oversized input handling took ${elapsedMs.toFixed(2)}ms`);
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'oversized input handling',
+    count => () => oversizedChecks(count, false),
+    100_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // The helpers cut their input at 2000 characters: a second check at the cut keeps a quadratic
+  // pass after it visible.
+  assertLinearTime(
+    'oversized input handling at the input cut',
+    count => () => oversizedChecks(count, false),
+    2_000,
+    REDOS_LINEAR_OPTIONS
+  );
 });
 
 test('extractExplicitScreenSizeInches and detectFuzzyIdentityConflict block Object.prototype and Array.prototype pollution', async () => {

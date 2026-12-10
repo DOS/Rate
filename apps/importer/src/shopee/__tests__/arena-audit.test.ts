@@ -4,6 +4,7 @@
  * - the report does not depend on where page boundaries fall
  * - a read error rejects instead of reporting every flagship missing
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import {
   ArenaSpecSyncer,
@@ -221,32 +222,55 @@ async function run() {
   assert.equal(fullNumericSpec.specifications.battery?.fast_charging_w, 45);
   assert.equal(fullNumericSpec.specifications.design?.weight_g, 199);
 
-  // Adversarial 50,000-char inputs must complete linearly (< 50ms) without ReDoS backtracking (#2589)
+  // Adversarial 50,000-char inputs must complete linearly without ReDoS backtracking (#2589)
   const zeros50k = '0'.repeat(50_000) + 'x';
   const zeroSpaces50k = '0 '.repeat(25_000);
   const slashRun50k = '12/'.repeat(16_666);
   const dashZeros50k = '-' + '0'.repeat(50_000) + 'x';
   const tildeZeros50k = '~' + '0'.repeat(50_000) + 'x';
-  const advStart = performance.now();
-  assert.deepEqual(parseArenaMemoryVariants(zeros50k), []);
-  assert.deepEqual(parseArenaMemoryVariants(zeroSpaces50k), []);
-  assert.deepEqual(parseArenaMemoryVariants(slashRun50k), []);
-  const advSpec = parseGsmArenaHtmlToSpecs(
-    `<h1 data-spec="modelname">Adversarial Phone</h1>
-     <td data-spec="displaysize">${dashZeros50k}</td>
-     <td data-spec="displaytype">${zeros50k}</td>
-     <td data-spec="displayresolution">${tildeZeros50k}</td>
-     <td data-spec="internalmemory">${slashRun50k}</td>
-     <td data-spec="batdescription1">${zeros50k}</td>
-     <td data-spec="batcharging">${tildeZeros50k}</td>
-     <td data-spec="weight">${zeroSpaces50k}</td>`
+  const parseAdversarial = (
+    zeros: string,
+    zeroSpaces: string,
+    slashRun: string,
+    dashZeros: string,
+    tildeZeros: string
+  ) => {
+    assert.deepEqual(parseArenaMemoryVariants(zeros), []);
+    assert.deepEqual(parseArenaMemoryVariants(zeroSpaces), []);
+    assert.deepEqual(parseArenaMemoryVariants(slashRun), []);
+    return parseGsmArenaHtmlToSpecs(
+      `<h1 data-spec="modelname">Adversarial Phone</h1>
+     <td data-spec="displaysize">${dashZeros}</td>
+     <td data-spec="displaytype">${zeros}</td>
+     <td data-spec="displayresolution">${tildeZeros}</td>
+     <td data-spec="internalmemory">${slashRun}</td>
+     <td data-spec="batdescription1">${zeros}</td>
+     <td data-spec="batcharging">${tildeZeros}</td>
+     <td data-spec="weight">${zeroSpaces}</td>`
+    );
+  };
+  const advSpec = parseAdversarial(
+    zeros50k,
+    zeroSpaces50k,
+    slashRun50k,
+    dashZeros50k,
+    tildeZeros50k
   );
-  const advElapsedMs = performance.now() - advStart;
   assert.equal(advSpec.ramGb, null);
   assert.equal(advSpec.storageGb, null);
-  assert.ok(
-    advElapsedMs < 50,
-    `Expected adversarial arena parse < 50ms, took ${advElapsedMs.toFixed(2)}ms`
+  // DOS/Rate#3510: judged by growth, not a millisecond budget.
+  assertLinearTime(
+    'adversarial arena parse',
+    count => {
+      const zeros = '0'.repeat(count) + 'x';
+      const zeroSpaces = '0 '.repeat(count / 2);
+      const slashRun = '12/'.repeat(Math.floor(count / 3));
+      const dashZeros = '-' + '0'.repeat(count) + 'x';
+      const tildeZeros = '~' + '0'.repeat(count) + 'x';
+      return () => parseAdversarial(zeros, zeroSpaces, slashRun, dashZeros, tildeZeros);
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
   );
 
   // Own-property and plain-record guards on spec group helpers (#2740)

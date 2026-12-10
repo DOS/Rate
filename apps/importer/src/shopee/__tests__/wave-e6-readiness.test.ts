@@ -4,6 +4,8 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
+
 import {
   CustomFieldsSchema,
   KeySpecsSchema,
@@ -370,25 +372,29 @@ describe('Wave E6 category detection precision and anti-hijacking guards', () =>
   });
 
   it('guards Wave E6 regexes against polynomial ReDoS on adversarial inputs', () => {
-    const payloads = [
-      '0'.repeat(5000),
-      '-'.repeat(5000),
-      `dell u${'0'.repeat(5000)}!`,
-      `sony a${'0'.repeat(5000)}!`,
-      `msi mag ${'-'.repeat(5000)}!`,
-      `nikon z ${'0'.repeat(5000)}mm`,
-      `lens ${'a '.repeat(2500)}`,
-    ];
-    const start = performance.now();
-    for (const payload of payloads) {
-      detectCategorySlug(payload);
-      isAccessoryTitle(payload, 'monitors');
-      isAccessoryTitle(payload, 'cameras');
-    }
-    const elapsedMs = performance.now() - start;
-    assert.ok(
-      elapsedMs < 50,
-      `Expected linear regex runtime (<50ms), got ${elapsedMs.toFixed(2)}ms`
+    // DOS/Rate#3497: judged by growth (n/4 vs n), not by a wall-clock budget.
+    assertLinearTime(
+      'Wave E6 category and accessory regexes',
+      count => {
+        const payloads = [
+          '0'.repeat(count),
+          '-'.repeat(count),
+          `dell u${'0'.repeat(count)}!`,
+          `sony a${'0'.repeat(count)}!`,
+          `msi mag ${'-'.repeat(count)}!`,
+          `nikon z ${'0'.repeat(count)}mm`,
+          `lens ${'a '.repeat(Math.floor(count / 2))}`,
+        ];
+        return () => {
+          for (const payload of payloads) {
+            detectCategorySlug(payload);
+            isAccessoryTitle(payload, 'monitors');
+            isAccessoryTitle(payload, 'cameras');
+          }
+        };
+      },
+      40_000,
+      REDOS_LINEAR_OPTIONS
     );
   });
 });
@@ -724,19 +730,28 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
     assert.equal(x100vi.brand, 'Fujifilm');
 
     // Linear ReDoS guard on newly added #1978 patterns
-    const start = performance.now();
-    for (const payload of [
-      `cáp hdmi ${'0'.repeat(5000)}`,
-      `${'0'.repeat(5000)} laptop`,
-      `fujifilm x${'0'.repeat(5000)}`,
-      `xiaomi ${'0'.repeat(5000)}`,
-      `nikon z ${'0'.repeat(5000)}mm f/2.8`,
-    ]) {
-      detectCategorySlug(payload);
-      isAccessoryTitle(payload, 'cameras');
-      isAccessoryTitle(payload, 'monitors');
-    }
-    assert.ok(performance.now() - start < 50, 'linear ReDoS budget for #1978 patterns');
+    // DOS/Rate#3497: judged by growth (n/4 vs n), not by a wall-clock budget.
+    assertLinearTime(
+      '#1978 patterns',
+      count => {
+        const payloads = [
+          `cáp hdmi ${'0'.repeat(count)}`,
+          `${'0'.repeat(count)} laptop`,
+          `fujifilm x${'0'.repeat(count)}`,
+          `xiaomi ${'0'.repeat(count)}`,
+          `nikon z ${'0'.repeat(count)}mm f/2.8`,
+        ];
+        return () => {
+          for (const payload of payloads) {
+            detectCategorySlug(payload);
+            isAccessoryTitle(payload, 'cameras');
+            isAccessoryTitle(payload, 'monitors');
+          }
+        };
+      },
+      40_000,
+      REDOS_LINEAR_OPTIONS
+    );
   });
 
   it('closes DOS/Rate#1982 aperture-less attached lens SKU lookahead and preserves Nikon Z6 body matching', () => {
@@ -785,16 +800,25 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
       assert.equal(detectCategorySlug(cameraBody), 'cameras', `camera body detect: ${cameraBody}`);
     }
 
-    const start = performance.now();
-    for (const payload of [
-      `nikon z${'0'.repeat(5000)}`,
-      `fujifilm xf${'0'.repeat(5000)}mm`,
-      `sony fe${'0'.repeat(5000)}`,
-    ]) {
-      detectCategorySlug(payload);
-      isAccessoryTitle(payload, 'cameras');
-    }
-    assert.ok(performance.now() - start < 50, 'linear ReDoS budget for #1982 patterns');
+    // DOS/Rate#3497: judged by growth (n/4 vs n), not by a wall-clock budget.
+    assertLinearTime(
+      '#1982 patterns',
+      count => {
+        const payloads = [
+          `nikon z${'0'.repeat(count)}`,
+          `fujifilm xf${'0'.repeat(count)}mm`,
+          `sony fe${'0'.repeat(count)}`,
+        ];
+        return () => {
+          for (const payload of payloads) {
+            detectCategorySlug(payload);
+            isAccessoryTitle(payload, 'cameras');
+          }
+        };
+      },
+      40_000,
+      REDOS_LINEAR_OPTIONS
+    );
   });
 
   it('extracts monitor display specs (refresh rate, panel type, resolution, 27-inch, ownProductPart) and schema-validates', () => {
@@ -1126,33 +1150,35 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
     assert.equal(ProductSpecificationsSchema.safeParse(vpsMerged.specifications).success, true);
 
     // Linear-time ReDoS guard across all 4 service extractors.
-    const adversarialPayloads = [
-      ' '.repeat(5000),
-      '0'.repeat(5000),
-      `phí thường niên ${' '.repeat(5000)}!`,
-      `hoàn tiền ${' '.repeat(5000)}%`,
-      `lãi suất ${' '.repeat(5000)}%`,
-      `băng thông ${' '.repeat(5000)}TB`,
-      `data ${' '.repeat(5000)}GB/ngày`,
-    ];
+    // DOS/Rate#3497: judged by growth (n/4 vs n), not by a wall-clock budget.
     const serviceSlugs = [
       'credit-cards',
       'bank-savings',
       'vps-hosting',
       'internet-telecom',
     ] as const;
-    // Single unmeasured JIT warm-up call before starting the timer.
-    extractServiceCustomFields(serviceSlugs[0], adversarialPayloads[0]!);
-    const start = performance.now();
-    for (const payload of adversarialPayloads) {
-      for (const slug of serviceSlugs) {
-        extractServiceCustomFields(slug, payload);
-      }
-    }
-    const elapsedMs = performance.now() - start;
-    assert.ok(
-      elapsedMs < 500,
-      `Expected linear extractServiceCustomFields runtime (<500ms), got ${elapsedMs.toFixed(2)}ms`
+    assertLinearTime(
+      'extractServiceCustomFields',
+      count => {
+        const adversarialPayloads = [
+          ' '.repeat(count),
+          '0'.repeat(count),
+          `phí thường niên ${' '.repeat(count)}!`,
+          `hoàn tiền ${' '.repeat(count)}%`,
+          `lãi suất ${' '.repeat(count)}%`,
+          `băng thông ${' '.repeat(count)}TB`,
+          `data ${' '.repeat(count)}GB/ngày`,
+        ];
+        return () => {
+          for (const payload of adversarialPayloads) {
+            for (const slug of serviceSlugs) {
+              extractServiceCustomFields(slug, payload);
+            }
+          }
+        };
+      },
+      40_000,
+      REDOS_LINEAR_OPTIONS
     );
   });
 });

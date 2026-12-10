@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CustomFieldsSchema } from '@repo/shared-data';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
+
 import {
   ProductNormalizer,
   detectApplianceBrand,
@@ -1381,17 +1383,26 @@ test('DOS/Rate#1953: Wave E1 structured brand fallback resolves genuine hints an
   }
 
   // Linear-time guard against adversarial repeated suffix tokens.
-  const redosStart = performance.now();
+  // DOS/Rate#3497: judged by growth (n/4 vs n), not by a wall-clock budget.
+  const redosContext = {
+    identityTitle: 'Điều hòa Inverter 1 HP ABC-12345',
+    platform: 'dienmayxanh',
+    shopName: 'Retail Store',
+    isMall: true,
+  };
   assert.equal(
-    sanitizeWaveE3StructuredBrand('fpt shop ' + 'official '.repeat(25_000), {
-      identityTitle: 'Điều hòa Inverter 1 HP ABC-12345',
-      platform: 'dienmayxanh',
-      shopName: 'Retail Store',
-      isMall: true,
-    }),
+    sanitizeWaveE3StructuredBrand('fpt shop ' + 'official '.repeat(25_000), redosContext),
     null
   );
-  assert.ok(performance.now() - redosStart < 100, 'Expected linear runtime on repeated suffixes');
+  assertLinearTime(
+    'Wave E1 structured brand on repeated suffixes',
+    count => {
+      const hint = 'fpt shop ' + 'official '.repeat(count);
+      return () => sanitizeWaveE3StructuredBrand(hint, redosContext);
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
+  );
 });
 
 test('DOS/Rate#1953 Round 1 review: guards core-tech/Wave E2 brand hijacks, VN placeholders, spam injection, and variant stripping', () => {

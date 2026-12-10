@@ -3,6 +3,7 @@
  * and turned a Lazada cycle red. Look-alikes fold to ASCII before a title is keyed; Vietnamese
  * letters with diacritics and the characters a name displays (m², ™) are left as they are.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { foldLookalikes } from '../lookalike-fold.js';
@@ -144,12 +145,19 @@ test('non-string and empty input fold to an empty string', () => {
 
 test('a long title folds in linear time', () => {
   const long = `${'Watᴄh GPЅ '.repeat(5_000)}ᴄ`;
-  const start = performance.now();
   const out = foldLookalikes(long);
-  const elapsed = performance.now() - start;
   assert.equal(out.startsWith('Watch GPS Watch GPS'), true);
   assert.equal(out.endsWith('c'), true);
-  assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)}ms`);
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'foldLookalikes on a long title',
+    count => {
+      const title = `${'Watᴄh GPЅ '.repeat(count)}ᴄ`;
+      return () => foldLookalikes(title);
+    },
+    20_000,
+    REDOS_LINEAR_OPTIONS
+  );
 });
 
 test('bidi marks, tag characters and variation selectors inside a word are dropped', () => {

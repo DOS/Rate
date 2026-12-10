@@ -459,3 +459,123 @@ test('initiateExpertClaim validates input and fails open with 503 when claim tab
   assert.equal(dnsOk.status, 200);
   assert.equal(dnsOk.claim?.txtRecordHint, 'rate-expert-verify=rtings');
 });
+
+test('getPublicReviewerProfile loads live achievement_definitions columns (title_en, title_vi, xp_reward)', async () => {
+  const mockClient = {
+    from(table: string) {
+      if (table === 'reviewer_profiles') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  eq() {
+                    return {
+                      async limit() {
+                        return {
+                          data: [
+                            {
+                              id: 'prof-ach-1',
+                              slug: 'lan-anh',
+                              display_name: 'Lan Anh',
+                              avatar_url: null,
+                              bio: 'Audio reviewer',
+                              profile_kind: 'rate_member',
+                              identity_level: 1,
+                              expert_source_id: null,
+                              trust_xp: 600,
+                              level: 6,
+                              rank_tier: 'silver',
+                              created_at: '2026-10-01T00:00:00Z',
+                            },
+                          ],
+                          error: null,
+                        };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'profile_achievements') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async limit() {
+                    return {
+                      data: [
+                        {
+                          achievement_code: 'first_verified_review',
+                          unlocked_at: '2026-11-01T12:00:00Z',
+                        },
+                      ],
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      if (table === 'achievement_definitions') {
+        return {
+          select(cols: string) {
+            assert.ok(cols.includes('title_en'));
+            assert.ok(cols.includes('xp_reward'));
+            assert.equal(cols.includes('xp_bonus'), false);
+            return {
+              eq() {
+                return {
+                  async limit() {
+                    return {
+                      data: [
+                        {
+                          code: 'first_verified_review',
+                          title_en: 'First Verified Review',
+                          title_vi: 'Đánh giá xác thực đầu tiên',
+                          icon: 'shield-check',
+                          xp_reward: 100,
+                        },
+                      ],
+                      error: null,
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                async limit() {
+                  return { data: [], error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const profile = await getPublicReviewerProfile('lan-anh', {
+    client: mockClient,
+  });
+  assert.ok(profile);
+  assert.equal(profile.achievements.length, 1);
+  assert.equal(profile.achievements[0]?.code, 'first_verified_review');
+  assert.equal(profile.achievements[0]?.title, 'First Verified Review');
+  assert.equal(profile.achievements[0]?.icon, 'shield-check');
+  assert.equal(profile.achievements[0]?.xpBonus, 100);
+  assert.equal(profile.achievements[0]?.unlocked, true);
+});
