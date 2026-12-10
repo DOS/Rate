@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 import styles from './select.module.css';
 
 const selectVariants = cva(
-  'w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface text-fg-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+  'w-full min-w-0 truncate whitespace-nowrap rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface text-fg-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
   {
     variants: {
       size: {
