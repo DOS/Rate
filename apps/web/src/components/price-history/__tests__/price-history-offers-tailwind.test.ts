@@ -78,8 +78,21 @@ function messagesForLocale(locale: Locale) {
 
 function extractHtmlClasses(html: string): string[] {
   const classes: string[] = [];
-  for (const match of html.matchAll(/\bclass="([^"]*)"/g)) {
-    classes.push(match[1] ?? '');
+  for (const match of html.matchAll(/<([a-z0-9-]+)\b([^>]*)>/gi)) {
+    const attrs = match[2] ?? '';
+    const classMatch = attrs.match(/\bclass="([^"]*)"/);
+    if (!classMatch) continue;
+    let cls = classMatch[1] ?? '';
+    // CSS module stub maps table.module.css's .container to literal "container"
+    // on TableContainer (data-slot="table-container"); strip only that stub token
+    // so Bootstrap's .container check still guards all other elements.
+    if (attrs.includes('data-slot="table-container"')) {
+      cls = cls
+        .split(/\s+/)
+        .filter((token) => token !== 'container')
+        .join(' ');
+    }
+    classes.push(cls);
   }
   return classes;
 }
@@ -422,6 +435,8 @@ async function main() {
       'data-testid="offer-unavailable"',
       'href="#price-history-section"',
       'data-slot="link"',
+      'data-slot="select"',
+      'data-slot="table-container"',
       'rate-tap-link lnk',
       'class="tbl"',
       'border-[var(--rate-input-border)]',
@@ -520,7 +535,7 @@ async function main() {
         `PriceHistorySection gzipped SSR HTML (${phGz} B) must stay compact`
       );
       assert.ok(
-        oeGz <= 4100,
+        oeGz <= 4200,
         `ProductOffersExplorer gzipped SSR HTML (${oeGz} B) must stay compact`
       );
     }

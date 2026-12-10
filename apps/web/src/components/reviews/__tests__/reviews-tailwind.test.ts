@@ -291,6 +291,8 @@ function main() {
     );
     assert.match(sectionHtml, /data-slot="button"/);
     assert.match(sectionHtml, /data-slot="badge"/);
+    assert.match(sectionHtml, /data-slot="dialog"/);
+    assert.match(sectionHtml, /data-slot="select"/);
     assert.match(sectionHtml, /<a[^>]*data-slot="link"/);
     assert.match(sectionHtml, /\bgrid-cols-1\b/);
     assert.match(sectionHtml, /\bmd:grid-cols-2\b/);
@@ -367,7 +369,7 @@ function main() {
   const rawBytes = Buffer.byteLength(viSectionHtml);
   const gzipBytes = zlib.gzipSync(viSectionHtml).length;
   assert.ok(
-    gzipBytes <= 8500,
+    gzipBytes <= 8600,
     `JReviewsSection SSR HTML gzip (${gzipBytes} B) must stay compact near baseline (8086 B)`
   );
 

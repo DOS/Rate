@@ -382,13 +382,15 @@ function testReportReasonPickerAndPayload() {
     const openHtml = renderSection(loc, {
       defaultReportReviewId: reviewId,
     });
-    const openDialogs = findOpeningTags(openHtml, 'div');
+    const openDialogs = findOpeningTags(openHtml, 'dialog');
     assert.ok(
       openDialogs.some(
         (tag) =>
-          tag.includes('role="dialog"') &&
-          tag.includes('aria-modal="true"') &&
-          tag.includes('data-testid="review-report-dialog"')
+          tag.includes('data-slot="dialog"') &&
+          tag.includes('data-testid="review-report-dialog"') &&
+          tag.includes('closedby="any"') &&
+          !tag.includes('role="dialog"') &&
+          !tag.includes('aria-modal=')
       )
     );
     const fsStart = openHtml.indexOf('<fieldset');
