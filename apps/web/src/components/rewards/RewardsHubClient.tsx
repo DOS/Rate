@@ -19,12 +19,15 @@ interface RewardsHubClientProps {
   readonly locale: string;
 }
 
-const KNOWN_QUEST_CODES = new Set([
-  'weekly_verified_review',
-  'extension_price_obs_10',
-  'daily_helpful_votes_5',
-  'milestone_answer_request_1',
-]);
+const QUEST_CODE_I18N_KEY: Readonly<Record<string, string>> = {
+  weekly_verified_review: 'weekly_verified_review',
+  weekly_extension_checks: 'extension_price_obs_10',
+  extension_price_obs_10: 'extension_price_obs_10',
+  daily_helpful_votes: 'daily_helpful_votes_5',
+  daily_helpful_votes_5: 'daily_helpful_votes_5',
+  milestone_answer_request: 'milestone_answer_request_1',
+  milestone_answer_request_1: 'milestone_answer_request_1',
+};
 
 const TIER_ICONS: Readonly<Record<RewardRankTier, string>> = {
   bronze: '🥉',
@@ -123,8 +126,9 @@ export default function RewardsHubClient({
   const activeTier: RewardRankTier | null = account ? account.rankTier : null;
 
   const renderQuestTitle = (quest: RewardQuestItem): string => {
-    if (KNOWN_QUEST_CODES.has(quest.code)) {
-      return t(`quests.items.${quest.code}` as never);
+    const i18nKey = QUEST_CODE_I18N_KEY[quest.code];
+    if (i18nKey) {
+      return t(`quests.items.${i18nKey}` as never);
     }
     return quest.title;
   };

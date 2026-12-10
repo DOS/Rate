@@ -137,16 +137,19 @@ async function runTests(): Promise<void> {
   assert.equal(authedFallback.account, null);
   assert.equal(authedFallback.ledger.length, 0);
 
-  // 6. Live DB happy path (public + authenticated)
+  // 6. Live DB happy path (public + authenticated against real migration schema)
   const liveReader = makeMockReader((table) => {
     if (table === 'reward_epochs') {
       return {
         data: [
           {
-            epoch_number: 51,
-            pool_rate: 75000,
+            id: 'ep-51',
+            epoch_key: '2026-W51',
+            cap_rate: 75000,
+            distributed_rate: 12000,
             status: 'open',
-            fixed_cap: true,
+            starts_at: '2026-12-07T00:00:00Z',
+            ends_at: '2026-12-14T00:00:00Z',
           },
         ],
         error: null,
@@ -156,22 +159,44 @@ async function runTests(): Promise<void> {
       return {
         data: [
           {
-            id: 'q-1',
             code: 'weekly_verified_review',
-            frequency: 'weekly',
-            title: 'Write 1 verified review',
+            cadence: 'weekly',
+            title_en: 'Publish 1 verified-purchase review',
+            title_vi: 'Viết 1 đánh giá đã xác thực mua hàng',
             target_count: 1,
             xp_reward: 120,
-            rate_reward: 0,
+            is_active: true,
           },
           {
-            id: 'q-2',
-            code: 'extension_price_obs_10',
-            frequency: 'extension',
-            title: 'Contribute 10 price observations',
+            code: 'weekly_extension_checks',
+            cadence: 'weekly',
+            title_en: 'Contribute 10 price observations via Extension',
+            title_vi: 'Đóng góp 10 dữ liệu giá qua Extension',
             target_count: 10,
             xp_reward: 80,
-            rate_reward: 0,
+            is_active: true,
+          },
+        ],
+        error: null,
+      };
+    }
+    if (table === 'reviewer_profile_bindings') {
+      return {
+        data: [{ profile_id: 'prof-gold-1' }],
+        error: null,
+      };
+    }
+    if (table === 'reviewer_profiles') {
+      return {
+        data: [
+          {
+            id: 'prof-gold-1',
+            rank_tier: 'gold',
+            level: 14,
+            trust_xp: 4280,
+            energy_current: 14,
+            energy_max: 20,
+            energy_reset_at: '2026-12-11T00:00:00.000Z',
           },
         ],
         error: null,
@@ -181,14 +206,11 @@ async function runTests(): Promise<void> {
       return {
         data: [
           {
-            rank_tier: 'gold',
-            level: 14,
-            trust_xp: 4280,
-            next_level_xp: 5000,
-            energy_current: 14,
-            energy_max: 20,
-            rate_available: 320,
-            rate_locked: 20,
+            profile_id: 'prof-gold-1',
+            balance_rate: 320,
+            locked_stake_rate: 20,
+            lifetime_earned_rate: 500,
+            lifetime_spent_rate: 160,
           },
         ],
         error: null,
@@ -199,15 +221,21 @@ async function runTests(): Promise<void> {
         data: [
           {
             quest_code: 'weekly_verified_review',
-            progress: 1,
-            target: 1,
-            status: 'completed',
+            period_key: '2026-W50',
+            progress: 0,
+            completed_at: null,
           },
           {
-            quest_code: 'extension_price_obs_10',
+            quest_code: 'weekly_verified_review',
+            period_key: '2026-W51',
+            progress: 1,
+            completed_at: '2026-12-10T01:00:00.000Z',
+          },
+          {
+            quest_code: 'weekly_extension_checks',
+            period_key: '2026-W51',
             progress: 7,
-            target: 10,
-            status: 'active',
+            completed_at: null,
           },
         ],
         error: null,
@@ -219,10 +247,34 @@ async function runTests(): Promise<void> {
           {
             id: 'led-1',
             created_at: '2026-12-10T02:15:00.000Z',
-            description: 'Super Upvote from @lan.anh',
-            entry_type: 'super_upvote',
+            entry_type: 'super_upvote_receive',
             delta_rate: 4.75,
             balance_after: 340,
+            metadata: { description: 'Super Upvote from @lan.anh' },
+          },
+          {
+            id: 'led-2',
+            created_at: '2026-12-09T00:00:00.000Z',
+            entry_type: 'epoch_mint',
+            delta_rate: 50,
+            balance_after: 335.25,
+            metadata: {},
+          },
+          {
+            id: 'led-3',
+            created_at: '2026-12-08T12:00:00.000Z',
+            entry_type: 'spend_feature',
+            delta_rate: -15,
+            balance_after: 285.25,
+            metadata: {},
+          },
+          {
+            id: 'led-4',
+            created_at: '2026-12-08T10:00:00.000Z',
+            entry_type: 'bounty_lock',
+            delta_rate: -20,
+            balance_after: 300.25,
+            metadata: {},
           },
         ],
         error: null,
@@ -242,13 +294,26 @@ async function runTests(): Promise<void> {
   assert.equal(liveSummary.epoch.epochNumber, 51);
   assert.equal(liveSummary.epoch.poolRate, 75000);
   assert.equal(liveSummary.account?.rankTier, 'gold');
+  assert.equal(liveSummary.account?.energyResetsAtUtc, '00:00');
   assert.equal(liveSummary.account?.rateTotal, 340);
   assert.equal(liveSummary.quests[0]?.progress, 1);
   assert.equal(liveSummary.quests[0]?.status, 'completed');
+  assert.equal(liveSummary.quests[1]?.frequency, 'extension');
   assert.equal(liveSummary.quests[1]?.progress, 7);
   assert.equal(liveSummary.quests[1]?.target, 10);
-  assert.equal(liveSummary.ledger.length, 1);
+  assert.equal(liveSummary.ledger.length, 4);
+  assert.equal(liveSummary.ledger[0]?.entryType, 'super_upvote');
+  assert.equal(
+    liveSummary.ledger[0]?.description,
+    'Super Upvote from @lan.anh'
+  );
   assert.equal(liveSummary.ledger[0]?.deltaRate, 4.75);
+  assert.equal(liveSummary.ledger[1]?.entryType, 'weekly_pool');
+  assert.equal(liveSummary.ledger[1]?.description, 'Weekly pool payout');
+  assert.equal(liveSummary.ledger[2]?.entryType, 'spend');
+  assert.equal(liveSummary.ledger[2]?.description, 'RATE utility spend');
+  assert.equal(liveSummary.ledger[3]?.entryType, 'bounty');
+  assert.equal(liveSummary.ledger[3]?.description, 'Review bounty');
 
   // 7. GET /api/v1/rate/rewards/summary route returns private, no-store & 200 fail-open
   const routeResponse = await getRewardsSummaryRoute(

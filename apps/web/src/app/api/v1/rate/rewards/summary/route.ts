@@ -71,9 +71,17 @@ async function resolveOptionalAuth(
     if (error || !data?.user?.id) {
       return { userId: null, rateClient: null, hadAuthAttempt: true };
     }
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const rateSourceClient = serviceRoleKey
+      ? createClient<Database>(supabaseUrl, serviceRoleKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+      : client;
     return {
       userId: data.user.id,
-      rateClient: client.schema('rate') as unknown as RewardsSchemaReader,
+      rateClient: rateSourceClient.schema(
+        'rate'
+      ) as unknown as RewardsSchemaReader,
       hadAuthAttempt: true,
     };
   } catch {
