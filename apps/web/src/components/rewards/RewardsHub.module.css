@@ -48,6 +48,7 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+  padding: 0;
   margin-bottom: 18px;
 }
 
@@ -301,6 +302,20 @@
   font-size: 12.5px;
 }
 
+.ledgerTable thead {
+  position: static;
+  clip: auto;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  margin: 0;
+}
+
+.ledgerTable tr {
+  display: table-row;
+  margin-bottom: 0;
+}
+
 .ledgerTable th {
   text-align: left;
   font-size: 11px;
@@ -314,10 +329,16 @@
 }
 
 .ledgerTable td {
+  display: table-cell;
+  text-align: left;
   padding: 10px 8px;
   border-bottom: 1px solid var(--rate-border-subtle, #e2e8f0);
   vertical-align: middle;
   color: var(--rate-fg-primary, #0f172a);
+}
+
+.ledgerTable td::before {
+  content: none;
 }
 
 .ledgerTable tr:last-child td {
@@ -329,7 +350,8 @@
   white-space: nowrap;
 }
 
-.ledgerDeltaCell {
+.ledgerTable th.ledgerDeltaCell,
+.ledgerTable td.ledgerDeltaCell {
   text-align: right;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -364,6 +386,7 @@
 
 .sbRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -437,13 +460,14 @@
 }
 
 .btnPrimary {
-  background: var(--rate-crimson, #d83030);
-  border-color: var(--rate-crimson, #d83030);
-  color: #ffffff;
+  background: var(--rate-brand, #d83030);
+  border-color: var(--rate-brand, #d83030);
+  color: var(--rate-brand-fg, #ffffff);
 }
 
-.btnPrimary:hover {
-  color: #ffffff;
+.btnPrimary:hover,
+.btnPrimary:focus {
+  color: var(--rate-brand-fg, #ffffff);
   filter: brightness(1.06);
 }
 

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
+import { GET as getRewardsSummaryRoute } from '../../../app/api/v1/rate/rewards/summary/route';
 import {
   formatRateAmount,
   getDefaultQuestCatalog,
@@ -247,6 +249,24 @@ async function runTests(): Promise<void> {
   assert.equal(liveSummary.quests[1]?.target, 10);
   assert.equal(liveSummary.ledger.length, 1);
   assert.equal(liveSummary.ledger[0]?.deltaRate, 4.75);
+
+  // 7. GET /api/v1/rate/rewards/summary route returns private, no-store & 200 fail-open
+  const routeResponse = await getRewardsSummaryRoute(
+    new NextRequest('https://rate.vn/api/v1/rate/rewards/summary')
+  );
+  assert.equal(routeResponse.status, 200);
+  assert.equal(routeResponse.headers.get('cache-control'), 'private, no-store');
+  assert.equal(routeResponse.headers.get('vary'), 'Cookie, Authorization');
+  const routePayload = (await routeResponse.json()) as {
+    ok?: boolean;
+    quests?: unknown[];
+    rankPerks?: unknown[];
+  };
+  assert.equal(routePayload.ok, true);
+  assert.ok(
+    Array.isArray(routePayload.quests) && routePayload.quests.length > 0
+  );
+  assert.equal(routePayload.rankPerks?.length, 5);
 
   console.warn('  ✅ rewards-hub server suite passed');
 }

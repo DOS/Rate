@@ -162,12 +162,13 @@ export default function RewardsHubClient({
           <p className={styles.pageSubtitle}>{t('subtitle')}</p>
         </div>
         <div className={styles.headerActions}>
-          <Link href="/requests" className={styles.btn}>
+          <Link href="/requests" data-slot="link" className={styles.btn}>
             {t('actions.openRequests')}
           </Link>
           {!summary.authenticated ? (
             <Link
               href="/login"
+              data-slot="link"
               className={`${styles.btn} ${styles.btnPrimary}`}
             >
               {t('actions.signIn')}
@@ -409,7 +410,7 @@ export default function RewardsHubClient({
                 <p className={styles.emptyStateText}>
                   {t('ledger.emptyAuthed')}
                 </p>
-                <Link href="/requests" className={styles.btn}>
+                <Link href="/requests" data-slot="link" className={styles.btn}>
                   {t('actions.answerRequests')}
                 </Link>
               </div>
@@ -420,6 +421,7 @@ export default function RewardsHubClient({
                 </p>
                 <Link
                   href="/login"
+                  data-slot="link"
                   className={`${styles.btn} ${styles.btnPrimary}`}
                 >
                   {t('actions.signIn')}
@@ -479,6 +481,7 @@ export default function RewardsHubClient({
             <div style={{ marginTop: 10 }}>
               <Link
                 href="/requests"
+                data-slot="link"
                 className={`${styles.btn} ${styles.btnFull}`}
               >
                 {t('requestsShortcut.cta')}

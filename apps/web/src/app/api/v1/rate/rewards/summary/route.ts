@@ -81,6 +81,11 @@ async function resolveOptionalAuth(
   }
 }
 
+const PRIVATE_NO_STORE_HEADERS: Readonly<Record<string, string>> = {
+  'Cache-Control': 'private, no-store',
+  Vary: 'Cookie, Authorization',
+};
+
 export async function GET(request: NextRequest) {
   try {
     const auth = await resolveOptionalAuth(request);
@@ -89,18 +94,13 @@ export async function GET(request: NextRequest) {
       rateClient: auth.rateClient,
     });
 
-    const isPrivate = summary.authenticated || auth.hadAuthAttempt;
-    const headers: Record<string, string> = isPrivate
-      ? {
-          'Cache-Control': 'no-store',
-          Vary: 'Cookie, Authorization',
-        }
-      : {
-          ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-        };
-
-    return NextResponse.json(summary, { status: 200, headers });
+    return NextResponse.json(summary, {
+      status: 200,
+      headers: {
+        ...PUBLIC_API_CORS_HEADERS,
+        ...PRIVATE_NO_STORE_HEADERS,
+      },
+    });
   } catch {
     const fallback = await getRewardsHubSummary({
       userId: null,
@@ -111,7 +111,7 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: {
         ...PUBLIC_API_CORS_HEADERS,
-        'Cache-Control': 'no-store',
+        ...PRIVATE_NO_STORE_HEADERS,
       },
     });
   }
