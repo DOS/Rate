@@ -9154,6 +9154,18 @@ export class ProductNormalizer {
       model = 'Galaxy Buds3 Pro';
     } else if (brand === 'Samsung' && /galaxy\s*tab\s*s10\s*ultra/i.test(modelTitle)) {
       model = 'Galaxy Tab S10 Ultra';
+    } else if (
+      brand === 'Samsung' &&
+      /galaxy\s*tab\s*a11(?![\p{L}\d+])(?!\s*(?:\+|plus))/iu.test(modelTitle) &&
+      /(?<![\p{L}\d])wi[\s-]?fi(?![\p{L}\d])|(?<![\p{L}\d])x133n?(?![\p{L}\d])/iu.test(
+        modelTitle
+      ) &&
+      !/(?<![\p{L}\d])(?:4g|lte|x135g?)(?![\p{L}\d])/iu.test(modelTitle)
+    ) {
+      // The Tab A11 sells as a Wi-Fi model (SM-X133N) and an LTE model (SM-X135G) with different
+      // prices and weights; the LTE master already exists as `galaxy-tab-a11`, so the Wi-Fi
+      // one keys apart (DOS/Rate#3514). Other tablets keep one key for both (DOS/Rate#2027).
+      model = 'Galaxy Tab A11 Wi-Fi';
     } else if (brand === 'Xiaomi' && /pad\s*6s\s*pro/i.test(modelTitle)) {
       model = 'Pad 6S Pro';
     } else if (brand === 'Xiaomi' && /pad\s*7\s*pro/i.test(modelTitle)) {

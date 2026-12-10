@@ -68,6 +68,7 @@ import { SOURCED_SEEDS_WAVE6C_SAMSUNG } from './flagship-seed-sourced-wave6c-sam
 import { SOURCED_SEEDS_3491_APPLE } from './flagship-seed-sourced-3491-apple.js';
 import { SOURCED_SEEDS_3491_HONOR } from './flagship-seed-sourced-3491-honor.js';
 import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
+import { SOURCED_SEEDS_3514 } from './flagship-seed-sourced-3514.js';
 
 /** Crawled listings (any stock state, any price) a draft needs before it may publish. */
 export const MIN_PUBLISH_LISTINGS = 1;
@@ -119,6 +120,7 @@ export const SOURCED_SEED_SETS: readonly (readonly FlagshipDeviceSeed[])[] = [
   SOURCED_SEEDS_3491_APPLE,
   SOURCED_SEEDS_3491_HONOR,
   SOURCED_SEEDS_3491_SONY,
+  SOURCED_SEEDS_3514,
 ];
 
 /** The minimal seed shape the provenance check reads. */
