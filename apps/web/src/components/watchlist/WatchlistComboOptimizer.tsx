@@ -29,6 +29,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import {
   OG_COMBO_SHIPPING_PRESETS,
@@ -1814,7 +1815,8 @@ export default function WatchlistComboOptimizer({
           >
             {t('comboMaxStoresLabel')}
           </label>
-          <select
+          <Select
+            size="sm"
             id={`${sectionId}-max-stores`}
             value={maxStores}
             onChange={(e) =>
@@ -1822,14 +1824,14 @@ export default function WatchlistComboOptimizer({
                 maxStores: clampComboMaxStores(e.target.value),
               })
             }
-            className="h-9 w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-elevated px-[10px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+            className="bg-elevated"
           >
             {[1, 2, 3, 4, 5].map((n) => (
               <option key={n} value={n}>
                 {t('comboStoresCount', { count: n })}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
 
         <div className="min-w-0">
