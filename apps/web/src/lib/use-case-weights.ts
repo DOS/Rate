@@ -387,6 +387,10 @@ function toSafeProductSnapshot(rawProduct: unknown): MasterProduct {
   if (rawTotalReviews !== undefined) {
     setOwnProperty(out, 'total_reviews', rawTotalReviews);
   }
+  const rawAuthenticReviews = ownValue(rawProduct, 'authentic_review_count');
+  if (rawAuthenticReviews !== undefined) {
+    setOwnProperty(out, 'authentic_review_count', rawAuthenticReviews);
+  }
 
   return out as unknown as MasterProduct;
 }

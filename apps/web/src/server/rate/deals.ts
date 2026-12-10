@@ -763,6 +763,9 @@ function normalizeMasterProductRecord(
     ),
     average_rating: readFiniteNumberOrNull(ownProp(raw, 'average_rating')),
     total_reviews: readFiniteNumberOrNull(ownProp(raw, 'total_reviews')),
+    authentic_review_count: readFiniteNumberOrNull(
+      ownProp(raw, 'authentic_review_count')
+    ),
     expert_rating: readFiniteNumberOrNull(ownProp(raw, 'expert_rating')),
     screen_size_inch: readFiniteNumberOrNull(ownProp(raw, 'screen_size_inch')),
     ram_gb: readFiniteNumberOrNull(ownProp(raw, 'ram_gb')),
