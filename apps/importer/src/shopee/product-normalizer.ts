@@ -3108,6 +3108,8 @@ const APPLIANCE_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bsiemens\b/i, 'Siemens'],
   [/\bmiele\b/i, 'Miele'],
   [/\bdairry\b/i, 'Dairry'],
+  // DOS/Rate#3493: Roler air purifiers (Mediamart) fell through to the 'Khác' fallback.
+  [/\broler\b/i, 'Roler'],
 ];
 
 /**
@@ -3181,7 +3183,8 @@ function detectWaveE1AllowlistBrand(text: string): string | null {
   if (!normalized) return null;
   if (/\bsamsung\b/i.test(normalized)) return 'Samsung';
   if (/\bsony\b/i.test(normalized)) return 'Sony';
-  if (/\bxiaomi\b|\bredmi\b/i.test(normalized)) return 'Xiaomi';
+  // Mijia is Xiaomi's home-appliance line; retailers often drop the Xiaomi word (DOS/Rate#3493).
+  if (/\bxiaomi\b|\bredmi\b|\bmijia\b/i.test(normalized)) return 'Xiaomi';
   return detectApplianceBrand(normalized, { includeAmbiguousWaveE1Brands: true });
 }
 
@@ -3285,6 +3288,9 @@ const WAVE_E3_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bpharmaton\b/i, 'Pharmaton'],
   [/\btraphaco\b/i, 'Traphaco'],
   [/\bsanofi\b/i, 'Sanofi'],
+  // DOS/Rate#3493: Naruko skincare (Tiki) fell through to the 'Khác' fallback (Sakura: see
+  // WAVE_E3_SAKURA_FALLBACK_RE).
+  [/\bnaruko\b/i, 'Naruko'],
 ];
 
 /**
@@ -3299,6 +3305,19 @@ export function detectWaveE3AllowlistBrand(text: string): string | null {
     if (pattern.test(normalized)) return canonical;
   }
   return null;
+}
+
+/**
+ * Sakura skincare (DOS/Rate#3493). Sakura is also a scent/edition word ("hương Sakura", "Jeju
+ * Sakura", "Lifebuoy Sakura 500ml"), so it is NOT in the title allowlist: a title match would
+ * beat the structured brand hint and relabel another brand's product. It is only a last
+ * resort after the structured hints found nothing, and never next to a scent or edition word.
+ */
+const WAVE_E3_SAKURA_FALLBACK_RE =
+  /(?<![\p{L}\d])(?<!h[uư][oơ]ng\s)(?<!m[uùủ]i\s)(?<!scent\s)(?<!jeju\s)(?<!vị\s)(?<!hoa\s)(?<!blossom\s)(?<!cherry\s)sakura(?![\p{L}\d])(?!\s*(?:scent|fragrance|blossom|edition|flower|extract|h[uư][oơ]ng|m[uùủ]i|v[ịi]))/iu;
+
+function detectWaveE3SakuraFallbackBrand(identityTitle: string): string | null {
+  return WAVE_E3_SAKURA_FALLBACK_RE.test(identityTitle) ? 'Sakura' : null;
 }
 
 const WAVE_E3_BRAND_ATTR_NAME_RE =
@@ -8568,6 +8587,7 @@ export class ProductNormalizer {
             break;
           }
         }
+        if (brand === 'Khác') brand = detectWaveE3SakuraFallbackBrand(identityTitle) ?? 'Khác';
       }
     } else if (
       REAL_ESTATE_PLACE_CATEGORY_SLUGS.has(categorySlug) ||
