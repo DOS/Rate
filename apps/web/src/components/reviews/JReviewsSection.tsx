@@ -1,7 +1,13 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
+import React, {
+  Suspense,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
@@ -728,9 +734,10 @@ function ReviewPhotoStrip({
   );
 }
 
-const LazyReportReasonDialog = dynamic(
-  () => import('./ReviewReportDialog').then((m) => m.ReportReasonDialog),
-  { ssr: false }
+const LazyReportReasonDialog = React.lazy(() =>
+  import('./ReviewReportDialog').then((mod) => ({
+    default: mod.ReportReasonDialog,
+  }))
 );
 
 export default function JReviewsSection({
@@ -4016,15 +4023,17 @@ export default function JReviewsSection({
       )}
 
       {reportingReviewId && (
-        <LazyReportReasonDialog
-          dialogId={reportDialogId}
-          reviewId={reportingReviewId}
-          onClose={closeReportDialog}
-          onSubmit={(reviewId, reason) => {
-            closeReportDialog(true);
-            void handleVote(reviewId, 'report', reason);
-          }}
-        />
+        <Suspense fallback={null}>
+          <LazyReportReasonDialog
+            dialogId={reportDialogId}
+            reviewId={reportingReviewId}
+            onClose={closeReportDialog}
+            onSubmit={(reviewId, reason) => {
+              closeReportDialog(true);
+              void handleVote(reviewId, 'report', reason);
+            }}
+          />
+        </Suspense>
       )}
     </Card>
   );
