@@ -97,6 +97,10 @@ import {
   isPlaceCategorySlug,
 } from './rate-domain-core';
 import {
+  extractMerchantBaitSignal,
+  type MerchantBaitPriceSignal,
+} from './merchant-bait-signals';
+import {
   isOfferCurrent,
   isOfferUnavailable,
   type OfferAvailability,
@@ -476,7 +480,7 @@ export async function fetchAllRows<T>(
       : 1000;
   const shouldLogFailure = Boolean(logFailure);
   const rows: T[] = [];
-  for (let from = 0, pages = 0; ; ) {
+  for (let from = 0, pages = 0; ;) {
     const rawResult = await buildPage(from, from + safePageSize - 1);
     const result = isPlainRecord(rawResult) ? rawResult : null;
     const rawError = result ? safeGetOwn(result, 'error') : null;
@@ -563,6 +567,8 @@ export interface MerchantOffer {
     /** `null` only for an offer with no seller; else stored or baseline (#685). */
     review_risk_score: number | null;
     review_risk_breakdown: Record<string, unknown> | null;
+    /** True when the merchant carries an active SEO bait / implausibly-low price warning. */
+    bait_price_warning?: boolean;
   };
 }
 
@@ -825,11 +831,13 @@ export async function getMasterProducts(
   const rawMinPrice = safeParams
     ? safeFiniteNumber(safeGetOwn(safeParams, 'minPrice'))
     : null;
-  const minPrice = rawMinPrice !== null && rawMinPrice > 0 ? rawMinPrice : undefined;
+  const minPrice =
+    rawMinPrice !== null && rawMinPrice > 0 ? rawMinPrice : undefined;
   const rawMaxPrice = safeParams
     ? safeFiniteNumber(safeGetOwn(safeParams, 'maxPrice'))
     : null;
-  const maxPrice = rawMaxPrice !== null && rawMaxPrice > 0 ? rawMaxPrice : undefined;
+  const maxPrice =
+    rawMaxPrice !== null && rawMaxPrice > 0 ? rawMaxPrice : undefined;
   const rawMinRating = safeParams
     ? safeFiniteNumber(safeGetOwn(safeParams, 'minRating'))
     : null;
@@ -1741,7 +1749,9 @@ export function mapTrustViewRowToMerchantOffer(
           })
         : null;
   const offerCurrency = normalizePriceCurrency(
-    typeof rawCurrency === 'string' ? sanitizeOfferString(rawCurrency, 16) : null
+    typeof rawCurrency === 'string'
+      ? sanitizeOfferString(rawCurrency, 16)
+      : null
   );
   const priceCurrent = toSafeOfferPrice(rawPriceCurrent, offerCurrency);
   const cleanLocation = sanitizeOfferString(rawMerchantLocation, 200);
@@ -1796,6 +1806,9 @@ export function mapTrustViewRowToMerchantOffer(
       dosafe_risk_score: dosafeRisk,
       review_risk_score: reviewRisk,
       review_risk_breakdown: safeBreakdown,
+      ...(extractMerchantBaitSignal(safeBreakdown).hasAnyBaitWarning
+        ? { bait_price_warning: true }
+        : {}),
     },
   };
 }
@@ -1829,7 +1842,9 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
     merchantObj ? safeGetOwn(merchantObj, 'risk_score') : undefined,
     0
   );
-  const rawMetaDosafe = meta ? safeGetOwn(meta, 'dosafe_risk_score') : undefined;
+  const rawMetaDosafe = meta
+    ? safeGetOwn(meta, 'dosafe_risk_score')
+    : undefined;
   // Column, then metadata, then a synced merchants.risk_score; the column
   // defaults to 0, so a bare 0 there is a missing DOSafe risk (#1099).
   const dosafeRisk =
@@ -1933,7 +1948,9 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
             : null));
   const rawCurrency = safeGetOwn(safeItem, 'currency');
   const offerCurrency = normalizePriceCurrency(
-    typeof rawCurrency === 'string' ? sanitizeOfferString(rawCurrency, 16) : null
+    typeof rawCurrency === 'string'
+      ? sanitizeOfferString(rawCurrency, 16)
+      : null
   );
   const priceCurrent = toSafeOfferPrice(
     safeGetOwn(safeItem, 'price_current'),
@@ -1989,6 +2006,10 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
       dosafe_risk_score: dosafeRisk,
       review_risk_score: reviewRisk,
       review_risk_breakdown: breakdown,
+      ...(extractMerchantBaitSignal(safeMerchantBreakdown, meta)
+        .hasAnyBaitWarning
+        ? { bait_price_warning: true }
+        : {}),
     },
   };
 }
@@ -3763,6 +3784,7 @@ export interface MerchantProductListing {
 }
 
 export interface MerchantProfileDetail extends MerchantSummary {
+  bait_price_signal?: MerchantBaitPriceSignal;
   listings: MerchantProductListing[];
   recent_reviews: Array<
     ReviewItem & {
@@ -4455,9 +4477,7 @@ export async function getMerchantsList(
     return q;
   };
   const hasPostQueryFilterOrSort = Boolean(
-    (typeof rawQ === 'string' && rawQ.trim()) ||
-      rawMinTrust !== null ||
-      rawSort
+    (typeof rawQ === 'string' && rawQ.trim()) || rawMinTrust !== null || rawSort
   );
   const directLimit =
     !hasPostQueryFilterOrSort && rawLimit !== null && rawLimit >= 1
@@ -5313,6 +5333,10 @@ export async function getMerchantProfileBase(
     min_price: minFiniteNumber(prices),
     max_price: maxFiniteNumber(prices),
     review_risk_breakdown: breakdown,
+    bait_price_signal: extractMerchantBaitSignal(
+      merchantRow.review_risk_breakdown,
+      merchantRow.metadata
+    ),
     updated_at: merchantRow.updated_at || merchantRow.created_at || null,
     listings,
     recent_reviews: recentReviews,
@@ -5919,9 +5943,7 @@ function lookupOfferDiscountAnalysis(
 export function selectOfferForUrlInspection(
   offers: readonly MerchantOffer[],
   matchedMerchantByShopId:
-    | Pick<MerchantSummary, 'id' | 'platform_shop_id'>
-    | null
-    | undefined
+    Pick<MerchantSummary, 'id' | 'platform_shop_id'> | null | undefined
 ): MerchantOffer | null {
   const safeOffers = denseArrayValues<unknown>(offers).filter(
     (o): o is MerchantOffer => {
@@ -7286,9 +7308,7 @@ export async function listItems(params: ItemListParams): Promise<RateItem[]> {
     .from('items')
     .select(ITEM_SELECT)
     .eq('status', 'published');
-  const categoryId = sanitizeRateEntityId(
-    safeGetOwn(safeParams, 'categoryId')
-  );
+  const categoryId = sanitizeRateEntityId(safeGetOwn(safeParams, 'categoryId'));
   if (categoryId) query = query.eq('category_id', categoryId);
   const rawBrands = safeGetOwn(safeParams, 'brands');
   const brands = safeIsArray(rawBrands)
@@ -7728,12 +7748,10 @@ function sanitizeExpertCitationUuid(raw: unknown): string {
  * `RateDataUnavailableError` on genuine DB outages so `unstable_cache` never
  * caches transient failures.
  */
-export async function getMasterProductExpertCitations(
-  params: {
-    itemId?: string | null;
-    masterProductId: string;
-  }
-): Promise<ExpertCitationItem[]> {
+export async function getMasterProductExpertCitations(params: {
+  itemId?: string | null;
+  masterProductId: string;
+}): Promise<ExpertCitationItem[]> {
   if (!isPlainRecord(params)) return [];
   const cleanMasterId = sanitizeExpertCitationUuid(
     safeGetOwn(params, 'masterProductId')
