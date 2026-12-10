@@ -453,3 +453,28 @@ test('#3554 hosts: stock and image-hosting sites are never a logo source', () =>
     assert.equal(isAggregatorHost(h), true, h);
   }
 });
+
+test('#3554 judge: a namespaced script and a scheme broken by whitespace are unsafe', () => {
+  for (const body of [
+    '<s:script xmlns:s="http://www.w3.org/2000/svg">alert(1)</s:script>',
+    '<a href="java&#9;script:alert(1)"><rect/></a>',
+  ]) {
+    const svg = new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">${body}</svg>`
+    );
+    assert.deepEqual(judgeLogo(image('https://a.vn/n.svg', svg), 'jsonld'), {
+      ok: false,
+      reason: 'unsafe-svg',
+    });
+  }
+});
+
+test('#3554 pick: a picture whose redirect ends on plain http is refused', async () => {
+  const got = await pickLogo(
+    [{ url: 'https://a.vn/logo.png', source: 'jsonld', sizeHint: null }],
+    'https://a.vn/',
+    { fetchImage: async () => ({ url: 'http://a.vn/logo.png', bytes: png(300, 300) }) }
+  );
+  assert.equal(got.logo, null);
+  assert.equal(got.rejected[0]?.reason, 'insecure');
+});

@@ -542,7 +542,7 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
     const tokens = brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '');
     const site = stored ?? chainSiteFromBranches(branchWebsites.get(org.id) ?? [], tokens);
     const siteSource: OrgReport['siteSource'] = stored ? 'source_url' : 'branch-websites';
-    if (hasImage(org) && org.thumbnail) {
+    if (hasImage(org) && org.thumbnail?.startsWith('https://')) {
       return { modelKey: org.model_key, name: org.name, site, outcome: 'has-image', rejected: [] };
     }
     if (!site)
@@ -881,7 +881,10 @@ export async function runLogos(
   if (plan.writes.length > 0) {
     if (!deps.writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
     try {
-      snapshotPath = await deps.writeSnapshot(buildLogoSnapshot(plan));
+      const snapshot = buildLogoSnapshot(plan);
+      // A snapshot that --revert could not read would leave no way back: stop before the first write.
+      parseLogoSnapshot(JSON.parse(JSON.stringify(snapshot)));
+      snapshotPath = await deps.writeSnapshot(snapshot);
     } catch (err) {
       throw new Error(
         `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`

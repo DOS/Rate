@@ -54,6 +54,7 @@ export type LogoRejection =
   | 'unsafe-svg'
   | 'not-a-logo'
   | 'aggregator'
+  | 'insecure'
   | 'too-large'
   | 'fetch-failed';
 
@@ -557,7 +558,13 @@ function startsWithSvg(text: string): boolean {
 function svgInfo(text: string): ImageInfo | 'unsafe' | null {
   const start = text.search(/<svg[\s>]/i);
   if (start < 0) return null;
-  if (/<script[\s>]|<foreignObject[\s>]|\son[a-z]+\s*=|javascript:/i.test(text)) return 'unsafe';
+  if (
+    /<(?:[\w-]+:)?(?:script|foreignObject)[\s>/]|\son[a-z]+\s*=|j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t\s*:/i.test(
+      text
+    )
+  ) {
+    return 'unsafe';
+  }
   const tag = /<svg\b[^>]*>/i.exec(text.slice(start))?.[0] ?? '';
   const attrs = parseAttrs(tag);
   const num = (v: string | undefined): number | null => {
@@ -701,6 +708,11 @@ export async function pickLogo(
     }
     if (isAggregatorHost(finalHost)) {
       rejected.push({ url: c.url, source: c.source, reason: 'aggregator' });
+      continue;
+    }
+    // A redirect can end on plain http: that would be mixed content on rate.vn.
+    if (!image.url.startsWith('https://')) {
+      rejected.push({ url: c.url, source: c.source, reason: 'insecure' });
       continue;
     }
     return {
