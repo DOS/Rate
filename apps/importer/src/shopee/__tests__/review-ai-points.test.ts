@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import { createHash } from 'node:crypto';
 import {
   comparablePoint,
@@ -1406,14 +1407,13 @@ async function testRedosHardening2589() {
   assert.equal(await trimmedClient.batchStatus('batch_ok'), 'ended');
   assert.equal(requestedUrls[0], 'https://api.dos.me/v1/batches/batch_ok');
 
-  // Adversarial 50,000-char payloads must complete linearly (< 50ms)
+  // Adversarial 50,000-char payloads must complete linearly
   const bang50k = '!'.repeat(50_000) + 'x';
   const dot50k = '.'.repeat(50_000) + 'x';
   const space50k = ' '.repeat(50_000) + 'x';
   const mixed50k = ' .!'.repeat(16_666) + 'x';
   const slashBase = 'https://api.dos.me/v1' + '/'.repeat(50_000);
 
-  const advStart = performance.now();
   assert.equal(isRatingOnlyComment(bang50k), false);
   assert.equal(isRatingOnlyComment(dot50k), false);
   assert.equal(isRatingOnlyComment(space50k), false);
@@ -1422,12 +1422,25 @@ async function testRedosHardening2589() {
 
   const advClient = dosAiReviewAiClient('dos_sk_test', slashBase, slashFetch, async () => {});
   assert.equal(await advClient.batchStatus('batch_adv'), 'ended');
-  const advElapsedMs = performance.now() - advStart;
-
   assert.equal(requestedUrls[1], 'https://api.dos.me/v1/batches/batch_adv');
-  assert.ok(
-    advElapsedMs < 50,
-    `Expected adversarial review-ai-points & analyzer checks < 50ms, took ${advElapsedMs.toFixed(2)}ms`
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget. The client's
+  // base-URL trimming and the comment checks are the synchronous work that could blow up.
+  assertLinearTime(
+    'adversarial review-ai-points & analyzer checks',
+    count => {
+      const bang = '!'.repeat(count) + 'x';
+      const dot = '.'.repeat(count) + 'x';
+      const space = ' '.repeat(count) + 'x';
+      const mixed = ' .!'.repeat(Math.floor(count / 3)) + 'x';
+      const ok = 'Hài lòng' + '!'.repeat(count);
+      const base = 'https://api.dos.me/v1' + '/'.repeat(count);
+      return () => {
+        for (const text of [bang, dot, space, mixed, ok]) isRatingOnlyComment(text);
+        dosAiReviewAiClient('dos_sk_test', base, slashFetch, async () => {});
+      };
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
   );
   console.log('  ✅ #2589 ReDoS parity and 50,000-char linear timings verified');
 }

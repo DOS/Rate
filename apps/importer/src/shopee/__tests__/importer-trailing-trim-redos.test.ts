@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveProvinceCodeFromAddress } from '../place-province.js';
@@ -163,7 +163,7 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
     assert.equal(place.model.includes(';'), false);
   });
 
-  it('stays linear (< 25ms each) on 50k repeated-character adversarial inputs', () => {
+  it('stays linear on 50k repeated-character adversarial inputs', () => {
     // Warm up JIT once before measuring tight thresholds.
     resolveProvinceCodeFromAddress('Ha Noi 100000');
     trimTrailingCharSet('warmup.,;', '.,;');
@@ -185,85 +185,105 @@ describe('DOS/Rate#2657: linear-time trailing trim in place-province and product
 
     const benchmarks: ReadonlyArray<{
       label: string;
-      run: () => unknown;
+      run: (n: number) => unknown;
+      /** Extra size at the normalizer's 1000-character title cut (default: only 50k). */
+      atCut?: boolean;
       assertValue?: (result: unknown) => void;
     }> = [
       {
         label: 'province 50k trailing digits',
-        run: () => resolveProvinceCodeFromAddress(`Ha Noi ${'1'.repeat(50_000)}`),
+        run: (n: number) => resolveProvinceCodeFromAddress(`Ha Noi ${'1'.repeat(n)}`),
         assertValue: res => assert.equal(res, 'hanoi'),
       },
       {
         label: 'province 50k all digits',
-        run: () => resolveProvinceCodeFromAddress('9'.repeat(50_000)),
+        run: (n: number) => resolveProvinceCodeFromAddress('9'.repeat(n)),
         assertValue: res => assert.equal(res, null),
       },
       {
         label: 'province 50k spaces before non-admin suffix',
-        run: () => resolveProvinceCodeFromAddress(`Ho Chi Minh${' '.repeat(50_000)}x`),
+        run: (n: number) => resolveProvinceCodeFromAddress(`Ho Chi Minh${' '.repeat(n)}x`),
         assertValue: res => assert.equal(res, null),
       },
       {
         label: 'province 50k spaces before city',
-        run: () => resolveProvinceCodeFromAddress(`Ho Chi Minh${' '.repeat(50_000)}city`),
+        run: (n: number) => resolveProvinceCodeFromAddress(`Ho Chi Minh${' '.repeat(n)}city`),
         assertValue: res => assert.equal(res, 'hcm'),
       },
       {
         label: 'province 50k dots and spaces',
-        run: () => resolveProvinceCodeFromAddress(`TP. HCM${'. '.repeat(25_000)}`),
+        run: (n: number) =>
+          resolveProvinceCodeFromAddress(`TP. HCM${'. '.repeat(Math.floor((n * 25000) / 50_000))}`),
         assertValue: res => assert.equal(res, 'hcm'),
       },
       {
         label: 'trimTrailingCharSet 50k commas and semicolons',
-        run: () => trimTrailingCharSet(`Token${',;'.repeat(25_000)}`, ',;'),
+        run: (n: number) =>
+          trimTrailingCharSet(`Token${',;'.repeat(Math.floor((n * 25000) / 50_000))}`, ',;'),
         assertValue: res => assert.equal(res, 'Token'),
       },
       {
         label: 'trimTrailingCharSet 50k non-matching prefix before commas/semicolons',
-        run: () => trimTrailingCharSet(`${',;'.repeat(25_000)}!`, ',;'),
+        run: (n: number) =>
+          trimTrailingCharSet(`${',;'.repeat(Math.floor((n * 25000) / 50_000))}!`, ',;'),
         assertValue: res => assert.equal(res, `${',;'.repeat(25_000)}!`),
       },
       {
         label: 'trimTrailingCharSet 50k brackets and parens',
-        run: () => trimTrailingCharSet(`Monitor${'()[]'.repeat(12_500)}`, ',;()[]'),
+        run: (n: number) =>
+          trimTrailingCharSet(
+            `Monitor${'()[]'.repeat(Math.floor((n * 12500) / 50_000))}`,
+            ',;()[]'
+          ),
         assertValue: res => assert.equal(res, 'Monitor'),
       },
       {
         label: 'trimTrailingCharSet 50k dots and colons',
-        run: () => trimTrailingCharSet(`Hanoi${',.:;'.repeat(12_500)}`, ',.:;'),
+        run: (n: number) =>
+          trimTrailingCharSet(`Hanoi${',.:;'.repeat(Math.floor((n * 12500) / 50_000))}`, ',.:;'),
         assertValue: res => assert.equal(res, 'Hanoi'),
       },
       {
         label: 'ProductNormalizer monitor with 50k trailing brackets/commas',
-        run: () =>
+        atCut: true,
+        run: (n: number) =>
           normalizer.normalize(
             makeBaseProduct({
               categorySlug: 'monitors',
               brand: 'Dell',
-              title: `Dell U2724D${',;()[]'.repeat(8_500)}`,
+              title: `Dell U2724D${',;()[]'.repeat(Math.floor((n * 8500) / 50_000))}`,
             })
           ),
       },
       {
         label: 'ProductNormalizer service with 50k trailing commas/semicolons',
-        run: () =>
+        atCut: true,
+        run: (n: number) =>
           normalizer.normalize(
             makeBaseProduct({
               entityType: 'service',
               categorySlug: 'vps-hosting',
               brand: 'HOSTVN',
-              title: `HOSTVN Cloud VPS${',;'.repeat(25_000)}`,
+              title: `HOSTVN Cloud VPS${',;'.repeat(Math.floor((n * 25000) / 50_000))}`,
             })
           ),
       },
     ];
 
     for (const bench of benchmarks) {
-      const start = performance.now();
-      const result = bench.run();
-      const elapsedMs = performance.now() - start;
-      assert.ok(elapsedMs < 25, `${bench.label} took ${elapsedMs.toFixed(2)}ms (limit 25ms)`);
-      bench.assertValue?.(result);
+      bench.assertValue?.(bench.run(50_000));
+      // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+      assertLinearTime(bench.label, count => () => bench.run(count), 50_000, REDOS_LINEAR_OPTIONS);
+      if (bench.atCut) {
+        // normalize() cuts a title at 1000 characters: a second check at the cut (about 1000
+        // characters at n = 1000) keeps a quadratic pass after it visible.
+        assertLinearTime(
+          `${bench.label} at the title cut`,
+          count => () => bench.run(count),
+          1_000,
+          REDOS_LINEAR_OPTIONS
+        );
+      }
     }
   });
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import test from 'node:test';
 import type { AiSpecEnricher } from '../ai-spec-enricher.js';
 import { EntityMatcher } from '../entity-matcher.js';
@@ -241,12 +242,33 @@ test('extractExplicitScreenSizeInches and extractModelCodeTokens ignore non-mode
   );
   assert.equal(keyFallbackConflict?.kind, 'model_code');
 
-  const startedAt = Date.now();
-  extractModelCodeTokens(`Samsung ${'a'.repeat(50_000)}-${'1'.repeat(50_000)}`);
-  extractExplicitScreenSizeInches(`Dell ${' '.repeat(50_000)} inch`);
-  assert.ok(
-    Date.now() - startedAt < 500,
-    'Token extraction must stay linear on adversarial inputs'
+  assertLinearTime(
+    'Token extraction on adversarial inputs',
+    count => {
+      const tokens = `Samsung ${'a'.repeat(count)}-${'1'.repeat(count)}`;
+      const inches = `Dell ${' '.repeat(count)} inch`;
+      return () => {
+        extractModelCodeTokens(tokens);
+        extractExplicitScreenSizeInches(inches);
+      };
+    },
+    50_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // The extractors cut their input at 2000 characters: a second check at the cut keeps a
+  // quadratic pass after it visible.
+  assertLinearTime(
+    'Token extraction at the input cut',
+    count => {
+      const tokens = `Samsung ${'a'.repeat(count / 2)}-${'1'.repeat(count / 2)}`;
+      const inches = `Dell ${' '.repeat(count)} inch`;
+      return () => {
+        extractModelCodeTokens(tokens);
+        extractExplicitScreenSizeInches(inches);
+      };
+    },
+    2_000,
+    REDOS_LINEAR_OPTIONS
   );
 });
 
@@ -382,23 +404,38 @@ test('DOS/Rate#2618: stripGiftSuffix keeps Vietnamese parity and stays linear on
     `a quà${' '.repeat(50_000)}x`,
     `${' tặnga'.repeat(10_000)}`,
   ];
-  for (const input of adversarialInputs) {
-    const t0 = performance.now();
-    const stripped = stripGiftSuffix(input);
-    const stripElapsedMs = performance.now() - t0;
-    assert.ok(stripElapsedMs < 50, `stripGiftSuffix took ${stripElapsedMs.toFixed(2)}ms`);
-    assert.equal(stripped, input.slice(0, 2000));
-
-    const t1 = performance.now();
-    const conflict = detectFuzzyIdentityConflict(
-      { title: 'Smart Tivi Samsung UA55M8XHA', rawTitle: input },
+  const conflictOf = (rawTitle: string) =>
+    detectFuzzyIdentityConflict(
+      { title: 'Smart Tivi Samsung UA55M8XHA', rawTitle },
       { name: 'Smart Tivi Samsung UA55M8XHA' }
     );
-    const conflictElapsedMs = performance.now() - t1;
-    assert.ok(
-      conflictElapsedMs < 50,
-      `detectFuzzyIdentityConflict took ${conflictElapsedMs.toFixed(2)}ms`
-    );
-    assert.equal(conflict, null);
+  for (const input of adversarialInputs) {
+    assert.equal(stripGiftSuffix(input), input.slice(0, 2000));
+    assert.equal(conflictOf(input), null);
+    // DOS/Rate#3510: judged by growth (the input shrinks with count), not a millisecond budget.
+    for (const [label, run] of [
+      ['stripGiftSuffix', stripGiftSuffix],
+      ['detectFuzzyIdentityConflict', conflictOf],
+    ] as const) {
+      assertLinearTime(
+        `${label} on ${input.length} chars`,
+        count => {
+          const shrunk = shrink(input, count, 50_000);
+          return () => run(shrunk);
+        },
+        50_000,
+        REDOS_LINEAR_OPTIONS
+      );
+      // The helpers cut their input at 2000 characters: a second check at the cut.
+      assertLinearTime(
+        `${label} at the input cut`,
+        count => {
+          const cut = input.slice(0, count);
+          return () => run(cut);
+        },
+        2_000,
+        REDOS_LINEAR_OPTIONS
+      );
+    }
   }
 });

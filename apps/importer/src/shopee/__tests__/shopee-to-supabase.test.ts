@@ -6,6 +6,7 @@
  * 4. Smart Delta Price Compression via record_price_observation RPC + client-side 7-day fallback & 23505 race recovery
  * 5. Review batch deduplication, 23505 unique-index race retry pass, is_verified_buyer refresh & AiReviewAnalyzer integration
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS } from './timing.js';
 import assert from 'node:assert/strict';
 import { trimTrailingSlashes } from '../ai-spec-enricher.js';
 import { errorDetail } from '../logger.js';
@@ -861,10 +862,26 @@ async function runTests() {
     assert.deepEqual(titleStorageSizesGb(title), sizes, title);
   }
   // Linear in the title: no backtracking blow-up on a long slash list.
-  const longTitle = `Laptop ASUS Zenbook S 14 UX5406AA SSD 1TB ${'128 / '.repeat(400)}X`;
-  const started = performance.now();
-  titleStorageSizesGb(longTitle);
-  assert.ok(performance.now() - started < 50, 'size scan stays fast');
+  // DOS/Rate#3510: judged by growth (n/16 against n), not a millisecond budget.
+  assertLinearTime(
+    'size scan on a long slash list',
+    count => {
+      const longTitle = `Laptop ASUS Zenbook S 14 UX5406AA SSD 1TB ${'128 / '.repeat(count)}X`;
+      return () => titleStorageSizesGb(longTitle);
+    },
+    4_000,
+    REDOS_LINEAR_OPTIONS
+  );
+  // The scan cuts a title at 500 characters (MAX_TITLE_SCAN): a second check at the cut.
+  assertLinearTime(
+    'size scan on a slash list at the title cut',
+    count => {
+      const longTitle = `Laptop ASUS Zenbook S 14 UX5406AA SSD 1TB ${'128 / '.repeat(count)}X`;
+      return () => titleStorageSizesGb(longTitle);
+    },
+    80,
+    REDOS_LINEAR_OPTIONS
+  );
   const { stub: listStub } = createPipelineStubSupabase({
     hintRow: { id: 'master-hint-256', storage_gb: 256 },
   });

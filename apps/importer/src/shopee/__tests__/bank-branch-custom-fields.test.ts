@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import { describe, it } from 'node:test';
 import { CustomFieldsSchema, ProductSpecificationsSchema } from '@repo/shared-data';
 import { ProductNormalizer, extractBankBranchCustomFields } from '../product-normalizer.js';
@@ -252,7 +253,7 @@ describe('extractBankBranchCustomFields (DOS/Rate#2356)', () => {
     assert.equal(ProductSpecificationsSchema.safeParse(candidate.specifications).success, true);
   });
 
-  it('runs in linear time (<50ms) on adversarial 2,000+ character payloads', () => {
+  it('runs in linear time on adversarial 2,000+ character payloads', () => {
     const adversarialPayloads = [
       ' '.repeat(5000),
       '0'.repeat(5000),
@@ -264,14 +265,34 @@ describe('extractBankBranchCustomFields (DOS/Rate#2356)', () => {
 
     extractBankBranchCustomFields('bank-branches', 'warmup', 'warmup');
 
-    const start = performance.now();
-    for (const payload of adversarialPayloads) {
-      extractBankBranchCustomFields('bank-branches', payload, payload);
-    }
-    const elapsedMs = performance.now() - start;
-    assert.ok(
-      elapsedMs < 50,
-      `Expected linear extractBankBranchCustomFields runtime (<50ms), got ${elapsedMs.toFixed(2)}ms`
+    // DOS/Rate#3510: judged by growth (payloads scale with count), not a millisecond budget.
+    assertLinearTime(
+      'extractBankBranchCustomFields',
+      count => {
+        const payloads = adversarialPayloads.map(payload => shrink(payload, count, 1000));
+        return () => {
+          for (const payload of payloads) {
+            extractBankBranchCustomFields('bank-branches', payload, payload);
+          }
+        };
+      },
+      1000,
+      REDOS_LINEAR_OPTIONS
+    );
+    // The extractor cuts its input at 500 characters, so a payload longer than that is
+    // judged only up to the cut: a second check at the cut itself keeps a quadratic pass after it visible.
+    assertLinearTime(
+      'extractBankBranchCustomFields at the input cut',
+      count => {
+        const payloads = adversarialPayloads.map(payload => payload.slice(0, count));
+        return () => {
+          for (const payload of payloads) {
+            extractBankBranchCustomFields('bank-branches', payload, payload);
+          }
+        };
+      },
+      500,
+      REDOS_LINEAR_OPTIONS
     );
   });
 });

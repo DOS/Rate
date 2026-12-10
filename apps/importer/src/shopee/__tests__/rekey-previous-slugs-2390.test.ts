@@ -2,6 +2,7 @@
  * DOS/Rate#2390: the re-key job renames or merges masters and appends the old slugs to
  * `previous_slugs` on the surviving Item. All database access here is an in-memory stand-in.
  */
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1372,16 +1373,29 @@ test('DOS/Rate#2612: trimOuterDashes and slugStemFromKey match parity and stay l
     '-'.repeat(50_000),
   ];
   for (const input of adversarialInputs) {
-    const startTrim = performance.now();
     const trimmed = trimOuterDashes(input);
-    const trimElapsedMs = performance.now() - startTrim;
-    assert.ok(trimElapsedMs < 50, `trimOuterDashes took ${trimElapsedMs.toFixed(2)}ms`);
-
     const modelKey = `${input}:${input}:unknown`;
-    const startSlug = performance.now();
     const stem = slugStemFromKey(modelKey);
-    const slugElapsedMs = performance.now() - startSlug;
-    assert.ok(slugElapsedMs < 50, `slugStemFromKey took ${slugElapsedMs.toFixed(2)}ms`);
+    // DOS/Rate#3510: judged by growth (the input shrinks with count), not a millisecond budget.
+    assertLinearTime(
+      `trimOuterDashes on ${input.length} chars`,
+      count => {
+        const shrunk = shrink(input, count, 50_000);
+        return () => trimOuterDashes(shrunk);
+      },
+      50_000,
+      REDOS_LINEAR_OPTIONS
+    );
+    assertLinearTime(
+      `slugStemFromKey on ${input.length} chars`,
+      count => {
+        const shrunk = shrink(input, count, 50_000);
+        const key = `${shrunk}:${shrunk}:unknown`;
+        return () => slugStemFromKey(key);
+      },
+      50_000,
+      REDOS_LINEAR_OPTIONS
+    );
 
     if (input === '-'.repeat(50_000)) {
       assert.equal(trimmed, '');

@@ -123,3 +123,14 @@ export const REDOS_LINEAR_OPTIONS: LinearTimeOptions = {
   minSmallMs: 1,
   maxRatio: 80,
 };
+
+/**
+ * The first `count / n` of `text` (never below 1 character): one adversarial payload on each side
+ * of the ratio, for a test whose payloads are fixed strings of a repeated unit. A prefix keeps the
+ * repeated unit that makes a backtracking pattern slow (it can drop a closing character such as
+ * the trailing `!`, which only makes the small run cheaper). A function that cuts its input at a
+ * fixed length (a title cap) needs `text.slice(0, count)` with `n` at the cap instead, so the large
+ * run sits at the cut and a quadratic pass after it stays visible.
+ */
+export const shrink = (text: string, count: number, n: number): string =>
+  text.slice(0, Math.max(1, Math.floor((text.length * count) / n)));

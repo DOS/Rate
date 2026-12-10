@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
+import { assertLinearTime, REDOS_LINEAR_OPTIONS, shrink } from './timing.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -140,7 +140,7 @@ describe('DOS/Rate#2652: linear-time dash trimming in product-normalizer', () =>
     assert.equal(service.slug, 'hostvn-cloud-vps-plan-a');
   });
 
-  it('stays linear (< 25ms) on 50k repeated-dash adversarial inputs', () => {
+  it('stays linear on 50k repeated-dash adversarial inputs', () => {
     // Warm up JIT once before measuring tight thresholds.
     trimOuterDashes('---warmup---');
     trimTrailingDashes('warmup---');
@@ -153,26 +153,25 @@ describe('DOS/Rate#2652: linear-time dash trimming in product-normalizer', () =>
     ];
 
     for (const input of adversarialInputs) {
-      const outerStart = performance.now();
       const outerResult = trimOuterDashes(input);
-      const outerElapsedMs = performance.now() - outerStart;
-      assert.ok(
-        outerElapsedMs < 25,
-        `trimOuterDashes took ${outerElapsedMs.toFixed(2)}ms (limit 25ms)`
-      );
-
-      const trailingStart = performance.now();
       const trailingResult = trimTrailingDashes(input);
-      const trailingElapsedMs = performance.now() - trailingStart;
-      assert.ok(
-        trailingElapsedMs < 25,
-        `trimTrailingDashes took ${trailingElapsedMs.toFixed(2)}ms (limit 25ms)`
-      );
-
-      const slugStart = performance.now();
       const slugResult = slugify(input);
-      const slugElapsedMs = performance.now() - slugStart;
-      assert.ok(slugElapsedMs < 25, `slugify took ${slugElapsedMs.toFixed(2)}ms (limit 25ms)`);
+      // DOS/Rate#3510: judged by growth (the input shrinks with count), not a millisecond budget.
+      for (const [label, run] of [
+        ['trimOuterDashes', trimOuterDashes],
+        ['trimTrailingDashes', trimTrailingDashes],
+        ['slugify', slugify],
+      ] as const) {
+        assertLinearTime(
+          `${label} on ${input.length} chars`,
+          count => {
+            const shrunk = shrink(input, count, 50_000);
+            return () => run(shrunk);
+          },
+          50_000,
+          REDOS_LINEAR_OPTIONS
+        );
+      }
 
       if (input === '-'.repeat(50_000)) {
         assert.equal(outerResult, '');
