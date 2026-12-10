@@ -14,6 +14,7 @@ import {
   type CustomFields,
   type ProductOrigin,
 } from '@repo/shared-data/rules';
+import { SELLER_CLAIM_RE } from './display-name-cleanup.js';
 import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
 import {
@@ -9496,6 +9497,8 @@ export class ProductNormalizer {
       )
         .replace(/\[[^[\]]*\]/g, ' ')
         .replace(/\(\s*(?:tặng|kèm|quà|km|khuyến\s*mãi|free)[^()]*\)/giu, ' ')
+        // "Hàng chính hãng" is the seller's claim, not the product (DOS/Rate#3527).
+        .replace(SELLER_CLAIM_RE, ' ')
         .replace(/\(([^()]*)\)/g, (_, inner: string) =>
           /\d+(?:[.,]\d+)?\s*(?:ml|l|g|kg|mg|mcg|iu|viên|gói|miếng|chai|tuýp|hộp|lon|túi|ống|lốc|thùng|vỉ)(?![\p{L}\d])|\bcombo\s*\d+\b/iu.test(
             inner
