@@ -955,12 +955,8 @@ export async function getMasterProducts(
     );
     if (!rpcErr && safeIsArray(rpcRows)) {
       const categorySlugById = await categorySlugMapRead;
-      return guardRpcRowsByShownRating(
-        denseArrayValues<MasterProduct>(rpcRows).map((r) =>
-          normalizeMasterProductRow(r, categoryHint, categorySlugById)
-        ),
-        minRating,
-        sort
+      return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
+        normalizeMasterProductRow(r, categoryHint, categorySlugById)
       );
     }
     // The fallback reads every matching row in this process: say why, so a
@@ -3975,37 +3971,6 @@ export async function getCategorySlugMap(): Promise<ReadonlyMap<
     categorySlugMapInFlight = null;
   });
   return categorySlugMapInFlight;
-}
-
-/**
- * Stopgap for DOS/Rate#3525 until the deployed `search_master_products` reads the
- * review counts: its minimum-rating filter and "highest rated" order still treat
- * a marketplace average with no authentic review as a rating, which no page
- * shows (#3518). The page it returned is filtered and ordered again on the
- * rating the pages show. Rows of other pages cannot move, so a page may come
- * back shorter; once the function is fixed this changes nothing.
- */
-export function guardRpcRowsByShownRating(
-  rows: MasterProduct[],
-  minRating: number | undefined,
-  sort: string | undefined
-): MasterProduct[] {
-  let out = rows;
-  if (minRating !== undefined) {
-    out = out.filter(
-      (item) =>
-        displayedScore5(resolveCompareEffectiveUserRating(item)) >= minRating
-    );
-  }
-  if (sort === 'rating_desc') {
-    // Array#sort is stable: equal ratings keep the order the RPC gave them.
-    out = [...out].sort(
-      (a, b) =>
-        resolveCompareEffectiveUserRating(b) -
-        resolveCompareEffectiveUserRating(a)
-    );
-  }
-  return out;
 }
 
 export function normalizeMasterProductRow(

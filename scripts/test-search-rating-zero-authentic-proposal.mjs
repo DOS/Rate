@@ -53,6 +53,9 @@ const PRODUCTS = {
   f: [null, '3.00', '5.00', 3, 0], // the weighted user rating wins: 3.0
   g: [null, null, '4.80', 9, 9], // 4.8
   h: [null, null, '4.90', 4, null], // authentic count missing (masters only): keeps the old result
+  i: [null, null, '4.95', 0, null], // no review and no authentic count (masters only): unrated
+  j: [null, null, '4.95', 0, 5], // total_reviews 0 whatever the authentic count says: unrated
+  k: [null, null, '4.95', null, 5], // total_reviews missing (masters only): unrated
 };
 const id = (name) =>
   `a0000000-0000-4000-8000-0000000000${name.charCodeAt(0).toString(16)}`;
@@ -96,7 +99,7 @@ try {
     );
 
   const row = ([score, weighted, average, total, authentic]) =>
-    `${score ?? 'NULL'}, ${weighted ?? 'NULL'}, ${average}, ${total}, ${authentic ?? 'NULL'}`;
+    `${score ?? 'NULL'}, ${weighted ?? 'NULL'}, ${average}, ${total ?? 'NULL'}, ${authentic ?? 'NULL'}`;
   sql(`
     INSERT INTO rate.categories (id, name, slug) VALUES ('${PHONES}', 'Điện thoại', 'smartphones');
     INSERT INTO rate.master_products (id, brand, model, model_key, name, slug, category_id, status,
@@ -117,7 +120,7 @@ try {
   ] of Object.entries(PRODUCTS)) {
     sql(`UPDATE rate.items SET status = 'published', rating_score = ${score ?? 'NULL'},
            user_rating_weighted = ${weighted ?? 'NULL'}, average_rating = ${average},
-           total_reviews = ${total}, authentic_review_count = ${authentic ?? 0},
+           total_reviews = ${total ?? 0}, authentic_review_count = ${authentic ?? 0},
            metadata = jsonb_build_object('probe', '${id(name)}')
          WHERE item_key = 'acme:p${name}'`);
   }
@@ -151,14 +154,18 @@ try {
 
   const checkProposal = (when) => {
     // Masters: 4.9 (h, authentic missing), 4.8 g, 4.5 b, 4.2 e, 4.0 d, 3.0 f; a and c are unrated
-    // and sort last (ties: created_at then id).
-    assert.equal(listedMasters(rowsOf()), 'hgbedfac', `master order ${when}`);
+    // and sort last with i, j and k (ties: created_at then id).
+    assert.equal(
+      listedMasters(rowsOf()),
+      'hgbedfacijk',
+      `master order ${when}`
+    );
     assert.equal(
       listedMasters(rowsOf(), 'authenticated'),
-      'hgbedfac',
+      'hgbedfacijk',
       `authenticated ${when}`
     );
-    assert.equal(listedMasters(rowsOf(), 'service_role'), 'hgbedfac');
+    assert.equal(listedMasters(rowsOf(), 'service_role'), 'hgbedfacijk');
     assert.equal(
       listedMasters(rowsOf(', p_min_rating => 4')),
       'hgbed',
@@ -178,7 +185,7 @@ try {
     );
     assert.equal(
       [...itemOrder.slice(5)].sort().join(''),
-      'ach',
+      'achijk',
       `item unrated rows last ${when}`
     );
     assert.equal(
@@ -190,6 +197,22 @@ try {
       listedItems(rowsOf(', p_min_rating => 4.9')),
       '',
       `item minimum 4.9 ${when}`
+    );
+    // The item search branch has its own copy of the rating.
+    assert.equal(
+      listedItems(`p_search => 'Acme', p_min_rating => 4.9`),
+      '',
+      `item search minimum 4.9 ${when}`
+    );
+    assert.equal(
+      listedItems(`p_search => 'Acme', ${rowsOf(', p_min_rating => 4')}`),
+      'gbed',
+      `item search minimum 4 ${when}`
+    );
+    assert.equal(
+      listedItems(`p_search => 'Acme', ${rowsOf()}`).slice(0, 5),
+      'gbedf',
+      `item search order ${when}`
     );
     assert.equal(
       listedMasters(`p_search => 'Acme Pa'`),
