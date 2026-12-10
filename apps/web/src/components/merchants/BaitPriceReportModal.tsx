@@ -7,6 +7,14 @@ import {
   BAIT_REPORT_REASONS,
   type BaitReportReason,
 } from '@/lib/merchant-bait-signals';
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -50,7 +58,6 @@ export function BaitPriceReportDialog({
 }: BaitPriceReportDialogProps) {
   const t = useTranslations('baitReport');
   const dialogId = useId();
-  const titleId = `${dialogId}-title`;
   const [reason, setReason] = useState<BaitReportReason>(
     'messaged_out_of_stock'
   );
@@ -66,13 +73,6 @@ export function BaitPriceReportDialog({
 
   useEffect(() => {
     closeButtonRef.current?.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
 
     let cancelled = false;
     const query = productId
@@ -123,9 +123,8 @@ export function BaitPriceReportDialog({
 
     return () => {
       cancelled = true;
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [merchantId, productId, onClose]);
+  }, [merchantId, productId]);
 
   const handleSubmit = useCallback(
     async (action: 'report' | 'retract') => {
@@ -252,45 +251,34 @@ export function BaitPriceReportDialog({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
       data-testid="bait-report-modal"
-      className="fixed inset-0 z-[80] flex items-center justify-center p-[16px]"
+      className="w-[min(460px,calc(100vw-2rem))]"
     >
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={t('baitReportClose')}
-        onClick={onClose}
-        className="fixed inset-0 cursor-default border-0 bg-black/70 p-0"
-      />
-      <div className="relative z-[1] w-full max-w-[460px] rounded-[12px] border-[1px] border-solid border-border-default bg-bg-surface p-[20px] text-fg-primary shadow-2xl">
-        <div className="mb-[12px] flex items-start justify-between gap-[12px]">
-          <div>
-            <h3
-              id={titleId}
-              className="m-[0px]! text-[16px]! font-bold text-fg-primary!"
-            >
-              {t('baitReportModalTitle')}
-            </h3>
-            <p className="mt-[4px]! mb-[0px]! text-[13px]! text-fg-secondary!">
-              {merchantName}
-              {productTitle ? ` - ${productTitle}` : ''}
-            </p>
-          </div>
-          <button
-            ref={closeButtonRef}
-            type="button"
-            aria-label={t('baitReportClose')}
-            onClick={onClose}
-            className="cursor-pointer rounded-[6px] border-[1px] border-solid border-border-default bg-transparent px-[8px] py-[4px] text-[12px] text-fg-secondary hover:text-fg-primary"
-          >
-            ✕
-          </button>
+      <DialogHeader className="flex-row items-start justify-between gap-[12px]">
+        <div>
+          <DialogTitle className="text-[16px]">
+            {t('baitReportModalTitle')}
+          </DialogTitle>
+          <DialogDescription className="mt-[4px] text-[13px]">
+            {merchantName}
+            {productTitle ? ` - ${productTitle}` : ''}
+          </DialogDescription>
         </div>
+        <DialogClose
+          ref={closeButtonRef}
+          aria-label={t('baitReportClose')}
+          className="h-auto w-auto rounded-[6px] border-[1px] border-solid border-border-default px-[8px] py-[4px] text-[12px]"
+        >
+          ✕
+        </DialogClose>
+      </DialogHeader>
 
+      <div className="overflow-y-auto px-[20px] py-[16px]">
         {existing?.status === 'active' && (
           <div className="mb-[12px] rounded-[8px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[10px] py-[8px] text-[12px] text-fg-primary">
             {t('baitReportAlreadyActive')}
@@ -365,7 +353,7 @@ export function BaitPriceReportDialog({
           />
         </div>
 
-        <p className="mb-[12px]! text-[11px]! leading-[1.45]! text-fg-muted!">
+        <p className="m-[0px]! text-[11px]! leading-[1.45]! text-fg-muted!">
           {t('baitReportAntiAbuseHint')}
         </p>
 
@@ -375,8 +363,8 @@ export function BaitPriceReportDialog({
             data-testid="bait-report-feedback"
             className={
               feedback.kind === 'success'
-                ? 'mb-[12px] rounded-[8px] border-[1px] border-solid border-status-ok-fg/40 bg-status-ok-bg px-[10px] py-[8px] text-[12px] text-fg-primary'
-                : 'mb-[12px] rounded-[8px] border-[1px] border-solid border-status-danger-fg/40 bg-status-danger-bg px-[10px] py-[8px] text-[12px] text-fg-primary'
+                ? 'mt-[12px] rounded-[8px] border-[1px] border-solid border-status-ok-fg/40 bg-status-ok-bg px-[10px] py-[8px] text-[12px] text-fg-primary'
+                : 'mt-[12px] rounded-[8px] border-[1px] border-solid border-status-danger-fg/40 bg-status-danger-bg px-[10px] py-[8px] text-[12px] text-fg-primary'
             }
           >
             <span>{feedback.message}</span>
@@ -396,38 +384,38 @@ export function BaitPriceReportDialog({
             )}
           </div>
         )}
+      </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-[8px]">
-          {existing?.status === 'active' && (
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => void handleSubmit('retract')}
-              className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
-            >
-              {t('baitReportRetractButton')}
-            </button>
-          )}
+      <DialogFooter>
+        {existing?.status === 'active' && (
           <button
             type="button"
             disabled={submitting}
-            onClick={onClose}
+            onClick={() => void handleSubmit('retract')}
             className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
           >
-            {t('baitReportClose')}
+            {t('baitReportRetractButton')}
           </button>
-          <button
-            type="button"
-            disabled={submitting || existing?.status === 'dismissed'}
-            data-testid="bait-report-submit-btn"
-            onClick={() => void handleSubmit('report')}
-            className="cursor-pointer rounded-[8px] border-0 bg-accent-primary px-[14px] py-[8px] text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
-          >
-            {submitting ? t('baitReportSubmitting') : t('baitReportSubmit')}
-          </button>
-        </div>
-      </div>
-    </div>
+        )}
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={onClose}
+          className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
+        >
+          {t('baitReportClose')}
+        </button>
+        <button
+          type="button"
+          disabled={submitting || existing?.status === 'dismissed'}
+          data-testid="bait-report-submit-btn"
+          onClick={() => void handleSubmit('report')}
+          className="cursor-pointer rounded-[8px] border-0 bg-accent-primary px-[14px] py-[8px] text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+        >
+          {submitting ? t('baitReportSubmitting') : t('baitReportSubmit')}
+        </button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 
