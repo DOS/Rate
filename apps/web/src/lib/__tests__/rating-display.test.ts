@@ -7,6 +7,7 @@ import {
   formatRatingValue,
   formatScoreFixed,
   ratingFillPercent,
+  ratingStarTier,
   ratingTone,
   roundScore,
 } from '../rating-display';
@@ -24,6 +25,45 @@ assert.equal(ratingTone(2.9), 'poor');
 assert.equal(ratingTone(1), 'poor');
 assert.equal(ratingTone(3.996, 2), 'good');
 assert.equal(ratingTone(3.994, 2), 'fair');
+
+// 5-tier Trustpilot star colour scale judged on the printed value (DOS/Rate#3501).
+assert.equal(ratingStarTier(5.0), 't5');
+assert.equal(ratingStarTier(4.3), 't5');
+assert.equal(ratingStarTier(4.2), 't4');
+assert.equal(ratingStarTier(3.8), 't4');
+assert.equal(ratingStarTier(3.7), 't3');
+assert.equal(ratingStarTier(2.8), 't3');
+assert.equal(ratingStarTier(2.7), 't2');
+assert.equal(ratingStarTier(1.8), 't2');
+assert.equal(ratingStarTier(1.7), 't1');
+assert.equal(ratingStarTier(1.0), 't1');
+assert.equal(ratingStarTier(0), 't1');
+// Rounding boundaries at 1 decimal.
+assert.equal(ratingStarTier(4.26), 't5', '4.26 prints as 4.3 -> t5');
+assert.equal(ratingStarTier(4.25), 't5', '4.25 prints as 4.3 -> t5');
+assert.equal(ratingStarTier(4.24), 't4', '4.24 prints as 4.2 -> t4');
+assert.equal(ratingStarTier(3.76), 't4', '3.76 prints as 3.8 -> t4');
+assert.equal(ratingStarTier(3.75), 't4', '3.75 prints as 3.8 -> t4');
+assert.equal(ratingStarTier(3.74), 't3', '3.74 prints as 3.7 -> t3');
+assert.equal(ratingStarTier(2.76), 't3', '2.76 prints as 2.8 -> t3');
+assert.equal(ratingStarTier(2.75), 't3', '2.75 prints as 2.8 -> t3');
+assert.equal(ratingStarTier(2.74), 't2', '2.74 prints as 2.7 -> t2');
+assert.equal(ratingStarTier(1.76), 't2', '1.76 prints as 1.8 -> t2');
+assert.equal(ratingStarTier(1.75), 't2', '1.75 prints as 1.8 -> t2');
+assert.equal(ratingStarTier(1.74), 't1', '1.74 prints as 1.7 -> t1');
+// 2-digit precision boundaries.
+assert.equal(ratingStarTier(4.296, 2), 't5');
+assert.equal(ratingStarTier(4.294, 2), 't4');
+assert.equal(ratingStarTier(3.796, 2), 't4');
+assert.equal(ratingStarTier(3.794, 2), 't3');
+assert.equal(ratingStarTier(2.796, 2), 't3');
+assert.equal(ratingStarTier(2.794, 2), 't2');
+assert.equal(ratingStarTier(1.796, 2), 't2');
+assert.equal(ratingStarTier(1.794, 2), 't1');
+// Non-finite and non-positive guards.
+for (const v of [Number.NaN, -0, Infinity, -Infinity, -2]) {
+  assert.equal(ratingStarTier(v), 't1', `ratingStarTier(${String(v)})`);
+}
 
 // The fill follows the printed value.
 assert.equal(ratingFillPercent(5), 100);

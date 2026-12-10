@@ -3460,6 +3460,65 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/reviewers/{slug}/claim': {
+        post: {
+          operationId: 'initiateExpertProfileClaim',
+          summary:
+            'Submit a verification claim for an unclaimed external expert profile',
+          description:
+            'Initiates an ownership claim for an unclaimed external expert profile (`rate.reviewer_profiles` / `rate.expert_sources`) via official domain email (`email_domain`) or DNS TXT record (`dns_txt`). Requires a signed-in Rate account; responses are never cached (`Cache-Control: private, no-store`).',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description:
+                'Public reviewer/expert profile slug (lowercase alphanumeric and hyphens, max 80 chars).',
+              schema: {
+                type: 'string',
+                maxLength: 80,
+              },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['method'],
+                  properties: {
+                    method: {
+                      type: 'string',
+                      enum: ['email_domain', 'dns_txt'],
+                    },
+                    contactEmail: { type: 'string', format: 'email' },
+                    domain: { type: 'string' },
+                    note: { type: 'string', maxLength: 300 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Claim request recorded in `pending` state with verification target details.',
+            },
+            '400': errorResponse(
+              'Invalid slug, verification method, email/domain format, or domain mismatch.'
+            ),
+            '401': errorResponse('Missing or invalid bearer token or session.'),
+            '404': errorResponse('Expert profile not found.'),
+            '409': errorResponse('Expert profile has already been claimed.'),
+            '503': errorResponse(
+              'Expert claim service schema is not yet live.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/reviews/my-ids': {
         post: {
           operationId: 'getMyReviewIds',
@@ -3629,6 +3688,160 @@ function buildBaseRateOpenApiSpec(
             '400': errorResponse('`ids` is not a list of up to 100 uuids.'),
             '401': errorResponse('Missing or invalid bearer token.'),
             '503': errorResponse('Review values are not available here.'),
+          },
+        },
+      },
+      '/api/v1/rate/rewards/summary': {
+        get: {
+          operationId: 'getRewardsSummary',
+          summary:
+            'Get /rewards gamification hub summary (open weekly pool, active quests, and optional authenticated account/ledger)',
+          description:
+            'Returns the active weekly fixed-cap RATE pool, public quest catalog, rank perks table, and RATE spend utilities. When called with a valid session cookie or Bearer token, also includes the caller account HUD, quest progress, and recent 25 immutable RATE ledger entries. Fails open to the public catalog if reward tables are not yet provisioned and always responds with `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description:
+                'Rewards hub summary payload (public catalog or personalized when authenticated).',
+              content: jsonBody({
+                type: 'object',
+                required: [
+                  'ok',
+                  'liveSchema',
+                  'authenticated',
+                  'account',
+                  'epoch',
+                  'quests',
+                  'ledger',
+                  'rankPerks',
+                  'spendUtilities',
+                ],
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  liveSchema: { type: 'boolean' },
+                  authenticated: { type: 'boolean' },
+                  account: {
+                    type: ['object', 'null'],
+                    properties: {
+                      rankTier: {
+                        type: 'string',
+                        enum: [
+                          'bronze',
+                          'silver',
+                          'gold',
+                          'platinum',
+                          'diamond',
+                        ],
+                      },
+                      level: { type: 'integer' },
+                      trustXp: { type: 'integer' },
+                      nextLevelXp: { type: 'integer' },
+                      energyCurrent: { type: 'integer' },
+                      energyMax: { type: 'integer' },
+                      energyResetsAtUtc: { type: 'string' },
+                      rateAvailable: { type: 'number' },
+                      rateLocked: { type: 'number' },
+                      rateTotal: { type: 'number' },
+                    },
+                  },
+                  epoch: {
+                    type: 'object',
+                    properties: {
+                      epochNumber: { type: 'integer' },
+                      poolRate: { type: 'number' },
+                      status: {
+                        type: 'string',
+                        enum: ['open', 'settling', 'settled'],
+                      },
+                      startsAt: { type: ['string', 'null'] },
+                      endsAt: { type: ['string', 'null'] },
+                      fixedCap: { type: 'boolean' },
+                    },
+                  },
+                  quests: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        code: { type: 'string' },
+                        frequency: {
+                          type: 'string',
+                          enum: ['daily', 'weekly', 'extension', 'milestone'],
+                        },
+                        title: { type: 'string' },
+                        progress: { type: 'integer' },
+                        target: { type: 'integer' },
+                        xpReward: { type: 'integer' },
+                        rateReward: { type: 'number' },
+                        status: {
+                          type: 'string',
+                          enum: ['active', 'completed', 'claimed'],
+                        },
+                      },
+                    },
+                  },
+                  ledger: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        createdAt: { type: 'string' },
+                        description: { type: 'string' },
+                        entryType: {
+                          type: 'string',
+                          enum: [
+                            'super_upvote',
+                            'weekly_pool',
+                            'bounty',
+                            'spam_bounty',
+                            'quest',
+                            'spend',
+                            'other',
+                          ],
+                        },
+                        deltaRate: { type: 'number' },
+                        balanceAfter: { type: ['number', 'null'] },
+                      },
+                    },
+                  },
+                  rankPerks: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        tier: {
+                          type: 'string',
+                          enum: [
+                            'bronze',
+                            'silver',
+                            'gold',
+                            'platinum',
+                            'diamond',
+                          ],
+                        },
+                        minLevel: { type: 'integer' },
+                        minXp: { type: 'integer' },
+                        dailyEnergy: { type: 'integer' },
+                        standardWeight: { type: 'number' },
+                        verifiedWeight: { type: 'number' },
+                      },
+                    },
+                  },
+                  spendUtilities: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        id: { type: 'string' },
+                        costRate: { type: 'number' },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
           },
         },
       },
@@ -3885,6 +4098,224 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '500': errorResponse('Failed to load Cross-Platform Deal Radar.'),
+          },
+        },
+      },
+      '/api/v1/rate/requests': {
+        get: {
+          operationId: 'listReviewRequests',
+          summary: 'List community review requests',
+          description:
+            'Returns public community review requests enriched with public reviewer profile metadata (`slug`, `display_name`, `rank_tier`, `level`, `identity_level`). Fails open cleanly when migration tables are not yet deployed.',
+          tags: ['Community Reviews & Voting'],
+          parameters: [
+            {
+              name: 'sort',
+              in: 'query',
+              description: 'Sort order for review requests.',
+              schema: {
+                type: 'string',
+                enum: ['hot', 'bounty', 'newest', 'answered'],
+                default: 'hot',
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              description: 'Maximum number of requests to return (1-50).',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 50,
+                default: 24,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'List of community review requests.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      sort: {
+                        type: 'string',
+                        enum: ['hot', 'bounty', 'newest', 'answered'],
+                      },
+                      schema_ready: { type: 'boolean' },
+                      total_open_count: { type: 'integer', minimum: 0 },
+                      requests: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            id: { type: 'string', format: 'uuid' },
+                            requester_profile_id: {
+                              type: ['string', 'null'],
+                              format: 'uuid',
+                            },
+                            item_id: {
+                              type: ['string', 'null'],
+                              format: 'uuid',
+                            },
+                            requested_title: { type: 'string' },
+                            source_url: { type: ['string', 'null'] },
+                            source_hostname: { type: ['string', 'null'] },
+                            category_slug: { type: ['string', 'null'] },
+                            question_note: { type: ['string', 'null'] },
+                            bounty_rate: { type: 'integer', minimum: 0 },
+                            watcher_count: { type: 'integer', minimum: 0 },
+                            status: {
+                              type: 'string',
+                              enum: ['open', 'fulfilled', 'closed'],
+                            },
+                            fulfilled_review_id: {
+                              type: ['string', 'null'],
+                              format: 'uuid',
+                            },
+                            created_at: {
+                              type: 'string',
+                              format: 'date-time',
+                            },
+                          },
+                        },
+                      },
+                      top_respondents: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            id: { type: 'string', format: 'uuid' },
+                            slug: { type: 'string' },
+                            display_name: { type: 'string' },
+                            rank_tier: { type: 'string' },
+                            level: { type: 'integer', minimum: 1 },
+                            identity_level: { type: 'string' },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        post: {
+          operationId: 'createReviewRequest',
+          summary: 'Submit a new community review request',
+          description:
+            'Authenticated endpoint to submit a review request for an external http(s) URL or an existing item, with optional question note and RATE bounty.',
+          tags: ['Community Reviews & Voting'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    requested_title: { type: 'string', maxLength: 200 },
+                    source_url: { type: 'string', format: 'uri' },
+                    item_id: { type: 'string', format: 'uuid' },
+                    category_slug: { type: 'string', maxLength: 64 },
+                    question_note: { type: 'string', maxLength: 1000 },
+                    bounty_rate: {
+                      type: 'integer',
+                      minimum: 0,
+                      maximum: 1000,
+                      default: 0,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'Created review request.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      request: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          requested_title: { type: 'string' },
+                          source_url: { type: ['string', 'null'] },
+                          source_hostname: { type: ['string', 'null'] },
+                          category_slug: { type: ['string', 'null'] },
+                          question_note: { type: ['string', 'null'] },
+                          bounty_rate: { type: 'integer', minimum: 0 },
+                          watcher_count: { type: 'integer', minimum: 0 },
+                          status: {
+                            type: 'string',
+                            enum: ['open', 'fulfilled', 'closed'],
+                          },
+                          created_at: { type: 'string', format: 'date-time' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid review request payload.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Reviewer profile required.'),
+            '413': errorResponse('Request payload too large.'),
+            '503': errorResponse(
+              'Review requests temporarily unavailable during rollout.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/requests/{id}/watch': {
+        post: {
+          operationId: 'toggleReviewRequestWatch',
+          summary: 'Toggle +1 watch on a review request',
+          description:
+            'Authenticated endpoint to toggle the caller watch status on a specific review request UUID.',
+          tags: ['Community Reviews & Voting'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Review request UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Updated watch state.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      request_id: { type: 'string', format: 'uuid' },
+                      watching: { type: 'boolean' },
+                      watcher_count: {
+                        type: ['integer', 'null'],
+                        minimum: 0,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid review request ID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Reviewer profile required.'),
+            '503': errorResponse(
+              'Review request watching temporarily unavailable during rollout.'
+            ),
           },
         },
       },
@@ -5300,8 +5731,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
     });
     setOwnProperty(list, 'parameters', params);
     const ok = ownRecordProp(list.responses, '200') as
-      | OpenApiResponse
-      | undefined;
+      OpenApiResponse | undefined;
     if (ok) {
       setOwnProperty(
         ok,
@@ -5313,8 +5743,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const detailPath = ownRecordProp(spec.paths, '/api/v1/rate/products/{slug}');
   const detail = ownRecordProp(detailPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   if (detail) {
     const existingDetailParams = ownRecordProp(detail, 'parameters');
     const detailParams = Array.isArray(existingDetailParams)
@@ -5377,8 +5806,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const reviewsPath = ownRecordProp(spec.paths, '/api/v1/rate/reviews');
   const reviews = ownRecordProp(reviewsPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   if (reviews) {
     const existingReviewsParams = ownRecordProp(reviews, 'parameters');
     const params = Array.isArray(existingReviewsParams)
@@ -5406,8 +5834,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
 
   const lookupPath = ownRecordProp(spec.paths, '/api/v1/rate/extension/lookup');
   const lookup = ownRecordProp(lookupPath, 'get') as
-    | OpenApiOperation
-    | undefined;
+    OpenApiOperation | undefined;
   // The lookup fields sit under `data`, as the route answers them.
   const lookupDataSchema = ownRecordProp(
     propertiesOf(responseSchema(lookup)),

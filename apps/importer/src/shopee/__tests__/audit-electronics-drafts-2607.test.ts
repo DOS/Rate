@@ -117,61 +117,53 @@ test('a seed with no image is seed_has_no_images, and an empty draft needs its o
   ]);
 });
 
-test('listings: none, one chain, a cheap one and an out-of-stock one', () => {
+test('listings: only none blocks; one chain, a cheap one and an out-of-stock one publish (DOS/Rate#3487)', () => {
   assert.deepEqual(explain(draft('acme:alpha:128gb', { listings: [] })).reasons, ['no_listings']);
-  assert.deepEqual(explain(draft('acme:alpha:128gb', { listings: [listing('fptshop')] })).reasons, [
-    'insufficient_chains',
-  ]);
-  // two listings from one chain are one chain
+  assert.deepEqual(
+    explain(draft('acme:alpha:128gb', { listings: [listing('fptshop')] })).reasons,
+    []
+  );
+  // a listing that is not a crawl in VND is no evidence
+  assert.deepEqual(
+    explain(draft('acme:alpha:128gb', { listings: [{ ...listing('fptshop'), currency: 'USD' }] }))
+      .reasons,
+    ['no_crawled_listing']
+  );
+  // two listings from one chain, a price below any floor, an out-of-stock listing: all publish
   assert.deepEqual(
     explain(
       draft('acme:alpha:128gb', { listings: [listing('fptshop'), listing('fptshop', 11_000_000)] })
     ).reasons,
-    ['insufficient_chains']
+    []
   );
-  // below the 1,200,000 VND device floor
   assert.deepEqual(
     explain(
       draft('acme:alpha:128gb', {
         listings: [listing('fptshop'), listing('hoanghamobile', 500_000)],
       })
     ).reasons,
-    ['insufficient_chains']
+    []
   );
   assert.deepEqual(
     explain(
       draft('acme:alpha:128gb', {
-        listings: [
-          listing('fptshop'),
-          { ...listing('hoanghamobile'), availability: 'out_of_stock' },
-        ],
+        listings: [{ ...listing('fptshop'), availability: 'out_of_stock' }],
       })
     ).reasons,
-    ['insufficient_chains']
+    []
   );
 });
 
-test('the earbud floor is lower than the device floor', () => {
+test('the price floor no longer matters: a cheap earbud and a cheap phone both publish', () => {
   const seeds: AuditSeeds = { sourced: [seed('acme:buds:unknown')], flagship: [] };
-  const row = explain(
-    draft('acme:buds:unknown', {
-      category_slug: 'earbuds',
-      listings: [listing('fptshop', 500_000), listing('hoanghamobile', 600_000)],
-    }),
+  const cheap = [listing('fptshop', 500_000), listing('hoanghamobile', 600_000)];
+  const earbuds = explain(
+    draft('acme:buds:unknown', { category_slug: 'earbuds', listings: cheap }),
     seeds
   );
-  assert.equal(row.chains, 2);
-  assert.ok(!row.reasons.includes('insufficient_chains'));
-  // the same prices on a phone are below the device floor
-  assert.equal(
-    explain(
-      draft('acme:buds:unknown', {
-        listings: [listing('fptshop', 500_000), listing('hoanghamobile', 600_000)],
-      }),
-      seeds
-    ).chains,
-    0
-  );
+  assert.equal(earbuds.chains, 2);
+  assert.ok(!earbuds.reasons.includes('no_crawled_listing'));
+  assert.equal(explain(draft('acme:buds:unknown', { listings: cheap }), seeds).chains, 2);
 });
 
 test('the verdict uses the publish job rules: slug, category, images, thumbnail, specs', () => {

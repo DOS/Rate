@@ -69,8 +69,44 @@ test('aluminium, titanium and GPS titles keep their keys', () => {
     ],
     ['Apple Watch Series 12 42mm Cellular', 'apple:watch-series-12-42mm-cellular:unknown'],
     ['Apple Watch Series 12 GPS 42mm viền nhôm', 'apple:watch-series-12-42mm:unknown'],
-    // GPS + Cellular offers both radios: the base watch, even beside a ceramic word (#1422).
-    ['Apple Watch Series 12 GPS + Cellular 42mm Ceramic', 'apple:watch-series-12-42mm:unknown'],
+    // GPS + Cellular offers both radios: the base watch (#1422), unless a case word names a case
+    // that only comes with cellular: the material wins over the GPS word (DOS/Rate#3490).
+    [
+      'Apple Watch Series 12 GPS + Cellular 42mm Ceramic',
+      'apple:watch-series-12-42mm-cellular-ceramic:unknown',
+    ],
+    // The live Topzone title that sat on the aluminium 46mm master at 26.19M.
+    [
+      'Apple Watch Series 12 GPS + Cellular 46mm viền Ceramic dây silicone',
+      'apple:watch-series-12-46mm-cellular-ceramic:unknown',
+    ],
+    [
+      'Apple Watch Series 12 GPS + Cellular 46mm viền Titan dây Milan',
+      'apple:watch-series-12-46mm-cellular-titanium:unknown',
+    ],
+    // A titanium BAND on an aluminium GPS watch, or a bare "Titan" beside GPS, is not a case.
+    [
+      'Apple Watch Series 12 Viền Nhôm GPS 46mm Dây quấn Milan Titan M/L',
+      'apple:watch-series-12-46mm:unknown',
+    ],
+    [
+      'Apple Watch Series 12 GPS + Cellular 46mm dây Milan Titan',
+      'apple:watch-series-12-46mm:unknown',
+    ],
+    [
+      'Apple Watch Series 12 GPS + Cellular 46mm viền nhôm viền Titan',
+      'apple:watch-series-12-46mm:unknown',
+    ],
+    // A size or option list ("45mm Sport Band, 46mm Titanium Case") is not a case claim.
+    [
+      'Apple Watch Series 11 GPS + Cellular 45mm Sport Band, 46mm Titanium Case',
+      'apple:watch-series-11-46mm:64gb',
+    ],
+    // A ceramic back or shield beside GPS + Cellular stays the base watch.
+    [
+      'Apple Watch Series 12 GPS + Cellular 46mm Ceramic Shield',
+      'apple:watch-series-12-46mm:unknown',
+    ],
     // A titanium word keeps the previous key: "ceramic back" is a spec phrase of a titanium watch.
     [
       'Apple Watch Series 12 42mm Cellular Titanium Ceramic',
@@ -170,8 +206,28 @@ test('the matcher keeps ceramic apart from aluminium and titanium', () => {
     readVariantAttributes('Apple Watch Series 12 42mm Cellular Titanium Ceramic').material,
     'titanium'
   );
+  // The material word wins over GPS + Cellular, and the watch is then cellular (DOS/Rate#3490).
+  const gpsCeramic = readVariantAttributes('Apple Watch Series 12 GPS + Cellular Ceramic');
+  assert.equal(gpsCeramic.material, 'ceramic');
+  assert.equal(gpsCeramic.connectivity, 'cellular');
+  assert.deepEqual(
+    conflictingVariantAttributes(
+      'Apple Watch Series 12 GPS + Cellular 46mm viền Ceramic',
+      'Apple Watch Series 12 46mm Cellular Ceramic',
+      'smartwatches'
+    ),
+    []
+  );
+  assert.deepEqual(
+    conflictingVariantAttributes(
+      'Apple Watch Series 12 GPS + Cellular 46mm viền Ceramic',
+      'Apple Watch Series 12 GPS 46mm viền nhôm',
+      'smartwatches'
+    ),
+    ['connectivity', 'material']
+  );
   assert.equal(
-    readVariantAttributes('Apple Watch Series 12 GPS + Cellular Ceramic').material,
+    readVariantAttributes('Apple Watch Series 12 GPS + Cellular 46mm dây Milan Titan').material,
     null
   );
   assert.equal(

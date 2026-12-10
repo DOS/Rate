@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_VALID_VND_PRICE } from '@repo/shared-data';
 import {
-  MIN_PUBLISH_CHAINS,
+  MIN_PUBLISH_LISTINGS,
   evaluateElectronicsDraftPublish,
   isDraftPublishable,
   isFullySourcedSeed,
@@ -397,11 +397,23 @@ test('qualifyingChains guards non-arrays, sparse arrays, prototype pollution, no
     }),
     validListing('hoanghamobile'),
   ] as unknown as PublishListing[];
-  assert.deepEqual(qualifyingChains(adversarial, FLOOR), ['hoanghamobile']);
+  // Price, stock and availability are never read (DOS/Rate#3487), so getters on them cannot throw
+  // and junk prices still count; chain, origin and currency getters still exclude the row.
+  assert.deepEqual(qualifyingChains(adversarial, FLOOR), [
+    'a',
+    'b',
+    'cellphones',
+    'f',
+    'hoanghamobile',
+  ]);
 
-  // Non-number floors are rejected cleanly.
-  assert.deepEqual(qualifyingChains([validListing('fptshop')], '1000000' as unknown as number), []);
-  assert.deepEqual(qualifyingChains([validListing('fptshop')], null as unknown as number), []);
+  // The price floor argument is ignored, whatever its type.
+  assert.deepEqual(qualifyingChains([validListing('fptshop')], '1000000' as unknown as number), [
+    'fptshop',
+  ]);
+  assert.deepEqual(qualifyingChains([validListing('fptshop')], null as unknown as number), [
+    'fptshop',
+  ]);
 });
 
 test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and malformed inputs', () => {
@@ -430,7 +442,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
     () => {
       const emptyInput = evaluateElectronicsDraftPublish({} as unknown as PublishPredicateInput);
       assert.equal(emptyInput.publishable, false);
-      assert.deepEqual(emptyInput.blockers, ['seed_not_sourced', 'invalid_price_floor']);
+      assert.deepEqual(emptyInput.blockers, ['seed_not_sourced', 'no_crawled_listing']);
       assert.equal(isDraftPublishable({} as unknown as PublishPredicateInput), false);
 
       // Unseeded model cannot gain seedSourced=true from polluted Object.prototype.seeds.
@@ -453,7 +465,7 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
     }
   );
 
-  // Sparse listings + Array.prototype pollution cannot supply the second chain.
+  // Sparse listings + Array.prototype pollution cannot supply a second listing.
   withPollutedPrototype(Array.prototype, { 1: validListing('hoanghamobile') }, () => {
     // eslint-disable-next-line no-sparse-arrays
     const sparse = [validListing('fptshop'), ,] as unknown as PublishListing[];
@@ -462,14 +474,14 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
       listings: sparse,
       categoryPriceFloor: FLOOR,
     });
-    assert.equal(decision.publishable, false);
+    assert.equal(decision.publishable, true);
     assert.deepEqual(decision.chains, ['fptshop']);
     assert.equal(decision.qualifyingListingCount, 1);
-    assert.deepEqual(decision.blockers, ['insufficient_chains']);
+    assert.deepEqual(decision.blockers, []);
   });
 
   // Throwing getters on top-level input fields fail closed without throwing.
-  for (const field of ['master', 'listings', 'categoryPriceFloor', 'seeds'] as const) {
+  for (const field of ['master', 'listings', 'seeds'] as const) {
     const input = throwingGetterObject(field, {
       master: { model_key: SOURCED_KEY },
       listings: [validListing('fptshop'), validListing('hoanghamobile')],
@@ -488,20 +500,20 @@ test('evaluateElectronicsDraftPublish and isDraftPublishable block polluted and 
   assert.equal(throwingMasterKey.seedSourced, false);
   assert.equal(throwingMasterKey.publishable, false);
 
-  // Invalid numeric bounds on price floor or listing prices block publish.
+  // The price floor is ignored: an invalid one neither blocks nor allows publishing.
   for (const badFloor of [Number.NaN, -1, Infinity, '1000000' as unknown as number]) {
     const decision = evaluateElectronicsDraftPublish({
       master: { model_key: SOURCED_KEY },
       listings: [validListing('fptshop'), validListing('hoanghamobile')],
       categoryPriceFloor: badFloor,
     });
-    assert.equal(decision.publishable, false);
-    assert.ok(decision.blockers.includes('invalid_price_floor'));
+    assert.equal(decision.publishable, true);
+    assert.deepEqual(decision.blockers, []);
   }
 });
 
 test('valid publish and block parity remains identical after hardening', () => {
-  assert.equal(MIN_PUBLISH_CHAINS, 2);
+  assert.equal(MIN_PUBLISH_LISTINGS, 1);
 
   const publishable = evaluateElectronicsDraftPublish({
     master: { model_key: SOURCED_KEY },
@@ -518,13 +530,13 @@ test('valid publish and block parity remains identical after hardening', () => {
   assert.equal(publishable.seedSourced, true);
   assert.equal(publishable.qualifyingListingCount, 3);
 
-  const blockedOneChain = evaluateElectronicsDraftPublish({
+  const blockedNoListing = evaluateElectronicsDraftPublish({
     master: { model_key: SOURCED_KEY },
-    listings: [validListing('fptshop')],
+    listings: [],
     categoryPriceFloor: FLOOR,
   });
-  assert.equal(blockedOneChain.publishable, false);
-  assert.deepEqual(blockedOneChain.blockers, ['insufficient_chains']);
+  assert.equal(blockedNoListing.publishable, false);
+  assert.deepEqual(blockedNoListing.blockers, ['no_crawled_listing']);
 
   const blockedUnseeded = evaluateElectronicsDraftPublish({
     master: { model_key: 'unknown:model:128gb' },

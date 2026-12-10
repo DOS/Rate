@@ -25,6 +25,8 @@ export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'merchants',
   'privacy',
   'privacy-policy',
+  'requests',
+  'rewards',
   'terms',
   'watchlist',
 ];
@@ -61,6 +63,7 @@ export const CACHED_DETAIL_PAGE_SEGMENTS: readonly string[] = [
   'real-estate-projects',
   'refrigerators',
   'restaurants',
+  'reviewers',
   'schools',
   'smartphones',
   'smartwatches',

@@ -25,13 +25,8 @@ import { SOURCED_SEED_SETS } from '../publish-predicate.js';
 import { ProductNormalizer } from '../product-normalizer.js';
 import type { ShopeeProduct } from '../types.js';
 
-const EARBUD_SEEDS = [
-  'apple:airpods-pro-2:unknown',
-  'apple:airpods-pro-3:standard',
-  'sony:wf-1000xm5:unknown',
-  'samsung:galaxy-buds3-pro:64gb',
-  'sony:wf-1000xm6:unknown',
-];
+// AirPods Pro 2, WF-1000XM5 and WF-1000XM6 became sourced seeds in DOS/Rate#3491.
+const EARBUD_SEEDS = ['apple:airpods-pro-3:standard', 'samsung:galaxy-buds3-pro:64gb'];
 
 // The sourced `flagship-seed-sourced-*` seeds (DOS/Rate#1995) are checked by their own audit
 // tests; this file covers the older hand-written earbud and watch seeds.
@@ -175,24 +170,7 @@ const RETRACTED_EVERYWHERE = [
 
 // The fields only some earlier seeds set.
 const RETRACTED_ALSO: Record<string, readonly string[]> = {
-  'apple:airpods-pro-2:unknown': [
-    'display.ppi',
-    'display.protection',
-    'camera.video_recording',
-    'connectivity.location',
-    'cellular.volte',
-    'cellular.vowifi',
-  ],
   'apple:airpods-pro-3:standard': ['connectivity.bluetooth', 'connectivity.location'],
-  'sony:wf-1000xm5:unknown': [
-    'display.ppi',
-    'display.protection',
-    'camera.video_recording',
-    'connectivity.bluetooth',
-    'connectivity.location',
-    'cellular.volte',
-    'cellular.vowifi',
-  ],
   'samsung:galaxy-buds3-pro:64gb': [
     'display.ppi',
     'display.protection',
@@ -202,7 +180,6 @@ const RETRACTED_ALSO: Record<string, readonly string[]> = {
     'cellular.volte',
     'cellular.vowifi',
   ],
-  'sony:wf-1000xm6:unknown': ['connectivity.bluetooth'],
 };
 
 test('the backfill removes the stored earbud template text from masters and Items', async () => {
@@ -346,7 +323,6 @@ const WATCH_SEEDS = [
   'apple:watch-ultra-2:64gb',
   'garmin:forerunner-265:8gb',
   'apple:watch-series-11-46mm:64gb',
-  'apple:watch-ultra-3:64gb',
 ];
 
 /** The GPS-only or no-SIM seeds: their cellular group has no network text. */
@@ -600,32 +576,4 @@ test('the backfill replaces the stored watch 5G flag and CJK network text', () =
   ) as { has_5g: boolean; specifications: ProductSpecifications };
   assert.equal(ultra2.has_5g, false);
   assert.equal(ultra2.specifications.cellular?.has_5g, false);
-});
-
-test('the backfill replaces the stored WF-1000XM6 colours, Cyrillic word and Smoky Pink included', () => {
-  // DOS/Rate#1800: the old seed's colours, as stored on its master. Sony lists only Black and
-  // Platinum Silver for the XM6 (sony.ca, sony.co.uk).
-  const seed = seedOf('sony:wf-1000xm6:unknown');
-  const update = seedMasterSpecUpdate(
-    {
-      specifications: {
-        design: {
-          colors: ['Đen (Black)', 'Bạc Платина (Platinum Silver)', 'Hồng Khói (Smoky Pink)'],
-        },
-      },
-      key_specs: {},
-      colors: ['Đen (Black)', 'Bạc Платина (Platinum Silver)', 'Hồng Khói (Smoky Pink)'],
-    } as never,
-    seed
-  ) as { colors: string[]; specifications: ProductSpecifications };
-  const expected = ['Đen (Black)', 'Bạc (Platinum Silver)'];
-  assert.deepEqual(seed.colors, expected);
-  assert.deepEqual(update.colors, expected);
-  assert.deepEqual(update.specifications.design?.colors, expected);
-  assert.deepEqual(seed.specifications.design?.colors, ['Black', 'Platinum Silver']);
-  assert.ok(!JSON.stringify(seed).includes('Smoky Pink'));
-  assert.equal(
-    seed.sources?.colors,
-    'https://www.sony.ca/en/audio/headphones/all-headphones/p/wf1000xm6-s'
-  );
 });

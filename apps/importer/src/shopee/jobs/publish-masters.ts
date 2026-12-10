@@ -1243,30 +1243,13 @@ function isNonEmptyCleanString(value: unknown): value is string {
   );
 }
 
-function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? normalizeZero(value) : null;
-  if (typeof value === 'string') {
-    if (/\p{Cc}/u.test(value) || hasLoneSurrogate(value)) return null;
-    const cleaned = value.trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
-      return null;
-    }
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
-  }
-  return null;
-}
-
-function isActivePricedListing(row: CrawledListingRow): boolean {
+/**
+ * A crawled listing (origin="crawl"): evidence that the product exists. Stock state, offer count
+ * and price never gate publishing (JOY 2026-12-09, DOS/Rate#3487), so none is read here.
+ */
+function isCrawledListing(row: CrawledListingRow): boolean {
   if (!isPlainRecord(row)) return false;
-  if (ownProp(row, 'origin') !== 'crawl') return false;
-  const price = toFiniteNumber(ownProp(row, 'price_current'));
-  if (price === null || price <= 0) return false;
-  const availability = ownProp(row, 'availability');
-  if (availability !== undefined && availability !== null && availability !== 'in_stock') {
-    return false;
-  }
-  return true;
+  return ownProp(row, 'origin') === 'crawl';
 }
 
 function isValidHttpUrl(value: unknown): value is string {
@@ -1490,7 +1473,7 @@ function checkActiveCrawledListing(
   const rawListings = readOwnPropStrict(context, 'listings');
   if (rawListings === OWN_PROP_THREW) {
     problems.push(
-      `requires at least 1 active crawled (origin="crawl") rate.products listing with price_current > 0 and currency ${expectedCurrency}`
+      `requires at least 1 crawled (origin="crawl") rate.products listing (any stock state or price) with currency ${expectedCurrency}`
     );
     return;
   }
@@ -1506,8 +1489,8 @@ function checkActiveCrawledListing(
       MAX_CATALOG_ARRAY_ITEMS,
       true
     );
-    const pricedListings = listings.filter(isActivePricedListing);
-    const matchingCurrency = pricedListings.filter(listing =>
+    const crawledListings = listings.filter(isCrawledListing);
+    const matchingCurrency = crawledListings.filter(listing =>
       listingMatchesExpectedCurrency(listing, expectedCurrency)
     );
     const effectiveCount =
@@ -1515,15 +1498,17 @@ function checkActiveCrawledListing(
         ? Math.min(matchingCurrency.length, activeCount)
         : matchingCurrency.length;
     if (effectiveCount >= 1) return;
-    if (pricedListings.length > 0) {
-      const found = [...new Set(pricedListings.map(l => String(ownProp(l, 'currency') ?? 'null')))];
+    if (crawledListings.length > 0) {
+      const found = [
+        ...new Set(crawledListings.map(l => String(ownProp(l, 'currency') ?? 'null'))),
+      ];
       problems.push(
-        `requires active crawled (origin="crawl") rate.products listing with currency ${expectedCurrency} (found ${found.join(', ')})`
+        `requires a crawled (origin="crawl") rate.products listing with currency ${expectedCurrency} (found ${found.join(', ')})`
       );
       return;
     }
     problems.push(
-      `requires at least 1 active crawled (origin="crawl") rate.products listing with price_current > 0 and currency ${expectedCurrency}`
+      `requires at least 1 crawled (origin="crawl") rate.products listing (any stock state or price) with currency ${expectedCurrency}`
     );
     return;
   }
@@ -1535,7 +1520,7 @@ function checkActiveCrawledListing(
   }
   if ((activeCount ?? 0) < 1) {
     problems.push(
-      `requires at least 1 active crawled (origin="crawl") rate.products listing with price_current > 0 and currency ${expectedCurrency}`
+      `requires at least 1 crawled (origin="crawl") rate.products listing (any stock state or price) with currency ${expectedCurrency}`
     );
   }
 }

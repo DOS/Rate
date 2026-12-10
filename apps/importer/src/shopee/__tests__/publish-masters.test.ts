@@ -664,20 +664,31 @@ test('crawledPublishBlockers validates Wave E1 and Wave E3 products cleanly', ()
     }).some(r => r.includes('HTTP/HTTPS URLs'))
   );
 
-  // Out-of-stock, zero-price, or non-crawl origin listings do not satisfy active listing check.
-  assert.ok(
+  // Out-of-stock, discontinued and zero-price crawl listings all satisfy the listing check:
+  // stock and price never gate publishing (DOS/Rate#3487).
+  assert.deepEqual(
     crawledPublishBlockers(e1Row, {
       categorySlug: 'tvs',
       listings: [
-        { price_current: 0, currency: 'VND', availability: 'in_stock', origin: 'crawl' },
-        {
-          price_current: 10_000_000,
-          currency: 'VND',
-          availability: 'out_of_stock',
-          origin: 'crawl',
-        },
+        { price_current: 0, currency: 'VND', availability: 'out_of_stock', origin: 'crawl' },
       ],
-    }).some(r => r.includes('rate.products'))
+    }).filter(r => r.includes('rate.products')),
+    []
+  );
+  assert.deepEqual(
+    crawledPublishBlockers(e1Row, {
+      categorySlug: 'tvs',
+      listings: [
+        { price_current: null, currency: 'VND', availability: 'discontinued', origin: 'crawl' },
+      ],
+    }).filter(r => r.includes('rate.products')),
+    []
+  );
+  // No listing at all, or only non-crawl listings, still blocks.
+  assert.ok(
+    crawledPublishBlockers(e1Row, { categorySlug: 'tvs', listings: [] }).some(r =>
+      r.includes('rate.products')
+    )
   );
   for (const nonCrawlOrigin of ['synthetic', 'backfill', 'fixture', 'seed', null, undefined]) {
     assert.ok(

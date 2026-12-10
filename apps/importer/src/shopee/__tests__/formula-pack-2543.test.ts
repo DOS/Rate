@@ -190,7 +190,8 @@ test('live audit: only the packless Similac titles change key, the Anlene ones d
     'Bao bì mới - Sữa Bột Anlene Gold Hương Vanilla (Hộp giấy 1200g)',
     '1200g'
   );
-  assert.equal(anlene.model_key, 'anlene:bao-bi-moi:unknown');
+  // The "Bao bì mới" label is dropped, so the tin keys by its product and pack (DOS/Rate#3490).
+  assert.equal(anlene.model_key, 'anlene:sua-bot-gold-huong-vanilla-hop-giay-1200g:unknown');
 });
 
 test('a pack written "400 gam" or "gram" in the title is a pack', () => {
