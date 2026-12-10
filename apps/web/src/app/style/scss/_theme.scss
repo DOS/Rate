@@ -111,6 +111,14 @@
     background-color: #ffffff;
     border-radius: 0.5rem;
   }
+
+  // Every catalogue picture, photo or official logo, sits on a light neutral
+  // ground on the dark theme: a dark logo on a transparent background would
+  // otherwise vanish on the dark tiles (DOS/Rate#3554).
+  img[data-rate-image] {
+    background-color: #ffffff;
+    border-radius: 0.25rem;
+  }
 }
 
 // Theme toggle: three icon buttons; the phone menu shows their names.

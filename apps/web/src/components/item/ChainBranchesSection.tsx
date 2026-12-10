@@ -1157,14 +1157,15 @@ export default function ChainBranchesSection({
                       <div>
                         <div className="mb-[8px] flex items-start justify-between gap-[8px]">
                           <div className="flex min-w-0 items-start gap-[8px]">
-                            <span className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface">
+                            <span className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[3px]">
                               {branch.thumbnail_url ? (
                                 <img
                                   src={branch.thumbnail_url}
                                   alt=""
                                   loading="lazy"
                                   decoding="async"
-                                  className="h-full w-full object-cover"
+                                  data-rate-image=""
+                                  className="max-h-full max-w-full object-contain"
                                 />
                               ) : (
                                 <BsShop
