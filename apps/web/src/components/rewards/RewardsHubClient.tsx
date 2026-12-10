@@ -1,0 +1,492 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useTranslations } from 'next-intl';
+import { Link } from '@/lib/navigation';
+import type {
+  QuestFrequency,
+  RewardLedgerEntryType,
+  RewardQuestItem,
+  RewardRankTier,
+  RewardsHubSummary,
+} from '@/server/rate/rewards-hub';
+import styles from './RewardsHub.module.css';
+
+interface RewardsHubClientProps {
+  readonly initialSummary: RewardsHubSummary;
+  readonly locale: string;
+}
+
+const KNOWN_QUEST_CODES = new Set([
+  'weekly_verified_review',
+  'extension_price_obs_10',
+  'daily_helpful_votes_5',
+  'milestone_answer_request_1',
+]);
+
+const TIER_ICONS: Readonly<Record<RewardRankTier, string>> = {
+  bronze: '🥉',
+  silver: '🥈',
+  gold: '🥇',
+  platinum: '💠',
+  diamond: '💎',
+};
+
+function resolveIntlLocale(locale: string): string {
+  const normalized = (locale || 'vi').trim().toLowerCase();
+  if (normalized.startsWith('en')) return 'en-US';
+  if (normalized.startsWith('cs')) return 'cs-CZ';
+  return 'vi-VN';
+}
+
+function formatNumber(
+  value: number,
+  locale: string,
+  options?: { signed?: boolean; decimals?: number }
+): string {
+  const safe = Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : 0;
+  const decimals =
+    typeof options?.decimals === 'number'
+      ? options.decimals
+      : Number.isInteger(safe)
+        ? 0
+        : 2;
+  const formatted = new Intl.NumberFormat(resolveIntlLocale(locale), {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(Math.abs(safe));
+  if (safe < 0) return `-${formatted}`;
+  if (options?.signed && safe > 0) return `+${formatted}`;
+  return formatted;
+}
+
+function formatWeight(value: number, locale: string): string {
+  return `${formatNumber(value, locale, { decimals: 1 })}x`;
+}
+
+function formatLedgerTime(iso: string, locale: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(resolveIntlLocale(locale), {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function questFrequencyPillClass(frequency: QuestFrequency): string {
+  switch (frequency) {
+    case 'weekly':
+      return `${styles.pill} ${styles.pillGood}`;
+    case 'extension':
+      return `${styles.pill} ${styles.pillSky}`;
+    case 'milestone':
+      return `${styles.pill} ${styles.pillWarn}`;
+    default:
+      return styles.pill ?? '';
+  }
+}
+
+function questProgressFillClass(frequency: QuestFrequency): string {
+  if (frequency === 'extension') {
+    return `${styles.progFill} ${styles.progFillExtension}`;
+  }
+  if (frequency === 'daily') {
+    return `${styles.progFill} ${styles.progFillDaily}`;
+  }
+  return styles.progFill ?? '';
+}
+
+function ledgerTypePillClass(entryType: RewardLedgerEntryType): string {
+  switch (entryType) {
+    case 'super_upvote':
+    case 'spam_bounty':
+    case 'quest':
+      return `${styles.pill} ${styles.pillGood}`;
+    case 'weekly_pool':
+      return `${styles.pill} ${styles.pillSky}`;
+    case 'bounty':
+    case 'spend':
+      return `${styles.pill} ${styles.pillWarn}`;
+    default:
+      return styles.pill ?? '';
+  }
+}
+
+export default function RewardsHubClient({
+  initialSummary,
+  locale,
+}: RewardsHubClientProps) {
+  const t = useTranslations('rewards');
+  const [summary, setSummary] = useState<RewardsHubSummary>(initialSummary);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/v1/rate/rewards/summary', {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: unknown) => {
+        if (
+          data &&
+          typeof data === 'object' &&
+          (data as { ok?: unknown }).ok === true
+        ) {
+          setSummary(data as RewardsHubSummary);
+        }
+      })
+      .catch(() => {
+        // Keep initial SSR summary on network or abort errors.
+      });
+    return () => controller.abort();
+  }, []);
+
+  const account = summary.account;
+  const activeTier: RewardRankTier | null = account ? account.rankTier : null;
+
+  const renderQuestTitle = (quest: RewardQuestItem): string => {
+    if (KNOWN_QUEST_CODES.has(quest.code)) {
+      return t(`quests.items.${quest.code}` as never);
+    }
+    return quest.title;
+  };
+
+  return (
+    <div className={styles.rewardsHub}>
+      <div className={styles.headerRow}>
+        <div className={styles.headerTitles}>
+          <h1 className={styles.pageTitle}>{t('title')}</h1>
+          <p className={styles.pageSubtitle}>{t('subtitle')}</p>
+        </div>
+        <div className={styles.headerActions}>
+          <Link href="/requests" className={styles.btn}>
+            {t('actions.openRequests')}
+          </Link>
+          {!summary.authenticated ? (
+            <Link
+              href="/login"
+              className={`${styles.btn} ${styles.btnPrimary}`}
+            >
+              {t('actions.signIn')}
+            </Link>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 4-Card Top HUD */}
+      <section className={styles.hudGrid} aria-label={t('hud.ariaLabel')}>
+        <div className={styles.card}>
+          <div className={styles.hudLabel}>{t('hud.rankLabel')}</div>
+          <div className={styles.hudValue}>
+            {account
+              ? `${TIER_ICONS[account.rankTier]} ${t(`tiers.${account.rankTier}` as never)} · Lv.${account.level}`
+              : `${TIER_ICONS.bronze} ${t('tiers.bronze')}`}
+          </div>
+          <div className={account ? styles.hudMetaGood : styles.hudMeta}>
+            {account
+              ? `${formatNumber(account.trustXp, locale)} / ${formatNumber(account.nextLevelXp, locale)} XP`
+              : t('hud.signInToTrackXp')}
+          </div>
+        </div>
+
+        <div className={styles.card}>
+          <div className={styles.hudLabel}>{t('hud.energyLabel')}</div>
+          <div className={`${styles.hudValue} ${styles.hudValueWarn}`}>
+            {account
+              ? `${account.energyCurrent} / ${account.energyMax} ⚡`
+              : `${summary.rankPerks[0]?.dailyEnergy ?? 10} ⚡`}
+          </div>
+          <div className={styles.hudMeta}>{t('hud.energyReset')}</div>
+        </div>
+
+        <div className={styles.card}>
+          <div className={styles.hudLabel}>{t('hud.balanceLabel')}</div>
+          <div className={`${styles.hudValue} ${styles.hudValueGood}`}>
+            {account
+              ? `${formatNumber(account.rateTotal, locale)} RATE`
+              : '0 RATE'}
+          </div>
+          <div className={styles.hudMeta}>
+            {t('hud.balanceBreakdown', {
+              available: formatNumber(account?.rateAvailable ?? 0, locale),
+              locked: formatNumber(account?.rateLocked ?? 0, locale),
+            })}
+          </div>
+        </div>
+
+        <div className={styles.card}>
+          <div className={styles.hudLabel}>
+            {t('hud.epochLabel', { epoch: summary.epoch.epochNumber })}
+          </div>
+          <div className={styles.hudValue}>
+            {`${formatNumber(summary.epoch.poolRate, locale)} RATE`}
+          </div>
+          <div className={styles.hudMeta}>{t('hud.epochMeta')}</div>
+        </div>
+      </section>
+
+      <div className={styles.layoutGrid}>
+        <div className={styles.mainStack}>
+          {/* Quests Card */}
+          <section
+            className={styles.card}
+            aria-labelledby="rewards-quests-heading"
+          >
+            <div className={styles.cardHeader}>
+              <h2 id="rewards-quests-heading" className={styles.cardTitle}>
+                {t('quests.heading')}
+              </h2>
+              <span className={`${styles.pill} ${styles.pillSky}`}>
+                {t('quests.extensionBadge')}
+              </span>
+            </div>
+
+            <div className={styles.questList}>
+              {summary.quests.map((quest) => {
+                const pct =
+                  quest.target > 0
+                    ? Math.min(
+                        100,
+                        Math.round((quest.progress / quest.target) * 100)
+                      )
+                    : 0;
+                const isDone =
+                  quest.progress >= quest.target && quest.target > 0;
+                const counterText = `${quest.progress} / ${quest.target}`;
+                return (
+                  <div key={quest.id} className={styles.questItem}>
+                    <div className={styles.questTop}>
+                      <div className={styles.questMeta}>
+                        <span
+                          className={questFrequencyPillClass(quest.frequency)}
+                        >
+                          {t(`quests.frequency.${quest.frequency}` as never)}
+                        </span>
+                        <strong className={styles.questTitle}>
+                          {renderQuestTitle(quest)}
+                        </strong>
+                        <span
+                          className={
+                            isDone
+                              ? `${styles.questCounter} ${styles.questCounterDone}`
+                              : styles.questCounter
+                          }
+                        >
+                          {counterText}
+                        </span>
+                      </div>
+                      <span
+                        className={
+                          isDone
+                            ? `${styles.pill} ${styles.pillGood}`
+                            : styles.pill
+                        }
+                      >
+                        {quest.status === 'claimed'
+                          ? `✓ +${quest.xpReward} XP`
+                          : `+${quest.xpReward} XP`}
+                      </span>
+                    </div>
+                    <div
+                      className={styles.progTrack}
+                      role="progressbar"
+                      aria-valuenow={quest.progress}
+                      aria-valuemin={0}
+                      aria-valuemax={quest.target}
+                      aria-label={renderQuestTitle(quest)}
+                    >
+                      <div
+                        className={questProgressFillClass(quest.frequency)}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3 Compact Verified Purchase Tiles */}
+          <section
+            className={styles.card}
+            aria-labelledby="rewards-verify-heading"
+          >
+            <div className={styles.cardHeader}>
+              <h2 id="rewards-verify-heading" className={styles.cardTitle}>
+                {t('verify.heading')}
+              </h2>
+              <span className={`${styles.pill} ${styles.pillGood}`}>
+                {`${formatWeight(2.5, locale)} - ${formatWeight(3.0, locale)}`}
+              </span>
+            </div>
+            <div className={styles.verifyGrid}>
+              <div className={styles.verifyTile}>
+                <strong className={styles.verifyTileTitle}>
+                  {t('verify.extensionTitle')}
+                </strong>
+                <p className={styles.verifyTileDesc}>
+                  {t('verify.extensionDesc')}
+                </p>
+              </div>
+              <div className={styles.verifyTile}>
+                <strong className={styles.verifyTileTitle}>
+                  {t('verify.receiptTitle')}
+                </strong>
+                <p className={styles.verifyTileDesc}>
+                  {t('verify.receiptDesc')}
+                </p>
+              </div>
+              <div className={styles.verifyTile}>
+                <strong className={styles.verifyTileTitle}>
+                  {t('verify.emailTitle')}
+                </strong>
+                <p className={styles.verifyTileDesc}>{t('verify.emailDesc')}</p>
+              </div>
+            </div>
+          </section>
+
+          {/* Immutable RATE Ledger */}
+          <section
+            className={styles.card}
+            aria-labelledby="rewards-ledger-heading"
+          >
+            <div className={styles.cardHeader}>
+              <h2 id="rewards-ledger-heading" className={styles.cardTitle}>
+                {t('ledger.heading')}
+              </h2>
+              <span className={styles.pill}>{t('ledger.immutableBadge')}</span>
+            </div>
+
+            {summary.authenticated && summary.ledger.length > 0 ? (
+              <div className={styles.ledgerWrap}>
+                <table className={styles.ledgerTable}>
+                  <thead>
+                    <tr>
+                      <th>{t('ledger.colTime')}</th>
+                      <th>{t('ledger.colActivity')}</th>
+                      <th>{t('ledger.colType')}</th>
+                      <th className={styles.ledgerDeltaCell}>
+                        {t('ledger.colDelta')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.ledger.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className={styles.ledgerTime}>
+                          {formatLedgerTime(entry.createdAt, locale)}
+                        </td>
+                        <td>{entry.description}</td>
+                        <td>
+                          <span
+                            className={ledgerTypePillClass(entry.entryType)}
+                          >
+                            {t(`ledger.types.${entry.entryType}` as never)}
+                          </span>
+                        </td>
+                        <td
+                          className={`${styles.ledgerDeltaCell} ${
+                            entry.deltaRate >= 0
+                              ? styles.deltaPos
+                              : styles.deltaNeg
+                          }`}
+                        >
+                          {formatNumber(entry.deltaRate, locale, {
+                            signed: true,
+                            decimals: 2,
+                          })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : summary.authenticated ? (
+              <div className={styles.emptyState}>
+                <p className={styles.emptyStateText}>
+                  {t('ledger.emptyAuthed')}
+                </p>
+                <Link href="/requests" className={styles.btn}>
+                  {t('actions.answerRequests')}
+                </Link>
+              </div>
+            ) : (
+              <div className={styles.emptyState}>
+                <p className={styles.emptyStateText}>
+                  {t('ledger.signInPrompt')}
+                </p>
+                <Link
+                  href="/login"
+                  className={`${styles.btn} ${styles.btnPrimary}`}
+                >
+                  {t('actions.signIn')}
+                </Link>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Sticky Right Sidebar */}
+        <aside className={styles.sidebar} aria-label={t('sidebar.ariaLabel')}>
+          <div className={styles.card}>
+            <h2 className={styles.sidebarTitle}>
+              <span>{t('spend.heading')}</span>
+            </h2>
+            {summary.spendUtilities.map((item) => (
+              <div key={item.id} className={styles.sbRow}>
+                <span>{t(`spend.items.${item.id}` as never)}</span>
+                <strong className={styles.sbValue}>
+                  {`${formatNumber(item.costRate, locale)} RATE`}
+                </strong>
+              </div>
+            ))}
+          </div>
+
+          <div className={styles.card}>
+            <h2 className={styles.sidebarTitle}>
+              <span>{t('ranks.heading')}</span>
+            </h2>
+            {summary.rankPerks.map((perk) => {
+              const isCurrent = activeTier === perk.tier;
+              const perkLabel = `${perk.dailyEnergy}⚡ · ${formatWeight(perk.standardWeight, locale)} / ${formatWeight(perk.verifiedWeight, locale)}`;
+              return (
+                <div key={perk.tier} className={styles.sbRow}>
+                  <span className={isCurrent ? styles.sbTierActive : undefined}>
+                    {`${TIER_ICONS[perk.tier]} ${t(`tiers.${perk.tier}` as never)}`}
+                  </span>
+                  <span
+                    className={
+                      isCurrent ? styles.sbPerkActive : styles.sbPerkMeta
+                    }
+                  >
+                    {perkLabel}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className={styles.card}>
+            <h2 className={styles.sidebarTitle}>
+              <span>{t('requestsShortcut.heading')}</span>
+            </h2>
+            <p className={styles.emptyStateText}>
+              {t('requestsShortcut.desc')}
+            </p>
+            <div style={{ marginTop: 10 }}>
+              <Link
+                href="/requests"
+                className={`${styles.btn} ${styles.btnFull}`}
+              >
+                {t('requestsShortcut.cta')}
+              </Link>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
