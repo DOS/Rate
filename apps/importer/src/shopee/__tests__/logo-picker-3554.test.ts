@@ -471,7 +471,7 @@ test('#3554 judge: a namespaced script and a scheme broken by whitespace are uns
 
 test('#3554 pick: a picture whose redirect ends on plain http is refused', async () => {
   const got = await pickLogo(
-    [{ url: 'https://a.vn/logo.png', source: 'jsonld', sizeHint: null }],
+    [{ url: 'https://a.vn/logo.png', source: 'jsonld', sizeHint: 0 }],
     'https://a.vn/',
     { fetchImage: async () => ({ url: 'http://a.vn/logo.png', bytes: png(300, 300) }) }
   );
