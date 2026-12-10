@@ -70,6 +70,8 @@ const CONTROL_CHAR_RE = /\p{Cc}/u;
 const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const IPV4_DOTTED_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const PURE_INTEGER_HOST_RE = /^(?:\d+|0x[0-9a-f]+)$/i;
 const BLOCKED_HOST_SUFFIX_RE =
@@ -191,6 +193,8 @@ function extractFallbackTitleFromUrl(parsed: URL, cleanHost: string): string {
       // Keep raw segment if malformed percent encoding
     }
     const stripped = decoded
+      .replace(LONE_SURROGATE_GLOBAL_RE, '')
+      .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
       .replace(/-i\.\d+\.\d+$/i, '')
       .replace(/\.(?:html?|php|aspx?)$/i, '')
       .replace(/[-_+]+/g, ' ')

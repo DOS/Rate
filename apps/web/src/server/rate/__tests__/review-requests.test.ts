@@ -52,6 +52,17 @@ function makeErrorClient(error: Record<string, unknown>) {
   assert.equal(rootOnly.hostname, 'lazada.vn');
   assert.equal(rootOnly.suggestedTitle, 'lazada.vn');
 
+  const encodedControls = parseRequestSourceUrl(
+    'https://shopee.vn/Sony%00WH%07-1000XM6'
+  );
+  assert.ok(encodedControls, 'URL with percent-encoded controls should parse safely');
+  assert.equal(
+    /\p{Cc}/u.test(encodedControls.suggestedTitle),
+    false,
+    'suggestedTitle must strip percent-encoded control characters'
+  );
+  assert.equal(encodedControls.suggestedTitle, 'Sony WH 1000XM6');
+
   const blockedUrls = [
     'javascript:alert(1)',
     'data:text/html,<h1>x</h1>',

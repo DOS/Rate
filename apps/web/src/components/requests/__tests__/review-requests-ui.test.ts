@@ -162,4 +162,43 @@ for (const locale of LOCALES) {
   }
 }
 
+// Guard: answered request without fulfilled_rating_5 must NOT fabricate a 5-star rating
+{
+  const unratedAnswered: ReviewRequestItem = {
+    ...SAMPLE_REQUESTS[1]!,
+    id: '44444444-5555-6666-7777-888888888888',
+    fulfilled_rating_5: null,
+  };
+  const picked = pickClientMessages(
+    viMessages as Record<string, unknown>,
+    'requests'
+  );
+  const html = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockRouter },
+      React.createElement(
+        IntlProvider,
+        {
+          locale: 'vi',
+          messages: picked,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(ReviewRequestsClient, {
+          initialRequests: [unratedAnswered],
+          initialTotalOpenCount: 0,
+          initialTopRespondents: [],
+          initialSort: 'answered',
+          schemaReady: true,
+        })
+      )
+    )
+  );
+  assert.equal(
+    html.includes('rate-stars'),
+    false,
+    'Fulfilled request without real rating must not fabricate a StarRating'
+  );
+}
+
 console.log('✅ review-requests UI SSR suite passed');

@@ -561,12 +561,22 @@ export default function ReviewRequestsClient({
                       <div className={styles.reqCardFoot}>
                         {isAnswered ? (
                           <>
-                            <StarRating
-                              variant="single"
-                              value={req.fulfilled_rating_5 ?? 5}
-                              count={1}
-                              size="sm"
-                            />
+                            {typeof req.fulfilled_rating_5 === 'number' &&
+                            Number.isFinite(req.fulfilled_rating_5) &&
+                            req.fulfilled_rating_5 > 0 ? (
+                              <StarRating
+                                variant="single"
+                                value={req.fulfilled_rating_5}
+                                count={1}
+                                size="sm"
+                              />
+                            ) : (
+                              <span
+                                className={`${styles.pill} ${styles.pillGood}`}
+                              >
+                                ✓ {t('answeredBadge')}
+                              </span>
+                            )}
                             <Link
                               href={reviewHref}
                               data-slot="link"
