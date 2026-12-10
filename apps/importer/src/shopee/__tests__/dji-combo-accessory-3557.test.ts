@@ -170,3 +170,22 @@ test('#3557 phones and watches: the device itself keeps its key', () => {
     'apple:watch-se-3-40mm:64gb'
   );
 });
+
+test('#3557 phones and watches: a "+" bundle that puts the device after the accessory sells the device', () => {
+  assert.equal(phone('Pin + iPhone 16 Pro Max 256GB'), 'apple:iphone-16-pro-max:256gb');
+  assert.equal(phone('Túi đựng + iPhone 16 Pro Max 256GB'), 'apple:iphone-16-pro-max:256gb');
+  assert.equal(phone('Sạc nhanh + iPhone 16 Pro Max 256GB'), 'apple:iphone-16-pro-max:256gb');
+  assert.ok(watch('Gậy selfie + Apple Watch Series 10').startsWith('apple:watch-series-10'));
+});
+
+test('#3557 cameras: a camera body that says it is for action cameras is still a camera', () => {
+  assert.ok(
+    !camera(
+      'Insta360 Ace Pro 2 pin 1800mAh chống rung thiết kế dành cho camera hành động chính hãng'
+    ).endsWith(':unkeyed:unknown')
+  );
+});
+
+test('#3557 cameras: a separator before a combo changes only DJI keys', () => {
+  assert.equal(camera('Sony ZV-1 II | Vlog Combo'), 'sony:zv-1-ii:unknown');
+});

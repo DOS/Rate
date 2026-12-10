@@ -870,7 +870,7 @@ function openingWords(text: string): string {
 const CAMERA_ACCESSORY_COMPAT_ITEM_RE =
   /(?<![\p{L}\d])(?:lens|ống[\s-]{0,2}kính|ong[\s-]{0,2}kinh|tripods?|chân[\s-]{0,2}máy|chan[\s-]{0,2}may|túi|tui|ba[\s-]{0,2}lô|balo|filters?|kính[\s-]{0,2}lọc|kinh[\s-]{0,2}loc|đèn[\s-]{0,2}flash|den[\s-]{0,2}flash|flash|gimbals?|cage|khung[\s-]{0,2}bảo[\s-]{0,2}vệ|khung[\s-]{0,2}bao[\s-]{0,2}ve|pin|sạc|sac|hoods?|ngàm[\s-]{0,2}chuyển|ngam[\s-]{0,2}chuyen|micro|mic|gậy|gay|mounts?|ốp|case|cover|dán|dan|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|dây[\s-]{0,2}đeo|day[\s-]{0,2}deo|bao[\s-]{0,2}(?:da|đựng|dung)|phụ[\s-]{0,2}kiện|phu[\s-]{0,2}kien|battery|adapters?)(?![\p{L}\d])/iu;
 const CAMERA_ACCESSORY_COMPAT_TARGET_RE =
-  /(?<![\p{L}\d])(?:cho|for|dành[\s-]{0,2}cho|danh[\s-]{0,2}cho)[\s-]{1,2}(?:máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|camera[\s-]{0,2}hành[\s-]{0,2}động|camera[\s-]{0,2}hanh[\s-]{0,2}dong|action[\s-]{0,2}cam|osmo|mirrorless|dslr|sony|canon|nikon|fujifilm|gopro|hero[\s-]{0,2}\d|dji|insta360)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:cho|for|dành[\s-]{0,2}cho|danh[\s-]{0,2}cho)[\s-]{1,2}(?:máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|osmo|mirrorless|dslr|sony|canon|nikon|fujifilm|gopro|hero[\s-]{0,2}\d|dji|insta360)(?![\p{L}\d])/iu;
 // An accessory named first, then a DJI, GoPro or Insta360 device it is for, with no "cho" between
 // them: "Pin DJI Osmo Action 4 chính hãng", "Combo phụ kiện DJI Osmo Pocket 4P" (DOS/Rate#3557).
 const CAMERA_ACCESSORY_OPENER_RE =
@@ -1024,18 +1024,14 @@ export function isAccessoryTitle(
       return true;
     }
   }
-  // A phone or watch accessory that ACCESSORY_OPENER does not name, sold for a device: "Pin cho
-  // Apple Watch Series 10", "Gậy selfie cho iPhone 16", "Combo phụ kiện cho iPhone 16 Pro Max"
-  // (DOS/Rate#3557). A "+" bundle that puts the device after it sells the device.
-  if (
+  // A phone or watch accessory that ACCESSORY_OPENER does not name: "Pin cho Apple Watch Series
+  // 10", "Gậy selfie cho iPhone 16", "Combo phụ kiện cho iPhone 16 Pro Max" (DOS/Rate#3557). It
+  // goes through the same "+" bundle check below, so "Pin + iPhone 16 Pro Max" sells the device.
+  const opensWithDeviceAccessory =
     (categorySlug === 'smartphones' || categorySlug === 'smartwatches') &&
-    DEVICE_ACCESSORY_OPENER_RE.test(opening.replace(OPENER_PROMO, '')) &&
-    !opening.includes('+')
-  ) {
-    return true;
-  }
+    DEVICE_ACCESSORY_OPENER_RE.test(opening.replace(OPENER_PROMO, ''));
   if (
-    !ACCESSORY_OPENER.test(opening) ||
+    !(ACCESSORY_OPENER.test(opening) || opensWithDeviceAccessory) ||
     opensWithApplePencil(opening) ||
     opensWithDeviceLine(opening)
   ) {
