@@ -91,6 +91,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 
 // Rows per request when an export collects every matching store.
 const EXPORT_PAGE_SIZE = 500;
@@ -1880,8 +1881,9 @@ export default function MerchantDirectoryExplorer({
                 <BsFunnel aria-hidden="true" />
                 <span>{labels.riskFilterLabel}</span>
               </span>
-              <select
-                className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
+              <Select
+                size="sm"
+                className="min-h-[44px] rounded-none border-0 py-[6px] focus:outline-none focus-visible:outline-none sm:min-h-9"
                 value={riskTier}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1895,7 +1897,7 @@ export default function MerchantDirectoryExplorer({
                 <option value="safe">{labels.riskSafe}</option>
                 <option value="moderate">{labels.riskModerate}</option>
                 <option value="warning">{labels.riskWarning}</option>
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -1906,8 +1908,9 @@ export default function MerchantDirectoryExplorer({
                 <BsSortDown aria-hidden="true" />
                 <span>{labels.sortLabel}</span>
               </span>
-              <select
-                className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none sm:min-h-9"
+              <Select
+                size="sm"
+                className="min-h-[44px] rounded-none border-0 py-[6px] focus:outline-none focus-visible:outline-none sm:min-h-9"
                 value={sortBy}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1921,7 +1924,7 @@ export default function MerchantDirectoryExplorer({
                 <option value="products_desc">{labels.sortProducts}</option>
                 <option value="seeding_asc">{labels.sortSeeding}</option>
                 <option value="followers_desc">{labels.sortFollowers}</option>
-              </select>
+              </Select>
             </div>
           </div>
         </div>
