@@ -16,11 +16,12 @@ import { SOURCED_SEEDS_WAVE2_TABLETS } from './flagship-seed-sourced-wave2-table
  * - `oppo:a7-pro:128gb`: oppo.com/vn/smartphones/series-a/a7-pro-5g/specs/ lists three
  *   configurations (6GB+256GB, 8GB+128GB, 8GB+256GB) and one value set for LPDDR4X and UFS 2.2,
  *   so 128GB is the 8GB model (`ram_gb` 8) and every other spec is the 256GB seed's.
- * - `samsung:galaxy-tab-s10-fe:256gb`: samsung.com/vn sells the Wi-Fi (SM-X520N) and 5G (SM-X526B)
- *   Tab S10 FE at 12GB + 256GB. Diffed row by row, the 256GB Wi-Fi page differs from the 128GB
- *   one only in RAM (12GB), storage (256GB) and available storage, so the 128GB seed's values
- *   hold and its Samsung Vietnam citations move to the 256GB page. Like the 128GB seed the key
- *   covers Wi-Fi and 5G: no cellular value, no weight (497 g Wi-Fi, 500 g 5G).
+ * - `samsung:galaxy-tab-s10-fe:256gb`: samsung.com/vn sells the Wi-Fi Tab S10 FE (SM-X520N) at
+ *   12GB + 256GB. Diffed row by row, the 256GB Wi-Fi page differs from the 128GB one only in RAM
+ *   (12GB), storage (256GB) and available storage, so the 128GB seed's values hold and its
+ *   Samsung Vietnam citations move to the 256GB page. Like the 128GB seed the key covers Wi-Fi and
+ *   5G titles: no cellular value, no weight (497 g Wi-Fi, 500 g 5G). No alias claims a 5G 256GB
+ *   model: the 12GB + 256GB pairing is sourced for the Wi-Fi model only.
  * - `samsung:galaxy-tab-a11-wi-fi:64gb`: the Tab A11 Wi-Fi (SM-X133N) is a separate model from the
  *   LTE one (SM-X135G, `samsung:galaxy-tab-a11:64gb`): the Vietnam pages differ in weight (335 g
  *   vs 337 g), have no bands or SIM row, and list no proximity sensor. The normalizer keys the two
@@ -109,7 +110,6 @@ function galaxyTabS10Fe256(): FlagshipDeviceSeed {
     },
     aliases: [
       'Samsung Galaxy Tab S10 FE Wifi 12GB/256GB',
-      'Samsung Galaxy Tab S10 FE 5G 12GB/256GB',
       'Máy tính bảng Samsung Galaxy Tab S10 FE 256GB',
     ],
   };

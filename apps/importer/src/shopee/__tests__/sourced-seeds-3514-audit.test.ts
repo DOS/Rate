@@ -43,12 +43,16 @@ const WAVE: ReadonlyArray<{ key: string; titles: string[] }> = [
     titles: ['Samsung Galaxy Tab S10 FE Wifi 12GB 256GB'],
   },
   {
+    // The 10 Wi-Fi titles on the Production draft (distinct titles of the 10 listings).
     key: 'samsung:galaxy-tab-a11-wi-fi:64gb',
     titles: [
       'Samsung Galaxy Tab A11 Wifi 4GB 64GB',
+      'Samsung Galaxy Tab A11 (Wifi) 4GB 64GB - 1 Đổi 1 12 Tháng',
       'Máy tính bảng Samsung Galaxy Tab A11 WiFi 4GB/64GB',
+      'Máy tính bảng Galaxy Tab A11 Wifi (4-64GB), Màn hình nhỏ gọn 8.7", Tần số quét 90Hz, Tính năng giải toán tự động',
       'Samsung Galaxy Tab A11 Wifi (4GB+64G) X133N Bạc',
       'Máy tính bảng Samsung Galaxy Tab A11 Wifi 64GB Bạc',
+      'Máy tính bảng Samsung Galaxy Tab A11 Wifi (4GB/64GB) (Bạc) (SM-X133NZSAXEV)',
     ],
   },
 ];
@@ -285,4 +289,30 @@ test('Tab A11 Wi-Fi keys apart from the LTE model; the Plus and other tablets ar
     key('Samsung Galaxy Tab S10 FE Wifi 8GB 128GB'),
     key('Samsung Galaxy Tab S10 FE 5G 8GB 128GB')
   );
+});
+
+test('Tab A11 titles that name a SIM, cellular or 5G stay out of the Wi-Fi master', () => {
+  for (const title of [
+    'Samsung Galaxy Tab A11 Wifi + LTE 4GB 64GB',
+    'Samsung Galaxy Tab A11 Wifi 4G 64GB',
+    'Samsung Galaxy Tab A11 Cellular Wifi 64GB',
+    'Samsung Galaxy Tab A11 SIM Wifi 64GB',
+    'Samsung Galaxy Tab A11 5G Wifi 64GB',
+  ]) {
+    assert.notEqual(normalize(title).model_key, 'samsung:galaxy-tab-a11-wi-fi:64gb', title);
+  }
+});
+
+test('the seed deltas the manufacturer pages state are pinned', () => {
+  const by = (key: string) => SEEDS.find(s => s.model_key === key)!;
+  const a11 = by('samsung:galaxy-tab-a11-wi-fi:64gb');
+  assert.equal(a11.specifications.design?.weight_g, 335);
+  assert.doesNotMatch(a11.specifications.connectivity?.sensors ?? '', /proximity/i);
+  const s10 = by('samsung:galaxy-tab-s10-fe:256gb');
+  assert.equal(s10.ram_gb, 12);
+  assert.equal(s10.storage_gb, 256);
+  assert.ok(!(s10.aliases ?? []).some(a => /5G/i.test(a)));
+  const oppo = by('oppo:a7-pro:128gb');
+  assert.equal(oppo.ram_gb, 8);
+  assert.equal(oppo.storage_gb, 128);
 });

@@ -9160,7 +9160,7 @@ export class ProductNormalizer {
       /(?<![\p{L}\d])wi[\s-]?fi(?![\p{L}\d])|(?<![\p{L}\d])x133n?(?![\p{L}\d])/iu.test(
         modelTitle
       ) &&
-      !/(?<![\p{L}\d])(?:4g|lte|x135g?)(?![\p{L}\d])/iu.test(modelTitle)
+      !/(?<![\p{L}\d])(?:4g|5g|lte|sim|cellular|x135g?)(?![\p{L}\d])/iu.test(modelTitle)
     ) {
       // The Tab A11 sells as a Wi-Fi model (SM-X133N) and an LTE model (SM-X135G) with different
       // prices and weights; the LTE master already exists as `galaxy-tab-a11`, so the Wi-Fi
