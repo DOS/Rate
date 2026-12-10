@@ -105,13 +105,13 @@ export function readSamsungWatchVariant(name: string): SamsungWatchVariant {
 }
 
 // Huawei Watch 5 (DOS/Rate#3498): two case sizes and a steel or titanium case, sold at 6.59M to
-// 11.77M under one key. The material counts only as a case word ("viền thép", "khung thép",
-// "thép 904L", "viền Titanium"), never as a strap ("dây thép", "dây Composite").
+// 11.77M under one key. The material counts only beside a case word ("viền thép", "khung thép
+// 904L", "viền Titanium"), never as a strap ("dây thép 904L", "dây Composite").
 // One case size or a list of sizes ("46mm", "42/46mm", "42 & 46mm").
 const HUAWEI_SIZE_RE =
   /(?<![\p{L}\d])(?<!\d[.,])(\d{2}(?:\s*(?:\/|&|,|\+|-|và|va|hoặc|hoac|or|and)\s*\d{2})*)\s?mm(?![\p{L}\d])/giu;
 const HUAWEI_STEEL_RE =
-  /(?<![\p{L}\d])(?:(?:viền|vien|vỏ|vo|khung)\s{0,2}(?:thép|thep|stainless)|(?:thép|thep|stainless\s{0,2}steel)\s{0,2}904l|904l)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:(?:viền|vien|vỏ|vo|khung)\s{0,2}(?:thép|thep|stainless))(?![\p{L}\d])/iu;
 const HUAWEI_TITANIUM_RE =
   /(?<![\p{L}\d])(?:viền|vien|vỏ|vo|khung)\s{0,2}(?:titan|titanium)(?![\p{L}\d])/iu;
 

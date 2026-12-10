@@ -61,6 +61,10 @@ test('Huawei Watch 5: a title with no size or case word keeps the base key; othe
 test('Huawei Watch 5: readers and matcher', () => {
   assert.deepEqual([...readHuaweiWatchVariant('Huawei Watch 5 42/46mm').sizes].sort(), [42, 46]);
   assert.equal(readHuaweiWatchVariant('Huawei Watch 5 dây thép').material, null);
+  // A steel strap or a bare 904L is not a steel case.
+  assert.equal(readHuaweiWatchVariant('Huawei Watch 5 46mm dây thép 904L').material, null);
+  assert.equal(readHuaweiWatchVariant('Huawei Watch 5 46mm bảo hành 904L').material, null);
+  assert.equal(readHuaweiWatchVariant('Huawei Watch 5 42mm khung thép 904L').material, 'steel');
   assert.equal(readHuaweiWatchVariant('Huawei Watch 5 vỏ thép viền titan').material, null);
   const conflicts = (a: string, b: string) => conflictingVariantAttributes(a, b, 'smartwatches');
   assert.deepEqual(conflicts('Huawei Watch 5 46mm', 'Huawei Watch 5 42mm'), ['size']);
