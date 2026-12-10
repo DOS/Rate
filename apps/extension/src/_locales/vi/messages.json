@@ -939,5 +939,55 @@
         "content": "$1"
       }
     }
+  },
+  "baitWarningPill": {
+    "message": "Cảnh báo giá mồi SEO / hết hàng"
+  },
+  "baitWarningCommunityDetail": {
+    "message": "$COUNT$ người mua báo cáo giá ảo trong 90 ngày qua",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "baitReportToggle": {
+    "message": "Báo giá ảo / hết hàng"
+  },
+  "baitReportReasonOos": {
+    "message": "Nhắn tới báo hết hàng"
+  },
+  "baitReportReasonHigher": {
+    "message": "Báo giá cao hơn web"
+  },
+  "baitReportReasonSwitch": {
+    "message": "Dụ đổi mẫu / máy cũ"
+  },
+  "baitReportQuotedPlaceholder": {
+    "message": "Giá shop báo (VND, tùy chọn)"
+  },
+  "baitReportSubmit": {
+    "message": "Gửi báo cáo"
+  },
+  "baitReportSending": {
+    "message": "Đang gửi..."
+  },
+  "baitReportSuccess": {
+    "message": "Đã ghi nhận báo cáo (cảnh báo hiện công khai từ 3 người độc lập)."
+  },
+  "baitReportAuthCta": {
+    "message": "Đăng nhập Rate.vn để gửi báo cáo"
+  },
+  "baitReportEligibilityErr": {
+    "message": "Cần tài khoản đã xác thực từ 7 ngày trở lên."
+  },
+  "baitReportRateLimitErr": {
+    "message": "Đã đạt giới hạn 10 báo cáo / 24 giờ."
+  },
+  "baitReportGenericErr": {
+    "message": "Không gửi được báo cáo lúc này."
+  },
+  "baitReportDismissedErr": {
+    "message": "Báo cáo này đã được kiểm duyệt xử lý và không thể chỉnh sửa lại."
   }
 }

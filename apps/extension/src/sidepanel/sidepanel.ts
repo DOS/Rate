@@ -1255,14 +1255,19 @@ function renderPanelContent(
     : null;
   const rawMerchant = safeGetOwn(lookup, 'merchantProfile');
   interface CleanMerchantProfile {
+    id: string;
     trust_score: number | null;
     risk_score: number | null;
     dosafe_risk_score: number | null;
     review_risk_score: number | null;
+    bait_price_warning: boolean;
+    community_bait_reporters_90d: number;
   }
   let merchant: CleanMerchantProfile | null = null;
   if (isPlainRecord(rawMerchant)) {
     const cleanMerchant = Object.create(null) as CleanMerchantProfile;
+    const rawId = safeString(safeGetOwn(rawMerchant, 'id'), 64).trim();
+    setOwnProperty(cleanMerchant, 'id', rawId);
     setOwnProperty(
       cleanMerchant,
       'trust_score',
@@ -1282,6 +1287,21 @@ function renderPanelContent(
       cleanMerchant,
       'review_risk_score',
       safeBoundedNumber(safeGetOwn(rawMerchant, 'review_risk_score'), 0, 100)
+    );
+    const communityReporters =
+      safePositiveSafeInt(
+        safeGetOwn(rawMerchant, 'community_bait_reporters_90d')
+      ) ?? 0;
+    setOwnProperty(
+      cleanMerchant,
+      'community_bait_reporters_90d',
+      communityReporters
+    );
+    setOwnProperty(
+      cleanMerchant,
+      'bait_price_warning',
+      safeGetOwn(rawMerchant, 'bait_price_warning') === true ||
+        communityReporters >= 3
     );
     merchant = cleanMerchant;
   }
@@ -1374,10 +1394,56 @@ function renderPanelContent(
 
   const reviewHtml = renderReviewCardHtml(reviews, master, uiLocale);
 
+  const rawMatchedOfferForBait = safeGetOwn(lookup, 'matchedOffer');
+  const matchedOfferIdForBait = isPlainRecord(rawMatchedOfferForBait)
+    ? safeString(safeGetOwn(rawMatchedOfferForBait, 'id'), 64).trim()
+    : '';
   const merchantNoTrust =
     !merchant ||
     merchant.trust_score == null ||
     !Number.isFinite(merchant.trust_score);
+  const merchantHasValidId =
+    merchant !== null &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      merchant.id
+    );
+  const merchantBaitWarningHtml =
+    merchant && merchant.bait_price_warning
+      ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);font-size:12px;color:#fcd34d;">
+          <strong>${escapeHtml(t('baitWarningPill'))}</strong>
+          ${
+            merchant.community_bait_reporters_90d >= 3
+              ? `<div style="margin-top:2px;color:#fde68a;">${escapeHtml(t('baitWarningCommunityDetail', [String(merchant.community_bait_reporters_90d)]))}</div>`
+              : ''
+          }
+        </div>`
+      : '';
+  const merchantBaitFormHtml = merchantHasValidId
+    ? `<div style="margin-top:10px;">
+        <button type="button" data-bait-report-toggle="true" style="width:100%;cursor:pointer;padding:6px 10px;border-radius:7px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fcd34d;font-size:12px;font-weight:600;">
+          ${escapeHtml(t('baitReportToggle'))}
+        </button>
+        <div data-bait-report-panel="true" style="display:none;margin-top:8px;padding:10px;border-radius:8px;border:1px solid #2a2f3a;background:#12151c;font-size:12px;color:#e5e7eb;">
+          <label style="display:flex;gap:6px;align-items:flex-start;margin-bottom:6px;cursor:pointer;">
+            <input type="radio" name="rate-ext-bait-reason" value="messaged_out_of_stock" checked />
+            <span>${escapeHtml(t('baitReportReasonOos'))}</span>
+          </label>
+          <label style="display:flex;gap:6px;align-items:flex-start;margin-bottom:6px;cursor:pointer;">
+            <input type="radio" name="rate-ext-bait-reason" value="quoted_higher_price" />
+            <span>${escapeHtml(t('baitReportReasonHigher'))}</span>
+          </label>
+          <label style="display:flex;gap:6px;align-items:flex-start;margin-bottom:8px;cursor:pointer;">
+            <input type="radio" name="rate-ext-bait-reason" value="bait_switch_model" />
+            <span>${escapeHtml(t('baitReportReasonSwitch'))}</span>
+          </label>
+          <input type="text" inputmode="numeric" data-bait-quoted-input="true" placeholder="${escapeHtml(t('baitReportQuotedPlaceholder'))}" style="display:none;width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px 8px;border-radius:6px;border:1px solid #2a2f3a;background:#0b0d12;color:#f3f4f6;font-size:12px;" />
+          <button type="button" data-bait-submit-btn="true" style="width:100%;cursor:pointer;padding:7px 10px;border-radius:6px;border:0;background:#ff2e29;color:#fff;font-size:12px;font-weight:600;">
+            ${escapeHtml(t('baitReportSubmit'))}
+          </button>
+          <div data-bait-feedback="true" style="margin-top:6px;font-size:11px;line-height:1.4;"></div>
+        </div>
+      </div>`
+    : '';
   const merchantRiskHtml =
     !isNonRetail && merchant
       ? `
@@ -1393,6 +1459,8 @@ function renderPanelContent(
             <div class="stat-val">${escapeHtml(riskScoreText(merchant.dosafe_risk_score))} / ${escapeHtml(riskScoreText(merchant.review_risk_score))}</div>
           </div>
         </div>
+        ${merchantBaitWarningHtml}
+        ${merchantBaitFormHtml}
       </div>
     `
       : '';
@@ -1734,6 +1802,131 @@ function renderPanelContent(
   if (!isNonRetail) {
     void fetchAndRenderDealRadar(settings, categorySlug);
     void fetchAndRenderMerchantTrustDirectory(settings, signalPlatform);
+  }
+
+  if (!isNonRetail && merchant && merchantHasValidId) {
+    const toggleBtn = root.querySelector<HTMLButtonElement>(
+      '[data-bait-report-toggle="true"]'
+    );
+    const panel = root.querySelector<HTMLDivElement>(
+      '[data-bait-report-panel="true"]'
+    );
+    const quotedInput = root.querySelector<HTMLInputElement>(
+      '[data-bait-quoted-input="true"]'
+    );
+    const submitBtn = root.querySelector<HTMLButtonElement>(
+      '[data-bait-submit-btn="true"]'
+    );
+    const feedbackEl = root.querySelector<HTMLDivElement>(
+      '[data-bait-feedback="true"]'
+    );
+    const radios = safeQuerySelectorAll<HTMLInputElement>(
+      root,
+      'input[name="rate-ext-bait-reason"]'
+    );
+
+    if (toggleBtn && panel) {
+      toggleBtn.addEventListener('click', () => {
+        panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+      });
+    }
+    for (const radio of radios) {
+      radio.addEventListener('change', () => {
+        if (quotedInput) {
+          quotedInput.style.display =
+            radio.checked && radio.value === 'quoted_higher_price'
+              ? 'block'
+              : 'none';
+        }
+      });
+    }
+    if (submitBtn && feedbackEl) {
+      const targetMerchantId = merchant.id;
+      const targetPriceVnd = assessmentObservedPrice ?? signalPrice;
+      submitBtn.addEventListener('click', () => {
+        const selectedReason =
+          radios.find((r) => r.checked)?.value || 'messaged_out_of_stock';
+        const rawQuotedDigits = (quotedInput?.value || '').replace(
+          /[^\d]/g,
+          ''
+        );
+        const parsedQuoted =
+          selectedReason === 'quoted_higher_price' && rawQuotedDigits.length > 0
+            ? Number.parseInt(rawQuotedDigits, 10)
+            : null;
+        submitBtn.disabled = true;
+        submitBtn.textContent = t('baitReportSending');
+        feedbackEl.textContent = '';
+
+        void chrome.runtime
+          .sendMessage({
+            type: 'RATE_SUBMIT_BAIT_REPORT',
+            merchantId: targetMerchantId,
+            productId: matchedOfferIdForBait || null,
+            action: 'report',
+            reason: selectedReason,
+            listedPriceVnd:
+              typeof targetPriceVnd === 'number' && targetPriceVnd > 0
+                ? Math.round(targetPriceVnd)
+                : null,
+            quotedPriceVnd:
+              parsedQuoted && Number.isFinite(parsedQuoted) && parsedQuoted > 0
+                ? parsedQuoted
+                : null,
+          })
+          .then((resp: unknown) => {
+            const rec = isPlainRecord(resp) ? resp : null;
+            const ok = rec ? safeGetOwn(rec, 'ok') === true : false;
+            const status = rec ? Number(safeGetOwn(rec, 'status') ?? 0) : 0;
+            if (ok) {
+              feedbackEl.style.color = '#34d399';
+              feedbackEl.textContent = t('baitReportSuccess');
+              return;
+            }
+            if (status === 401) {
+              const qp: string[] = ['report_bait=1'];
+              if (matchedOfferIdForBait) {
+                qp.push(
+                  `product=${encodeSurrogateSafeUriComponent(matchedOfferIdForBait)}`
+                );
+              }
+              if (typeof targetPriceVnd === 'number' && targetPriceVnd > 0) {
+                qp.push(`price=${Math.round(targetPriceVnd)}`);
+              }
+              const deepUrl = resolveSafeApiRelativeUrl(
+                settings.apiBaseUrl,
+                `/merchants/${encodeSurrogateSafeUriComponent(targetMerchantId)}?${qp.join('&')}#mer-reviews`,
+                `/merchants/${encodeSurrogateSafeUriComponent(targetMerchantId)}`
+              );
+              const safeHref = escapeSafeExternalHref(deepUrl);
+              feedbackEl.style.color = '#fcd34d';
+              feedbackEl.innerHTML = safeHref
+                ? `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color:#ff6b66;text-decoration:underline;font-weight:600;">${escapeHtml(t('baitReportAuthCta'))} ↗</a>`
+                : escapeHtml(t('baitReportAuthCta'));
+              return;
+            }
+            feedbackEl.style.color = '#f87171';
+            const errCode = rec ? String(safeGetOwn(rec, 'code') ?? '') : '';
+            if (status === 403 && errCode === 'REPORT_DISMISSED') {
+              feedbackEl.textContent = t('baitReportDismissedErr');
+            } else if (status === 403) {
+              feedbackEl.textContent = t('baitReportEligibilityErr');
+            } else if (status === 429) {
+              feedbackEl.textContent = t('baitReportRateLimitErr');
+            } else {
+              feedbackEl.textContent = t('baitReportGenericErr');
+            }
+          })
+          .catch(() => {
+            feedbackEl.style.color = '#f87171';
+            feedbackEl.textContent = t('baitReportGenericErr');
+          })
+          .finally(() => {
+            submitBtn.disabled = false;
+            submitBtn.textContent = t('baitReportSubmit');
+          });
+      });
+    }
   }
 
   if (pinSlug) {

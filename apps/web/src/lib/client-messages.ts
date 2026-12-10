@@ -41,6 +41,7 @@ const PRODUCT_DETAIL_PICKS = [
   'reviews',
   'analyzerCopy',
   'priceVerdict',
+  'baitReport',
   // Only PriceWatchButton keys; keep /watchlist combo optimizer strings off product HTML (#1883).
   ...PRICE_WATCH_BUTTON_PICKS,
 ] as const;
@@ -87,7 +88,7 @@ export const CLIENT_MESSAGE_SCOPES = {
     'productDetail.offersDiscontinued*',
   ],
   merchants: ['merchants'],
-  merchantProfile: [...MERCHANT_PROFILE_PICKS, 'analyzerCopy'],
+  merchantProfile: [...MERCHANT_PROFILE_PICKS, 'analyzerCopy', 'baitReport'],
   watchlist: ['watchlist'],
   rewards: ['rewards'],
   developers: ['developers'],

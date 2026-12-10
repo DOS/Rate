@@ -33,6 +33,7 @@ import {
   evaluateListingSeoBaitFallback,
   mergeMerchantBaitSignals,
 } from '@/lib/merchant-bait-signals';
+import { MerchantBaitReportTrigger } from '@/components/merchants/BaitPriceReportModal';
 import {
   EMPTY_RADAR_SIGNAL,
   buildRadarIndex,
@@ -993,26 +994,32 @@ export default async function MerchantProfilePage({
                     </Badge>
                   </div>
 
-                  <p
-                    className="mb-[12px]! text-[13px]! leading-[1.55]! text-fg-secondary!"
-                    data-testid="merchant-review-summary"
-                  >
-                    {authenticPct == null ? (
-                      t('layer2NoReviews')
-                    ) : (
-                      <>
-                        {t('layer2DescPrefix')}{' '}
-                        <strong className="text-fg-primary">
-                          {brk.total_reviews}
-                        </strong>{' '}
-                        {t('layer2DescMid')}{' '}
-                        <strong className="text-fg-primary">
-                          {formatPercent(authenticPct, locale)}
-                        </strong>
-                        ).
-                      </>
-                    )}
-                  </p>
+                  <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <p
+                      className="m-[0px]! text-[13px]! leading-[1.55]! text-fg-secondary!"
+                      data-testid="merchant-review-summary"
+                    >
+                      {authenticPct == null ? (
+                        t('layer2NoReviews')
+                      ) : (
+                        <>
+                          {t('layer2DescPrefix')}{' '}
+                          <strong className="text-fg-primary">
+                            {brk.total_reviews}
+                          </strong>{' '}
+                          {t('layer2DescMid')}{' '}
+                          <strong className="text-fg-primary">
+                            {formatPercent(authenticPct, locale)}
+                          </strong>
+                          ).
+                        </>
+                      )}
+                    </p>
+                    <MerchantBaitReportTrigger
+                      merchantId={merchant.id}
+                      merchantName={merchant.name}
+                    />
+                  </div>
 
                   {baitSignal.hasAnyBaitWarning && (
                     <div
@@ -1025,21 +1032,37 @@ export default async function MerchantProfilePage({
                           {t('baitPriceWarningTitle')}
                         </Badge>
                       </div>
-                      <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!">
-                        {baitSignal.hasSeoBaitOutOfStock &&
-                        baitSignal.baitPriceCount > 0
-                          ? t('baitPriceWarningBoth', {
-                              seoCount: baitSignal.seoBaitOosCount,
-                              baitCount: baitSignal.baitPriceCount,
-                            })
-                          : baitSignal.hasSeoBaitOutOfStock
-                            ? t('baitPriceWarningSeoOos', {
+                      {(baitSignal.hasSeoBaitOutOfStock ||
+                        baitSignal.hasHighBaitPriceRatio) && (
+                        <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!">
+                          {baitSignal.hasSeoBaitOutOfStock &&
+                          baitSignal.baitPriceCount > 0
+                            ? t('baitPriceWarningBoth', {
                                 seoCount: baitSignal.seoBaitOosCount,
+                                baitCount: baitSignal.baitPriceCount,
                               })
-                            : t('baitPriceWarningLowRatio', {
-                                pct: baitSignal.baitPriceRatioPct,
-                              })}
-                      </p>
+                            : baitSignal.hasSeoBaitOutOfStock
+                              ? t('baitPriceWarningSeoOos', {
+                                  seoCount: baitSignal.seoBaitOosCount,
+                                })
+                              : t('baitPriceWarningLowRatio', {
+                                  pct: baitSignal.baitPriceRatioPct,
+                                })}
+                        </p>
+                      )}
+                      {baitSignal.hasCommunityBaitWarning && (
+                        <p
+                          data-testid="merchant-community-bait-summary"
+                          className="mt-[4px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!"
+                        >
+                          {t('baitPriceWarningCommunity', {
+                            count: baitSignal.communityReporters90d,
+                            oosCount: baitSignal.communityMessagedOosCount,
+                            higherCount: baitSignal.communityQuotedHigherCount,
+                            switchCount: baitSignal.communityBaitSwitchCount,
+                          })}
+                        </p>
+                      )}
                     </div>
                   )}
 

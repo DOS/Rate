@@ -9,6 +9,7 @@ import {
 } from '@/lib/merchant-risk-tone';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { BaitPriceReportModal } from '@/components/merchants/BaitPriceReportModal';
 import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -1312,6 +1313,16 @@ export default function ProductOffersExplorer({
                             >
                               {t('offersBaitWarningTag')}
                             </Badge>
+                          )}
+                          {offer.merchant.id && (
+                            <BaitPriceReportModal
+                              merchantId={offer.merchant.id}
+                              merchantName={offer.merchant.name}
+                              productId={offer.id}
+                              productTitle={offer.title}
+                              listedPriceVnd={offer.price_current}
+                              triggerVariant="compact"
+                            />
                           )}
                         </div>
                         <div className="text-fg-secondary">

@@ -98,6 +98,9 @@ import {
 } from './rate-domain-core';
 import {
   extractMerchantBaitSignal,
+  mergeCommunityBaitSummary,
+  parseCommunityBaitSummaryRow,
+  type CommunityBaitReportSummary,
   type MerchantBaitPriceSignal,
 } from './merchant-bait-signals';
 import {
@@ -2056,40 +2059,104 @@ export async function getMasterProductOffers(
         .order('id')
         .range(from, to)
   ).catch(() => null);
-  if (viewRows) {
-    const rows = viewRows as unknown as RawTrustViewRow[];
-    const [extras, availability] = await Promise.all([
-      sellerExtrasForTrustViewRows(rows),
-      getListingAvailability([cleanMasterId]),
-    ]);
-    return rows.map((row) =>
-      withOfferAvailability(
-        mapTrustViewRowToMerchantOffer(
-          row,
-          extras.followerCounts.get(row.merchant_id),
-          extras.metadataDosafeRisks.get(row.merchant_id)
-        ),
-        availability
-      )
-    );
-  }
+  const mappedOffers = viewRows
+    ? await (async () => {
+        const rows = viewRows as unknown as RawTrustViewRow[];
+        const [extras, availability] = await Promise.all([
+          sellerExtrasForTrustViewRows(rows),
+          getListingAvailability([cleanMasterId]),
+        ]);
+        return rows.map((row) =>
+          withOfferAvailability(
+            mapTrustViewRowToMerchantOffer(
+              row,
+              extras.followerCounts.get(row.merchant_id),
+              extras.metadataDosafeRisks.get(row.merchant_id)
+            ),
+            availability
+          )
+        );
+      })()
+    : await (async () => {
+        // Fallback with explicit column list matching column-level SELECT grants on rate.merchants
+        const [rows, availability] = await Promise.all([
+          fetchAllRows('product offers', (from, to) =>
+            supabase
+              .from('products')
+              .select(OFFER_FALLBACK_SELECT, { count: 'exact' })
+              .eq('cluster_id', cleanMasterId)
+              .order('price_current', { ascending: true })
+              .order('id')
+              .range(from, to)
+          ),
+          getListingAvailability([cleanMasterId]),
+        ]);
+        return (rows as unknown as RawOfferRow[]).map((row) =>
+          withOfferAvailability(mapOfferRowToMerchantOffer(row), availability)
+        );
+      })();
 
-  // Fallback with explicit column list matching column-level SELECT grants on rate.merchants
-  const [rows, availability] = await Promise.all([
-    fetchAllRows('product offers', (from, to) =>
-      supabase
-        .from('products')
-        .select(OFFER_FALLBACK_SELECT, { count: 'exact' })
-        .eq('cluster_id', cleanMasterId)
-        .order('price_current', { ascending: true })
-        .order('id')
-        .range(from, to)
-    ),
-    getListingAvailability([cleanMasterId]),
-  ]);
-  return (rows as unknown as RawOfferRow[]).map((row) =>
-    withOfferAvailability(mapOfferRowToMerchantOffer(row), availability)
+  const communityBaitSummaries = await fetchMerchantBaitReportSummaries(
+    mappedOffers.map((o) => o.merchant.id)
   );
+  if (communityBaitSummaries.size === 0) {
+    return mappedOffers;
+  }
+  return mappedOffers.map((offer) =>
+    communityBaitSummaries.has(offer.merchant.id) &&
+    offer.merchant.bait_price_warning !== true
+      ? {
+          ...offer,
+          merchant: {
+            ...offer.merchant,
+            bait_price_warning: true,
+          },
+        }
+      : offer
+  );
+}
+
+const BAIT_SUMMARY_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Fail-soft batch reader for 90-day community bait-price report summaries
+ * (`rate.get_merchant_bait_report_summary`). Returns an empty map if the RPC
+ * is not deployed in the target environment or fails transiently.
+ */
+export async function fetchMerchantBaitReportSummaries(
+  merchantIds: readonly string[]
+): Promise<Map<string, CommunityBaitReportSummary>> {
+  const result = new Map<string, CommunityBaitReportSummary>();
+  if (!safeIsArray(merchantIds) || merchantIds.length === 0) return result;
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < merchantIds.length && uniqueIds.length < 200; i += 1) {
+    const raw = merchantIds[i];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!BAIT_SUMMARY_UUID_RE.test(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    uniqueIds.push(trimmed);
+  }
+  if (uniqueIds.length === 0) return result;
+  try {
+    const supabase = getRateClient();
+    const rpcRes = (await supabase.rpc(
+      'get_merchant_bait_report_summary' as never,
+      { p_merchant_ids: uniqueIds } as never
+    )) as { data: unknown; error: unknown };
+    if (rpcRes.error || !safeIsArray(rpcRes.data)) return result;
+    for (let i = 0; i < rpcRes.data.length; i += 1) {
+      const parsed = parseCommunityBaitSummaryRow(rpcRes.data[i]);
+      if (parsed) {
+        result.set(parsed.merchantId, parsed);
+      }
+    }
+  } catch {
+    // Fail-soft so pages render normally before the DOS.Me migration reaches all envs.
+  }
+  return result;
 }
 
 /** What rate.products says about a listing's state: availability and last crawl. */
@@ -5333,9 +5400,14 @@ export async function getMerchantProfileBase(
     min_price: minFiniteNumber(prices),
     max_price: maxFiniteNumber(prices),
     review_risk_breakdown: breakdown,
-    bait_price_signal: extractMerchantBaitSignal(
-      merchantRow.review_risk_breakdown,
-      merchantRow.metadata
+    bait_price_signal: mergeCommunityBaitSummary(
+      extractMerchantBaitSignal(
+        merchantRow.review_risk_breakdown,
+        merchantRow.metadata
+      ),
+      (await fetchMerchantBaitReportSummaries([merchantRow.id])).get(
+        merchantRow.id
+      )
     ),
     updated_at: merchantRow.updated_at || merchantRow.created_at || null,
     listings,
