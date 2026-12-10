@@ -329,6 +329,7 @@ function main() {
     'components/leaderboard/CategoryCatalogToolbar.tsx',
     'components/leaderboard/LeaderboardExplorer.tsx',
     'components/compare/VersusMatchupSwitcher.tsx',
+    'components/developers/ApiPlaygroundClient.tsx',
     'components/merchants/MerchantDirectoryExplorer.tsx',
     'components/watchlist/WatchlistComboOptimizer.tsx',
   ]) {

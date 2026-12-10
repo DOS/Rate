@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
+import { TableContainer } from '@/components/ui/table';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import type {
@@ -5003,7 +5004,15 @@ export default function CompareWorkspace({
             showMoreLabel={t('showAllSpecsBtn')}
             showLessLabel={t('collapseSpecsBtn')}
           >
-            <div className={styles.tableWrap}>
+            <TableContainer
+              role="region"
+              tabIndex={0}
+              aria-label={t('matrixHeaderSubtitle', {
+                count: products.length,
+                unit: activeCategoryMeta.unitLabel,
+              })}
+              className={`${styles.tableWrap} min-[992px]:overflow-x-clip min-[992px]:overflow-y-visible`}
+            >
               <table className={styles.specMatrix}>
                 {/* Compact Sticky Product Column Headers (~104px, no empty 3rd/4th placeholder column) */}
                 <thead className="bg-elevated">
@@ -5472,7 +5481,7 @@ export default function CompareWorkspace({
                   })}
                 </tbody>
               </table>
-            </div>
+            </TableContainer>
           </PhoneCollapsible>
         </Card>
       )}
