@@ -4,6 +4,15 @@ import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
 import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import {
   formatRateAmount,
   resolveRewardsIntlLocale,
   type QuestFrequency,
@@ -341,33 +350,36 @@ export default function RewardsHubClient({
             </div>
 
             {summary.authenticated && summary.ledger.length > 0 ? (
-              <div className={styles.ledgerWrap}>
-                <table className={styles.ledgerTable}>
-                  <thead>
-                    <tr>
-                      <th>{t('ledger.colTime')}</th>
-                      <th>{t('ledger.colActivity')}</th>
-                      <th>{t('ledger.colType')}</th>
-                      <th className={styles.ledgerDeltaCell}>
+              <TableContainer
+                aria-labelledby="rewards-ledger-heading"
+                className={styles.ledgerWrap}
+              >
+                <Table className={styles.ledgerTable}>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t('ledger.colTime')}</TableHead>
+                      <TableHead>{t('ledger.colActivity')}</TableHead>
+                      <TableHead>{t('ledger.colType')}</TableHead>
+                      <TableHead className={styles.ledgerDeltaCell}>
                         {t('ledger.colDelta')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {summary.ledger.map((entry) => (
-                      <tr key={entry.id}>
-                        <td className={styles.ledgerTime}>
+                      <TableRow key={entry.id}>
+                        <TableCell className={styles.ledgerTime}>
                           {formatLedgerTime(entry.createdAt, locale)}
-                        </td>
-                        <td>{entry.description}</td>
-                        <td>
+                        </TableCell>
+                        <TableCell>{entry.description}</TableCell>
+                        <TableCell>
                           <span
                             className={ledgerTypePillClass(entry.entryType)}
                           >
                             {t(`ledger.types.${entry.entryType}` as never)}
                           </span>
-                        </td>
-                        <td
+                        </TableCell>
+                        <TableCell
                           className={`${styles.ledgerDeltaCell} ${
                             entry.deltaRate >= 0
                               ? styles.deltaPos
@@ -378,12 +390,12 @@ export default function RewardsHubClient({
                             signed: true,
                             decimals: 2,
                           })}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </TableBody>
+                </Table>
+              </TableContainer>
             ) : summary.authenticated ? (
               <div className={styles.emptyState}>
                 <p className={styles.emptyStateText}>
