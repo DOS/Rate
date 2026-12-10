@@ -37,8 +37,16 @@ export const EMPTY_MERCHANT_BAIT_SIGNAL: MerchantBaitPriceSignal =
     hasAnyBaitWarning: false,
   });
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
     return false;
   }
   try {
@@ -58,6 +66,25 @@ function ownProp(obj: unknown, key: string): unknown {
   }
 }
 
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isFinite(len) && len > 0
+      ? Math.floor(len)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeOwnArrayItem(arr: readonly unknown[], index: number): unknown {
+  try {
+    return Object.hasOwn(arr, index) ? arr[index] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toSafeCount(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
   return Math.min(1_000_000, Math.floor(raw));
@@ -71,10 +98,10 @@ function toSafePct(raw: unknown): number {
 function readReasonCodes(record: Record<string, unknown>): ReadonlySet<string> {
   const raw = ownProp(record, 'reason_codes');
   const set = new Set<string>();
-  if (!Array.isArray(raw)) return set;
-  const limit = Math.min(raw.length, MAX_REASON_CODES);
+  if (!safeIsArray(raw)) return set;
+  const limit = Math.min(safeArrayLength(raw), MAX_REASON_CODES);
   for (let i = 0; i < limit; i += 1) {
-    const entry = raw[i];
+    const entry = safeOwnArrayItem(raw, i);
     if (typeof entry === 'string' && entry.length <= 80) {
       set.add(entry.trim());
     }
@@ -136,7 +163,7 @@ export function extractMerchantBaitSignal(
 
 /**
  * Evaluates a merchant's live crawled listings on `/merchants/[id]` to detect
- * `out_of_stock` rows priced >= 10% below the active market floor (`master_product.min_price`).
+ * `out_of_stock` rows priced >= 10% below the active market floor (`master_product.market_min_price`).
  * Excludes `discontinued` rows (removed/404 pages) and guards against single-SKU false positives.
  */
 export function evaluateListingSeoBaitFallback(
@@ -149,25 +176,24 @@ export function evaluateListingSeoBaitFallback(
     } | null;
   }[]
 ): MerchantSeoBaitFallback {
-  if (!Array.isArray(listings) || listings.length === 0) {
+  if (!safeIsArray(listings)) {
     return {
       seoBaitOosCount: 0,
       seoBaitOosRatioPct: 0,
       hasSeoBaitOutOfStock: false,
     };
   }
-  const limit = Math.min(listings.length, MAX_SCAN_LISTINGS);
+  const limit = Math.min(safeArrayLength(listings), MAX_SCAN_LISTINGS);
   let totalChecked = 0;
   let seoBaitOosCount = 0;
   for (let i = 0; i < limit; i += 1) {
-    const row = listings[i];
-    if (!row || typeof row !== 'object') continue;
+    const row = safeOwnArrayItem(listings, i);
+    if (!isPlainRecord(row)) continue;
+    const rawAvail = ownProp(row, 'availability');
     const avail =
-      typeof row.availability === 'string'
-        ? row.availability.trim().toLowerCase()
-        : '';
+      typeof rawAvail === 'string' ? rawAvail.trim().toLowerCase() : '';
     if (avail === 'discontinued') continue;
-    const price = row.price_current;
+    const price = ownProp(row, 'price_current');
     if (
       typeof price !== 'number' ||
       !Number.isFinite(price) ||
@@ -178,8 +204,12 @@ export function evaluateListingSeoBaitFallback(
     }
     totalChecked += 1;
     if (avail !== 'out_of_stock') continue;
+    const masterProduct = ownProp(row, 'master_product');
+    const rawMarketMin = ownProp(masterProduct, 'market_min_price');
     const peerMin =
-      row.master_product?.market_min_price ?? row.master_product?.min_price;
+      rawMarketMin !== undefined && rawMarketMin !== null
+        ? rawMarketMin
+        : ownProp(masterProduct, 'min_price');
     if (
       typeof peerMin === 'number' &&
       Number.isFinite(peerMin) &&
@@ -210,23 +240,27 @@ export function mergeMerchantBaitSignals(
   persisted: MerchantBaitPriceSignal,
   liveFallback: MerchantSeoBaitFallback
 ): MerchantBaitPriceSignal {
-  const seoBaitOosCount = Math.max(
-    persisted.seoBaitOosCount,
-    liveFallback.seoBaitOosCount
+  const persistedSeoCount = toSafeCount(ownProp(persisted, 'seoBaitOosCount'));
+  const fallbackSeoCount = toSafeCount(
+    ownProp(liveFallback, 'seoBaitOosCount')
   );
-  const seoBaitOosRatioPct = Math.max(
-    persisted.seoBaitOosRatioPct,
-    liveFallback.seoBaitOosRatioPct
-  );
+  const persistedSeoPct = toSafePct(ownProp(persisted, 'seoBaitOosRatioPct'));
+  const fallbackSeoPct = toSafePct(ownProp(liveFallback, 'seoBaitOosRatioPct'));
+  const seoBaitOosCount = Math.max(persistedSeoCount, fallbackSeoCount);
+  const seoBaitOosRatioPct = Math.max(persistedSeoPct, fallbackSeoPct);
   const hasSeoBaitOutOfStock =
-    persisted.hasSeoBaitOutOfStock || liveFallback.hasSeoBaitOutOfStock;
-  const hasHighBaitPriceRatio = persisted.hasHighBaitPriceRatio;
+    ownProp(persisted, 'hasSeoBaitOutOfStock') === true ||
+    ownProp(liveFallback, 'hasSeoBaitOutOfStock') === true;
+  const hasHighBaitPriceRatio =
+    ownProp(persisted, 'hasHighBaitPriceRatio') === true;
+  const baitPriceCount = toSafeCount(ownProp(persisted, 'baitPriceCount'));
+  const baitPriceRatioPct = toSafePct(ownProp(persisted, 'baitPriceRatioPct'));
 
   return {
     hasHighBaitPriceRatio,
     hasSeoBaitOutOfStock,
-    baitPriceCount: persisted.baitPriceCount,
-    baitPriceRatioPct: persisted.baitPriceRatioPct,
+    baitPriceCount,
+    baitPriceRatioPct,
     seoBaitOosCount,
     seoBaitOosRatioPct,
     hasAnyBaitWarning: hasHighBaitPriceRatio || hasSeoBaitOutOfStock,

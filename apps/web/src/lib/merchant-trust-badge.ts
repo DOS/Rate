@@ -328,12 +328,27 @@ export function evaluateMerchantTrustBadge(
     : undefined;
   let breakdownBaitWarning = false;
   if (safeIsArray(rawReasonCodes)) {
-    const codeLimit = Math.min(rawReasonCodes.length, 50);
+    let codeLimit = 0;
+    try {
+      const len = rawReasonCodes.length;
+      if (typeof len === 'number' && Number.isFinite(len) && len > 0) {
+        codeLimit = Math.min(Math.floor(len), 50);
+      }
+    } catch {
+      codeLimit = 0;
+    }
     for (let i = 0; i < codeLimit; i += 1) {
-      const code = rawReasonCodes[i];
+      let code: unknown;
+      try {
+        code = Object.hasOwn(rawReasonCodes, i) ? rawReasonCodes[i] : undefined;
+      } catch {
+        continue;
+      }
+      if (typeof code !== 'string') continue;
+      const trimmed = code.trim();
       if (
-        code === 'HIGH_BAIT_PRICE_LISTING_RATIO' ||
-        code === 'SEO_BAIT_OUT_OF_STOCK_PATTERN'
+        trimmed === 'HIGH_BAIT_PRICE_LISTING_RATIO' ||
+        trimmed === 'SEO_BAIT_OUT_OF_STOCK_PATTERN'
       ) {
         breakdownBaitWarning = true;
         break;

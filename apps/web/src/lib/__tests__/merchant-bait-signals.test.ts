@@ -135,11 +135,61 @@ test('evaluateMerchantTrustBadge blocks verified_safe when bait-price pattern is
     ...baseSafe,
     review_risk_breakdown: {
       total_reviews: 20,
-      reason_codes: [SEO_BAIT_OOS_REASON_CODE],
+      reason_codes: [` ${SEO_BAIT_OOS_REASON_CODE} `],
     },
   });
   assert.equal(blockedByReasonCode.verifiedSafe, false);
   assert.ok(
     blockedByReasonCode.failedReasons.includes('bait_price_pattern_detected')
   );
+});
+
+test('bait-signal helpers survive revoked Proxies, throwing getters, sparse arrays, and NaN', () => {
+  const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+  revoke();
+
+  assert.deepEqual(
+    extractMerchantBaitSignal(revoked, revoked),
+    EMPTY_MERCHANT_BAIT_SIGNAL
+  );
+  assert.deepEqual(evaluateListingSeoBaitFallback(revoked as never), {
+    seoBaitOosCount: 0,
+    seoBaitOosRatioPct: 0,
+    hasSeoBaitOutOfStock: false,
+  });
+  assert.deepEqual(
+    mergeMerchantBaitSignals(
+      {
+        hasHighBaitPriceRatio: false,
+        hasSeoBaitOutOfStock: false,
+        baitPriceCount: Number.NaN,
+        baitPriceRatioPct: Number.NaN,
+        seoBaitOosCount: Number.NaN,
+        seoBaitOosRatioPct: Number.NaN,
+        hasAnyBaitWarning: false,
+      },
+      revoked as never
+    ),
+    EMPTY_MERCHANT_BAIT_SIGNAL
+  );
+
+  const throwingArray = new Proxy([], {
+    get() {
+      throw new Error('boom');
+    },
+  });
+  const badgeRes = evaluateMerchantTrustBadge({
+    dosafe_risk_score: 5,
+    dosafe_risk_known: true,
+    review_risk_score: 8,
+    review_risk_breakdown: {
+      total_reviews: 20,
+      reason_codes: throwingArray,
+    },
+    trust_score: 92,
+    is_official: true,
+    offerCount: 10,
+    activeFakeDiscountCount: 0,
+  });
+  assert.equal(badgeRes.verifiedSafe, true);
 });
