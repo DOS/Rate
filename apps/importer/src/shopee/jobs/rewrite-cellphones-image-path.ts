@@ -30,6 +30,7 @@
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts
  *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   ... --only <table:id,...>   Plans only these rows (the dry run prints the list to paste); a row that does not exist fails. Not with --revert.
  *   pnpm exec tsx src/shopee/jobs/rewrite-cellphones-image-path.ts --revert <snapshot.json> [--apply --expect <n>]
  *
  * Unknown, repeated or `--flag=value` arguments fail.
@@ -41,13 +42,14 @@ import dotenv from 'dotenv';
 import { probeImageUrlDetailed, type ImageProbe, type ImageProbeDetail } from '../image-probe.js';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('RewriteCellphonesImagePathJob');
 const JOB_NAME = 'rewrite-cellphones-image-path';
 const CDN_HOST = 'cdn2.cellphones.com.vn';
 const NEW_PREFIX = `https://${CDN_HOST}/x/media/catalog/product/`;
-const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_CLI_ARG_LENGTH = 65_536;
 const MAX_URL_LENGTH = 500;
 const MAX_ARRAY_ITEMS = 200;
 const MAX_ROWS = 5000;
@@ -261,7 +263,15 @@ export interface RewriteArgs {
   readonly apply: boolean;
   readonly expect?: number;
   readonly snapshotDir?: string;
+  /**
+   * Plans only these rows, each named `<table>:<id>` (`master_products:…`, `items:…`, `products:…`)
+   * exactly as the dry run printed them; these rows carry no model_key of their own.
+   */
+  readonly only?: readonly string[];
 }
+
+/** The name a row goes by in `--only`. */
+export const rowKey = (table: string, id: string): string => `${table}:${id}`;
 
 export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
   if (!Array.isArray(argv)) throw new Error('CLI arguments must be an array.');
@@ -295,6 +305,7 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
   let revertRaw: string | undefined;
   let expectRaw: string | undefined;
   let snapshotDir: string | undefined;
+  let onlyRaw: string | undefined;
   const takeValue = (flag: string, i: number): string => {
     const next = args[i + 1];
     if (next === undefined || next.startsWith('--')) throw new Error(`${flag} needs a value`);
@@ -308,6 +319,10 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
     } else if (arg === '--revert') {
       if (revertRaw !== undefined) throw new Error('--revert is repeated');
       revertRaw = takeValue(arg, i);
+      i += 1;
+    } else if (arg === '--only') {
+      if (onlyRaw !== undefined) throw new Error('--only is repeated');
+      onlyRaw = takeValue(arg, i);
       i += 1;
     } else if (arg === '--expect') {
       if (expectRaw !== undefined) throw new Error('--expect is repeated');
@@ -339,9 +354,15 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
   if (snapshotDir !== undefined && snapshotDir.trim() === '') {
     throw new Error('--snapshot-dir is empty');
   }
+  if (onlyRaw !== undefined && revertRaw !== undefined) {
+    throw new Error('--only and --revert cannot be used together');
+  }
+  const only =
+    onlyRaw === undefined ? undefined : parseOnlyList(onlyRaw, 'row keys (<table>:<id>)');
   return {
     ...(revertRaw !== undefined ? { revert: revertRaw } : {}),
     apply,
+    ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
   };
@@ -487,11 +508,22 @@ async function decideUrls(
 
 export async function planRewrite(
   supabase: RateSupabaseClient,
-  probe: ImageProbe
+  probe: ImageProbe,
+  only?: readonly string[]
 ): Promise<RewritePlan> {
   if (typeof probe !== 'function') throw new Error('planRewrite requires a probe function');
-  const rows: SourceRow[] = [];
+  let rows: SourceRow[] = [];
   for (const table of TABLES) rows.push(...(await readAllRows(supabase, table)));
+  if (only !== undefined) {
+    assertOnlyKnown(
+      only,
+      rows.map(r => rowKey(r.table, r.id)),
+      'row in master_products, items or products'
+    );
+    // Pinned run: rows outside the approved set are not probed, planned or counted.
+    const onlySet = new Set(only);
+    rows = rows.filter(r => onlySet.has(rowKey(r.table, r.id)));
+  }
   const candidates = new Map<string, string>();
   for (const r of rows) {
     for (const url of [...r.images, ...(r.thumbnail ? [r.thumbnail] : [])]) {
@@ -823,8 +855,12 @@ export async function rewriteCellphonesImagePathWith(
   const plan =
     args.revert !== undefined
       ? await planRevert(supabase, parseSnapshot(await readSnapshotFile(args.revert)))
-      : await planRewrite(supabase, probe);
+      : await planRewrite(supabase, probe, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
   logPlan(plan, args.apply ? 'APPLY' : 'DRY-RUN');
+  if (args.revert === undefined) {
+    const pin = onlyHint(plan.changes.map(c => rowKey(c.table, c.id)));
+    if (pin !== null) logger.info('rewrite.only', `To pin this plan: ${pin}`);
+  }
   if (expectVal !== undefined && plan.changes.length !== expectVal) {
     throw new Error(
       `--expect ${String(expectVal)} does not match the plan (${plan.changes.length} row(s)): nothing written`

@@ -20,6 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
@@ -2898,10 +2899,11 @@ export default function LeaderboardExplorer({
                     <BsFunnel aria-hidden="true" />
                     <span>{t('brandFilterLabel')}</span>
                   </span>
-                  <select
+                  <Select
+                    size="sm"
                     value={selectedBrand}
                     onChange={(e) => setSelectedBrand(e.target.value)}
-                    className="min-h-[44px] w-full min-w-0 border-0 bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus:outline-none focus-visible:outline-none! sm:min-h-9"
+                    className="min-h-[44px] w-full min-w-0 border-0 bg-surface rounded-none py-[6px] focus:outline-none focus-visible:outline-none! sm:min-h-9"
                     aria-label={t('brandFilterAria')}
                   >
                     <option value="all">{copy.allBrands}</option>
@@ -2910,7 +2912,7 @@ export default function LeaderboardExplorer({
                         {b}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
             </div>
@@ -2931,8 +2933,9 @@ export default function LeaderboardExplorer({
                       </div>
                     </div>
                     <div className="md:col-span-5 lg:col-span-3">
-                      <select
-                        className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
+                      <Select
+                        size="sm"
+                        className="min-h-[44px] py-[6px] sm:min-h-9"
                         value={effectiveVersusA}
                         onChange={(e) => setVersusSlugA(e.target.value)}
                         aria-label={t('selectDeviceAAria')}
@@ -2962,11 +2965,12 @@ export default function LeaderboardExplorer({
                               ★)
                             </option>
                           ))}
-                      </select>
+                      </Select>
                     </div>
                     <div className="md:col-span-5 lg:col-span-3">
-                      <select
-                        className="min-h-[44px] w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] py-[6px] text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-9"
+                      <Select
+                        size="sm"
+                        className="min-h-[44px] py-[6px] sm:min-h-9"
                         value={effectiveVersusB}
                         onChange={(e) => setVersusSlugB(e.target.value)}
                         aria-label={t('selectDeviceBAria')}
@@ -2998,7 +3002,7 @@ export default function LeaderboardExplorer({
                               </option>
                             );
                           })}
-                      </select>
+                      </Select>
                     </div>
                     <div className="md:col-span-2 lg:col-span-2">
                       {effectiveVersusA &&

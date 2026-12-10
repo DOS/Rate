@@ -13,6 +13,7 @@ import {
   parseStripSnapshot,
   planRevert,
   planStrip,
+  rowKey,
   runRevert,
   runStrip,
   stripLocalePrefix,
@@ -22,6 +23,7 @@ import {
   type UrlTable,
   type UrlTarget,
 } from '../jobs/strip-locale-url-prefix.js';
+import { onlyHint } from '../only-filter.js';
 import type { RateSupabaseClient } from '../types.js';
 
 const ID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -660,4 +662,83 @@ test('parseStripSnapshot treats ids that differ only in letter case as one row',
     parseStripSnapshot({ ...snap, rows: [{ ...row, id: id.toUpperCase() }] }).rows[0]!.id,
     id
   );
+});
+
+test('#3558 --only pins the plan to the rows the dry run printed', async () => {
+  const { store, tables, updates } = fakeStore({
+    expert_citations: [{ id: ID(1), url: own('/vi/air-purifiers/lg#benchmark') }],
+    item_relations: [
+      { id: ID(11), url: own('/vi/chains/starbucks') },
+      { id: ID(12), url: own('/en/chains/starbucks') },
+    ],
+  });
+  const only = [`expert_citations:${ID(1)}`, `item_relations:${ID(12)}`];
+  const plan = await planStrip(store, only);
+  assert.deepEqual(
+    plan.changes.map(r => `${r.table}:${r.id}`),
+    only
+  );
+  const dry = await runStrip(store, { apply: false, only });
+  assert.equal(dry.written, 0);
+  const done = await runStrip(
+    store,
+    { apply: true, expect: 2, only },
+    { writeSnapshot: async () => '/memory/snapshot.json' }
+  );
+  assert.equal(done.written, 2);
+  assert.equal(updates.length, 2);
+  // The unpinned row that also qualified is left as it was.
+  assert.equal(tables.item_relations.find(r => r.id === ID(11))!.url, own('/vi/chains/starbucks'));
+});
+
+test('#3558 --only: an unknown key is reported', async () => {
+  const { store } = fakeStore({
+    expert_citations: [{ id: ID(1), url: own('/vi/x') }],
+    item_relations: [],
+  });
+  await assert.rejects(
+    planStrip(store, [`expert_citations:${ID(1)}`, `item_relations:${ID(99)}`]),
+    new RegExp(
+      `--only names no row of expert_citations or item_relations: item_relations:${ID(99)}`
+    )
+  );
+});
+
+test('#3558 parseStripArgs reads --only and refuses a blank entry or --revert', () => {
+  assert.deepEqual(parseStripArgs(['--only', 'expert_citations:a, item_relations:b']), {
+    apply: false,
+    only: ['expert_citations:a', 'item_relations:b'],
+  });
+  for (const bad of [
+    ['--only'],
+    ['--only', 'a,,b'],
+    ['--only', 'a', '--only', 'b'],
+    ['--only', 'a', '--revert', 's.json'],
+  ]) {
+    assert.throws(() => parseStripArgs(bad), Error, bad.join(' '));
+  }
+});
+
+test('#3558 the pin line parses back to the same plan; a pinned row that collides with an unpinned one stays blocked', async () => {
+  const { store } = fakeStore({
+    expert_citations: [
+      { id: ID(1), url: own('/vi/a#x') },
+      { id: ID(2), url: own('/a#x') },
+      { id: ID(3), url: own('/vi/b#x') },
+    ],
+    item_relations: [],
+  });
+  const dry = await planStrip(store);
+  const line = onlyHint(dry.changes.map(c => rowKey(c.table, c.id)));
+  assert.ok(line);
+  const args = parseStripArgs(line.split(' '));
+  const pinned = await planStrip(store, args.only);
+  assert.deepEqual(
+    pinned.changes.map(c => c.id),
+    dry.changes.map(c => c.id)
+  );
+  // Pinning only the row whose target URL already exists keeps it blocked, never written.
+  const clash = await planStrip(store, [`expert_citations:${ID(1)}`]);
+  assert.equal(clash.changes.length, 0);
+  assert.equal(clash.blocked.length, 1);
 });

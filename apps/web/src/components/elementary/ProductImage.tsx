@@ -205,6 +205,9 @@ export default function ProductImage({
   return (
     <img
       {...imgProps}
+      // Marks a catalogue picture (a photo or an official logo): the dark theme sets it on a
+      // light neutral ground (_theme.scss), so a dark logo is never lost on a dark tile.
+      data-rate-image=""
       alt={safeAlt}
       title={safeTitle}
       className={safeClassName}

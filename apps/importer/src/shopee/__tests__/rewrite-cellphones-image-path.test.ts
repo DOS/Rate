@@ -19,10 +19,12 @@ import {
   planRewrite,
   rewriteCellphonesImagePathWith,
   rewriteCellphonesUrl,
+  rowKey,
   type RewriteArgs,
   type RewriteSnapshot,
   type SnapshotWriter,
 } from '../jobs/rewrite-cellphones-image-path.js';
+import { onlyHint } from '../only-filter.js';
 import type { RateSupabaseClient } from '../types.js';
 
 type Row = Record<string, unknown>;
@@ -763,4 +765,79 @@ test('Items are rewritten like masters, thumbnail and images', async () => {
     thumbnail: newUrl('a/b/one.png'),
     images: [newUrl('a/b/one.png')],
   });
+});
+
+test('#3558 --only pins the plan to the rows the dry run printed', async () => {
+  const { client } = fakeClient(fresh());
+  const only = ['master_products:m1', 'items:i1'];
+  const plan = await planRewrite(client, probe, only);
+  assert.deepEqual(
+    plan.changes.map(c => `${c.table}:${c.id}`),
+    only
+  );
+  // The rows outside the set are not scanned, so a row that qualified since the dry run is not in it.
+  assert.deepEqual(plan.counts.master_products.scanned, 1);
+  assert.deepEqual(plan.counts.products.scanned, 0);
+});
+
+test('#3558 --only: an apply with the pinned list writes exactly those rows', async () => {
+  const tables = fresh();
+  const { client, writes } = fakeClient(tables);
+  const { writer } = memoryWriter();
+  const only = ['master_products:m1', 'items:i1'];
+  const dry = await rewriteCellphonesImagePathWith(client, baseArgs({ only }), { probe });
+  assert.equal(dry.plan.changes.length, 2);
+  const done = await rewriteCellphonesImagePathWith(
+    client,
+    baseArgs({ apply: true, expect: 2, only }),
+    { probe, writeSnapshot: writer }
+  );
+  assert.equal(done.written, 2);
+  assert.equal(writes.length, 2);
+  // The other rows with a dead shape stay as they were.
+  assert.deepEqual(tables.products[0]!.images, [oldUrl('a/b/one.png')]);
+});
+
+test('#3558 --only: an unknown key is reported and nothing is planned', async () => {
+  const { client } = fakeClient(fresh());
+  await assert.rejects(
+    rewriteCellphonesImagePathWith(
+      client,
+      baseArgs({ only: ['master_products:m1', 'items:nope'] }),
+      {
+        probe,
+      }
+    ),
+    /--only names no row in master_products, items or products: items:nope/
+  );
+});
+
+test('#3558 parseRewriteArgs reads --only and refuses a blank entry or --revert', () => {
+  assert.deepEqual(parseRewriteArgs(['--only', 'master_products:m1, items:i1,items:i1']), {
+    apply: false,
+    only: ['master_products:m1', 'items:i1'],
+  });
+  for (const bad of [
+    ['--only'],
+    ['--only', ''],
+    ['--only', 'a,,b'],
+    ['--only', 'a b'],
+    ['--only', 'a', '--only', 'b'],
+    ['--only', 'a', '--revert', 's.json'],
+  ]) {
+    assert.throws(() => parseRewriteArgs(bad), Error, bad.join(' '));
+  }
+  assert.throws(() => parseRewriteArgs(['--only', 'a,,b']), /comma-separated list of row keys/);
+});
+
+test('#3558 the pin line of a dry run parses back to the same plan', async () => {
+  const { client } = fakeClient(fresh());
+  const dry = await planRewrite(client, probe);
+  const line = onlyHint(dry.changes.map(c => rowKey(c.table, c.id)))!;
+  const args = parseRewriteArgs([...line.split(' ')]);
+  const pinned = await planRewrite(client, probe, args.only);
+  assert.deepEqual(
+    pinned.changes.map(c => `${c.table}:${c.id}`),
+    dry.changes.map(c => `${c.table}:${c.id}`)
+  );
 });

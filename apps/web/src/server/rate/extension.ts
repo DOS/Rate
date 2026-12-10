@@ -13,6 +13,7 @@ import type { Database } from '@repo/shared-data';
 import {
   MAX_VALID_VND_PRICE,
   extractProductKeywordFromUrl,
+  fetchMerchantBaitReportSummaries,
   getMasterProductBySlug,
   getMasterProductCategorySlug,
   getMasterProductOffers,
@@ -3536,13 +3537,37 @@ export async function lookupExtensionProduct(
     matchedMerchantId.trim() !== '' &&
     !isUnsafeObjectKey(matchedMerchantId)
   ) {
-    const safeMerchantList = denseArrayElements(
-      await getMerchantsListFn({ ids: [matchedMerchantId] })
-    );
+    const [safeMerchantRaw, baitSummaries] = await Promise.all([
+      getMerchantsListFn({ ids: [matchedMerchantId] }),
+      fetchMerchantBaitReportSummaries([matchedMerchantId]),
+    ]);
+    const safeMerchantList = denseArrayElements(safeMerchantRaw);
     merchantProfile =
       safeMerchantList.length > 0
         ? normalizeMerchantProfileRecord(safeMerchantList[0])
         : null;
+    if (merchantProfile) {
+      const communityBait = baitSummaries.get(matchedMerchantId);
+      const offerFlagged =
+        isPlainRecord(matchedMerchant) &&
+        ownProp(matchedMerchant, 'bait_price_warning') === true;
+      if (offerFlagged || communityBait) {
+        const enriched = Object.create(null) as Record<string, unknown>;
+        for (const key of Object.keys(merchantProfile)) {
+          if (isUnsafeObjectKey(key)) continue;
+          setOwnProperty(enriched, key, safeGetOwn(merchantProfile, key));
+        }
+        setOwnProperty(enriched, 'bait_price_warning', true);
+        if (communityBait) {
+          setOwnProperty(
+            enriched,
+            'community_bait_reporters_90d',
+            communityBait.uniqueReporters90d
+          );
+        }
+        merchantProfile = enriched as unknown as MerchantSummary;
+      }
+    }
   }
   const radarSignal = computeProductRadarSignal(matchedMaster, offers);
 

@@ -123,8 +123,19 @@ function stripTagContent(html: string, tagName: string): string {
 
 function extractHtmlClasses(html: string): string[] {
   const classes: string[] = [];
-  for (const match of html.matchAll(/\bclass="([^"]*)"/g)) {
-    classes.push(match[1] ?? '');
+  for (const match of html.matchAll(/<[^>]+>/g)) {
+    const tag = match[0];
+    const clsMatch = /\bclass="([^"]*)"/.exec(tag);
+    if (!clsMatch) continue;
+    let cls = clsMatch[1] ?? '';
+    // register-css-module-stub maps table.module.css `.container` to literal "container".
+    if (tag.includes('data-slot="table-container"')) {
+      cls = cls
+        .split(/\s+/)
+        .filter((token) => token !== 'container')
+        .join(' ');
+    }
+    classes.push(cls);
   }
   return classes;
 }
@@ -327,6 +338,7 @@ function main() {
     '<Button',
     '<Badge',
     '<Input',
+    '<TableContainer',
     'placeholder:text-fg-muted!',
     'data-slot="link"',
     'min-[992px]:hidden!',
@@ -412,6 +424,10 @@ function main() {
     );
 
     // Table accessibility & phone card strip
+    assert.ok(
+      html.includes('data-slot="table-container"'),
+      `${locale}: must render TableContainer`
+    );
     assert.ok(html.includes('<table'), `${locale}: must render <table>`);
     assert.ok(html.includes('<thead'), `${locale}: must render <thead>`);
     assert.ok(html.includes('<tbody'), `${locale}: must render <tbody>`);

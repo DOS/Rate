@@ -10,6 +10,7 @@
  * Usage (from apps/importer, with the target database's env loaded):
  *   pnpm exec tsx src/shopee/jobs/repair-dead-images.ts                       (dry run: the plan)
  *   pnpm exec tsx src/shopee/jobs/repair-dead-images.ts --apply --expect <n>  (n = masters to change; stops before the first write unless it matches)
+ *   ... --only <model_key,...>   Plans only these published masters (the dry run prints the list to paste); a key that is no published product master fails.
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
@@ -17,6 +18,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
 import {
   probeImageUrlDetailed,
   planMasterImages,
@@ -31,7 +33,7 @@ const LISTING_CHUNK = 100;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
-const MAX_CLI_ARG_LENGTH = 1024;
+const MAX_CLI_ARG_LENGTH = 65_536;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
@@ -243,10 +245,13 @@ function readSupabaseResponse(raw: unknown): {
 export interface DeadImageRepairArgs {
   apply: boolean;
   expect?: number;
+  /** Plans only the published masters with these model_keys (the keys a dry run printed). */
+  only?: readonly string[];
 }
 
 export interface MasterImageRepair {
   id: string;
+  modelKey: string;
   slug: string;
   plan: MasterImagePlan;
 }
@@ -299,11 +304,18 @@ export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs
 
   let apply = false;
   let expectRaw: string | undefined;
+  let onlyRaw: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
+    } else if (arg === '--only') {
+      if (onlyRaw !== undefined) throw new Error('--only is repeated');
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith('--')) throw new Error('--only needs a value');
+      onlyRaw = next;
+      i++;
     } else if (arg === '--expect') {
       if (expectRaw !== undefined) throw new Error('--expect is repeated');
       const next = args[i + 1];
@@ -326,7 +338,12 @@ export function parseDeadImageArgs(argv: readonly string[]): DeadImageRepairArgs
     expect = parsed;
   }
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
-  return { apply, ...(expect !== undefined ? { expect } : {}) };
+  const only = onlyRaw === undefined ? undefined : parseOnlyList(onlyRaw);
+  return {
+    apply,
+    ...(only !== undefined ? { only } : {}),
+    ...(expect !== undefined ? { expect } : {}),
+  };
 }
 
 async function readAll<T>(
@@ -359,14 +376,15 @@ async function readAll<T>(
 /** Probes every published product master and plans its pictures. Reads only. */
 export async function planDeadImageRepairs(
   supabase: RateSupabaseClient,
-  probe: ImageProbe
+  probe: ImageProbe,
+  only?: readonly string[]
 ): Promise<{ scanned: number; replace: MasterImageRepair[]; none: MasterImageRepair[] }> {
   if (typeof probe !== 'function') {
     throw new Error('planDeadImageRepairs requires a probe function');
   }
   const masters = await readAll<Record<string, unknown>>('master_products', (from, to) => {
     const q1 = callClientMethod(supabase, 'from', 'master_products');
-    const q2 = callClientMethod(q1, 'select', 'id, slug, images, thumbnail');
+    const q2 = callClientMethod(q1, 'select', 'id, slug, model_key, images, thumbnail');
     const q3 = callClientMethod(q2, 'eq', 'status', 'published');
     const q4 = callClientMethod(q3, 'eq', 'entity_type', 'product');
     const q5 = callClientMethod(q4, 'order', 'id');
@@ -375,6 +393,17 @@ export async function planDeadImageRepairs(
       error: { message: string } | null;
     }>;
   });
+  if (only !== undefined) {
+    assertOnlyKnown(
+      only,
+      masters.flatMap(m => {
+        const k = isPlainRecord(m) ? readOwnString(m, 'model_key') : null;
+        return k ? [k] : [];
+      }),
+      'published product master'
+    );
+  }
+  const onlySet = only === undefined ? undefined : new Set(only);
   let scanned = 0;
   const replace: MasterImageRepair[] = [];
   const none: MasterImageRepair[] = [];
@@ -382,6 +411,9 @@ export async function planDeadImageRepairs(
     if (!isPlainRecord(m)) continue;
     const id = readOwnNonEmptyId(m, 'id');
     if (!id) continue;
+    const modelKey = readOwnString(m, 'model_key') ?? '';
+    // Pinned run: masters outside the approved set are not probed, planned or counted.
+    if (onlySet !== undefined && !onlySet.has(modelKey)) continue;
     const rawImages = readOwnPropStrict(m, 'images');
     const rawThumb = readOwnPropStrict(m, 'thumbnail');
     if (rawImages === OWN_PROP_THREW || rawThumb === OWN_PROP_THREW) continue;
@@ -429,7 +461,7 @@ export async function planDeadImageRepairs(
       }
       plan = await planMasterImages(state, listingImages, probe);
     }
-    const repair = { id, slug, plan };
+    const repair = { id, modelKey, slug, plan };
     if (plan.action === 'replace') replace.push(repair);
     else if (plan.action === 'none') none.push(repair);
   }
@@ -466,7 +498,8 @@ export async function repairDeadImagesWith(
     throw new Error('repairDeadImagesWith requires a probe function');
   }
 
-  const { scanned, replace, none } = await planDeadImageRepairs(supabase, probe);
+  const only = normalizeOnlyList(readOwnPropStrict(args, 'only'));
+  const { scanned, replace, none } = await planDeadImageRepairs(supabase, probe, only);
   const logDead = (r: MasterImageRepair): void => {
     for (const d of r.plan.deadDetails) {
       // A URL comes from the database: drop control and invisible format characters, bound the length.
@@ -503,6 +536,10 @@ export async function repairDeadImagesWith(
     `Plan [mode=${rawApply ? 'APPLY' : 'DRY-RUN'}]: ${replace.length} of ${scanned} published master(s) get new pictures, ${none.length} have no working picture${expectVal === undefined ? '' : `, expected ${expectVal}${matches ? '' : ' (MISMATCH)'}`}`,
     { replace: replace.length, none: none.length, scanned, expect: expectVal }
   );
+  const pin = onlyHint(replace.map(r => r.modelKey).filter(Boolean));
+  if (pin !== null) {
+    logger.info('images.only', `To pin this plan: ${pin}`);
+  }
   if (matches === false) {
     throw new Error(
       `--expect ${String(expectVal)} does not match the plan (${replace.length} master(s)): nothing written`

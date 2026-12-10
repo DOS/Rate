@@ -1313,6 +1313,16 @@ export default function ProductOffersExplorer({
                               {t('offersBaitWarningTag')}
                             </Badge>
                           )}
+                          {offer.merchant.id && (
+                            <Badge variant="secondary" asChild>
+                              <Link
+                                href={`/merchants/${encodeURIComponent(offer.merchant.id)}?report_bait=1&product=${encodeURIComponent(offer.id)}${hasPositiveOfferPrice(offer.price_current) ? `&price=${Math.round(Number(offer.price_current))}` : ''}#mer-reviews`}
+                                data-testid="offer-report-bait-btn"
+                              >
+                                {t('offersReportBaitBtn')}
+                              </Link>
+                            </Badge>
+                          )}
                         </div>
                         <div className="text-fg-secondary">
                           {/* Every label from the catalogue (DOS/Rate#1269). */}

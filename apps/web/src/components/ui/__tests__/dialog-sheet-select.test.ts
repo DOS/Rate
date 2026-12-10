@@ -147,6 +147,10 @@ function main() {
       classes.includes('border-[var(--rate-input-border)]'),
       `Select (${size}) must use --rate-input-border`
     );
+    assert.ok(
+      classes.includes('truncate') && classes.includes('whitespace-nowrap'),
+      `Select (${size}) must enforce single-line truncation (truncate whitespace-nowrap)`
+    );
     assert.doesNotMatch(
       classes,
       /#[0-9a-f]{3,8}/i,
@@ -166,6 +170,8 @@ function main() {
   assert.match(selectHtml, /\bdata-slot="select"/);
   assert.match(selectHtml, /\baria-label="Pick device"/);
   assert.match(selectHtml, /\bh-9\b/);
+  assert.match(selectHtml, /\btruncate\b/);
+  assert.match(selectHtml, /\bwhitespace-nowrap\b/);
   assert.match(selectHtml, /rounded-\[var\(--rate-radius-btn\)\]/);
 
   // 4. CSS module guards: dialog-sheet.module.css
@@ -248,6 +254,16 @@ function main() {
 
   assert.match(
     selectCssCode,
+    /\.select\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/,
+    'select.module.css must enforce single-line ellipsis truncation on .select'
+  );
+  assert.match(
+    selectCssCode,
+    /\.select\s+selectedcontent\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/,
+    'select.module.css must enforce single-line ellipsis truncation on .select selectedcontent'
+  );
+  assert.match(
+    selectCssCode,
     /appearance:\s*base-select;/,
     'select.module.css must opt in to appearance: base-select'
   );
@@ -292,7 +308,10 @@ function main() {
     join(uiDir, 'dialog-sheet.module.css'),
     join(uiDir, 'select.module.css'),
     join(webSrcDir, 'components/leaderboard/CategoryCatalogToolbar.tsx'),
+    join(webSrcDir, 'components/leaderboard/LeaderboardExplorer.tsx'),
     join(webSrcDir, 'components/compare/VersusMatchupSwitcher.tsx'),
+    join(webSrcDir, 'components/merchants/MerchantDirectoryExplorer.tsx'),
+    join(webSrcDir, 'components/watchlist/WatchlistComboOptimizer.tsx'),
     fileURLToPath(import.meta.url),
   ];
 
@@ -308,7 +327,11 @@ function main() {
   // Verify consumer files use the new <Select> primitive.
   for (const rel of [
     'components/leaderboard/CategoryCatalogToolbar.tsx',
+    'components/leaderboard/LeaderboardExplorer.tsx',
     'components/compare/VersusMatchupSwitcher.tsx',
+    'components/developers/ApiPlaygroundClient.tsx',
+    'components/merchants/MerchantDirectoryExplorer.tsx',
+    'components/watchlist/WatchlistComboOptimizer.tsx',
   ]) {
     const src = readFileSync(join(webSrcDir, rel), 'utf8');
     assert.ok(

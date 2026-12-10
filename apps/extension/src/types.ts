@@ -250,6 +250,10 @@ export interface ExtensionLookupData {
     dosafe_risk_score: number | null;
     /** Null when the store has no analysed review (DOS/Rate#1258). */
     review_risk_score: number | null;
+    /** True when automated SEO bait or >= 3 community bait reports are active. */
+    bait_price_warning?: boolean;
+    /** Number of independent buyers reporting bait pricing in last 90 days (>= 3). */
+    community_bait_reporters_90d?: number;
   } | null;
   reviewSummary: {
     total_analyzed: number;

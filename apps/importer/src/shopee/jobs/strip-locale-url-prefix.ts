@@ -37,6 +37,7 @@
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --apply --expect <n> [--snapshot-dir <dir>]
+ *   ... --only <table:id,...>   Plans only these rows (the dry run prints the list to paste); a row that does not exist fails. Not with --revert.
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json>
  *   pnpm exec tsx src/shopee/jobs/strip-locale-url-prefix.ts --revert <snapshot.json> --apply --expect <n>
  *
@@ -47,6 +48,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
+import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
 import type { RateSupabaseClient } from '../types.js';
 import {
   DEFAULT_SNAPSHOT_DIR,
@@ -55,7 +57,7 @@ import {
 } from './rekey-previous-slugs.js';
 
 const logger = createImporterLogger('StripLocaleUrlPrefixJob');
-const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_CLI_ARG_LENGTH = 65_536;
 const PAGE_SIZE = 500;
 /** Rows read per table; more than this and the job stops instead of planning on a partial read. */
 const MAX_ROWS_PER_TABLE = 20_000;
@@ -96,6 +98,11 @@ export function stripLocalePrefix(url: string): string | null {
 export interface StripArgs {
   readonly apply: boolean;
   readonly expect?: number;
+  /**
+   * Plans only these rows, each named `<table>:<id>` (`expert_citations:…`, `item_relations:…`)
+   * exactly as the dry run printed them; these rows carry no model_key. Not with `--revert`.
+   */
+  readonly only?: readonly string[];
   readonly snapshotDir?: string;
   readonly revert?: string;
 }
@@ -103,7 +110,7 @@ export interface StripArgs {
 export function parseStripArgs(argv: readonly string[]): StripArgs {
   let apply = false;
   const values = new Map<string, string>();
-  const valued = new Set(['--expect', '--snapshot-dir', '--revert']);
+  const valued = new Set(['--expect', '--snapshot-dir', '--revert', '--only']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--apply') {
@@ -134,12 +141,19 @@ export function parseStripArgs(argv: readonly string[]): StripArgs {
   if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
   const snapshotDir = values.get('--snapshot-dir');
   const revert = values.get('--revert');
+  const onlyRaw = values.get('--only');
+  if (onlyRaw !== undefined && revert !== undefined) {
+    throw new Error('--only and --revert cannot be used together');
+  }
+  const only =
+    onlyRaw === undefined ? undefined : parseOnlyList(onlyRaw, 'row keys (<table>:<id>)');
   if (revert !== undefined && snapshotDir !== undefined) {
     throw new Error('--revert reads a snapshot: it takes no --snapshot-dir');
   }
   if (!apply && snapshotDir !== undefined) throw new Error('--snapshot-dir only goes with --apply');
   return {
     apply,
+    ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
     ...(revert !== undefined ? { revert } : {}),
@@ -188,10 +202,16 @@ export interface StripPlan {
   readonly blocked: readonly StripRowPlan[];
 }
 
-export async function planStrip(store: StripStore): Promise<StripPlan> {
+/** The name a row goes by in `--only`. */
+export const rowKey = (table: string, id: string): string => `${table}:${id}`;
+
+export async function planStrip(store: StripStore, only?: readonly string[]): Promise<StripPlan> {
   const rows: StripRowPlan[] = [];
+  const onlySet = only === undefined ? undefined : new Set(only);
+  const seen = new Set<string>();
   for (const target of URL_TARGETS) {
     const candidates = await store.listCandidateRows(target);
+    for (const row of candidates) seen.add(rowKey(target.table, row.id));
     const mine: StripRowPlan[] = [];
     for (const row of candidates) {
       const newUrl = stripLocalePrefix(row.url);
@@ -208,6 +228,9 @@ export async function planStrip(store: StripStore): Promise<StripPlan> {
     const producedBy = new Map<string, number>();
     for (const row of mine) producedBy.set(row.newUrl, (producedBy.get(row.newUrl) ?? 0) + 1);
     for (const row of mine) {
+      // Pinned run: rows outside the approved set are not planned. The collision count above
+      // still sees every affected row, so a pinned row that clashes with an unpinned one blocks.
+      if (onlySet !== undefined && !onlySet.has(rowKey(target.table, row.id))) continue;
       let blocked: string | undefined;
       if (target.uniqueUrl) {
         if ((producedBy.get(row.newUrl) ?? 0) > 1) {
@@ -222,6 +245,7 @@ export async function planStrip(store: StripStore): Promise<StripPlan> {
       rows.push(blocked ? { ...row, blocked } : row);
     }
   }
+  if (only !== undefined) assertOnlyKnown(only, seen, 'row of expert_citations or item_relations');
   return {
     rows,
     changes: rows.filter(r => !r.blocked),
@@ -366,7 +390,7 @@ export async function runStrip(
   args: StripArgs,
   deps: StripDeps = {}
 ): Promise<StripResult> {
-  const plan = await planStrip(store);
+  const plan = await planStrip(store, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
   if (!args.apply) return { dryRun: true, plan, written: 0 };
   if (args.expect === undefined) {
     throw new Error('apply needs expect (the number of rows the plan changes): nothing written');
@@ -664,6 +688,8 @@ if (isDirectExecution) {
           ? `dry run: nothing written; ${result.plan.blocked.length} row(s) are blocked: fix them before an apply\n`
           : `dry run: nothing written; to apply: --apply --expect ${result.plan.changes.length}\n`
       );
+      const pin = onlyHint(result.plan.changes.map(c => rowKey(c.table, c.id)));
+      if (pin !== null) process.stdout.write(`to pin this plan: ${pin}\n`);
     } else {
       process.stdout.write(`applied: ${result.written} row(s) stripped\n`);
     }

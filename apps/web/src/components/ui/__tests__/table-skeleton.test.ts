@@ -146,6 +146,27 @@ function main(): void {
     'developers/page.tsx must label TableContainer via developers-endpoints-heading'
   );
 
+  const compareSrc = readFileSync(
+    new URL('../../compare/CompareWorkspace.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    compareSrc.includes("from '@/components/ui/table'") &&
+      compareSrc.includes('<TableContainer'),
+    'CompareWorkspace.tsx must import and render TableContainer'
+  );
+
+  const inspectSrc = readFileSync(
+    new URL('../../inspect/DeepInspectWorkspace.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    inspectSrc.includes("from '@/components/ui/table'") &&
+      inspectSrc.includes('<TableContainer') &&
+      inspectSrc.includes('aria-labelledby="inspect-offers-heading"'),
+    'DeepInspectWorkspace.tsx must import and render labeled TableContainer'
+  );
+
   // 5. Zero em-dashes or en-dashes across all created and edited files
   for (const rel of [
     '../table.tsx',

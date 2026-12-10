@@ -32,6 +32,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { TableContainer } from '@/components/ui/table';
 import { Link, useRouter } from '@/lib/navigation';
 import {
   MAX_VALID_VND_PRICE,
@@ -2939,10 +2940,18 @@ export default function DeepInspectWorkspace({
                 result.allOffers &&
                 result.allOffers.length > 0 && (
                   <Card className="p-[20px] shadow-xs sm:p-[24px]">
-                    <h3 className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                    <h3
+                      id="inspect-offers-heading"
+                      className="mt-[0px]! mb-[14px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+                    >
                       {t('offersTableTitle')} ({result.allOffers.length})
                     </h3>
-                    <div className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface">
+                    <TableContainer
+                      role="region"
+                      tabIndex={0}
+                      aria-labelledby="inspect-offers-heading"
+                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface"
+                    >
                       <table className="w-full border-collapse text-left text-[13px] text-fg-primary">
                         <thead>
                           <tr className="border-b-[1px] border-solid border-border-subtle bg-elevated">
@@ -3109,7 +3118,7 @@ export default function DeepInspectWorkspace({
                           ))}
                         </tbody>
                       </table>
-                    </div>
+                    </TableContainer>
                   </Card>
                 )}
             </div>

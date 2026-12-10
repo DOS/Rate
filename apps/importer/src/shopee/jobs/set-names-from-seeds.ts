@@ -35,6 +35,8 @@
  * Usage (from apps/importer, with the target database's env loaded; service role key):
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --keys samsung:galaxy-watch8-44mm:32gb,samsung:galaxy-watch9-40mm:32gb
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --keys ... --apply --expect <n> [--snapshot-dir <dir>]
+ *   `--only <model_key,...>` is the same list as `--keys`, under the name the other guarded jobs use;
+ *   the dry run prints the keys it renames as `--only ...` to paste into the apply.
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --revert <snapshot.json> [--apply --expect <n>]
  *
  * - `--clean-names` (DOS/Rate#3527) takes each key's name from the master's own name with the seller's
@@ -54,6 +56,7 @@ import { FLAGSHIP_DEVICES_TO_SEED } from '../flagship-seed-data.js';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { cleanPlaceDisplayName, stripSellerClaim } from '../display-name-cleanup.js';
 import { createImporterLogger } from '../logger.js';
+import { onlyHint } from '../only-filter.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('SetNamesFromSeedsJob');
@@ -61,7 +64,7 @@ const MAX_KEYS = 20;
 const MAX_NAME_LENGTH = 200;
 const IN_CHUNK = 50;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
-const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_CLI_ARG_LENGTH = 65_536;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 
@@ -233,6 +236,11 @@ export interface SetNamesArgs {
    * from a seed.
    */
   readonly cleanNames?: boolean;
+  /**
+   * Set when the keys came from `--only`: a key with no seed or no master fails the run instead of
+   * being skipped, like the other guarded jobs (DOS/Rate#3558).
+   */
+  readonly strictKeys?: boolean;
 }
 
 export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
@@ -267,6 +275,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
   let apply = false;
   let cleanNames = false;
   let keysRaw: string | undefined;
+  let onlyRaw: string | undefined;
   let revertRaw: string | undefined;
   let expectRaw: string | undefined;
   let snapshotDir: string | undefined;
@@ -287,6 +296,11 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
       if (keysRaw !== undefined) throw new Error('--keys is repeated');
       keysRaw = takeValue(arg, i);
       i += 1;
+    } else if (arg === '--only') {
+      // The same list as --keys under the name the other guarded jobs use (DOS/Rate#3558).
+      if (onlyRaw !== undefined) throw new Error('--only is repeated');
+      onlyRaw = takeValue(arg, i);
+      i += 1;
     } else if (arg === '--revert') {
       if (revertRaw !== undefined) throw new Error('--revert is repeated');
       revertRaw = takeValue(arg, i);
@@ -304,6 +318,10 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     }
   }
 
+  if (keysRaw !== undefined && onlyRaw !== undefined) {
+    throw new Error('--keys and --only are the same list: pass one of them');
+  }
+  if (onlyRaw !== undefined) keysRaw = onlyRaw;
   if (keysRaw !== undefined && revertRaw !== undefined) {
     throw new Error('--keys and --revert cannot be used together');
   }
@@ -350,6 +368,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
     ...(cleanNames ? { cleanNames } : {}),
+    ...(onlyRaw !== undefined ? { strictKeys: true } : {}),
   };
 }
 
@@ -842,6 +861,19 @@ export async function setNamesFromSeedsWith(
       args.cleanNames ? await cleanedNamesByKey(supabase, args.keys) : seedNames
     );
   }
+  if (args.strictKeys === true && args.revert === undefined) {
+    const unknown = plan.skipped
+      .filter(
+        s =>
+          s.reason === 'no master with this model key' ||
+          s.reason.startsWith('not a seed model key') ||
+          s.reason.startsWith('not a place or product master')
+      )
+      .map(s => s.key);
+    if (unknown.length > 0) {
+      throw new Error(`--only names no seed master: ${unknown.join(', ')}`);
+    }
+  }
   for (const w of plan.writes) {
     logger.info(
       'names.plan',
@@ -850,6 +882,10 @@ export async function setNamesFromSeedsWith(
     );
   }
   for (const note of plan.notes) logger.info('names.note', note);
+  if (args.revert === undefined) {
+    const pin = onlyHint([...new Set(plan.writes.map(w => w.key))]);
+    if (pin !== null) logger.info('names.only', `To pin this plan: ${pin}`);
+  }
   for (const s of plan.skipped) {
     logger.info('names.skip', `${s.key}: skipped, ${s.reason}`, { key: s.key });
   }

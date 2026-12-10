@@ -11,6 +11,15 @@
   .select {
     align-items: center;
     cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .select selectedcontent {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .select::picker(select) {
@@ -24,6 +33,7 @@
   }
 
   .select::picker-icon {
+    flex-shrink: 0;
     color: var(--rate-fg-secondary);
   }
 
