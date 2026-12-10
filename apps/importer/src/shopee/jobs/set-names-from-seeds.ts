@@ -485,7 +485,7 @@ export async function planNames(
       skipped.push({
         key,
         reason: args.cleanNames
-          ? 'not a place or product master: no name to take'
+          ? 'not a place or product master, or no usable cleaned name'
           : 'not a seed model key: no name to take',
       });
   }

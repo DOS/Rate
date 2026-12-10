@@ -326,6 +326,25 @@ test('apply renames the names only, keeps key and slug, and the snapshot reverts
   assert.equal(tables.items.find(r => r.id === 'ip')!.name, 'Phòng Khám Phụ Khoa Uy Tín');
 });
 
+test('decomposed (NFD) input is cleaned like composed input', () => {
+  const nfd = (t: string) => t.normalize('NFD');
+  assert.equal(cleanPlaceDisplayName(nfd('Dr.Smile- Nha khoa uy tín hàng đầu HN.')), 'Dr.Smile');
+  assert.equal(stripSellerClaim(nfd('Blackmores - Hàng chính hãng')), 'Blackmores');
+});
+
+test('an address after a separator stays; a long hostile name is returned as it is, fast', () => {
+  assert.equal(
+    cleanPlaceDisplayName('Vincom - Địa chỉ: 72 Lê Thánh Tôn'),
+    'Vincom - Địa chỉ: 72 Lê Thánh Tôn'
+  );
+  assert.equal(cleanPlaceDisplayName('Vincom - 72 Địa chỉ 5'), 'Vincom - 72 Địa chỉ 5');
+  const hostile = ' -'.repeat(50_000) + 'x';
+  const started = Date.now();
+  assert.equal(cleanPlaceDisplayName(hostile), hostile.trim());
+  assert.ok(Date.now() - started < 500);
+  assert.equal(stripSellerClaim('Sản phẩm chính hãng, giá rẻ'), 'Sản phẩm, giá rẻ');
+});
+
 test('stripSellerClaim cuts the claim and keeps the name', () => {
   assert.equal(
     stripSellerClaim(GO_NAME),
@@ -421,6 +440,24 @@ test('supplement titles drop "chính hãng" from the model; the other live keys 
   for (const [title, brand, expected] of unchanged) {
     assert.equal(key(title, brand), expected, title);
   }
+});
+
+test('cosmetics and mother-baby: the live drafts keep their keys, a claim inside the head goes', () => {
+  const key = (title: string, categorySlug: string) =>
+    (normalizer.normalize(listing(title, categorySlug, 'Khác')) as { model_key: string }).model_key;
+  assert.equal(
+    key('Brother TN-2060 Toner Cho HL-2130DCP-7055 - Hàng Chính Hãng', 'cosmetics'),
+    'khac:brother-tn-2060-toner-cho-hl-2130dcp-7055:unknown'
+  );
+  assert.equal(
+    key(
+      'Brother TN-2385 Toner Mực Cho Máy In HL-L2321D, HL-2361DN, HL-2366DW, MFC-L2701D, MFC-L2701DW - Hàng Chính Hãng',
+      'cosmetics'
+    ),
+    'khac:brother-tn-2385-toner-muc-cho-may-in-hl-l2321d-hl-2361dn-hl-2366dw:unknown'
+  );
+  const withClaim = key('Sữa tắm trẻ em chính hãng Dưỡng ẩm 500ml', 'mother-baby').split(':')[1]!;
+  assert.doesNotMatch(withClaim, /chinh-hang/);
 });
 
 test('a name that is only the seller phrase keeps its model instead of going empty', () => {

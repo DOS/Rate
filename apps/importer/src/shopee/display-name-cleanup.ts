@@ -15,15 +15,19 @@
 
 /** A seller or SEO phrase. "chuyên khoa" and "chất lượng cao" are real names and not listed. */
 const SEO_PHRASE_RE =
-  /(?<![\p{L}\d])(?:uy\s*tín|hàng\s*đầu|giá\s*rẻ|địa\s*chỉ|chuyên\s+(?:trị|nhổ|máy|điều\s*trị|cung\s*cấp|tư\s*vấn|về|làm|sửa|bán|phân\s*phối|thi\s*công|lắp\s*đặt))(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:uy\s*tín|hàng\s*đầu|giá\s*rẻ|địa\s*chỉ(?!\s*:|\s*\d)|chuyên\s+(?:trị|nhổ|máy|điều\s*trị|cung\s*cấp|tư\s*vấn|về|làm|sửa|bán|phân\s*phối|thi\s*công|lắp\s*đặt))(?![\p{L}\d])/iu;
 
 /** Segment separators: " - ", "- ", " -", "–", "—", "|" and ", " (a comma followed by a space). */
 const SEPARATOR_RE = /\s*[-–—|]\s+|\s+[-–—|]\s*|\s*,\s+/gu;
 
 const TRAILING_SEO_RE = /\s+uy\s*tín\s*$/iu;
 
+/** A place name is short; a longer text is left as it is (the separator scan is quadratic). */
+const MAX_CLEAN_LENGTH = 300;
+
 export function cleanPlaceDisplayName(name: string): string {
-  const text = name.replace(/\s+/g, ' ').trim();
+  const text = name.normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (text.length > MAX_CLEAN_LENGTH) return text;
   const separators = [...text.matchAll(SEPARATOR_RE)];
   let cutAt = -1;
   for (let i = 0; i < separators.length; i += 1) {
@@ -50,11 +54,12 @@ export const SELLER_CLAIM_RE = /(?<![\p{L}\d])(?:h[aà]ng\s+)?ch[ií]nh\s+h[aã]
 
 /** The text without the seller claim, spaces closed and edge separators cut; unchanged if nothing is left. */
 export function stripSellerClaim(name: string): string {
-  const text = name.replace(/\s+/g, ' ').trim();
+  const text = name.normalize('NFC').replace(/\s+/g, ' ').trim();
   const cleaned = text
     .replace(SELLER_CLAIM_RE, ' ')
     .replace(/\(\s*\)|\[\s*\]/g, ' ')
     .replace(/\s+/g, ' ')
+    .replace(/\s+([,;:])/g, '$1')
     .replace(/^[\s,;:|\-–—]+|[\s,;:|\-–—]+$/gu, '');
   return /\p{L}.*\p{L}/u.test(cleaned) ? cleaned : text;
 }
