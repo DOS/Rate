@@ -47,6 +47,17 @@
   --radius-btn: var(--rate-radius-btn);
 }
 
+/* Match Tailwind Preflight's zero default border-width inside the lowest
+   bootstrap-reboot layer so directional utilities like border-b-[1px]
+   border-solid never inherit CSS's 3px medium width on the other 3 sides. */
+@layer bootstrap-reboot {
+  *,
+  *::before,
+  *::after {
+    border-width: 0;
+  }
+}
+
 /* Structural base rules for shadcn/ui primitives live in @layer components
    (below @layer utilities so any utility class overrides them cleanly),
    keeping repeated SSR HTML and RSC payloads compact on heavy PDV routes. */
