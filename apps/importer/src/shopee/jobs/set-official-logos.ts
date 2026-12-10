@@ -39,6 +39,7 @@ import { createImporterLogger } from '../logger.js';
 import {
   brandTokensOf,
   extractLogoCandidates,
+  hitsBrand,
   isAggregatorHost,
   pickLogo,
   type LogoPickResult,
@@ -200,26 +201,47 @@ export function compactName(value: string): string {
 const MIN_PREFIX_LEN = 5;
 
 interface OrgIndex {
+  /** Compact full names (brand, name, chain key, key part) to organizations. */
   readonly byKey: Map<string, LogoMasterRow[]>;
+  /** Compact LEADING WORDS of a name ("hsbc" for "HSBC Việt Nam") to organizations, whole words only. */
+  readonly byLeadingWords: Map<string, LogoMasterRow[]>;
   readonly orgs: readonly LogoMasterRow[];
 }
 
-function orgNames(org: LogoMasterRow): string[] {
-  const chain = org.metadata.chain_cluster_key;
-  const second = org.model_key.split(':')[1] ?? '';
-  return [org.brand, org.name, typeof chain === 'string' ? chain : '', second]
-    .map(compactName)
+/** Lower case, no accents, split into words. */
+function wordsOf(value: string): string[] {
+  return value
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
     .filter(Boolean);
 }
 
-function buildOrgIndex(orgs: readonly LogoMasterRow[]): OrgIndex {
+function orgRawNames(org: LogoMasterRow): string[] {
+  const chain = org.metadata.chain_cluster_key;
+  const second = org.model_key.split(':')[1] ?? '';
+  return [org.brand, org.name, typeof chain === 'string' ? chain : '', second.replace(/-/g, ' ')];
+}
+
+export function buildOrgIndex(orgs: readonly LogoMasterRow[]): OrgIndex {
   const byKey = new Map<string, LogoMasterRow[]>();
+  const byLeadingWords = new Map<string, LogoMasterRow[]>();
+  const put = (map: Map<string, LogoMasterRow[]>, key: string, org: LogoMasterRow): void => {
+    const rows = map.get(key) ?? [];
+    if (!rows.includes(org)) map.set(key, [...rows, org]);
+  };
   for (const org of orgs) {
-    for (const key of new Set(orgNames(org))) {
-      byKey.set(key, [...(byKey.get(key) ?? []), org]);
+    for (const name of orgRawNames(org)) {
+      const words = wordsOf(name);
+      if (words.length === 0) continue;
+      put(byKey, words.join(''), org);
+      for (let n = 1; n < words.length; n += 1)
+        put(byLeadingWords, words.slice(0, n).join(''), org);
     }
   }
-  return { byKey, orgs };
+  return { byKey, byLeadingWords, orgs };
 }
 
 function single(rows: readonly LogoMasterRow[] | undefined): LogoMasterRow | null {
@@ -228,25 +250,37 @@ function single(rows: readonly LogoMasterRow[] | undefined): LogoMasterRow | nul
   return ids.size === 1 ? rows[0]! : null;
 }
 
-/** The organization a place belongs to, or null (a place of no chain, or an ambiguous brand). */
-export function chainOrgOfPlace(place: LogoMasterRow, index: OrgIndex): LogoMasterRow | null {
+/** How an organization was found: by a stored key (sure), or by a name that merely begins like it (listed for review). */
+export type MatchHow = 'key' | 'exact' | 'leading-words';
+
+export interface OrgMatch {
+  readonly org: LogoMasterRow;
+  readonly how: MatchHow;
+}
+
+/**
+ * The organization a place belongs to, or null (a place of no chain, or an ambiguous brand).
+ * Besides the stored branch group key and an exact name, a brand that BEGINS WITH the whole words
+ * of an organization's name ("HSBC Việt Nam" for "HSBC") counts; the plan lists every such match.
+ */
+export function chainMatchOfPlace(place: LogoMasterRow, index: OrgIndex): OrgMatch | null {
   const group = compactName(place.branch_group_key ?? '');
   if (group) {
     const hit = single(index.byKey.get(group));
-    if (hit) return hit;
+    if (hit) return { org: hit, how: 'key' };
   }
   if (!place.brand || place.brand === 'Independent') return null;
-  const brand = compactName(place.brand);
-  if (!brand) return null;
-  const exact = single(index.byKey.get(brand));
-  if (exact) return exact;
-  // "HSBC Việt Nam" and "IELTS Fighter Đà Nẵng" are branches of the organization their name begins with.
+  const words = wordsOf(place.brand);
+  if (words.length === 0) return null;
+  const exact = single(index.byKey.get(words.join('')));
+  if (exact) return { org: exact, how: 'exact' };
   let best: LogoMasterRow | null = null;
   let bestLen = 0;
   let tie = false;
-  for (const [key, rows] of index.byKey) {
-    if (key.length < MIN_PREFIX_LEN || !brand.startsWith(key)) continue;
-    const org = single(rows);
+  for (let n = words.length - 1; n >= 1; n -= 1) {
+    const key = words.slice(0, n).join('');
+    if (key.length < MIN_PREFIX_LEN) continue;
+    const org = single(index.byKey.get(key));
     if (!org) continue;
     if (key.length > bestLen) {
       best = org;
@@ -256,30 +290,35 @@ export function chainOrgOfPlace(place: LogoMasterRow, index: OrgIndex): LogoMast
       tie = true;
     }
   }
-  return tie ? null : best;
+  return best && !tie ? { org: best, how: 'leading-words' } : null;
 }
 
-/** The organization a service belongs to: the model key's provider part, else a brand it begins. */
+export function chainOrgOfPlace(place: LogoMasterRow, index: OrgIndex): LogoMasterRow | null {
+  return chainMatchOfPlace(place, index)?.org ?? null;
+}
+
+/** The organization a service belongs to: the model key's provider part, else a brand that begins its name. */
+export function providerMatchOfService(service: LogoMasterRow, index: OrgIndex): OrgMatch | null {
+  const provider = compactName(service.model_key.split(':')[0] ?? '');
+  if (provider) {
+    const hit = single(index.byKey.get(provider));
+    if (hit) return { org: hit, how: 'key' };
+  }
+  const brand = compactName(service.brand);
+  if (brand.length >= 4) {
+    const exact = single(index.byKey.get(brand));
+    if (exact) return { org: exact, how: 'exact' };
+    const lead = single(index.byLeadingWords.get(brand));
+    if (lead) return { org: lead, how: 'leading-words' };
+  }
+  return null;
+}
+
 export function providerOrgOfService(
   service: LogoMasterRow,
   index: OrgIndex
 ): LogoMasterRow | null {
-  const provider = compactName(service.model_key.split(':')[0] ?? '');
-  if (provider) {
-    const hit = single(index.byKey.get(provider));
-    if (hit) return hit;
-  }
-  const brand = compactName(service.brand);
-  if (brand.length >= 3) {
-    const exact = single(index.byKey.get(brand));
-    if (exact) return exact;
-    const starts: LogoMasterRow[] = [];
-    for (const [key, rows] of index.byKey) {
-      if (key.startsWith(brand)) starts.push(...rows);
-    }
-    return single(starts);
-  }
-  return null;
+  return providerMatchOfService(service, index)?.org ?? null;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -329,6 +368,13 @@ export interface LogoPlan {
   readonly servicesWithoutOrg: readonly string[];
   /** Places of a chain, counted per organization. */
   readonly placesByOrg: ReadonlyMap<string, number>;
+  /** Every place brand and service brand matched by its leading words, not by a key: for a human to check. */
+  readonly fuzzyMatches: ReadonlyArray<{
+    kind: 'place' | 'service';
+    brand: string;
+    org: string;
+    masters: number;
+  }>;
   /** Brands with 2 or more published places that match no organization: candidates for an alias. */
   readonly unmatchedBrands: ReadonlyArray<{ brand: string; places: number }>;
 }
@@ -388,6 +434,15 @@ const NOT_A_SITE_HOSTS: readonly string[] = [
   'wixsite.com',
   'business.site',
   'sites.google.com',
+  'tinyurl.com',
+  'shopeefood.vn',
+  'baemin.vn',
+  'now.vn',
+  'lazada.vn',
+  'tiki.vn',
+  'm.me',
+  'wa.me',
+  'zaloapp.com',
 ];
 
 /**
@@ -395,7 +450,10 @@ const NOT_A_SITE_HOSTS: readonly string[] = [
  * their website. Two branches at least must agree, and that host must be at least 60% of the
  * branch websites that are not a social page, a map or a delivery app. Returns the site's root.
  */
-export function chainSiteFromBranches(websites: readonly (string | null)[]): string | null {
+export function chainSiteFromBranches(
+  websites: readonly (string | null)[],
+  brandTokens: readonly string[] = []
+): string | null {
   const counts = new Map<string, number>();
   let total = 0;
   for (const raw of websites) {
@@ -419,6 +477,8 @@ export function chainSiteFromBranches(websites: readonly (string | null)[]): str
   let best: [string, number] | null = null;
   for (const [host, n] of counts) if (!best || n > best[1]) best = [host, n];
   if (!best || best[1] < 2 || best[1] / total < 0.6) return null;
+  // The host has to carry the organization's own name: a mall, a shortener or a delivery app does not.
+  if (!hitsBrand(best[0].replace(/[^a-z0-9]+/g, ''), brandTokens)) return null;
   return `https://${best[0]}/`;
 }
 
@@ -479,17 +539,15 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
       };
     }
     const stored = siteOf(org);
-    const site = stored ?? chainSiteFromBranches(branchWebsites.get(org.id) ?? []);
+    const tokens = brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '');
+    const site = stored ?? chainSiteFromBranches(branchWebsites.get(org.id) ?? [], tokens);
     const siteSource: OrgReport['siteSource'] = stored ? 'source_url' : 'branch-websites';
     if (hasImage(org) && org.thumbnail) {
       return { modelKey: org.model_key, name: org.name, site, outcome: 'has-image', rejected: [] };
     }
     if (!site)
       return { modelKey: org.model_key, name: org.name, site, outcome: 'no-site', rejected: [] };
-    const { result, reachable } = await deps.pickForSite(
-      site,
-      brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '')
-    );
+    const { result, reachable } = await deps.pickForSite(site, tokens);
     if (result.logo) {
       return {
         modelKey: org.model_key,
@@ -575,15 +633,29 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
 
   for (const org of orgs) consider(org, org);
   const servicesWithoutOrg: string[] = [];
+  const fuzzy = new Map<
+    string,
+    { kind: 'place' | 'service'; brand: string; org: string; masters: number }
+  >();
+  const noteFuzzy = (kind: 'place' | 'service', brand: string, match: OrgMatch | null): void => {
+    if (match?.how !== 'leading-words') return;
+    const key = `${kind}|${brand}|${match.org.model_key}`;
+    const row = fuzzy.get(key) ?? { kind, brand, org: match.org.model_key, masters: 0 };
+    row.masters += 1;
+    fuzzy.set(key, row);
+  };
   for (const s of services) {
-    const owner = providerOrgOfService(s, index);
-    if (!owner) servicesWithoutOrg.push(s.model_key);
-    consider(s, owner);
+    const match = providerMatchOfService(s, index);
+    if (!match) servicesWithoutOrg.push(s.model_key);
+    noteFuzzy('service', s.brand, match);
+    consider(s, match?.org ?? null);
   }
   const placesByOrg = new Map<string, number>();
   const unmatched = new Map<string, number>();
   for (const p of places) {
-    const owner = chainOrgOfPlace(p, index);
+    const match = chainMatchOfPlace(p, index);
+    const owner = match?.org ?? null;
+    noteFuzzy('place', p.brand, match);
     if (!owner) {
       if (p.brand && p.brand !== 'Independent')
         unmatched.set(p.brand, (unmatched.get(p.brand) ?? 0) + 1);
@@ -598,6 +670,9 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
     byType,
     servicesWithoutOrg,
     placesByOrg,
+    fuzzyMatches: [...fuzzy.values()].sort(
+      (a, b) => a.org.localeCompare(b.org) || a.brand.localeCompare(b.brand)
+    ),
     unmatchedBrands: [...unmatched.entries()]
       .filter(([, n]) => n >= 2)
       .map(([brand, places]) => ({ brand, places }))
@@ -675,6 +750,13 @@ export function formatLogoPlan(plan: LogoPlan): string {
       `services with no organization (${plan.servicesWithoutOrg.length}): ${plan.servicesWithoutOrg.join(', ')}`
     );
   }
+  if (plan.fuzzyMatches.length > 0) {
+    lines.push(
+      `matched by the leading words of a name, not a key (${plan.fuzzyMatches.length}; check each): ${plan.fuzzyMatches
+        .map(f => `${f.kind} "${f.brand}" -> ${f.org} (${f.masters})`)
+        .join('; ')}`
+    );
+  }
   if (plan.unmatchedBrands.length > 0) {
     lines.push(
       `place brands with 2+ places and no organization (not touched): ${plan.unmatchedBrands
@@ -747,7 +829,18 @@ export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
       return fail(`write ${i} thumbnail`);
     if (!isObj(pm.metadata)) return fail(`write ${i} metadata`);
     if (typeof pm.updated_at !== 'string') return fail(`write ${i} updated_at`);
-    if (prev.item !== null && !isObj(prev.item)) return fail(`write ${i} previous item`);
+    if (prev.item !== null) {
+      if (
+        !isObj(prev.item) ||
+        !Array.isArray(prev.item.images) ||
+        !prev.item.images.every(x => typeof x === 'string') ||
+        (prev.item.thumbnail !== null && typeof prev.item.thumbnail !== 'string')
+      ) {
+        return fail(`write ${i} previous item`);
+      }
+    }
+    if (!/^https:\/\/[^\s]+$/.test(w.logoUrl as string))
+      return fail(`write ${i} logoUrl is not https`);
     return w as unknown as LogoWrite;
   });
   return { version: 1, createdAt: rec.createdAt, writes };
@@ -963,28 +1056,57 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       let item = 0;
       // The Item is only touched when its master was, and only while the Item has no picture.
       if (master === 1 && w.itemId && w.previous.item && !w.previous.item.thumbnail) {
-        const i = await supabase
+        const cur = await supabase
           .from('items')
-          .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
+          .select('images, thumbnail')
           .eq('id', w.itemId)
-          .is('thumbnail', null)
-          .select('id');
-        if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
-        item = Array.isArray(i.data) ? i.data.length : 0;
+          .maybeSingle();
+        if (cur.error) throw new Error(`read items: ${describeDbError(cur.error)}`);
+        const row = cur.data as { images?: unknown; thumbnail?: unknown } | null;
+        // A picture that arrived since the plan is never overwritten.
+        if (row && !row.thumbnail && asStrings(row.images).every(x => x.trim() === '')) {
+          const i = await supabase
+            .from('items')
+            .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
+            .eq('id', w.itemId)
+            .is('thumbnail', null)
+            .select('id');
+          if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
+          item = Array.isArray(i.data) ? i.data.length : 0;
+        }
       }
       return { master, item };
     },
     async restoreLogo(w) {
       const prev = w.previous.master;
+      // Only the logo comes off: whatever else changed on the row since the apply stays.
+      const cur = await supabase
+        .from('master_products')
+        .select('metadata, updated_at, thumbnail')
+        .eq('id', w.masterId)
+        .maybeSingle();
+      if (cur.error) throw new Error(`read master_products: ${describeDbError(cur.error)}`);
+      const row = cur.data as {
+        metadata?: Record<string, unknown> | null;
+        updated_at?: string;
+        thumbnail?: string | null;
+      } | null;
+      if (!row || row.thumbnail !== w.logoUrl || typeof row.updated_at !== 'string') {
+        return { master: 0, item: 0 };
+      }
+      const metadata: Record<string, unknown> = { ...(row.metadata ?? {}) };
+      if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
+      else delete metadata.image_source;
       const m = await supabase
         .from('master_products')
         .update({
           images: [...prev.images],
           thumbnail: prev.thumbnail,
-          metadata: prev.metadata,
+          metadata,
           updated_at: new Date().toISOString(),
         })
         .eq('id', w.masterId)
+        .eq('updated_at', row.updated_at)
         .eq('thumbnail', w.logoUrl)
         .select('id');
       if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);

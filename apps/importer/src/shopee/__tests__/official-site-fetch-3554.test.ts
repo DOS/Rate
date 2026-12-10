@@ -5,7 +5,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type http from 'node:http';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import zlib from 'node:zlib';
 import { MAX_REDIRECTS, fetchBody, fetchPage } from '../official-site-fetch.js';
 
 interface Answer {
@@ -113,4 +115,65 @@ test('#3554 fetch: redirect loops stop, a non-html page is no page, the body is 
   const big = await fetchBody('https://big.vn/', { ...opts, maxBytes: 1000 });
   assert.ok(big && big.bytes.length >= 1000 && big.bytes.length <= 5000);
   assert.equal(await fetchBody('https://missing.vn/', { ...opts, maxBytes: 100 }), null);
+});
+
+function streamingRequest(
+  make: (res: PassThrough & { statusCode: number; headers: Record<string, string> }) => void
+): typeof http.request {
+  return ((_url: URL, _options: unknown, cb: (res: unknown) => void) => {
+    const req = new EventEmitter() as EventEmitter & {
+      end: () => void;
+      destroy: (e?: Error) => void;
+    };
+    req.destroy = () => undefined;
+    req.end = () => {
+      const res = new PassThrough() as PassThrough & {
+        statusCode: number;
+        headers: Record<string, string>;
+      };
+      res.statusCode = 200;
+      res.headers = { 'content-type': 'text/html', 'content-encoding': 'gzip' };
+      (res as unknown as { complete: boolean }).complete = false;
+      cb(res);
+      setImmediate(() => make(res));
+    };
+    return req;
+  }) as unknown as typeof http.request;
+}
+
+test('#3554 fetch: a connection that drops in the middle of a compressed body ends the fetch', async () => {
+  const gz = zlib.gzipSync(Buffer.from('<html>'.repeat(500)));
+  const started = Date.now();
+  const got = await fetchBody('https://a.vn/', {
+    maxBytes: 100_000,
+    lookup: publicLookup,
+    requestImpl: streamingRequest(res => {
+      res.write(gz.subarray(0, 20));
+      res.destroy(new Error('socket hang up'));
+    }),
+  });
+  assert.equal(got, null);
+  assert.ok(Date.now() - started < 3000);
+});
+
+test('#3554 fetch: a compressed body is read and a compression bomb stops at the cap', async () => {
+  const body = Buffer.from('<html>hello</html>');
+  const ok = await fetchBody('https://a.vn/', {
+    maxBytes: 100_000,
+    lookup: publicLookup,
+    requestImpl: streamingRequest(res => {
+      (res as unknown as { complete: boolean }).complete = true;
+      res.end(zlib.gzipSync(body));
+    }),
+  });
+  assert.equal(Buffer.from(ok!.bytes).toString(), '<html>hello</html>');
+  const bomb = await fetchBody('https://a.vn/', {
+    maxBytes: 50_000,
+    lookup: publicLookup,
+    requestImpl: streamingRequest(res => {
+      (res as unknown as { complete: boolean }).complete = true;
+      res.end(zlib.gzipSync(Buffer.alloc(20_000_000)));
+    }),
+  });
+  assert.ok(bomb!.bytes.length >= 50_000 && bomb!.bytes.length < 5_000_000);
 });

@@ -8,7 +8,10 @@ import type { LogoPickResult, PickedLogo } from '../logo-picker.js';
 import {
   EXCLUDED_ORGS,
   chainOrgOfPlace,
+  buildOrgIndex,
+  chainMatchOfPlace,
   chainSiteFromBranches,
+  providerMatchOfService,
   compactName,
   formatLogoPlan,
   parseLogoArgs,
@@ -183,21 +186,7 @@ function world() {
 test('#3554 matching: a service takes its provider, a place its chain, ambiguity takes none', () => {
   const w = world();
   const rows = Object.values(w);
-  const index = {
-    orgs: rows.filter(r => r.entity_type === 'organization'),
-    byKey: new Map<string, LogoMasterRow[]>(),
-  };
-  for (const o of index.orgs) {
-    for (const k of [
-      o.brand,
-      o.name,
-      o.model_key.split(':')[1]!,
-      String(o.metadata.chain_cluster_key ?? ''),
-    ]) {
-      const c = compactName(k);
-      if (c) index.byKey.set(c, [...(index.byKey.get(c) ?? []), o]);
-    }
-  }
+  const index = buildOrgIndex(rows.filter(r => r.entity_type === 'organization'));
   assert.equal(providerOrgOfService(w.svcAcb, index)?.model_key, 'banks:acb:standard');
   assert.equal(providerOrgOfService(w.svcHsbc, index)?.model_key, 'banks:hsbc-viet-nam:standard');
   assert.equal(chainOrgOfPlace(w.placeAcb, index)?.model_key, 'banks:acb:standard');
@@ -406,18 +395,27 @@ test('#3554 snapshot: a malformed snapshot is refused', () => {
 
 test('#3554 chain site: the host most branches name, not a social page, needs two branches and 60%', () => {
   assert.equal(
-    chainSiteFromBranches([
-      'https://www.starbucks.vn/stores/1',
-      'http://starbucks.vn/',
-      'https://facebook.com/starbucksvn',
-      'https://www.starbucks.vn',
-      null,
-    ]),
+    chainSiteFromBranches(
+      [
+        'https://www.starbucks.vn/stores/1',
+        'http://starbucks.vn/',
+        'https://facebook.com/starbucksvn',
+        'https://www.starbucks.vn',
+        null,
+      ],
+      ['starbucks']
+    ),
     'https://starbucks.vn/'
   );
-  assert.equal(chainSiteFromBranches(['https://a.vn/', 'https://b.vn/', 'https://c.vn/']), null);
-  assert.equal(chainSiteFromBranches(['https://a.vn/']), null);
-  assert.equal(chainSiteFromBranches(['https://instagram.com/x', 'https://instagram.com/y']), null);
+  assert.equal(
+    chainSiteFromBranches(['https://a.vn/', 'https://b.vn/', 'https://c.vn/'], ['a']),
+    null
+  );
+  assert.equal(chainSiteFromBranches(['https://a.vn/'], ['a']), null);
+  assert.equal(
+    chainSiteFromBranches(['https://instagram.com/x', 'https://instagram.com/y'], ['instagram']),
+    null
+  );
 });
 
 test('#3554 plan: a chain with no stored site takes the site its branches name, and its places the logo', async () => {
@@ -468,4 +466,42 @@ test('#3554 plan: an organization found wrong by the visual QA gets no logo, and
     formatLogoPlan(plan),
     /excluded after review: its page offers the logo of its sibling/
   );
+});
+
+test('#3554 chain site: the host has to carry the name; a mall, a shortener or a delivery app is no site', () => {
+  assert.equal(
+    chainSiteFromBranches(['https://vincom.com.vn/', 'vincom.com.vn'], ['highlands']),
+    null
+  );
+  assert.equal(
+    chainSiteFromBranches(['https://tinyurl.com/a', 'https://tinyurl.com/b'], ['tinyurl']),
+    null
+  );
+  assert.equal(
+    chainSiteFromBranches(['https://shopeefood.vn/a', 'https://shopeefood.vn/b'], ['shopeefood']),
+    null
+  );
+});
+
+test('#3554 matching: only whole leading words match, and a match by leading words is flagged for review', () => {
+  const hsbc = org('banks:hsbc-viet-nam:standard', 'HSBC Việt Nam', null);
+  const sen = org('manufacturers:hoa-sen:standard', 'Hoa Sen Group', null);
+  const index = buildOrgIndex([hsbc, sen]);
+  const place = (brand: string): LogoMasterRow =>
+    master('place', `place:${brand}:standard`, brand, brand);
+  assert.equal(chainMatchOfPlace(place('HSBC Việt Nam Quận 1'), index)?.how, 'leading-words');
+  assert.equal(chainMatchOfPlace(place('HSBC Việt Nam'), index)?.how, 'exact');
+  // "hsbcviet" is not whole words of any name: no match by letters run together.
+  assert.equal(chainMatchOfPlace(place('HSBCViệtnamese Cafe'), index), null);
+  assert.equal(chainMatchOfPlace(place('Hoa Senior Care'), index), null);
+  const svc = (brand: string): LogoMasterRow => ({
+    ...master('service', 'x:y:standard', brand, brand),
+    brand,
+  });
+  assert.equal(
+    providerMatchOfService(svc('Hoa'), index),
+    null,
+    'three letters are too few to match on'
+  );
+  assert.equal(providerMatchOfService(svc('HSBC'), index)?.how, 'leading-words');
 });

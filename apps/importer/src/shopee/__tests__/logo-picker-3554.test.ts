@@ -401,3 +401,55 @@ test('#3554 candidates: a "#" link or a carousel of group companies is no home l
     []
   );
 });
+
+test('#3554 judge: a prolog of many empty comments is read in linear time (no ReDoS)', () => {
+  const started = Date.now();
+  const hostile = new TextEncoder().encode('<!---->'.repeat(5000) + '<html>');
+  assert.deepEqual(judgeLogo(image('https://a.vn/x.svg', hostile), 'jsonld'), {
+    ok: false,
+    reason: 'not-an-image',
+  });
+  assert.ok(Date.now() - started < 1000);
+  const svg = new TextEncoder().encode(
+    '<?xml version="1.0"?><!-- a --><!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect/></svg>'
+  );
+  assert.equal(judgeLogo(image('https://a.vn/x.svg', svg), 'jsonld').ok, true);
+});
+
+test('#3554 judge: a script hidden after padding, or behind a character reference, is still unsafe', () => {
+  const pad = ' '.repeat(250_000);
+  const late = new TextEncoder().encode(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">${pad}<script>alert(1)</script></svg>`
+  );
+  assert.deepEqual(judgeLogo(image('https://a.vn/a.svg', late), 'jsonld'), {
+    ok: false,
+    reason: 'unsafe-svg',
+  });
+  const entity = new TextEncoder().encode(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><a href="&#106;avascript:alert(1)"><rect/></a></svg>'
+  );
+  assert.deepEqual(judgeLogo(image('https://a.vn/b.svg', entity), 'jsonld'), {
+    ok: false,
+    reason: 'unsafe-svg',
+  });
+});
+
+test('#3554 candidates: thousands of unclosed tags and scripts are scanned in linear time; http becomes https', () => {
+  const started = Date.now();
+  extractLogoCandidates('<script '.repeat(40_000), 'https://a.vn/', []);
+  extractLogoCandidates('<img '.repeat(40_000), 'https://a.vn/', []);
+  extractLogoCandidates('<script type="application/ld+json">'.repeat(10_000), 'https://a.vn/', []);
+  assert.ok(Date.now() - started < 2000);
+  const c = extractLogoCandidates(
+    '<link rel="icon" sizes="180x180" href="http://a.vn/i.png">',
+    'https://a.vn/',
+    []
+  );
+  assert.equal(c[0]?.url, 'https://a.vn/i.png');
+});
+
+test('#3554 hosts: stock and image-hosting sites are never a logo source', () => {
+  for (const h of ['haitrieu.com', 'i.imgur.com', 'inkythuatso.com', 'cdnlogo.com', 'logo.dev']) {
+    assert.equal(isAggregatorHost(h), true, h);
+  }
+});

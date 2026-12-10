@@ -133,6 +133,28 @@ const AGGREGATOR_HOSTS: readonly string[] = [
   'cdninstagram.com',
   'linkedin.com',
   'licdn.com',
+  'haitrieu.com',
+  'inkythuatso.com',
+  '1000logos.net',
+  'vectorlogo.zone',
+  'cdnlogo.com',
+  'logo.dev',
+  'imgur.com',
+  'ibb.co',
+  'imgbb.com',
+  'postimg.cc',
+  'flickr.com',
+  'staticflickr.com',
+  'unsplash.com',
+  'pexels.com',
+  'shutterstock.com',
+  'istockphoto.com',
+  'freepik.com',
+  'vecteezy.com',
+  'dreamstime.com',
+  'alamy.com',
+  'gettyimages.com',
+  'cloudfront-logo.com',
 ];
 
 const PLACEHOLDER_NAME =
@@ -153,6 +175,10 @@ export function isAggregatorHost(hostname: string): boolean {
   return AGGREGATOR_HOSTS.some(a => host === a || host.endsWith(`.${a}`));
 }
 
+function codePoint(n: number): string {
+  return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+}
+
 function decodeEntities(value: string): string {
   return value
     .replace(/&amp;/gi, '&')
@@ -160,7 +186,8 @@ function decodeEntities(value: string): string {
     .replace(/&#0*39;|&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
-    .replace(/&#x2f;/gi, '/')
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h: string) => codePoint(parseInt(h, 16)))
+    .replace(/&#(\d{1,7});/g, (_m, d: string) => codePoint(parseInt(d, 10)))
     .trim();
 }
 
@@ -186,6 +213,8 @@ function resolveHttpUrl(raw: string | undefined, base: string): string | null {
     const u = new URL(value, base);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     if (u.username || u.password) return null;
+    // rate.vn is served over https: a plain-http picture would be blocked as mixed content.
+    u.protocol = 'https:';
     u.hash = '';
     return u.toString();
   } catch {
@@ -283,7 +312,7 @@ export function brandTokensOf(...names: string[]): string[] {
   return [...out];
 }
 
-function hitsBrand(text: string, tokens: readonly string[]): boolean {
+export function hitsBrand(text: string, tokens: readonly string[]): boolean {
   if (tokens.length === 0) return false;
   const compact = text
     .normalize('NFD')
@@ -332,15 +361,25 @@ export function extractLogoCandidates(
   const head = html.slice(0, 400_000);
 
   // 1. JSON-LD
-  const ldRe =
-    /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
-  let ld: RegExpExecArray | null;
+  // Found with plain scans (no regex that reads to the end of the page from every "<script").
+  const scriptOpen = /<script\b/gi;
+  const scriptClose = /<\/script\b/gi;
+  let so: RegExpExecArray | null;
   let ldCount = 0;
-  while ((ld = ldRe.exec(head)) !== null && ldCount < 20) {
+  while ((so = scriptOpen.exec(head)) !== null && ldCount < 20) {
+    const tagEnd = head.indexOf('>', so.index);
+    if (tagEnd < 0) break;
+    const openTag = head.slice(so.index, Math.min(tagEnd + 1, so.index + 600));
+    scriptOpen.lastIndex = tagEnd + 1;
+    if (!/\btype\s*=\s*["']?application\/ld\+json/i.test(openTag)) continue;
+    scriptClose.lastIndex = tagEnd + 1;
+    const close = scriptClose.exec(head);
+    if (!close) break;
     ldCount += 1;
+    scriptOpen.lastIndex = close.index;
     try {
       const urls: string[] = [];
-      logoFromJsonLd(JSON.parse(ld[1]!.trim()), urls);
+      logoFromJsonLd(JSON.parse(head.slice(tagEnd + 1, close.index).trim()), urls);
       for (const u of urls) add(u, 'jsonld');
     } catch {
       // A broken block is skipped; the other sources still apply.
@@ -348,7 +387,7 @@ export function extractLogoCandidates(
   }
 
   const metas: Array<{ tag: string; attrs: Map<string, string>; index: number }> = [];
-  const tagRe = /<(?:link|meta|img)\b[^>]*>/gi;
+  const tagRe = /<(?:link|meta|img)\b[^>]{0,3000}>/gi;
   let tm: RegExpExecArray | null;
   while ((tm = tagRe.exec(head)) !== null && metas.length < 4000) {
     metas.push({ tag: tm[0], attrs: parseAttrs(tm[0]), index: tm.index });
@@ -490,6 +529,31 @@ function icoSize(b: Uint8Array): { width: number; height: number } | null {
   return best;
 }
 
+/** Whether the text is an SVG: an optional XML declaration, comments and doctype, then "<svg". No backtracking. */
+function startsWithSvg(text: string): boolean {
+  let i = 0;
+  const n = text.length;
+  for (let steps = 0; steps < 64; steps += 1) {
+    while (i < n && text.charCodeAt(i) <= 32) i += 1;
+    if (text.startsWith('<?', i)) {
+      const e = text.indexOf('?>', i + 2);
+      if (e < 0) return false;
+      i = e + 2;
+    } else if (text.startsWith('<!--', i)) {
+      const e = text.indexOf('-->', i + 4);
+      if (e < 0) return false;
+      i = e + 3;
+    } else if (text.slice(i, i + 9).toLowerCase() === '<!doctype') {
+      const e = text.indexOf('>', i + 9);
+      if (e < 0) return false;
+      i = e + 1;
+    } else {
+      break;
+    }
+  }
+  return /^<svg[\s>]/i.test(text.slice(i, i + 6));
+}
+
 function svgInfo(text: string): ImageInfo | 'unsafe' | null {
   const start = text.search(/<svg[\s>]/i);
   if (start < 0) return null;
@@ -538,11 +602,10 @@ export function sniffImage(bytes: Uint8Array): ImageInfo | 'unsafe-svg' | null {
     const size = icoSize(bytes);
     return size ? { format: 'ico', ...size } : null;
   }
-  const head = new TextDecoder('utf-8', { fatal: false }).decode(bytes.slice(0, 200_000));
-  if (
-    /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(head)
-  ) {
-    const info = svgInfo(head);
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  if (startsWithSvg(text)) {
+    // The whole file is checked, with character references decoded ("&#106;avascript:").
+    const info = svgInfo(decodeEntities(text));
     return info === 'unsafe' ? 'unsafe-svg' : info;
   }
   return null;

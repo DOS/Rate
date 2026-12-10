@@ -9,6 +9,7 @@
  */
 import http from 'node:http';
 import https from 'node:https';
+import { pipeline, type Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { createPinnedLookup, resolveProbeTarget, type HostLookup } from './image-probe.js';
 
@@ -26,7 +27,10 @@ export interface FetchedBody {
 
 export interface FetchBodyOptions {
   readonly maxBytes: number;
+  /** Idle timeout of the socket. */
   readonly timeoutMs?: number;
+  /** Wall-clock limit of one hop, however slowly the server keeps sending. */
+  readonly deadlineMs?: number;
   readonly accept?: string;
   readonly lookup?: HostLookup;
   /** Replaces `http.request` / `https.request` (tests). */
@@ -46,6 +50,13 @@ function readOnce(
   setCookies: string[];
 }> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      fn();
+    };
     const impl = options.requestImpl ?? (url.protocol === 'https:' ? https.request : http.request);
     const req = impl(
       url,
@@ -72,17 +83,19 @@ function readOnce(
           .toLowerCase();
         if (status >= 300 && status < 400) {
           res.destroy();
-          resolve({ status, location, contentType, bytes: new Uint8Array(0), setCookies });
+          settle(() =>
+            resolve({ status, location, contentType, bytes: new Uint8Array(0), setCookies })
+          );
           return;
         }
         const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase();
-        let stream: NodeJS.ReadableStream = res;
-        if (encoding === 'gzip' || encoding === 'x-gzip') stream = res.pipe(zlib.createGunzip());
-        else if (encoding === 'deflate') stream = res.pipe(zlib.createInflate());
-        else if (encoding === 'br') stream = res.pipe(zlib.createBrotliDecompress());
+        let decoder: zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null = null;
+        if (encoding === 'gzip' || encoding === 'x-gzip') decoder = zlib.createGunzip();
+        else if (encoding === 'deflate') decoder = zlib.createInflate();
+        else if (encoding === 'br') decoder = zlib.createBrotliDecompress();
         else if (encoding && encoding !== 'identity') {
           res.destroy();
-          reject(new Error(`unsupported content-encoding ${encoding}`));
+          settle(() => reject(new Error(`unsupported content-encoding ${encoding}`)));
           return;
         }
         const chunks: Buffer[] = [];
@@ -91,15 +104,29 @@ function readOnce(
         const finish = (): void => {
           if (done) return;
           done = true;
+          decoder?.destroy();
           res.destroy();
-          resolve({
-            status,
-            location,
-            contentType,
-            bytes: new Uint8Array(Buffer.concat(chunks)),
-            setCookies,
-          });
+          settle(() =>
+            resolve({
+              status,
+              location,
+              contentType,
+              bytes: new Uint8Array(Buffer.concat(chunks)),
+              setCookies,
+            })
+          );
         };
+        const fail = (err: Error): void => {
+          if (done) return;
+          done = true;
+          decoder?.destroy();
+          res.destroy();
+          settle(() => reject(err));
+        };
+        const stream: Readable = decoder ?? res;
+        // pipeline() carries an error or an early close of the socket to the decoder too.
+        if (decoder) pipeline(res, decoder, err => err && fail(err));
+        else res.on('error', fail);
         stream.on('data', (chunk: Buffer) => {
           chunks.push(chunk);
           total += chunk.length;
@@ -107,15 +134,18 @@ function readOnce(
           if (total >= options.maxBytes) finish();
         });
         stream.on('end', finish);
-        stream.on('error', err => {
-          if (done) return;
-          done = true;
-          reject(err);
+        stream.on('error', fail);
+        res.on('close', () => {
+          if (!res.complete) fail(new Error('connection closed before the end of the body'));
         });
       }
     );
+    const deadlineTimer = setTimeout(
+      () => req.destroy(new Error('deadline')),
+      options.deadlineMs ?? 30_000
+    );
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
+    req.on('error', err => settle(() => reject(err)));
     req.end();
   });
 }
