@@ -1910,3 +1910,21 @@ test('DOS/Rate#2530: a crawled apply refreshes the Item of every published maste
   );
   assert.ok(applied.masters.every(m => m.status === 'published'));
 });
+
+test('#3558 --only plans only the named seed and reports an unknown key', async () => {
+  const rows = [draftRow(0), draftRow(1)];
+  const { client, writes } = tableClient(rows);
+  const result = await publishSeedMastersWith(client, {
+    seeds,
+    only: [KEYS[0]!],
+    apply: true,
+    expect: 1,
+  });
+  assert.deepEqual(result.planned, [KEYS[0]]);
+  assert.equal(writes.length, 1);
+  assert.equal(rows[1]!.status, 'draft');
+  await assert.rejects(
+    publishSeedMastersWith(client, { seeds, only: [KEYS[0]!, 'apple:no-such-phone:1gb'] }),
+    /--only names 1 key\(s\) with no seed: "apple:no-such-phone:1gb"/
+  );
+});

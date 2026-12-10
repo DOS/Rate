@@ -79,3 +79,25 @@ offer count and price never gate publishing; they only change what the page disp
 - No job may set a published master or Item to `draft` or `archived` because of stock, offers or
   price. `src/shopee/__tests__/master-status-stock-price-guard.test.ts` enforces it; see
   `AGENTS.md` rule 0.9.
+
+## Guarded jobs: pin the approved set with `--only` (DOS/Rate#3558)
+
+Every guarded job (dry run by default, `--apply --expect <n>`) takes `--only`, so the set JOY
+approved is the set that is written, even if more rows qualify between the dry run and the apply.
+
+1. RS runs the dry run. It prints the plan and a line `To pin this plan: --only a,b,c` (the
+   `strip-locale-url-prefix` job prints it as `to pin this plan: --only ...`).
+2. RS shows JOY that key list (and the count) and asks for approval.
+3. RS applies with exactly that list: `... --only <list> --apply --expect <n>`. The apply plans
+   only those rows, so a row that appeared since the dry run is not touched. A key that no longer
+   exists fails the run before any write (`--only names no ...`); nothing is skipped silently.
+
+| Job                                                               | `--only` takes                                          |
+| ----------------------------------------------------------------- | ------------------------------------------------------- |
+| `backfill-custom-fields`, `publish-masters`, `repair-dead-images` | `model_key`                                             |
+| `set-names-from-seeds`                                            | `model_key` (the same list as `--keys`)                 |
+| `rewrite-cellphones-image-path`                                   | `<table>:<id>` (`master_products`, `items`, `products`) |
+| `strip-locale-url-prefix`                                         | `<table>:<id>` (`expert_citations`, `item_relations`)   |
+
+The last two rewrite rows that have no `model_key` of their own, so each row is named
+`<table>:<id>`, exactly as the dry run prints it. `--only` does not go with `--revert`.

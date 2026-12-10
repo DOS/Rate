@@ -750,3 +750,30 @@ test('parseNameSnapshot refuses anything but the shape this job writes', () => {
   assert.throws(() => parseNameSnapshot(snap([row, row])), /repeats items i8/);
   assert.throws(() => parseNameSnapshot(snap(['x'])), /is not an object/);
 });
+
+test('#3558 --only is the --keys list under the shared name', () => {
+  const parsed = parseSetNamesArgs(['--only', `${W8},${W9}`]);
+  assert.deepEqual(parsed.keys, [W8, W9]);
+  assert.deepEqual(parseSetNamesArgs(['--keys', `${W8},${W9}`]).keys, parsed.keys);
+  for (const bad of [
+    ['--only'],
+    ['--only', W8, '--only', W9],
+    ['--only', W8, '--keys', W9],
+    ['--only', W8, '--revert', 's.json'],
+    ['--only', `${W8},${W8}`],
+  ]) {
+    assert.throws(() => parseSetNamesArgs(bad), Error, bad.join(' '));
+  }
+});
+
+test('#3558 --only restricts the plan to the named keys and reports an unknown one', async () => {
+  const { client } = fakeClient(fresh());
+  const args = parseSetNamesArgs(['--only', `${W8},samsung:no-such-watch:1gb`]);
+  const plan = await planNames(client, args, SEED_NAMES);
+  assert.deepEqual(
+    plan.writes.map(w => `${w.table}:${w.id}`),
+    ['items:i8', 'master_products:m8']
+  );
+  assert.equal(plan.skipped.length, 1);
+  assert.equal(plan.skipped[0]!.key, 'samsung:no-such-watch:1gb');
+});

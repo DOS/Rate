@@ -30,6 +30,7 @@ import {
   type GapPlan,
 } from '../custom-field-gap.js';
 import { createImporterLogger } from '../logger.js';
+import { onlyHint } from '../only-filter.js';
 import { PAGE_ROWS, resolveBackfillSupabaseTarget } from '../paging.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
@@ -994,6 +995,9 @@ export async function runBackfillCustomFieldsWith(
       { modelKey: p.modelKey, sources: p.plan.sources }
     );
   }
+
+  const pin = onlyHint(planned.map(p => p.modelKey));
+  if (pin !== null) logger.info('backfill_custom_fields.only', `To pin this plan: ${pin}`);
 
   if (expect !== undefined && planned.length !== expect) {
     const message = `the plan changes ${planned.length} master(s), not the expected ${expect}`;
