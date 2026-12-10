@@ -360,16 +360,12 @@ function normalizeDeps(deps?: HealthCheckDeps): NormalizedHealthCheckDeps {
 async function probeDatabase(
   deps: NormalizedHealthCheckDeps
 ): Promise<CheckStatus> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), deps.timeoutMs);
-  if (timer && typeof (timer as { unref?: unknown }).unref === 'function') {
-    (timer as { unref: () => void }).unref();
-  }
+  const signal = AbortSignal.timeout(deps.timeoutMs);
   try {
     if (!deps.getClient) {
       const envCheck = validateDefaultSupabaseEnv();
       if (!envCheck.ok) {
-        safeLogError(envCheck.reason, controller.signal.aborted);
+        safeLogError(envCheck.reason, signal.aborted);
         return 'error';
       }
     }
@@ -380,7 +376,7 @@ async function probeDatabase(
     if (!fromFn) {
       safeLogError(
         'invalid database client: missing from method',
-        controller.signal.aborted
+        signal.aborted
       );
       return 'error';
     }
@@ -389,7 +385,7 @@ async function probeDatabase(
     if (!selectFn) {
       safeLogError(
         'invalid query builder: missing select method',
-        controller.signal.aborted
+        signal.aborted
       );
       return 'error';
     }
@@ -398,7 +394,7 @@ async function probeDatabase(
     if (!limitFn) {
       safeLogError(
         'invalid query builder: missing limit method',
-        controller.signal.aborted
+        signal.aborted
       );
       return 'error';
     }
@@ -407,18 +403,13 @@ async function probeDatabase(
     if (!abortSignalFn) {
       safeLogError(
         'invalid query builder: missing abortSignal method',
-        controller.signal.aborted
+        signal.aborted
       );
       return 'error';
     }
-    const result = await (abortSignalFn(
-      controller.signal
-    ) as PromiseLike<unknown>);
+    const result = await (abortSignalFn(signal) as PromiseLike<unknown>);
     if (!isPlainRecord(result)) {
-      safeLogError(
-        'database probe returned malformed result',
-        controller.signal.aborted
-      );
+      safeLogError('database probe returned malformed result', signal.aborted);
       return 'error';
     }
     let error: unknown;
@@ -427,21 +418,19 @@ async function probeDatabase(
         ? result.error
         : undefined;
     } catch (err) {
-      safeLogError(extractSafeErrorMessage(err), controller.signal.aborted);
+      safeLogError(extractSafeErrorMessage(err), signal.aborted);
       return 'error';
     }
     if (error) {
       // postgrest-js retries a network error until the abort, so keep the
       // cause next to the timeout flag.
-      safeLogError(extractSafeErrorMessage(error), controller.signal.aborted);
+      safeLogError(extractSafeErrorMessage(error), signal.aborted);
       return 'error';
     }
     return 'ok';
   } catch (err) {
-    safeLogError(extractSafeErrorMessage(err), controller.signal.aborted);
+    safeLogError(extractSafeErrorMessage(err), signal.aborted);
     return 'error';
-  } finally {
-    clearTimeout(timer);
   }
 }
 
