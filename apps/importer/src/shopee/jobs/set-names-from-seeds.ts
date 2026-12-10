@@ -37,6 +37,13 @@
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --keys ... --apply --expect <n> [--snapshot-dir <dir>]
  *   pnpm exec tsx src/shopee/jobs/set-names-from-seeds.ts --revert <snapshot.json> [--apply --expect <n>]
  *
+ * - `--clean-names` (DOS/Rate#3527) takes each key's name from the master's own name with the seller's
+ *   words cut, not from a seed (places and supplements have none): a place master loses the SEO text
+ *   after its name (`cleanPlaceDisplayName`), a product master loses "Hàng chính hãng"
+ *   (`stripSellerClaim`); any other entity type is skipped. The same plan, `--expect`, snapshot and
+ *   `--revert` apply. Only the name changes: the slug and model key keep their words (a key is
+ *   renamed by `rekey-previous-slugs.ts`).
+ *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -45,6 +52,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { FLAGSHIP_DEVICES_TO_SEED } from '../flagship-seed-data.js';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
+import { cleanPlaceDisplayName, stripSellerClaim } from '../display-name-cleanup.js';
 import { createImporterLogger } from '../logger.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
@@ -219,6 +227,12 @@ export interface SetNamesArgs {
   readonly apply: boolean;
   readonly expect?: number;
   readonly snapshotDir?: string;
+  /**
+   * Takes each key's name from the master's own name with the seller's words cut
+   * (`cleanPlaceDisplayName` for a place, `stripSellerClaim` for a product; DOS/Rate#3527), not
+   * from a seed.
+   */
+  readonly cleanNames?: boolean;
 }
 
 export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
@@ -251,6 +265,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
   }
 
   let apply = false;
+  let cleanNames = false;
   let keysRaw: string | undefined;
   let revertRaw: string | undefined;
   let expectRaw: string | undefined;
@@ -265,6 +280,9 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
+    } else if (arg === '--clean-names') {
+      if (cleanNames) throw new Error('--clean-names is repeated');
+      cleanNames = true;
     } else if (arg === '--keys') {
       if (keysRaw !== undefined) throw new Error('--keys is repeated');
       keysRaw = takeValue(arg, i);
@@ -293,6 +311,9 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     throw new Error('--keys (or --revert <snapshot>) is required');
   }
   if (revertRaw !== undefined && revertRaw.trim() === '') throw new Error('--revert is empty');
+  if (cleanNames && revertRaw !== undefined) {
+    throw new Error('--clean-names and --revert cannot be used together');
+  }
   const keys = keysRaw === undefined ? [] : keysRaw.split(',').map(s => s.trim());
   if (keysRaw !== undefined) {
     if (keys.length === 0 || keys.length > MAX_KEYS) {
@@ -328,6 +349,7 @@ export function parseSetNamesArgs(argv: readonly string[]): SetNamesArgs {
     apply,
     ...(expect !== undefined ? { expect } : {}),
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+    ...(cleanNames ? { cleanNames } : {}),
   };
 }
 
@@ -379,6 +401,44 @@ export function seedNamesByKey(
   return out;
 }
 
+/**
+ * The name each master gets with the seller's words cut (DOS/Rate#3527), by model key: a place
+ * loses the SEO text after its name, a product loses "Hàng chính hãng"; other entity types take
+ * no part. A name that is empty, over the limit or holds a quote or backslash (it would break the
+ * collision check's `in (...)` list) is left out.
+ */
+export async function cleanedNamesByKey(
+  supabase: RateSupabaseClient,
+  keys: readonly string[]
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const rows = await readChunked(
+    supabase,
+    'master_products (names to clean)',
+    'master_products',
+    'model_key, name, entity_type',
+    'model_key',
+    [...new Set(keys)]
+  );
+  for (const row of rows) {
+    const key = readOwnString(row, 'model_key');
+    const name = readOwnString(row, 'name');
+    const entityType = readOwnString(row, 'entity_type');
+    if (key === null || name === null) continue;
+    const clean =
+      entityType === 'place'
+        ? cleanPlaceDisplayName(name)
+        : entityType === 'product'
+          ? stripSellerClaim(name)
+          : null;
+    if (clean === null || clean === '' || clean.length > MAX_NAME_LENGTH || /["\\]/.test(clean)) {
+      continue;
+    }
+    out.set(key, clean);
+  }
+  return out;
+}
+
 /** An Item name is the master name without a trailing storage (same rule as the seed and the sync trigger). */
 export function itemNameOf(masterName: string): string {
   return masterName.replace(/ \d+(?:[.,]\d+)? ?(?:GB|TB)$/i, '');
@@ -421,7 +481,13 @@ export async function planNames(
   const known: string[] = [];
   for (const key of new Set(args.keys)) {
     if (seedNames.has(key)) known.push(key);
-    else skipped.push({ key, reason: 'not a seed model key: no name to take' });
+    else
+      skipped.push({
+        key,
+        reason: args.cleanNames
+          ? 'not a place or product master: no name to take'
+          : 'not a seed model key: no name to take',
+      });
   }
   const masters =
     known.length === 0
@@ -770,7 +836,11 @@ export async function setNamesFromSeedsWith(
     }
     plan = await planRevert(supabase, parseNameSnapshot(text));
   } else {
-    plan = await planNames(supabase, args, seedNames);
+    plan = await planNames(
+      supabase,
+      args,
+      args.cleanNames ? await cleanedNamesByKey(supabase, args.keys) : seedNames
+    );
   }
   for (const w of plan.writes) {
     logger.info(
