@@ -1,0 +1,507 @@
+/**
+ * DOS/Rate#3554: the logo job plans a logo for each organization, its services and the places of
+ * its chain, leaves any master that has a picture, and guards apply and revert.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { LogoPickResult, PickedLogo } from '../logo-picker.js';
+import {
+  EXCLUDED_ORGS,
+  chainOrgOfPlace,
+  buildOrgIndex,
+  chainMatchOfPlace,
+  chainSiteFromBranches,
+  providerMatchOfService,
+  compactName,
+  formatLogoPlan,
+  parseLogoArgs,
+  parseLogoSnapshot,
+  planLogos,
+  providerOrgOfService,
+  runLogos,
+  runRevert,
+  type LogoEntity,
+  type LogoItemRow,
+  type LogoMasterRow,
+  type LogoStore,
+  type LogoWrite,
+} from '../jobs/set-official-logos.js';
+
+let seq = 0;
+function master(
+  entity: LogoEntity,
+  model_key: string,
+  name: string,
+  brand: string,
+  extra: Partial<LogoMasterRow> = {}
+): LogoMasterRow {
+  seq += 1;
+  return {
+    id: `m${seq}`,
+    model_key,
+    name,
+    brand,
+    entity_type: entity,
+    item_id: `i${seq}`,
+    images: [],
+    thumbnail: null,
+    metadata: {},
+    updated_at: '2026-12-01T00:00:00Z',
+    branch_group_key: null,
+    website: null,
+    ...extra,
+  };
+}
+const org = (key: string, name: string, site: string | null, extra: Partial<LogoMasterRow> = {}) =>
+  master('organization', key, name, name, {
+    metadata: site ? { source_url: site } : {},
+    ...extra,
+  });
+
+const picked = (url: string, source: PickedLogo['source'] = 'jsonld'): PickedLogo => ({
+  url,
+  source,
+  format: 'png',
+  width: 300,
+  height: 300,
+  sameSite: true,
+});
+
+function fakeStore(
+  rows: LogoMasterRow[],
+  itemOverrides: Record<string, Partial<LogoItemRow>> = {}
+) {
+  const live = new Map(rows.map(r => [r.id, { ...r }]));
+  const items = new Map<string, LogoItemRow>(
+    rows
+      .filter(r => r.item_id)
+      .map(r => [
+        r.item_id!,
+        { id: r.item_id!, images: [], thumbnail: null, ...itemOverrides[r.item_id!] },
+      ])
+  );
+  const calls: string[] = [];
+  const store: LogoStore = {
+    async listMasters() {
+      return [...live.values()];
+    },
+    async listItems(ids) {
+      return new Map(ids.filter(i => items.has(i)).map(i => [i, items.get(i)!]));
+    },
+    async writeLogo(w) {
+      calls.push(`write ${w.modelKey}`);
+      const row = live.get(w.masterId)!;
+      if (row.updated_at !== w.previous.master.updated_at || row.thumbnail)
+        return { master: 0, item: 0 };
+      live.set(w.masterId, {
+        ...row,
+        images: [w.logoUrl],
+        thumbnail: w.logoUrl,
+        metadata: { ...row.metadata, image_source: w.imageSource },
+      });
+      const item = w.itemId ? items.get(w.itemId) : undefined;
+      if (item && !item.thumbnail)
+        items.set(item.id, { ...item, images: [w.logoUrl], thumbnail: w.logoUrl });
+      return { master: 1, item: item ? 1 : 0 };
+    },
+    async restoreLogo(w) {
+      calls.push(`restore ${w.modelKey}`);
+      const row = live.get(w.masterId)!;
+      if (row.thumbnail !== w.logoUrl) return { master: 0, item: 0 };
+      live.set(w.masterId, {
+        ...row,
+        images: [...w.previous.master.images],
+        thumbnail: w.previous.master.thumbnail,
+        metadata: w.previous.master.metadata,
+      });
+      return { master: 1, item: 0 };
+    },
+  };
+  return { store, live, items, calls };
+}
+
+const picker = (logos: Record<string, PickedLogo | null>, unreachable: string[] = []) => ({
+  pickForSite: async (site: string): Promise<{ result: LogoPickResult; reachable: boolean }> => {
+    const logo = logos[site] ?? null;
+    return {
+      reachable: !unreachable.includes(site),
+      result: {
+        logo,
+        candidates: 1,
+        rejected: logo ? [] : [{ url: `${site}/x.png`, source: 'icon', reason: 'too-small' }],
+      },
+    };
+  },
+  now: () => new Date('2026-12-10T00:00:00Z'),
+});
+
+function world() {
+  const acb = org('banks:acb:standard', 'ACB', 'https://acb.com.vn');
+  const vcb = org('banks:vietcombank:standard', 'Vietcombank', 'https://www.vietcombank.com.vn');
+  const hsbc = org('banks:hsbc-viet-nam:standard', 'HSBC Việt Nam', 'https://www.hsbc.com.vn');
+  const chain = org('chains:starbucks:standard', 'Starbucks', null, {
+    metadata: { chain_cluster_key: 'starbucks' },
+  });
+  const svcAcb = master('service', 'acb:the-tin-dung-express:unknown', 'ACB Express', 'ACB');
+  const svcVcb = master(
+    'service',
+    'vietcombank:vnd-savings:1-thang',
+    'VCB Tiết kiệm',
+    'Vietcombank'
+  );
+  const svcHsbc = master(
+    'service',
+    'hsbc:the-tin-dung-cash-back:unknown',
+    'HSBC Cash Back',
+    'HSBC'
+  );
+  const placeAcb = master('place', 'place:acb-q1:standard', 'ACB Quận 1', 'ACB', {
+    branch_group_key: 'acb',
+  });
+  const placeHsbc = master('place', 'place:hsbc-q3:standard', 'HSBC Q3', 'HSBC Việt Nam');
+  const placeStar = master('place', 'place:star-1:standard', 'Starbucks Reserve', 'Independent', {
+    branch_group_key: 'starbucks',
+  });
+  const placeOwnPhoto = master('place', 'place:acb-q2:standard', 'ACB Q2', 'ACB', {
+    images: ['https://img/own.jpg'],
+    thumbnail: 'https://img/own.jpg',
+  });
+  const indie = master('place', 'place:cafe-x:standard', 'Cafe X', 'Independent');
+  return {
+    acb,
+    vcb,
+    hsbc,
+    chain,
+    svcAcb,
+    svcVcb,
+    svcHsbc,
+    placeAcb,
+    placeHsbc,
+    placeStar,
+    placeOwnPhoto,
+    indie,
+  };
+}
+
+test('#3554 matching: a service takes its provider, a place its chain, ambiguity takes none', () => {
+  const w = world();
+  const rows = Object.values(w);
+  const index = buildOrgIndex(rows.filter(r => r.entity_type === 'organization'));
+  assert.equal(providerOrgOfService(w.svcAcb, index)?.model_key, 'banks:acb:standard');
+  assert.equal(providerOrgOfService(w.svcHsbc, index)?.model_key, 'banks:hsbc-viet-nam:standard');
+  assert.equal(chainOrgOfPlace(w.placeAcb, index)?.model_key, 'banks:acb:standard');
+  assert.equal(chainOrgOfPlace(w.placeHsbc, index)?.model_key, 'banks:hsbc-viet-nam:standard');
+  assert.equal(chainOrgOfPlace(w.placeStar, index)?.model_key, 'chains:starbucks:standard');
+  assert.equal(chainOrgOfPlace(w.indie, index), null);
+  assert.equal(compactName("Wayne's Coffee"), compactName('Waynes Coffee'));
+  assert.equal(compactName('Cộng Cà Phê'), 'congcaphe');
+});
+
+test('#3554 plan: org, service and chain place take the org logo; a master with a picture is left alone', async () => {
+  const w = world();
+  const { store } = fakeStore(Object.values(w));
+  const plan = await planLogos(
+    store,
+    picker({
+      'https://acb.com.vn/': picked('https://acb.com.vn/logo.png'),
+      'https://www.vietcombank.com.vn/': picked('https://www.vietcombank.com.vn/l.svg', 'itemprop'),
+      'https://www.hsbc.com.vn/': picked('https://www.hsbc.com.vn/h.png'),
+    })
+  );
+  const by = new Map(plan.writes.map(x => [x.modelKey, x]));
+  assert.equal(by.get('banks:acb:standard')!.logoUrl, 'https://acb.com.vn/logo.png');
+  assert.equal(by.get('acb:the-tin-dung-express:unknown')!.logoUrl, 'https://acb.com.vn/logo.png');
+  assert.equal(by.get('acb:the-tin-dung-express:unknown')!.imageSource.inherited, true);
+  assert.equal(
+    by.get('hsbc:the-tin-dung-cash-back:unknown')!.ownerKey,
+    'banks:hsbc-viet-nam:standard'
+  );
+  assert.equal(by.get('place:acb-q1:standard')!.imageSource.kind, 'official_logo');
+  assert.equal(by.has('place:acb-q2:standard'), false, 'a place with its own photo keeps it');
+  assert.equal(plan.byType.place.hasImage, 1);
+  assert.equal(by.has('place:cafe-x:standard'), false, 'an independent place is never touched');
+  // Starbucks has no official site stored: listed, not guessed, and its place gets nothing.
+  assert.equal(by.has('chains:starbucks:standard'), false);
+  assert.equal(by.has('place:star-1:standard'), false);
+  const starbucks = plan.orgs.find(o => o.modelKey === 'chains:starbucks:standard')!;
+  assert.equal(starbucks.outcome, 'no-site');
+  assert.equal(plan.byType.place.noLogo, 1);
+  const report = formatLogoPlan(plan);
+  assert.match(report, /organization: 3 get a logo/);
+  assert.match(report, /no-site: chains:starbucks:standard/);
+});
+
+test('#3554 plan: an unreachable site and a site with no usable logo are told apart and not guessed', async () => {
+  const a = org('banks:a:standard', 'A Bank', 'https://a.vn');
+  const b = org('banks:b:standard', 'B Bank', 'https://b.vn');
+  const { store } = fakeStore([a, b]);
+  const plan = await planLogos(store, picker({}, ['https://a.vn/']));
+  assert.equal(plan.writes.length, 0);
+  assert.deepEqual(
+    plan.orgs.map(o => [o.modelKey, o.outcome]),
+    [
+      ['banks:a:standard', 'site-unreachable'],
+      ['banks:b:standard', 'no-usable-logo'],
+    ]
+  );
+});
+
+test('#3554 plan: an organization that already has a picture lends it to its services', async () => {
+  const a = org('banks:acb:standard', 'ACB', 'https://acb.com.vn', {
+    images: ['https://acb.com.vn/own.png'],
+    thumbnail: 'https://acb.com.vn/own.png',
+  });
+  const s = master('service', 'acb:savings:1', 'ACB savings', 'ACB');
+  const { store } = fakeStore([a, s]);
+  const plan = await planLogos(store, picker({}));
+  assert.equal(plan.writes.length, 1);
+  assert.equal(plan.writes[0]!.logoUrl, 'https://acb.com.vn/own.png');
+  assert.equal(plan.byType.organization.hasImage, 1);
+});
+
+test('#3554 plan: a master whose Item already has a picture is left alone', async () => {
+  const a = org('banks:acb:standard', 'ACB', 'https://acb.com.vn');
+  const { store } = fakeStore([a], {
+    [a.item_id!]: { thumbnail: 'https://x/y.png', images: ['https://x/y.png'] },
+  });
+  const plan = await planLogos(
+    store,
+    picker({ 'https://acb.com.vn/': picked('https://acb.com.vn/l.png') })
+  );
+  assert.equal(plan.writes.length, 0);
+  assert.equal(plan.byType.organization.hasImage, 1);
+});
+
+const args = (apply: boolean, expect?: number) => ({
+  apply,
+  ...(expect !== undefined ? { expect } : {}),
+});
+
+test('#3554 run: dry run writes nothing; apply needs --expect to match and writes a snapshot first', async () => {
+  const w = world();
+  const { store, live, calls } = fakeStore(Object.values(w));
+  const logos = { 'https://acb.com.vn/': picked('https://acb.com.vn/logo.png') };
+  const dry = await runLogos(store, args(false), picker(logos));
+  assert.equal(dry.dryRun, true);
+  assert.equal(calls.length, 0);
+  const n = dry.plan.writes.length;
+  assert.ok(n >= 3);
+
+  await assert.rejects(
+    runLogos(store, args(true, n + 1), { ...picker(logos), writeSnapshot: async () => 'x' }),
+    /does not match the plan/
+  );
+  assert.equal(calls.length, 0);
+
+  const order: string[] = [];
+  const result = await runLogos(store, args(true, n), {
+    ...picker(logos),
+    writeSnapshot: async snap => {
+      order.push(`snapshot ${snap.writes.length}`);
+      return '/tmp/snap.json';
+    },
+  });
+  assert.equal(result.written, n);
+  assert.equal(order[0], `snapshot ${n}`);
+  assert.equal(live.get(w.acb.id)!.thumbnail, 'https://acb.com.vn/logo.png');
+  assert.equal(
+    (live.get(w.acb.id)!.metadata.image_source as { owner: string }).owner,
+    'banks:acb:standard'
+  );
+});
+
+test('#3554 run: a snapshot that cannot be written stops before the first write', async () => {
+  const w = world();
+  const { store, calls } = fakeStore(Object.values(w));
+  const logos = { 'https://acb.com.vn/': picked('https://acb.com.vn/logo.png') };
+  const n = (await runLogos(store, args(false), picker(logos))).plan.writes.length;
+  await assert.rejects(
+    runLogos(store, args(true, n), {
+      ...picker(logos),
+      writeSnapshot: async () => {
+        throw new Error('disk full');
+      },
+    }),
+    /snapshot could not be written, nothing changed/
+  );
+  assert.equal(calls.length, 0);
+});
+
+test('#3554 run: a row that changed after the plan is skipped and reported, not overwritten', async () => {
+  const a = org('banks:acb:standard', 'ACB', 'https://acb.com.vn');
+  const { store, live } = fakeStore([a]);
+  const logos = { 'https://acb.com.vn/': picked('https://acb.com.vn/logo.png') };
+  const racing: LogoStore = {
+    ...store,
+    async writeLogo(w) {
+      live.set(w.masterId, { ...live.get(w.masterId)!, thumbnail: 'https://someone/else.png' });
+      return store.writeLogo(w);
+    },
+  };
+  const result = await runLogos(racing, args(true, 1), {
+    ...picker(logos),
+    writeSnapshot: async () => 's',
+  });
+  assert.equal(result.written, 0);
+  assert.match(result.skipped[0]!, /changed since the plan/);
+  assert.equal(live.get(a.id)!.thumbnail, 'https://someone/else.png');
+});
+
+test('#3554 revert: puts back only the rows that still hold the logo the job wrote', async () => {
+  const a = org('banks:acb:standard', 'ACB', 'https://acb.com.vn');
+  const s = master('service', 'acb:savings:1', 'ACB savings', 'ACB');
+  const { store, live } = fakeStore([a, s]);
+  const logos = { 'https://acb.com.vn/': picked('https://acb.com.vn/logo.png') };
+  let snapshot: LogoWrite[] = [];
+  await runLogos(store, args(true, 2), {
+    ...picker(logos),
+    writeSnapshot: async snap => {
+      snapshot = [...snap.writes];
+      return 's';
+    },
+  });
+  // A photo replaced the service's logo in the meantime.
+  live.set(s.id, { ...live.get(s.id)!, thumbnail: 'https://photo/own.jpg' });
+  const snap = parseLogoSnapshot(
+    JSON.parse(JSON.stringify({ version: 1, createdAt: 'now', writes: snapshot }))
+  );
+  const dry = await runRevert(store, snap, args(false));
+  assert.equal(dry.dryRun, true);
+  assert.equal(live.get(a.id)!.thumbnail, 'https://acb.com.vn/logo.png', 'dry run changes nothing');
+  await assert.rejects(runRevert(store, snap, args(true, 1)), /does not match the snapshot/);
+  const result = await runRevert(store, snap, args(true, 2));
+  assert.equal(result.restored, 1);
+  assert.match(result.skipped[0]!, /no longer holds the logo/);
+  assert.equal(live.get(a.id)!.thumbnail, null);
+  assert.deepEqual(live.get(a.id)!.images, []);
+  assert.equal(live.get(s.id)!.thumbnail, 'https://photo/own.jpg');
+});
+
+test('#3554 args: apply needs expect, expect needs apply, unknown and repeated flags fail', () => {
+  assert.deepEqual(parseLogoArgs([]), { apply: false });
+  assert.deepEqual(parseLogoArgs(['--apply', '--expect', '387']), { apply: true, expect: 387 });
+  assert.deepEqual(parseLogoArgs(['--revert', 'snap.json']), { apply: false, revert: 'snap.json' });
+  assert.throws(() => parseLogoArgs(['--apply']), /needs --expect/);
+  assert.throws(() => parseLogoArgs(['--expect', '3']), /only goes with --apply/);
+  assert.throws(() => parseLogoArgs(['--apply', '--apply', '--expect', '1']), /repeated/);
+  assert.throws(() => parseLogoArgs(['--expect=3']), /unknown or malformed/);
+  assert.throws(() => parseLogoArgs(['--snapshot-dir', 'x']), /only goes with --apply/);
+});
+
+test('#3554 snapshot: a malformed snapshot is refused', () => {
+  assert.throws(() => parseLogoSnapshot({ version: 2 }), /version is not 1/);
+  assert.throws(() => parseLogoSnapshot({ version: 1, createdAt: 'x', writes: [{}] }), /masterId/);
+});
+
+test('#3554 chain site: the host most branches name, not a social page, needs two branches and 60%', () => {
+  assert.equal(
+    chainSiteFromBranches(
+      [
+        'https://www.starbucks.vn/stores/1',
+        'http://starbucks.vn/',
+        'https://facebook.com/starbucksvn',
+        'https://www.starbucks.vn',
+        null,
+      ],
+      ['starbucks']
+    ),
+    'https://starbucks.vn/'
+  );
+  assert.equal(
+    chainSiteFromBranches(['https://a.vn/', 'https://b.vn/', 'https://c.vn/'], ['a']),
+    null
+  );
+  assert.equal(chainSiteFromBranches(['https://a.vn/'], ['a']), null);
+  assert.equal(
+    chainSiteFromBranches(['https://instagram.com/x', 'https://instagram.com/y'], ['instagram']),
+    null
+  );
+});
+
+test('#3554 plan: a chain with no stored site takes the site its branches name, and its places the logo', async () => {
+  const chain = org('chains:starbucks:standard', 'Starbucks', null, {
+    metadata: { chain_cluster_key: 'starbucks' },
+  });
+  const p1 = master('place', 'place:sb-1:standard', 'Starbucks 1', 'Starbucks', {
+    website: 'https://www.starbucks.vn/a',
+  });
+  const p2 = master('place', 'place:sb-2:standard', 'Starbucks 2', 'Starbucks', {
+    website: 'https://starbucks.vn/b',
+  });
+  const { store } = fakeStore([chain, p1, p2]);
+  const seen: string[] = [];
+  const plan = await planLogos(store, {
+    now: () => new Date('2026-12-10T00:00:00Z'),
+    pickForSite: async site => {
+      seen.push(site);
+      return {
+        reachable: true,
+        result: { logo: picked('https://starbucks.vn/logo.svg'), candidates: 1, rejected: [] },
+      };
+    },
+  });
+  assert.deepEqual(seen, ['https://starbucks.vn/']);
+  assert.equal(plan.writes.length, 3);
+  assert.equal(plan.orgs[0]!.siteSource, 'branch-websites');
+  assert.equal(plan.writes[0]!.imageSource.site_source, 'branch-websites');
+  assert.match(
+    formatLogoPlan(plan),
+    /taken from their own branches' websites \(no source_url\): 1/
+  );
+});
+
+test('#3554 plan: an organization found wrong by the visual QA gets no logo, and nor do its services', async () => {
+  const key = 're-pm:masterise-property-management:standard';
+  assert.ok(EXCLUDED_ORGS[key]);
+  const o = org(key, 'Masterise Property Management', 'https://masterisehomes.com/x');
+  const place = master('place', 'place:mpm-1:standard', 'MPM 1', 'Masterise Property Management');
+  const { store } = fakeStore([o, place]);
+  const plan = await planLogos(
+    store,
+    picker({ 'https://masterisehomes.com/x': picked('https://masterisehomes.com/logo.webp') })
+  );
+  assert.equal(plan.writes.length, 0);
+  assert.equal(plan.orgs[0]!.outcome, 'excluded');
+  assert.match(
+    formatLogoPlan(plan),
+    /excluded after review: its page offers the logo of its sibling/
+  );
+});
+
+test('#3554 chain site: the host has to carry the name; a mall, a shortener or a delivery app is no site', () => {
+  assert.equal(
+    chainSiteFromBranches(['https://vincom.com.vn/', 'vincom.com.vn'], ['highlands']),
+    null
+  );
+  assert.equal(
+    chainSiteFromBranches(['https://tinyurl.com/a', 'https://tinyurl.com/b'], ['tinyurl']),
+    null
+  );
+  assert.equal(
+    chainSiteFromBranches(['https://shopeefood.vn/a', 'https://shopeefood.vn/b'], ['shopeefood']),
+    null
+  );
+});
+
+test('#3554 matching: only whole leading words match, and a match by leading words is flagged for review', () => {
+  const hsbc = org('banks:hsbc-viet-nam:standard', 'HSBC Việt Nam', null);
+  const sen = org('manufacturers:hoa-sen:standard', 'Hoa Sen Group', null);
+  const index = buildOrgIndex([hsbc, sen]);
+  const place = (brand: string): LogoMasterRow =>
+    master('place', `place:${brand}:standard`, brand, brand);
+  assert.equal(chainMatchOfPlace(place('HSBC Việt Nam Quận 1'), index)?.how, 'leading-words');
+  assert.equal(chainMatchOfPlace(place('HSBC Việt Nam'), index)?.how, 'exact');
+  // "hsbcviet" is not whole words of any name: no match by letters run together.
+  assert.equal(chainMatchOfPlace(place('HSBCViệtnamese Cafe'), index), null);
+  assert.equal(chainMatchOfPlace(place('Hoa Senior Care'), index), null);
+  const svc = (brand: string): LogoMasterRow => ({
+    ...master('service', 'x:y:standard', brand, brand),
+    brand,
+  });
+  assert.equal(
+    providerMatchOfService(svc('Hoa'), index),
+    null,
+    'three letters are too few to match on'
+  );
+  assert.equal(providerMatchOfService(svc('HSBC'), index)?.how, 'leading-words');
+});
