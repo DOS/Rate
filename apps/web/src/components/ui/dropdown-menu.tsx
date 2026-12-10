@@ -55,12 +55,22 @@ function getEnabledMenuItems(menu: HTMLElement | null): HTMLElement[] {
   });
 }
 
-export type DropdownMenuProps = React.ComponentProps<'div'>;
+export type DropdownMenuProps = React.ComponentProps<'div'> & {
+  triggerId?: string;
+};
 
-function DropdownMenu({ className, children, ...props }: DropdownMenuProps) {
+function DropdownMenu({
+  className,
+  children,
+  triggerId: triggerIdProp,
+  ...props
+}: DropdownMenuProps) {
   const reactId = React.useId();
   const safeId = reactId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const triggerId = `rate-menu-trigger-${safeId}`;
+  const triggerId =
+    typeof triggerIdProp === 'string' && triggerIdProp.trim().length > 0
+      ? triggerIdProp.trim()
+      : `rate-menu-trigger-${safeId}`;
   const contentId = `rate-menu-content-${safeId}`;
 
   const [open, setOpen] = React.useState(false);
@@ -122,6 +132,7 @@ export type DropdownMenuTriggerProps = React.ComponentProps<'button'> & {
 function DropdownMenuTrigger({
   asChild = false,
   className,
+  id,
   type,
   onPointerDown,
   onKeyDown,
@@ -190,11 +201,13 @@ function DropdownMenuTrigger({
     }
   };
 
+  const resolvedId = id ?? triggerId;
+
   if (asChild) {
     return (
       <Slot
         ref={mergedRef}
-        id={triggerId}
+        id={resolvedId}
         data-slot="dropdown-menu-trigger"
         popoverTarget={contentId}
         aria-haspopup="menu"
@@ -210,7 +223,7 @@ function DropdownMenuTrigger({
   return (
     <button
       ref={mergedRef as React.RefCallback<HTMLButtonElement>}
-      id={triggerId}
+      id={resolvedId}
       data-slot="dropdown-menu-trigger"
       type={type ?? 'button'}
       popoverTarget={contentId}

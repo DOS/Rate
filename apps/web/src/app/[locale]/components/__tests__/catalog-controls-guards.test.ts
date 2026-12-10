@@ -589,6 +589,30 @@ async function main() {
       'CatalogSortDropdown renders safely'
     );
 
+    const sortWithItemsHtml = renderToStaticMarkup(
+      React.createElement(CatalogSortDropdown, {
+        label: 'Sort by',
+        items: [
+          {
+            href: '/smartphones?sort=rating',
+            label: 'Top rated',
+            active: true,
+          },
+          {
+            href: '/smartphones?sort=price_asc',
+            label: 'Lowest price',
+            active: false,
+          },
+        ],
+      })
+    );
+    assert.match(sortWithItemsHtml, /<button\b[^>]*id="shortfilter"/);
+    assert.match(sortWithItemsHtml, /aria-labelledby="shortfilter"/);
+    assert.match(sortWithItemsHtml, /popover="auto"/);
+    assert.match(sortWithItemsHtml, /data-slot="dropdown-menu-content"/);
+    assert.match(sortWithItemsHtml, /data-slot="dropdown-menu-link"/);
+    assert.match(sortWithItemsHtml, /aria-current="true"/);
+
     const sidebarHtml = renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,

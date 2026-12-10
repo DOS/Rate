@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -102,6 +104,51 @@ function main() {
     menuHtml,
     /<button\b[^>]*data-slot="dropdown-menu-trigger"[^>]*>Export<\/button><div\b[^>]*popover="auto"/
   );
+
+  // 2b. Custom triggerId keeps trigger id and menu aria-labelledby synchronized.
+  const customIdHtml = renderToStaticMarkup(
+    React.createElement(
+      DropdownMenu,
+      { triggerId: 'shortfilter' },
+      React.createElement(DropdownMenuTrigger, null, 'Sort'),
+      React.createElement(
+        DropdownMenuContent,
+        { align: 'end' },
+        React.createElement(
+          DropdownMenuLink,
+          { href: '/smartphones?sort=rating' },
+          'Top rated'
+        )
+      )
+    )
+  );
+  assert.match(customIdHtml, /<button\b[^>]*id="shortfilter"/);
+  assert.match(customIdHtml, /aria-labelledby="shortfilter"/);
+
+  // 2c. Zero legacy Bootstrap .dropdown-menu class remaining across apps/web/src (excluding __tests__).
+  const srcRoot = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../..'
+  );
+  const scanForLegacyDropdownMenu = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '__tests__') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        scanForLegacyDropdownMenu(full);
+      } else if (/\.(tsx?|jsx?|scss|css)$/.test(entry.name)) {
+        const content = readFileSync(full, 'utf8')
+          .replace(/@\/components\/ui\/dropdown-menu/g, '')
+          .replace(/data-slot="dropdown-menu[^"]*"/g, '');
+        assert.doesNotMatch(
+          content,
+          /(?:^|[\s'"`.])dropdown-menu(?:$|[\s'"`.,:{])/,
+          `${path.relative(srcRoot, full)} must not use legacy Bootstrap .dropdown-menu class`
+        );
+      }
+    }
+  };
+  scanForLegacyDropdownMenu(srcRoot);
 
   // 3. popover-menu.module.css guards: @supports (position-area: block-end), position-try-fallbacks,
   // @starting-style inside prefers-reduced-motion: no-preference, zero hardcoded hex colors,
