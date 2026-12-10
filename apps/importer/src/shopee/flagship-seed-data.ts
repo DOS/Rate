@@ -33,6 +33,7 @@ import { SOURCED_SEEDS_WAVE6C_SAMSUNG } from './flagship-seed-sourced-wave6c-sam
 import { SOURCED_SEEDS_3491_APPLE } from './flagship-seed-sourced-3491-apple.js';
 import { SOURCED_SEEDS_3491_HONOR } from './flagship-seed-sourced-3491-honor.js';
 import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
+import { SOURCED_SEEDS_3514 } from './flagship-seed-sourced-3514.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -1697,6 +1698,8 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_3491_APPLE,
   ...SOURCED_SEEDS_3491_HONOR,
   ...SOURCED_SEEDS_3491_SONY,
+  // DOS/Rate#3514: the sized masters the #3492 drafts were missing (flagship-seed-sourced-3514.ts).
+  ...SOURCED_SEEDS_3514,
 ];
 
 /**
