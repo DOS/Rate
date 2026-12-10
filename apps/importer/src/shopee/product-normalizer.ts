@@ -18,7 +18,12 @@ import { foldLookalikes } from './lookalike-fold.js';
 import type { ShopeeProduct } from './types.js';
 import {
   namesCeramicCase,
+  isMacbookProWithProChip,
   namesSamsungOtherWatchLine,
+  HUAWEI_WATCH_5_BASE_SIZE,
+  readHuaweiWatchVariant,
+  macbookProDeviations,
+  macbookProLine,
   namesTitaniumCaseBesideGps,
   namesTitaniumCase,
   readSamsungWatchVariant,
@@ -4065,6 +4070,20 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
     if (variant.lte) parts.push('LTE');
     return parts.join(' ');
   }
+  if (brand === 'Huawei') {
+    // Huawei Watch 5 comes in 42 and 46 mm with a steel or titanium case under one key
+    // (DOS/Rate#3498); GT, Fit and Ultimate are other lines and keep their keys. The seed is the
+    // 46 mm watch, so only a configuration that differs from it is keyed apart: 42 mm, a steel
+    // or titanium case.
+    if (!/^watch\s?5$/i.test(model)) return '';
+    const variant = readHuaweiWatchVariant(ownTitle);
+    const parts: string[] = [];
+    // The size counts only when the title names exactly one.
+    const [size] = variant.sizes;
+    if (variant.sizes.size === 1 && size !== HUAWEI_WATCH_5_BASE_SIZE) parts.push(`${size}mm`);
+    if (variant.material) parts.push(variant.material === 'steel' ? 'Steel' : 'Titanium');
+    return parts.join(' ');
+  }
   if (brand !== 'Apple') return '';
   if (!/^watch(?![a-z])/i.test(model) || /\bultra\b/i.test(model)) return '';
   const text = ownTitle.normalize('NFC');
@@ -4086,6 +4105,22 @@ export function watchVariantQualifier(brand: string, model: string, ownTitle: st
   // with cellular, so the case counts only beside it.
   if (cellular && namesTitaniumCase(text)) parts.push('Titanium');
   if (ceramic) parts.push('Ceramic');
+  return parts.join(' ');
+}
+
+/**
+ * A MacBook Pro with a Pro or Max chip keys apart only a configuration that differs from the
+ * line's base (`MACBOOK_PRO_BASE_CONFIGS`): `18CPU 20GPU 48GB`, or just `48GB`, because one chip
+ * name covers configurations 67M to 102M apart (DOS/Rate#3498). A title that states the base, or
+ * nothing, keeps the base key, which is what most shops write. Only the product's own part counts.
+ */
+export function macbookVariantQualifier(brand: string, model: string, ownTitle: string): string {
+  if (brand !== 'Apple' || !isMacbookProWithProChip(model)) return '';
+  const deviations = macbookProDeviations(ownTitle, macbookProLine(model));
+  const parts: string[] = [];
+  if (deviations.cpu !== undefined) parts.push(`${deviations.cpu}CPU`);
+  if (deviations.gpu !== undefined) parts.push(`${deviations.gpu}GPU`);
+  if (deviations.ram !== undefined) parts.push(`${deviations.ram}GB`);
   return parts.join(' ');
 }
 
@@ -9817,6 +9852,12 @@ export class ProductNormalizer {
         ? watchVariantQualifier(brand, model, ownProductPart(title))
         : '';
     if (watchQualifier) model = `${model} ${watchQualifier}`.slice(0, 120).trim();
+    // A MacBook Pro with a Pro or Max chip keys apart a non-base configuration (DOS/Rate#3498).
+    const macQualifier =
+      categorySlug === 'laptops'
+        ? macbookVariantQualifier(brand, model, ownProductPart(title))
+        : '';
+    if (macQualifier) model = `${model} ${macQualifier}`.slice(0, 120).trim();
     // A formula tin takes its pack from the listing data when the title names none (DOS/Rate#2543).
     const formulaPack = formulaPackQualifier(categorySlug, title, safeRawRecord.metadata);
     if (formulaPack) model = `${model} ${formulaPack}`.slice(0, 120).trim();
