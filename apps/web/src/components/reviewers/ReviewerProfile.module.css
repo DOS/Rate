@@ -172,11 +172,11 @@
   }
 
   .statValSky {
-    color: #38bdf8;
+    color: var(--rate-status-info-fg, #0a6c7d);
   }
 
   .statValExpert {
-    color: var(--rate-expert-fg, #a5b4fc);
+    color: var(--rate-ink-expert, #4f46e5);
   }
 
   .statLbl {
@@ -208,6 +208,11 @@
     gap: 9px;
     font-size: 12.5px;
     min-width: 0;
+  }
+
+  .achBadge > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .achLocked {
@@ -347,7 +352,7 @@
   .pillWarn {
     background: rgba(245, 158, 11, 0.14);
     border-color: rgba(245, 158, 11, 0.4);
-    color: #f59e0b;
+    color: var(--rate-status-warn-fg, #854d0e);
   }
 
   .pillGood {
@@ -359,7 +364,7 @@
   .pillExpert {
     background: rgba(99, 102, 241, 0.16);
     border-color: rgba(99, 102, 241, 0.4);
-    color: var(--rate-expert-fg, #a5b4fc);
+    color: var(--rate-ink-expert, #4f46e5);
   }
 
   .sbTitle {
@@ -421,15 +426,29 @@
     color: var(--rate-fg-primary, #f1f5f9);
     font-size: 12.5px;
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 1.25;
     cursor: pointer;
     text-decoration: none;
-    white-space: nowrap;
+    white-space: normal;
+    text-align: center;
   }
 
   .btn:hover:not(:disabled) {
-    background: var(--rate-bg-hover, #232830);
+    background: color-mix(
+      in srgb,
+      var(--rate-fg-primary) 8%,
+      var(--rate-bg-elevated)
+    );
     text-decoration: none;
+  }
+
+  .btn:focus-visible,
+  .segTab:focus-visible,
+  .input:focus-visible,
+  .reviewTitle:focus-visible,
+  .expertScoreDomain:focus-visible {
+    outline: 2px solid var(--rate-focus-ring);
+    outline-offset: 2px;
   }
 
   .btn:disabled {
@@ -561,11 +580,17 @@
 
   .expertScoreRow {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
     gap: 10px;
     padding: 10px 0;
     border-top: 1px solid var(--rate-border-subtle, #262b33);
+  }
+
+  .expertScoreRow > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .expertScoreRow:first-of-type {

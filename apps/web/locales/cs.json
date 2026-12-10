@@ -3586,7 +3586,7 @@
       "unverified": "Neověřeno",
       "email": "✓ E-mail",
       "phone": "✓ Telefon",
-      "vneid": "✓ VNeID"
+      "vneid": "✓ Ověřeno VNeID"
     },
     "sourceKind": {
       "lab_benchmark": "🎓 Nezávislá laboratoř",
@@ -3594,7 +3594,7 @@
       "public_telemetry": "🎓 Veřejná telemetrie"
     },
     "vneidSoon": "VNeID (již brzy)",
-    "xpNextRank": "Lv.{level} {rank}",
+    "xpNextRank": "Úr.{level} {rank}",
     "xpMaxRank": "Nejvyšší hodnost",
     "xpProgressAria": "Postup Trust XP k další hodnosti",
     "statRealReviews": "Skutečné recenze",
@@ -3616,7 +3616,7 @@
     "prosLabel": "Výhody",
     "consLabel": "Nevýhody",
     "helpfulBtn": "👍 Užitečné ({count}) · -1⚡",
-    "superUpvoteBtn": "⭐ Super Upvote ({count}) · 5 RATE",
+    "superUpvoteBtn": "⭐ Super hlas ({count}) · 5 RATE",
     "superUpvoteTooltip": "95 % autorovi, 5 % poplatek platformy",
     "superUpvoteHint": "✓ +4,75 RATE pro autora",
     "sidebarWeightTitle": "Váha recenze",
@@ -3642,7 +3642,7 @@
     "claimBenefitDirect": "Přímé publikování expertních recenzí",
     "claimMethodAria": "Vyberte způsob ověření experta",
     "claimMethodEmail": "Doménový e-mail",
-    "claimMethodDns": "DNS TXT",
+    "claimMethodDns": "DNS TXT záznam",
     "claimEmailLabel": "Oficiální e-mail",
     "claimDomainLabel": "Doména k ověření",
     "claimDnsHint": "Přidejte TXT záznam:",
