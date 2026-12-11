@@ -62,6 +62,8 @@ import {
 import { computeBayesianRatingSummary } from '@/lib/rate-api';
 import { imageCandidates } from '@/lib/image-placeholder';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
+import PlaceGooglePhotos from '@/components/product/PlaceGooglePhotos';
+import { loadPlacePhotoBridge } from '@/server/rate/place-photo-bridge-loader';
 import ProductImage from '@/components/elementary/ProductImage';
 import ProductHeroGallery from '@/components/product/ProductHeroGallery';
 import { collectProductGalleryImages } from '@/lib/product-gallery';
@@ -697,6 +699,18 @@ export async function ProductDetailView({
   );
   placeDetailRead.catch(() => undefined);
   placeBranchesRead.catch(() => undefined);
+  // The Google photo bridge (DOS/Rate#3575): one cover photo for a place with none of its own, read
+  // beside the place detail. It never rejects; no cover leaves the logo or icon as before.
+  const placePhotoBridgeRead = isPlace
+    ? timing.time(
+        'placePhotoBridge',
+        loadPlacePhotoBridge({
+          masterId: storedProduct.id,
+          images: storedProduct.images,
+          metadata: (storedProduct as { metadata?: unknown }).metadata,
+        })
+      )
+    : Promise.resolve(null);
   offersRead.catch(() => undefined);
   reviewPageRead.catch(() => undefined);
   reviewStarCountsRead.catch(() => undefined);
@@ -861,6 +875,7 @@ export async function ProductDetailView({
     populatedCategorySlugs,
     placeDetail,
     placeBranches,
+    placePhotoBridge,
   ] = await Promise.all([
     offersRead,
     reviewPageRead,
@@ -876,6 +891,7 @@ export async function ProductDetailView({
     timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
     placeDetailRead,
     placeBranchesRead,
+    placePhotoBridgeRead,
   ]);
   const reviews = reviewPage.reviews;
   // "From" price, range and seller count without offers last observed longer
@@ -1765,6 +1781,45 @@ export async function ProductDetailView({
       .map((rel) => rel.item.id)
   ).size;
 
+  const heroGalleryNode = (
+    <ProductHeroGallery
+      images={heroGalleryImages}
+      primarySrcSet={heroSrcSet}
+      primarySizes={heroSizes}
+      fallbackSrcs={heroFallbackImages}
+      alt={displayName}
+      zoomLabel={t('galleryZoomLabel')}
+      closeLabel={t('galleryCloseLabel')}
+      prevLabel={t('galleryPrevLabel')}
+      nextLabel={t('galleryNextLabel')}
+      thumbLabelPrefix={t('galleryThumbLabel')}
+      morePhotosLabel={
+        heroGalleryImages.length > 5
+          ? t('galleryMorePhotos', {
+              count: heroGalleryImages.length - 5,
+            })
+          : undefined
+      }
+      fallback={
+        <div className="rate-pdv-noimage">
+          <ImagePlaceholder
+            category={categorySlug}
+            entityType={product.entity_type}
+            size="lg"
+          />
+        </div>
+      }
+    />
+  );
+  const googleBridgeLabels = {
+    photoBy: t('googlePhotoBy', { name: '{name}' }),
+    viewOnMaps: t('googlePhotoMaps'),
+    source: t('googlePhotoSource'),
+    more: t('googlePhotosMore'),
+    hide: t('googlePhotosHide'),
+    loading: t('googlePhotosLoading'),
+    none: t('googlePhotosNone'),
+  };
   return (
     <ClientMessages
       scope={
@@ -1831,34 +1886,22 @@ export async function ProductDetailView({
               <section className="min-w-0 max-w-full overflow-x-clip rounded-[14px] border border-border-subtle bg-surface p-[10px] md:p-[18px]">
                 <div className="grid min-w-0 grid-cols-1 items-start gap-[10px] md:grid-cols-[minmax(0,340px)_minmax(0,1fr)] md:gap-[20px] xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
                   <div className="min-w-0 text-center">
-                    <ProductHeroGallery
-                      images={heroGalleryImages}
-                      primarySrcSet={heroSrcSet}
-                      primarySizes={heroSizes}
-                      fallbackSrcs={heroFallbackImages}
-                      alt={displayName}
-                      zoomLabel={t('galleryZoomLabel')}
-                      closeLabel={t('galleryCloseLabel')}
-                      prevLabel={t('galleryPrevLabel')}
-                      nextLabel={t('galleryNextLabel')}
-                      thumbLabelPrefix={t('galleryThumbLabel')}
-                      morePhotosLabel={
-                        heroGalleryImages.length > 5
-                          ? t('galleryMorePhotos', {
-                              count: heroGalleryImages.length - 5,
-                            })
-                          : undefined
-                      }
-                      fallback={
-                        <div className="rate-pdv-noimage">
-                          <ImagePlaceholder
-                            category={categorySlug}
-                            entityType={product.entity_type}
-                            size="lg"
-                          />
-                        </div>
-                      }
-                    />
+                    {placePhotoBridge &&
+                    (placePhotoBridge.cover ||
+                      placePhotoBridge.plan.gallery) ? (
+                      <PlaceGooglePhotos
+                        masterId={storedProduct.id}
+                        alt={displayName}
+                        cover={placePhotoBridge.cover}
+                        mapsUri={placePhotoBridge.mapsUri}
+                        showGallery={placePhotoBridge.plan.gallery}
+                        labels={googleBridgeLabels}
+                      >
+                        {heroGalleryNode}
+                      </PlaceGooglePhotos>
+                    ) : (
+                      heroGalleryNode
+                    )}
                     {heroCredit && (
                       <p className="mt-[8px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                         {t.rich('imageCredit', {

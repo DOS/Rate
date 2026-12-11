@@ -62,6 +62,7 @@
     "rekey:previous-slugs": "tsx src/shopee/jobs/rekey-previous-slugs.ts",
     "split:listings": "tsx src/shopee/jobs/split-listings.ts",
     "set:official-logos": "tsx src/shopee/jobs/set-official-logos.ts",
+    "resolve:google-place-ids": "tsx src/shopee/jobs/resolve-google-place-ids.ts",
     "strip:locale-url-prefix": "tsx src/shopee/jobs/strip-locale-url-prefix.ts",
     "backfill:review-risk": "tsx src/shopee/jobs/backfill-review-risk.ts",
     "report:freshness": "tsx src/shopee/jobs/listing-freshness-report.ts",

@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  GOOGLE_PLACES_DAILY_CAP_ENV,
+  GOOGLE_PLACES_KEY_ENV,
+  createGooglePlacesPhotoClient,
+} from '../google-places-photos';
+
+const PID = 'ChIJN1t_tDeuEmsRUsoyG83frY4';
+const NAME = (n: number) =>
+  `places/${PID}/photos/AUGgtSjphoto${String(n).padStart(8, '0')}`;
+const ENV = {
+  [GOOGLE_PLACES_KEY_ENV]: 'test-key',
+  [GOOGLE_PLACES_DAILY_CAP_ENV]: '20',
+};
+
+interface Seen {
+  url: string;
+  key: string | null;
+  mask: string | null;
+}
+
+/** A fake Places API: details with `photos` photos, media answering a photoUri, or a forced status. */
+function fakePlaces(
+  options: {
+    photos?: number;
+    status?: number;
+    errorStatus?: string;
+    photoUri?: string;
+  } = {}
+) {
+  const seen: Seen[] = [];
+  const fetchImpl = (async (input: string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    seen.push({
+      url: String(input),
+      key: headers.get('X-Goog-Api-Key'),
+      mask: headers.get('X-Goog-FieldMask'),
+    });
+    if (options.status) {
+      return new Response(
+        JSON.stringify({ error: { status: options.errorStatus ?? '' } }),
+        {
+          status: options.status,
+        }
+      );
+    }
+    if (String(input).includes('/media')) {
+      return Response.json({
+        photoUri:
+          options.photoUri ??
+          'https://lh3.googleusercontent.com/places/abc=s1200',
+      });
+    }
+    return Response.json({
+      googleMapsUri: 'https://maps.google.com/?cid=123',
+      photos: Array.from({ length: options.photos ?? 5 }, (_, i) => ({
+        name: NAME(i),
+        widthPx: 4000,
+        heightPx: 3000,
+        authorAttributions: [
+          {
+            displayName: 'An Nguyen',
+            uri: '//maps.google.com/maps/contrib/1',
+            photoUri: 'x',
+          },
+        ],
+      })),
+    });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, seen };
+}
+
+describe('google places photo client (DOS/Rate#3575)', () => {
+  it('returns one cover photo with attribution and the Maps link, key only in a header', async () => {
+    const { fetchImpl, seen } = fakePlaces();
+    const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+    const set = await client.fetchPlacePhotos(PID, { count: 1 });
+    assert.equal(set?.photos.length, 1);
+    assert.equal(
+      set?.photos[0]?.uri,
+      'https://lh3.googleusercontent.com/places/abc=s1200'
+    );
+    assert.deepEqual(set?.photos[0]?.attributions, [
+      { name: 'An Nguyen', url: 'https://maps.google.com/maps/contrib/1' },
+    ]);
+    assert.equal(set?.mapsUri, 'https://maps.google.com/?cid=123');
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0]?.mask, 'photos,googleMapsUri');
+    for (const s of seen) {
+      assert.equal(s.key, 'test-key');
+      assert.ok(!s.url.includes('test-key'), 'the key never goes in a URL');
+    }
+  });
+
+  it('skips the cover for the gallery and returns up to four more', async () => {
+    const { fetchImpl, seen } = fakePlaces({ photos: 5 });
+    const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+    const set = await client.fetchPlacePhotos(PID, { skip: 1, count: 4 });
+    assert.equal(set?.photos.length, 4);
+    assert.equal(seen.filter((s) => s.url.includes('/media')).length, 4);
+    assert.ok(!seen.some((s) => s.url.includes(NAME(0))));
+  });
+
+  it('is off without a key, without a cap, or with a malformed cap, and never calls Google', async () => {
+    for (const env of [
+      {},
+      { [GOOGLE_PLACES_KEY_ENV]: 'k' },
+      { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: '0' },
+      { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: 'many' },
+    ]) {
+      const { fetchImpl, seen } = fakePlaces();
+      const client = createGooglePlacesPhotoClient({ fetchImpl, env });
+      assert.equal(await client.fetchPlacePhotos(PID), null);
+      assert.equal(seen.length, 0);
+    }
+  });
+
+  it('never sends a malformed place id to Google', async () => {
+    const { fetchImpl, seen } = fakePlaces();
+    const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+    assert.equal(await client.fetchPlacePhotos('../../places/x'), null);
+    assert.equal(await client.fetchPlacePhotos(null), null);
+    assert.equal(seen.length, 0);
+  });
+
+  it('stops at the daily cap, and resets the next UTC day', async () => {
+    let t = Date.parse('2026-12-11T10:00:00Z');
+    const { fetchImpl, seen } = fakePlaces();
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl,
+      now: () => t,
+      env: { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: '4' },
+    });
+    assert.ok(await client.fetchPlacePhotos(PID, { count: 1 })); // 2 calls
+    assert.ok(
+      await client.fetchPlacePhotos('ChIJsecondPlaceId0000', { count: 1 })
+    ); // 2 calls, cap reached
+    assert.equal(seen.length, 4);
+    assert.equal(
+      await client.fetchPlacePhotos('ChIJthirdPlaceId00000', { count: 1 }),
+      null
+    );
+    assert.equal(seen.length, 4, 'no call past the cap');
+    t = Date.parse('2026-12-12T00:00:01Z');
+    assert.ok(
+      await client.fetchPlacePhotos('ChIJthirdPlaceId00000', { count: 1 })
+    );
+    assert.equal(seen.length, 6);
+  });
+
+  it('opens the breaker on a quota stop and answers null with no retry storm, then closes by time', async () => {
+    let t = Date.parse('2026-12-11T10:00:00Z');
+    let quota = true;
+    const calls: string[] = [];
+    const ok = fakePlaces();
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      calls.push(String(input));
+      if (quota) {
+        return new Response(
+          JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED' } }),
+          { status: 429 }
+        );
+      }
+      return (
+        ok.fetchImpl as unknown as (
+          i: string,
+          o?: RequestInit
+        ) => Promise<Response>
+      )(input, init);
+    }) as unknown as typeof fetch;
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl,
+      now: () => t,
+      env: ENV,
+    });
+    assert.equal(await client.fetchPlacePhotos(PID), null);
+    assert.equal(client.state().breakerOpen, true);
+    for (let i = 0; i < 5; i++)
+      assert.equal(await client.fetchPlacePhotos(PID), null);
+    assert.equal(
+      calls.length,
+      1,
+      'one failed call, then the breaker holds the rest'
+    );
+    quota = false;
+    t += 31 * 60_000;
+    assert.ok(await client.fetchPlacePhotos(PID));
+  });
+
+  it('answers null for a refused key (403), a 5xx, a network error and an unknown place (404)', async () => {
+    for (const status of [403, 401, 500, 503]) {
+      const { fetchImpl } = fakePlaces({ status });
+      const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+      assert.equal(await client.fetchPlacePhotos(PID), null, String(status));
+    }
+    const notFound = fakePlaces({ status: 404 });
+    const c404 = createGooglePlacesPhotoClient({
+      fetchImpl: notFound.fetchImpl,
+      env: ENV,
+    });
+    assert.equal(await c404.fetchPlacePhotos(PID), null);
+    assert.equal(
+      c404.state().breakerOpen,
+      false,
+      'a stale place id is not an outage'
+    );
+    const boom = createGooglePlacesPhotoClient({
+      fetchImpl: (async () => {
+        throw new Error('network down');
+      }) as unknown as typeof fetch,
+      env: ENV,
+    });
+    assert.equal(await boom.fetchPlacePhotos(PID), null);
+    assert.equal(boom.state().breakerOpen, true);
+  });
+
+  it('drops a photoUri that is not https on a Google image host', async () => {
+    for (const photoUri of [
+      'http://lh3.googleusercontent.com/a',
+      'https://evil.example/a.jpg',
+      'javascript:alert(1)',
+    ]) {
+      const { fetchImpl } = fakePlaces({ photoUri });
+      const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+      assert.equal(await client.fetchPlacePhotos(PID), null, photoUri);
+    }
+  });
+
+  it('shares one answer between identical requests in flight and keeps nothing afterwards', async () => {
+    const { fetchImpl, seen } = fakePlaces();
+    const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+    const [a, b] = await Promise.all([
+      client.fetchPlacePhotos(PID, { count: 1 }),
+      client.fetchPlacePhotos(PID, { count: 1 }),
+    ]);
+    assert.equal(a, b);
+    assert.equal(
+      seen.length,
+      2,
+      'one details call and one photo call for both'
+    );
+    await client.fetchPlacePhotos(PID, { count: 1 });
+    assert.equal(
+      seen.length,
+      4,
+      'a later request asks Google again: no cache outlives the request'
+    );
+  });
+});

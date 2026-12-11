@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  GoogleStopError,
+  MAX_DISTANCE_M,
+  createGoogleSearch,
+  distanceMeters,
+  namesAgree,
+  parseResolveArgs,
+  pickCandidate,
+  runResolve,
+  type PlaceIdStore,
+  type PlaceRow,
+  type SearchCandidate,
+  type SearchFn,
+} from '../jobs/resolve-google-place-ids.js';
+
+const place = (key: string, name: string, lat = 10.7769, lng = 106.7009): PlaceRow => ({
+  masterId: `id-${key}`,
+  modelKey: key,
+  name,
+  address: '1 Nguyễn Huệ, Quận 1',
+  lat,
+  lng,
+});
+const cand = (id: string, name: string, lat = 10.7769, lng = 106.7009): SearchCandidate => ({
+  id,
+  name,
+  lat,
+  lng,
+});
+const ID1 = 'ChIJN1t_tDeuEmsRUsoyG83frY4';
+const ID2 = 'ChIJ2xYk3Z4vdTERAbCdEfGhIjK';
+
+function fakeStore(places: PlaceRow[]) {
+  const written: Array<[string, string]> = [];
+  const store: PlaceIdStore = {
+    listUnresolved: async only => (only ? places.filter(p => only.includes(p.modelKey)) : places),
+    setPlaceId: async (id, gid) => {
+      written.push([id, gid]);
+      return true;
+    },
+  };
+  return { store, written };
+}
+
+describe('resolve google place ids (DOS/Rate#3575)', () => {
+  it('parses the guarded arguments', () => {
+    assert.deepEqual(parseResolveArgs([]), { apply: false, maxCalls: 2000 });
+    assert.deepEqual(
+      parseResolveArgs(['--apply', '--expect', '12', '--only', 'a:b, c:d', '--max-calls', '50']),
+      {
+        apply: true,
+        expect: 12,
+        only: ['a:b', 'c:d'],
+        maxCalls: 50,
+      }
+    );
+    for (const bad of [
+      ['--apply'],
+      ['--expect', '3'],
+      ['--apply', '--expect', 'x'],
+      ['--apply', '--apply', '--expect', '1'],
+      ['--only='],
+      ['--max-calls', '0'],
+      ['--unknown'],
+    ]) {
+      assert.throws(() => parseResolveArgs(bad), undefined, bad.join(' '));
+    }
+  });
+
+  it('accepts a result within 250 m whose name agrees, and nothing else', () => {
+    const p = place('cafe:a', 'Highlands Coffee Nguyễn Huệ');
+    const near = pickCandidate(p, [cand(ID1, 'Highlands Coffee', 10.7771, 106.7011)]);
+    assert.equal(near.kind, 'matched');
+    const far = pickCandidate(p, [cand(ID1, 'Highlands Coffee', 10.7869, 106.7009)]);
+    assert.equal(far.kind, 'no-match', 'about 1.1 km away');
+    const other = pickCandidate(p, [cand(ID1, 'Phở Hòa Pasteur')]);
+    assert.equal(other.kind, 'no-match', 'a different business next door');
+    const bad = pickCandidate(p, [cand('short', 'Highlands Coffee')]);
+    assert.equal(bad.kind, 'no-match', 'a malformed id is never kept');
+    assert.ok(distanceMeters(p, cand(ID1, 'x', 10.7771, 106.7011)) < MAX_DISTANCE_M);
+  });
+
+  it('lists two distinct matching places as ambiguous instead of guessing', () => {
+    const p = place('cafe:a', 'The Coffee House');
+    const outcome = pickCandidate(p, [
+      cand(ID1, 'The Coffee House'),
+      cand(ID2, 'The Coffee House', 10.7771, 106.7011),
+    ]);
+    assert.equal(outcome.kind, 'ambiguous');
+  });
+
+  it('compares names without diacritics, case or punctuation', () => {
+    assert.equal(namesAgree('Phở Hòa', 'PHO HOA - Pasteur'), true);
+    assert.equal(namesAgree('Phở Hòa', 'Bún Chả Hương Liên'), false);
+    assert.equal(namesAgree('', 'x'), false);
+  });
+
+  it('a dry run writes nothing; an apply needs --expect to match the plan', async () => {
+    const places = [place('cafe:a', 'Highlands Coffee'), place('cafe:b', 'Phúc Long')];
+    const search: SearchFn = async p => [
+      cand(p.modelKey === 'cafe:a' ? ID1 : ID2, p.name.replace('Phúc', 'Phuc')),
+    ];
+    const dry = fakeStore(places);
+    const dryRun = await runResolve(dry.store, search, parseResolveArgs([]));
+    assert.equal(dryRun.dryRun, true);
+    assert.equal(dryRun.plan.writes.length, 2);
+    assert.equal(dry.written.length, 0);
+
+    const wrong = fakeStore(places);
+    await assert.rejects(
+      runResolve(wrong.store, search, parseResolveArgs(['--apply', '--expect', '1'])),
+      /does not match/
+    );
+    assert.equal(wrong.written.length, 0);
+
+    const right = fakeStore(places);
+    const applied = await runResolve(
+      right.store,
+      search,
+      parseResolveArgs(['--apply', '--expect', '2'])
+    );
+    assert.equal(applied.written, 2);
+    assert.deepEqual(right.written.sort(), [
+      ['id-cafe:a', ID1],
+      ['id-cafe:b', ID2],
+    ]);
+  });
+
+  it('--only pins the places and fails on a key that is not there', async () => {
+    const places = [place('cafe:a', 'Highlands Coffee'), place('cafe:b', 'Phúc Long')];
+    const { store } = fakeStore(places);
+    const calls: string[] = [];
+    const search: SearchFn = async p => {
+      calls.push(p.modelKey);
+      return [cand(ID1, p.name)];
+    };
+    const result = await runResolve(store, search, parseResolveArgs(['--only', 'cafe:a']));
+    assert.deepEqual(calls, ['cafe:a']);
+    assert.equal(result.plan.writes.length, 1);
+    await assert.rejects(
+      runResolve(store, search, parseResolveArgs(['--only', 'cafe:zzz'])),
+      /names no unresolved/
+    );
+  });
+
+  it('stops at once on a Google quota or key refusal, and at --max-calls', async () => {
+    const places = Array.from({ length: 10 }, (_, i) => place(`cafe:${i}`, `Quán ${i}`));
+    let calls = 0;
+    const quota: SearchFn = async () => {
+      calls++;
+      throw new GoogleStopError('Google answered 429');
+    };
+    const stopped = await runResolve(fakeStore(places).store, quota, parseResolveArgs([]));
+    assert.match(stopped.plan.stoppedEarly ?? '', /429/);
+    assert.ok(calls <= 4, `no retry storm: ${calls} calls`);
+    await assert.rejects(
+      runResolve(fakeStore(places).store, quota, parseResolveArgs(['--apply', '--expect', '0'])),
+      /stopped early/
+    );
+    let used = 0;
+    const count: SearchFn = async () => {
+      used++;
+      return [];
+    };
+    const capped = await runResolve(
+      fakeStore(places).store,
+      count,
+      parseResolveArgs(['--max-calls', '3'])
+    );
+    assert.equal(used, 3);
+    assert.match(capped.plan.stoppedEarly ?? '', /max-calls/);
+  });
+
+  it('asks Google for the id, name and location only, with the key in a header and a 250 m bias', async () => {
+    let seen: { url: string; headers: Headers; body: Record<string, unknown> } | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      seen = { url, headers: new Headers(init.headers), body: JSON.parse(String(init.body)) };
+      return Response.json({
+        places: [
+          {
+            id: ID1,
+            displayName: { text: 'Highlands Coffee' },
+            location: { latitude: 10.7769, longitude: 106.7009 },
+          },
+        ],
+      });
+    }) as unknown as typeof fetch;
+    const out = await createGoogleSearch('k', fetchImpl)(place('cafe:a', 'Highlands Coffee'));
+    assert.deepEqual(out, [{ id: ID1, name: 'Highlands Coffee', lat: 10.7769, lng: 106.7009 }]);
+    assert.equal(
+      seen!.headers.get('X-Goog-FieldMask'),
+      'places.id,places.displayName,places.location'
+    );
+    assert.equal(seen!.headers.get('X-Goog-Api-Key'), 'k');
+    assert.ok(!seen!.url.includes('key='));
+    assert.deepEqual(
+      (seen!.body.locationBias as { circle: { radius: number } }).circle.radius,
+      250
+    );
+    const refused = (async () => new Response('{}', { status: 403 })) as unknown as typeof fetch;
+    await assert.rejects(createGoogleSearch('k', refused)(place('cafe:a', 'x')), GoogleStopError);
+  });
+});
