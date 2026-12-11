@@ -14,8 +14,10 @@
  *   (`previous_slugs`), the old master's listings and price alerts move to the surviving
  *   master and Item, the `item_relations` of the old Item are re-pointed to the surviving Item
  *   (DOS/Rate#3460: a relation that would become a self-relation, or a copy of one the survivor
- *   already has, is archived on the old Item instead, never deleted), the old master and old
- *   Item are archived (never deleted), and both stats are refreshed.
+ *   already has, is archived on the old Item instead, never deleted), the old master's
+ *   `expert_citations` move to the surviving master and Item (DOS/Rate#3649: a citation whose
+ *   source the survivor already cites stays on the archived master, the survivor's wins), the
+ *   old master and old Item are archived (never deleted), and both stats are refreshed.
  *
  * `previous_slugs` rules: deduplicated, existing entries are never removed or reordered, the
  * Item's current slug is never added, and a slug that is a live slug of another Item blocks
@@ -632,6 +634,11 @@ export interface RekeyStore {
   /** Every `item_relations` row that has the Item as source or target, as it is now. */
   listItemRelations(itemId: string): Promise<SnapshotRelation[]>;
   /**
+   * The `expert_citations` of the master, plus (when `itemId` is given) every other citation
+   * on that Item, as they are now (DOS/Rate#3649).
+   */
+  listExpertCitations(masterId: string, itemId: string | null): Promise<SnapshotCitation[]>;
+  /**
    * Each write returns the number of rows it changed (0 when a guard no longer holds).
    * `guard.previousSlugs`: the write only happens while the Item still carries exactly that
    * `previous_slugs` array (the one the plan read).
@@ -659,6 +666,17 @@ export interface RekeyStore {
    * deletes); returns rows changed.
    */
   archiveItemRelations(itemId: string, relationIds: readonly string[]): Promise<number>;
+  /**
+   * Sets `master_product_id = toMasterId` and `item_id = toItemId` on the listed citations that
+   * still sit on `fromMasterId`; returns rows changed (the citation triggers refresh the
+   * expert score of both sides).
+   */
+  moveExpertCitations(
+    fromMasterId: string,
+    toMasterId: string,
+    toItemId: string,
+    citationIds: readonly string[]
+  ): Promise<number>;
   refreshStats(masterId: string, itemId: string): Promise<void>;
 }
 
@@ -725,6 +743,17 @@ export type RekeyStep =
       readonly relationIds: readonly string[];
     }
   | {
+      /** `expert_citations` of the old master carried to the survivor (DOS/Rate#3649). */
+      readonly kind: 'move_expert_citations';
+      readonly rows: number;
+      readonly fromMasterId: string;
+      readonly toMasterId: string;
+      readonly toItemId: string;
+      readonly citationIds: readonly string[];
+      /** Citations left on the archived master: the survivor already cites the same source. */
+      readonly kept: number;
+    }
+  | {
       readonly kind: 'archive_master';
       readonly rows: 1;
       readonly masterId: string;
@@ -752,6 +781,8 @@ export interface RekeyPairPlan {
   readonly reason?: string;
   /** Listings on the old master, printed even when 0 (a zero-listing master is still re-keyed). */
   readonly listings?: number;
+  /** `expert_citations` of the old master: carried to the survivor, left (survivor has the source). */
+  readonly citations?: { readonly move: number; readonly keep: number };
   readonly steps: readonly RekeyStep[];
 }
 
@@ -990,6 +1021,78 @@ function sanitizeRelations(raw: unknown, label: string): SnapshotRelation[] {
   });
 }
 
+/** What a merge does with the `expert_citations` of the old master (DOS/Rate#3649). */
+export interface ExpertCitationPlan {
+  /** Carried to the survivor. */
+  readonly move: readonly SnapshotCitation[];
+  /** The survivor already cites the same source: left on the archived master. */
+  readonly keep: readonly SnapshotCitation[];
+}
+
+/**
+ * Pure. Citations are unique per (Item, source) while published, so a citation of the old master
+ * whose source the survivor already cites is not moved: the survivor's own wins the tie and the
+ * copy stays on the archived master (never deleted). A published citation ties only with a
+ * published one of the survivor; a non-published one ties with any citation of that source.
+ * `survivors` are the citations already on the surviving Item (and those an earlier pair of the
+ * same run plans to move there). Order is published first, then by id, so the plan is stable.
+ */
+export function planExpertCitationMoves(
+  mine: readonly SnapshotCitation[],
+  survivors: readonly SnapshotCitation[]
+): ExpertCitationPlan {
+  const published = new Set(survivors.filter(c => c.status === 'published').map(c => c.source_id));
+  const any = new Set(survivors.map(c => c.source_id));
+  const move: SnapshotCitation[] = [];
+  const keep: SnapshotCitation[] = [];
+  const rank = (c: SnapshotCitation) => (c.status === 'published' ? 0 : 1);
+  const ordered = [...mine].sort(
+    (a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+  for (const citation of ordered) {
+    const tied =
+      citation.status === 'published'
+        ? published.has(citation.source_id)
+        : any.has(citation.source_id);
+    if (tied) {
+      keep.push(citation);
+      continue;
+    }
+    move.push(citation);
+    any.add(citation.source_id);
+    if (citation.status === 'published') published.add(citation.source_id);
+  }
+  return { move, keep };
+}
+
+function sanitizeCitations(raw: unknown, label: string): SnapshotCitation[] {
+  const text = (row: Record<string, unknown>, field: string): string => {
+    const v = readOwnPropStrict(row, field);
+    if (typeof v !== 'string' || v.length === 0 || hasLoneSurrogate(v)) {
+      throw new Error(`${label} returned a malformed citation (${field})`);
+    }
+    return v;
+  };
+  const nullable = (row: Record<string, unknown>, field: string): string | null => {
+    const v = readOwnPropStrict(row, field);
+    if (v === null || v === undefined) return null;
+    if (typeof v !== 'string' || v.length === 0 || hasLoneSurrogate(v)) {
+      throw new Error(`${label} returned a malformed citation (${field})`);
+    }
+    return v;
+  };
+  return denseArrayElements<unknown>(raw, MAX_DENSE_ARRAY_ITEMS).map(entry => {
+    if (!isPlainRecord(entry)) throw new Error(`${label} returned a malformed citation`);
+    return {
+      id: text(entry, 'id'),
+      master_product_id: nullable(entry, 'master_product_id'),
+      item_id: nullable(entry, 'item_id'),
+      source_id: text(entry, 'source_id'),
+      status: text(entry, 'status'),
+    };
+  });
+}
+
 function sanitizeReferences(raw: unknown): RekeyReferences {
   if (!isPlainRecord(raw)) {
     throw new Error('countReferences returned a malformed object');
@@ -1021,15 +1124,20 @@ function sanitizeReferences(raw: unknown): RekeyReferences {
 /**
  * `pending` holds the `previous_slugs` an earlier pair of the same run already plans for an
  * Item, so two pairs that merge into one Item build on each other instead of overwriting.
+ * `pendingCitations` does the same for the citations an earlier pair moves onto an Item
+ * (DOS/Rate#3649), so two pairs never both carry the same source to one survivor.
  */
 export async function planPair(
   store: RekeyStore,
   pair: RekeyPair,
   pending: Map<string, string[]> = new Map(),
-  options: RekeyPlanOptions = {}
+  options: RekeyPlanOptions = {},
+  pendingCitations: Map<string, SnapshotCitation[]> = new Map()
 ): Promise<RekeyPairPlan> {
   const [safePair] = validateRekeyPairs([pair]);
   const safePending = pending instanceof Map ? pending : new Map<string, string[]>();
+  const safePendingCitations =
+    pendingCitations instanceof Map ? pendingCitations : new Map<string, SnapshotCitation[]>();
   const allowPlaceDuplicates =
     isPlainRecord(options) && ownProp(options, 'allowPlaceDuplicates') === true;
 
@@ -1199,8 +1307,37 @@ export async function planPair(
   const archiveItem = Boolean(
     oldItem && oldItem.id !== survivor.id && oldItem.status !== 'archived'
   );
+  // DOS/Rate#3649: the old master's expert_citations go to the survivor (deduped by source).
+  const oldCitations = sanitizeCitations(
+    await callStoreMethod<Promise<unknown>>(
+      store,
+      'listExpertCitations',
+      old.id,
+      oldItem && oldItem.id !== survivor.id ? oldItem.id : null
+    ),
+    'listExpertCitations'
+  );
+  const ownCitations = oldCitations.filter(c => c.master_product_id === old.id);
+  const itemLevelCitations = oldCitations.filter(c => c.master_product_id === null);
+  let citationPlan: ExpertCitationPlan = { move: [], keep: [] };
+  if (ownCitations.length > 0) {
+    const survivorCitations = sanitizeCitations(
+      await callStoreMethod<Promise<unknown>>(
+        store,
+        'listExpertCitations',
+        newMaster.id,
+        survivor.id
+      ),
+      'listExpertCitations'
+    ).filter(c => c.master_product_id !== old.id);
+    citationPlan = planExpertCitationMoves(ownCitations, [
+      ...survivorCitations,
+      ...(safePendingCitations.get(survivor.id) ?? []),
+    ]);
+  }
   // A merge that already finished (old rows archived, nothing left to move) only refreshes.
-  const pendingMerge = archiveMaster || archiveItem || listings > 0 || alerts > 0;
+  const pendingMerge =
+    archiveMaster || archiveItem || listings > 0 || alerts > 0 || citationPlan.move.length > 0;
   let relationPlan: ItemRelationPlan | null = null;
   if (pendingMerge) {
     if (archiveItem) {
@@ -1212,6 +1349,12 @@ export async function planPair(
         return blocked(
           safePair!,
           `Item ${oldItem!.item_key} has ${siblings} other master(s): archiving it would 404 them`
+        );
+      }
+      if (itemLevelCitations.length > 0) {
+        return blocked(
+          safePair!,
+          `Item ${oldItem!.item_key} has ${itemLevelCitations.length} item-level expert citation(s) (no master): archiving it would orphan them`
         );
       }
       // Listings on the Item without a cluster_id are neither moved nor counted: archiving the
@@ -1382,6 +1525,21 @@ export async function planPair(
       relationIds: relationPlan.drop.map(r => r.id),
     });
   }
+  if (citationPlan.move.length > 0) {
+    steps.push({
+      kind: 'move_expert_citations',
+      rows: citationPlan.move.length,
+      fromMasterId: old.id,
+      toMasterId: newMaster.id,
+      toItemId: survivor.id,
+      citationIds: citationPlan.move.map(c => c.id),
+      kept: citationPlan.keep.length,
+    });
+    safePendingCitations.set(survivor.id, [
+      ...(safePendingCitations.get(survivor.id) ?? []),
+      ...citationPlan.move,
+    ]);
+  }
   if (archiveMaster) {
     steps.push({
       kind: 'archive_master',
@@ -1401,6 +1559,9 @@ export async function planPair(
     status: steps.every(step => step.rows === 0) ? 'noop' : 'merge',
     steps,
     listings: oldListings,
+    ...(citationPlan.move.length + citationPlan.keep.length > 0
+      ? { citations: { move: citationPlan.move.length, keep: citationPlan.keep.length } }
+      : {}),
   };
 }
 
@@ -1468,8 +1629,9 @@ export async function planRekey(
 ): Promise<RekeyPlan> {
   const independent: RekeyPairPlan[] = [];
   const pending = new Map<string, string[]>();
+  const pendingCitations = new Map<string, SnapshotCitation[]>();
   for (const pair of validateRekeyPairs(pairs)) {
-    const pairPlan = await planPair(store, pair, pending, options);
+    const pairPlan = await planPair(store, pair, pending, options, pendingCitations);
     for (const step of pairPlan.steps) {
       if (step.kind === 'item_rename' || step.kind === 'item_previous_slugs') {
         pending.set(step.itemId, [...step.previousSlugsAfter]);
@@ -1523,6 +1685,14 @@ export function formatRekeyPlan(plan: RekeyPlan): string {
     const listings = ownProp(p, 'listings');
     if (typeof listings === 'number' && Number.isSafeInteger(listings) && listings >= 0) {
       lines.push(`  listings on the old master: ${Object.is(listings, -0) ? 0 : listings}`);
+    }
+    const citations = ownProp(p, 'citations');
+    if (isPlainRecord(citations)) {
+      const count = (v: unknown): number =>
+        typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? (Object.is(v, -0) ? 0 : v) : 0;
+      lines.push(
+        `  expert_citations on the old master: ${count(ownProp(citations, 'move'))} to move to the survivor, ${count(ownProp(citations, 'keep'))} left on it (the survivor already cites the same source)`
+      );
     }
     const reason = ownProp(p, 'reason');
     if (typeof reason === 'string' && reason.length > 0) {
@@ -1601,6 +1771,19 @@ export function formatRekeyPlan(plan: RekeyPlan): string {
           );
           break;
         }
+        case 'move_expert_citations': {
+          const rows = ownProp(step, 'rows');
+          const n =
+            typeof rows === 'number' && Number.isSafeInteger(rows) && rows >= 0
+              ? Object.is(rows, -0)
+                ? 0
+                : rows
+              : 0;
+          lines.push(
+            `  expert_citations: ${n} citation(s) master_product_id ${cleanText(ownProp(step, 'fromMasterId'))} -> ${cleanText(ownProp(step, 'toMasterId'))}, item_id -> ${cleanText(ownProp(step, 'toItemId'))}`
+          );
+          break;
+        }
         case 'archive_master':
           lines.push(
             `  master_products(${cleanText(ownProp(step, 'masterId'))}) ${cleanText(ownProp(step, 'modelKey'))}: status -> archived`
@@ -1654,6 +1837,15 @@ export interface SnapshotRelation {
   readonly status: string;
 }
 
+/** An `expert_citations` row as it is before a merge moves it (DOS/Rate#3649). */
+export interface SnapshotCitation {
+  readonly id: string;
+  readonly master_product_id: string | null;
+  readonly item_id: string | null;
+  readonly source_id: string;
+  readonly status: string;
+}
+
 export interface SnapshotMaster {
   readonly id: string;
   readonly model_key: string;
@@ -1688,6 +1880,11 @@ export interface RekeyPairSnapshot {
    * relations (absent in snapshots taken before DOS/Rate#3460).
    */
   readonly relations?: readonly SnapshotRelation[];
+  /**
+   * The `expert_citations` a `move_expert_citations` step moves, as they are before the move
+   * (absent in snapshots taken before DOS/Rate#3649).
+   */
+  readonly citations?: readonly SnapshotCitation[];
   readonly steps: readonly RekeyStep[];
 }
 
@@ -1750,6 +1947,7 @@ export async function buildRekeySnapshot(
     let listings: SnapshotListing[] = [];
     let alerts: SnapshotAlert[] = [];
     let relations: SnapshotRelation[] = [];
+    let citations: SnapshotCitation[] = [];
     for (const step of pairPlan.steps) {
       if ('itemId' in step) itemIds.add(step.itemId);
       if (step.kind === 'move_listings') {
@@ -1770,6 +1968,16 @@ export async function buildRekeySnapshot(
         if (missing.length > 0) {
           throw new Error(
             `snapshot: ${missing.length} item_relations row(s) of ${pairPlan.pair.oldKey} named by the plan are gone: the rows changed after the plan; re-run to re-plan`
+          );
+        }
+      } else if (step.kind === 'move_expert_citations') {
+        itemIds.add(step.toItemId);
+        const ids = new Set(step.citationIds);
+        const all = await store.listExpertCitations(step.fromMasterId, null);
+        citations = all.filter(c => ids.has(c.id) && c.master_product_id === step.fromMasterId);
+        if (citations.length !== ids.size) {
+          throw new Error(
+            `snapshot: ${ids.size - citations.length} expert_citations row(s) of ${pairPlan.pair.oldKey} named by the plan are gone: the rows changed after the plan; re-run to re-plan`
           );
         }
       } else if (step.kind === 'move_alerts') {
@@ -1795,6 +2003,7 @@ export async function buildRekeySnapshot(
       listings,
       alerts,
       ...(relations.length > 0 ? { relations } : {}),
+      ...(citations.length > 0 ? { citations } : {}),
       steps: pairPlan.steps,
     });
   }
@@ -1838,6 +2047,7 @@ export type RevertStep =
   | { readonly kind: 'revert_listings'; readonly rows: number; readonly text: string }
   | { readonly kind: 'revert_alerts'; readonly rows: number; readonly text: string }
   | { readonly kind: 'revert_item_relations'; readonly rows: number; readonly text: string }
+  | { readonly kind: 'revert_expert_citations'; readonly rows: number; readonly text: string }
   | { readonly kind: 'refresh_stats'; readonly rows: 0; readonly text: string };
 
 export interface RevertPairPlan {
@@ -1894,6 +2104,14 @@ const STEP_FIELDS: Record<RekeyStep['kind'], Record<string, FieldKind>> = {
     relationIds: 'strings',
   },
   drop_item_relations: { rows: 'number', itemId: 'string', relationIds: 'strings' },
+  move_expert_citations: {
+    rows: 'number',
+    fromMasterId: 'string',
+    toMasterId: 'string',
+    toItemId: 'string',
+    citationIds: 'strings',
+    kept: 'number',
+  },
   archive_master: { masterId: 'string', modelKey: 'string', intoKey: 'string' },
   archive_item: { itemId: 'string', itemKey: 'string' },
   refresh_stats: { masterId: 'string', itemId: 'string' },
@@ -1966,6 +2184,7 @@ export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
     const listings = p ? readOwnPropStrict(p, 'listings') : undefined;
     const alerts = p ? readOwnPropStrict(p, 'alerts') : undefined;
     const relations = p ? readOwnPropStrict(p, 'relations') : undefined;
+    const citations = p ? readOwnPropStrict(p, 'citations') : undefined;
     const steps = p ? readOwnPropStrict(p, 'steps') : undefined;
     if (
       !p ||
@@ -1980,6 +2199,7 @@ export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
       !safeIsArray(listings) ||
       !safeIsArray(alerts) ||
       (relations !== undefined && !safeIsArray(relations)) ||
+      (citations !== undefined && !safeIsArray(citations)) ||
       !safeIsArray(steps)
     ) {
       throw new Error(`re-key snapshot: ${at} is malformed`);
@@ -2035,6 +2255,19 @@ export function parseRekeySnapshot(raw: unknown): RekeySnapshot {
           }) &&
           nullableString(readOwnPropStrict(r, 'role_label')) &&
           nullableString(readOwnPropStrict(r, 'phase_or_scope'))
+      );
+    }
+    if (citations !== undefined) {
+      expectEntries(
+        `${at}.citations`,
+        citations,
+        c =>
+          ['id', 'source_id', 'status'].every(k => {
+            const v = readOwnPropStrict(c, k);
+            return typeof v === 'string' && v.length > 0 && !hasLoneSurrogate(v);
+          }) &&
+          nullableString(readOwnPropStrict(c, 'master_product_id')) &&
+          nullableString(readOwnPropStrict(c, 'item_id'))
       );
     }
     denseArrayElements<unknown>(steps, MAX_DENSE_ARRAY_ITEMS).forEach((step, stepIndex) => {
@@ -2134,6 +2367,23 @@ export function buildRevertPlan(snapshot: RekeySnapshot): RevertPlan {
             kind: 'revert_item_relations',
             rows: step.relationIds.length,
             text: `item_relations: ${step.relationIds.length} relation(s) status archived -> their snapshot status: ${JSON.stringify(before)}`,
+          });
+          break;
+        }
+        case 'move_expert_citations': {
+          const ids = new Set(step.citationIds);
+          const before = (pair.citations ?? [])
+            .filter(c => ids.has(c.id))
+            .map(c => ({ id: c.id, master_product_id: c.master_product_id, item_id: c.item_id }));
+          if (before.length !== ids.size) {
+            throw new Error(
+              `revert: the snapshot lacks ${ids.size - before.length} of the expert_citations rows its steps name`
+            );
+          }
+          steps.push({
+            kind: 'revert_expert_citations',
+            rows: step.citationIds.length,
+            text: `expert_citations: ${step.citationIds.length} citation(s) back to their snapshot master_product_id/item_id (master ${step.toMasterId} -> ${step.fromMasterId}): ${JSON.stringify(before)}`,
           });
           break;
         }
@@ -2294,6 +2544,16 @@ async function applyStep(store: RekeyStore, pair: RekeyPair, step: RekeyStep): P
     }
     case 'drop_item_relations': {
       const changed = await store.archiveItemRelations(step.itemId, step.relationIds);
+      checkRows(step, changed);
+      return changed;
+    }
+    case 'move_expert_citations': {
+      const changed = await store.moveExpertCitations(
+        step.fromMasterId,
+        step.toMasterId,
+        step.toItemId,
+        step.citationIds
+      );
       checkRows(step, changed);
       return changed;
     }
@@ -2669,6 +2929,41 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         for (const row of rows) out.push({ ...row });
         if (rows.length < 1000) return out;
       }
+    },
+    async listExpertCitations(masterId, itemId) {
+      const out: SnapshotCitation[] = [];
+      for (let from = 0; ; from += 1000) {
+        const query = supabase
+          .from('expert_citations')
+          .select('id, master_product_id, item_id, source_id, status');
+        const { data, error } = await (
+          itemId
+            ? query.or(`master_product_id.eq.${masterId},item_id.eq.${itemId}`)
+            : query.eq('master_product_id', masterId)
+        )
+          .order('id')
+          .range(from, from + 999);
+        if (error) throw new Error(`read expert_citations: ${describeDbError(error)}`);
+        const rows = (data ?? []) as unknown as SnapshotCitation[];
+        for (const row of rows) out.push({ ...row });
+        if (rows.length < 1000) return out;
+      }
+    },
+    async moveExpertCitations(fromMasterId, toMasterId, toItemId, citationIds) {
+      let changed = 0;
+      for (let i = 0; i < citationIds.length; i += 100) {
+        // Guarded by the master the plan read: a citation another writer moved is not touched. A
+        // unique-index collision (same Item and source, both published) fails the whole statement.
+        const { data, error } = await supabase
+          .from('expert_citations')
+          .update({ master_product_id: toMasterId, item_id: toItemId })
+          .in('id', citationIds.slice(i, i + 100))
+          .eq('master_product_id', fromMasterId)
+          .select('id');
+        if (error) throw new Error(`move expert_citations: ${describeDbError(error)}`);
+        changed += Array.isArray(data) ? data.length : 0;
+      }
+      return changed;
     },
     async moveItemRelations(fromItemId, toItemId, relationIds) {
       let changed = 0;

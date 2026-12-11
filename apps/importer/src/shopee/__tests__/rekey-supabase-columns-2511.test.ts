@@ -23,6 +23,7 @@ const SCHEMA: Record<string, readonly string[]> = {
   product_points: ['id', 'master_id', 'kind', 'label'],
   review_points: ['id', 'review_id', 'cluster_id', 'kind', 'body'],
   reviews: ['id', 'item_id', 'product_id'],
+  expert_citations: ['id', 'master_product_id', 'item_id', 'source_id', 'status', 'updated_at'],
   item_relations: [
     'id',
     'source_item_id',
@@ -133,6 +134,10 @@ async function everyRead(store: RekeyStore): Promise<void> {
   await store.listItemRelations('i1');
   assert.equal(await store.moveItemRelations('x', 'i2', ['r1']), 1);
   assert.equal(await store.archiveItemRelations('i1', ['r1']), 1);
+  // DOS/Rate#3649: the citation read and move name real expert_citations columns too.
+  await store.listExpertCitations('m1', 'i1');
+  await store.listExpertCitations('m1', null);
+  assert.equal(await store.moveExpertCitations('m1', 'm2', 'i2', ['c1']), 1);
   // patchRow reads the row by id, then updates it guarded by its key and updated_at.
   assert.equal(
     await store.updateItem('i1', { slug: 's', metadataMerge: { previous_slugs: ['a'] } }, 'a:b', {
