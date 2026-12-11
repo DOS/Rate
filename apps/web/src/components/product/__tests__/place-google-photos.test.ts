@@ -60,9 +60,10 @@ describe('place google photos component (DOS/Rate#3575)', () => {
       out,
       /href="https:\/\/maps\.google\.com\/maps\/contrib\/1"[^>]*>An Nguyen</
     );
-    assert.match(
-      out,
-      new RegExp(`href="${MAPS.replace(/[?.]/g, '\\$&')}"[^>]*>Google Maps<`)
+    assert.ok(out.includes(`href="${MAPS}"`), 'the Google Maps link');
+    assert.ok(
+      out.includes('>Google Maps</a>'),
+      'the Google Maps mark is the link text'
     );
     assert.match(out, /rel="noopener noreferrer"/);
     assert.ok(!out.includes('own-hero'), 'the Google cover replaces the hero');

@@ -65,7 +65,7 @@ describe('resolve google place ids (DOS/Rate#3575)', () => {
       ['--max-calls', '0'],
       ['--unknown'],
     ]) {
-      assert.throws(() => parseResolveArgs(bad), undefined, bad.join(' '));
+      assert.throws(() => parseResolveArgs(bad), Error, bad.join(' '));
     }
   });
 
