@@ -386,6 +386,8 @@ export function setPlacePhotosTestOverrides(
 
 export function resetPlacePhotosTestOverrides(): void {
   testOverrides = null;
+  cachedAdminClient = null;
+  cachedReadClient = null;
 }
 
 export function getPlacePhotosReadClient(): PlacePhotosAdminClient | null {
@@ -423,6 +425,8 @@ export function getPlacePhotosAdminClient(): PlacePhotosAdminClient | null {
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
     process.env.SUPABASE_URL?.trim();
+  // Production Vercel metados/rate was migrated from the disabled legacy service-role key
+  // to SUPABASE_SECRET_KEY (repo convention #957).
   // eslint-disable-next-line no-restricted-syntax -- Server-only place-photos Storage upload/moderation and business_claims writes (owner approved 2026-12-11)
   const secretKey = process.env.SUPABASE_SECRET_KEY?.trim();
 

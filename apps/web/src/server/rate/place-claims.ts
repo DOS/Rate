@@ -706,6 +706,16 @@ export async function resolvePlaceClaimTarget(
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isRateSchemaClient(
+  client: unknown
+): client is ReturnType<PlaceClaimsAdminClient['schema']> {
+  return isPlainObject(client) && typeof client.from === 'function';
+}
+
 export interface GetPlaceClaimStatusOptions {
   readonly userRateClient?: AuthenticatedRateRequest['rateClient'] | null;
   readonly adminClient?: PlaceClaimsAdminClient | null;
@@ -731,7 +741,7 @@ export async function getPlaceClaimStatus(
       const { data: subRow, error: subError } = await readClient
         .schema('rate')
         .from('business_subscriptions')
-        .select('item_id, verified_badge')
+        .select('item_id, verified_badge, claim_id')
         .eq('item_id', target.itemId)
         .maybeSingle();
 
@@ -744,9 +754,10 @@ export async function getPlaceClaimStatus(
           });
         }
       } else if (
-        subRow &&
-        typeof subRow === 'object' &&
-        (subRow as Record<string, unknown>).verified_badge === true
+        isPlainObject(subRow) &&
+        subRow.verified_badge === true &&
+        typeof subRow.claim_id === 'string' &&
+        subRow.claim_id.trim().length > 0
       ) {
         subscriptionVerified = true;
       }
@@ -758,12 +769,17 @@ export async function getPlaceClaimStatus(
       });
     }
 
+    const adminClient =
+      options && 'adminClient' in options
+        ? (options.adminClient ?? null)
+        : getPlaceClaimsAdminClient();
+
     let myClaim: PlaceClaimApiItem | null = null;
+    let myClaimMatchesViewer = false;
     if (viewerUserId) {
-      const userRateClient = options?.userRateClient as unknown as
-        ReturnType<PlaceClaimsAdminClient['schema']> | null | undefined;
-      if (userRateClient && typeof userRateClient.from === 'function') {
-        const { data: myRows, error: myError } = await userRateClient
+      const rawUserRateClient: unknown = options?.userRateClient;
+      if (isRateSchemaClient(rawUserRateClient)) {
+        const { data: myRows, error: myError } = await rawUserRateClient
           .from('business_claims')
           .select(USER_SCOPED_CLAIM_SELECT_COLUMNS)
           .eq('item_id', target.itemId)
@@ -785,86 +801,133 @@ export async function getPlaceClaimStatus(
             itemId: target.itemId,
             error: serializeError(myError),
           });
-        } else {
-          const first =
-            Array.isArray(myRows) && myRows[0] && typeof myRows[0] === 'object'
-              ? (myRows[0] as Record<string, unknown>)
-              : null;
-          if (first) {
-            myClaim = toPlaceClaimApiItem(first);
-          }
+        } else if (Array.isArray(myRows) && isPlainObject(myRows[0])) {
+          const first = myRows[0];
+          myClaim = toPlaceClaimApiItem(first);
+          myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
         }
-      }
-    }
-
-    let isVerifiedOwner = myClaim?.status === 'verified';
-    let hasVerifiedOwner = subscriptionVerified || isVerifiedOwner;
-
-    if (!hasVerifiedOwner) {
-      const adminClient =
-        options && 'adminClient' in options
-          ? (options.adminClient ?? null)
-          : getPlaceClaimsAdminClient();
-
-      if (adminClient) {
+      } else if (adminClient) {
         try {
-          const { data: verifiedRows, error: verifiedError } = await adminClient
+          const { data: myRows, error: myError } = await adminClient
             .schema('rate')
             .from('business_claims')
-            .select('id, claimant_user_id')
+            .select(SAFE_CLAIM_SELECT_COLUMNS)
             .eq('item_id', target.itemId)
-            .eq('status', 'verified')
+            .eq('claimant_user_id', viewerUserId)
+            .order('created_at', { ascending: false })
             .limit(1);
 
-          if (verifiedError) {
+          if (myError) {
             if (
-              isSchemaUnavailableError(verifiedError) ||
-              isLegacyApiKeyDisabledError(verifiedError)
+              isSchemaUnavailableError(myError) ||
+              isLegacyApiKeyDisabledError(myError)
             ) {
               log.warn(
-                'degrading verified-owner check due to unavailable admin key or schema',
+                'degrading admin fallback caller claim query due to unavailable key or schema',
                 {
                   placeId: target.placeId,
                   itemId: target.itemId,
-                  error: serializeError(verifiedError),
+                  error: serializeError(myError),
                 }
               );
             } else {
               log.warn(
-                'admin verified-owner check failed; falling back to least-privilege status',
+                'admin fallback caller claim query failed; continuing with null my_claim',
                 {
                   placeId: target.placeId,
                   itemId: target.itemId,
-                  error: serializeError(verifiedError),
+                  error: serializeError(myError),
                 }
               );
             }
-          } else if (Array.isArray(verifiedRows) && verifiedRows.length > 0) {
+          } else if (Array.isArray(myRows) && isPlainObject(myRows[0])) {
+            const first = myRows[0];
+            myClaim = toPlaceClaimApiItem(first);
+            myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
+          }
+        } catch (myErr) {
+          log.warn(
+            'unexpected error during admin fallback caller claim query',
+            {
+              placeId: target.placeId,
+              itemId: target.itemId,
+              error: serializeError(myErr),
+            }
+          );
+        }
+      }
+    }
+
+    let isVerifiedOwner = Boolean(
+      myClaim &&
+      myClaimMatchesViewer &&
+      myClaim.status === 'verified' &&
+      myClaim.revoked_at === null
+    );
+    let hasVerifiedOwner = subscriptionVerified || isVerifiedOwner;
+
+    if (!hasVerifiedOwner && adminClient) {
+      try {
+        const { data: verifiedRows, error: verifiedError } = await adminClient
+          .schema('rate')
+          .from('business_claims')
+          .select('id, claimant_user_id, revoked_at')
+          .eq('item_id', target.itemId)
+          .eq('status', 'verified')
+          .is('revoked_at', null)
+          .limit(1);
+
+        if (verifiedError) {
+          if (
+            isSchemaUnavailableError(verifiedError) ||
+            isLegacyApiKeyDisabledError(verifiedError)
+          ) {
+            log.warn(
+              'degrading verified-owner check due to unavailable admin key or schema',
+              {
+                placeId: target.placeId,
+                itemId: target.itemId,
+                error: serializeError(verifiedError),
+              }
+            );
+          } else {
+            log.warn(
+              'admin verified-owner check failed; falling back to least-privilege status',
+              {
+                placeId: target.placeId,
+                itemId: target.itemId,
+                error: serializeError(verifiedError),
+              }
+            );
+          }
+        } else if (Array.isArray(verifiedRows)) {
+          const activeVerifiedRows = verifiedRows.filter(
+            (row) =>
+              isPlainObject(row) &&
+              (row.revoked_at === null || row.revoked_at === undefined)
+          );
+          if (activeVerifiedRows.length > 0) {
             hasVerifiedOwner = true;
             if (
               viewerUserId &&
               !isVerifiedOwner &&
-              verifiedRows.some(
-                (row) =>
-                  row &&
-                  typeof row === 'object' &&
-                  (row as Record<string, unknown>).claimant_user_id ===
-                    viewerUserId
+              activeVerifiedRows.some(
+                (row) => row.claimant_user_id === viewerUserId
               )
             ) {
               isVerifiedOwner = true;
             }
           }
-        } catch (adminErr) {
-          log.warn(
-            'unexpected error during admin verified-owner check; falling back cleanly',
-            {
-              placeId: target.placeId,
-              itemId: target.itemId,
-              error: serializeError(adminErr),
-            }
-          );
         }
+      } catch (adminErr) {
+        log.warn(
+          'unexpected error during admin verified-owner check; falling back cleanly',
+          {
+            placeId: target.placeId,
+            itemId: target.itemId,
+            error: serializeError(adminErr),
+          }
+        );
       }
     }
 

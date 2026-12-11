@@ -10,6 +10,7 @@ import {
 } from '@/lib/rate-domain-core';
 import { buildPlacePhotoPublicUrl } from '@/lib/place-photo-urls';
 import {
+  getPlacePhotosAdminClient,
   resetPlacePhotoRateLimitersForTests,
   resetPlacePhotosTestOverrides,
   setPlacePhotosTestOverrides,
@@ -1305,6 +1306,46 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
     assert.equal(jsonLegacyErr.ok, true);
     assert.equal(jsonLegacyErr.data.photos.length, 1);
     assert.deepEqual(jsonLegacyErr.data.my_photos, []);
+  });
+
+  it('reads SUPABASE_SECRET_KEY in getPlacePhotosAdminClient() and returns null when unset', () => {
+    const secretEnvKey = 'SUPABASE_SECRET_KEY';
+    const prevNextUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const prevUrl = process.env.SUPABASE_URL;
+    const prevSecret = process.env[secretEnvKey];
+
+    try {
+      resetPlacePhotosTestOverrides();
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      process.env.SUPABASE_URL = 'https://example.supabase.co';
+      delete process.env[secretEnvKey];
+
+      assert.equal(getPlacePhotosAdminClient(), null);
+
+      process.env[secretEnvKey] = 'sb_secret_test_key_3646';
+      const client = getPlacePhotosAdminClient();
+      assert.ok(
+        client !== null && typeof client.schema === 'function',
+        'expected getPlacePhotosAdminClient() to return a Supabase client when SUPABASE_SECRET_KEY is set'
+      );
+    } finally {
+      resetPlacePhotosTestOverrides();
+      if (prevNextUrl === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_URL = prevNextUrl;
+      }
+      if (prevUrl === undefined) {
+        delete process.env.SUPABASE_URL;
+      } else {
+        process.env.SUPABASE_URL = prevUrl;
+      }
+      if (prevSecret === undefined) {
+        delete process.env[secretEnvKey];
+      } else {
+        process.env[secretEnvKey] = prevSecret;
+      }
+    }
   });
 
   it('contains zero occurrences of legacy service-role key env var in place-photos.ts and markdown-view.ts', () => {
