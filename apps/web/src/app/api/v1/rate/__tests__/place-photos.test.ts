@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
@@ -1136,5 +1138,194 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
     assertPrivateNoStore(oversizedHeaderRes, 'POST oversized Content-Length');
     const oversizedJson = (await oversizedHeaderRes.json()) as { code: string };
     assert.equal(oversizedJson.code, 'FILE_TOO_LARGE');
+  });
+
+  it('serves GET /photos via readClient without uploader_id even when adminClient is null or returns Legacy API keys are disabled', async () => {
+    state.photos.push({
+      id: '44444444-4444-4444-8444-444444444444',
+      place_id: PLACE_ID,
+      uploader_id: USER_A,
+      uploader_display_name: 'Alice',
+      source: 'review',
+      review_id: null,
+      storage_path: `${PLACE_ID}/approved-1.webp`,
+      thumb_storage_path: `${PLACE_ID}/approved-1_thumb.webp`,
+      width: 1200,
+      height: 800,
+      size_bytes: 12345,
+      mime_type: 'image/webp',
+      status: 'approved',
+      moderation_reason: null,
+      moderated_by: null,
+      moderated_at: null,
+      is_primary: true,
+      rights_granted_at: '2026-12-01T00:00:00.000Z',
+      report_count: 0,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    const recordedReadSelects: string[] = [];
+    const baseReadClient = createFakeAdminClient(state);
+    const trackingReadClient = {
+      schema(schemaName: string) {
+        const inner = baseReadClient.schema(schemaName);
+        return {
+          from(table: string) {
+            const q = inner.from(table);
+            const origSelect = q.select.bind(q);
+            q.select = ((cols: string, opts?: unknown) => {
+              if (table === 'place_photos') {
+                recordedReadSelects.push(cols);
+              }
+              return origSelect(cols, opts as never);
+            }) as typeof q.select;
+            return q;
+          },
+        };
+      },
+    } as unknown as PlacePhotosAdminClient;
+
+    // 1. adminClient is null -> GET /photos still returns 200 with approved photos and empty my_photos
+    setPlacePhotosTestOverrides({
+      readClient: trackingReadClient,
+      adminClient: null,
+      authenticate: makeFakeAuth({
+        'token-user-a': {
+          id: USER_A,
+          name: 'Alice',
+          email: 'alice@example.com',
+        },
+      }),
+    });
+
+    const resNullAdmin = await getPhotos(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          headers: { Authorization: 'Bearer token-user-a' },
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(resNullAdmin.status, 200);
+    const jsonNullAdmin = (await resNullAdmin.json()) as {
+      ok: boolean;
+      data: {
+        photos: Array<{ id: string }>;
+        own_photo_count: number;
+        my_photos: unknown[];
+      };
+    };
+    assert.equal(jsonNullAdmin.ok, true);
+    assert.equal(jsonNullAdmin.data.photos.length, 1);
+    assert.equal(
+      jsonNullAdmin.data.photos[0]?.id,
+      '44444444-4444-4444-8444-444444444444'
+    );
+    assert.deepEqual(jsonNullAdmin.data.my_photos, []);
+
+    assert.equal(recordedReadSelects.length, 1);
+    const selectedCols = recordedReadSelects[0]!
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+    assert.equal(
+      selectedCols.includes('uploader_id'),
+      false,
+      'GET /photos public read must not select uploader_id'
+    );
+    assert.deepEqual(selectedCols, [
+      'id',
+      'place_id',
+      'uploader_display_name',
+      'source',
+      'review_id',
+      'storage_path',
+      'thumb_storage_path',
+      'width',
+      'height',
+      'status',
+      'is_primary',
+      'created_at',
+    ]);
+
+    // 2. adminClient returns "Legacy API keys are disabled" -> GET /photos still returns 200 and degrades my_photos to []
+    const legacyErrorAdminClient = {
+      schema() {
+        return {
+          from() {
+            const builder: Record<string, unknown> = {
+              select: () => builder,
+              eq: () => builder,
+              in: () => builder,
+              order: () => builder,
+              limit: () => builder,
+              then: (resolveFn: (v: unknown) => unknown) =>
+                Promise.resolve({
+                  data: null,
+                  error: { message: 'Legacy API keys are disabled' },
+                }).then(resolveFn),
+            };
+            return builder;
+          },
+        };
+      },
+    } as unknown as PlacePhotosAdminClient;
+
+    setPlacePhotosTestOverrides({
+      readClient: trackingReadClient,
+      adminClient: legacyErrorAdminClient,
+      authenticate: makeFakeAuth({
+        'token-user-a': {
+          id: USER_A,
+          name: 'Alice',
+          email: 'alice@example.com',
+        },
+      }),
+    });
+
+    const resLegacyErr = await getPhotos(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          headers: { Authorization: 'Bearer token-user-a' },
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(resLegacyErr.status, 200);
+    const jsonLegacyErr = (await resLegacyErr.json()) as {
+      ok: boolean;
+      data: {
+        photos: Array<{ id: string }>;
+        my_photos: unknown[];
+      };
+    };
+    assert.equal(jsonLegacyErr.ok, true);
+    assert.equal(jsonLegacyErr.data.photos.length, 1);
+    assert.deepEqual(jsonLegacyErr.data.my_photos, []);
+  });
+
+  it('contains zero occurrences of legacy service-role key env var in place-photos.ts and markdown-view.ts', () => {
+    const legacyKeyEnv = ['SUPABASE', 'SERVICE', 'ROLE', 'KEY'].join('_');
+    const placePhotosSrc = readFileSync(
+      resolve(__dirname, '../../../../../server/rate/place-photos.ts'),
+      'utf8'
+    );
+    const markdownViewSrc = readFileSync(
+      resolve(__dirname, '../../../../../lib/markdown-view.ts'),
+      'utf8'
+    );
+    assert.equal(
+      placePhotosSrc.includes(legacyKeyEnv),
+      false,
+      `place-photos.ts must not reference ${legacyKeyEnv}`
+    );
+    assert.equal(
+      markdownViewSrc.includes(legacyKeyEnv),
+      false,
+      `markdown-view.ts must not reference ${legacyKeyEnv}`
+    );
   });
 });

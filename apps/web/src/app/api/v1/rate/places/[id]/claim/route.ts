@@ -15,6 +15,7 @@ import {
   createPendingPlaceClaim,
   getPlaceClaimStatus,
   getPlaceClaimsAdminClient,
+  getPlaceClaimsReadClient,
   normalizeBusinessEmail,
   resolvePlaceClaimTarget,
   tryAuthenticateOptionalPlaceClaimUser,
@@ -58,8 +59,8 @@ export async function GET(
     );
   }
 
-  const adminClient = getPlaceClaimsAdminClient();
-  if (!adminClient) {
+  const readClient = getPlaceClaimsReadClient();
+  if (!readClient) {
     return NextResponse.json(
       {
         ok: true,
@@ -75,7 +76,7 @@ export async function GET(
     );
   }
 
-  const targetResult = await resolvePlaceClaimTarget(adminClient, placeId);
+  const targetResult = await resolvePlaceClaimTarget(readClient, placeId);
   if (!targetResult.ok) {
     if (targetResult.status === 503) {
       return NextResponse.json(
@@ -110,11 +111,17 @@ export async function GET(
   }
   const viewerUserId =
     optionalAuth.kind === 'authenticated' ? optionalAuth.auth.userId : null;
+  const userRateClient =
+    optionalAuth.kind === 'authenticated' ? optionalAuth.auth.rateClient : null;
 
   const statusResult = await getPlaceClaimStatus(
-    adminClient,
+    readClient,
     targetResult.target,
-    viewerUserId
+    viewerUserId,
+    {
+      userRateClient,
+      adminClient: getPlaceClaimsAdminClient(),
+    }
   );
   if (!statusResult.ok) {
     if (statusResult.status === 503) {
