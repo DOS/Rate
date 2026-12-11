@@ -135,20 +135,26 @@ test('MacBook Pro: each line in the base table keeps its base and keys the upgra
     assert.ok(key.includes(`-${part}:`), `${line} upgrade key ${key}`);
     assert.deepEqual(conflictingVariantAttributes(base, upgrade, 'laptops').length > 0, true, line);
   }
-  assert.deepEqual(Object.keys(MACBOOK_PRO_BASE_CONFIGS).sort(), [
-    'm5 max 14',
-    'm5 max 16',
-    'm5 pro 14',
-    'm5 pro 16',
-  ]);
+  // M1 to M4 joined in DOS/Rate#3617 with their starting RAM only (see macbook-pro-ram-3617).
+  const lineNames = ['m1', 'm2', 'm3', 'm4', 'm5'].flatMap(gen =>
+    ['max', 'pro'].flatMap(chip => ['14', '16'].map(size => `${gen} ${chip} ${size}`))
+  );
+  assert.deepEqual(Object.keys(MACBOOK_PRO_BASE_CONFIGS).sort(), lineNames.sort());
+  // M5 keeps its cores in the table.
+  for (const line of ['m5 pro 14', 'm5 pro 16', 'm5 max 14', 'm5 max 16']) {
+    assert.notEqual(MACBOOK_PRO_BASE_CONFIGS[line]?.cpu, null, line);
+  }
 });
 
 test('MacBook Pro: a chip not in the table, the base M5 and the Air get no qualifier', () => {
   assert.equal(macbookProLine('MacBook Pro 14 inch M6 Pro 48GB'), 'm6 pro 14');
   assert.deepEqual(macbookProDeviations('MacBook Pro 14 inch M6 Pro 48GB/1TB'), {});
   assert.doesNotMatch(laptop('MacBook Pro 14 inch M6 Pro 48GB/1TB'), /-48gb|cpu|gpu/);
-  assert.doesNotMatch(laptop('MacBook Pro 14 inch M5 32GB 1TB'), /-32gb|cpu|gpu/);
-  assert.doesNotMatch(laptop('MacBook Air 13 inch M4 24GB 512GB'), /-24gb|cpu|gpu/);
+  // The base M5 and the Air take no Pro/Max qualifier (cores, a bare RAM); a RAM that departs
+  // from their base keys through the laptop RAM rule (#3608, a spaced pair since #3617).
+  assert.doesNotMatch(laptop('MacBook Pro 14 inch M5 32GB 1TB'), /cpu|gpu|-32gb:/);
+  assert.doesNotMatch(laptop('MacBook Air 13 inch M4 24GB 512GB'), /cpu|gpu|-24gb:/);
+  assert.doesNotMatch(laptop('MacBook Pro 14 inch M5 16GB 1TB'), /cpu|gpu|-16gb/);
   assert.deepEqual(
     conflictingVariantAttributes('MacBook Pro 14 M6 Pro 48GB', 'MacBook Pro 14 M6 Pro', 'laptops'),
     []

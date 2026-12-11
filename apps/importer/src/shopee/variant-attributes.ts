@@ -191,12 +191,34 @@ export function readMacbookProConfig(name: string): MacbookProConfig {
  * `<chip> <size>` to CPU cores, GPU cores and RAM in GB (DOS/Rate#3498). The one place to add a
  * line; a chip that is not here gets no qualifier and no conflict from unstated facts.
  */
-export const MACBOOK_PRO_BASE_CONFIGS: Readonly<Record<string, Required<MacbookProConfig>>> = {
+export const MACBOOK_PRO_BASE_CONFIGS: Readonly<
+  Record<string, { readonly cpu: number | null; readonly gpu: number | null; readonly ram: number }>
+> = {
   'm5 pro 14': { cpu: 15, gpu: 16, ram: 24 },
   'm5 pro 16': { cpu: 18, gpu: 20, ram: 24 },
   'm5 max 14': { cpu: 18, gpu: 32, ram: 36 },
   'm5 max 16': { cpu: 18, gpu: 32, ram: 36 },
-} as const;
+  // M1 to M4 (DOS/Rate#3617): the starting memory of each chip, from Apple's tech specs
+  // (support.apple.com/en-us/111902, 111901, 111340, 111838, 117736, 117737, 121553, 121554).
+  // The core counts stay null: those pages list several CPU and GPU options per chip without
+  // saying which one is the entry, so only the RAM, which they do state, is compared.
+  'm1 pro 14': { cpu: null, gpu: null, ram: 16 },
+  'm1 pro 16': { cpu: null, gpu: null, ram: 16 },
+  'm1 max 14': { cpu: null, gpu: null, ram: 32 },
+  'm1 max 16': { cpu: null, gpu: null, ram: 32 },
+  'm2 pro 14': { cpu: null, gpu: null, ram: 16 },
+  'm2 pro 16': { cpu: null, gpu: null, ram: 16 },
+  'm2 max 14': { cpu: null, gpu: null, ram: 32 },
+  'm2 max 16': { cpu: null, gpu: null, ram: 32 },
+  'm3 pro 14': { cpu: null, gpu: null, ram: 18 },
+  'm3 pro 16': { cpu: null, gpu: null, ram: 18 },
+  'm3 max 14': { cpu: null, gpu: null, ram: 36 },
+  'm3 max 16': { cpu: null, gpu: null, ram: 36 },
+  'm4 pro 14': { cpu: null, gpu: null, ram: 24 },
+  'm4 pro 16': { cpu: null, gpu: null, ram: 24 },
+  'm4 max 14': { cpu: null, gpu: null, ram: 36 },
+  'm4 max 16': { cpu: null, gpu: null, ram: 36 },
+};
 
 const MAC_LINE_SIZE_RE = /(?<![\p{L}\d.,/])(14|16)(?![\p{L}\d]|[\s-]{0,2}(?:cpu|gpu|gb|tb|core))/iu;
 const MAC_LINE_CHIP_RE = /(?<![\p{L}\d])(m\d{1,2})\s?(pro|max)(?![\p{L}\d])/iu;
@@ -226,7 +248,8 @@ export function macbookProDeviations(
   const deviations: { cpu?: number; gpu?: number; ram?: number } = {};
   for (const fact of ['cpu', 'gpu', 'ram'] as const) {
     const stated = config[fact];
-    if (stated !== null && stated !== base[fact]) deviations[fact] = stated;
+    // A fact the table leaves null is not compared (core counts of the older lines).
+    if (stated !== null && base[fact] !== null && stated !== base[fact]) deviations[fact] = stated;
   }
   return deviations;
 }
@@ -242,6 +265,8 @@ const LAPTOP_RAM_WORD_RES: readonly RegExp[] = [
   // "16GB DDR5": the capacity first. GDDR (video memory) has its G before the D, so it never matches.
   /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*(?:lp)?ddr\d\w*(?![\p{L}\d])/giu,
 ];
+const MACBOOK_RAM_SPACED_PAIR_RE =
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*[|,-]?\s+(\d{1,4})\s?(gb|tb)(?![\p{L}\d])/giu;
 const LAPTOP_RAM_PAIR_RE =
   /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s?[/+]\s?(\d{1,4})\s?(gb|tb)(?![\p{L}\d])/giu;
 
@@ -264,6 +289,15 @@ export function readLaptopRam(name: string): number | null {
     const value = Number(m[1]);
     const storageGb = Number(m[2]) * (m[3]!.toLowerCase() === 'tb' ? 1024 : 1);
     if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) rams.add(value);
+  }
+  // A MacBook has no separate video memory to mistake for RAM, so its pair may be spaced:
+  // "24GB 1TB", "16GB | 512GB".
+  if (/(?<![\p{L}\d])macbook(?![\p{L}\d])/iu.test(text)) {
+    for (const m of text.matchAll(MACBOOK_RAM_SPACED_PAIR_RE)) {
+      const value = Number(m[1]);
+      const storageGb = Number(m[2]) * (m[3]!.toLowerCase() === 'tb' ? 1024 : 1);
+      if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) rams.add(value);
+    }
   }
   return rams.size === 1 ? [...rams][0]! : null;
 }
