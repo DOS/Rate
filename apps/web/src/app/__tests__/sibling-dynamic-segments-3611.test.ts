@@ -17,7 +17,7 @@ const appRoot = path.resolve(
 
 /** Plain dynamic folder "[name]" (not "[...rest]" or "[[...rest]]"): the name, else null. */
 export function dynamicName(folder: string): string | null {
-  const m = /^\[([^\][.]+)\]$/.exec(folder);
+  const m = /^\[(?!\.\.\.)([^\][]+)\]$/.exec(folder);
   return m ? m[1]! : null;
 }
 
@@ -26,7 +26,8 @@ export function conflictingSiblings(root: string): string[] {
   const names = new Map<string, Map<string, string>>();
   const walk = (dir: string, urlKey: string, positionKey: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      // A private folder "_x" and everything under it takes no part in routing.
+      if (!entry.isDirectory() || entry.name.startsWith('_')) continue;
       const full = path.join(dir, entry.name);
       if (/^\(.*\)$/.test(entry.name) || entry.name.startsWith('@')) {
         // A group or a slot: its children belong to this URL position.
@@ -76,12 +77,17 @@ test('the guard sees sibling names that differ, also across route groups', () =>
       'ok/[x]/[y]',
       'rest/[...all]',
       'rest/[id]',
+      'products/[product.id]',
+      'products/[id]',
+      '_fixtures/[id]',
+      '_fixtures/[slug]',
     ]) {
       fs.mkdirSync(path.join(tmp, dir), { recursive: true });
     }
     assert.deepEqual(conflictingSiblings(tmp), [
       '/api/places: api/places/[id] vs api/places/[masterId]',
       '/items: (shop)/items/[slug] vs items/[id]',
+      '/products: products/[id] vs products/[product.id]',
     ]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
