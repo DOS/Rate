@@ -8,7 +8,7 @@ import { applyDocumentMessages, t } from '../i18n.js';
 import { sliceCodePoints, stripLoneSurrogates } from '../surrogate-safe.js';
 
 const OPT_IN_CONSENT_VERSION = 2;
-export const DEFAULT_ONBOARDING_PRIVACY_URL = 'https://rate.vn/privacy-policy';
+export const DEFAULT_ONBOARDING_PRIVACY_URL = 'https://rate.vn/privacy';
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
