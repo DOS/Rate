@@ -18,8 +18,11 @@ import {
   formatRevertPlan,
   parseRekeyArgs,
   parseRekeySnapshot,
+  planExpertCitationMoves,
+  planCitationRepoints,
   planItemRelationMoves,
   planRekey,
+  rekeyPreviousSlugs,
   runRekey as runRekeyWithDeps,
   slugStemFromKey,
   trimOuterDashes,
@@ -30,6 +33,7 @@ import {
   type RekeySnapshot,
   type RekeyStore,
   type RekeyReferences,
+  type SnapshotCitation,
   type SnapshotRelation,
   type SnapshotWriter,
 } from '../jobs/rekey-previous-slugs.js';
@@ -51,6 +55,7 @@ interface Listing {
   variant_source: 'auto' | 'manual';
 }
 type MutableRelation = { -readonly [K in keyof SnapshotRelation]: SnapshotRelation[K] };
+type MutableCitation = { -readonly [K in keyof SnapshotCitation]: SnapshotCitation[K] };
 interface Alert {
   id: string;
   master_product_id: string;
@@ -65,6 +70,8 @@ class FakeDb {
   alerts: Alert[] = [];
   /** rate.item_relations (DOS/Rate#3460), with the table's CHECK and UNIQUE NULLS NOT DISTINCT. */
   relations: MutableRelation[] = [];
+  /** rate.expert_citations (DOS/Rate#3649), with the table's trigger and partial unique index. */
+  citations: MutableCitation[] = [];
   /** items.category_id by Item id (default one shared category). */
   categories = new Map<string, string>();
   writes: string[] = [];
@@ -97,6 +104,27 @@ class FakeDb {
     };
     this.relations.push(relation);
     return relation;
+  }
+
+  /** A citation on a master (its Item follows the master, as the table's trigger sets it). */
+  addCitation(master: MasterRow, sourceId: string, status = 'published'): MutableCitation {
+    const citation: MutableCitation = {
+      id: `cite-${++this.n}`,
+      master_product_id: master.id,
+      item_id: master.item_id,
+      source_id: sourceId,
+      status,
+    };
+    this.citations.push(citation);
+    return citation;
+  }
+
+  /** The master's citations and their sources, for assertions. */
+  citationSources(master: MasterRow): string[] {
+    return this.citations
+      .filter(c => c.master_product_id === master.id)
+      .map(c => `${c.source_id}:${c.status}`)
+      .sort();
   }
 
   private checkRelation(rel: SnapshotRelation, others: readonly SnapshotRelation[]) {
@@ -301,6 +329,42 @@ class FakeDb {
           changed += 1;
         }
         return changed;
+      },
+      listExpertCitations: async (masterId, itemId) =>
+        this.citations
+          .filter(
+            c => c.master_product_id === masterId || (itemId !== null && c.item_id === itemId)
+          )
+          .map(c => ({ ...c })),
+      moveExpertCitations: async (from, to, toItem, ids) => {
+        const rows = this.citations.filter(c => ids.includes(c.id) && c.master_product_id === from);
+        if (rows.length === 0) return 0;
+        // expert_citations_before_write: item_id must be the target master's Item.
+        if (this.masters.find(m => m.id === to)?.item_id !== toItem) {
+          throw new Error('expert_citations item_id does not match master_product_id item_id');
+        }
+        // uq_expert_citations_item_source_published: one published citation per (Item, source);
+        // one collision fails the whole UPDATE.
+        const moving = new Set(rows.map(r => r.id));
+        const taken = this.citations.filter(
+          c => !moving.has(c.id) && c.item_id === toItem && c.status === 'published'
+        );
+        const seen = new Set(taken.map(c => c.source_id));
+        for (const row of rows) {
+          if (row.status !== 'published') continue;
+          if (seen.has(row.source_id)) {
+            throw new Error(
+              'duplicate key value violates unique constraint uq_expert_citations_item_source_published'
+            );
+          }
+          seen.add(row.source_id);
+        }
+        for (const row of rows) {
+          this.guard(`citation:${row.id}`);
+          row.master_product_id = to;
+          row.item_id = toItem;
+        }
+        return rows.length;
       },
       updateItem: async (id, p, expectedKey, guard) => {
         const row = this.items.find(i => i.id === id && i.item_key === expectedKey);
@@ -1903,4 +1967,556 @@ test('#3460 relations that would move to an Item of another category block the p
   dropOnly.db.categories.set(dropOnly.oldItem, 'cat-other');
   dropOnly.db.addRelation(dropOnly.oldItem, dropOnly.survivorItem);
   assert.equal((await planRekey(dropOnly.db.store(), LG_PAIR)).pairs[0]!.status, 'merge');
+});
+
+/* ------------------------------------------------------------------------------------------ */
+/* DOS/Rate#3649: a merge carries the old master's expert_citations to the survivor           */
+/* ------------------------------------------------------------------------------------------ */
+
+function citationFixture() {
+  const db = new FakeDb();
+  const survivor = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  return { db, survivor, old };
+}
+
+test('#3649 a citation only the old master has moves to the survivor, before the archive', async () => {
+  const { db, survivor, old } = citationFixture();
+  const lost = db.addCitation(old, 'src-rtings');
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
+  assert.deepEqual(plan.pairs[0]!.citations, { move: 1, keep: 0 });
+  const step = plan.pairs[0]!.steps.find(s => s.kind === 'move_expert_citations');
+  assert.ok(step && step.kind === 'move_expert_citations');
+  assert.deepEqual(step.citationIds, [lost.id]);
+  assert.equal(step.rows, 1);
+  // The dry run reports the citation it would move, and it counts as a row write.
+  const text = formatRekeyPlan(plan);
+  assert.match(text, /expert_citations on the old master: 1 to move to the survivor, 0 left/);
+  assert.match(text, /expert_citations: 1 citation\(s\) master_product_id .* -> .*, item_id -> /);
+  assert.equal(db.writes.length, 0);
+  const without = db.citations.splice(0);
+  const baseline = (await planRekey(db.store(), LG_PAIR)).rows;
+  db.citations.push(...without);
+  assert.equal(plan.rows, baseline + 1);
+  await runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(lost.master_product_id, survivor.id);
+  assert.equal(lost.item_id, survivor.item_id);
+  assert.deepEqual(db.citationSources(survivor), ['src-rtings:published']);
+  assert.deepEqual(db.citationSources(old), []);
+  assert.ok(
+    db.writes.findIndex(w => w === `citation:${lost.id}`) <
+      db.writes.findIndex(w => w === `master:${old.id}`),
+    'the citation moves before the old master is archived'
+  );
+});
+
+test('#3649 a citation on both sides is deduped by source: the survivor wins, the copy stays', async () => {
+  const { db, survivor, old } = citationFixture();
+  const own = db.addCitation(survivor, 'src-a');
+  const copy = db.addCitation(old, 'src-a');
+  const lost = db.addCitation(old, 'src-b');
+  const plan = await planRekey(db.store(), LG_PAIR);
+  assert.deepEqual(plan.pairs[0]!.citations, { move: 1, keep: 1 });
+  const step = plan.pairs[0]!.steps.find(s => s.kind === 'move_expert_citations')!;
+  assert.ok(step.kind === 'move_expert_citations');
+  assert.deepEqual(step.citationIds, [lost.id]);
+  assert.equal(step.kept, 1);
+  assert.match(formatRekeyPlan(plan), /1 to move to the survivor, 1 left on it/);
+  await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.deepEqual(db.citationSources(survivor), ['src-a:published', 'src-b:published']);
+  // The survivor's own row is untouched; the duplicate is archived with the old master, not deleted.
+  assert.equal(own.master_product_id, survivor.id);
+  assert.equal(copy.master_product_id, old.id);
+  assert.equal(db.citations.length, 3);
+  assert.equal(db.master('lg:as60ghwg0abae:unknown').status, 'archived');
+});
+
+test('#3649 only duplicates: nothing moves, the dry run still says what stays behind', async () => {
+  const { db, survivor, old } = citationFixture();
+  db.addCitation(survivor, 'src-a');
+  db.addCitation(old, 'src-a');
+  const plan = await planRekey(db.store(), LG_PAIR);
+  assert.ok(!plan.pairs[0]!.steps.some(s => s.kind === 'move_expert_citations'));
+  assert.deepEqual(plan.pairs[0]!.citations, { move: 0, keep: 1 });
+  assert.match(formatRekeyPlan(plan), /0 to move to the survivor, 1 left on it/);
+  await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(db.citations.length, 2);
+});
+
+test('#3649 planExpertCitationMoves: published ties with published only, others tie with any', () => {
+  const c = (id: string, source_id: string, status = 'published'): SnapshotCitation => ({
+    id,
+    master_product_id: 'm-old',
+    item_id: 'i-old',
+    source_id,
+    status,
+  });
+  const survivors = [c('s1', 'a'), c('s2', 'b', 'retracted')];
+  const plan = planExpertCitationMoves(
+    [
+      c('x1', 'a'), // published vs published: survivor wins
+      c('x2', 'b'), // published vs a retracted one: no live twin, so it moves
+      c('x3', 'a', 'pending'), // not published: ties with any citation of the source
+      c('x4', 'z', 'pending'),
+      c('x5', 'z', 'pending'), // two of the same source from the old side: only the first moves
+    ],
+    survivors
+  );
+  assert.deepEqual(plan.move.map(r => r.id).sort(), ['x2', 'x4']);
+  assert.deepEqual(plan.keep.map(r => r.id).sort(), ['x1', 'x3', 'x5']);
+  // Same input, same plan, whatever the order it arrives in.
+  const shuffled = planExpertCitationMoves(
+    [
+      c('x5', 'z', 'pending'),
+      c('x3', 'a', 'pending'),
+      c('x2', 'b'),
+      c('x1', 'a'),
+      c('x4', 'z', 'pending'),
+    ],
+    [...survivors].reverse()
+  );
+  assert.deepEqual(shuffled.move.map(r => r.id).sort(), ['x2', 'x4']);
+});
+
+test('#3649 the snapshot holds the citations and --revert puts each one back', async () => {
+  const { db, survivor, old } = citationFixture();
+  const lost = db.addCitation(old, 'src-rtings');
+  db.addCitation(survivor, 'src-a');
+  db.addCitation(old, 'src-a');
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const snapshot = await buildRekeySnapshot(store, plan, new Date('2026-12-11T10:00:00.000Z'));
+  const pair = snapshot.pairs[0]!;
+  assert.deepEqual(pair.citations, [
+    {
+      id: lost.id,
+      master_product_id: old.id,
+      item_id: old.item_id,
+      source_id: 'src-rtings',
+      status: 'published',
+    },
+  ]);
+  assert.ok(pair.items.some(i => i.id === survivor.item_id));
+  const parsed = parseRekeySnapshot(JSON.parse(JSON.stringify(snapshot)));
+  const revert = buildRevertPlan(parsed);
+  const text = formatRevertPlan(revert, parsed);
+  assert.match(
+    text,
+    new RegExp(
+      `expert_citations: 1 citation\\(s\\) back to their snapshot master_product_id/item_id \\(master ${survivor.id} -> ${old.id}\\).*${lost.id}.*${old.item_id}`
+    )
+  );
+  const rows = revert.pairs[0]!.steps.filter(s => s.kind === 'revert_expert_citations').reduce(
+    (n, s) => n + s.rows,
+    0
+  );
+  assert.equal(rows, 1);
+  // Revert runs the steps backwards: the citation goes back before the master is un-archived.
+  const kinds = revert.pairs[0]!.steps.map(s => s.kind);
+  assert.ok(kinds.indexOf('revert_master') < kinds.indexOf('revert_expert_citations'));
+  // A snapshot taken before #3649 has no `citations` and still parses.
+  const legacy = JSON.parse(JSON.stringify(snapshot)) as { pairs: Array<Record<string, unknown>> };
+  delete legacy.pairs[0]!.citations;
+  assert.doesNotThrow(() => parseRekeySnapshot(legacy));
+  // A malformed citation entry is refused, and so is a step with a bad `citationIds`.
+  const broken = JSON.parse(JSON.stringify(snapshot)) as { pairs: Array<Record<string, unknown>> };
+  broken.pairs[0]!.citations = [{ id: 'x' }];
+  assert.throws(() => parseRekeySnapshot(broken), /citations\[0\] is malformed/);
+  const badStep = JSON.parse(JSON.stringify(snapshot)) as RekeySnapshot;
+  const moveStep = badStep.pairs[0]!.steps.find(s => s.kind === 'move_expert_citations') as {
+    citationIds?: unknown;
+  };
+  moveStep.citationIds = 'x';
+  assert.throws(() => parseRekeySnapshot(badStep), /move_expert_citations\) has a bad citationIds/);
+  // A snapshot that lacks a citation its steps name cannot produce a revert plan.
+  const lacking = JSON.parse(JSON.stringify(parsed)) as RekeySnapshot & {
+    pairs: Array<{ citations: unknown[] }>;
+  };
+  lacking.pairs[0]!.citations = [];
+  assert.throws(() => buildRevertPlan(lacking), /lacks 1 of the expert_citations/);
+});
+
+test('#3649 a citation that vanished after the plan fails the snapshot, and a re-run re-plans', async () => {
+  const { db, old } = citationFixture();
+  db.addCitation(old, 'src-rtings');
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  db.citations = [];
+  await assert.rejects(
+    buildRekeySnapshot(store, plan),
+    /1 expert_citations row\(s\) of .* are gone/
+  );
+  await assert.rejects(
+    runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /--expect \d+ does not match the plan \(\d+ row write\(s\)\): nothing written/
+  );
+  assert.deepEqual(db.writes, []);
+});
+
+test('#3649 a citation moved by another writer after the plan is not clobbered', async () => {
+  const { db, old } = citationFixture();
+  const cite = db.addCitation(old, 'src-rtings');
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const racing: RekeyStore = {
+    ...store,
+    moveExpertCitations: async (...args) => {
+      cite.master_product_id = 'someone-else';
+      return store.moveExpertCitations(...args);
+    },
+  };
+  await assert.rejects(
+    runRekey(racing, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /move_expert_citations changed 0 row\(s\), not 1/
+  );
+  assert.equal(cite.master_product_id, 'someone-else');
+});
+
+test('#3649 the survivor gaining the same source after the plan fails the write, nothing is lost', async () => {
+  const { db, survivor, old } = citationFixture();
+  const lost = db.addCitation(old, 'src-rtings');
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR);
+  const racing: RekeyStore = {
+    ...store,
+    moveExpertCitations: async (...args) => {
+      db.addCitation(survivor, 'src-rtings');
+      return store.moveExpertCitations(...args);
+    },
+  };
+  await assert.rejects(
+    runRekey(racing, { pairs: LG_PAIR, apply: true, expect: plan.rows }),
+    /uq_expert_citations_item_source_published/
+  );
+  assert.equal(lost.master_product_id, old.id);
+  // The old master was not archived, so a re-run re-plans and keeps the duplicate.
+  assert.equal(db.master('lg:as60ghwg0abae:unknown').status, 'published');
+  const again = await planRekey(store, LG_PAIR);
+  assert.deepEqual(again.pairs[0]!.citations, { move: 0, keep: 1 });
+});
+
+test('#3649 a merge finished by an older run still gets its stranded citation moved (repair)', async () => {
+  const { db, survivor, old } = citationFixture();
+  const store = db.store();
+  const first = await planRekey(store, LG_PAIR);
+  await runRekey(store, { pairs: LG_PAIR, apply: true, expect: first.rows });
+  // Phase B of the old job: the old master is archived and its citation was left behind.
+  const stranded = db.addCitation(old, 'src-rtings');
+  db.addCitation(old, 'src-a');
+  db.addCitation(survivor, 'src-a');
+  const plan = await planRekey(store, LG_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
+  assert.deepEqual(
+    plan.pairs[0]!.steps.map(s => s.kind),
+    ['move_expert_citations', 'refresh_stats']
+  );
+  await runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(stranded.master_product_id, survivor.id);
+  // A second run has nothing left to move: the duplicate stays and the pair is a no-op.
+  const again = await planRekey(store, LG_PAIR);
+  assert.equal(again.pairs[0]!.status, 'noop');
+  assert.deepEqual(again.pairs[0]!.citations, { move: 0, keep: 1 });
+});
+
+test('#3649 two pairs merging into one survivor never both carry the same source', async () => {
+  const db = new FakeDb();
+  const survivor = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const oldA = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const oldB = db.addMaster('lg:as60ghwg0xyz:unknown', { listings: 1 });
+  db.addCitation(oldA, 'src-same');
+  db.addCitation(oldB, 'src-same');
+  db.addCitation(oldB, 'src-only-b');
+  const pairs = [
+    { oldKey: 'lg:as60ghwg0abae:unknown', newKey: 'lg:as60ghwg0:unknown' },
+    { oldKey: 'lg:as60ghwg0xyz:unknown', newKey: 'lg:as60ghwg0:unknown' },
+  ];
+  const plan = await planRekey(db.store(), pairs);
+  assert.deepEqual(plan.pairs[0]!.citations, { move: 1, keep: 0 });
+  assert.deepEqual(plan.pairs[1]!.citations, { move: 1, keep: 1 });
+  await runRekey(db.store(), { pairs, apply: true, expect: plan.rows });
+  assert.deepEqual(db.citationSources(survivor), ['src-only-b:published', 'src-same:published']);
+});
+
+test('#3649 an item-level citation on the Item that is archived blocks the merge', async () => {
+  const { db, old } = citationFixture();
+  db.citations.push({
+    id: 'cite-item',
+    master_product_id: null,
+    item_id: old.item_id,
+    source_id: 'src-item',
+    status: 'published',
+  });
+  assert.match(await blockedReason(db), /1 item-level expert citation\(s\)/);
+});
+
+test('#3649 masters sharing one Item: the citation changes master, the Item stays', async () => {
+  const db = new FakeDb();
+  const target = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addSibling(target, 'lg:as60ghwg0abae:unknown');
+  const cite = db.addCitation(old, 'src-rtings');
+  db.addCitation(target, 'src-a');
+  const plan = await planRekey(db.store(), LG_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'merge', plan.pairs[0]!.reason ?? '');
+  assert.deepEqual(plan.pairs[0]!.citations, { move: 1, keep: 0 });
+  await runRekey(db.store(), { pairs: LG_PAIR, apply: true, expect: plan.rows });
+  assert.equal(cite.master_product_id, target.id);
+  assert.equal(cite.item_id, target.item_id);
+});
+
+test('#3649 a plain rename moves no citation: the master keeps them', async () => {
+  const db = new FakeDb();
+  const master = db.addMaster('philips:ac0650-10:unknown', { listings: 1 });
+  db.addCitation(master, 'src-a');
+  const plan = await planRekey(db.store(), RENAME_PAIR);
+  assert.equal(plan.pairs[0]!.status, 'rename');
+  assert.ok(!plan.pairs[0]!.steps.some(s => s.kind === 'move_expert_citations'));
+  assert.equal(plan.pairs[0]!.citations, undefined);
+});
+
+test('#3649 --place-duplicates carries citations the same way (one code path)', async () => {
+  const { db, survivor, old } = citationFixture();
+  db.masterRefs.set(survivor.id, { placeDetails: 1 });
+  db.masterRefs.set(old.id, { placeDetails: 1 });
+  const cite = db.addCitation(old, 'src-places');
+  const store = db.store();
+  const plan = await planRekey(store, LG_PAIR, { allowPlaceDuplicates: true });
+  assert.deepEqual(plan.pairs[0]!.citations, { move: 1, keep: 0 });
+  await runRekey(store, { pairs: LG_PAIR, apply: true, expect: plan.rows, placeDuplicates: true });
+  assert.equal(cite.master_product_id, survivor.id);
+});
+
+/* ------------------------------------------------------------------------------------------ */
+/* DOS/Rate#3649: --citation-repoint repairs merges an older run finished without citations   */
+/* ------------------------------------------------------------------------------------------ */
+
+const REPOINT = [{ archivedSlug: 'lg-as60ghwg0abae', survivorSlug: 'lg-as60ghwg0' }];
+
+/** A merge the old job finished (old master archived with rekeyed_into), then citations stranded. */
+async function finishedMergeFixture() {
+  const fixture = citationFixture();
+  await runRekey(fixture.db.store(), {
+    pairs: LG_PAIR,
+    apply: true,
+    expect: (await planRekey(fixture.db.store(), LG_PAIR)).rows,
+  });
+  fixture.db.writes.length = 0;
+  return fixture;
+}
+
+test('#3649 --citation-repoint args: its own mode, strict entries', () => {
+  const args = parseRekeyArgs(['--citation-repoint', 'a-b=c-d, e=f']);
+  assert.deepEqual(args.citationRepoints, [
+    { archivedSlug: 'a-b', survivorSlug: 'c-d' },
+    { archivedSlug: 'e', survivorSlug: 'f' },
+  ]);
+  assert.deepEqual(args.pairs, []);
+  assert.equal(args.apply, false);
+  const apply = parseRekeyArgs(['--citation-repoint', 'a=b', '--apply', '--expect', '2']);
+  assert.equal(apply.apply, true);
+  assert.equal(apply.expect, 2);
+  assert.throws(() => parseRekeyArgs(['--citation-repoint']), /needs a value/);
+  assert.throws(() => parseRekeyArgs(['--citation-repoint', 'a']), /archived_slug=survivor_slug/);
+  assert.throws(() => parseRekeyArgs(['--citation-repoint', 'a=a']), /points at itself/);
+  assert.throws(() => parseRekeyArgs(['--citation-repoint', 'A b=c']), /is not a slug/);
+  assert.throws(
+    () => parseRekeyArgs(['--citation-repoint', 'a=b,a=c']),
+    /archived slug is repeated/
+  );
+  assert.throws(
+    () => parseRekeyArgs(['--citation-repoint', 'a=b', '--pairs', 'x:y:z=x:y:w']),
+    /stands alone/
+  );
+  assert.throws(
+    () => parseRekeyArgs(['--citation-repoint', 'a=b', '--place-duplicates']),
+    /stands alone/
+  );
+  assert.throws(
+    () => parseRekeyArgs(['--citation-repoint', 'a=b', '--revert', 'x.json']),
+    /takes no other flag/
+  );
+  assert.throws(
+    () => parseRekeyArgs(['--citation-repoint', 'a=b', '--citation-repoint', 'c=d']),
+    /repeated/
+  );
+});
+
+test('#3649 --citation-repoint: the dry run prints each row, apply moves only the citation', async () => {
+  const { db, survivor, old } = await finishedMergeFixture();
+  const lost = db.addCitation(old, 'src-rtings');
+  const dup = db.addCitation(old, 'src-a');
+  db.addCitation(survivor, 'src-a');
+  const store = db.store();
+  const plan = await planCitationRepoints(store, REPOINT);
+  assert.equal(plan.pairs[0]!.status, 'repair', plan.pairs[0]!.reason ?? '');
+  assert.equal(plan.rows, 1);
+  const text = formatRekeyPlan(plan);
+  assert.match(text, /REPAIR lg:as60ghwg0abae:unknown -> lg:as60ghwg0:unknown/);
+  assert.match(
+    text,
+    new RegExp(`citation ${lost.id} source src-rtings \\[published\\]: move to the survivor`)
+  );
+  assert.match(text, new RegExp(`citation ${dup.id} source src-a \\[published\\]: stays`));
+  // The dry run of runRekey writes nothing.
+  const dry = await runRekey(store, { pairs: [], citationRepoints: REPOINT, apply: false });
+  assert.equal(dry.dryRun, true);
+  assert.deepEqual(db.writes, []);
+  // Apply writes the one citation and nothing else (no slugs, listings, statuses, stats).
+  const before = JSON.stringify([db.masters, db.items, db.listings, db.alerts]);
+  const snapshots = memorySnapshots.length;
+  const result = await runRekey(store, {
+    pairs: [],
+    citationRepoints: REPOINT,
+    apply: true,
+    expect: 1,
+  });
+  assert.equal(result.written, 1);
+  assert.deepEqual(db.writes, [`citation:${lost.id}`]);
+  assert.equal(JSON.stringify([db.masters, db.items, db.listings, db.alerts]), before);
+  assert.equal(lost.master_product_id, survivor.id);
+  assert.equal(lost.item_id, survivor.item_id);
+  assert.equal(dup.master_product_id, old.id);
+  // The snapshot recorded the row and its revert puts it back.
+  const snapshot = memorySnapshots[snapshots]!;
+  assert.deepEqual(
+    snapshot.pairs[0]!.citations!.map(c => [c.id, c.master_product_id]),
+    [[lost.id, old.id]]
+  );
+  assert.match(
+    formatRevertPlan(buildRevertPlan(snapshot), snapshot),
+    /expert_citations: 1 citation/
+  );
+  // A second run has nothing left to move.
+  const again = await planCitationRepoints(store, REPOINT);
+  assert.equal(again.pairs[0]!.status, 'noop');
+  assert.equal(again.rows, 0);
+});
+
+test('#3649 --expect mismatch stops a --citation-repoint apply before any write', async () => {
+  const { db, old } = await finishedMergeFixture();
+  db.addCitation(old, 'src-rtings');
+  await assert.rejects(
+    runRekey(db.store(), { pairs: [], citationRepoints: REPOINT, apply: true, expect: 2 }),
+    /--expect 2 does not match the plan \(1 row write\(s\)\)/
+  );
+  assert.deepEqual(db.writes, []);
+});
+
+test('#3649 --citation-repoint blocks what is not a finished merge of that pair', async () => {
+  const blockedBy = async (db: FakeDb, repoints = REPOINT) => {
+    const plan = await planCitationRepoints(db.store(), repoints);
+    assert.equal(plan.pairs[0]!.status, 'blocked');
+    await assert.rejects(
+      runRekey(db.store(), { pairs: [], citationRepoints: repoints, apply: true, expect: 0 }),
+      /blocked/
+    );
+    assert.deepEqual(db.writes, []);
+    return plan.pairs[0]!.reason!;
+  };
+  // Not merged yet: the old master is still published.
+  const live = citationFixture();
+  live.db.addCitation(live.old, 'src-rtings');
+  assert.match(await blockedBy(live.db), /is not archived/);
+  // Archived, but merged into another master (the marker does not match).
+  const wrong = await finishedMergeFixture();
+  (wrong.db.master('lg:as60ghwg0abae:unknown') as { metadata: unknown }).metadata = {
+    rekeyed_into: 'lg:other:unknown',
+  };
+  assert.match(await blockedBy(wrong.db), /was not merged into lg:as60ghwg0:unknown/);
+  // Unknown slugs.
+  const missing = await finishedMergeFixture();
+  assert.match(
+    await blockedBy(missing.db, [{ archivedSlug: 'nope', survivorSlug: 'lg-as60ghwg0' }]),
+    /no master has the slug nope/
+  );
+  assert.match(
+    await blockedBy(missing.db, [{ archivedSlug: 'lg-as60ghwg0abae', survivorSlug: 'nope' }]),
+    /no master has the slug nope/
+  );
+  // The survivor is no longer published.
+  const hidden = await finishedMergeFixture();
+  (hidden.db.master('lg:as60ghwg0:unknown') as { status: string }).status = 'draft';
+  assert.match(await blockedBy(hidden.db), /is not published/);
+});
+
+test('#3649 two --citation-repoint entries into one survivor never carry the same source twice', async () => {
+  const db = new FakeDb();
+  const survivor = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const oldA = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  const oldB = db.addMaster('lg:as60ghwg0xyz:unknown', { listings: 1 });
+  const pairs = [
+    { oldKey: 'lg:as60ghwg0abae:unknown', newKey: 'lg:as60ghwg0:unknown' },
+    { oldKey: 'lg:as60ghwg0xyz:unknown', newKey: 'lg:as60ghwg0:unknown' },
+  ];
+  await runRekey(db.store(), {
+    pairs,
+    apply: true,
+    expect: (await planRekey(db.store(), pairs)).rows,
+  });
+  db.addCitation(oldA, 'src-same');
+  db.addCitation(oldB, 'src-same');
+  const repoints = [
+    { archivedSlug: 'lg-as60ghwg0abae', survivorSlug: 'lg-as60ghwg0' },
+    { archivedSlug: 'lg-as60ghwg0xyz', survivorSlug: 'lg-as60ghwg0' },
+  ];
+  const plan = await planCitationRepoints(db.store(), repoints);
+  assert.deepEqual(
+    plan.pairs.map(p => p.citations),
+    [
+      { move: 1, keep: 0 },
+      { move: 0, keep: 1 },
+    ]
+  );
+  await runRekey(db.store(), { pairs: [], citationRepoints: repoints, apply: true, expect: 1 });
+  assert.deepEqual(db.citationSources(survivor), ['src-same:published']);
+});
+
+test('#3649 the CLI entry accepts --citation-repoint without pairs (it got past the pair check)', async () => {
+  const names = ['SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'SUPABASE_KEY'];
+  const saved = names.map(name => [name, process.env[name]] as const);
+  for (const name of names) delete process.env[name];
+  try {
+    // No database env here: the run stops at the client, after the argument checks.
+    await assert.rejects(
+      rekeyPreviousSlugs({ pairs: [], citationRepoints: REPOINT, apply: false }),
+      /Missing SUPABASE_URL/
+    );
+    await assert.rejects(rekeyPreviousSlugs({ pairs: [], apply: false }), /no re-key pairs given/);
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('#3649 a stranded citation on a finished merge still meets the merge guards', async () => {
+  const { db, old } = await finishedMergeFixture();
+  db.addCitation(old, 'src-rtings');
+  // An Item-direct review on the archived Item is a row the merge does not move: blocked, not planned.
+  db.itemRefs.set(old.item_id!, { itemReviews: 1 });
+  assert.match(await blockedReason(db), /rows that a merge does not move: 1 Item-direct review/);
+});
+
+test('#3649 an archived master only gives its citations to the survivor it was merged into', async () => {
+  const db = new FakeDb();
+  const target = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  await runRekey(db.store(), {
+    pairs: LG_PAIR,
+    apply: true,
+    expect: (await planRekey(db.store(), LG_PAIR)).rows,
+  });
+  // A merged into `target`; another master shares target's Item, and A's old slug is already on it.
+  const sibling = db.addSibling(target, 'lg:as60ghwg0xyz:unknown');
+  const stranded = db.addCitation(old, 'src-rtings');
+  const elsewhere = [{ oldKey: 'lg:as60ghwg0abae:unknown', newKey: sibling.model_key }];
+  const plan = await planRekey(db.store(), elsewhere);
+  assert.ok(!plan.pairs[0]!.steps.some(s => s.kind === 'move_expert_citations'));
+  assert.equal(plan.pairs[0]!.citations, undefined);
+  assert.equal(stranded.master_product_id, old.id);
+  // Against the recorded survivor the same citation is carried.
+  const home = await planRekey(db.store(), LG_PAIR);
+  assert.deepEqual(home.pairs[0]!.citations, { move: 1, keep: 0 });
 });

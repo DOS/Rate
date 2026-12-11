@@ -23,6 +23,7 @@ const SCHEMA: Record<string, readonly string[]> = {
   product_points: ['id', 'master_id', 'kind', 'label'],
   review_points: ['id', 'review_id', 'cluster_id', 'kind', 'body'],
   reviews: ['id', 'item_id', 'product_id'],
+  expert_citations: ['id', 'master_product_id', 'item_id', 'source_id', 'status', 'updated_at'],
   item_relations: [
     'id',
     'source_item_id',
@@ -133,6 +134,10 @@ async function everyRead(store: RekeyStore): Promise<void> {
   await store.listItemRelations('i1');
   assert.equal(await store.moveItemRelations('x', 'i2', ['r1']), 1);
   assert.equal(await store.archiveItemRelations('i1', ['r1']), 1);
+  // DOS/Rate#3649: the citation read and move name real expert_citations columns too.
+  await store.listExpertCitations('m1', 'i1');
+  await store.listExpertCitations('m1', null);
+  assert.equal(await store.moveExpertCitations('m1', 'm2', 'i2', ['c1']), 1);
   // patchRow reads the row by id, then updates it guarded by its key and updated_at.
   assert.equal(
     await store.updateItem('i1', { slug: 's', metadataMerge: { previous_slugs: ['a'] } }, 'a:b', {
@@ -198,4 +203,58 @@ test('an API error with an empty message still says what failed', async () => {
     'boom; code 42703; details: d; hint: h'
   );
   assert.equal(describeDbError({}), 'no error detail returned by the API');
+});
+
+test('#3649 moveExpertCitations updates only citations still on the old master', async () => {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const builder: Record<string, unknown> = {};
+  for (const op of ['update', 'in', 'eq', 'select']) {
+    builder[op] = (...args: unknown[]) => {
+      calls.push([op, ...args]);
+      return builder;
+    };
+  }
+  builder.then = (resolve: (value: unknown) => unknown) =>
+    resolve({ data: [{ id: 'c1' }], error: null });
+  const client = {
+    from: (table: string) => {
+      calls.push(['from', table]);
+      return builder;
+    },
+  } as unknown as RateSupabaseClient;
+  const changed = await createSupabaseRekeyStore(client).moveExpertCitations(
+    'm-old',
+    'm-new',
+    'i-new',
+    ['c1']
+  );
+  assert.equal(changed, 1);
+  assert.deepEqual(calls, [
+    ['from', 'expert_citations'],
+    ['update', { master_product_id: 'm-new', item_id: 'i-new' }],
+    ['in', 'id', ['c1']],
+    // The guard a concurrent writer's move relies on: a citation no longer on the old master is skipped.
+    ['eq', 'master_product_id', 'm-old'],
+    ['select', 'id'],
+  ]);
+});
+
+test('#3649 a failing citation batch says how many earlier batches already moved', async () => {
+  let batch = 0;
+  const builder: Record<string, unknown> = {};
+  for (const op of ['update', 'in', 'eq', 'select']) builder[op] = () => builder;
+  builder.then = (resolve: (value: unknown) => unknown) => {
+    batch += 1;
+    resolve(
+      batch === 1
+        ? { data: Array.from({ length: 100 }, (_, i) => ({ id: `c${i}` })), error: null }
+        : { data: null, error: { message: 'boom', code: '23505' } }
+    );
+  };
+  const client = { from: () => builder } as unknown as RateSupabaseClient;
+  const ids = Array.from({ length: 150 }, (_, i) => `c${i}`);
+  await assert.rejects(
+    createSupabaseRekeyStore(client).moveExpertCitations('m-old', 'm-new', 'i-new', ids),
+    /boom; code 23505 \(100 citation\(s\) in earlier batches were already moved/
+  );
 });
