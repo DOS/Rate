@@ -513,8 +513,8 @@ const MISREAD_BRANDS = new Set(['google', 'hp']);
  *   brand the master's own titles name is never swapped for another;
  * - model-code: the stored model code must stay in the key, and descriptor words
  *   ("inverter 13 kg") may only follow it, never come before it;
- * - truncated: a whole-name stored key is never cut short to its first words (DOS/Rate#3656):
- *   the key would be shared by every product that starts the same way.
+ * - truncated: a whole-name stored key is never cut short to its first words under the same
+ *   brand (DOS/Rate#3656): the key would be shared by every product that starts the same way.
  */
 export function heldReason(oldKey, newKey, titles = []) {
   const o = splitKey(oldKey);
@@ -542,6 +542,7 @@ export function heldReason(oldKey, newKey, titles = []) {
     if (at < 0 && !newTokens.some(isCodeToken)) return 'model-code';
   }
   if (
+    newBrand === oldBrand &&
     isWholeNameKey(oldKey) &&
     newTokens.length > 0 &&
     newTokens.length < oldTokens.length &&
@@ -891,7 +892,7 @@ export function formatPlan(plan) {
   if (held.length > 0) {
     lines.push(
       '',
-      '## held back, not proposed (DOS/Rate#3607: the stored key keeps a brand or model code the new key would lose)'
+      '## held back, not proposed (DOS/Rate#3607: the stored key keeps a brand or model code the new key would lose, or the new key only cuts it short)'
     );
     for (const h of held) {
       lines.push(

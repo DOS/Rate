@@ -1530,3 +1530,68 @@ test('a truncating proposal is held only for a whole-name stored key (DOS/Rate#3
   // an unchanged key is not a truncation
   assert.equal(heldReason(whole, whole, []), null);
 });
+
+test('the truncated hold needs the same brand, a non-empty key and six words (DOS/Rate#3656)', () => {
+  // a brand fix whose model is the first words of a whole-name key is still proposed
+  assert.equal(
+    heldReason(
+      'khac:iphone-15-pro-max-chinh-hang-vn-a:unknown',
+      'apple:iphone-15-pro-max:unknown',
+      []
+    ),
+    null
+  );
+  assert.equal(
+    heldReason(
+      'apple:iphone-air-sieu-mong-nhe-chinh-hang:unknown',
+      'samsung:iphone-air:unknown',
+      []
+    ),
+    null
+  );
+  const whole =
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown';
+  assert.equal(heldReason(whole, 'locknlock::unknown', []), null);
+  // five words is no whole-name key, six is
+  assert.equal(
+    heldReason(
+      'a:one-two-three-four-five:unknown',
+      'a:one-two-three:unknown',
+      []
+    ),
+    null
+  );
+  assert.equal(
+    heldReason(
+      'a:one-two-three-four-five-six:unknown',
+      'a:one-two-three:unknown',
+      []
+    ),
+    'truncated'
+  );
+});
+
+test('the printed plan marks a truncated hold', () => {
+  const plan = planRekeys({
+    masters: [
+      {
+        id: 'm1',
+        model_key:
+          'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown',
+        status: 'published',
+        entity_type: 'product',
+      },
+    ],
+    listings: [
+      {
+        id: 'l1',
+        master_id: 'm1',
+        key: 'locknlock:may-tam-nuoc-khong:unknown',
+        title: 'Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator',
+      },
+    ],
+    priceRows: [],
+  });
+  assert.deepEqual(plan.changes, []);
+  assert.ok(formatPlan(plan).some((l) => /^locknlock:.*\[truncated/.test(l)));
+});
