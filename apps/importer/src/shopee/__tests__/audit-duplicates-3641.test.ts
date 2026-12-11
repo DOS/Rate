@@ -283,7 +283,7 @@ const SCHEMA: Record<string, string[]> = {
 function fakeClient(
   tables: Record<string, Row[]>,
   log: string[],
-  opts: { googleColumn?: boolean; failTable?: string } = {}
+  opts: { googleColumn?: boolean; failTable?: string; googleError?: string } = {}
 ): RateSupabaseClient {
   const schema: Record<string, string[]> = {
     ...SCHEMA,
@@ -298,6 +298,9 @@ function fakeClient(
       const known = schema[table];
       if (!known) return { data: null, error: { message: `relation ${table} does not exist` } };
       if (opts.failTable === table) return { data: null, error: { message: 'boom' } };
+      if (opts.googleError && used.includes('google_place_id')) {
+        return { data: null, error: { message: opts.googleError } };
+      }
       for (const c of used) {
         if (!known.includes(c)) {
           return { data: null, error: { message: `column ${table}.${c} does not exist` } };
@@ -545,6 +548,20 @@ async function testGoogleIdAndFailures() {
   );
   assert.equal(noColumn.carrying.google_place_id, undefined);
   assert.equal(noColumn.groups.length, 1, 'the Overture id still groups g-old and g-new');
+
+  // A failure that is not "the column is missing" must not switch the Google check off quietly.
+  for (const message of [
+    'canceling statement due to statement timeout',
+    'permission denied for table place_details',
+  ]) {
+    await assert.rejects(
+      runDuplicateAudit(
+        fakeClient(tables, [], { googleColumn: true, googleError: message }),
+        new Date()
+      ),
+      new RegExp(`Failed to read Google place ids: ${message}`)
+    );
+  }
 
   // Any other failed read fails the run: a silent empty report would look clean.
   await assert.rejects(

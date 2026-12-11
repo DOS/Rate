@@ -166,7 +166,7 @@ export async function readGooglePlaceIds(
   const out = new Map<string, string>();
   let rows: Row[];
   try {
-    rows = await readAll('place_details.google_place_id', (from, to) =>
+    rows = await readAll('Google place ids', (from, to) =>
       supabase
         .from('place_details')
         .select('master_id, google_place_id')
@@ -175,7 +175,14 @@ export async function readGooglePlaceIds(
         .range(from, to)
     );
   } catch (err) {
-    if (err instanceof Error && /google_place_id/.test(err.message)) return out;
+    // Only "the column is not there" (Postgres 42703) means no Google ids yet; a timeout, a
+    // permission error or a 5xx must fail the run, not look like a clean audit.
+    if (
+      err instanceof Error &&
+      /column [\w."]*google_place_id[\w."]* does not exist/i.test(err.message)
+    ) {
+      return out;
+    }
     throw err;
   }
   for (const r of rows) {
@@ -257,6 +264,8 @@ export async function readMemberCounts(
   }
   const ids = members.map(m => m.id);
   const itemIds = [...byItem.keys()];
+  // Masters that share one Item (variants) are each credited with the Item's listings and
+  // reviews, so a copy can look `has_content` because of the survivor's reviews: the safe side.
   const credit = (itemId: string, field: 'reviews' | 'listings') => {
     for (const id of byItem.get(itemId) ?? []) counts.get(id)![field] += 1;
   };
