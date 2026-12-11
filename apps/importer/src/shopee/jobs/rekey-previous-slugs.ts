@@ -48,6 +48,14 @@
  *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts [--pairs ...] [--place-duplicates] --apply --expect <n>
  *       [--snapshot-dir <dir>]
  *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts --revert <snapshot.json>
+ *   pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts --citation-repoint <archived_slug>=<survivor_slug>,...
+ *       [--apply --expect <n> [--snapshot-dir <dir>]]
+ *
+ * `--citation-repoint` (DOS/Rate#3649) is a one-time repair for merges an older run finished
+ * without carrying the expert citations: per `archived_slug=survivor_slug` it moves the archived
+ * master's citations to the survivor (same dedupe, snapshot and revert as a merge) and writes
+ * nothing else. The archived master must carry `rekeyed_into` = the survivor's key, and the
+ * dry run prints every citation row with its action.
  *
  * Never writes crawlers' tables (merchants, reviews, prices, specs, images) beyond moving the
  * merged master's listings and alerts, and never deletes a row.
@@ -428,8 +436,16 @@ export interface RekeyPlanOptions {
   readonly allowPlaceDuplicates?: boolean;
 }
 
+/** `--citation-repoint archived_slug=survivor_slug` (DOS/Rate#3649). */
+export interface CitationRepoint {
+  readonly archivedSlug: string;
+  readonly survivorSlug: string;
+}
+
 export interface RekeyArgs {
   readonly pairs: readonly RekeyPair[];
+  /** One-time citation repair for already finished merges; `pairs` is empty then. */
+  readonly citationRepoints?: readonly CitationRepoint[];
   /** `--place-duplicates` (DOS/Rate#2533): see `RekeyPlanOptions.allowPlaceDuplicates`. */
   readonly placeDuplicates?: boolean;
   readonly apply: boolean;
@@ -441,6 +457,40 @@ export interface RekeyArgs {
 }
 
 export const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
+
+const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+
+function parseCitationRepoints(raw: string): CitationRepoint[] {
+  const out = raw
+    .split(',')
+    .map(part => part.trim())
+    .filter(Boolean)
+    .map(part => {
+      const pieces = part.split('=');
+      if (pieces.length !== 2) {
+        throw new Error(
+          `--citation-repoint entries look like archived_slug=survivor_slug, got ${JSON.stringify(part)}`
+        );
+      }
+      const [archivedSlug, survivorSlug] = pieces.map(piece => piece.trim()) as [string, string];
+      for (const slug of [archivedSlug, survivorSlug]) {
+        if (slug.length > MAX_SLUG_LENGTH || !SLUG_PATTERN.test(slug)) {
+          throw new Error(`--citation-repoint: ${JSON.stringify(slug)} is not a slug`);
+        }
+      }
+      if (archivedSlug === survivorSlug) {
+        throw new Error(`--citation-repoint: ${JSON.stringify(archivedSlug)} points at itself`);
+      }
+      return { archivedSlug, survivorSlug };
+    });
+  if (out.length === 0) throw new Error('--citation-repoint needs at least one entry');
+  if (out.length > MAX_PAIRS) throw new Error(`at most ${MAX_PAIRS} entries per run`);
+  const archived = out.map(entry => entry.archivedSlug);
+  if (new Set(archived).size !== archived.length) {
+    throw new Error('--citation-repoint: an archived slug is repeated');
+  }
+  return out;
+}
 
 export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   if (!safeIsArray(argv)) {
@@ -490,6 +540,7 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   let apply = false;
   let placeDuplicates = false;
   let pairsRaw: string | undefined;
+  let repointRaw: string | undefined;
   let expectRaw: string | undefined;
   let snapshotDir: string | undefined;
   let revert: string | undefined;
@@ -503,6 +554,7 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
       placeDuplicates = true;
     } else if (
       arg === '--pairs' ||
+      arg === '--citation-repoint' ||
       arg === '--expect' ||
       arg === '--snapshot-dir' ||
       arg === '--revert'
@@ -512,6 +564,9 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
       if (arg === '--pairs') {
         if (pairsRaw !== undefined) throw new Error('--pairs is repeated');
         pairsRaw = value;
+      } else if (arg === '--citation-repoint') {
+        if (repointRaw !== undefined) throw new Error('--citation-repoint is repeated');
+        repointRaw = value;
       } else if (arg === '--expect') {
         if (expectRaw !== undefined) throw new Error('--expect is repeated');
         expectRaw = value;
@@ -541,6 +596,7 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
       placeDuplicates ||
       expect !== undefined ||
       pairsRaw !== undefined ||
+      repointRaw !== undefined ||
       snapshotDir !== undefined
     ) {
       throw new Error('--revert is a dry run on its own: it takes no other flag');
@@ -549,6 +605,18 @@ export function parseRekeyArgs(argv: readonly string[]): RekeyArgs {
   }
   if (apply && expect === undefined) throw new Error('--apply needs --expect <rows>');
   if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
+  if (repointRaw !== undefined) {
+    if (pairsRaw !== undefined || placeDuplicates) {
+      throw new Error('--citation-repoint stands alone: it takes no --pairs or --place-duplicates');
+    }
+    return {
+      pairs: [],
+      citationRepoints: parseCitationRepoints(repointRaw),
+      apply,
+      ...(expect !== undefined ? { expect } : {}),
+      ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+    };
+  }
   const pairs =
     pairsRaw === undefined
       ? [...REKEY_PAIRS_2278_2311]
@@ -775,6 +843,23 @@ export type RekeyStep =
 
 export type RekeyPairStatus = 'rename' | 'merge' | 'repair' | 'noop' | 'blocked';
 
+export interface CitationRowPlan {
+  readonly id: string;
+  readonly source_id: string;
+  readonly status: string;
+  readonly action: 'move' | 'keep';
+}
+
+function citationRowPlans(plan: ExpertCitationPlan): CitationRowPlan[] {
+  const row = (c: SnapshotCitation, action: 'move' | 'keep'): CitationRowPlan => ({
+    id: c.id,
+    source_id: c.source_id,
+    status: c.status,
+    action,
+  });
+  return [...plan.move.map(c => row(c, 'move')), ...plan.keep.map(c => row(c, 'keep'))];
+}
+
 export interface RekeyPairPlan {
   readonly pair: RekeyPair;
   readonly status: RekeyPairStatus;
@@ -783,6 +868,8 @@ export interface RekeyPairPlan {
   readonly listings?: number;
   /** `expert_citations` of the old master: carried to the survivor, left (survivor has the source). */
   readonly citations?: { readonly move: number; readonly keep: number };
+  /** The exact citation rows behind `citations`, for the dry run (DOS/Rate#3649). */
+  readonly citationRows?: readonly CitationRowPlan[];
   readonly steps: readonly RekeyStep[];
 }
 
@@ -1560,7 +1647,10 @@ export async function planPair(
     steps,
     listings: oldListings,
     ...(citationPlan.move.length + citationPlan.keep.length > 0
-      ? { citations: { move: citationPlan.move.length, keep: citationPlan.keep.length } }
+      ? {
+          citations: { move: citationPlan.move.length, keep: citationPlan.keep.length },
+          citationRows: citationRowPlans(citationPlan),
+        }
       : {}),
   };
 }
@@ -1647,6 +1737,97 @@ export async function planRekey(
   };
 }
 
+/**
+ * `--citation-repoint` (DOS/Rate#3649): per `archived_slug=survivor_slug`, moves only the archived
+ * master's expert citations to the survivor, with the merge's dedupe. Blocked unless the archived
+ * master really was merged into that survivor (`rekeyed_into` = the survivor's key) and both
+ * sides are in the state a finished merge leaves (archived, published). Writes nothing else.
+ */
+export async function planCitationRepoints(
+  store: RekeyStore,
+  repoints: readonly CitationRepoint[]
+): Promise<RekeyPlan> {
+  const pending = new Map<string, SnapshotCitation[]>();
+  const pairs: RekeyPairPlan[] = [];
+  for (const { archivedSlug, survivorSlug } of repoints) {
+    const asPair = { oldKey: archivedSlug, newKey: survivorSlug };
+    const old = sanitizeMasterRow(
+      await callStoreMethod<Promise<unknown>>(store, 'findMasterBySlug', archivedSlug)
+    );
+    const survivor = sanitizeMasterRow(
+      await callStoreMethod<Promise<unknown>>(store, 'findMasterBySlug', survivorSlug)
+    );
+    if (!old) {
+      pairs.push(blocked(asPair, `no master has the slug ${archivedSlug}`));
+      continue;
+    }
+    if (!survivor) {
+      pairs.push(blocked(asPair, `no master has the slug ${survivorSlug}`));
+      continue;
+    }
+    const pair = { oldKey: old.model_key, newKey: survivor.model_key };
+    const reason = ((): string | null => {
+      if (old.id === survivor.id) return 'the two slugs are one master';
+      if (old.status !== 'archived') return `master ${old.model_key} is not archived`;
+      if (stringOrNull(old.metadata?.rekeyed_into) !== survivor.model_key) {
+        return `master ${old.model_key} was not merged into ${survivor.model_key} (rekeyed_into does not match)`;
+      }
+      if (survivor.status !== 'published') return `survivor ${survivor.model_key} is not published`;
+      if (!survivor.item_id) return `survivor ${survivor.model_key} has no Item`;
+      return null;
+    })();
+    if (reason) {
+      pairs.push(blocked(pair, reason));
+      continue;
+    }
+    const survivorItemId = survivor.item_id!;
+    const own = sanitizeCitations(
+      await callStoreMethod<Promise<unknown>>(store, 'listExpertCitations', old.id, null),
+      'listExpertCitations'
+    ).filter(c => c.master_product_id === old.id);
+    const survivors = sanitizeCitations(
+      await callStoreMethod<Promise<unknown>>(
+        store,
+        'listExpertCitations',
+        survivor.id,
+        survivorItemId
+      ),
+      'listExpertCitations'
+    ).filter(c => c.master_product_id !== old.id);
+    const citationPlan = planExpertCitationMoves(own, [
+      ...survivors,
+      ...(pending.get(survivorItemId) ?? []),
+    ]);
+    const steps: RekeyStep[] =
+      citationPlan.move.length > 0
+        ? [
+            {
+              kind: 'move_expert_citations',
+              rows: citationPlan.move.length,
+              fromMasterId: old.id,
+              toMasterId: survivor.id,
+              toItemId: survivorItemId,
+              citationIds: citationPlan.move.map(c => c.id),
+              kept: citationPlan.keep.length,
+            },
+          ]
+        : [];
+    pending.set(survivorItemId, [...(pending.get(survivorItemId) ?? []), ...citationPlan.move]);
+    pairs.push({
+      pair,
+      status: steps.length > 0 ? 'repair' : 'noop',
+      steps,
+      citations: { move: citationPlan.move.length, keep: citationPlan.keep.length },
+      citationRows: citationRowPlans(citationPlan),
+    });
+  }
+  return {
+    pairs,
+    rows: pairs.reduce((sum, p) => sum + p.steps.reduce((s, step) => s + step.rows, 0), 0),
+    blocked: pairs.filter(p => p.status === 'blocked'),
+  };
+}
+
 /** The dry-run text: every planned row change, per pair. */
 export function formatRekeyPlan(plan: RekeyPlan): string {
   if (!isPlainRecord(plan)) {
@@ -1693,6 +1874,15 @@ export function formatRekeyPlan(plan: RekeyPlan): string {
       lines.push(
         `  expert_citations on the old master: ${count(ownProp(citations, 'move'))} to move to the survivor, ${count(ownProp(citations, 'keep'))} left on it (the survivor already cites the same source)`
       );
+    }
+    const citationRows = ownProp(p, 'citationRows');
+    if (safeIsArray(citationRows)) {
+      for (const row of denseArrayElements<unknown>(citationRows, MAX_DENSE_ARRAY_ITEMS)) {
+        if (!isPlainRecord(row)) continue;
+        lines.push(
+          `    citation ${cleanText(ownProp(row, 'id'))} source ${cleanText(ownProp(row, 'source_id'))} [${cleanText(ownProp(row, 'status'))}]: ${ownProp(row, 'action') === 'move' ? 'move to the survivor' : 'stays (the survivor already cites this source)'}`
+        );
+      }
     }
     const reason = ownProp(p, 'reason');
     if (typeof reason === 'string' && reason.length > 0) {
@@ -2595,9 +2785,11 @@ export async function runRekey(
   args: RekeyArgs,
   deps: RekeyDeps = {}
 ): Promise<RekeyResult> {
-  const plan = await planRekey(store, args.pairs, {
-    allowPlaceDuplicates: args.placeDuplicates === true,
-  });
+  const plan = args.citationRepoints
+    ? await planCitationRepoints(store, args.citationRepoints)
+    : await planRekey(store, args.pairs, {
+        allowPlaceDuplicates: args.placeDuplicates === true,
+      });
   if (args.expect !== undefined && args.expect !== plan.rows) {
     throw new Error(
       `--expect ${args.expect} does not match the plan (${plan.rows} row write(s)): nothing written`
@@ -3057,7 +3249,8 @@ export async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseCli
 
 /** The job against the database the environment names. */
 export async function rekeyPreviousSlugs(args: RekeyArgs): Promise<RekeyResult> {
-  validateRekeyPairs(args.pairs);
+  // A citation repair names slugs, not pairs (parseRekeyArgs left `pairs` empty).
+  if (!args.citationRepoints) validateRekeyPairs(args.pairs);
   const store = createSupabaseRekeyStore(await createRateSupabaseClientFromEnv());
   return runRekey(store, args, {
     writeSnapshot: createFileSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
