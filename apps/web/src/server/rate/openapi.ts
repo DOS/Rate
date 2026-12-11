@@ -4679,6 +4679,197 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/places/{id}/photos': {
+        get: {
+          operationId: 'listPlacePhotos',
+          summary: 'List approved photos for a place',
+          description:
+            'Returns approved community and verified-owner photos for a place (primary photo first, then newest approved), `own_photo_count`, and when authenticated the caller own pending or rejected uploads.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Approved place photos and optional caller uploads.',
+            },
+            '400': errorResponse('Invalid place UUID.'),
+          },
+        },
+        post: {
+          operationId: 'uploadPlacePhoto',
+          summary: 'Upload a reviewer or verified-owner place photo',
+          description:
+            'Validates magic bytes (JPEG, PNG, WebP), strips 100% of EXIF/GPS metadata via WebP re-encoding, and stores the main image plus 480px thumbnail. Reviewer uploads enter pending moderation; verified owner uploads (`source=owner`) are approved immediately.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '201': {
+              description: 'Photo processed and uploaded.',
+            },
+            '400': errorResponse(
+              'Invalid multipart upload, missing rights grant, or invalid image.'
+            ),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Verified owner status or review authorship required.'
+            ),
+            '404': errorResponse('Place or review not found.'),
+            '413': errorResponse('Photo exceeds the 5 MB size limit.'),
+            '429': errorResponse('Upload rate limit exceeded.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/places/{id}/photos/{photoId}': {
+        patch: {
+          operationId: 'updatePlacePhotoPrimary',
+          summary: 'Set or clear the primary photo for a place',
+          description:
+            'Allows a verified owner of the place to promote an approved photo to primary (clearing any prior primary photo on that place).',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'photoId',
+              in: 'path',
+              required: true,
+              description: 'Place photo UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Updated place photo record.',
+            },
+            '400': errorResponse('Invalid payload or photo not approved.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Verified owner status required.'),
+            '404': errorResponse('Photo not found.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+        delete: {
+          operationId: 'deletePlacePhoto',
+          summary: 'Delete a place photo and its storage objects',
+          description:
+            'Allows the original uploader or an administrator to remove a place photo row and delete both main and thumbnail objects from Storage.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'photoId',
+              in: 'path',
+              required: true,
+              description: 'Place photo UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Photo deleted.',
+            },
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Only the uploader or admin can delete.'),
+            '404': errorResponse('Photo not found.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/places/{id}/photos/{photoId}/report': {
+        post: {
+          operationId: 'reportPlacePhoto',
+          summary: 'Report an approved place photo for moderation review',
+          description:
+            'Submits an authenticated report (`inappropriate`, `wrong_place`, `copyright`, `privacy`, `spam`, optional note <= 280 chars) and increments the photo report counter.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'photoId',
+              in: 'path',
+              required: true,
+              description: 'Place photo UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '201': {
+              description: 'Report recorded.',
+            },
+            '400': errorResponse('Invalid reason or note length.'),
+            '401': errorResponse('Authentication required.'),
+            '404': errorResponse('Approved photo not found.'),
+            '409': errorResponse('Caller already reported this photo.'),
+            '429': errorResponse('Report rate limit exceeded.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/admin/place-photos': {
+        get: {
+          operationId: 'listAdminPlacePhotosQueue',
+          summary: 'List pending and reported place photos for moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Lists pending or reported place photos.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description: 'Moderation queue entries.',
+            },
+            '401': errorResponse('Unauthorized moderation token.'),
+            '503': errorResponse('Moderation secret not configured.'),
+          },
+        },
+        patch: {
+          operationId: 'moderateAdminPlacePhoto',
+          summary: 'Approve, reject, or delete a place photo in moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Approves, rejects with reason, or deletes a photo and its storage objects.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description: 'Moderation action applied.',
+            },
+            '400': errorResponse('Invalid photo_id or action.'),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '404': errorResponse('Photo not found.'),
+            '503': errorResponse('Moderation secret or schema unavailable.'),
+          },
+        },
+      },
       '/api/v1/rate/revalidate': {
         post: {
           operationId: 'revalidateRateDataCache',
