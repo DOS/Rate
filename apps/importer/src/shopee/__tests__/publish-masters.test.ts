@@ -1950,3 +1950,153 @@ test('#3558 crawled --only: an apply with an unknown key fails before any write,
   );
   assert.deepEqual(db.writes, []);
 });
+
+/* DOS/Rate#3640: product waves need a category and a picture, at the plan and at the write. */
+const E6_CATEGORIES = [
+  ...Object.entries(CATEGORY_ID_BY_SLUG).map(([slug, id]) => ({ id, slug })),
+  { id: 'cat-monitors', slug: 'monitors' },
+  { id: 'cat-cameras', slug: 'cameras' },
+];
+const monitorMaster = (overrides: Partial<CrawledMasterRow> = {}) =>
+  makeCrawledMaster(
+    {
+      id: 'm-mon',
+      model_key: 'dell:u2724d:unknown',
+      slug: 'dell-u2724d',
+      brand: 'Dell',
+      name: 'Dell UltraSharp U2724D',
+      category_id: 'cat-monitors',
+      thumbnail: 'https://cdn.rate.vn/u2724d.jpg',
+      images: ['https://cdn.rate.vn/u2724d.jpg'],
+      specifications: { category_slug: 'monitors', availability: { status: 'Available' } },
+      ...overrides,
+    },
+    'monitors'
+  );
+const monitorListing = (clusterId = 'm-mon') => ({
+  id: `p-${clusterId}`,
+  cluster_id: clusterId,
+  price_current: 9_000_000,
+  currency: 'VND',
+  availability: 'in_stock',
+  origin: 'crawl',
+});
+
+test('#3640 runCrawledPublish: a Wave E6 product with a category and a picture publishes, guarded on both', async () => {
+  const db = crawledMockDb({
+    masters: [monitorMaster()],
+    products: [monitorListing()],
+    categories: E6_CATEGORIES,
+  });
+  const res = await runCrawledPublish(db.client, { apply: true, expect: 1 });
+  assert.equal(res.published, 1);
+  const filters = db.writes[0]!.filters;
+  assert.ok(filters.some(([c, v]) => c === 'category_id' && v === 'cat-monitors'));
+  assert.ok(
+    filters.some(([c, v]) => c === 'thumbnail' && v === 'https://cdn.rate.vn/u2724d.jpg'),
+    'Wave E6 products guard the thumbnail like E1 and E3'
+  );
+});
+
+test('#3640 runCrawledPublish: a Wave E6 product with no category or no usable picture is blocked', async () => {
+  const cases: Array<[string, Partial<CrawledMasterRow>, RegExp]> = [
+    ['no category_id', { category_id: null }, /missing category_id/],
+    ['blank category_id', { category_id: '  ' }, /missing category_id/],
+    ['a category that does not exist', { category_id: 'cat-gone' }, /unknown category_id/],
+    ['no thumbnail', { thumbnail: null }, /thumbnail/],
+    ['a non-http thumbnail', { thumbnail: 'javascript:alert(1)' }, /thumbnail/],
+    ['no images', { images: [] }, /images/],
+    [
+      'a bad image among the images',
+      { images: ['https://cdn.rate.vn/a.jpg', 'ftp://x/b'] },
+      /images/,
+    ],
+  ];
+  for (const [label, patch, reason] of cases) {
+    const db = crawledMockDb({
+      masters: [monitorMaster(patch as Partial<CrawledMasterRow>)],
+      products: [monitorListing()],
+      categories: E6_CATEGORIES,
+    });
+    // `--only` finds the row whatever its category, so the blocker is reported; a category scan
+    // never sees a master with no category at all.
+    const res = await runCrawledPublish(db.client, {
+      apply: true,
+      expect: 0,
+      only: ['dell:u2724d:unknown'],
+    });
+    assert.equal(res.published, 0, label);
+    assert.deepEqual(db.writes, [], label);
+    assert.equal(res.blocked.length, 1, label);
+    assert.ok(
+      res.blocked[0]!.reasons.some(r => reason.test(r)),
+      `${label}: ${res.blocked[0]!.reasons.join(' | ')}`
+    );
+  }
+});
+
+test('#3640 runCrawledPublish: services, places and organizations still publish without a photo', async () => {
+  const bank = makeCrawledMaster(
+    {
+      id: 'm-bank',
+      model_key: 'acb:savings-12m:unknown',
+      slug: 'acb-savings-12m',
+      brand: 'ACB',
+      category_id: 'cat-bank-savings',
+      entity_type: 'service',
+      thumbnail: null,
+      images: [],
+      specifications: { category_slug: 'bank-savings', availability: { status: 'Available' } },
+    },
+    'bank-savings'
+  );
+  const db = crawledMockDb({
+    masters: [bank],
+    products: [
+      {
+        id: 'p-bank',
+        cluster_id: 'm-bank',
+        price_current: 5.2,
+        currency: 'PCT',
+        availability: 'in_stock',
+        origin: 'crawl',
+      },
+    ],
+    categories: E6_CATEGORIES,
+  });
+  const res = await runCrawledPublish(db.client, { apply: true, expect: 1 });
+  assert.equal(res.published, 1);
+  const filters = db.writes[0]!.filters;
+  assert.ok(filters.some(([c, v]) => c === 'category_id' && v === 'cat-bank-savings'));
+  assert.equal(
+    filters.some(([c]) => c === 'thumbnail'),
+    false,
+    'no photo is required, so none is guarded'
+  );
+});
+
+test('#3640 runCrawledPublish: a picture or category that changed after the plan stops the write', async () => {
+  const thumbnailRace = crawledMockDb(
+    { masters: [monitorMaster()], products: [monitorListing()], categories: E6_CATEGORIES },
+    ({ masters }) => {
+      masters.find(m => m.id === 'm-mon')!.thumbnail = 'https://cdn.rate.vn/other.jpg';
+    }
+  );
+  await assert.rejects(
+    runCrawledPublish(thumbnailRace.client, { apply: true, expect: 1 }),
+    /Publishing dell:u2724d:unknown touched 0 rows, not 1/
+  );
+  assert.equal(thumbnailRace.masters[0]!.status, 'draft');
+
+  const categoryRace = crawledMockDb(
+    { masters: [monitorMaster()], products: [monitorListing()], categories: E6_CATEGORIES },
+    ({ masters }) => {
+      masters.find(m => m.id === 'm-mon')!.category_id = null;
+    }
+  );
+  await assert.rejects(
+    runCrawledPublish(categoryRace.client, { apply: true, expect: 1 }),
+    /Publishing dell:u2724d:unknown touched 0 rows, not 1/
+  );
+  assert.equal(categoryRace.masters[0]!.status, 'draft');
+});
