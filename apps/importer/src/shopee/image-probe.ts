@@ -294,9 +294,46 @@ export async function probeImageUrlDetailed(
       return { verdict: 'dead', reason: `http ${res.status} content-type ${type}` };
     }
     return { verdict: 'unknown', reason: `http ${res.status}` };
-  } catch {
-    return { verdict: 'unknown', reason: 'request failed' };
+  } catch (error) {
+    return { verdict: 'unknown', reason: failureReason(error) };
   }
+}
+
+/** A system error code such as ECONNRESET or CERT_HAS_EXPIRED; anything else is not echoed. */
+const ERROR_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{1,39}$/;
+
+function errorField(error: unknown, field: 'name' | 'code'): string | undefined {
+  try {
+    const value = (error as Record<string, unknown> | null)?.[field];
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Why a probe request threw: `timeout` when the `AbortSignal.timeout` fired (a likely geofence),
+ * else `request failed (<code>)` with the error's own or its cause's code, never the URL or the
+ * message. The verdict stays `unknown`; only the text is more specific (DOS/Rate#3599).
+ */
+export function failureReason(error: unknown): string {
+  let cause: unknown;
+  try {
+    cause = (error as { cause?: unknown } | null)?.cause;
+  } catch {
+    cause = undefined;
+  }
+  for (const e of [error, cause]) {
+    const name = errorField(e, 'name');
+    if (name === 'TimeoutError' || name === 'AbortError' || errorField(e, 'code') === 'ABORT_ERR') {
+      return 'timeout';
+    }
+  }
+  for (const e of [error, cause]) {
+    const code = errorField(e, 'code');
+    if (code !== undefined && ERROR_CODE_RE.test(code)) return `request failed (${code})`;
+  }
+  return 'request failed';
 }
 
 export async function probeImageUrl(

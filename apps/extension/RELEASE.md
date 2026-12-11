@@ -21,7 +21,7 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 1. Ship with #1465 (PR #1476) and #1466 merged: both are user-visible fixes the changelog below assumes.
 2. Set the version. If `2.0.0` was ever uploaded to the store, raise it, for example to `2.1.0`, in `manifest.json` and `package.json`; the API header follows the manifest.
-3. Build from a clean checkout of the release commit with `pnpm install --frozen-lockfile` then `pnpm --filter @repo/extension build`. Zip the **contents** of `apps/extension/dist/`, with `manifest.json` at the top of the zip.
+3. Build and package from a clean checkout of the release commit with `pnpm install --frozen-lockfile` then `pnpm --filter @repo/extension run package:zip`. This validates `apps/extension/dist/` (MV3 manifest, real PNG icons, locales, zero forbidden dev files) and writes `apps/extension/release/rate-extension-v<version>.zip` with `manifest.json` at the top of the zip.
 4. Test the unpacked build in Chrome (`chrome://extensions`, Developer mode, Load unpacked `dist/`):
    - **Product pages:** on one product page each of Shopee, Tiki and CellphoneS, the pill appears and the side panel opens.
    - **Language:** set Chrome to English, then Czech. The panel and the verdict follow the browser language, and en/cs never show the Vietnamese review summary (#1385).
@@ -32,13 +32,19 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 5. Update the store listing:
    - Description and screenshots match the panel as it is now (the price list and the states from #1319).
    - The changelog below.
-   - Privacy fields and the permission justifications are copied from `CHROMEWEBSTORE.md` sections 2 and 3, with https://rate.vn/privacy-policy as the privacy policy.
+   - Privacy fields and the permission justifications are copied from `CHROMEWEBSTORE.md` sections 2 and 3, with https://rate.vn/privacy as the privacy policy.
    - Optional: add the en listing text, since the extension now ships en and cs.
 6. Upload and submit for review. Watch for reviewer questions about the host permissions; section 2 of `CHROMEWEBSTORE.md` has the answers.
 
 ## 3. Store listing changelog
 
 ### Tiếng Việt
+
+**Có gì mới (bản 2.0.1, 11/12/2026)**
+
+- Thêm nút "Gửi link đánh giá cộng đồng" ngay trong thanh bên: bạn có thể dán đường dẫn công khai từ video đánh giá, Tinh Tế, Voz, Reddit hoặc bài viết công khai để AI chấm điểm và tổng hợp vào điểm sản phẩm trên Rate.vn (chỉ gửi khi bạn chủ động bấm gửi, không xin thêm quyền trình duyệt nào).
+- Bổ sung báo cáo tin đăng giá ảo (nhắn hỏi thì báo hết hàng hoặc báo giá cao hơn) giúp cộng đồng nhận diện gian hàng đăng giá mồi SEO.
+- Cập nhật đường dẫn Chính sách quyền riêng tư gọn gàng sang `https://rate.vn/privacy` và chuẩn hóa quy trình đóng gói bản phát hành Chrome Web Store.
 
 **Có gì mới (từ bản 2.0.0, 14/10/2026)**
 
@@ -50,6 +56,12 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 - Lựa chọn "Đóng góp phát hiện sản phẩm mới" ghi rõ những gì được gửi đi và vẫn tắt mặc định. Lần cài đầu tiên, tiện ích hỏi bạn một lần. Khi bật, tiện ích gửi một quan sát gọn (giá, tồn kho, SKU) thay cho số sao và lượt đánh giá; tắt là xóa mọi thứ đã gửi. TikTok chỉ còn chạy trên trang sản phẩm.
 
 ### English
+
+**What's new (version 2.0.1, 2026-12-11)**
+
+- Added "Submit community review link" directly in the Side Panel so signed-in users can share public review links (YouTube, Reddit, forums, public posts) for AI scoring and blending into Rate.vn product ratings (strictly user-initiated, zero new browser permissions).
+- Added community bait-price reporting for suspicious listings that claim out-of-stock or quote a higher price when contacted.
+- Updated the canonical Privacy Policy URL to `https://rate.vn/privacy` and added deterministic Chrome Web Store ZIP packaging.
 
 **What's new (since 2.0.0, 2026-10-14)**
 

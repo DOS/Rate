@@ -27,6 +27,11 @@ import {
   macbookProLine,
   namesTitaniumCaseBesideGps,
   namesTitaniumCase,
+  LAPTOP_RAM_SIZES,
+  macbookBaseRams,
+  withLaptopRamSuffix,
+  namesLaptopSkuCode,
+  readLaptopRam,
   readSamsungWatchVariant,
 } from './variant-attributes.js';
 
@@ -3359,6 +3364,15 @@ const WAVE_E3_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // DOS/Rate#3493: Naruko skincare (Tiki) fell through to the 'Khác' fallback (Sakura: see
   // WAVE_E3_SAKURA_FALLBACK_RE).
   [/\bnaruko\b/i, 'Naruko'],
+  // DOS/Rate#3607: brands that sit mid-title ("Viên uống Costar Omega 3") fell to 'Khác', so the
+  // rekey audit proposed `khac:` for their masters. Acnes and Rejoice are common words in other
+  // brands' titles ("giảm acnes"), so they stay out of this title-first list, like Sakura.
+  [/\bfitobimbi\b/i, 'Fitobimbi'],
+  [/\bostro\s*vit\b/i, 'OstroVit'],
+  [/\bcostar\b/i, 'Costar'],
+  [/\bgo\s*healthy\b/i, 'GO Healthy'],
+  // "NOW" alone is an English word: only the supplements line "NOW Foods".
+  [/\bnow\s*foods\b/i, 'NOW Foods'],
 ];
 
 /**
@@ -8847,7 +8861,9 @@ export class ProductNormalizer {
       // Not "Vivobook" / "Vivo Book" (Asus) (DOS/Rate#761); Garmin's Vivo lines are matched above.
       else if (/\bvivo(?!\s*book)/i.test(identityTitle)) brand = 'Vivo';
       else if (/realme/i.test(identityTitle)) brand = 'Realme';
-      else if (/google|pixel/i.test(identityTitle)) brand = 'Google';
+      // Not "Google TV" / "Google Ti vi": the TV OS is no brand (DOS/Rate#3607, Coocaa 55V75).
+      else if (/google[\s-]*pixel|(?<![\p{L}\d])pixel(?![\p{L}\d])/iu.test(identityTitle))
+        brand = 'Google';
       else if (/\basus\b|\brog\b|zenbook|vivo\s*book|tuf\s*gaming/i.test(identityTitle))
         brand = 'Asus';
       else if (/\bdell\b|inspiron|\bxps\b|alienware|latitude/i.test(identityTitle)) brand = 'Dell';
@@ -10186,7 +10202,14 @@ export class ProductNormalizer {
           (categorySlug === 'laptops' &&
             first.value <= 128 &&
             second.value >= 1024 &&
-            first.value < second.value))
+            first.value < second.value) ||
+          // A MacBook sells no storage that small below a RAM size: "48GB 512GB" is 48GB RAM
+          // and 512GB storage, as "48GB/512GB" is (DOS/Rate#3627).
+          (categorySlug === 'laptops' &&
+            /macbook/i.test(model) &&
+            LAPTOP_RAM_SIZES.includes(first.value) &&
+            first.value < second.value &&
+            second.value >= 256))
       ) {
         first.claimed = true;
       } else if (first.value >= 64 && second.value <= 32 && /^\s*\/\s*$/.test(between)) {
@@ -10391,13 +10414,41 @@ export class ProductNormalizer {
       }
     }
 
+    // A laptop keys apart by the RAM its title states: another RAM is another SKU at 1.3 to 1.6
+    // times the price (DOS/Rate#3608). A title that states none keeps the base key, and a MacBook
+    // Pro with a Pro or Max chip keeps its own rule (a RAM that departs from the line's base).
+    // A base-chip MacBook keys by RAM only when it departs from the line's base (Air M4 16GB is
+    // the Air M4), the way a Pro or Max chip does.
+    const statedLaptopRam =
+      categorySlug === 'laptops' && !hasExplicitServiceKey && !isMacbookProWithProChip(model)
+        ? readLaptopRam(
+            // "8GB + 512GB" is one pair; the gift cut would stop at the spaced plus.
+            ownProductPart(title.replace(/(\d{1,3}\s?gb)\s?\+\s?(\d{1,4}\s?(?:gb|tb))/giu, '$1/$2'))
+          )
+        : null;
+    const laptopRam =
+      statedLaptopRam !== null &&
+      (macbookBaseRams(model).includes(statedLaptopRam) ||
+        namesLaptopSkuCode(model) ||
+        // The RAM the seeded line ships with is its base: the key already means it.
+        statedLaptopRam === benchmark?.ram_gb ||
+        (storageGb !== null && statedLaptopRam === benchmark?.ram_by_storage_gb?.[storageGb]))
+        ? null
+        : statedLaptopRam;
+    // The RAM suffix is added after the cut, so a long model never loses it and re-merges RAMs.
+    // RAM alone is no model: a title with no model stays unkeyable.
+    if (laptopRam !== null && slugify(model)) {
+      model = withLaptopRamSuffix(model, laptopRam);
+    }
     const keyable = hasExplicitServiceKey
       ? true
       : Boolean(slugify(brand) && slugify(model)) && !isAccessory;
     const itemKey = hasExplicitServiceKey
       ? explicitKeyParts.itemKey
       : keyable
-        ? baseKey
+        ? laptopRam !== null
+          ? `${slugify(brand)}:${slugify(model)}`
+          : baseKey
         : `${slugify(brand) || 'khac'}:${UNKEYED_MODEL_SEGMENT}`;
     const variantKey = hasExplicitServiceKey
       ? explicitKeyParts.variantKey

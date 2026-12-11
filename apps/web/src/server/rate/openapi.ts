@@ -4938,6 +4938,204 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/places/{id}/claim': {
+        get: {
+          operationId: 'getPlaceClaimStatus',
+          summary: 'Get verified owner status and caller claim for a place',
+          description:
+            'Returns whether the place has a verified owner, whether the authenticated caller is the verified owner, normalized website host (if any), and the caller own latest claim record (never exposing verification_token_hash).',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Place ownership verification status and optional caller claim.',
+            },
+            '400': errorResponse('Invalid place UUID.'),
+            '401': errorResponse(
+              'Invalid, malformed, or expired authentication credentials.'
+            ),
+            '403': errorResponse('Cross-site cookie authentication rejected.'),
+            '404': errorResponse('Place not found.'),
+            '409': errorResponse('Place is not linked to a canonical item.'),
+          },
+        },
+        post: {
+          operationId: 'createPlaceClaim',
+          summary: 'Submit an owner verification claim for a place',
+          description:
+            'Creates a pending ownership claim in `rate.business_claims` using `domain_email`, `dns_txt`, or `manual_docs`. When `verification_method` is `domain_email`, the business email domain must match the place website host (stripping leading `www.`). For `dns_txt`, returns a one-time `dns_txt_record` value (`rate-verify=<token>`) while persisting only its SHA-256 hash.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['verification_method', 'business_email'],
+                  properties: {
+                    verification_method: {
+                      type: 'string',
+                      enum: ['domain_email', 'dns_txt', 'manual_docs'],
+                    },
+                    business_email: {
+                      type: 'string',
+                      format: 'email',
+                    },
+                    evidence_note: {
+                      type: 'string',
+                      maxLength: 500,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description:
+                'Pending ownership claim created (with one-time `dns_txt_record` for `dns_txt`).',
+            },
+            '400': errorResponse(
+              'Invalid payload, invalid email, missing place website, or email domain mismatch.'
+            ),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Origin not allowed or cross-site request.'),
+            '404': errorResponse('Place not found.'),
+            '409': errorResponse(
+              'Place already has a verified owner or caller already has a pending claim.'
+            ),
+            '413': errorResponse('Request body too large.'),
+            '429': errorResponse('Claim submission rate limit exceeded.'),
+            '503': errorResponse('Business claims schema unavailable.'),
+          },
+        },
+        patch: {
+          operationId: 'verifyPlaceClaimDnsTxt',
+          summary: 'Verify caller pending DNS TXT ownership claim',
+          description:
+            'Checks live DNS TXT records on the place website host (and `_rate-verify.<host>`) for a `rate-verify=<token>` value whose SHA-256 hash matches the caller pending `dns_txt` claim. Promotes the claim to `verified` atomically when matched.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'DNS TXT record verified and claim promoted to verified.',
+            },
+            '400': errorResponse('Invalid place UUID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Origin not allowed or cross-site request.'),
+            '404': errorResponse(
+              'Place not found or no pending DNS TXT claim found for caller.'
+            ),
+            '409': errorResponse(
+              'DNS TXT record not found yet, place already verified, or concurrent state conflict.'
+            ),
+            '429': errorResponse('DNS verification rate limit exceeded.'),
+            '503': errorResponse('Business claims schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/admin/place-claims': {
+        get: {
+          operationId: 'listAdminPlaceClaims',
+          summary: 'List place ownership claims for admin review',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Lists business claims with optional status filter, omitting `verification_token_hash`.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'status',
+              in: 'query',
+              required: false,
+              description: 'Filter claims by status.',
+              schema: {
+                type: 'string',
+                enum: ['pending', 'verified', 'rejected', 'revoked'],
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description: 'Maximum rows to return (1-100, default 50).',
+              schema: { type: 'integer', minimum: 1, maximum: 100 },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'List of place ownership claims.',
+            },
+            '400': errorResponse('Invalid status filter.'),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '503': errorResponse('Moderation secret not configured.'),
+          },
+        },
+        patch: {
+          operationId: 'reviewAdminPlaceClaim',
+          summary: 'Verify, reject, or revoke a place ownership claim',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Transitions a claim to `verified`, `rejected`, or `revoked` and returns 409 if another verified owner already exists for the item.',
+          tags: ['Platform Telemetry'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['claim_id', 'status'],
+                  properties: {
+                    claim_id: { type: 'string', format: 'uuid' },
+                    status: {
+                      type: 'string',
+                      enum: ['verified', 'rejected', 'revoked'],
+                    },
+                    reviewed_by: { type: 'string', maxLength: 120 },
+                    note: { type: 'string', maxLength: 500 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Updated place ownership claim.',
+            },
+            '400': errorResponse('Invalid claim_id or status.'),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '404': errorResponse('Claim not found.'),
+            '409': errorResponse(
+              'Another verified owner claim already exists for this place.'
+            ),
+            '503': errorResponse('Moderation secret or schema unavailable.'),
+          },
+        },
+      },
       '/api/v1/rate/admin/place-photos': {
         get: {
           operationId: 'listAdminPlacePhotosQueue',

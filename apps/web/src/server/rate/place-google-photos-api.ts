@@ -10,28 +10,28 @@ import './server-only';
 import { NextResponse } from 'next/server';
 import { createLogger } from '@/lib/logger';
 import {
-  countOwnPlacePhotos,
+  countStoredPlacePhotos,
   googleMapsPlaceUrl,
-  planGoogleBridge,
+  planGoogleBridgeForCounts,
 } from '@/lib/place-photo-bridge';
-import { getRateClient } from '@/lib/rate-api';
+import { getPlacePhotosSummary, getRateClient } from '@/lib/rate-api';
 import {
   BoundedSlidingWindowRateLimiter,
   extractClientRateLimitKey,
   rateLimitExceededResponse,
 } from './api-handler';
 import {
+  GALLERY_PHOTO_COUNT,
   googlePlacesPhotos,
   type GooglePlacePhotoSet,
 } from './google-places-photos';
+
+export { GALLERY_PHOTO_COUNT };
 import { getPlaceGooglePlaceId } from './place-google-id';
 
 const log = createLogger('place-google-photos-api');
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Photos the gallery adds to the cover. */
-export const GALLERY_PHOTO_COUNT = 4;
 
 const NO_STORE_HEADERS: Record<string, string> = {
   'Cache-Control': 'private, no-store, max-age=0',
@@ -46,7 +46,9 @@ export const googleGalleryRateLimiter = new BoundedSlidingWindowRateLimiter({
 
 export interface GalleryPlace {
   readonly googlePlaceId: string | null;
-  readonly ownPhotoCount: number;
+  /** Stored pictures minus a logo stand-in, and approved uploads: the same two counts the page uses. */
+  readonly storedPhotoCount: number;
+  readonly approvedPhotoCount: number;
 }
 
 export interface GalleryDeps {
@@ -75,11 +77,15 @@ export async function loadGalleryPlace(
     return null;
   }
   const row = data as { images?: unknown; metadata?: unknown };
+  // Approved reviewer and owner uploads count as the place's own photos (DOS/Rate#3576); the read
+  // answers 0 while that table is not deployed.
+  const uploads = await getPlacePhotosSummary(masterId).catch(() => null);
   return {
-    ownPhotoCount: countOwnPlacePhotos({
+    storedPhotoCount: countStoredPlacePhotos({
       images: Array.isArray(row.images) ? row.images : [],
       metadata: row.metadata,
     }),
+    approvedPhotoCount: uploads?.ownPhotoCount ?? 0,
     googlePlaceId: await getPlaceGooglePlaceId(masterId),
   };
 }
@@ -87,7 +93,11 @@ export async function loadGalleryPlace(
 const defaultDeps: GalleryDeps = {
   loadPlace: loadGalleryPlace,
   fetchPhotos: (id, options) =>
-    googlePlacesPhotos.fetchPlacePhotos(id, { ...options, timeoutMs: 4_000 }),
+    googlePlacesPhotos.fetchPlacePhotos(id, {
+      ...options,
+      timeoutMs: 4_000,
+      budget: 'gallery',
+    }),
   allow: (key) => googleGalleryRateLimiter.allow(key),
 };
 
@@ -96,7 +106,7 @@ function json(body: unknown, status = 200): NextResponse {
 }
 
 /**
- * `GET .../places/<masterId>/google-photos?skip=0|1`: `skip=1` when the cover on the page is already
+ * `GET .../places/<id>/google-photos?skip=0|1`: `skip=1` when the cover on the page is already
  * a Google photo. Always 200 with `photos: []` when there is nothing to show (no key, cap used up,
  * breaker open, own photos enough): the gallery then simply stays empty.
  */
@@ -123,9 +133,11 @@ export async function handleGooglePhotosRequest(
   }
   if (!place) return json({ error: 'Not found' }, 404);
 
-  const plan = planGoogleBridge({
+  // The page's rule, not a copy of it: a gallery the page would not offer is not served here either.
+  const plan = planGoogleBridgeForCounts({
     googlePlaceId: place.googlePlaceId,
-    ownPhotoCount: place.ownPhotoCount,
+    storedPhotoCount: place.storedPhotoCount,
+    approvedPhotoCount: place.approvedPhotoCount,
   });
   if (!plan.gallery || !place.googlePlaceId) {
     return json({ photos: [], mapsUri: null });

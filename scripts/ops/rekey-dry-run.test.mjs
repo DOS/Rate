@@ -24,7 +24,11 @@ import {
   parsePageSize,
   parseRowCount,
   pgEnvFromUrl,
+  heldReason,
+  isCodeToken,
+  isWholeNameKey,
   planRekeys,
+  slugOf,
   runSession,
   sanitizeText,
   splitKey,
@@ -235,7 +239,12 @@ test('one psql session, read-only options, no URL on the command line', async ()
   assert.equal(calls[0].opts.env.PGPASSWORD, 'secret');
   assert.equal(calls[0].script, `${SESSION_SQL}\n`);
   assert.deepEqual(collector.data.listings, [
-    { id: 'p1', master_id: 'm1', key: 'samsung:galaxy-s25:unknown' },
+    {
+      id: 'p1',
+      master_id: 'm1',
+      key: 'samsung:galaxy-s25:unknown',
+      title: 'T1',
+    },
   ]);
   assert.deepEqual(collector.data.priceRows, [{ product_id: 'p1', rows: 4 }]);
 });
@@ -1045,8 +1054,10 @@ test('planRekeys and formatPlan handle hostile rows, prototype keys, and control
     changes: [],
     unclear: [],
     splits: [],
+    held: [],
     unchanged: 0,
     noListings: 0,
+    notProducts: 0,
   });
 
   const hostileRow = {
@@ -1080,7 +1091,7 @@ test('planRekeys and formatPlan handle hostile rows, prototype keys, and control
   assert.equal(Object.getPrototypeOf(plan.unclear[0].votes), null);
   assert.equal(plan.unclear[0].votes['__proto__:a'], 1);
   assert.equal(plan.unclear[0].votes['constructor:b'], 1);
-  assert.equal(({}).polluted, undefined);
+  assert.equal({}.polluted, undefined);
 
   const lines = formatPlan(plan);
   assert.ok(lines.every((l) => !/[\u0000-\u001F\u007F-\u009F]/.test(l)));
@@ -1098,7 +1109,7 @@ test('createCollector and runSession guard against malformed JSON, prototype key
   collector.line(
     'guard\t{"read_only":"on","superuser":false,"writable":[],"__proto__":{"polluted":true}}\r'
   );
-  assert.equal(({}).polluted, undefined);
+  assert.equal({}.polluted, undefined);
   assert.throws(
     () => collector.line('master\t{not-json-secret}'),
     (err) =>
@@ -1113,19 +1124,31 @@ test('createCollector and runSession guard against malformed JSON, prototype key
   assert.deepEqual(collector.data.priceRows, [{ product_id: 'p1', rows: 0 }]);
 
   await assert.rejects(
-    runSession({ PGHOST: 'db\u0000bad' }, () => {}, () => {}),
+    runSession(
+      { PGHOST: 'db\u0000bad' },
+      () => {},
+      () => {}
+    ),
     /invalid environment variable/
   );
   await assert.rejects(
-    runSession({}, () => {}, () => {
-      throw new Error('spawn\u001b[31m failed');
-    }),
+    runSession(
+      {},
+      () => {},
+      () => {
+        throw new Error('spawn\u001b[31m failed');
+      }
+    ),
     (err) =>
       err.message.includes('psql could not start: spawn[31m failed') &&
       !err.message.includes('\u001b')
   );
   await assert.rejects(
-    runSession({}, () => {}, () => null),
+    runSession(
+      {},
+      () => {},
+      () => null
+    ),
     /invalid child process/
   );
 });
@@ -1140,10 +1163,7 @@ test('PostgREST guards reject encoded RPC paths, URL credentials, bad pageSize, 
     () => getFetch('https://db.example/rest/v1/%72pc/my_fn'),
     /RPC/
   );
-  assert.throws(
-    () => getFetch('https://db.example/rest/v1/rpc'),
-    /RPC/
-  );
+  assert.throws(() => getFetch('https://db.example/rest/v1/rpc'), /RPC/);
   assert.throws(
     () => getFetch('https://db.example/rest/v1/products\u0000'),
     /invalid URL/
@@ -1174,11 +1194,298 @@ test('PostgREST guards reject encoded RPC paths, URL credentials, bad pageSize, 
     /valid table identifier/
   );
   await assert.rejects(
-    readViaPostgrest(rest, () => null, { fetchImpl: async () => new Response('[]'), pageSize: -0 }),
+    readViaPostgrest(rest, () => null, {
+      fetchImpl: async () => new Response('[]'),
+      pageSize: -0,
+    }),
     RangeError
   );
   await assert.rejects(
-    readViaPostgrest(rest, () => null, { fetchImpl: async () => new Response('[]'), pageSize: Infinity }),
+    readViaPostgrest(rest, () => null, {
+      fetchImpl: async () => new Response('[]'),
+      pageSize: Infinity,
+    }),
     RangeError
+  );
+});
+
+// DOS/Rate#3607: the 31-row sample of the #3519 review, 0 of 31 right.
+const ENGINE_NEW = {
+  // service masters: re-keyed by the product normalizer, provider brand lost
+  'vietinbank:vnd-savings:8-thang': 'khac:vietinbank-vnd-savings:8-thang',
+  'viettel:internet-fiber:12-thang': 'khac:viettel-internet-fiber:12-thang',
+};
+
+test('a service master is skipped, not re-keyed by the product normalizer', () => {
+  const masters = Object.keys(ENGINE_NEW).map((model_key, i) => ({
+    id: `s${i}`,
+    model_key,
+    status: 'published',
+    entity_type: 'service',
+  }));
+  const listings = masters.map((m) => ({
+    id: `l-${m.id}`,
+    master_id: m.id,
+    key: ENGINE_NEW[m.model_key],
+    title: 'VietinBank Tiết kiệm VND 8 tháng',
+  }));
+  const plan = planRekeys({ masters, listings, priceRows: [] });
+  assert.deepEqual(plan.changes, []);
+  assert.equal(plan.notProducts, 2);
+  assert.match(formatPlan(plan)[0], /non-products skipped 2/);
+});
+
+// [old key, key the audit proposed, listing titles]: every one is held back.
+const HELD_SAMPLE = [
+  [
+    'fitobimbi:siro-an-ngon-appetito-ho-tro-tang-cuong-tieu-hoa:unknown',
+    'khac:siro-an-ngon-appetito:unknown',
+    [
+      '[MUA 1 TẶNG DẦU GỘI] Siro Ăn Ngon APPETITO FITOBIMBI Hỗ Trợ Tăng Cường Tiêu Hoá',
+    ],
+    'brand-loss',
+  ],
+  [
+    'go-healthy:vien-uong-danh-cho-tuoi-teen-nhap-khau-chinh-hang-60-vien:unknown',
+    'khac:vien-uong-danh-cho-tuoi-teen-nhap-khau-chinh-hang-60-vien:unknown',
+    ['Viên uống dành cho tuổi teen GO MULTI TEEN EVERYDAY (60 viên)'],
+    'brand-loss',
+  ],
+  [
+    'costar:vien-uong-omega-3-ho-tro-giam-mo-mau-tot-365-vien:unknown',
+    'khac:vien-uong-costar-omega-3-ho-tro-giam-mo-mau-365-vien:unknown',
+    ['Viên uống Costar Omega 3 hỗ trợ giảm mỡ máu (Hộp 365 viên)'],
+    'brand-loss',
+  ],
+  [
+    'ostrovit:vien-uong-adek-bo-sung-vitamin-a-d3-e-k2-200-vien:unknown',
+    'khac:vien-uong-ostrovit-adek-bo-sung-vitamin-a-d3-e-200-vien:unknown',
+    ['Viên Uống OstroVit ADEK Bổ Sung Vitamin A D3 E K2 MK7 Hộp 200 Viên'],
+    'brand-loss',
+  ],
+  [
+    'acnes:sua-rua-mat-ngan-ngua-mun-dang-gel-gentle-wash-100g:unknown',
+    'khac:sua-rua-mat-ngan-ngua-mun-dang-gel-acnes-gentle-100g:unknown',
+    ['Sữa rửa mặt ngăn ngừa mụn dạng gel Acnes Gentle Wash 100g'],
+    'brand-loss',
+  ],
+  [
+    'rejoice:dau-goi-chai-630ml-hoa-hong-jeju:unknown',
+    'khac:dau-goi-rejoice-chai:unknown',
+    ['Dầu Gội REJOICE chai 630ml Hoa Hồng Jeju'],
+    'brand-loss',
+  ],
+  [
+    'acnes:giay-tham-dau-kiem-soat-nhon-ngua-mun-oil-remover:unknown',
+    'khac:giay-tham-dau-kiem:unknown',
+    ['Giấy thấm dầu kiểm soát nhờn, ngừa mụn Acnes Oil Remover Paper 100 tờ'],
+    'brand-loss',
+  ],
+  [
+    'colosbaby:sua-lactoferrin-2-plus-800g:unknown',
+    'khac:sua-colosbaby-lactoferrin-2-plus:unknown',
+    ['Sữa ColosBaby Lactoferrin 2+ (cho bé trên 2 tuổi) 800g'],
+    'brand-loss',
+  ],
+  // another brand read from a word of the title ("Google" TV OS)
+  [
+    'coocaa:55v75:unknown',
+    'google:ti-vi-qd-miniled-4k:unknown',
+    ['Google Ti vi QD-MiniLED 4K Coocaa 55 Inch 55V75'],
+    'brand-loss',
+  ],
+  // descriptor and BTU words in place of the model code
+  [
+    'coex:ca-09in35:unknown',
+    'coex:1-chieu-inverter-9000btu1hp:unknown',
+    ['Điều hòa Coex 1 chiều inverter 9000BTU CA-09IN35'],
+    'model-code',
+  ],
+  [
+    'panasonic:cs-pu9ckh-8d:unknown',
+    'panasonic:1-chieu-inverter-9040btu:unknown',
+    ['Điều hòa Panasonic 1 chiều Inverter 9040BTU CS-PU9CKH-8D'],
+    'model-code',
+  ],
+  [
+    'sharp:dw-d20a-w:unknown',
+    'sharp:may-hut-am-sharp:unknown',
+    ['Máy hút ẩm Sharp DW-D20A-W'],
+    'model-code',
+  ],
+  [
+    'lg:fx1410n5g:unknown',
+    'lg:ai-dd-inverter-10:unknown',
+    ['Máy giặt LG AI DD Inverter 10 kg FX1410N5G'],
+    'model-code',
+  ],
+  // descriptor words put before the model code
+  [
+    'toshiba:tw-t21bu140uwv:unknown',
+    'toshiba:inverter-13-kg-tw-t21bu140uwvmg:unknown',
+    ['Toshiba Inverter 13 Kg TW-T21BU140UWV(MG)'],
+    'model-code',
+  ],
+  [
+    'nagakawa:nis-c09r2t62:unknown',
+    'nagakawa:inverter-1-hp-nis-c09r2t62:unknown',
+    ['Nagakawa Inverter 1 HP NIS-C09R2T62'],
+    'model-code',
+  ],
+  [
+    'toshiba:gr-rf606wi-pmv60-ag:unknown',
+    'toshiba:inverter-471-lit-gr-rf606wi-pmv60-ag:unknown',
+    ['Toshiba Inverter 471 lít GR-RF606WI-PMV(60)-AG'],
+    'model-code',
+  ],
+];
+
+test('the sampled proposals that lose a brand or bury a model code are held back', () => {
+  for (const [oldKey, newKey, titles, reason] of HELD_SAMPLE) {
+    assert.equal(heldReason(oldKey, newKey, titles), reason, oldKey);
+  }
+  const masters = HELD_SAMPLE.map(([model_key], i) => ({
+    id: `m${i}`,
+    model_key,
+    status: 'published',
+    entity_type: 'product',
+  }));
+  const listings = HELD_SAMPLE.map(([, key, titles], i) => ({
+    id: `l${i}`,
+    master_id: `m${i}`,
+    key,
+    title: titles[0],
+  }));
+  const plan = planRekeys({ masters, listings, priceRows: [] });
+  assert.deepEqual(plan.changes, []);
+  assert.equal(plan.held.length, HELD_SAMPLE.length);
+  assert.ok(
+    formatPlan(plan).some((l) => /^acnes:giay-tham.*\[brand-loss/.test(l))
+  );
+});
+
+test('a proposal that keeps the brand and the code, or fixes a code, still goes through', () => {
+  // the code is kept and a gift word is dropped
+  assert.equal(
+    heldReason(
+      'asus:vivobook-14-tang-chuot:512gb',
+      'asus:vivobook-14:512gb',
+      []
+    ),
+    null
+  );
+  // the model changes to another code: not a lost code
+  assert.equal(
+    heldReason('samsung:galaxy-a56:256gb', 'samsung:galaxy-a57:256gb', []),
+    null
+  );
+  // a watch respelling is not a lost code
+  assert.equal(
+    heldReason('apple:watch-se3:unknown', 'apple:watch-se-3:unknown', []),
+    null
+  );
+  // an unknown brand becomes a real one
+  assert.equal(
+    heldReason('khac:iphone-15:128gb', 'apple:iphone-15:128gb', ['iPhone 15']),
+    null
+  );
+  // the stored brand is named by no title: the swap is not held here
+  assert.equal(
+    heldReason('samsung:tv-55:unknown', 'sony:tv-55:unknown', ['Sony TV 55']),
+    null
+  );
+});
+
+test('a brand swap is held when the titles name the stored brand', () => {
+  assert.equal(
+    heldReason('coocaa:55v75:unknown', 'google:ti-vi:unknown', [
+      'Google Ti vi Coocaa 55V75',
+    ]),
+    'brand-loss'
+  );
+});
+
+test('slugOf and isWholeNameKey', () => {
+  assert.equal(
+    slugOf('Sữa rửa mặt Đẹp, Acnes 100g'),
+    'sua-rua-mat-dep-acnes-100g'
+  );
+  assert.equal(
+    isWholeNameKey(
+      'costar:vien-uong-omega-3-ho-tro-giam-mo-mau-tot-365-vien:unknown'
+    ),
+    true
+  );
+  assert.equal(isWholeNameKey('toshiba:tw-t21bu140uwv:unknown'), false);
+});
+
+test('a proposal that corrects a brand the normalizer misread is not held', () => {
+  assert.equal(
+    heldReason('google:ti-vi-qd-miniled-4k:unknown', 'coocaa:55v75:unknown', [
+      'Google Ti vi Coocaa 55V75',
+    ]),
+    null
+  );
+  assert.equal(
+    heldReason('hp:1-0-inverter-kfr-26gw:unknown', 'xiaomi:kfr-26gw:unknown', [
+      'Máy lạnh Mijia 1.0 HP KFR-26GW',
+    ]),
+    null
+  );
+});
+
+test('a whole-name key is flagged on a proposed rename too (Costar)', () => {
+  const plan = planRekeys({
+    masters: [
+      {
+        id: 'c1',
+        model_key:
+          'costar:vien-uong-omega-3-ho-tro-giam-mo-mau-tot-365-vien:unknown',
+        status: 'published',
+        entity_type: 'product',
+      },
+    ],
+    listings: [
+      {
+        id: 'l1',
+        master_id: 'c1',
+        key: 'costar:omega-3-365-vien:unknown',
+        title: 'Viên uống Costar Omega 3 (Hộp 365 viên)',
+      },
+    ],
+    priceRows: [],
+  });
+  assert.equal(plan.changes.length, 1);
+  assert.equal(plan.changes[0].wholeName, true);
+  assert.ok(formatPlan(plan).some((l) => /whole-name key/.test(l)));
+});
+
+test('a code that starts with digits and ends in a unit letter is still a code (55v75, 43v6b)', () => {
+  for (const code of ['55v75', '43v6b', 't21bu140uwv']) {
+    assert.equal(isCodeToken(code), true, code);
+  }
+  for (const size of [
+    '9000btu1hp',
+    '13kg',
+    '46mm',
+    '5w',
+    '220v',
+    '2l',
+    '100ml',
+    '5000mah',
+  ]) {
+    assert.equal(isCodeToken(size), false, size);
+  }
+  assert.equal(
+    heldReason('coocaa:55v75:unknown', 'coocaa:tivi-55-inch:unknown', [
+      'Tivi Coocaa 55 inch 55V75',
+    ]),
+    'model-code'
+  );
+  assert.equal(
+    heldReason('coocaa:43v6b:unknown', 'coocaa:tivi-43-inch:unknown', [
+      'Tivi Coocaa 43 inch 43V6B',
+    ]),
+    'model-code'
   );
 });

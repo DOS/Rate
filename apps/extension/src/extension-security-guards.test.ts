@@ -659,7 +659,7 @@ async function testOnboardingGuards(): Promise<void> {
     sanitizeOnboardingHref('javascript:alert(1)', 'javascript:evil(2)'),
     DEFAULT_ONBOARDING_PRIVACY_URL
   );
-  const validHttps = sanitizeOnboardingHref('https://rate.vn/privacy-policy');
+  const validHttps = sanitizeOnboardingHref('https://rate.vn/privacy');
   assert.equal(new URL(validHttps).protocol, 'https:');
   assert.equal(new URL(validHttps).hostname, 'rate.vn');
   const validHttp = sanitizeOnboardingHref('http://localhost:3000/privacy');
@@ -791,7 +791,7 @@ async function testOnboardingGuards(): Promise<void> {
   // 7. sanitizeOnboardingDocumentLinks
   const attrs = new Map<string, string>([['href', 'javascript:alert(1)']]);
   const goodAttrs = new Map<string, string>([
-    ['href', 'https://rate.vn/privacy-policy'],
+    ['href', 'https://rate.vn/privacy'],
   ]);
   const badLink = {
     getAttribute: (k: string) => attrs.get(k) ?? null,
@@ -813,7 +813,7 @@ async function testOnboardingGuards(): Promise<void> {
     querySelectorAll: () => [badLink, goodLink, throwingLink, revokedObj],
   } as unknown as Document);
   assert.equal(attrs.get('href'), DEFAULT_ONBOARDING_PRIVACY_URL);
-  assert.equal(goodAttrs.get('href'), 'https://rate.vn/privacy-policy');
+  assert.equal(goodAttrs.get('href'), 'https://rate.vn/privacy');
   assert.doesNotThrow(() =>
     sanitizeOnboardingDocumentLinks(revokedObj as unknown as Document)
   );

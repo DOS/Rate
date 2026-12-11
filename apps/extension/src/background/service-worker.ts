@@ -1937,8 +1937,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
           const extVersion =
             typeof chrome?.runtime?.getManifest === 'function'
-              ? String(chrome.runtime.getManifest()?.version || '2.0.0')
-              : '2.0.0';
+              ? String(chrome.runtime.getManifest()?.version || '2.0.1')
+              : '2.0.1';
           const endpoint = `${apiBaseUrl}/api/v1/rate/merchants/${encodeURIComponent(merchantId)}/bait-report`;
           const payload: Record<string, unknown> = {
             action,
@@ -2007,7 +2007,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const rawMasterId = safeGetOwn(message, 'masterProductId');
       const rawUrl = safeGetOwn(message, 'url');
-      if (typeof rawMasterId !== 'string' || !UUID_RE.test(rawMasterId.trim())) {
+      if (
+        typeof rawMasterId !== 'string' ||
+        !UUID_RE.test(rawMasterId.trim())
+      ) {
         reply({ ok: false, status: 400, error: 'Invalid masterProductId' });
         return false;
       }

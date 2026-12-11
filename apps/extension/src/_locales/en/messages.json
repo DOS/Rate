@@ -989,5 +989,44 @@
   },
   "baitReportDismissedErr": {
     "message": "This report was resolved by moderation and cannot be modified."
+  },
+  "socialLinkTrigger": {
+    "message": "Submit community review link"
+  },
+  "socialLinkTitle": {
+    "message": "Contribute a community review"
+  },
+  "socialLinkHint": {
+    "message": "Paste a public link from YouTube, Reddit, forums, or public posts. AI scores and blends it into the product rating."
+  },
+  "socialLinkPlaceholder": {
+    "message": "https://www.youtube.com/watch?v=..."
+  },
+  "socialLinkSubmit": {
+    "message": "Submit link"
+  },
+  "socialLinkSending": {
+    "message": "Submitting..."
+  },
+  "socialLinkSuccess": {
+    "message": "Review link received. It will be analysed shortly."
+  },
+  "socialLinkDuplicate": {
+    "message": "This link was already submitted for this product."
+  },
+  "socialLinkRateLimited": {
+    "message": "Daily submission limit reached. Please try again later."
+  },
+  "socialLinkInvalidUrl": {
+    "message": "Invalid link. Please paste a public https:// URL."
+  },
+  "socialLinkAuthRequired": {
+    "message": "Sign in to Rate.vn to submit a review link."
+  },
+  "socialLinkSignInCta": {
+    "message": "Sign in"
+  },
+  "socialLinkNetworkError": {
+    "message": "Could not reach Rate.vn. Please try again."
   }
 }
