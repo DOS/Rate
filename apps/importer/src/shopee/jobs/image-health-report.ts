@@ -9,9 +9,11 @@
  * other failures and the failure rate. It also probes the pictures of a sample of published masters and
  * prints the share left with no working picture. It writes nothing.
  *
- * Each host also lists how many failing probes gave each reason (`statuses`, e.g. `[http 403 x18,
- * timeout x2]` after the counts and in `report.hosts[].statuses` of the summary), so a host whose every
- * probe is refused (a geo block) reads differently from one that is merely flaky (DOS/Rate#3599).
+ * Each host also lists how many failing probes gave each reason (`statuses`, e.g. `http 403 x18,
+ * timeout x2`, on its own `image.health.statuses` line and in `report.hosts[].statuses` of the summary),
+ * so a host whose every probe is refused (a geo block) reads differently from one that is merely flaky.
+ * The `image.health.host` line and the host alert keep their exact shape: Rate Services parses both
+ * with regexes anchored at the end of the line (DOS/Rate#3599).
  *
  * - Sampling is deterministic: the distinct URLs of a host are sorted and `--per-host` of them taken at
  *   even steps, so two runs over the same data probe the same URLs and a change is a change in the CDN.
@@ -396,17 +398,18 @@ export function countStatuses(reasons: readonly string[]): Record<string, number
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const sorted = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const kept = sorted.slice(0, MAX_STATUS_KEYS);
+  const kept = new Map(sorted.slice(0, MAX_STATUS_KEYS));
   const rest = sorted.slice(MAX_STATUS_KEYS).reduce((sum, [, n]) => sum + n, 0);
-  if (rest > 0) kept.push(['more', rest]);
+  // A reason literally named "more" adds to the overflow count instead of being overwritten.
+  if (rest > 0) kept.set('more', (kept.get('more') ?? 0) + rest);
   // fromEntries defines own properties, so a key such as "__proto__" stays plain data.
   return Object.fromEntries(kept);
 }
 
-/** `[http 403 x18, timeout x2]`, or an empty string when nothing failed. */
+/** ` http 403 x18, timeout x2`, or an empty string when nothing failed. */
 export function formatStatuses(statuses: Readonly<Record<string, number>>): string {
   const parts = Object.entries(statuses).map(([reason, n]) => `${reason} x${n}`);
-  return parts.length === 0 ? '' : ` [${parts.join(', ')}]`;
+  return parts.length === 0 ? '' : ` ${parts.join(', ')}`;
 }
 
 export interface HostReport {
@@ -631,7 +634,7 @@ export function evaluate(
     if (ignored.has(h.host) || h.sampled < args.minSample) continue;
     if (h.failurePct > args.maxFailurePct) {
       reasons.push(
-        `${h.host}: ${h.failurePct}% of ${h.sampled} sampled URLs fail (${h.dead} dead, ${h.other} other), limit ${args.maxFailurePct}%${formatStatuses(h.statuses)}`
+        `${h.host}: ${h.failurePct}% of ${h.sampled} sampled URLs fail (${h.dead} dead, ${h.other} other), limit ${args.maxFailurePct}%`
       );
     }
   }
@@ -725,10 +728,14 @@ export async function imageHealthReportWith(
   const report = await buildReport(source, args, probe);
   const { code, reasons } = evaluate(report, args);
   for (const h of report.hosts) {
-    const line = `${h.host}: sampled ${h.sampled} of ${h.stored}, ok ${h.ok}, dead ${h.dead}, other ${h.other}, failing ${h.failurePct}%${formatStatuses(h.statuses)}`;
+    const line = `${h.host}: sampled ${h.sampled} of ${h.stored}, ok ${h.ok}, dead ${h.dead}, other ${h.other}, failing ${h.failurePct}%`;
     const failing = h.failurePct > args.maxFailurePct && h.sampled >= args.minSample;
     if (failing && !args.ignoreHosts.includes(h.host)) logger.warn('image.health.host', line);
     else logger.info('image.health.host', line);
+    // A line of its own: the host line and the alert keep their exact shape for the parsers in
+    // Rate Services, which anchor on the end of those lines (DOS/Rate#3599).
+    const counts = formatStatuses(h.statuses);
+    if (counts !== '') logger.info('image.health.statuses', `${h.host}:${counts}`);
     for (const e of h.examples) {
       logger.info('image.health.example', `${h.host}: ${e}`);
     }

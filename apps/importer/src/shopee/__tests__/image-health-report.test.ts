@@ -580,13 +580,13 @@ test('buildReport counts each failing reason per host in statuses (DOS/Rate#3599
   assert.ok(json.hosts.every(h => typeof h.statuses === 'object'));
 });
 
-test('the host alert keeps its prefix and appends the counts', async () => {
+test('the host alert keeps its exact shape: Rate Services anchors on the end of the line', async () => {
   const probe: ImageProbe = async () => ({ verdict: 'unknown', reason: 'http 403' });
   const report = await buildReport({ urls: many('geo.com', 5), masters: [] }, args(), probe);
   const { reasons } = evaluate(report, args());
   assert.match(
     reasons[0]!,
-    /^geo\.com: 100% of 5 sampled URLs fail \(0 dead, 5 other\), limit \d+% \[http 403 x5\]$/
+    /^geo\.com: 100% of 5 sampled URLs fail \(0 dead, 5 other\), limit \d+%$/
   );
 });
 
@@ -595,12 +595,24 @@ test('countStatuses orders by count, bounds keys and key length, and treats a ho
   assert.equal(formatStatuses({}), '');
   assert.equal(
     formatStatuses(countStatuses(['timeout', 'http 403', 'http 403'])),
-    ' [http 403 x2, timeout x1]'
+    ' http 403 x2, timeout x1'
   );
   const many = Array.from({ length: MAX_STATUS_KEYS + 5 }, (_, i) => `http 200 content-type t${i}`);
   const counted = countStatuses(many);
   assert.equal(Object.keys(counted).length, MAX_STATUS_KEYS + 1);
   assert.equal(counted['more'], 5);
+  // A reason literally named "more" adds to the overflow count and is not overwritten.
+  const literal = countStatuses([
+    ...Array.from({ length: MAX_STATUS_KEYS }, (_, i) => `r${i}`),
+    'overflow-a',
+    'overflow-b',
+    'more',
+  ]);
+  assert.equal(literal['more'], 4);
+  assert.equal(
+    Object.values(literal).reduce((a, b) => a + b, 0),
+    MAX_STATUS_KEYS + 3
+  );
   const long = countStatuses(['x'.repeat(5000)]);
   assert.ok(Object.keys(long)[0]!.length <= 80);
   const hostile = countStatuses(['__proto__', 'constructor']);
