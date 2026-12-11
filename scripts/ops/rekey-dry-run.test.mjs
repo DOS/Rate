@@ -25,6 +25,7 @@ import {
   parseRowCount,
   pgEnvFromUrl,
   heldReason,
+  isCodeToken,
   isWholeNameKey,
   planRekeys,
   slugOf,
@@ -1294,10 +1295,30 @@ const HELD_SAMPLE = [
     'brand-loss',
   ],
   // descriptor and BTU words in place of the model code
-  ['coex:ca-09in35:unknown', 'coex:1-chieu-inverter-9000btu1hp:unknown', ['Điều hòa Coex 1 chiều inverter 9000BTU CA-09IN35'], 'model-code'],
-  ['panasonic:cs-pu9ckh-8d:unknown', 'panasonic:1-chieu-inverter-9040btu:unknown', ['Điều hòa Panasonic 1 chiều Inverter 9040BTU CS-PU9CKH-8D'], 'model-code'],
-  ['sharp:dw-d20a-w:unknown', 'sharp:may-hut-am-sharp:unknown', ['Máy hút ẩm Sharp DW-D20A-W'], 'model-code'],
-  ['lg:fx1410n5g:unknown', 'lg:ai-dd-inverter-10:unknown', ['Máy giặt LG AI DD Inverter 10 kg FX1410N5G'], 'model-code'],
+  [
+    'coex:ca-09in35:unknown',
+    'coex:1-chieu-inverter-9000btu1hp:unknown',
+    ['Điều hòa Coex 1 chiều inverter 9000BTU CA-09IN35'],
+    'model-code',
+  ],
+  [
+    'panasonic:cs-pu9ckh-8d:unknown',
+    'panasonic:1-chieu-inverter-9040btu:unknown',
+    ['Điều hòa Panasonic 1 chiều Inverter 9040BTU CS-PU9CKH-8D'],
+    'model-code',
+  ],
+  [
+    'sharp:dw-d20a-w:unknown',
+    'sharp:may-hut-am-sharp:unknown',
+    ['Máy hút ẩm Sharp DW-D20A-W'],
+    'model-code',
+  ],
+  [
+    'lg:fx1410n5g:unknown',
+    'lg:ai-dd-inverter-10:unknown',
+    ['Máy giặt LG AI DD Inverter 10 kg FX1410N5G'],
+    'model-code',
+  ],
   // descriptor words put before the model code
   [
     'toshiba:tw-t21bu140uwv:unknown',
@@ -1437,4 +1458,34 @@ test('a whole-name key is flagged on a proposed rename too (Costar)', () => {
   assert.equal(plan.changes.length, 1);
   assert.equal(plan.changes[0].wholeName, true);
   assert.ok(formatPlan(plan).some((l) => /whole-name key/.test(l)));
+});
+
+test('a code that starts with digits and ends in a unit letter is still a code (55v75, 43v6b)', () => {
+  for (const code of ['55v75', '43v6b', 't21bu140uwv']) {
+    assert.equal(isCodeToken(code), true, code);
+  }
+  for (const size of [
+    '9000btu1hp',
+    '13kg',
+    '46mm',
+    '5w',
+    '220v',
+    '2l',
+    '100ml',
+    '5000mah',
+  ]) {
+    assert.equal(isCodeToken(size), false, size);
+  }
+  assert.equal(
+    heldReason('coocaa:55v75:unknown', 'coocaa:tivi-55-inch:unknown', [
+      'Tivi Coocaa 55 inch 55V75',
+    ]),
+    'model-code'
+  );
+  assert.equal(
+    heldReason('coocaa:43v6b:unknown', 'coocaa:tivi-43-inch:unknown', [
+      'Tivi Coocaa 43 inch 43V6B',
+    ]),
+    'model-code'
+  );
 });
