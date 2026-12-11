@@ -1,4 +1,3 @@
-import { Suspense, lazy } from 'react';
 import type { Metadata } from 'next';
 import dynamic from 'next/dynamic';
 import { resolveEntityMetaDescription } from '@/lib/entity-meta-description';
@@ -219,7 +218,7 @@ import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSec
 const ChainBranchesSection = dynamic(
   () => import('@/components/item/ChainBranchesSection')
 );
-const PlacePhotoGallerySection = lazy(
+const PlacePhotoGallerySection = dynamic(
   () => import('@/components/places/PlacePhotoGallerySection')
 );
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
@@ -2409,15 +2408,13 @@ export async function ProductDetailView({
                 })()}
 
               {isPlace && (
-                <Suspense fallback={null}>
-                  <PlacePhotoGallerySection
-                    placeId={product.id}
-                    placeName={displayName}
-                    locale={locale}
-                    initialPhotos={placePhotos.photos}
-                    initialOwnPhotoCount={placePhotos.ownPhotoCount}
-                  />
-                </Suspense>
+                <PlacePhotoGallerySection
+                  placeId={product.id}
+                  placeName={displayName}
+                  locale={locale}
+                  initialPhotos={placePhotos.photos}
+                  initialOwnPhotoCount={placePhotos.ownPhotoCount}
+                />
               )}
 
               {/* The product first: spec groups, per category template
