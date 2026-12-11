@@ -233,7 +233,7 @@ export const GUARD_SQL = [
 
 export const DATA_SQL = [
   '\\if :guard_ok',
-  `SELECT 'master' || chr(9) || json_build_object('id', id, 'model_key', model_key, 'status', status)::text
+  `SELECT 'master' || chr(9) || json_build_object('id', id, 'model_key', model_key, 'status', status, 'entity_type', entity_type)::text
     FROM rate.master_products;`,
   `SELECT 'listing' || chr(9) || json_build_object('id', id, 'master_id', cluster_id, 'title', title)::text
     FROM rate.products WHERE cluster_id IS NOT NULL;`,
@@ -472,9 +472,85 @@ function readSafeArray(arr) {
   }
 }
 
+const EMPTY_PLAN = () => ({
+  changes: [],
+  unclear: [],
+  splits: [],
+  held: [],
+  unchanged: 0,
+  noListings: 0,
+  notProducts: 0,
+});
+
+/** Lower-case ASCII slug of a title or brand, words joined by "-". */
+export function slugOf(text) {
+  return String(text ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+// A token that names a model: letters and digits together, such as "t21bu140uwv".
+// A size or rating ("9000btu1hp", "46mm", "13kg") describes the product, it is no model code.
+const UNIT_TOKEN_RE =
+  /^\d+(?:btu|hp|kg|lit|l|w|v|gb|tb|ml|mm|cm|inch|mah|hz)\w*$/;
+const isCodeToken = (t) =>
+  t.length >= 3 && /[a-z]/.test(t) && /\d/.test(t) && !UNIT_TOKEN_RE.test(t);
+
+// A brand the normalizer has read wrongly from a word of the title ("Google" TV OS, "1.0 HP"):
+// a proposal that corrects it is not held for naming it.
+const MISREAD_BRANDS = new Set(['google', 'hp']);
+
+/**
+ * Why a master's proposed re-key is held back instead of proposed, or null
+ * (DOS/Rate#3607, from the #3519 review: 0 of 31 sampled proposals were right).
+ * - brand-loss: a real stored brand never becomes `khac` (unknown brand), and a
+ *   brand the master's own titles name is never swapped for another;
+ * - model-code: the stored model code must stay in the key, and descriptor words
+ *   ("inverter 13 kg") may only follow it, never come before it.
+ */
+export function heldReason(oldKey, newKey, titles = []) {
+  const o = splitKey(oldKey);
+  const n = splitKey(newKey);
+  const oldBrand = o.item.split(':')[0];
+  const newBrand = n.item.split(':')[0];
+  if (oldBrand && oldBrand !== 'khac' && newBrand !== oldBrand) {
+    const slug = `-${oldBrand}-`;
+    const named = titles.some((t) => `-${slugOf(t)}-`.includes(slug));
+    if (newBrand === 'khac' || (named && !MISREAD_BRANDS.has(oldBrand)))
+      return 'brand-loss';
+  }
+  const oldTokens = (o.item.split(':')[1] ?? '').split('-').filter(Boolean);
+  const newTokens = (n.item.split(':')[1] ?? '').split('-').filter(Boolean);
+  const codes = oldTokens.filter(isCodeToken);
+  if (codes.length > 0 && watchRespelling(oldKey) === null) {
+    // The same code, with descriptor words put before it: the old key is right.
+    const at = newTokens.findIndex((t) => codes.some((c) => t.startsWith(c)));
+    if (at > 0) {
+      const oldBefore = oldTokens.slice(0, oldTokens.findIndex(isCodeToken));
+      if (newTokens.slice(0, at).some((t) => !oldBefore.includes(t)))
+        return 'model-code';
+    }
+    // The code is gone and no other code takes its place.
+    if (at < 0 && !newTokens.some(isCodeToken)) return 'model-code';
+  }
+  return null;
+}
+
+/** A model segment of six or more words and no model code: a whole-name key. */
+export function isWholeNameKey(key) {
+  const tokens = (splitKey(key).item.split(':')[1] ?? '')
+    .split('-')
+    .filter(Boolean);
+  return tokens.length >= 6 && !tokens.some(isCodeToken);
+}
+
 export function planRekeys(input) {
   if (!isPlainObject(input)) {
-    return { changes: [], unclear: [], splits: [], unchanged: 0, noListings: 0 };
+    return EMPTY_PLAN();
   }
   let rawMasters;
   let rawListings;
@@ -484,7 +560,7 @@ export function planRekeys(input) {
     rawListings = readSafeArray(input.listings);
     rawPriceRows = readSafeArray(input.priceRows);
   } catch {
-    return { changes: [], unclear: [], splits: [], unchanged: 0, noListings: 0 };
+    return EMPTY_PLAN();
   }
 
   const masters = [];
@@ -494,6 +570,7 @@ export function planRekeys(input) {
       const id = Object.hasOwn(m, 'id') ? m.id : null;
       const modelKey = Object.hasOwn(m, 'model_key') ? m.model_key : null;
       const status = Object.hasOwn(m, 'status') ? m.status : '';
+      const entityType = Object.hasOwn(m, 'entity_type') ? m.entity_type : null;
       if (!isValidRowId(id) || typeof modelKey !== 'string' || !modelKey) {
         continue;
       }
@@ -501,6 +578,8 @@ export function planRekeys(input) {
         id,
         model_key: sanitizeText(modelKey),
         status: typeof status === 'string' ? sanitizeText(status) : '',
+        entity_type:
+          typeof entityType === 'string' ? sanitizeText(entityType) : '',
       });
     } catch {
       // skip hostile row
@@ -520,7 +599,9 @@ export function planRekeys(input) {
           ? sanitizeText(rawKey) || null
           : null;
       const list = byMaster.get(masterId) ?? [];
-      list.push({ id, master_id: masterId, key });
+      const rawTitle = Object.hasOwn(l, 'title') ? l.title : '';
+      const title = typeof rawTitle === 'string' ? sanitizeText(rawTitle) : '';
+      list.push({ id, master_id: masterId, key, title });
       byMaster.set(masterId, list);
     } catch {
       // skip hostile row
@@ -547,9 +628,18 @@ export function planRekeys(input) {
   const changes = [];
   const unclear = [];
   const splits = [];
+  const held = [];
   let unchanged = 0;
   let noListings = 0;
+  let notProducts = 0;
   for (const m of masters) {
+    // Services, organizations and places are keyed by their own seed jobs, not by
+    // the product normalizer: a title key would drop the provider's brand and the
+    // next seed run would create a duplicate (DOS/Rate#3607).
+    if (m.entity_type && m.entity_type !== 'product') {
+      notProducts += 1;
+      continue;
+    }
     const own = byMaster.get(m.id) ?? [];
     const priceRowCount = own.reduce(
       (sum, l) => safeAddCount(sum, rowsByProduct.get(l.id) ?? 0),
@@ -650,12 +740,31 @@ export function planRekeys(input) {
       }
       continue;
     }
+    const proposed = stored.variant ? `${top}:${stored.variant}` : top;
+    const reason = heldReason(
+      m.model_key,
+      proposed,
+      own.map((l) => l.title ?? '')
+    );
+    if (reason) {
+      held.push({
+        masterId: m.id,
+        status: m.status,
+        oldKey: m.model_key,
+        newKey: proposed,
+        reason,
+        wholeName: isWholeNameKey(m.model_key),
+        listings: own.length,
+      });
+      continue;
+    }
     changes.push({
       masterId: m.id,
       status: m.status,
       oldKey: m.model_key,
-      newKey: stored.variant ? `${top}:${stored.variant}` : top,
+      newKey: proposed,
       category: categoryOf(m.model_key),
+      wholeName: isWholeNameKey(m.model_key),
       source: respelled ? 'normalizer + spelling rule' : 'normalizer',
       listings: own.length,
       agreeing: count,
@@ -713,7 +822,8 @@ export function planRekeys(input) {
     }
   }
   splits.sort((a, b) => a.oldKey.localeCompare(b.oldKey));
-  return { changes, unclear, splits, unchanged, noListings };
+  held.sort((a, b) => a.oldKey.localeCompare(b.oldKey));
+  return { changes, unclear, splits, held, unchanged, noListings, notProducts };
 }
 
 /** The report as text lines. */
@@ -724,6 +834,8 @@ export function formatPlan(plan) {
   const splits = readSafeArray(safePlan.splits).filter(isPlainObject);
   const unchanged = parseRowCount(safePlan.unchanged);
   const noListings = parseRowCount(safePlan.noListings);
+  const held = readSafeArray(safePlan.held).filter(isPlainObject);
+  const notProducts = parseRowCount(safePlan.notProducts);
   const lines = [];
   const totals = changes.reduce(
     (t, c) => ({
@@ -747,7 +859,7 @@ export function formatPlan(plan) {
   );
   lines.push(
     `Proposed re-keys: ${changes.length} masters, ${totals.listings} listings, ${totals.priceRows} price rows ` +
-      `(unchanged ${unchanged}, no listings ${noListings}, unclear ${unclear.length}). ` +
+      `(unchanged ${unchanged}, no listings ${noListings}, unclear ${unclear.length}, held back ${held.length}, services and other non-products skipped ${notProducts}). ` +
       `Minority leaving a kept-key master: ${splits.length} masters, ${split.listings} listings, ${split.priceRows} price rows. Nothing was written.`
   );
   let category = '';
@@ -762,8 +874,19 @@ export function formatPlan(plan) {
         ? sanitizeText(String(c.source ?? ''))
         : `${parseRowCount(c.agreeing)}/${parseRowCount(c.keyed)} keyed listings agree${c.lowCoverage ? ', LOW COVERAGE: under half the listings keyed' : ''}`;
     lines.push(
-      `${sanitizeText(String(c.oldKey ?? ''))} -> ${sanitizeText(String(c.newKey ?? ''))}  [${sanitizeText(String(c.action ?? ''))}; ${sanitizeText(String(c.status ?? ''))}; listings ${parseRowCount(c.listings)} (${agree}); price rows ${parseRowCount(c.priceRows)}; master ${sanitizeText(String(c.masterId ?? ''))}]`
+      `${sanitizeText(String(c.oldKey ?? ''))} -> ${sanitizeText(String(c.newKey ?? ''))}  [${sanitizeText(String(c.action ?? ''))}${c.wholeName ? '; whole-name key: check the brand:model by hand' : ''}; ${sanitizeText(String(c.status ?? ''))}; listings ${parseRowCount(c.listings)} (${agree}); price rows ${parseRowCount(c.priceRows)}; master ${sanitizeText(String(c.masterId ?? ''))}]`
     );
+  }
+  if (held.length > 0) {
+    lines.push(
+      '',
+      '## held back, not proposed (DOS/Rate#3607: the stored key keeps a brand or model code the new key would lose)'
+    );
+    for (const h of held) {
+      lines.push(
+        `${sanitizeText(String(h.oldKey ?? ''))} -> ${sanitizeText(String(h.newKey ?? ''))}  [${sanitizeText(String(h.reason ?? ''))}${h.wholeName ? '; whole-name key: pick a brand:model by hand' : ''}; ${sanitizeText(String(h.status ?? ''))}; listings ${parseRowCount(h.listings)}; master ${sanitizeText(String(h.masterId ?? ''))}]`
+      );
+    }
   }
   if (unclear.length > 0) {
     lines.push(
@@ -829,7 +952,9 @@ export function createCollector(rawOptions) {
         throw new Error(`refusing to run: malformed ${tag} row in psql output`);
       }
       if (!isPlainObject(value)) {
-        throw new Error(`refusing to run: non-object ${tag} row in psql output`);
+        throw new Error(
+          `refusing to run: non-object ${tag} row in psql output`
+        );
       }
       if (tag === 'guard') {
         onGuard(value);
@@ -847,6 +972,7 @@ export function createCollector(rawOptions) {
           id: value.id,
           master_id: value.master_id,
           key: keyOf(title),
+          title,
         });
       } else if (tag === 'price') {
         data.priceRows.push({
@@ -862,20 +988,21 @@ export function createCollector(rawOptions) {
  * Runs the session through psql, feeding each output line to `onLine`. psql's
  * allow_write variable carries the --allow-write-capable-role override.
  */
-export function runSession(
-  env,
-  onLine,
-  spawnFn = spawn,
-  rawOptions = {}
-) {
+export function runSession(env, onLine, spawnFn = spawn, rawOptions = {}) {
   if (!isPlainObject(env)) {
-    return Promise.reject(new TypeError('runSession env must be a plain object'));
+    return Promise.reject(
+      new TypeError('runSession env must be a plain object')
+    );
   }
   if (typeof onLine !== 'function') {
-    return Promise.reject(new TypeError('runSession onLine must be a function'));
+    return Promise.reject(
+      new TypeError('runSession onLine must be a function')
+    );
   }
   if (typeof spawnFn !== 'function') {
-    return Promise.reject(new TypeError('runSession spawnFn must be a function'));
+    return Promise.reject(
+      new TypeError('runSession spawnFn must be a function')
+    );
   }
   const allowWriteCapableRole =
     isPlainObject(rawOptions) && rawOptions.allowWriteCapableRole === true;
@@ -1092,7 +1219,11 @@ export function createGetOnlyFetch(fetchImpl = globalThis.fetch) {
       );
     }
     const urlStr = url instanceof URL ? url.href : url;
-    if (typeof urlStr !== 'string' || !urlStr || hasControlOrLoneSurrogate(urlStr)) {
+    if (
+      typeof urlStr !== 'string' ||
+      !urlStr ||
+      hasControlOrLoneSurrogate(urlStr)
+    ) {
       throw new ReadOnlyRefusal(
         'refusing an invalid URL: this dry run only reads'
       );
@@ -1116,7 +1247,10 @@ export function createGetOnlyFetch(fetchImpl = globalThis.fetch) {
     } catch {
       // Keep raw pathname if percent-encoding is malformed; check both below.
     }
-    if (/\/rpc(?:\/|$)/i.test(parsed.pathname) || /\/rpc(?:\/|$)/i.test(decodedPath)) {
+    if (
+      /\/rpc(?:\/|$)/i.test(parsed.pathname) ||
+      /\/rpc(?:\/|$)/i.test(decodedPath)
+    ) {
       throw new ReadOnlyRefusal(
         'refusing an RPC call: this dry run only reads'
       );
@@ -1211,7 +1345,9 @@ export async function readTable(
     !accessToken ||
     hasControlOrLoneSurrogate(accessToken)
   ) {
-    throw new Error('PostgREST config has invalid url, anonKey, or accessToken');
+    throw new Error(
+      'PostgREST config has invalid url, anonKey, or accessToken'
+    );
   }
   if (
     typeof table !== 'string' ||
@@ -1271,7 +1407,9 @@ export async function readTable(
       throw new Error(`PostgREST read of rate.${table} could not be sent`);
     }
     if (!res || typeof res !== 'object' || typeof res.ok !== 'boolean') {
-      throw new Error(`PostgREST read of rate.${table} returned invalid response`);
+      throw new Error(
+        `PostgREST read of rate.${table} returned invalid response`
+      );
     }
     if (!res.ok) {
       // The response body is not echoed: it can quote the request.
@@ -1286,7 +1424,9 @@ export async function readTable(
     let page;
     try {
       const rawText =
-        typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+        typeof res.text === 'function'
+          ? await res.text()
+          : JSON.stringify(await res.json());
       page = parseSafeJson(rawText);
     } catch {
       throw new Error(`PostgREST read of rate.${table} returned no JSON`);
@@ -1311,11 +1451,7 @@ export async function readTable(
 }
 
 /** The dry run's input, read through PostgREST with GET requests only. */
-export async function readViaPostgrest(
-  rest,
-  keyOf,
-  rawOptions = {}
-) {
+export async function readViaPostgrest(rest, keyOf, rawOptions = {}) {
   if (!isPlainObject(rest)) {
     throw new TypeError('readViaPostgrest requires a PostgREST config object');
   }
@@ -1340,7 +1476,7 @@ export async function readViaPostgrest(
     getFetch,
     rest,
     'master_products',
-    { select: 'id,model_key,status' },
+    { select: 'id,model_key,status,entity_type' },
     pageSize
   );
   const products = await readTable(
@@ -1363,7 +1499,10 @@ export async function readViaPostgrest(
     (page) => {
       for (const h of page) {
         if (!isPlainObject(h) || !isValidRowId(h.product_id)) continue;
-        counts.set(h.product_id, safeAddCount(counts.get(h.product_id) ?? 0, 1));
+        counts.set(
+          h.product_id,
+          safeAddCount(counts.get(h.product_id) ?? 0, 1)
+        );
       }
     }
   );
@@ -1375,6 +1514,7 @@ export async function readViaPostgrest(
         id: p.id,
         master_id: p.cluster_id,
         key: keyOf(typeof p.title === 'string' ? p.title : ''),
+        title: typeof p.title === 'string' ? p.title : '',
       })),
       priceRows: [...counts].map(([product_id, rows]) => ({
         product_id,
