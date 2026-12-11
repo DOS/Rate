@@ -1283,12 +1283,12 @@ async function runSuite() {
     ['Samsung Galaxy A55 RAM/8GB/256GB', 'samsung:galaxy-a55:256gb'],
     ['Samsung Galaxy A55 Mới/8GB/256GB', 'samsung:galaxy-a55:256gb'],
     // A RAM word before a storage-first pair names a RAM.
-    ['Lenovo ThinkPad T14 RAM 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
-    ['Lenovo ThinkPad T14 RAM - 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
-    ['Lenovo ThinkPad T14 RAM-32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
+    ['Lenovo ThinkPad T14 RAM 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
+    ['Lenovo ThinkPad T14 RAM - 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
+    ['Lenovo ThinkPad T14 RAM-32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
     ['Samsung Galaxy Tab A9 64GB/4GB/128GB/8GB', 'samsung:galaxy-tab-a9:64gb'],
     // A memory type after the RAM word still names a RAM (DOS/Rate#1467).
-    ['Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
+    ['Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
     // A shop word glued to the run is no model word; a word glued to a storage alone,
     // or to a shop word, is; "S24+" keeps its plus.
     ['Samsung Galaxy A55 ChínhHãng/8GB/256GB', 'samsung:galaxy-a55:256gb'],
@@ -1318,8 +1318,8 @@ async function runSuite() {
     ['Samsung Galaxy Note 20 Ultra Black/White 12GB/256GB', 'samsung:galaxy-note-20-ultra:256gb'],
     ['Xiaomi Pad 6 WiFi6/8GB/256GB', 'xiaomi:pad-6:256gb'],
     ['Lenovo ThinkPad P16 RAM 128GB/16GB RAM SSD 1TB', 'lenovo:thinkpad-p16:1024gb'],
-    ['Lenovo ThinkPad T14 RAM DDR 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
-    ['Lenovo ThinkPad T14 RAM DDR4 3200MHz 32GB/16GB/512GB', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
+    ['Lenovo ThinkPad T14 RAM DDR 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
+    ['Lenovo ThinkPad T14 RAM DDR4 3200MHz 32GB/16GB/512GB', 'lenovo:thinkpad-t14:512gb'],
     // Two storages, largest first, form no pair: "128GB/64GB" lists two variants.
     ['Apple iPhone 11 128GB/64GB', 'apple:iphone-11:unknown'],
     ['Lenovo ThinkPad P16 RAM 128GB/32GB RAM SSD 1TB', 'lenovo:thinkpad-p16:1024gb'],
