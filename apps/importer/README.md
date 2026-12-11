@@ -82,7 +82,7 @@ offer count and price never gate publishing; they only change what the page disp
   (`no_category` / `no_image`): select `category_id, images, thumbnail` on the master and `images`
   on the listings. `categoryPriceFloor` is accepted for older callers and ignored.
   `audit-electronics-drafts` reports a missing category as `no_category`.
-- `src/shopee/jobs/audit-duplicates.ts` (`audit:duplicates`, DOS/Rate#3641): read-only report of
+- `src/shopee/jobs/audit-duplicates.ts` (`pnpm audit:duplicates`, DOS/Rate#3641): read-only report of
   published masters that share a strong source id (Overture, OSM, Mytour, Pasgo or Google place id
   for places; GTIN for products; the official site host for organisations). Each group has a
   survivor (the #2974 rule), a verdict (`clear_cut`, `has_content`, `not_provably_same`) and, for

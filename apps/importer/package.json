@@ -59,6 +59,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "backfill:specs": "tsx src/shopee/jobs/backfill-specs.ts",
+    "audit:duplicates": "tsx src/shopee/jobs/audit-duplicates.ts",
     "rekey:previous-slugs": "tsx src/shopee/jobs/rekey-previous-slugs.ts",
     "split:listings": "tsx src/shopee/jobs/split-listings.ts",
     "set:official-logos": "tsx src/shopee/jobs/set-official-logos.ts",
