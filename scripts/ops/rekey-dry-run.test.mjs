@@ -1293,6 +1293,11 @@ const HELD_SAMPLE = [
     ['Google Ti vi QD-MiniLED 4K Coocaa 55 Inch 55V75'],
     'brand-loss',
   ],
+  // descriptor and BTU words in place of the model code
+  ['coex:ca-09in35:unknown', 'coex:1-chieu-inverter-9000btu1hp:unknown', ['Điều hòa Coex 1 chiều inverter 9000BTU CA-09IN35'], 'model-code'],
+  ['panasonic:cs-pu9ckh-8d:unknown', 'panasonic:1-chieu-inverter-9040btu:unknown', ['Điều hòa Panasonic 1 chiều Inverter 9040BTU CS-PU9CKH-8D'], 'model-code'],
+  ['sharp:dw-d20a-w:unknown', 'sharp:may-hut-am-sharp:unknown', ['Máy hút ẩm Sharp DW-D20A-W'], 'model-code'],
+  ['lg:fx1410n5g:unknown', 'lg:ai-dd-inverter-10:unknown', ['Máy giặt LG AI DD Inverter 10 kg FX1410N5G'], 'model-code'],
   // descriptor words put before the model code
   [
     'toshiba:tw-t21bu140uwv:unknown',
@@ -1391,4 +1396,45 @@ test('slugOf and isWholeNameKey', () => {
     true
   );
   assert.equal(isWholeNameKey('toshiba:tw-t21bu140uwv:unknown'), false);
+});
+
+test('a proposal that corrects a brand the normalizer misread is not held', () => {
+  assert.equal(
+    heldReason('google:ti-vi-qd-miniled-4k:unknown', 'coocaa:55v75:unknown', [
+      'Google Ti vi Coocaa 55V75',
+    ]),
+    null
+  );
+  assert.equal(
+    heldReason('hp:1-0-inverter-kfr-26gw:unknown', 'xiaomi:kfr-26gw:unknown', [
+      'Máy lạnh Mijia 1.0 HP KFR-26GW',
+    ]),
+    null
+  );
+});
+
+test('a whole-name key is flagged on a proposed rename too (Costar)', () => {
+  const plan = planRekeys({
+    masters: [
+      {
+        id: 'c1',
+        model_key:
+          'costar:vien-uong-omega-3-ho-tro-giam-mo-mau-tot-365-vien:unknown',
+        status: 'published',
+        entity_type: 'product',
+      },
+    ],
+    listings: [
+      {
+        id: 'l1',
+        master_id: 'c1',
+        key: 'costar:omega-3-365-vien:unknown',
+        title: 'Viên uống Costar Omega 3 (Hộp 365 viên)',
+      },
+    ],
+    priceRows: [],
+  });
+  assert.equal(plan.changes.length, 1);
+  assert.equal(plan.changes[0].wholeName, true);
+  assert.ok(formatPlan(plan).some((l) => /whole-name key/.test(l)));
 });

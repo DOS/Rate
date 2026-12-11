@@ -494,7 +494,15 @@ export function slugOf(text) {
 }
 
 // A token that names a model: letters and digits together, such as "t21bu140uwv".
-const isCodeToken = (t) => t.length >= 3 && /[a-z]/.test(t) && /\d/.test(t);
+// A size or rating ("9000btu1hp", "46mm", "13kg") describes the product, it is no model code.
+const UNIT_TOKEN_RE =
+  /^\d+(?:btu|hp|kg|lit|l|w|v|gb|tb|ml|mm|cm|inch|mah|hz)\w*$/;
+const isCodeToken = (t) =>
+  t.length >= 3 && /[a-z]/.test(t) && /\d/.test(t) && !UNIT_TOKEN_RE.test(t);
+
+// A brand the normalizer has read wrongly from a word of the title ("Google" TV OS, "1.0 HP"):
+// a proposal that corrects it is not held for naming it.
+const MISREAD_BRANDS = new Set(['google', 'hp']);
 
 /**
  * Why a master's proposed re-key is held back instead of proposed, or null
@@ -512,7 +520,8 @@ export function heldReason(oldKey, newKey, titles = []) {
   if (oldBrand && oldBrand !== 'khac' && newBrand !== oldBrand) {
     const slug = `-${oldBrand}-`;
     const named = titles.some((t) => `-${slugOf(t)}-`.includes(slug));
-    if (newBrand === 'khac' || named) return 'brand-loss';
+    if (newBrand === 'khac' || (named && !MISREAD_BRANDS.has(oldBrand)))
+      return 'brand-loss';
   }
   const oldTokens = (o.item.split(':')[1] ?? '').split('-').filter(Boolean);
   const newTokens = (n.item.split(':')[1] ?? '').split('-').filter(Boolean);
@@ -755,6 +764,7 @@ export function planRekeys(input) {
       oldKey: m.model_key,
       newKey: proposed,
       category: categoryOf(m.model_key),
+      wholeName: isWholeNameKey(m.model_key),
       source: respelled ? 'normalizer + spelling rule' : 'normalizer',
       listings: own.length,
       agreeing: count,
@@ -864,7 +874,7 @@ export function formatPlan(plan) {
         ? sanitizeText(String(c.source ?? ''))
         : `${parseRowCount(c.agreeing)}/${parseRowCount(c.keyed)} keyed listings agree${c.lowCoverage ? ', LOW COVERAGE: under half the listings keyed' : ''}`;
     lines.push(
-      `${sanitizeText(String(c.oldKey ?? ''))} -> ${sanitizeText(String(c.newKey ?? ''))}  [${sanitizeText(String(c.action ?? ''))}; ${sanitizeText(String(c.status ?? ''))}; listings ${parseRowCount(c.listings)} (${agree}); price rows ${parseRowCount(c.priceRows)}; master ${sanitizeText(String(c.masterId ?? ''))}]`
+      `${sanitizeText(String(c.oldKey ?? ''))} -> ${sanitizeText(String(c.newKey ?? ''))}  [${sanitizeText(String(c.action ?? ''))}${c.wholeName ? '; whole-name key: check the brand:model by hand' : ''}; ${sanitizeText(String(c.status ?? ''))}; listings ${parseRowCount(c.listings)} (${agree}); price rows ${parseRowCount(c.priceRows)}; master ${sanitizeText(String(c.masterId ?? ''))}]`
     );
   }
   if (held.length > 0) {

@@ -19,12 +19,16 @@ const keyOf = (title: string): string | null => {
 const brandOf = (title: string): string | undefined => keyOf(title)?.split(':')[0];
 
 test('a brand in the middle of a title is read from the known-brand list', () => {
-  assert.equal(brandOf('Sữa rửa mặt ngăn ngừa mụn dạng gel Acnes Gentle Wash 100g'), 'acnes');
   assert.equal(brandOf('Viên uống Costar Omega 3 hỗ trợ giảm mỡ máu (Hộp 365 viên)'), 'costar');
   assert.equal(
     brandOf('Viên Uống OstroVit ADEK Bổ Sung Vitamin A D3 E K2 MK7 Hộp 200 Viên'),
     'ostrovit'
   );
+});
+
+test("a common word in another brand's title is not read as a brand", () => {
+  assert.notEqual(brandOf('Viên uống bổ sung Vitamin giảm acnes Nutrimed 60 viên'), 'acnes');
+  assert.notEqual(brandOf('Serum Rejoice Skin Glow Dr.Jart+ 30ml'), 'rejoice');
 });
 
 test('"Google" in a TV title is the OS, not the brand', () => {
@@ -40,8 +44,8 @@ test('a Pixel phone is still a Google phone', () => {
 });
 
 test('"1.0 HP" on an air conditioner is horsepower, not the HP brand', () => {
-  assert.notEqual(brandOf('Máy lạnh Mijia 1.0 HP inverter'), 'hp');
-  assert.notEqual(brandOf('Nagakawa Inverter 1 HP NIS-C09R2T62'), 'hp');
+  assert.equal(brandOf('Máy lạnh Mijia 1.0 HP inverter'), 'xiaomi');
+  assert.equal(brandOf('Nagakawa Inverter 1 HP NIS-C09R2T62'), 'nagakawa');
 });
 
 test('the storage a url slug names is read when the title names none', () => {

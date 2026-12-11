@@ -3359,14 +3359,13 @@ const WAVE_E3_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // DOS/Rate#3493: Naruko skincare (Tiki) fell through to the 'Khác' fallback (Sakura: see
   // WAVE_E3_SAKURA_FALLBACK_RE).
   [/\bnaruko\b/i, 'Naruko'],
-  // DOS/Rate#3607: brands that sit mid-title ("Viên uống Costar Omega 3", "Sữa rửa mặt Acnes
-  // Gentle Wash") fell to 'Khác', so the rekey audit proposed `khac:` for their masters.
-  [/\bacnes\b/i, 'Acnes'],
+  // DOS/Rate#3607: brands that sit mid-title ("Viên uống Costar Omega 3") fell to 'Khác', so the
+  // rekey audit proposed `khac:` for their masters. Acnes and Rejoice are common words in other
+  // brands' titles ("giảm acnes"), so they stay out of this title-first list, like Sakura.
   [/\bfitobimbi\b/i, 'Fitobimbi'],
   [/\bostro\s*vit\b/i, 'OstroVit'],
   [/\bcostar\b/i, 'Costar'],
   [/\bgo\s*healthy\b/i, 'GO Healthy'],
-  [/\brejoice\b/i, 'Rejoice'],
   // "NOW" alone is an English word: only the supplements line "NOW Foods".
   [/\bnow\s*foods\b/i, 'NOW Foods'],
 ];
