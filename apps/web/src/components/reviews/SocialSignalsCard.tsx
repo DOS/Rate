@@ -26,14 +26,14 @@ export default async function SocialSignalsCard({
   return (
     <section
       data-testid="social-signals-card"
-      className="mt-[16px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-default bg-bg-card p-[16px]"
+      className="mt-[16px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-surface p-[16px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-[8px]">
         <h3 className="m-0 text-[15px] font-bold text-fg-primary">
           {t('sectionTitle')}
         </h3>
         {summary ? (
-          <span className="inline-flex items-center gap-[6px] rounded-full border-[1px] border-solid border-status-ok-fg/40 bg-status-ok-bg px-[10px] py-[3px] text-[12px] font-semibold text-fg-primary">
+          <span className="inline-flex items-center gap-[6px] rounded-full border-[1px] border-solid border-status-good-fg/40 bg-status-good-bg px-[10px] py-[3px] text-[12px] font-semibold text-fg-primary">
             ★ {summary.social_rating_weighted.toFixed(1)} / 5.0 ·{' '}
             {t('sourceCount', { count: summary.social_review_count })}
           </span>
@@ -69,7 +69,7 @@ export default async function SocialSignalsCard({
               {Object.entries(summary.criteria_averages).map(([k, v]) => (
                 <span
                   key={k}
-                  className="rounded-[8px] border-[1px] border-solid border-border-default bg-bg-elevated px-[8px] py-[4px] text-[12px] text-fg-secondary"
+                  className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[8px] py-[4px] text-[12px] text-fg-primary"
                 >
                   {k}: <strong className="text-fg-primary">{v.toFixed(1)}/5</strong>
                 </span>
@@ -82,7 +82,7 @@ export default async function SocialSignalsCard({
               {summary.top_highlights.map((h) => (
                 <li
                   key={h.canonical_url}
-                  className="rounded-[8px] border-[1px] border-solid border-border-default bg-bg-base p-[10px] text-[13px] text-fg-primary"
+                  className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-canvas p-[10px] text-[13px] text-fg-primary"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-[6px] text-[11px] text-fg-muted">
                     <span>
@@ -93,7 +93,7 @@ export default async function SocialSignalsCard({
                       href={h.canonical_url}
                       target="_blank"
                       rel="noopener noreferrer nofollow"
-                      className="text-accent-primary underline"
+                      className="text-brand underline"
                     >
                       {t('viewSource')}
                     </a>

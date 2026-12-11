@@ -72,7 +72,7 @@ export default function SocialLinkSubmitForm({
           type="button"
           data-testid="social-link-submit-toggle"
           onClick={() => setOpen(true)}
-          className="inline-flex cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-bg-elevated px-[10px] py-[6px] text-[12px] font-medium text-fg-secondary transition-colors hover:border-accent-primary hover:text-fg-primary"
+          className="inline-flex cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-elevated px-[10px] py-[6px] text-[12px] font-medium text-fg-primary transition-colors hover:border-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
         >
           {t('submitTrigger')}
         </button>
@@ -80,7 +80,7 @@ export default function SocialLinkSubmitForm({
         <form
           onSubmit={(e) => void handleSubmit(e)}
           data-testid="social-link-submit-form"
-          className="rounded-[10px] border-[1px] border-solid border-border-default bg-bg-base p-[12px]"
+          className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-canvas p-[12px]"
         >
           <label
             htmlFor={`social-link-input-${masterProductId}`}
@@ -97,13 +97,13 @@ export default function SocialLinkSubmitForm({
               placeholder={t('submitPlaceholder')}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              className="min-w-[220px] flex-1 rounded-[8px] border-[1px] border-solid border-border-default bg-bg-card px-[10px] py-[7px] text-[13px] text-fg-primary"
+              className="min-w-[220px] flex-1 rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[7px] text-[13px] text-fg-primary"
             />
             <button
               type="submit"
               disabled={submitting}
               data-testid="social-link-submit-btn"
-              className="cursor-pointer rounded-[8px] border-0 bg-accent-primary px-[12px] py-[7px] text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              className="cursor-pointer rounded-[8px] border-0 bg-brand px-[12px] py-[7px] text-[12px] font-semibold text-brand-fg hover:bg-brand-hover disabled:opacity-50"
             >
               {submitting ? t('submitting') : t('submitAction')}
             </button>
@@ -111,7 +111,7 @@ export default function SocialLinkSubmitForm({
               type="button"
               disabled={submitting}
               onClick={() => setOpen(false)}
-              className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[10px] py-[7px] text-[12px] text-fg-secondary hover:text-fg-primary"
+              className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-strong bg-transparent px-[10px] py-[7px] text-[12px] text-fg-primary hover:bg-elevated"
             >
               {t('cancel')}
             </button>
@@ -125,8 +125,8 @@ export default function SocialLinkSubmitForm({
               data-testid="social-link-feedback"
               className={
                 feedback.kind === 'success'
-                  ? 'mt-[8px] rounded-[8px] border-[1px] border-solid border-status-ok-fg/40 bg-status-ok-bg px-[10px] py-[6px] text-[12px] text-fg-primary'
-                  : 'mt-[8px] rounded-[8px] border-[1px] border-solid border-status-danger-fg/40 bg-status-danger-bg px-[10px] py-[6px] text-[12px] text-fg-primary'
+                  ? 'mt-[8px] rounded-[8px] border-[1px] border-solid border-status-good-fg/40 bg-status-good-bg px-[10px] py-[6px] text-[12px] text-fg-primary'
+                  : 'mt-[8px] rounded-[8px] border-[1px] border-solid border-status-bad-fg/40 bg-status-bad-bg px-[10px] py-[6px] text-[12px] text-fg-primary'
               }
             >
               <span>{feedback.message}</span>
@@ -138,7 +138,7 @@ export default function SocialLinkSubmitForm({
                         ? `${window.location.pathname}${window.location.search}`
                         : '/'
                     )}`}
-                    className="font-semibold text-accent-primary underline"
+                    className="font-semibold text-brand underline"
                   >
                     {t('signInCta')}
                   </Link>
