@@ -3840,7 +3840,7 @@
     "viewSource": "Zobrazit zdroj",
     "submitTrigger": "+ Přidat odkaz na recenzi nebo varování",
     "submitLabel": "Vložte veřejný odkaz (YouTube, fórum nebo sociální síť)",
-    "submitPlaceholder": "https://www.youtube.com/watch?v=...",
+    "submitPlaceholder": "Např. https://www.youtube.com/watch?v=...",
     "submitAction": "Odeslat odkaz",
     "submitting": "Odesílání...",
     "cancel": "Zavřít",
