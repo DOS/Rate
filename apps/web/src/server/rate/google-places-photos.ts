@@ -7,10 +7,11 @@
  * Google's attribution and never written to the database, to storage or to a cache that outlives the
  * request (identical requests that are in flight at the same moment share one answer, nothing more).
  *
- * Spend is capped on three levels, and every one of them answers "no photo", never an error:
+ * Spend is capped on four levels, and every one of them answers "no photo", never an error:
  * - the key lives in `GOOGLE_PLACES_SERVER_KEY` and without it the bridge is off;
  * - an app-level daily cap of Google calls, `GOOGLE_PLACES_DAILY_CALL_CAP` (a whole number of calls
  *   per UTC day and per server instance; unset, zero or malformed turns the bridge off);
+ * - gallery opens (a click anyone can repeat) may spend only a quarter of that cap, so covers keep theirs;
  * - a circuit breaker per instance that opens on a quota stop (429, RESOURCE_EXHAUSTED), on a key or
  *   permission refusal and on outages, and closes again by time.
  * The page then falls back to the chain logo or the category icon, with a normal 200.
@@ -27,6 +28,14 @@ const PLACES_BASE = 'https://places.googleapis.com/v1';
 const PHOTO_NAME_RE =
   /^places\/[A-Za-z0-9_-]{10,300}\/photos\/[A-Za-z0-9_-]{10,1000}$/;
 const MAX_PHOTOS = 5;
+/** Google calls one gallery open costs: the details call plus a photo call per gallery photo. */
+export const GALLERY_PHOTO_COUNT = 4;
+export const GALLERY_CALLS_PER_OPEN = 1 + GALLERY_PHOTO_COUNT;
+/**
+ * Gallery opens may spend at most this share of the daily cap. A click is cheap for anyone to repeat
+ * from many addresses; the cover (one pair of calls per place and revalidation) must not starve.
+ */
+export const GALLERY_CAP_SHARE = 0.25;
 const MAX_NAME_LENGTH = 120;
 /** Hosts a `photoUri` may point at; anything else is dropped before it reaches a page. */
 const PHOTO_HOSTS = ['googleusercontent.com', 'ggpht.com'] as const;
@@ -123,12 +132,16 @@ export interface GooglePlacePhotoSet {
   readonly photos: readonly GooglePlacePhoto[];
 }
 
+export type GoogleBudget = 'cover' | 'gallery';
+
 export interface GooglePlacesPhotoOptions {
+  /** Which part of the daily cap the call spends from; the gallery has a smaller share. */
+  readonly budget?: GoogleBudget;
   /** Photos to skip from the start: the gallery skips the cover that is already on the page. */
   readonly skip?: number;
   /** Photos to return, 1 to 5. */
   readonly count?: number;
-  /** Milliseconds a Google call may take before the page gives up on it. */
+  /** Milliseconds the whole load (details plus photos together) may take before it gives up. */
   readonly timeoutMs?: number;
 }
 
@@ -212,6 +225,7 @@ export function createGooglePlacesPhotoClient(
   let breakerOpenUntil = 0;
   let spendDay = '';
   let spentToday = 0;
+  let galleryToday = 0;
   const inFlight = new Map<string, Promise<GooglePlacePhotoSet | null>>();
 
   const today = () => new Date(now()).toISOString().slice(0, 10);
@@ -220,15 +234,30 @@ export function createGooglePlacesPhotoClient(
     breakerOpenUntil = Math.max(breakerOpenUntil, now() + ms);
   }
 
-  /** Counts `calls` Google calls against today's cap; false when they do not fit. */
-  function reserve(calls: number, cap: number): boolean {
+  function rollDay(): void {
     const day = today();
     if (day !== spendDay) {
       spendDay = day;
       spentToday = 0;
+      galleryToday = 0;
     }
+  }
+
+  const galleryCap = (cap: number): number =>
+    Math.floor(cap * GALLERY_CAP_SHARE);
+
+  /** Whether `calls` more Google calls fit in today's cap (and, for the gallery, its share). */
+  function fits(calls: number, cap: number, budget: GoogleBudget): boolean {
+    rollDay();
     if (spentToday + calls > cap) return false;
+    return budget !== 'gallery' || galleryToday + calls <= galleryCap(cap);
+  }
+
+  /** Counts `calls` Google calls against today's cap; false when they do not fit. */
+  function reserve(calls: number, cap: number, budget: GoogleBudget): boolean {
+    if (!fits(calls, cap, budget)) return false;
     spentToday += calls;
+    if (budget === 'gallery') galleryToday += calls;
     return true;
   }
 
@@ -284,7 +313,8 @@ export function createGooglePlacesPhotoClient(
     placeId: string,
     skip: number,
     count: number,
-    timeoutMs: number
+    timeoutMs: number,
+    budget: GoogleBudget
   ): Promise<GooglePlacePhotoSet | null> {
     const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
     const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
@@ -292,13 +322,17 @@ export function createGooglePlacesPhotoClient(
     if (now() < breakerOpenUntil) return null;
     // The details call plus one photo call per photo: reserved together, so a set is never cut short
     // by the cap half way.
-    if (!reserve(1 + count, cap)) return null;
+    if (!reserve(1 + count, cap, budget)) return null;
+
+    // One deadline for the whole load: the photo calls get what the details call left.
+    const deadlineAt = now() + timeoutMs;
+    const remaining = (): number => deadlineAt - now();
 
     const details = await call(
       `${PLACES_BASE}/places/${encodeURIComponent(placeId)}`,
       key,
       'photos,googleMapsUri',
-      timeoutMs
+      remaining()
     );
     if (details.kind !== 'ok' || !isRecord(details.body)) return null;
     const rawPhotos = Array.isArray(details.body.photos)
@@ -312,12 +346,12 @@ export function createGooglePlacesPhotoClient(
 
     const photos = await Promise.all(
       picked.map(async (p): Promise<GooglePlacePhoto | null> => {
-        if (now() < breakerOpenUntil) return null;
+        if (now() < breakerOpenUntil || remaining() <= 0) return null;
         const media = await call(
           `${PLACES_BASE}/${String(p.name)}/media?maxHeightPx=900&maxWidthPx=1200&skipHttpRedirect=true`,
           key,
           null,
-          timeoutMs
+          remaining()
         );
         if (media.kind !== 'ok' || !isRecord(media.body)) return null;
         const uri = safeHttpsUrl(media.body.photoUri, PHOTO_HOSTS);
@@ -340,15 +374,15 @@ export function createGooglePlacesPhotoClient(
 
   /**
    * Cheap "could a call go out right now": the key and the cap are set, the breaker is closed and
-   * today's cap holds at least a cover (two calls). The page uses it to skip the place id read and to
-   * hide the gallery button while the bridge is off, so a stop never shows an empty gallery.
+   * today's cap (for the gallery, its share) holds a whole cover (two calls) or gallery open (five).
+   * The page uses it to skip the place id read and to hide the gallery button while the bridge is
+   * off, so a stop never shows a button that would open empty.
    */
-  function available(): boolean {
+  function available(budget: GoogleBudget = 'cover'): boolean {
     const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
     const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
     if (!key || cap <= 0 || now() < breakerOpenUntil) return false;
-    const spent = today() === spendDay ? spentToday : 0;
-    return spent + 2 <= cap;
+    return fits(budget === 'gallery' ? GALLERY_CALLS_PER_OPEN : 2, cap, budget);
   }
 
   /**
@@ -373,10 +407,11 @@ export function createGooglePlacesPhotoClient(
       10_000,
       Math.max(500, options.timeoutMs ?? 3_000)
     );
-    const coalesceKey = `${placeId}|${skip}|${count}`;
+    const budget: GoogleBudget = options.budget ?? 'cover';
+    const coalesceKey = `${placeId}|${skip}|${count}|${budget}`;
     const running = inFlight.get(coalesceKey);
     if (running) return running;
-    const promise = load(placeId, skip, count, timeoutMs)
+    const promise = load(placeId, skip, count, timeoutMs, budget)
       .catch(() => null)
       .finally(() => {
         inFlight.delete(coalesceKey);
@@ -391,6 +426,7 @@ export function createGooglePlacesPhotoClient(
     /** For tests and diagnostics: today's reserved calls and whether the breaker is open. */
     state: () => ({
       spentToday: today() === spendDay ? spentToday : 0,
+      galleryToday: today() === spendDay ? galleryToday : 0,
       breakerOpen: now() < breakerOpenUntil,
     }),
   };

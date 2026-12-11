@@ -720,11 +720,16 @@ export async function ProductDetailView({
   const placePhotoBridgeRead = isPlace
     ? timing.time(
         'placePhotoBridge',
-        loadPlacePhotoBridge({
-          masterId: storedProduct.id,
-          images: storedProduct.images,
-          metadata: (storedProduct as { metadata?: unknown }).metadata,
-        })
+        // After the uploads read, whose approved count joins the place's own photos; that read
+        // never rejects and is the same one the photo section uses.
+        placePhotosRead.then((uploads) =>
+          loadPlacePhotoBridge({
+            masterId: storedProduct.id,
+            images: storedProduct.images,
+            metadata: (storedProduct as { metadata?: unknown }).metadata,
+            approvedPhotoCount: uploads.ownPhotoCount,
+          })
+        )
       )
     : Promise.resolve(null);
   offersRead.catch(() => undefined);

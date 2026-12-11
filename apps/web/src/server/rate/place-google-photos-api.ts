@@ -14,24 +14,24 @@ import {
   googleMapsPlaceUrl,
   planGoogleBridge,
 } from '@/lib/place-photo-bridge';
-import { getRateClient } from '@/lib/rate-api';
+import { getPlacePhotosSummary, getRateClient } from '@/lib/rate-api';
 import {
   BoundedSlidingWindowRateLimiter,
   extractClientRateLimitKey,
   rateLimitExceededResponse,
 } from './api-handler';
 import {
+  GALLERY_PHOTO_COUNT,
   googlePlacesPhotos,
   type GooglePlacePhotoSet,
 } from './google-places-photos';
+
+export { GALLERY_PHOTO_COUNT };
 import { getPlaceGooglePlaceId } from './place-google-id';
 
 const log = createLogger('place-google-photos-api');
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Photos the gallery adds to the cover. */
-export const GALLERY_PHOTO_COUNT = 4;
 
 const NO_STORE_HEADERS: Record<string, string> = {
   'Cache-Control': 'private, no-store, max-age=0',
@@ -75,10 +75,14 @@ export async function loadGalleryPlace(
     return null;
   }
   const row = data as { images?: unknown; metadata?: unknown };
+  // Approved reviewer and owner uploads count as the place's own photos (DOS/Rate#3576); the read
+  // answers 0 while that table is not deployed.
+  const uploads = await getPlacePhotosSummary(masterId).catch(() => null);
   return {
     ownPhotoCount: countOwnPlacePhotos({
       images: Array.isArray(row.images) ? row.images : [],
       metadata: row.metadata,
+      approvedPhotoCount: uploads?.ownPhotoCount ?? 0,
     }),
     googlePlaceId: await getPlaceGooglePlaceId(masterId),
   };
@@ -87,7 +91,11 @@ export async function loadGalleryPlace(
 const defaultDeps: GalleryDeps = {
   loadPlace: loadGalleryPlace,
   fetchPhotos: (id, options) =>
-    googlePlacesPhotos.fetchPlacePhotos(id, { ...options, timeoutMs: 4_000 }),
+    googlePlacesPhotos.fetchPlacePhotos(id, {
+      ...options,
+      timeoutMs: 4_000,
+      budget: 'gallery',
+    }),
   allow: (key) => googleGalleryRateLimiter.allow(key),
 };
 

@@ -42,6 +42,14 @@ describe('google photo bridge keeps nothing (DOS/Rate#3575)', () => {
     assert.match(files.api, /private, no-store/);
   });
 
+  it('counts approved place uploads as own photos on the page and in the gallery route', () => {
+    const route = read('../place-google-photos-api.ts');
+    assert.match(route, /getPlacePhotosSummary\(masterId\)/);
+    assert.match(route, /approvedPhotoCount: uploads\?\.ownPhotoCount/);
+    const page = read('../../../app/[locale]/smartphones/[slug]/page.tsx');
+    assert.match(page, /approvedPhotoCount: uploads\.ownPhotoCount/);
+  });
+
   it('keeps the key on the server', () => {
     assert.ok(!/NEXT_PUBLIC_GOOGLE/.test(files.client + files.ui));
     assert.ok(
