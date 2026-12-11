@@ -1,0 +1,367 @@
+/**
+ * `audit:duplicates` (DOS/Rate#3641): a read-only report of published masters that share a strong
+ * source id (Overture, OSM, Mytour, Pasgo or Google place id for places, GTIN for products, the
+ * official site's host for organisations), with a survivor proposal for each group and the
+ * `copy=survivor` pairs that `place-merges-apply` takes. Nothing is written: it runs against
+ * Production with a read-only key.
+ *
+ * A report, not a gate: findings never change the exit code (0). Only a failure to run (a missing
+ * env, a failed read) exits 1.
+ *
+ * The strong ids come from what the database holds today: `place_details.source_ids` for places,
+ * a GTIN/EAN/barcode key in `master_products.metadata` or `.specifications` for products, a
+ * website in `place_details.website`, `metadata` or `specifications` for organisations. The
+ * report states how many masters carry each kind, so "0 groups" is never mistaken for "checked
+ * and clean" when a kind has no data.
+ *
+ * Usage (from apps/importer, with the target database's env loaded):
+ *   pnpm exec tsx src/shopee/jobs/audit-duplicates.ts [--format markdown|json|pairs]
+ * `pairs` prints only the clear-cut place pairs, one `copy=survivor` per line.
+ */
+import { pathToFileURL } from 'node:url';
+import dotenv from 'dotenv';
+import {
+  buildReport,
+  collectStrongIds,
+  findSharedIdMemberSets,
+  formatMarkdown,
+  formatPairs,
+  PLACE_SOURCE_ID_KINDS,
+  planDuplicateGroups,
+  type AuditMaster,
+  type DuplicateAuditReport,
+  type EntityKind,
+  type OrphanCitations,
+  type StrongIdKind,
+} from '../duplicate-audit.js';
+import { resolveBackfillSupabaseTarget } from '../paging.js';
+import { createImporterLogger } from '../logger.js';
+import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
+
+const logger = createImporterLogger('AuditDuplicatesJob');
+
+type Row = Record<string, unknown>;
+
+const PAGE_SIZE = 1000;
+const MAX_PAGES = 1000;
+const ID_CHUNK = 100;
+const ENTITY_KINDS: readonly EntityKind[] = ['place', 'product', 'organization'];
+const GTIN_KEYS = ['gtin', 'gtin8', 'gtin12', 'gtin13', 'gtin14', 'ean', 'ean13', 'barcode'];
+const SITE_KEYS = ['website', 'officialsite', 'officialwebsite', 'official_website', 'domain'];
+
+export type OutputFormat = 'markdown' | 'json' | 'pairs';
+
+export function parseArgs(argv: readonly string[]): { format: OutputFormat } {
+  let format: OutputFormat = 'markdown';
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    const value = arg.startsWith('--format=') ? arg.slice('--format='.length) : argv[i + 1];
+    if (arg === '--format' || arg.startsWith('--format=')) {
+      if (value !== 'markdown' && value !== 'json' && value !== 'pairs') {
+        throw new Error(`--format must be markdown, json or pairs, got ${JSON.stringify(value)}`);
+      }
+      format = value;
+      if (arg === '--format') i += 1;
+    } else {
+      throw new Error(`Unknown argument ${JSON.stringify(arg)}`);
+    }
+  }
+  return { format };
+}
+
+const str = (row: Row, key: string): string => {
+  const v = row[key];
+  return typeof v === 'string' ? v : '';
+};
+const strOrNull = (row: Row, key: string): string | null => {
+  const v = row[key];
+  return typeof v === 'string' && v !== '' ? v : null;
+};
+const num = (row: Row, key: string): number | null => {
+  const v = row[key];
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+const obj = (row: Row, key: string): Row => {
+  const v = row[key];
+  return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Row) : {};
+};
+/** The value under the first key that matches `keys` case-insensitively. */
+const pick = (source: Row, keys: readonly string[]): unknown => {
+  for (const [k, v] of Object.entries(source)) {
+    if (keys.includes(k.toLowerCase()) && v !== null && v !== undefined && v !== '') return v;
+  }
+  return undefined;
+};
+
+async function readAll(
+  label: string,
+  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>
+): Promise<Row[]> {
+  const out: Row[] = [];
+  for (let p = 0; p < MAX_PAGES; p += 1) {
+    const { data, error } = await page(p * PAGE_SIZE, p * PAGE_SIZE + PAGE_SIZE - 1);
+    if (error) {
+      const message = (error as { message?: unknown }).message;
+      throw new Error(
+        `Failed to read ${label}: ${typeof message === 'string' ? message : 'error'}`
+      );
+    }
+    const rows = Array.isArray(data) ? (data as Row[]) : [];
+    out.push(...rows);
+    if (rows.length < PAGE_SIZE) return out;
+  }
+  throw new Error(`Failed to read ${label}: more than ${MAX_PAGES} pages`);
+}
+
+const chunks = <T>(items: readonly T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+type Raw = Array<{ kind: StrongIdKind; value: unknown }>;
+
+function masterIds(kind: EntityKind, master: Row, detail: Row | undefined): Raw {
+  const raw: Raw = [];
+  const metadata = obj(master, 'metadata');
+  const specs = obj(master, 'specifications');
+  if (kind === 'place') {
+    const sourceIds = detail ? obj(detail, 'source_ids') : {};
+    for (const k of PLACE_SOURCE_ID_KINDS) raw.push({ kind: k, value: sourceIds[k] });
+    raw.push({ kind: 'google_place_id', value: sourceIds.google });
+  } else if (kind === 'product') {
+    raw.push(
+      { kind: 'gtin', value: pick(metadata, GTIN_KEYS) },
+      { kind: 'gtin', value: pick(specs, GTIN_KEYS) }
+    );
+  } else {
+    raw.push(
+      { kind: 'domain', value: detail ? detail.website : undefined },
+      { kind: 'domain', value: pick(metadata, SITE_KEYS) },
+      { kind: 'domain', value: pick(specs, SITE_KEYS) }
+    );
+  }
+  return raw;
+}
+
+interface MasterRow {
+  readonly itemId: string | null;
+  readonly audit: AuditMaster;
+}
+
+/** Published masters of the three kinds, with their strong ids, before any counts. */
+export async function readPublishedMasters(supabase: RateSupabaseClient): Promise<MasterRow[]> {
+  const masters = await readAll('masters', (from, to) =>
+    supabase
+      .from('master_products')
+      .select('id, slug, name, entity_type, created_at, item_id, metadata, specifications')
+      .eq('status', 'published')
+      .in('entity_type', [...ENTITY_KINDS])
+      .order('id')
+      .range(from, to)
+  );
+  const details = await readAll('place_details', (from, to) =>
+    supabase
+      .from('place_details')
+      .select('master_id, source_ids, province_code, address, geo_lat, geo_lng, website')
+      .order('master_id')
+      .range(from, to)
+  );
+  const detailByMaster = new Map<string, Row>();
+  for (const d of details) {
+    const id = str(d, 'master_id');
+    if (id !== '') detailByMaster.set(id, d);
+  }
+  const out: MasterRow[] = [];
+  for (const master of masters) {
+    const id = str(master, 'id');
+    const kind = str(master, 'entity_type') as EntityKind;
+    if (id === '' || !ENTITY_KINDS.includes(kind)) continue;
+    const detail = detailByMaster.get(id);
+    const audit: AuditMaster = {
+      id,
+      slug: str(master, 'slug'),
+      name: str(master, 'name'),
+      entityKind: kind,
+      createdAt: str(master, 'created_at'),
+      provinceCode: detail ? str(detail, 'province_code') : '',
+      address: detail ? strOrNull(detail, 'address') : null,
+      lat: detail ? num(detail, 'geo_lat') : null,
+      lng: detail ? num(detail, 'geo_lng') : null,
+      ids: collectStrongIds(masterIds(kind, master, detail)),
+      reviews: 0,
+      citations: 0,
+      priceAlerts: 0,
+      listings: 0,
+    };
+    out.push({ itemId: strOrNull(master, 'item_id'), audit });
+  }
+  return out;
+}
+
+/** Review, citation, alert and listing counts for the given members only. */
+export async function readMemberCounts(
+  supabase: RateSupabaseClient,
+  members: ReadonlyArray<{ id: string; itemId: string | null }>
+): Promise<
+  Map<string, { reviews: number; citations: number; priceAlerts: number; listings: number }>
+> {
+  const counts = new Map(
+    members.map(m => [m.id, { reviews: 0, citations: 0, priceAlerts: 0, listings: 0 }])
+  );
+  const byItem = new Map<string, string[]>();
+  for (const m of members) {
+    if (m.itemId) byItem.set(m.itemId, [...(byItem.get(m.itemId) ?? []), m.id]);
+  }
+  const ids = members.map(m => m.id);
+  const itemIds = [...byItem.keys()];
+
+  for (const chunk of chunks(ids, ID_CHUNK)) {
+    const reviews = await readAll('reviews', (from, to) =>
+      supabase
+        .from('reviews')
+        .select('product_id')
+        .in('product_id', chunk)
+        .order('id')
+        .range(from, to)
+    );
+    for (const r of reviews) counts.get(str(r, 'product_id'))!.reviews += 1;
+    const citations = await readAll('expert_citations', (from, to) =>
+      supabase
+        .from('expert_citations')
+        .select('master_product_id')
+        .in('master_product_id', chunk)
+        .order('id')
+        .range(from, to)
+    );
+    for (const r of citations) counts.get(str(r, 'master_product_id'))!.citations += 1;
+    const alerts = await readAll('price_alerts', (from, to) =>
+      supabase
+        .from('price_alerts')
+        .select('master_product_id')
+        .in('master_product_id', chunk)
+        .order('id')
+        .range(from, to)
+    );
+    for (const r of alerts) counts.get(str(r, 'master_product_id'))!.priceAlerts += 1;
+  }
+  for (const chunk of chunks(itemIds, ID_CHUNK)) {
+    const itemReviews = await readAll('item reviews', (from, to) =>
+      supabase
+        .from('reviews')
+        .select('item_id')
+        .in('item_id', chunk)
+        .is('product_id', null)
+        .order('id')
+        .range(from, to)
+    );
+    for (const r of itemReviews)
+      for (const id of byItem.get(str(r, 'item_id')) ?? []) counts.get(id)!.reviews += 1;
+    const listings = await readAll('listings', (from, to) =>
+      supabase.from('products').select('item_id').in('item_id', chunk).order('id').range(from, to)
+    );
+    for (const r of listings)
+      for (const id of byItem.get(str(r, 'item_id')) ?? []) counts.get(id)!.listings += 1;
+  }
+  return counts;
+}
+
+/** Expert citations on archived masters: how many, on how many masters. Count only. */
+export async function readOrphanCitations(supabase: RateSupabaseClient): Promise<OrphanCitations> {
+  const archived = await readAll('archived masters', (from, to) =>
+    supabase
+      .from('master_products')
+      .select('id')
+      .eq('status', 'archived')
+      .order('id')
+      .range(from, to)
+  );
+  const archivedIds = archived.map(r => str(r, 'id')).filter(id => id !== '');
+  let count = 0;
+  const withCitation = new Set<string>();
+  for (const chunk of chunks(archivedIds, ID_CHUNK)) {
+    const rows = await readAll('orphan citations', (from, to) =>
+      supabase
+        .from('expert_citations')
+        .select('master_product_id')
+        .in('master_product_id', chunk)
+        .order('id')
+        .range(from, to)
+    );
+    for (const r of rows) {
+      count += 1;
+      withCitation.add(str(r, 'master_product_id'));
+    }
+  }
+  return { count, masters: withCitation.size };
+}
+
+export async function runDuplicateAudit(
+  supabase: RateSupabaseClient,
+  now: Date = new Date()
+): Promise<DuplicateAuditReport> {
+  const rows = await readPublishedMasters(supabase);
+  const sets = findSharedIdMemberSets(rows.map(r => r.audit));
+  const memberIds = new Set(sets.flatMap(s => s.members.map(m => m.id)));
+  const members = rows.filter(r => memberIds.has(r.audit.id));
+  const counts = await readMemberCounts(
+    supabase,
+    members.map(r => ({ id: r.audit.id, itemId: r.itemId }))
+  );
+  const masters = rows.map(r => {
+    const c = counts.get(r.audit.id);
+    return c ? { ...r.audit, ...c } : r.audit;
+  });
+  const orphanCitations = await readOrphanCitations(supabase);
+  const report = buildReport({
+    generatedAt: now.toISOString(),
+    masters,
+    orphanCitations,
+    groups: planDuplicateGroups(masters),
+  });
+  logger.info(
+    'audit_duplicates.done',
+    `${report.groups.length} group(s) from ${masters.length} published master(s): ${report.counts.clear_cut} clear-cut, ${report.counts.has_content} with content, ${report.counts.not_provably_same} not provably the same; ${orphanCitations.count} orphan citation(s)`
+  );
+  return report;
+}
+
+async function createRateSupabaseClientFromEnv(): Promise<RateSupabaseClient> {
+  const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const key = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_KEY || '').trim();
+  if (!rawUrl.trim() || !key) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
+  }
+  const { url } = resolveBackfillSupabaseTarget(rawUrl);
+  const { createClient } = await import('@supabase/supabase-js');
+  return scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } }));
+}
+
+const isDirectExecution =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]!).href;
+
+if (isDirectExecution) {
+  dotenv.config({ quiet: true });
+  dotenv.config({ path: '../../.env', quiet: true });
+  void (async () => {
+    const { format } = parseArgs(process.argv.slice(2));
+    const report = await runDuplicateAudit(await createRateSupabaseClientFromEnv());
+    const text =
+      format === 'json'
+        ? JSON.stringify(report, null, 2)
+        : format === 'pairs'
+          ? formatPairs(report)
+          : formatMarkdown(report);
+    process.stdout.write(`${text}\n`);
+  })().catch((err: unknown) => {
+    logger.error(
+      'audit_duplicates.fatal',
+      `Duplicate audit failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+    process.exit(1);
+  });
+}

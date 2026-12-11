@@ -82,6 +82,13 @@ offer count and price never gate publishing; they only change what the page disp
   (`no_category` / `no_image`): select `category_id, images, thumbnail` on the master and `images`
   on the listings. `categoryPriceFloor` is accepted for older callers and ignored.
   `audit-electronics-drafts` reports a missing category as `no_category`.
+- `src/shopee/jobs/audit-duplicates.ts` (`audit:duplicates`, DOS/Rate#3641): read-only report of
+  published masters that share a strong source id (Overture, OSM, Mytour, Pasgo or Google place id
+  for places; GTIN for products; the official site host for organisations). Each group has a
+  survivor (the #2974 rule), a verdict (`clear_cut`, `has_content`, `not_provably_same`) and, for
+  places, `copy=survivor` pairs for `place-merges-apply`; it also counts expert citations on
+  archived masters. Formats: `--format markdown|json|pairs`. Exit 0 whatever it finds. The report
+  says how many masters carry each id kind, so a kind with no data is not read as "clean".
 - `src/shopee/jobs/publish-masters.ts --crawled`: at least 1 `origin = 'crawl'` listing in the
   expected currency, any stock state or price.
 - No job may set a published master or Item to `draft` or `archived` because of stock, offers or
