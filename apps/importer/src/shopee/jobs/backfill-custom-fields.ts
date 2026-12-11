@@ -31,6 +31,7 @@ import {
 } from '../custom-field-gap.js';
 import { createImporterLogger } from '../logger.js';
 import { onlyHint } from '../only-filter.js';
+import { listKeysWithRenames } from '../renamed-keys.js';
 import { PAGE_ROWS, resolveBackfillSupabaseTarget } from '../paging.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
@@ -962,7 +963,7 @@ export async function runBackfillCustomFieldsWith(
     const missing = only.filter(k => !found.has(k));
     if (missing.length > 0) {
       throw new Error(
-        `--only names no published master in these categories: ${missing.join(', ')}`
+        `--only names no published master in these categories: ${await listKeysWithRenames(supabase, missing)}`
       );
     }
   }
