@@ -14,7 +14,11 @@
  *     again (accepted only within 250 m and with a matching name). A match replaces the id; no match
  *     clears it, so the resolver picks the place up again later; an ambiguous result is listed and left
  *     alone. A place Google no longer knows is never guessed.
- * Only the id is written: no name, address, location, photo or rating from Google.
+ * Only the id is written: no name, address, location, photo or rating from Google. Only published places
+ * with coordinates are checked, the same set the resolver fills. The re-search is the billed Text Search
+ * (Pro) tier, for the few places that answer 404; a run over about 2,000 gone places needs a higher
+ * `--max-calls` before an apply is allowed. After an apply the old ids are printed, one line per change,
+ * and are written nowhere else.
  *
  * Usage (from apps/importer, with the target database's env and GOOGLE_PLACES_SERVER_KEY loaded):
  *   pnpm exec tsx src/shopee/jobs/refresh-google-place-ids.ts                       (dry run: counts, the lists)
@@ -147,7 +151,14 @@ export function createGoogleIdCheck(key: string, fetchImpl: typeof fetch = fetch
     if (response.status === 429 || response.status === 401 || response.status === 403) {
       throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
     }
-    if (response.status === 404) return { kind: 'gone' };
+    if (response.status === 404) {
+      // Only Google's own NOT_FOUND counts as gone: a proxy or edge 404 must not trigger a re-search.
+      const body = (await response.json().catch(() => null)) as {
+        error?: { status?: unknown };
+      } | null;
+      if (body?.error?.status === 'NOT_FOUND') return { kind: 'gone' };
+      throw new Error('Google answered 404 without NOT_FOUND');
+    }
     if (!response.ok) throw new Error(`Google answered ${response.status}`);
     const body = (await response.json()) as { id?: unknown };
     if (typeof body.id !== 'string' || !PLACE_ID_RE.test(body.id)) {
@@ -364,10 +375,23 @@ export async function runRefresh(
   let written = 0;
   const skipped: string[] = [];
   for (const c of plan.changes) {
-    if (await store.swapPlaceId(c.place.masterId, c.place.googlePlaceId, c.next)) written++;
-    else skipped.push(`${c.place.modelKey} (changed since the plan)`);
+    try {
+      if (await store.swapPlaceId(c.place.masterId, c.place.googlePlaceId, c.next)) written++;
+      else skipped.push(`${c.place.modelKey} (changed since the plan)`);
+    } catch (err) {
+      throw new Error(
+        `${err instanceof Error ? err.message : String(err)} (after ${written} id(s) written; stopped at ${c.place.modelKey})`
+      );
+    }
   }
   return { dryRun: false, plan, written, skipped };
+}
+
+/** One line per change with the old and the new id: the only record once an apply has run. */
+export function formatChangeAudit(plan: RefreshPlan): string[] {
+  return plan.changes.map(
+    c => `${c.place.modelKey}  ${c.place.googlePlaceId} -> ${c.next ?? '(cleared)'}  ${c.why}`
+  );
 }
 
 export function formatRefreshPlan(plan: RefreshPlan): string {
@@ -380,7 +404,7 @@ export function formatRefreshPlan(plan: RefreshPlan): string {
   if (plan.stoppedEarly) lines.push(`STOPPED EARLY: ${plan.stoppedEarly}`);
   for (const c of plan.changes.slice(0, MAX_SAMPLES)) {
     lines.push(
-      `  ${c.next === null ? '-' : '~'} ${c.place.modelKey}  ${c.place.name}  ${c.why}${c.next === null ? '' : ' (new id)'}`
+      `  ${c.next === null ? '-' : '~'} ${c.place.modelKey}  ${c.place.name}  ${c.place.googlePlaceId} -> ${c.next ?? '(cleared)'}  ${c.why}`
     );
   }
   for (const a of plan.ambiguous.slice(0, MAX_SAMPLES)) {
@@ -415,11 +439,17 @@ if (isDirectExecution) {
     const args = parseRefreshArgs(process.argv.slice(2));
     const result = await refreshGooglePlaceIds(args);
     process.stdout.write(`${formatRefreshPlan(result.plan)}\n`);
-    if (result.dryRun) {
+    if (result.dryRun && result.plan.stoppedEarly) {
+      process.stdout.write('dry run stopped early: not a complete plan, nothing to apply\n');
+      process.exitCode = 1;
+    } else if (result.dryRun) {
       process.stdout.write(
         `dry run: nothing written; to apply: --apply --expect ${result.plan.changes.length}\n`
       );
     } else {
+      // The old ids are written nowhere else once the rows change.
+      for (const line of formatChangeAudit(result.plan))
+        process.stdout.write(`  changed: ${line}\n`);
       process.stdout.write(
         `applied: ${result.written} id(s) changed${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
       );

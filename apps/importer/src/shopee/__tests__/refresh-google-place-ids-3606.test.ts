@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { GoogleStopError, type SearchCandidate } from '../jobs/resolve-google-place-ids.js';
 import {
   createGoogleIdCheck,
+  formatChangeAudit,
   formatRefreshPlan,
   parseRefreshArgs,
   planRefresh,
@@ -262,7 +263,17 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
       kind: 'moved',
       id: ID_B,
     });
-    assert.deepEqual(await createGoogleIdCheck('k', answer(404))(ID_A), { kind: 'gone' });
+    const notFound = { error: { code: 404, status: 'NOT_FOUND' } };
+    assert.deepEqual(await createGoogleIdCheck('k', answer(404, notFound))(ID_A), {
+      kind: 'gone',
+    });
+    // A bare or foreign 404 (a proxy, an edge) is not "gone".
+    await assert.rejects(createGoogleIdCheck('k', answer(404))(ID_A), /404 without NOT_FOUND/);
+    await assert.rejects(
+      createGoogleIdCheck('k', answer(404, { error: { status: 'OTHER' } }))(ID_A),
+      /404 without NOT_FOUND/
+    );
+    await assert.rejects(createGoogleIdCheck('k', answer(400, {}))(ID_A), /Google answered 400/);
     for (const status of [401, 403, 429]) {
       await assert.rejects(createGoogleIdCheck('k', answer(status))(ID_A), GoogleStopError);
     }
@@ -282,7 +293,78 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
       url = String(u);
       return new Response(null, { status: 404 });
     }) as unknown as typeof fetch;
-    await createGoogleIdCheck('k', fetchImpl)('../x?key=1');
+    await createGoogleIdCheck('k', fetchImpl)('../x?key=1').catch(() => undefined);
     assert.ok(url.endsWith('/v1/places/..%2Fx%3Fkey%3D1'));
+  });
+
+  it('a gone id whose search fails is listed as failed and is not cleared', async () => {
+    const { store } = fakeStore([place('a', ID_A)]);
+    const plan = await planRefresh(
+      store,
+      async () => ({ kind: 'gone' }),
+      async () => {
+        throw new Error('Google answered 500');
+      },
+      { apply: false, maxCalls: 10 }
+    );
+    assert.equal(plan.changes.length, 0);
+    assert.equal(plan.failed.length, 1);
+  });
+
+  it('a quota refusal on the search after a 404 stops the run', async () => {
+    const { store } = fakeStore([place('a', ID_A)]);
+    const plan = await planRefresh(
+      store,
+      async () => ({ kind: 'gone' }),
+      async () => {
+        throw new GoogleStopError('Google answered 429: quota, key or permission');
+      },
+      { apply: false, maxCalls: 10 }
+    );
+    assert.match(plan.stoppedEarly ?? '', /429/);
+    assert.equal(plan.changes.length, 0);
+  });
+
+  it('the cap falling between the Details call and the search stops the run without a clear', async () => {
+    const { store } = fakeStore([place('a', ID_A)]);
+    const plan = await planRefresh(store, async () => ({ kind: 'gone' }), noSearch, {
+      apply: false,
+      maxCalls: 1,
+    });
+    assert.match(plan.stoppedEarly ?? '', /--max-calls 1/);
+    assert.equal(plan.changes.length, 0);
+  });
+
+  it('a database error part-way through an apply says how many ids were written', async () => {
+    let n = 0;
+    const store: PlaceIdRefreshStore = {
+      listResolved: async () => [place('a', ID_A), place('b', ID_B)],
+      swapPlaceId: async () => {
+        if (++n === 2) throw new Error('place id write failed: boom');
+        return true;
+      },
+    };
+    await assert.rejects(
+      runRefresh(store, async () => ({ kind: 'moved', id: ID_C }), noSearch, {
+        apply: true,
+        expect: 2,
+        maxCalls: 10,
+      }),
+      /boom \(after 1 id\(s\) written; stopped at b\)/
+    );
+  });
+
+  it('the audit lists the old and the new id of every change', async () => {
+    const { store } = fakeStore([place('a', ID_A), place('b', ID_B, 'Gone Place')]);
+    const plan = await planRefresh(
+      store,
+      async id => (id === ID_A ? { kind: 'moved', id: ID_C } : { kind: 'gone' }),
+      async () => [],
+      { apply: false, maxCalls: 10 }
+    );
+    assert.deepEqual(formatChangeAudit(plan), [
+      `a  ${ID_A} -> ${ID_C}  moved`,
+      `b  ${ID_B} -> (cleared)  gone-cleared`,
+    ]);
   });
 });
