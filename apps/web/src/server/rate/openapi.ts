@@ -645,7 +645,7 @@ function buildBaseRateOpenApiSpec(
       },
     ],
     paths: {
-      '/api/v1/rate/places/{masterId}/google-photos': {
+      '/api/v1/rate/places/{id}/google-photos': {
         get: {
           operationId: 'getPlaceGooglePhotos',
           summary:
@@ -655,7 +655,7 @@ function buildBaseRateOpenApiSpec(
           tags: ['Products & Specs'],
           parameters: [
             {
-              name: 'masterId',
+              name: 'id',
               in: 'path',
               required: true,
               description: 'UUID of a published place master record.',
@@ -3666,7 +3666,8 @@ function buildBaseRateOpenApiSpec(
           ],
           responses: {
             '200': {
-              description: 'User own submitted social review links for this product.',
+              description:
+                'User own submitted social review links for this product.',
               content: {
                 'application/json': {
                   schema: {
@@ -3683,9 +3684,15 @@ function buildBaseRateOpenApiSpec(
                               properties: {
                                 id: { type: 'string', format: 'uuid' },
                                 source_platform: { type: 'string' },
-                                canonical_url: { type: 'string', format: 'uri' },
+                                canonical_url: {
+                                  type: 'string',
+                                  format: 'uri',
+                                },
                                 status: { type: 'string' },
-                                created_at: { type: 'string', format: 'date-time' },
+                                created_at: {
+                                  type: 'string',
+                                  format: 'date-time',
+                                },
                               },
                             },
                           },
@@ -3698,7 +3705,9 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid product UUID.'),
             '401': errorResponse('Authentication required.'),
-            '403': errorResponse('Origin not allowed or missing extension header.'),
+            '403': errorResponse(
+              'Origin not allowed or missing extension header.'
+            ),
           },
         },
         post: {
@@ -3748,7 +3757,8 @@ function buildBaseRateOpenApiSpec(
           },
           responses: {
             '200': {
-              description: 'Pending submission retracted (`status: "removed"`).',
+              description:
+                'Pending submission retracted (`status: "removed"`).',
               content: {
                 'application/json': {
                   schema: {
@@ -3785,7 +3795,10 @@ function buildBaseRateOpenApiSpec(
                               source_platform: { type: 'string' },
                               canonical_url: { type: 'string', format: 'uri' },
                               status: { type: 'string' },
-                              created_at: { type: 'string', format: 'date-time' },
+                              created_at: {
+                                type: 'string',
+                                format: 'date-time',
+                              },
                             },
                           },
                         },
@@ -3795,13 +3808,21 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': errorResponse('Invalid product id, JSON body, or unsupported URL.'),
+            '400': errorResponse(
+              'Invalid product id, JSON body, or unsupported URL.'
+            ),
             '401': errorResponse('Authentication required.'),
             '403': errorResponse('Account ineligible or forbidden origin.'),
-            '404': errorResponse('Pending submission not found for retraction.'),
-            '409': errorResponse('Duplicate link already submitted for this product.'),
+            '404': errorResponse(
+              'Pending submission not found for retraction.'
+            ),
+            '409': errorResponse(
+              'Duplicate link already submitted for this product.'
+            ),
             '413': errorResponse('Request payload too large.'),
-            '429': rateLimitedResponse('Daily submission limit reached (10 per 24h).'),
+            '429': rateLimitedResponse(
+              'Daily submission limit reached (10 per 24h).'
+            ),
           },
         },
       },

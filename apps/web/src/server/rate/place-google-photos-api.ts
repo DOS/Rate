@@ -96,7 +96,7 @@ function json(body: unknown, status = 200): NextResponse {
 }
 
 /**
- * `GET .../places/<masterId>/google-photos?skip=0|1`: `skip=1` when the cover on the page is already
+ * `GET .../places/<id>/google-photos?skip=0|1`: `skip=1` when the cover on the page is already
  * a Google photo. Always 200 with `photos: []` when there is nothing to show (no key, cap used up,
  * breaker open, own photos enough): the gallery then simply stays empty.
  */
