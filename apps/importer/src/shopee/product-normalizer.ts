@@ -10423,7 +10423,8 @@ export class ProductNormalizer {
         (storageGb !== null && statedLaptopRam === benchmark?.ram_by_storage_gb?.[storageGb]))
         ? null
         : statedLaptopRam;
-    if (laptopRam !== null) model = `${model} ${laptopRam}GB RAM`.slice(0, 120).trim();
+    // The RAM suffix is added after the cut, so a long model never loses it and re-merges RAMs.
+    if (laptopRam !== null) model = `${model.slice(0, 100).trim()} ${laptopRam}GB RAM`;
     const keyable = hasExplicitServiceKey
       ? true
       : Boolean(slugify(brand) && slugify(model)) && !isAccessory;

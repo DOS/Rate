@@ -95,3 +95,16 @@ test('the RAM a line ships with stays on the base key, so a title that states it
     'asus:vivobook-14-x1407aa-ly360w:512gb'
   );
 });
+
+test('the M3 Air keeps both RAMs it shipped with on the base key; a long model keeps its RAM suffix', () => {
+  assert.equal(keyOf('MacBook Air M3 13 inch 8GB/256GB'), keyOf('MacBook Air M3 13 inch 256GB'));
+  assert.equal(keyOf('MacBook Air M3 13 inch 16GB/256GB'), keyOf('MacBook Air M3 13 inch 256GB'));
+  assert.equal(
+    keyOf('MacBook Air M3 13 inch 24GB/512GB'),
+    'apple:macbook-air-m3-13-24gb-ram:512gb'
+  );
+  const long = `Laptop Lenovo ThinkPad ${'Mobile Workstation Edition '.repeat(5)}P16 RAM`;
+  const a = keyOf(`${long} 16GB/512GB`);
+  const b = keyOf(`${long} 32GB/512GB`);
+  assert.ok(a && b && a !== b, `${a} vs ${b}`);
+});

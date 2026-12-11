@@ -282,7 +282,9 @@ export function macbookBaseRams(name: string): readonly number[] {
   const m = MACBOOK_BASE_RE.exec(text);
   if (!m) return [];
   const generation = Number(m[2]);
-  if (m[1]!.toLowerCase() === 'air') return generation <= 2 ? [8] : [16];
+  // The M3 Air shipped with 8GB, then 16GB from late 2024: both stay on the base key.
+  if (m[1]!.toLowerCase() === 'air')
+    return generation <= 2 ? [8] : generation === 3 ? [8, 16] : [16];
   return generation <= 3 ? [8, 16, 18] : [16];
 }
 
