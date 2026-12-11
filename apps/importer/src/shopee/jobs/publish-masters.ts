@@ -69,7 +69,7 @@ import {
 } from '../product-normalizer.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import {
-  hasLatinLetters,
+  placeScriptBlockers,
   resolveProvinceCodeFromAddress,
   UNRESOLVED_PLACE_PROVINCE,
 } from '../place-province.js';
@@ -1627,12 +1627,9 @@ function collectWaveCrawledBlockers(
           : 'place_details province_code is unresolved ("vn"): resolve the province first'
       );
     }
-    const rowName = readOwnString(row, 'name');
-    if (!hasLatinLetters(rowName)) {
-      problems.push(
-        `name ${JSON.stringify(rowName)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
-      );
-    }
+    problems.push(
+      ...placeScriptBlockers(readOwnString(row, 'name'), readOwnString(detail, 'address'))
+    );
     // A place source can label a Vietnamese branch with another branch's name abroad
     // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish
     // it. Only a sector-marker tail counts; a bare city word is a real venue ("Taj Mumbai").
