@@ -4,7 +4,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   PLACE_PHOTO_STORAGE_BUCKET,
   buildPlacePhotoPublicUrl,
-} from '@/lib/rate-domain-core';
+} from '@/lib/place-photo-urls';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import {
   authenticateRateRequest,

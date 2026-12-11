@@ -4,9 +4,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
 import {
   REVIEW_IMAGE_HOST_ALLOWLIST,
-  buildPlacePhotoPublicUrl,
   isAllowedReviewImageHost,
 } from '@/lib/rate-domain-core';
+import { buildPlacePhotoPublicUrl } from '@/lib/place-photo-urls';
 import {
   resetPlacePhotoRateLimitersForTests,
   resetPlacePhotosTestOverrides,

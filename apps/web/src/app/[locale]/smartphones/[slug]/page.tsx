@@ -211,15 +211,13 @@ import ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExpo
 import PlaceDetailsSection, {
   type PlaceAmenityItem,
 } from '@/components/product/PlaceDetailsSection';
+import PlacePhotoGallerySection from '@/components/places/PlacePhotoGallerySection';
 import specStyles from '@/components/product/SpecsSection.module.css';
 import RelatedItemsFields from '@/components/item/RelatedItemsFields';
 import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
 
 const ChainBranchesSection = dynamic(
   () => import('@/components/item/ChainBranchesSection')
-);
-const PlacePhotoGallerySection = dynamic(
-  () => import('@/components/places/PlacePhotoGallerySection')
 );
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';

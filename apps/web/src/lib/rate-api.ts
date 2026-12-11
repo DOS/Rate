@@ -95,10 +95,12 @@ import {
   firstImageUrl,
   resolveCompareEffectiveUserRating,
   isPlaceCategorySlug,
+} from './rate-domain-core';
+import {
   buildPlacePhotoPublicUrl,
   type PlacePhotoItem,
   type PlacePhotosSummary,
-} from './rate-domain-core';
+} from './place-photo-urls';
 import {
   extractMerchantBaitSignal,
   mergeCommunityBaitSummary,
@@ -139,7 +141,6 @@ export {
   sanitizeReviewImages,
   REVIEW_IMAGES_MAX,
   REVIEW_REPORT_REASONS,
-  buildPlacePhotoPublicUrl,
   stripEcommerceNoiseTokens,
   extractProductKeywordFromUrl,
 } from './rate-domain-core';
@@ -7870,7 +7871,7 @@ export async function getMasterProductExpertCitations(params: {
   return normalizeExpertCitationRows(Array.isArray(data) ? data : []);
 }
 
-export type { PlacePhotoItem, PlacePhotosSummary } from './rate-domain-core';
+export type { PlacePhotoItem, PlacePhotosSummary } from './place-photo-urls';
 
 export const EMPTY_PLACE_PHOTOS_SUMMARY: PlacePhotosSummary = Object.freeze({
   ownPhotoCount: 0,
