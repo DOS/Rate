@@ -175,6 +175,18 @@ export function verifyPlacePhotoAdminSecret(request: NextRequest): {
   };
 }
 
+export function isLegacyApiKeyDisabledError(error: unknown): boolean {
+  const msg =
+    typeof error === 'string'
+      ? error.toLowerCase()
+      : error &&
+          typeof error === 'object' &&
+          typeof (error as Record<string, unknown>).message === 'string'
+        ? ((error as Record<string, unknown>).message as string).toLowerCase()
+        : '';
+  return msg.includes('legacy api keys are disabled');
+}
+
 export function isSchemaUnavailableError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const rec = error as Record<string, unknown>;
@@ -310,6 +322,7 @@ export type PlacePhotosAdminClient = SupabaseClient<any, any, any>;
 
 export interface PlacePhotosTestOverrides {
   adminClient?: PlacePhotosAdminClient | null;
+  readClient?: PlacePhotosAdminClient | null;
   authenticate?: (
     request: Request,
     action: string,
@@ -319,6 +332,7 @@ export interface PlacePhotosTestOverrides {
 
 let testOverrides: PlacePhotosTestOverrides | null = null;
 let cachedAdminClient: PlacePhotosAdminClient | null = null;
+let cachedReadClient: PlacePhotosAdminClient | null = null;
 
 function createUploadLimiter() {
   return new BoundedSlidingWindowRateLimiter({
@@ -372,6 +386,34 @@ export function setPlacePhotosTestOverrides(
 
 export function resetPlacePhotosTestOverrides(): void {
   testOverrides = null;
+  cachedAdminClient = null;
+  cachedReadClient = null;
+}
+
+export function getPlacePhotosReadClient(): PlacePhotosAdminClient | null {
+  if (testOverrides && 'readClient' in testOverrides) {
+    return testOverrides.readClient ?? null;
+  }
+  if (testOverrides && 'adminClient' in testOverrides) {
+    return testOverrides.adminClient ?? null;
+  }
+  if (cachedReadClient) return cachedReadClient;
+
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    process.env.SUPABASE_URL?.trim();
+  const anonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    process.env.SUPABASE_ANON_KEY?.trim();
+
+  if (!supabaseUrl || !anonKey) {
+    return null;
+  }
+
+  cachedReadClient = createClient(supabaseUrl, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return cachedReadClient;
 }
 
 export function getPlacePhotosAdminClient(): PlacePhotosAdminClient | null {
@@ -383,13 +425,16 @@ export function getPlacePhotosAdminClient(): PlacePhotosAdminClient | null {
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
     process.env.SUPABASE_URL?.trim();
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  // Production Vercel metados/rate was migrated from the disabled legacy service-role key
+  // to SUPABASE_SECRET_KEY (repo convention #957).
+  // eslint-disable-next-line no-restricted-syntax -- Server-only place-photos Storage upload/moderation and business_claims writes (owner approved 2026-12-11)
+  const secretKey = process.env.SUPABASE_SECRET_KEY?.trim();
 
-  if (!supabaseUrl || !serviceRoleKey) {
+  if (!supabaseUrl || !secretKey) {
     return null;
   }
 
-  cachedAdminClient = createClient(supabaseUrl, serviceRoleKey, {
+  cachedAdminClient = createClient(supabaseUrl, secretKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   return cachedAdminClient;
