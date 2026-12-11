@@ -11,7 +11,7 @@ const labels: PlaceGooglePhotosLabels = {
   photoBy: 'Ảnh: {name}',
   viewOnMaps: 'Xem trên Google Maps',
   source: 'Google Maps',
-  more: 'Xem thêm ảnh từ Google Maps',
+  more: 'Xem thêm ảnh từ bản đồ',
   hide: 'Ẩn ảnh',
   loading: 'Đang tải ảnh…',
   none: 'Chưa có thêm ảnh.',
@@ -84,7 +84,7 @@ describe('place google photos component (DOS/Rate#3575)', () => {
 
   it('offers the gallery as a closed button and fetches nothing on render', () => {
     const out = html({});
-    assert.match(out, /<button[^>]*>Xem thêm ảnh từ Google Maps<\/button>/);
+    assert.match(out, /<button[^>]*>Xem thêm ảnh từ bản đồ<\/button>/);
     assert.ok(
       !out.includes('Đang tải'),
       'nothing is loading until the user clicks'
