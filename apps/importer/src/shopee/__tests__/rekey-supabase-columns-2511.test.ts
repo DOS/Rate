@@ -238,3 +238,23 @@ test('#3649 moveExpertCitations updates only citations still on the old master',
     ['select', 'id'],
   ]);
 });
+
+test('#3649 a failing citation batch says how many earlier batches already moved', async () => {
+  let batch = 0;
+  const builder: Record<string, unknown> = {};
+  for (const op of ['update', 'in', 'eq', 'select']) builder[op] = () => builder;
+  builder.then = (resolve: (value: unknown) => unknown) => {
+    batch += 1;
+    resolve(
+      batch === 1
+        ? { data: Array.from({ length: 100 }, (_, i) => ({ id: `c${i}` })), error: null }
+        : { data: null, error: { message: 'boom', code: '23505' } }
+    );
+  };
+  const client = { from: () => builder } as unknown as RateSupabaseClient;
+  const ids = Array.from({ length: 150 }, (_, i) => `c${i}`);
+  await assert.rejects(
+    createSupabaseRekeyStore(client).moveExpertCitations('m-old', 'm-new', 'i-new', ids),
+    /boom; code 23505 \(100 citation\(s\) in earlier batches were already moved/
+  );
+});

@@ -2420,7 +2420,9 @@ test('#3649 --citation-repoint blocks what is not a finished merge of that pair'
   assert.match(await blockedBy(live.db), /is not archived/);
   // Archived, but merged into another master (the marker does not match).
   const wrong = await finishedMergeFixture();
-  wrong.db.master('lg:as60ghwg0abae:unknown').metadata = { rekeyed_into: 'lg:other:unknown' };
+  (wrong.db.master('lg:as60ghwg0abae:unknown') as { metadata: unknown }).metadata = {
+    rekeyed_into: 'lg:other:unknown',
+  };
   assert.match(await blockedBy(wrong.db), /was not merged into lg:as60ghwg0:unknown/);
   // Unknown slugs.
   const missing = await finishedMergeFixture();
@@ -2434,7 +2436,7 @@ test('#3649 --citation-repoint blocks what is not a finished merge of that pair'
   );
   // The survivor is no longer published.
   const hidden = await finishedMergeFixture();
-  hidden.db.master('lg:as60ghwg0:unknown').status = 'draft';
+  (hidden.db.master('lg:as60ghwg0:unknown') as { status: string }).status = 'draft';
   assert.match(await blockedBy(hidden.db), /is not published/);
 });
 
@@ -2495,4 +2497,26 @@ test('#3649 a stranded citation on a finished merge still meets the merge guards
   // An Item-direct review on the archived Item is a row the merge does not move: blocked, not planned.
   db.itemRefs.set(old.item_id!, { itemReviews: 1 });
   assert.match(await blockedReason(db), /rows that a merge does not move: 1 Item-direct review/);
+});
+
+test('#3649 an archived master only gives its citations to the survivor it was merged into', async () => {
+  const db = new FakeDb();
+  const target = db.addMaster('lg:as60ghwg0:unknown', { listings: 1 });
+  const old = db.addMaster('lg:as60ghwg0abae:unknown', { listings: 1 });
+  await runRekey(db.store(), {
+    pairs: LG_PAIR,
+    apply: true,
+    expect: (await planRekey(db.store(), LG_PAIR)).rows,
+  });
+  // A merged into `target`; another master shares target's Item, and A's old slug is already on it.
+  const sibling = db.addSibling(target, 'lg:as60ghwg0xyz:unknown');
+  const stranded = db.addCitation(old, 'src-rtings');
+  const elsewhere = [{ oldKey: 'lg:as60ghwg0abae:unknown', newKey: sibling.model_key }];
+  const plan = await planRekey(db.store(), elsewhere);
+  assert.ok(!plan.pairs[0]!.steps.some(s => s.kind === 'move_expert_citations'));
+  assert.equal(plan.pairs[0]!.citations, undefined);
+  assert.equal(stranded.master_product_id, old.id);
+  // Against the recorded survivor the same citation is carried.
+  const home = await planRekey(db.store(), LG_PAIR);
+  assert.deepEqual(home.pairs[0]!.citations, { move: 1, keep: 0 });
 });

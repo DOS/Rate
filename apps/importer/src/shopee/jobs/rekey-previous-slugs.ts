@@ -1404,7 +1404,13 @@ export async function planPair(
     ),
     'listExpertCitations'
   );
-  const ownCitations = oldCitations.filter(c => c.master_product_id === old.id);
+  // An archived master only gives citations to the survivor it was merged into (`rekeyed_into`):
+  // pointing it at another master must not strand them again.
+  const mergedElsewhere =
+    old.status === 'archived' && stringOrNull(old.metadata?.rekeyed_into) !== newMaster.model_key;
+  const ownCitations = mergedElsewhere
+    ? []
+    : oldCitations.filter(c => c.master_product_id === old.id);
   const itemLevelCitations = oldCitations.filter(c => c.master_product_id === null);
   let citationPlan: ExpertCitationPlan = { move: [], keep: [] };
   if (ownCitations.length > 0) {
@@ -3152,7 +3158,12 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
           .in('id', citationIds.slice(i, i + 100))
           .eq('master_product_id', fromMasterId)
           .select('id');
-        if (error) throw new Error(`move expert_citations: ${describeDbError(error)}`);
+        if (error) {
+          // Earlier batches are committed: say how many, so the run can be finished or reverted.
+          throw new Error(
+            `move expert_citations: ${describeDbError(error)}${changed > 0 ? ` (${changed} citation(s) in earlier batches were already moved; the snapshot lists all planned rows)` : ''}`
+          );
+        }
         changed += Array.isArray(data) ? data.length : 0;
       }
       return changed;
