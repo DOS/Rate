@@ -304,7 +304,12 @@ export function readLaptopRam(name: string): number | null {
     for (const m of text.matchAll(MACBOOK_RAM_SPACED_PAIR_RE)) {
       const value = Number(m[1]);
       const storageGb = Number(m[2]) * (m[3]!.toLowerCase() === 'tb' ? 1024 : 1);
-      if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) rams.add(value);
+      if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) {
+        rams.add(value);
+        // "16GB 24GB 512GB": a RAM-looking size chained before the pair, as in the slash form.
+        const before = /(\d{1,3})\s?gb\s*[|,-]?\s+$/iu.exec(text.slice(0, m.index));
+        if (before && LAPTOP_RAM_SIZES.includes(Number(before[1]))) rams.add(Number(before[1]));
+      }
     }
   }
   return rams.size === 1 ? [...rams][0]! : null;

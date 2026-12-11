@@ -153,6 +153,9 @@ test('a name with two RAM sizes keys no RAM; an unhyphenated factory SKU needs n
     keyOf('Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD'),
     'lenovo:thinkpad-t14:512gb'
   );
+  // the same chain on a MacBook, spaced
+  assert.equal(readLaptopRam('MacBook Pro 8GB 16GB 512GB'), null);
+  assert.equal(readLaptopRam('MacBook Air M2 8GB 16GB 256GB 512GB'), null);
   // a single pair, and a pair after a RAM word, are unchanged
   assert.equal(readLaptopRam('Lenovo ThinkPad T14 16GB/512GB'), 16);
   assert.equal(readLaptopRam('Lenovo ThinkPad T14 RAM 16GB/512GB'), 16);
