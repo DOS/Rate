@@ -104,6 +104,59 @@ export function hasLatinLetters(name: string | null | undefined): boolean {
   return typeof name === 'string' && LATIN_LETTER_RE.test(name);
 }
 
+/** Scripts that are not Vietnamese or English; a Vietnam place name or address carries none. */
+const FOREIGN_SCRIPT_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Devanagari}]/u;
+
+/** True when the text holds a CJK, Thai, Cyrillic, Arabic or Devanagari character. */
+export function hasForeignScript(text: string | null | undefined): boolean {
+  return typeof text === 'string' && FOREIGN_SCRIPT_RE.test(text);
+}
+
+/**
+ * True when fewer than half of the name's letters are Latin ("ウィンザー Hotel" has Latin
+ * letters but is mostly Japanese). A name with no letters at all is not "mostly" anything.
+ */
+export function isMostlyNonLatinName(name: string | null | undefined): boolean {
+  if (typeof name !== 'string') return false;
+  let letters = 0;
+  let latin = 0;
+  for (const ch of name) {
+    if (!/\p{L}/u.test(ch)) continue;
+    letters += 1;
+    if (LATIN_LETTER_RE.test(ch)) latin += 1;
+  }
+  return letters > 0 && latin * 2 < letters;
+}
+
+/**
+ * Publish blockers for a place's name and address script (DOS/Rate#3644). Shared by the importer
+ * and by any mirror of its publish predicate (Rate-Services' `wave-e-publish`): a place with a
+ * name or address in a foreign script stays a draft until a Vietnamese or English name and
+ * address are set. An empty list means the script check passes.
+ */
+export function placeScriptBlockers(
+  name: string | null | undefined,
+  address: string | null | undefined
+): string[] {
+  const problems: string[] = [];
+  if (!hasLatinLetters(name)) {
+    problems.push(
+      `name ${JSON.stringify(name ?? null)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
+    );
+  } else if (isMostlyNonLatinName(name)) {
+    problems.push(
+      `name ${JSON.stringify(name)} is mostly non-Latin script: keep it in review until a Vietnamese or English name is set`
+    );
+  }
+  if (hasForeignScript(address)) {
+    problems.push(
+      `address ${JSON.stringify(address)} is in a foreign script: keep it in review until a Vietnamese or English address is set`
+    );
+  }
+  return problems;
+}
+
 /**
  * The province to store: a stated province stays, `vn` (unresolved) or empty is replaced by
  * the one the address names, and with no answer it stays `vn`.
