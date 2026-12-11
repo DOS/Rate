@@ -3567,7 +3567,7 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
-      '/api/v1/rate/products/{id}/social-link': {
+      '/api/v1/rate/products/{slug}/social-link': {
         get: {
           operationId: 'listOwnProductSocialLinks',
           summary:
@@ -3578,7 +3578,7 @@ function buildBaseRateOpenApiSpec(
           security: [{ bearerAuth: [] }],
           parameters: [
             {
-              name: 'id',
+              name: 'slug',
               in: 'path',
               required: true,
               description: 'Master product UUID (`rate.master_products.id`)',
@@ -3632,7 +3632,7 @@ function buildBaseRateOpenApiSpec(
           security: [{ bearerAuth: [] }],
           parameters: [
             {
-              name: 'id',
+              name: 'slug',
               in: 'path',
               required: true,
               description: 'Master product UUID (`rate.master_products.id`)',

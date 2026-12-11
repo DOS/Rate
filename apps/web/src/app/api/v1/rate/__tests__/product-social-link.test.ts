@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NextRequest } from 'next/server';
-import { GET, OPTIONS, POST } from '../products/[id]/social-link/route';
+import { GET, OPTIONS, POST } from '../products/[slug]/social-link/route';
 
 const VALID_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -32,20 +32,20 @@ test('GET and POST social-link reject evil origins, missing extension header, in
       headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
     }
   );
-  const extRes = await POST(extNoVer, { params: Promise.resolve({ id: VALID_ID }) });
+  const extRes = await POST(extNoVer, { params: Promise.resolve({ slug: VALID_ID }) });
   assert.equal(extRes.status, 403);
 
   const badIdReq = new NextRequest(
     'https://rate.vn/api/v1/rate/products/not-a-uuid/social-link',
     { method: 'GET', headers: { Origin: 'https://rate.vn' } }
   );
-  const badIdRes = await GET(badIdReq, { params: Promise.resolve({ id: 'not-a-uuid' }) });
+  const badIdRes = await GET(badIdReq, { params: Promise.resolve({ slug: 'not-a-uuid' }) });
   assert.equal(badIdRes.status, 400);
 
   const unauthReq = new NextRequest(
     `https://rate.vn/api/v1/rate/products/${VALID_ID}/social-link`,
     { method: 'GET', headers: { Origin: 'https://rate.vn' } }
   );
-  const unauthRes = await GET(unauthReq, { params: Promise.resolve({ id: VALID_ID }) });
+  const unauthRes = await GET(unauthReq, { params: Promise.resolve({ slug: VALID_ID }) });
   assert.equal(unauthRes.status, 401);
 });

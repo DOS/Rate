@@ -108,7 +108,7 @@ export async function OPTIONS(request: NextRequest) {
 
 export async function GET(
   request: NextRequest,
-  context: { params: Promise<{ id: string }> }
+  context: { params: Promise<{ slug: string }> }
 ) {
   const { headers, origin, originAllowed, isExtensionOrigin } =
     buildResponseHeaders(request);
@@ -133,8 +133,8 @@ export async function GET(
     );
   }
 
-  const { id } = await context.params;
-  const masterId = typeof id === 'string' ? id.trim() : '';
+  const { slug } = await context.params;
+  const masterId = typeof slug === 'string' ? slug.trim() : '';
   if (!UUID_REGEX.test(masterId)) {
     return NextResponse.json(
       { ok: false, error: 'Invalid product id', code: 'INVALID_ID' },
@@ -192,7 +192,7 @@ export async function GET(
 
 export async function POST(
   request: NextRequest,
-  context: { params: Promise<{ id: string }> }
+  context: { params: Promise<{ slug: string }> }
 ) {
   const { headers, origin, originAllowed, isExtensionOrigin } =
     buildResponseHeaders(request);
@@ -217,8 +217,8 @@ export async function POST(
     );
   }
 
-  const { id } = await context.params;
-  const masterId = typeof id === 'string' ? id.trim() : '';
+  const { slug } = await context.params;
+  const masterId = typeof slug === 'string' ? slug.trim() : '';
   if (!UUID_REGEX.test(masterId)) {
     return NextResponse.json(
       { ok: false, error: 'Invalid product id', code: 'INVALID_ID' },
