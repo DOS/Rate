@@ -8,6 +8,7 @@ import test from 'node:test';
 import { ProductNormalizer } from '../product-normalizer.js';
 import {
   conflictingVariantAttributes,
+  namesLaptopSkuCode,
   readLaptopRam,
   withLaptopRamSuffix,
 } from '../variant-attributes.js';
@@ -141,4 +142,30 @@ test('the RAM suffix keeps the whole model when it fits and never passes 120 cha
   const full = withLaptopRamSuffix('y'.repeat(120), 128);
   assert.equal(full.length, 120);
   assert.ok(full.endsWith(' 128GB RAM'));
+});
+
+test('a name with two RAM sizes keys no RAM; an unhyphenated factory SKU needs none (RS edge cases)', () => {
+  // "32GB/16GB/512GB": the 32GB is read with the RAM word, the 16GB/512GB is a pair: two RAMs
+  assert.equal(readLaptopRam('Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD'), null);
+  assert.equal(readLaptopRam('Lenovo ThinkPad T14 RAM 32GB/16GB/512GB SSD'), null);
+  assert.equal(readLaptopRam('Lenovo ThinkPad T14 32GB/16GB/512GB'), null);
+  assert.equal(
+    keyOf('Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD'),
+    'lenovo:thinkpad-t14:512gb'
+  );
+  // a single pair, and a pair after a RAM word, are unchanged
+  assert.equal(readLaptopRam('Lenovo ThinkPad T14 16GB/512GB'), 16);
+  assert.equal(readLaptopRam('Lenovo ThinkPad T14 RAM 16GB/512GB'), 16);
+  // an unhyphenated Lenovo SKU fixes the configuration; a family code does not
+  assert.equal(namesLaptopSkuCode('loq 15irh11e 83y9003xvn'), true);
+  assert.equal(namesLaptopSkuCode('thinkpad x1 carbon gen 12 21kc008pvn'), true);
+  assert.equal(namesLaptopSkuCode('loq 15irh11e'), false);
+  assert.equal(namesLaptopSkuCode('ideapad slim 3 15iah8'), false);
+  assert.equal(
+    keyOf('Laptop Lenovo LOQ 15IRH11E 83Y9003XVN 16GB/512GB'),
+    keyOf('Laptop Lenovo LOQ 15IRH11E 83Y9003XVN 512GB')
+  );
+  assert.doesNotMatch(keyOf('Laptop Lenovo LOQ 15IRH11E 83Y9003XVN 16GB/512GB') ?? '', /gb-ram/);
+  // the family code with a RAM still keys by it
+  assert.match(keyOf('Lenovo LOQ 15IRH11E 16GB/512GB') ?? '', /16gb-ram/);
 });
