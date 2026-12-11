@@ -1,0 +1,473 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { NextRequest } from 'next/server';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  PLACE_PHOTO_STORAGE_BUCKET,
+  buildPlacePhotoPublicUrl,
+} from '@/lib/rate-domain-core';
+import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import {
+  authenticateRateRequest,
+  type AuthenticatedRateRequest,
+  type RejectedRateRequest,
+} from './request-auth';
+
+export const PLACE_PHOTO_SOURCES = ['review', 'owner'] as const;
+export type PlacePhotoSource = (typeof PLACE_PHOTO_SOURCES)[number];
+
+export const PLACE_PHOTO_STATUSES = [
+  'pending',
+  'approved',
+  'rejected',
+] as const;
+export type PlacePhotoStatus = (typeof PLACE_PHOTO_STATUSES)[number];
+
+export const PLACE_PHOTO_REPORT_REASONS = [
+  'inappropriate',
+  'wrong_place',
+  'copyright',
+  'privacy',
+  'spam',
+] as const;
+export type PlacePhotoReportReason =
+  (typeof PLACE_PHOTO_REPORT_REASONS)[number];
+
+export const PLACE_PHOTO_REPORT_NOTE_MAX = 280;
+export const PLACE_PHOTO_MODERATION_REASON_MAX = 500;
+export const PLACE_PHOTO_BUCKET = PLACE_PHOTO_STORAGE_BUCKET;
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
+const ALLOWED_PROD_WEB_ORIGINS: ReadonlySet<string> = new Set([
+  'https://rate.vn',
+  'https://www.rate.vn',
+]);
+const ALLOWED_DEV_WEB_ORIGINS: ReadonlySet<string> = new Set([
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+const BEARER_PREFIX_RE = /^Bearer\s+/i;
+const WHITESPACE_RE = /\s/;
+const CONTROL_CHARS_RE = /\p{Cc}/u;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+export interface PlacePhotoApiItem {
+  readonly id: string;
+  readonly place_id: string;
+  readonly uploader_display_name: string;
+  readonly source: PlacePhotoSource;
+  readonly review_id: string | null;
+  readonly url: string;
+  readonly thumb_url: string;
+  readonly width: number;
+  readonly height: number;
+  readonly status: PlacePhotoStatus;
+  readonly is_primary: boolean;
+  readonly created_at: string;
+  readonly is_own?: boolean;
+  readonly moderation_reason?: string | null;
+  readonly report_count?: number;
+}
+
+export function isValidUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value.trim());
+}
+
+export function sanitizePlacePhotoText(value: string, maxLen: number): string {
+  const noSurrogates = HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : value;
+  return noSurrogates
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function isAllowedOrigin(origin: string): boolean {
+  if (ALLOWED_PROD_WEB_ORIGINS.has(origin)) return true;
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    ALLOWED_DEV_WEB_ORIGINS.has(origin)
+  ) {
+    return true;
+  }
+  return CHROME_EXTENSION_ORIGIN_RE.test(origin);
+}
+
+export function buildPlacePhotosResponseHeaders(
+  request: NextRequest,
+  methods: string
+): {
+  headers: Record<string, string>;
+  origin: string | null;
+  originAllowed: boolean;
+} {
+  const rawOrigin = request.headers.get('origin');
+  const origin = rawOrigin ? sanitizePlacePhotoText(rawOrigin, 256) : null;
+  const originAllowed = origin === null || isAllowedOrigin(origin);
+
+  const headers: Record<string, string> = {
+    'Cache-Control': 'private, no-store',
+    Vary: 'Origin',
+  };
+
+  if (origin !== null && originAllowed) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Access-Control-Allow-Methods'] = methods;
+    headers['Access-Control-Allow-Headers'] =
+      'Content-Type, Authorization, X-Rate-Moderation-Secret, X-Rate-Revalidate-Token';
+  }
+
+  return { headers, origin, originAllowed };
+}
+
+function isValidSecretFormat(token: string): boolean {
+  return (
+    token.length > 0 &&
+    token.length <= 512 &&
+    !WHITESPACE_RE.test(token) &&
+    !CONTROL_CHARS_RE.test(token) &&
+    !HAS_LONE_SURROGATE_RE.test(token)
+  );
+}
+
+function extractAdminToken(request: NextRequest): string | null {
+  const modHeader = request.headers.get('x-rate-moderation-secret')?.trim();
+  if (modHeader && isValidSecretFormat(modHeader)) return modHeader;
+
+  const revHeader = request.headers.get('x-rate-revalidate-token')?.trim();
+  if (revHeader && isValidSecretFormat(revHeader)) return revHeader;
+
+  const authHeader = request.headers.get('authorization')?.trim();
+  if (authHeader && BEARER_PREFIX_RE.test(authHeader)) {
+    const bearer = authHeader.replace(BEARER_PREFIX_RE, '').trim();
+    if (isValidSecretFormat(bearer)) return bearer;
+  }
+  return null;
+}
+
+export function verifyPlacePhotoAdminSecret(request: NextRequest): {
+  configured: boolean;
+  authorized: boolean;
+} {
+  const expected =
+    process.env.RATE_MODERATION_ADMIN_SECRET?.trim() ||
+    process.env.RATE_REVALIDATE_SECRET?.trim() ||
+    '';
+  if (!expected || !isValidSecretFormat(expected)) {
+    return { configured: false, authorized: false };
+  }
+  const provided = extractAdminToken(request);
+  if (!provided) {
+    return { configured: true, authorized: false };
+  }
+  const digestA = createHash('sha256').update(provided).digest();
+  const digestB = createHash('sha256').update(expected).digest();
+  return {
+    configured: true,
+    authorized: timingSafeEqual(digestA, digestB),
+  };
+}
+
+export function isSchemaUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as Record<string, unknown>;
+  const code = typeof rec.code === 'string' ? rec.code.toUpperCase() : '';
+  if (
+    code === '42P01' ||
+    code === '42703' ||
+    code === 'PGRST205' ||
+    code === 'PGRST204' ||
+    code === 'PGRST202'
+  ) {
+    return true;
+  }
+  const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+  return (
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table') ||
+    msg.includes('schema cache')
+  );
+}
+
+export function resolveUploaderDisplayName(user: {
+  user_metadata?: Record<string, unknown> | null;
+  email?: string | null;
+}): string {
+  const meta = user.user_metadata;
+  if (meta && typeof meta === 'object') {
+    for (const key of ['display_name', 'full_name', 'name']) {
+      const candidate = meta[key];
+      if (typeof candidate === 'string') {
+        const cleaned = sanitizePlacePhotoText(candidate, 80);
+        if (cleaned) return cleaned;
+      }
+    }
+  }
+  if (typeof user.email === 'string' && user.email.includes('@')) {
+    const localPart = sanitizePlacePhotoText(
+      user.email.slice(0, user.email.indexOf('@')),
+      40
+    );
+    if (localPart) return localPart;
+  }
+  return 'Rate Member';
+}
+
+export function toPlacePhotoApiItem(
+  raw: Record<string, unknown>,
+  options?: {
+    viewerUserId?: string | null;
+    includeModeration?: boolean;
+  }
+): PlacePhotoApiItem | null {
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  const placeId = typeof raw.place_id === 'string' ? raw.place_id : '';
+  const storagePath =
+    typeof raw.storage_path === 'string' ? raw.storage_path : '';
+  const thumbPath =
+    typeof raw.thumb_storage_path === 'string'
+      ? raw.thumb_storage_path
+      : storagePath;
+  const source =
+    raw.source === 'owner' || raw.source === 'review' ? raw.source : 'review';
+  const status =
+    raw.status === 'pending' ||
+    raw.status === 'approved' ||
+    raw.status === 'rejected'
+      ? raw.status
+      : null;
+
+  if (!id || !placeId || !storagePath || !status) return null;
+
+  const url = buildPlacePhotoPublicUrl(storagePath);
+  const thumbUrl = buildPlacePhotoPublicUrl(thumbPath) ?? url;
+  if (!url || !thumbUrl) return null;
+
+  const uploaderId =
+    typeof raw.uploader_id === 'string' ? raw.uploader_id : null;
+  const isOwn = Boolean(
+    options?.viewerUserId && uploaderId && uploaderId === options.viewerUserId
+  );
+
+  const item: PlacePhotoApiItem = {
+    id,
+    place_id: placeId,
+    uploader_display_name:
+      typeof raw.uploader_display_name === 'string' &&
+      raw.uploader_display_name.trim()
+        ? sanitizePlacePhotoText(raw.uploader_display_name, 80)
+        : 'Rate Member',
+    source,
+    review_id: typeof raw.review_id === 'string' ? raw.review_id : null,
+    url,
+    thumb_url: thumbUrl,
+    width:
+      typeof raw.width === 'number' && Number.isFinite(raw.width)
+        ? raw.width
+        : 0,
+    height:
+      typeof raw.height === 'number' && Number.isFinite(raw.height)
+        ? raw.height
+        : 0,
+    status,
+    is_primary: raw.is_primary === true,
+    created_at:
+      typeof raw.created_at === 'string'
+        ? raw.created_at
+        : new Date(0).toISOString(),
+    ...(options?.viewerUserId ? { is_own: isOwn } : {}),
+    ...(options?.includeModeration || isOwn
+      ? {
+          moderation_reason:
+            typeof raw.moderation_reason === 'string'
+              ? raw.moderation_reason
+              : null,
+        }
+      : {}),
+    ...(options?.includeModeration
+      ? {
+          report_count:
+            typeof raw.report_count === 'number' &&
+            Number.isFinite(raw.report_count)
+              ? raw.report_count
+              : 0,
+        }
+      : {}),
+  };
+
+  return item;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type PlacePhotosAdminClient = SupabaseClient<any, any, any>;
+
+export interface PlacePhotosTestOverrides {
+  adminClient?: PlacePhotosAdminClient | null;
+  authenticate?: (
+    request: Request,
+    action: string,
+    headers?: Record<string, string>
+  ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
+}
+
+let testOverrides: PlacePhotosTestOverrides | null = null;
+let cachedAdminClient: PlacePhotosAdminClient | null = null;
+
+function createUploadLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 20,
+    maxBuckets: 5_000,
+  });
+}
+
+function createReportLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 15,
+    maxBuckets: 5_000,
+  });
+}
+
+let uploadRateLimiter = createUploadLimiter();
+let reportRateLimiter = createReportLimiter();
+
+export function checkPlacePhotoUploadRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: uploadRateLimiter.allow(`place-photo-upload:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
+export function checkPlacePhotoReportRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: reportRateLimiter.allow(`place-photo-report:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
+export function resetPlacePhotoRateLimitersForTests(): void {
+  uploadRateLimiter = createUploadLimiter();
+  reportRateLimiter = createReportLimiter();
+}
+
+export function setPlacePhotosTestOverrides(
+  overrides: PlacePhotosTestOverrides | null
+): void {
+  testOverrides = overrides;
+}
+
+export function resetPlacePhotosTestOverrides(): void {
+  testOverrides = null;
+}
+
+export function getPlacePhotosAdminClient(): PlacePhotosAdminClient | null {
+  if (testOverrides && 'adminClient' in testOverrides) {
+    return testOverrides.adminClient ?? null;
+  }
+  if (cachedAdminClient) return cachedAdminClient;
+
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    process.env.SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!supabaseUrl || !serviceRoleKey) {
+    return null;
+  }
+
+  cachedAdminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return cachedAdminClient;
+}
+
+export async function authenticatePlacePhotoUser(
+  request: Request,
+  action: string,
+  headers: Record<string, string>
+): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
+  if (testOverrides?.authenticate) {
+    return testOverrides.authenticate(request, action, headers);
+  }
+  return authenticateRateRequest(request, action, headers);
+}
+
+export async function tryAuthenticateOptionalPlacePhotoUser(
+  request: NextRequest,
+  headers: Record<string, string>
+): Promise<AuthenticatedRateRequest | null> {
+  const hasAuthHeader = Boolean(request.headers.get('authorization')?.trim());
+  const hasCookie = Boolean(request.headers.get('cookie')?.trim());
+  if (!hasAuthHeader && !hasCookie) {
+    return null;
+  }
+  const result = await authenticatePlacePhotoUser(
+    request,
+    'view own place photos',
+    headers
+  );
+  return result.ok ? result : null;
+}
+
+export async function isVerifiedPlaceOwner(
+  client: PlacePhotosAdminClient,
+  placeId: string,
+  userId: string
+): Promise<boolean> {
+  try {
+    const { data, error } = await client
+      .schema('rate')
+      .from('business_claims')
+      .select('id')
+      .eq('item_id', placeId)
+      .eq('user_id', userId)
+      .eq('status', 'verified')
+      .limit(1);
+    if (error || !Array.isArray(data) || data.length === 0) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function checkPlaceExists(
+  client: PlacePhotosAdminClient,
+  placeId: string
+): Promise<{ exists: boolean; schemaUnavailable: boolean }> {
+  try {
+    const { data, error } = await client
+      .schema('rate')
+      .from('place_details')
+      .select('master_id')
+      .eq('master_id', placeId)
+      .maybeSingle();
+    if (error) {
+      return {
+        exists: false,
+        schemaUnavailable: isSchemaUnavailableError(error),
+      };
+    }
+    return { exists: Boolean(data), schemaUnavailable: false };
+  } catch (error) {
+    return {
+      exists: false,
+      schemaUnavailable: isSchemaUnavailableError(error),
+    };
+  }
+}

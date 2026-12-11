@@ -1,0 +1,1023 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { NextRequest, NextResponse } from 'next/server';
+import sharp from 'sharp';
+import {
+  REVIEW_IMAGE_HOST_ALLOWLIST,
+  buildPlacePhotoPublicUrl,
+  isAllowedReviewImageHost,
+} from '@/lib/rate-domain-core';
+import {
+  resetPlacePhotoRateLimitersForTests,
+  resetPlacePhotosTestOverrides,
+  setPlacePhotosTestOverrides,
+  type PlacePhotosAdminClient,
+} from '@/server/rate/place-photos';
+import {
+  GET as getPhotos,
+  OPTIONS as optionsPhotos,
+  POST as postPhoto,
+} from '../places/[id]/photos/route';
+import {
+  DELETE as deletePhoto,
+  OPTIONS as optionsPhotoItem,
+  PATCH as patchPhoto,
+} from '../places/[id]/photos/[photoId]/route';
+import {
+  OPTIONS as optionsReport,
+  POST as postReport,
+} from '../places/[id]/photos/[photoId]/report/route';
+import {
+  GET as getAdminPhotos,
+  OPTIONS as optionsAdminPhotos,
+  PATCH as patchAdminPhoto,
+} from '../admin/place-photos/route';
+
+const PLACE_ID = '11111111-1111-4111-8111-111111111111';
+const REVIEW_ID = '22222222-2222-4222-8222-222222222222';
+const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USER_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const OWNER_USER = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const ADMIN_SECRET = 'test-place-photo-moderation-secret-3576';
+
+interface PhotoRow {
+  id: string;
+  place_id: string;
+  uploader_id: string;
+  uploader_display_name: string;
+  source: 'review' | 'owner';
+  review_id: string | null;
+  storage_path: string;
+  thumb_storage_path: string;
+  width: number;
+  height: number;
+  size_bytes: number;
+  mime_type: string;
+  status: 'pending' | 'approved' | 'rejected';
+  moderation_reason: string | null;
+  moderated_by: string | null;
+  moderated_at: string | null;
+  is_primary: boolean;
+  rights_granted_at: string;
+  report_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ReportRow {
+  photo_id: string;
+  reporter_id: string;
+  reason: string;
+  note: string | null;
+}
+
+interface FakeState {
+  places: Set<string>;
+  verifiedClaims: Array<{ item_id: string; user_id: string; status: string }>;
+  photos: PhotoRow[];
+  reports: ReportRow[];
+  storageObjects: Map<string, Buffer>;
+  schemaMissing: boolean;
+}
+
+function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
+  const missingErr = {
+    code: '42P01',
+    message: 'relation "rate.place_photos" does not exist',
+  };
+
+  function makeTableQuery(table: string) {
+    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+    const orders: Array<{ col: string; ascending: boolean }> = [];
+    let limitCount: number | null = null;
+    let isHead = false;
+    let wantCount = false;
+    let mode: 'select' | 'insert' | 'update' | 'delete' = 'select';
+    let payload: Record<string, unknown> | null = null;
+
+    const getCollection = (): Record<string, unknown>[] => {
+      if (table === 'place_details') {
+        return Array.from(state.places).map((id) => ({ master_id: id }));
+      }
+      if (table === 'business_claims') {
+        return state.verifiedClaims.map((c, idx) => ({
+          id: `claim-${idx}`,
+          ...c,
+        }));
+      }
+      if (table === 'place_photos') {
+        return state.photos as unknown as Record<string, unknown>[];
+      }
+      if (table === 'place_photo_reports') {
+        return state.reports as unknown as Record<string, unknown>[];
+      }
+      return [];
+    };
+
+    const run = async (expectSingle?: 'single' | 'maybeSingle') => {
+      if (
+        state.schemaMissing &&
+        (table === 'place_photos' || table === 'place_photo_reports')
+      ) {
+        return { data: null, error: missingErr, count: null };
+      }
+
+      if (mode === 'insert') {
+        if (table === 'place_photos' && payload) {
+          const now = new Date().toISOString();
+          const row: PhotoRow = {
+            id: String(payload.id),
+            place_id: String(payload.place_id),
+            uploader_id: String(payload.uploader_id),
+            uploader_display_name: String(payload.uploader_display_name),
+            source: payload.source as 'review' | 'owner',
+            review_id: (payload.review_id as string | null) ?? null,
+            storage_path: String(payload.storage_path),
+            thumb_storage_path: String(payload.thumb_storage_path),
+            width: Number(payload.width),
+            height: Number(payload.height),
+            size_bytes: Number(payload.size_bytes),
+            mime_type: String(payload.mime_type),
+            status: payload.status as 'pending' | 'approved' | 'rejected',
+            moderation_reason: null,
+            moderated_by: null,
+            moderated_at: null,
+            is_primary: Boolean(payload.is_primary),
+            rights_granted_at: String(payload.rights_granted_at),
+            report_count: Number(payload.report_count ?? 0),
+            created_at: now,
+            updated_at: now,
+          };
+          state.photos.push(row);
+          return {
+            data: expectSingle ? row : [row],
+            error: null,
+            count: 1,
+          };
+        }
+        if (table === 'place_photo_reports' && payload) {
+          const dup = state.reports.some(
+            (r) =>
+              r.photo_id === payload?.photo_id &&
+              r.reporter_id === payload?.reporter_id
+          );
+          if (dup) {
+            return {
+              data: null,
+              error: { code: '23505', message: 'duplicate key value' },
+              count: null,
+            };
+          }
+          const report: ReportRow = {
+            photo_id: String(payload.photo_id),
+            reporter_id: String(payload.reporter_id),
+            reason: String(payload.reason),
+            note: (payload.note as string | null) ?? null,
+          };
+          state.reports.push(report);
+          return { data: [report], error: null, count: 1 };
+        }
+      }
+
+      if (mode === 'update' && table === 'place_photos' && payload) {
+        const matched = state.photos.filter((row) =>
+          filters.every((fn) => fn(row as unknown as Record<string, unknown>))
+        );
+        for (const row of matched) {
+          Object.assign(row, payload);
+        }
+        return {
+          data: expectSingle ? (matched[0] ?? null) : matched,
+          error: null,
+          count: matched.length,
+        };
+      }
+
+      if (mode === 'delete' && table === 'place_photos') {
+        const kept: PhotoRow[] = [];
+        const removed: PhotoRow[] = [];
+        for (const row of state.photos) {
+          if (
+            filters.every((fn) => fn(row as unknown as Record<string, unknown>))
+          ) {
+            removed.push(row);
+          } else {
+            kept.push(row);
+          }
+        }
+        state.photos = kept;
+        return { data: removed, error: null, count: removed.length };
+      }
+
+      let rows = getCollection().filter((row) =>
+        filters.every((fn) => fn(row))
+      );
+      if (orders.length > 0) {
+        rows = [...rows].sort((a, b) => {
+          for (const ord of orders) {
+            const av = a[ord.col];
+            const bv = b[ord.col];
+            if (av === bv) continue;
+            if (typeof av === 'boolean' && typeof bv === 'boolean') {
+              return ord.ascending
+                ? Number(av) - Number(bv)
+                : Number(bv) - Number(av);
+            }
+            const as = String(av ?? '');
+            const bs = String(bv ?? '');
+            const cmp = as.localeCompare(bs);
+            if (cmp !== 0) return ord.ascending ? cmp : -cmp;
+          }
+          return 0;
+        });
+      }
+      const total = rows.length;
+      if (limitCount !== null) {
+        rows = rows.slice(0, limitCount);
+      }
+
+      if (expectSingle === 'maybeSingle') {
+        return {
+          data: rows[0] ?? null,
+          error: null,
+          count: wantCount ? total : null,
+        };
+      }
+      if (expectSingle === 'single') {
+        return {
+          data: rows[0] ?? null,
+          error: rows[0] ? null : { code: 'PGRST116', message: 'not found' },
+          count: wantCount ? total : null,
+        };
+      }
+      return {
+        data: isHead ? null : rows,
+        error: null,
+        count: wantCount ? total : null,
+      };
+    };
+
+    const builder: Record<string, unknown> = {
+      select(_cols: string, opts?: { count?: string; head?: boolean }) {
+        if (opts?.count === 'exact') wantCount = true;
+        if (opts?.head) isHead = true;
+        return builder;
+      },
+      insert(val: Record<string, unknown>) {
+        mode = 'insert';
+        payload = val;
+        return builder;
+      },
+      update(val: Record<string, unknown>) {
+        mode = 'update';
+        payload = val;
+        return builder;
+      },
+      delete() {
+        mode = 'delete';
+        return builder;
+      },
+      eq(col: string, val: unknown) {
+        filters.push((row) => row[col] === val);
+        return builder;
+      },
+      gt(col: string, val: number) {
+        filters.push((row) => Number(row[col] ?? 0) > val);
+        return builder;
+      },
+      in(col: string, vals: readonly unknown[]) {
+        filters.push((row) => vals.includes(row[col]));
+        return builder;
+      },
+      or(expr: string) {
+        if (
+          expr.includes('status.eq.pending') &&
+          expr.includes('report_count.gt.0')
+        ) {
+          filters.push(
+            (row) =>
+              row.status === 'pending' || Number(row.report_count ?? 0) > 0
+          );
+        }
+        return builder;
+      },
+      order(col: string, opts?: { ascending?: boolean }) {
+        orders.push({ col, ascending: opts?.ascending !== false });
+        return builder;
+      },
+      limit(n: number) {
+        limitCount = n;
+        return builder;
+      },
+      single() {
+        return run('single');
+      },
+      maybeSingle() {
+        return run('maybeSingle');
+      },
+      then(
+        resolve: (val: unknown) => unknown,
+        reject?: (err: unknown) => unknown
+      ) {
+        return run().then(resolve, reject);
+      },
+    };
+    return builder;
+  }
+
+  return {
+    schema() {
+      return {
+        from(table: string) {
+          return makeTableQuery(table);
+        },
+      };
+    },
+    storage: {
+      from() {
+        return {
+          async upload(path: string, data: Buffer) {
+            state.storageObjects.set(path, data);
+            return { data: { path }, error: null };
+          },
+          async remove(paths: string[]) {
+            for (const p of paths) {
+              state.storageObjects.delete(p);
+            }
+            return { data: paths.map((name) => ({ name })), error: null };
+          },
+        };
+      },
+    },
+  } as unknown as PlacePhotosAdminClient;
+}
+
+function makeFakeAuth(
+  userMap: Record<string, { id: string; name: string; email: string }>
+) {
+  return async (
+    request: Request,
+    _action: string,
+    headers: Record<string, string> = {}
+  ) => {
+    const authHeader = request.headers.get('authorization') ?? '';
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const user = userMap[token];
+    if (!user) {
+      return {
+        ok: false as const,
+        response: NextResponse.json(
+          {
+            ok: false,
+            error: 'Authentication required',
+            code: 'AUTH_REQUIRED',
+          },
+          { status: 401, headers }
+        ),
+      };
+    }
+    return {
+      ok: true as const,
+      userId: user.id,
+      email: user.email,
+      user: {
+        id: user.id,
+        email: user.email,
+        user_metadata: { display_name: user.name },
+      } as never,
+      rateClient: {} as never,
+    };
+  };
+}
+
+async function createSampleJpegBuffer(): Promise<Buffer> {
+  return sharp({
+    create: {
+      width: 240,
+      height: 180,
+      channels: 3,
+      background: { r: 20, g: 140, b: 90 },
+    },
+  })
+    .jpeg({ quality: 85 })
+    .toBuffer();
+}
+
+function assertPrivateNoStore(res: Response, label: string) {
+  const cc = res.headers.get('cache-control') ?? '';
+  assert.ok(
+    cc.includes('private') && cc.includes('no-store'),
+    `${label}: expected Cache-Control: private, no-store, got "${cc}"`
+  );
+}
+
+describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
+  const prevSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevModSecret = process.env.RATE_MODERATION_ADMIN_SECRET;
+  let state: FakeState;
+
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL =
+      'https://gulptwduchsjcsbndmua.supabase.co';
+    process.env.RATE_MODERATION_ADMIN_SECRET = ADMIN_SECRET;
+    resetPlacePhotoRateLimitersForTests();
+    state = {
+      places: new Set([PLACE_ID]),
+      verifiedClaims: [
+        { item_id: PLACE_ID, user_id: OWNER_USER, status: 'verified' },
+      ],
+      photos: [],
+      reports: [],
+      storageObjects: new Map(),
+      schemaMissing: false,
+    };
+    setPlacePhotosTestOverrides({
+      adminClient: createFakeAdminClient(state),
+      authenticate: makeFakeAuth({
+        'token-user-a': {
+          id: USER_A,
+          name: 'Alice Reviewer',
+          email: 'alice@example.com',
+        },
+        'token-user-b': {
+          id: USER_B,
+          name: 'Bob Reviewer',
+          email: 'bob@example.com',
+        },
+        'token-owner': {
+          id: OWNER_USER,
+          name: 'Cafe Owner',
+          email: 'owner@example.com',
+        },
+      }),
+    });
+  });
+
+  afterEach(() => {
+    resetPlacePhotosTestOverrides();
+    if (prevSupabaseUrl === undefined)
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
+    if (prevModSecret === undefined)
+      delete process.env.RATE_MODERATION_ADMIN_SECRET;
+    else process.env.RATE_MODERATION_ADMIN_SECRET = prevModSecret;
+  });
+
+  it('allowlists Rate prod and beta Supabase storage hosts and builds canonical public URLs', () => {
+    assert.ok(
+      REVIEW_IMAGE_HOST_ALLOWLIST.includes('gulptwduchsjcsbndmua.supabase.co')
+    );
+    assert.ok(
+      REVIEW_IMAGE_HOST_ALLOWLIST.includes('oyajkbadsykigtfrpdpg.supabase.co')
+    );
+    assert.equal(
+      isAllowedReviewImageHost('gulptwduchsjcsbndmua.supabase.co'),
+      true
+    );
+    assert.equal(
+      isAllowedReviewImageHost('oyajkbadsykigtfrpdpg.supabase.co'),
+      true
+    );
+    assert.equal(isAllowedReviewImageHost('evil.example.com'), false);
+
+    const url = buildPlacePhotoPublicUrl(`${PLACE_ID}/abc.webp`);
+    assert.equal(
+      url,
+      `https://gulptwduchsjcsbndmua.supabase.co/storage/v1/object/public/place-photos/${PLACE_ID}/abc.webp`
+    );
+    assert.equal(buildPlacePhotoPublicUrl('../escape.webp'), null);
+    assert.equal(
+      buildPlacePhotoPublicUrl(
+        `${PLACE_ID}/abc.webp`,
+        'https://evil.example.com'
+      ),
+      null
+    );
+  });
+
+  it('requires auth for uploads, rejects non-owners for owner source with 403, and enforces moderation visibility', async () => {
+    const jpeg = await createSampleJpegBuffer();
+
+    // 1. Unauthenticated upload -> 401
+    const unauthForm = new FormData();
+    unauthForm.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'cafe.jpg', { type: 'image/jpeg' })
+    );
+    unauthForm.set('rights_granted', 'true');
+    const unauthRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          body: unauthForm,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(unauthRes.status, 401);
+    assertPrivateNoStore(unauthRes, 'POST unauth');
+
+    // 2. Non-owner trying source=owner -> 403
+    const nonOwnerForm = new FormData();
+    nonOwnerForm.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'cafe.jpg', { type: 'image/jpeg' })
+    );
+    nonOwnerForm.set('rights_granted', 'true');
+    nonOwnerForm.set('source', 'owner');
+    const nonOwnerRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-user-a' },
+          body: nonOwnerForm,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(nonOwnerRes.status, 403);
+    assertPrivateNoStore(nonOwnerRes, 'POST non-owner 403');
+
+    // 3. Reviewer upload -> 201 pending
+    const reviewForm = new FormData();
+    reviewForm.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'cafe.jpg', { type: 'image/jpeg' })
+    );
+    reviewForm.set('rights_granted', 'true');
+    reviewForm.set('source', 'review');
+    reviewForm.set('review_id', REVIEW_ID);
+    const reviewRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-user-a' },
+          body: reviewForm,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(reviewRes.status, 201);
+    assertPrivateNoStore(reviewRes, 'POST review 201');
+    const reviewJson = (await reviewRes.json()) as {
+      ok: boolean;
+      data: {
+        photo: { id: string; status: string; url: string; thumb_url: string };
+      };
+    };
+    assert.equal(reviewJson.data.photo.status, 'pending');
+    assert.equal(state.storageObjects.size, 2);
+
+    // 4. Verified owner upload -> 201 approved immediately
+    const ownerForm = new FormData();
+    ownerForm.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'owner.jpg', { type: 'image/jpeg' })
+    );
+    ownerForm.set('rights_granted', 'true');
+    ownerForm.set('source', 'owner');
+    const ownerRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-owner' },
+          body: ownerForm,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(ownerRes.status, 201);
+    const ownerJson = (await ownerRes.json()) as {
+      data: { photo: { id: string; status: string } };
+    };
+    assert.equal(ownerJson.data.photo.status, 'approved');
+
+    // 5. Public GET only exposes approved photos (never pending/rejected)
+    const publicGetRes = await getPhotos(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/photos`),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(publicGetRes.status, 200);
+    assertPrivateNoStore(publicGetRes, 'GET public');
+    const publicJson = (await publicGetRes.json()) as {
+      data: {
+        photos: Array<{ id: string; status: string }>;
+        own_photo_count: number;
+        my_photos: Array<{ id: string }>;
+      };
+    };
+    assert.equal(publicJson.data.own_photo_count, 1);
+    assert.equal(publicJson.data.photos.length, 1);
+    assert.equal(publicJson.data.photos[0]?.id, ownerJson.data.photo.id);
+    assert.equal(publicJson.data.my_photos.length, 0);
+
+    // 6. User B does NOT see User A's pending photo
+    const userBGetRes = await getPhotos(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          headers: { Authorization: 'Bearer token-user-b' },
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const userBJson = (await userBGetRes.json()) as {
+      data: { my_photos: Array<{ id: string }> };
+    };
+    assert.equal(userBJson.data.my_photos.length, 0);
+
+    // 7. User A DOES see their own pending photo in my_photos
+    const userAGetRes = await getPhotos(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          headers: { Authorization: 'Bearer token-user-a' },
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const userAJson = (await userAGetRes.json()) as {
+      data: { my_photos: Array<{ id: string; status: string }> };
+    };
+    assert.equal(userAJson.data.my_photos.length, 1);
+    assert.equal(userAJson.data.my_photos[0]?.id, reviewJson.data.photo.id);
+    assert.equal(userAJson.data.my_photos[0]?.status, 'pending');
+  });
+
+  it('allows verified owner to set primary, rejects non-owner PATCH with 403, and deletes both row and storage objects', async () => {
+    const jpeg = await createSampleJpegBuffer();
+
+    const uploadAs = async (token: string, source: 'owner' | 'review') => {
+      const fd = new FormData();
+      fd.set(
+        'file',
+        new File([new Uint8Array(jpeg)], 'p.jpg', { type: 'image/jpeg' })
+      );
+      fd.set('rights_granted', 'true');
+      fd.set('source', source);
+      const res = await postPhoto(
+        new NextRequest(
+          `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: fd,
+          }
+        ),
+        { params: Promise.resolve({ id: PLACE_ID }) }
+      );
+      const json = (await res.json()) as { data: { photo: { id: string } } };
+      return json.data.photo.id;
+    };
+
+    const photo1 = await uploadAs('token-owner', 'owner');
+    const photo2 = await uploadAs('token-owner', 'owner');
+
+    // Non-owner PATCH -> 403
+    const nonOwnerPatch = await patchPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photo1}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ is_primary: true }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId: photo1 }) }
+    );
+    assert.equal(nonOwnerPatch.status, 403);
+    assertPrivateNoStore(nonOwnerPatch, 'PATCH non-owner 403');
+
+    // Owner sets photo1 primary, then photo2 primary (clears photo1)
+    const ownerPatch1 = await patchPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photo1}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: 'Bearer token-owner',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ is_primary: true }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId: photo1 }) }
+    );
+    assert.equal(ownerPatch1.status, 200);
+    assert.equal(state.photos.find((p) => p.id === photo1)?.is_primary, true);
+
+    const ownerPatch2 = await patchPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photo2}`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: 'Bearer token-owner',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ is_primary: true }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId: photo2 }) }
+    );
+    assert.equal(ownerPatch2.status, 200);
+    assert.equal(state.photos.find((p) => p.id === photo1)?.is_primary, false);
+    assert.equal(state.photos.find((p) => p.id === photo2)?.is_primary, true);
+
+    // Non-uploader DELETE -> 403
+    const forbiddenDelete = await deletePhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photo1}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer token-user-a' },
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId: photo1 }) }
+    );
+    assert.equal(forbiddenDelete.status, 403);
+
+    // Uploader DELETE removes both DB row and 2 storage objects
+    const objectsBefore = state.storageObjects.size;
+    const okDelete = await deletePhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photo1}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: 'Bearer token-owner' },
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId: photo1 }) }
+    );
+    assert.equal(okDelete.status, 200);
+    assertPrivateNoStore(okDelete, 'DELETE 200');
+    assert.equal(
+      state.photos.some((p) => p.id === photo1),
+      false
+    );
+    assert.equal(state.storageObjects.size, objectsBefore - 2);
+  });
+
+  it('validates reports, increments report_count, and enforces admin moderation queue actions', async () => {
+    const jpeg = await createSampleJpegBuffer();
+    const fd = new FormData();
+    fd.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'r.jpg', { type: 'image/jpeg' })
+    );
+    fd.set('rights_granted', 'true');
+    fd.set('source', 'owner');
+    const upRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-owner' },
+          body: fd,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const {
+      data: {
+        photo: { id: photoId },
+      },
+    } = (await upRes.json()) as { data: { photo: { id: string } } };
+
+    // Invalid report reason -> 400
+    const badReasonRes = await postReport(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photoId}/report`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ reason: 'not_a_real_reason' }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId }) }
+    );
+    assert.equal(badReasonRes.status, 400);
+    assertPrivateNoStore(badReasonRes, 'POST report 400');
+
+    // Note > 280 chars -> 400
+    const longNoteRes = await postReport(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photoId}/report`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            reason: 'wrong_place',
+            note: 'x'.repeat(281),
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId }) }
+    );
+    assert.equal(longNoteRes.status, 400);
+
+    // Valid report -> 201 and report_count incremented
+    const okReportRes = await postReport(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photoId}/report`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            reason: 'wrong_place',
+            note: 'This is a different branch.',
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId }) }
+    );
+    assert.equal(okReportRes.status, 201);
+    assertPrivateNoStore(okReportRes, 'POST report 201');
+    assert.equal(state.photos.find((p) => p.id === photoId)?.report_count, 1);
+
+    // Duplicate report by same user -> 409
+    const dupReportRes = await postReport(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${photoId}/report`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ reason: 'spam' }),
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID, photoId }) }
+    );
+    assert.equal(dupReportRes.status, 409);
+
+    // Admin queue unauthorized -> 401
+    const unauthAdmin = await getAdminPhotos(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
+        headers: { 'X-Rate-Moderation-Secret': 'wrong-secret' },
+      })
+    );
+    assert.equal(unauthAdmin.status, 401);
+    assertPrivateNoStore(unauthAdmin, 'GET admin 401');
+
+    // Admin queue lists reported photo
+    const okAdminGet = await getAdminPhotos(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
+        headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+      })
+    );
+    assert.equal(okAdminGet.status, 200);
+    assertPrivateNoStore(okAdminGet, 'GET admin 200');
+    const adminList = (await okAdminGet.json()) as {
+      data: { photos: Array<{ id: string; report_count: number }> };
+    };
+    assert.equal(adminList.data.photos.length, 1);
+    assert.equal(adminList.data.photos[0]?.id, photoId);
+
+    // Admin rejects photo with reason -> hidden from public GET
+    const rejectRes = await patchAdminPhoto(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          photo_id: photoId,
+          action: 'reject',
+          moderation_reason: 'Wrong location photo',
+        }),
+      })
+    );
+    assert.equal(rejectRes.status, 200);
+    assert.equal(
+      state.photos.find((p) => p.id === photoId)?.status,
+      'rejected'
+    );
+
+    const publicAfterReject = await getPhotos(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/photos`),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const pubJson = (await publicAfterReject.json()) as {
+      data: { photos: unknown[]; own_photo_count: number };
+    };
+    assert.equal(pubJson.data.own_photo_count, 0);
+
+    // Admin delete removes row and storage objects
+    const adminDelete = await patchAdminPhoto(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          photo_id: photoId,
+          action: 'delete',
+        }),
+      })
+    );
+    assert.equal(adminDelete.status, 200);
+    assert.equal(state.photos.length, 0);
+    assert.equal(state.storageObjects.size, 0);
+  });
+
+  it('fails open on GET and returns 503 schema_unavailable on writes when schema is not yet deployed', async () => {
+    state.schemaMissing = true;
+
+    const getRes = await getPhotos(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/photos`),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as {
+      data: { photos: unknown[]; own_photo_count: number };
+    };
+    assert.equal(getJson.data.own_photo_count, 0);
+    assert.deepEqual(getJson.data.photos, []);
+
+    const jpeg = await createSampleJpegBuffer();
+    const fd = new FormData();
+    fd.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'p.jpg', { type: 'image/jpeg' })
+    );
+    fd.set('rights_granted', 'true');
+    const postRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-user-a' },
+          body: fd,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(postRes.status, 503);
+    const postJson = (await postRes.json()) as { code: string };
+    assert.equal(postJson.code, 'schema_unavailable');
+
+    // OPTIONS cache headers on all 4 routes
+    for (const [label, res] of [
+      [
+        'photos OPTIONS',
+        await optionsPhotos(
+          new NextRequest(
+            `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+            {
+              method: 'OPTIONS',
+            }
+          )
+        ),
+      ],
+      [
+        'photo item OPTIONS',
+        await optionsPhotoItem(
+          new NextRequest(
+            `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${REVIEW_ID}`,
+            { method: 'OPTIONS' }
+          )
+        ),
+      ],
+      [
+        'report OPTIONS',
+        await optionsReport(
+          new NextRequest(
+            `http://localhost/api/v1/rate/places/${PLACE_ID}/photos/${REVIEW_ID}/report`,
+            { method: 'OPTIONS' }
+          )
+        ),
+      ],
+      [
+        'admin OPTIONS',
+        await optionsAdminPhotos(
+          new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
+            method: 'OPTIONS',
+          })
+        ),
+      ],
+    ] as const) {
+      assert.equal(res.status, 204);
+      assertPrivateNoStore(res, label);
+    }
+  });
+});

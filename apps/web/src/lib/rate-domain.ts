@@ -62,8 +62,10 @@ export {
   ORGANIZATION_CATEGORY_SLUGS,
   REAL_ESTATE_CATEGORY_SLUGS,
   ALL_CANONICAL_CATEGORY_SLUGS,
+  PLACE_PHOTO_STORAGE_BUCKET,
   REVIEW_IMAGES_MAX,
   REVIEW_REPORT_REASONS,
+  buildPlacePhotoPublicUrl,
   parseEcommerceUrlOrQuery,
   resolveProductImageUrl,
   sanitizePostgrestFilterToken,
@@ -82,6 +84,8 @@ import {
   resolveCompareEffectiveUserRating,
 } from './rate-domain-core';
 export type {
+  PlacePhotoItem,
+  PlacePhotosSummary,
   BayesianConfidenceTier,
   BayesianRatingSummary,
   CanonicalCategorySlug,

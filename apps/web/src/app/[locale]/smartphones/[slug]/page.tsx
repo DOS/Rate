@@ -1,3 +1,4 @@
+import { Suspense, lazy } from 'react';
 import type { Metadata } from 'next';
 import dynamic from 'next/dynamic';
 import { resolveEntityMetaDescription } from '@/lib/entity-meta-description';
@@ -59,7 +60,11 @@ import {
   groupCatalogRowsByItemWithStatus,
   computeProductRadarSignal,
 } from '@/server/rate';
-import { computeBayesianRatingSummary } from '@/lib/rate-api';
+import {
+  EMPTY_PLACE_PHOTOS_SUMMARY,
+  computeBayesianRatingSummary,
+  getPlacePhotosSummary,
+} from '@/lib/rate-api';
 import { imageCandidates } from '@/lib/image-placeholder';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
@@ -213,6 +218,9 @@ import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSec
 
 const ChainBranchesSection = dynamic(
   () => import('@/components/item/ChainBranchesSection')
+);
+const PlacePhotoGallerySection = lazy(
+  () => import('@/components/places/PlacePhotoGallerySection')
 );
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
@@ -690,12 +698,21 @@ export async function ProductDetailView({
   const placeDetailRead = isPlace
     ? timing.time('placeDetail', getCachedMasterPlaceDetail(storedProduct.id))
     : Promise.resolve(null);
+  const placePhotosRead = isPlace
+    ? timing.time(
+        'placePhotos',
+        getPlacePhotosSummary(storedProduct.id).catch(
+          () => EMPTY_PLACE_PHOTOS_SUMMARY
+        )
+      )
+    : Promise.resolve(EMPTY_PLACE_PHOTOS_SUMMARY);
   const placeBranchesRead = placeDetailRead.then((detail) =>
     detail?.branch_group_key
       ? getCachedPlaceBranchSiblings(detail.branch_group_key, storedProduct.id)
       : []
   );
   placeDetailRead.catch(() => undefined);
+  placePhotosRead.catch(() => undefined);
   placeBranchesRead.catch(() => undefined);
   offersRead.catch(() => undefined);
   reviewPageRead.catch(() => undefined);
@@ -860,6 +877,7 @@ export async function ProductDetailView({
     siblings,
     populatedCategorySlugs,
     placeDetail,
+    placePhotos,
     placeBranches,
   ] = await Promise.all([
     offersRead,
@@ -875,6 +893,7 @@ export async function ProductDetailView({
     siblingsRead,
     timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
     placeDetailRead,
+    placePhotosRead,
     placeBranchesRead,
   ]);
   const reviews = reviewPage.reviews;
@@ -2388,6 +2407,18 @@ export async function ProductDetailView({
                     />
                   );
                 })()}
+
+              {isPlace && (
+                <Suspense fallback={null}>
+                  <PlacePhotoGallerySection
+                    placeId={product.id}
+                    placeName={displayName}
+                    locale={locale}
+                    initialPhotos={placePhotos.photos}
+                    initialOwnPhotoCount={placePhotos.ownPhotoCount}
+                  />
+                </Suspense>
+              )}
 
               {/* The product first: spec groups, per category template
           (DOS/Rate#1142), then the reviews, the price history and the sellers
