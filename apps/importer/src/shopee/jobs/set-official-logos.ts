@@ -21,6 +21,7 @@
  * Usage (from apps/importer, with the target database's env loaded):
  *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts                          (dry run: counts, samples, the lists)
  *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts --apply --expect <n>     (n = masters to change; snapshot first)
+ *   ... --only <model_key,...>   Plans only these masters (the dry run prints the list to paste); a key that is no published organization, service or place fails.
  *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts --revert <snapshot>      (dry run of the revert)
  *   pnpm exec tsx src/shopee/jobs/set-official-logos.ts --revert <snapshot> --apply --expect <n>
  *       [--snapshot-dir <dir>]
@@ -29,13 +30,16 @@
  * plan it just made, and the job stops before the first write when it does not. Every write is
  * guarded by the state the plan read (the master's `updated_at`, an empty `thumbnail`), so a row
  * that changed since is skipped and reported. A revert puts back each row's snapshot only where
- * the row still holds the logo this job wrote. Unknown, repeated or `--flag=value` arguments fail.
+ * the row still holds the logo this job wrote: its `metadata.image_source` records that logo write,
+ * and its Item is put back only while it still belongs to the master. A snapshot whose previous
+ * pictures are not https URLs is refused. Unknown, repeated or `--flag=value` arguments fail.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
+import { assertOnlyKnown, onlyHint, parseOnlyList } from '../only-filter.js';
 import {
   brandTokensOf,
   extractLogoCandidates,
@@ -61,6 +65,8 @@ const PAGE_SIZE = 1000;
 const IN_CHUNK = 100;
 const FETCH_CONCURRENCY = 4;
 const MAX_CLI_ARG_LENGTH = 4096;
+/** A pinned plan lists every model_key it approves, so `--only` may be long. */
+const MAX_ONLY_ARG_LENGTH = 65_536;
 const MAX_SAMPLES = 10;
 
 export type LogoEntity = 'organization' | 'service' | 'place';
@@ -76,12 +82,14 @@ export interface LogoArgs {
   readonly revert?: string;
   /** Dry run only: also write every organization's pick (and why the others failed) as JSON here. */
   readonly reportJson?: string;
+  /** Plans only the published masters with these model_keys (the keys a dry run printed). */
+  readonly only?: readonly string[];
 }
 
 export function parseLogoArgs(argv: readonly string[]): LogoArgs {
   const flags = new Set<string>();
   const values = new Map<string, string>();
-  const valued = new Set(['--expect', '--snapshot-dir', '--revert', '--report-json']);
+  const valued = new Set(['--expect', '--snapshot-dir', '--revert', '--report-json', '--only']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--apply') {
@@ -90,7 +98,8 @@ export function parseLogoArgs(argv: readonly string[]): LogoArgs {
     } else if (valued.has(arg)) {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
-      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value)) {
+      const maxLength = arg === '--only' ? MAX_ONLY_ARG_LENGTH : MAX_CLI_ARG_LENGTH;
+      if (value.length > maxLength || /\p{Cc}/u.test(value)) {
         throw new Error(`${arg} has a value that is too long or holds a control character`);
       }
       if (values.has(arg)) throw new Error(`${arg} is repeated`);
@@ -121,8 +130,13 @@ export function parseLogoArgs(argv: readonly string[]): LogoArgs {
   if (values.has('--report-json') && (apply || revert !== undefined)) {
     throw new Error('--report-json only goes with a dry run of the plan');
   }
+  if (values.has('--only') && revert !== undefined) {
+    throw new Error('--revert reads a snapshot: it takes no --only');
+  }
+  const only = values.has('--only') ? parseOnlyList(values.get('--only')!) : undefined;
   return {
     apply,
+    ...(only !== undefined ? { only } : {}),
     ...(values.has('--report-json') ? { reportJson: values.get('--report-json')! } : {}),
     ...(expect !== undefined ? { expect } : {}),
     ...(values.has('--snapshot-dir') ? { snapshotDir: values.get('--snapshot-dir')! } : {}),
@@ -511,8 +525,22 @@ async function mapLimit<T, R>(
   return out;
 }
 
-export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoPlan> {
+export async function planLogos(
+  store: LogoStore,
+  deps: PlanDeps,
+  only?: readonly string[]
+): Promise<LogoPlan> {
   const masters = await store.listMasters();
+  if (only !== undefined) {
+    assertOnlyKnown(
+      only,
+      masters.map(m => m.model_key),
+      'published organization, service or place'
+    );
+  }
+  const onlySet = only === undefined ? undefined : new Set(only);
+  /** A pinned run: masters outside the approved set are not planned, counted or reported. */
+  const outside = (m: LogoMasterRow): boolean => onlySet !== undefined && !onlySet.has(m.model_key);
   const orgs = masters.filter(m => m.entity_type === 'organization');
   const services = masters.filter(m => m.entity_type === 'service');
   const places = masters.filter(m => m.entity_type === 'place');
@@ -534,8 +562,24 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
     if (owner) branchWebsites.set(owner.id, [...(branchWebsites.get(owner.id) ?? []), p.website]);
   }
 
+  // A pinned run fetches only the sites it needs: the pinned organizations and the owners of the
+  // pinned services and places.
+  let neededOrgs: readonly LogoMasterRow[] = orgs;
+  if (onlySet !== undefined) {
+    const ids = new Set<string>();
+    for (const o of orgs) if (!outside(o)) ids.add(o.id);
+    for (const sv of services) {
+      const owner = outside(sv) ? null : providerMatchOfService(sv, index)?.org;
+      if (owner) ids.add(owner.id);
+    }
+    for (const pl of places) {
+      const owner = outside(pl) ? null : chainMatchOfPlace(pl, index)?.org;
+      if (owner) ids.add(owner.id);
+    }
+    neededOrgs = orgs.filter(o => ids.has(o.id));
+  }
   // The logo of each organization: its own picture if it has one, else the one found on its site.
-  const reports = await mapLimit(orgs, FETCH_CONCURRENCY, async (org): Promise<OrgReport> => {
+  const reports = await mapLimit(neededOrgs, FETCH_CONCURRENCY, async (org): Promise<OrgReport> => {
     if (EXCLUDED_ORGS[org.model_key]) {
       return {
         modelKey: org.model_key,
@@ -595,6 +639,7 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
   const pickedAt = (deps.now ?? (() => new Date()))().toISOString();
 
   const consider = (m: LogoMasterRow, owner: LogoMasterRow | null): void => {
+    if (outside(m)) return;
     const counts = byType[m.entity_type];
     if (masterHasPicture(m)) {
       counts.hasImage += 1;
@@ -655,6 +700,7 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
     fuzzy.set(key, row);
   };
   for (const s of services) {
+    if (outside(s)) continue;
     const match = providerMatchOfService(s, index);
     if (!match) servicesWithoutOrg.push(s.model_key);
     noteFuzzy('service', s.brand, match);
@@ -663,6 +709,7 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
   const placesByOrg = new Map<string, number>();
   const unmatched = new Map<string, number>();
   for (const p of places) {
+    if (outside(p)) continue;
     const match = chainMatchOfPlace(p, index);
     const owner = match?.org ?? null;
     noteFuzzy('place', p.brand, match);
@@ -688,6 +735,11 @@ export async function planLogos(store: LogoStore, deps: PlanDeps): Promise<LogoP
       .map(([brand, places]) => ({ brand, places }))
       .sort((a, b) => b.places - a.places || a.brand.localeCompare(b.brand)),
   };
+}
+
+/** The line a dry run prints so its plan can be pinned: `--only a,b,c`, or null for an empty plan. */
+export function logoPinHint(plan: LogoPlan): string | null {
+  return onlyHint(plan.writes.map(w => w.modelKey));
 }
 
 /** The dry-run report: counts by type, samples, and the organizations that got no logo. */
@@ -809,6 +861,11 @@ export function createLogoSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): Lo
   };
 }
 
+/** A picture a revert may put back: an https URL, or a blank entry (a row that had no picture). */
+function isRestorablePicture(value: unknown): boolean {
+  return typeof value === 'string' && (value.trim() === '' || /^https:\/\/[^\s]+$/.test(value));
+}
+
 export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
   const fail = (why: string): never => {
     throw new Error(`not a logo snapshot: ${why}`);
@@ -832,21 +889,23 @@ export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
     const prev = w.previous;
     if (!isObj(prev) || !isObj(prev.master)) return fail(`write ${i} previous`);
     const pm = prev.master;
-    if (!Array.isArray(pm.images) || !pm.images.every(x => typeof x === 'string')) {
-      return fail(`write ${i} previous images`);
+    // A revert writes these back into the database, so a `javascript:` or `data:` URL a doctored
+    // snapshot carries must never reach it.
+    if (!Array.isArray(pm.images) || !pm.images.every(isRestorablePicture)) {
+      return fail(`write ${i} previous images must be https URLs`);
     }
-    if (pm.thumbnail !== null && typeof pm.thumbnail !== 'string')
-      return fail(`write ${i} thumbnail`);
+    if (pm.thumbnail !== null && !isRestorablePicture(pm.thumbnail))
+      return fail(`write ${i} previous thumbnail must be an https URL`);
     if (!isObj(pm.metadata)) return fail(`write ${i} metadata`);
     if (typeof pm.updated_at !== 'string') return fail(`write ${i} updated_at`);
     if (prev.item !== null) {
       if (
         !isObj(prev.item) ||
         !Array.isArray(prev.item.images) ||
-        !prev.item.images.every(x => typeof x === 'string') ||
-        (prev.item.thumbnail !== null && typeof prev.item.thumbnail !== 'string')
+        !prev.item.images.every(isRestorablePicture) ||
+        (prev.item.thumbnail !== null && !isRestorablePicture(prev.item.thumbnail))
       ) {
-        return fail(`write ${i} previous item`);
+        return fail(`write ${i} previous item pictures must be https URLs`);
       }
     }
     if (!/^https:\/\/[^\s]+$/.test(w.logoUrl as string))
@@ -879,7 +938,7 @@ export async function runLogos(
   args: LogoArgs,
   deps: LogoRunDeps
 ): Promise<LogoResult> {
-  const plan = await planLogos(store, deps);
+  const plan = await planLogos(store, deps, args.only);
   if (!args.apply) return { dryRun: true, plan, written: 0, skipped: [] };
   if (args.expect === undefined) throw new Error('apply needs expect: nothing written');
   if (args.expect !== plan.writes.length) {
@@ -1095,7 +1154,7 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       // Only the logo comes off: whatever else changed on the row since the apply stays.
       const cur = await supabase
         .from('master_products')
-        .select('metadata, updated_at, thumbnail')
+        .select('metadata, updated_at, thumbnail, item_id')
         .eq('id', w.masterId)
         .maybeSingle();
       if (cur.error) throw new Error(`read master_products: ${describeDbError(cur.error)}`);
@@ -1103,8 +1162,15 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
         metadata?: Record<string, unknown> | null;
         updated_at?: string;
         thumbnail?: string | null;
+        item_id?: string | null;
       } | null;
       if (!row || row.thumbnail !== w.logoUrl || typeof row.updated_at !== 'string') {
+        return { master: 0, item: 0 };
+      }
+      // Only a master whose `metadata.image_source` records THIS logo write is reverted: a thumbnail
+      // that merely equals the URL (a hand-set picture, a doctored snapshot) is left alone.
+      const source = asRecord(asRecord(row.metadata).image_source);
+      if (source.kind !== 'official_logo' || source.url !== w.logoUrl) {
         return { master: 0, item: 0 };
       }
       const metadata: Record<string, unknown> = { ...(row.metadata ?? {}) };
@@ -1125,7 +1191,9 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
       const master = Array.isArray(m.data) ? m.data.length : 0;
       let item = 0;
-      if (master === 1 && w.itemId && w.previous.item) {
+      // The Item is put back only while it still belongs to the master: a snapshot (or a row)
+      // naming another master's Item never reaches it.
+      if (master === 1 && w.itemId && w.previous.item && row.item_id === w.itemId) {
         const i = await supabase
           .from('items')
           .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
@@ -1235,6 +1303,8 @@ if (isDirectExecution) {
       process.stdout.write(
         `dry run: nothing written; to apply: --apply --expect ${result.plan.writes.length}\n`
       );
+      const pin = logoPinHint(result.plan);
+      if (pin !== null) process.stdout.write(`To pin this plan: ${pin}\n`);
     } else {
       process.stdout.write(
         `applied: ${result.written} master(s) changed${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
