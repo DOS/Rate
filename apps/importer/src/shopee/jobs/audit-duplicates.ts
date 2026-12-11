@@ -3,14 +3,15 @@
  * source id (Overture, OSM, Mytour, Pasgo or Google place id for places, GTIN for products, the
  * official site's host for organisations), with a survivor proposal for each group and the
  * `copy=survivor` pairs that `place-merges-apply` takes. Nothing is written: it runs against
- * Production with a read-only key.
+ * Production: it makes no write call (read-only by construction; a key that can only read also works).
  *
  * A report, not a gate: findings never change the exit code (0). Only a failure to run (a missing
  * env, a failed read) exits 1.
  *
  * The strong ids come from what the database holds today: `place_details.source_ids` for places,
  * a GTIN/EAN/barcode key in `master_products.metadata` or `.specifications` for products, a
- * website in `place_details.website`, `metadata` or `specifications` for organisations. The
+ * website key in `metadata` or `specifications` for organisations, and `place_details.google_place_id`
+ * (a column that may not exist yet) for places. The
  * report states how many masters carry each kind, so "0 groups" is never mistaken for "checked
  * and clean" when a kind has no data.
  *
@@ -122,14 +123,19 @@ const chunks = <T>(items: readonly T[], size: number): T[][] => {
 
 type Raw = Array<{ kind: StrongIdKind; value: unknown }>;
 
-function masterIds(kind: EntityKind, master: Row, detail: Row | undefined): Raw {
+function masterIds(
+  kind: EntityKind,
+  master: Row,
+  detail: Row | undefined,
+  googlePlaceId: string | undefined
+): Raw {
   const raw: Raw = [];
   const metadata = obj(master, 'metadata');
   const specs = obj(master, 'specifications');
   if (kind === 'place') {
     const sourceIds = detail ? obj(detail, 'source_ids') : {};
     for (const k of PLACE_SOURCE_ID_KINDS) raw.push({ kind: k, value: sourceIds[k] });
-    raw.push({ kind: 'google_place_id', value: sourceIds.google });
+    raw.push({ kind: 'google_place_id', value: googlePlaceId });
   } else if (kind === 'product') {
     raw.push(
       { kind: 'gtin', value: pick(metadata, GTIN_KEYS) },
@@ -137,7 +143,6 @@ function masterIds(kind: EntityKind, master: Row, detail: Row | undefined): Raw 
     );
   } else {
     raw.push(
-      { kind: 'domain', value: detail ? detail.website : undefined },
       { kind: 'domain', value: pick(metadata, SITE_KEYS) },
       { kind: 'domain', value: pick(specs, SITE_KEYS) }
     );
@@ -148,6 +153,37 @@ function masterIds(kind: EntityKind, master: Row, detail: Row | undefined): Raw 
 interface MasterRow {
   readonly itemId: string | null;
   readonly audit: AuditMaster;
+}
+
+/**
+ * `place_details.google_place_id`, a column of its own, nullable and not unique (two catalog rows
+ * can describe one Google place). It is read apart so a database that has no such column yet
+ * (the migration is a proposal) gives an empty map, and the report shows no master carrying it.
+ */
+export async function readGooglePlaceIds(
+  supabase: RateSupabaseClient
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  let rows: Row[];
+  try {
+    rows = await readAll('place_details.google_place_id', (from, to) =>
+      supabase
+        .from('place_details')
+        .select('master_id, google_place_id')
+        .not('google_place_id', 'is', null)
+        .order('master_id')
+        .range(from, to)
+    );
+  } catch (err) {
+    if (err instanceof Error && /google_place_id/.test(err.message)) return out;
+    throw err;
+  }
+  for (const r of rows) {
+    const id = str(r, 'master_id');
+    const g = str(r, 'google_place_id');
+    if (id !== '' && g !== '') out.set(id, g);
+  }
+  return out;
 }
 
 /** Published masters of the three kinds, with their strong ids, before any counts. */
@@ -164,10 +200,11 @@ export async function readPublishedMasters(supabase: RateSupabaseClient): Promis
   const details = await readAll('place_details', (from, to) =>
     supabase
       .from('place_details')
-      .select('master_id, source_ids, province_code, address, geo_lat, geo_lng, website')
+      .select('master_id, source_ids, province_code, address, geo_lat, geo_lng')
       .order('master_id')
       .range(from, to)
   );
+  const googleIds = await readGooglePlaceIds(supabase);
   const detailByMaster = new Map<string, Row>();
   for (const d of details) {
     const id = str(d, 'master_id');
@@ -189,7 +226,7 @@ export async function readPublishedMasters(supabase: RateSupabaseClient): Promis
       address: detail ? strOrNull(detail, 'address') : null,
       lat: detail ? num(detail, 'geo_lat') : null,
       lng: detail ? num(detail, 'geo_lng') : null,
-      ids: collectStrongIds(masterIds(kind, master, detail)),
+      ids: collectStrongIds(masterIds(kind, master, detail, googleIds.get(id))),
       reviews: 0,
       citations: 0,
       priceAlerts: 0,
@@ -200,7 +237,11 @@ export async function readPublishedMasters(supabase: RateSupabaseClient): Promis
   return out;
 }
 
-/** Review, citation, alert and listing counts for the given members only. */
+/**
+ * Review, citation, alert and listing counts for the given members only. A listing is a row of
+ * `products` under the master's Item; `reviews.product_id` points at a listing, not at a master,
+ * so a master's reviews are those of its listings plus any filed on its Item (`reviews.item_id`).
+ */
 export async function readMemberCounts(
   supabase: RateSupabaseClient,
   members: ReadonlyArray<{ id: string; itemId: string | null }>
@@ -216,17 +257,11 @@ export async function readMemberCounts(
   }
   const ids = members.map(m => m.id);
   const itemIds = [...byItem.keys()];
+  const credit = (itemId: string, field: 'reviews' | 'listings') => {
+    for (const id of byItem.get(itemId) ?? []) counts.get(id)![field] += 1;
+  };
 
   for (const chunk of chunks(ids, ID_CHUNK)) {
-    const reviews = await readAll('reviews', (from, to) =>
-      supabase
-        .from('reviews')
-        .select('product_id')
-        .in('product_id', chunk)
-        .order('id')
-        .range(from, to)
-    );
-    for (const r of reviews) counts.get(str(r, 'product_id'))!.reviews += 1;
     const citations = await readAll('expert_citations', (from, to) =>
       supabase
         .from('expert_citations')
@@ -246,23 +281,35 @@ export async function readMemberCounts(
     );
     for (const r of alerts) counts.get(str(r, 'master_product_id'))!.priceAlerts += 1;
   }
+  const listingItem = new Map<string, string>();
   for (const chunk of chunks(itemIds, ID_CHUNK)) {
-    const itemReviews = await readAll('item reviews', (from, to) =>
+    const listings = await readAll('listings', (from, to) =>
       supabase
-        .from('reviews')
-        .select('item_id')
+        .from('products')
+        .select('id, item_id')
         .in('item_id', chunk)
-        .is('product_id', null)
         .order('id')
         .range(from, to)
     );
-    for (const r of itemReviews)
-      for (const id of byItem.get(str(r, 'item_id')) ?? []) counts.get(id)!.reviews += 1;
-    const listings = await readAll('listings', (from, to) =>
-      supabase.from('products').select('item_id').in('item_id', chunk).order('id').range(from, to)
+    for (const r of listings) {
+      listingItem.set(str(r, 'id'), str(r, 'item_id'));
+      credit(str(r, 'item_id'), 'listings');
+    }
+    const itemReviews = await readAll('item reviews', (from, to) =>
+      supabase.from('reviews').select('item_id').in('item_id', chunk).order('id').range(from, to)
     );
-    for (const r of listings)
-      for (const id of byItem.get(str(r, 'item_id')) ?? []) counts.get(id)!.listings += 1;
+    for (const r of itemReviews) credit(str(r, 'item_id'), 'reviews');
+  }
+  for (const chunk of chunks([...listingItem.keys()], ID_CHUNK)) {
+    const reviews = await readAll('listing reviews', (from, to) =>
+      supabase
+        .from('reviews')
+        .select('product_id')
+        .in('product_id', chunk)
+        .order('id')
+        .range(from, to)
+    );
+    for (const r of reviews) credit(listingItem.get(str(r, 'product_id'))!, 'reviews');
   }
   return counts;
 }

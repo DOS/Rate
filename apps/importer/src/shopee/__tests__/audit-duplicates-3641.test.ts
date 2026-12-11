@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import {
+  buildReport,
   classifyGroup,
   collectStrongIds,
   findSharedIdMemberSets,
@@ -259,12 +260,49 @@ function testSameSetIsOneGroupAndKinds() {
 
 type Row = Record<string, unknown>;
 
-function fakeClient(tables: Record<string, Row[]>, log: string[]): RateSupabaseClient {
+const SCHEMA: Record<string, string[]> = {
+  master_products: [
+    'id',
+    'slug',
+    'name',
+    'entity_type',
+    'status',
+    'created_at',
+    'item_id',
+    'metadata',
+    'specifications',
+  ],
+  place_details: ['master_id', 'source_ids', 'province_code', 'address', 'geo_lat', 'geo_lng'],
+  reviews: ['id', 'product_id', 'item_id'],
+  expert_citations: ['id', 'master_product_id'],
+  price_alerts: ['id', 'master_product_id'],
+  products: ['id', 'item_id'],
+};
+
+/** The in-memory database refuses a column the real table does not have (the schema above). */
+function fakeClient(
+  tables: Record<string, Row[]>,
+  log: string[],
+  opts: { googleColumn?: boolean; failTable?: string } = {}
+): RateSupabaseClient {
+  const schema: Record<string, string[]> = {
+    ...SCHEMA,
+    place_details: [...SCHEMA.place_details!, ...(opts.googleColumn ? ['google_place_id'] : [])],
+  };
   const from = (table: string) => {
     const filters: Array<(r: Row) => boolean> = [];
+    const used: string[] = [];
     let orderKey: string | null = null;
     let range: [number, number] | null = null;
     const exec = () => {
+      const known = schema[table];
+      if (!known) return { data: null, error: { message: `relation ${table} does not exist` } };
+      if (opts.failTable === table) return { data: null, error: { message: 'boom' } };
+      for (const c of used) {
+        if (!known.includes(c)) {
+          return { data: null, error: { message: `column ${table}.${c} does not exist` } };
+        }
+      }
       let rows = (tables[table] ?? []).filter(r => filters.every(f => f(r)));
       if (orderKey) {
         const k = orderKey;
@@ -274,11 +312,16 @@ function fakeClient(tables: Record<string, Row[]>, log: string[]): RateSupabaseC
       return { data: rows, error: null };
     };
     const q: Record<string, unknown> = {
-      select: () => q,
-      eq: (c: string, v: unknown) => (filters.push(r => r[c] === v), q),
-      in: (c: string, vs: unknown[]) => (filters.push(r => vs.includes(r[c])), q),
-      is: (c: string, v: unknown) => (filters.push(r => (r[c] ?? null) === v), q),
-      order: (c: string) => ((orderKey = c), q),
+      select: (cols: string) => (used.push(...cols.split(',').map(c => c.trim())), q),
+      eq: (c: string, v: unknown) => (used.push(c), filters.push(r => r[c] === v), q),
+      in: (c: string, vs: unknown[]) => (used.push(c), filters.push(r => vs.includes(r[c])), q),
+      is: (c: string, v: unknown) => (used.push(c), filters.push(r => (r[c] ?? null) === v), q),
+      not: (c: string, _op: string, v: unknown) => (
+        used.push(c),
+        filters.push(r => (r[c] ?? null) !== v),
+        q
+      ),
+      order: (c: string) => (used.push(c), (orderKey = c), q),
       range: (a: number, b: number) => ((range = [a, b]), q),
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
         log.push(table);
@@ -330,7 +373,10 @@ async function testReaderEndToEnd() {
         specifications: { EAN: '8934563138254' },
       }),
       m('g2', 'phone-new', '04', { entity_type: 'product', metadata: { gtin: '8934563138254' } }),
-      m('o1', 'org-old', '01', { entity_type: 'organization' }),
+      m('o1', 'org-old', '01', {
+        entity_type: 'organization',
+        specifications: { Website: 'acme.vn' },
+      }),
       m('o2', 'org-new', '02', {
         entity_type: 'organization',
         metadata: { website: 'https://www.acme.vn/x' },
@@ -345,11 +391,10 @@ async function testReaderEndToEnd() {
       d('p4', 'ov-b'),
       d('p5', 'ov-solo'),
       d('x2', 'ov-a'),
-      d('o1', 'x', { source_ids: {}, website: 'acme.vn' }),
     ],
     reviews: [
-      { id: 'r1', product_id: 'p4', item_id: 'item-p4' },
-      { id: 'r2', product_id: null, item_id: 'item-p4' },
+      { id: 'r1', product_id: 'l3', item_id: null },
+      { id: 'r2', product_id: 'l3', item_id: null },
     ],
     expert_citations: [
       { id: 'c1', master_product_id: 'p1' },
@@ -360,6 +405,7 @@ async function testReaderEndToEnd() {
     products: [
       { id: 'l1', item_id: 'item-p2' },
       { id: 'l2', item_id: 'item-p2' },
+      { id: 'l3', item_id: 'item-p4' },
     ],
   };
   const log: string[] = [];
@@ -375,7 +421,8 @@ async function testReaderEndToEnd() {
   assert.equal(cafe.copies[0]!.listings, 2);
   const spa = report.groups.find(g => g.survivor.slug === 'spa-b-old')!;
   assert.equal(spa.verdict, 'has_content');
-  assert.equal(spa.copies[0]!.reviews, 2, 'a review by product plus a review by item');
+  assert.equal(spa.copies[0]!.reviews, 2, "two reviews on the copy's listing");
+  assert.equal(spa.copies[0]!.listings, 1);
   assert.deepEqual(report.pairsNeedingDecision, ['spa-b-new=spa-b-old']);
   const phone = report.groups.find(g => g.entityKind === 'product')!;
   assert.equal(phone.survivor.slug, 'phone-old');
@@ -404,6 +451,112 @@ async function testReaderEndToEnd() {
   assert.equal(formatPairs(empty), '');
 }
 
+function testPartialOverlapIsOneComponent() {
+  const id = (kinds: Array<[Parameters<typeof collectStrongIds>[0][number]['kind'], string]>) =>
+    collectStrongIds(kinds.map(([kind, value]) => ({ kind, value })));
+  const a = master({
+    slug: 'ov-a',
+    createdAt: '2026-12-03T00:00:00Z',
+    ids: id([['overture', 'o1']]),
+  });
+  const b = master({
+    slug: 'ov-b',
+    createdAt: '2026-12-01T00:00:00Z',
+    ids: id([
+      ['overture', 'o1'],
+      ['osm', 'n1'],
+    ]),
+  });
+  const c = master({ slug: 'ov-c', createdAt: '2026-12-02T00:00:00Z', ids: id([['osm', 'n1']]) });
+  const groups = planDuplicateGroups([a, b, c]);
+  assert.equal(groups.length, 1, 'one component, one survivor');
+  assert.equal(groups[0]!.survivor.slug, 'ov-b');
+  assert.deepEqual(groups[0]!.copies.map(x => x.slug).sort(), ['ov-a', 'ov-c']);
+  assert.deepEqual(groups[0]!.sharedIds.map(i => i.kind).sort(), ['osm', 'overture']);
+  const report = buildReport({
+    generatedAt: '2026-12-11T00:00:00Z',
+    masters: [a, b, c],
+    orphanCitations: { count: 0, masters: 0 },
+  });
+  const copies = report.pairs.map(p => p.split('=')[0]);
+  const survivors = report.pairs.map(p => p.split('=')[1]);
+  assert.ok(!copies.some(x => survivors.includes(x)), 'no master is both a copy and a survivor');
+  // A master with no created_at is never the oldest.
+  assert.equal(
+    pickSurvivor([master({ slug: 'a-no-date', createdAt: '' }), master({ slug: 'z-dated' })]).slug,
+    'z-dated'
+  );
+}
+
+async function testGoogleIdAndFailures() {
+  const m = (id: string, slug: string, day: string): Row => ({
+    id,
+    slug,
+    name: slug,
+    entity_type: 'place',
+    status: 'published',
+    created_at: `2026-12-${day}T00:00:00Z`,
+    item_id: `item-${id}`,
+    metadata: {},
+    specifications: {},
+  });
+  const d = (id: string, overture: string, google: string | null): Row => ({
+    master_id: id,
+    source_ids: { overture },
+    province_code: 'hcm',
+    address: '2 Lê Lợi',
+    geo_lat: 10.77,
+    geo_lng: 106.7,
+    google_place_id: google,
+  });
+  const tables: Record<string, Row[]> = {
+    master_products: [
+      m('g1', 'g-old', '01'),
+      m('g2', 'g-new', '05'),
+      m('g3', 'g-case', '06'),
+      m('g4', 'g-other', '07'),
+    ],
+    place_details: [
+      d('g1', 'ov-1', 'ChIJabc_DEF-123456'),
+      d('g2', 'ov-1', 'ChIJabc_DEF-123456'),
+      d('g3', 'ov-3', 'chijabc_def-123456'),
+      d('g4', 'ov-4', null),
+    ],
+  };
+  const report = await runDuplicateAudit(
+    fakeClient(tables, [], { googleColumn: true }),
+    new Date('2026-12-11T00:00:00Z')
+  );
+  assert.equal(
+    report.groups.length,
+    1,
+    'the Google id is case-sensitive: g-case is not in the group'
+  );
+  assert.deepEqual(report.groups[0]!.sharedIds.map(i => i.kind).sort(), [
+    'google_place_id',
+    'overture',
+  ]);
+  assert.equal(report.carrying.google_place_id, 3);
+
+  // A database without the column still audits: no master carries a Google id.
+  const noColumn = await runDuplicateAudit(
+    fakeClient(tables, [], { googleColumn: false }),
+    new Date('2026-12-11T00:00:00Z')
+  );
+  assert.equal(noColumn.carrying.google_place_id, undefined);
+  assert.equal(noColumn.groups.length, 1, 'the Overture id still groups g-old and g-new');
+
+  // Any other failed read fails the run: a silent empty report would look clean.
+  await assert.rejects(
+    runDuplicateAudit(fakeClient(tables, [], { failTable: 'expert_citations' }), new Date()),
+    /Failed to read .*boom/
+  );
+  await assert.rejects(
+    runDuplicateAudit(fakeClient(tables, [], { failTable: 'master_products' }), new Date()),
+    /Failed to read masters: boom/
+  );
+}
+
 function testArgs() {
   assert.deepEqual(parseArgs([]), { format: 'markdown' });
   assert.deepEqual(parseArgs(['--format', 'json']), { format: 'json' });
@@ -417,5 +570,7 @@ testSurvivorRuleMatchesPlaceRule();
 testGroupingAndVerdicts();
 testSameSetIsOneGroupAndKinds();
 testArgs();
+testPartialOverlapIsOneComponent();
 await testReaderEndToEnd();
+await testGoogleIdAndFailures();
 console.log('✅ audit-duplicates suite passed (DOS/Rate#3641)');

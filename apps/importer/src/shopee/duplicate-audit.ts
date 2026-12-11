@@ -23,11 +23,13 @@ export type EntityKind = 'place' | 'product' | 'organization';
 export type StrongIdKind =
   'overture' | 'osm' | 'google_place_id' | 'mytour' | 'pasgo' | 'gtin' | 'domain';
 
-/** The strong id kinds read from `place_details.source_ids`, in report order. */
+/**
+ * The strong id kinds read from `place_details.source_ids`, in report order. The Google place id
+ * is a column of its own (`place_details.google_place_id`), read separately.
+ */
 export const PLACE_SOURCE_ID_KINDS: readonly StrongIdKind[] = [
   'overture',
   'osm',
-  'google_place_id',
   'mytour',
   'pasgo',
 ];
@@ -156,10 +158,12 @@ const isResolved = (m: AuditMaster): boolean =>
 export function pickSurvivor(members: readonly AuditMaster[]): AuditMaster {
   if (members.length === 0) throw new Error('pickSurvivor needs at least one master');
   const resolvedMatters = members.some(m => m.entityKind === 'place');
+  // A master with no created_at is never the oldest.
+  const age = (m: AuditMaster): string => (m.createdAt === '' ? '\uffff' : m.createdAt);
   return [...members].sort(
     (a, b) =>
       (resolvedMatters ? Number(isResolved(b)) - Number(isResolved(a)) : 0) ||
-      (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) ||
+      (age(a) < age(b) ? -1 : age(a) > age(b) ? 1 : 0) ||
       (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)
   )[0]!;
 }
@@ -169,7 +173,12 @@ function metersBetween(a: AuditMaster, b: AuditMaster): number | null {
   return distanceMeters({ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: b.lng });
 }
 
-/** Members that share at least one strong id of the same kind and value, as groups of 2 or more. */
+/**
+ * Connected components of masters that share a strong id (same kind of entity, same id kind and
+ * value), of 2 or more. Components, not one set per id: a (overture o1), b (o1 and osm n1) and
+ * c (osm n1) are one finding with one survivor, so no master is both a copy and a survivor.
+ * `sharedIds` are the ids held by two or more members of the component.
+ */
 export function findSharedIdMemberSets(
   masters: readonly AuditMaster[]
 ): Array<{ members: AuditMaster[]; sharedIds: StrongId[] }> {
@@ -185,17 +194,34 @@ export function findSharedIdMemberSets(
       bucket.members.set(master.id, master);
     }
   }
-  // One group per member set: two masters that share an Overture id and an OSM id are one finding.
-  const bySet = new Map<string, { members: AuditMaster[]; sharedIds: StrongId[] }>();
-  for (const { id, members } of byKey.values()) {
-    if (members.size < 2) continue;
-    const sorted = [...members.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const setKey = sorted.map(m => m.id).join(',');
-    const existing = bySet.get(setKey);
-    if (existing) existing.sharedIds.push(id);
-    else bySet.set(setKey, { members: sorted, sharedIds: [id] });
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    parent.set(x, root);
+    return root;
+  };
+  const shared = [...byKey.values()].filter(b => b.members.size >= 2);
+  for (const { members } of shared) {
+    for (const id of members.keys()) if (!parent.has(id)) parent.set(id, id);
+    const [first, ...rest] = [...members.keys()];
+    for (const other of rest) parent.set(find(other), find(first!));
   }
-  return [...bySet.values()];
+  const byRoot = new Map<string, { members: Map<string, AuditMaster>; sharedIds: StrongId[] }>();
+  for (const { id, members } of shared) {
+    const root = find([...members.keys()][0]!);
+    let comp = byRoot.get(root);
+    if (!comp) {
+      comp = { members: new Map(), sharedIds: [] };
+      byRoot.set(root, comp);
+    }
+    for (const [mid, m] of members) comp.members.set(mid, m);
+    comp.sharedIds.push(id);
+  }
+  return [...byRoot.values()].map(c => ({
+    members: [...c.members.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+    sharedIds: c.sharedIds,
+  }));
 }
 
 /**
