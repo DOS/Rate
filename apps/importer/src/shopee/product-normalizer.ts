@@ -3359,6 +3359,16 @@ const WAVE_E3_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // DOS/Rate#3493: Naruko skincare (Tiki) fell through to the 'Khác' fallback (Sakura: see
   // WAVE_E3_SAKURA_FALLBACK_RE).
   [/\bnaruko\b/i, 'Naruko'],
+  // DOS/Rate#3607: brands that sit mid-title ("Viên uống Costar Omega 3", "Sữa rửa mặt Acnes
+  // Gentle Wash") fell to 'Khác', so the rekey audit proposed `khac:` for their masters.
+  [/\bacnes\b/i, 'Acnes'],
+  [/\bfitobimbi\b/i, 'Fitobimbi'],
+  [/\bostro\s*vit\b/i, 'OstroVit'],
+  [/\bcostar\b/i, 'Costar'],
+  [/\bgo\s*healthy\b/i, 'GO Healthy'],
+  [/\brejoice\b/i, 'Rejoice'],
+  // "NOW" alone is an English word: only the supplements line "NOW Foods".
+  [/\bnow\s*foods\b/i, 'NOW Foods'],
 ];
 
 /**
@@ -8847,7 +8857,9 @@ export class ProductNormalizer {
       // Not "Vivobook" / "Vivo Book" (Asus) (DOS/Rate#761); Garmin's Vivo lines are matched above.
       else if (/\bvivo(?!\s*book)/i.test(identityTitle)) brand = 'Vivo';
       else if (/realme/i.test(identityTitle)) brand = 'Realme';
-      else if (/google|pixel/i.test(identityTitle)) brand = 'Google';
+      // Not "Google TV" / "Google Ti vi": the TV OS is no brand (DOS/Rate#3607, Coocaa 55V75).
+      else if (/google[\s-]*pixel|(?<![\p{L}\d])pixel(?![\p{L}\d])/iu.test(identityTitle))
+        brand = 'Google';
       else if (/\basus\b|\brog\b|zenbook|vivo\s*book|tuf\s*gaming/i.test(identityTitle))
         brand = 'Asus';
       else if (/\bdell\b|inspiron|\bxps\b|alienware|latitude/i.test(identityTitle)) brand = 'Dell';
