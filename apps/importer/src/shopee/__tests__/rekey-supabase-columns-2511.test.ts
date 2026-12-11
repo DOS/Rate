@@ -204,3 +204,37 @@ test('an API error with an empty message still says what failed', async () => {
   );
   assert.equal(describeDbError({}), 'no error detail returned by the API');
 });
+
+test('#3649 moveExpertCitations updates only citations still on the old master', async () => {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const builder: Record<string, unknown> = {};
+  for (const op of ['update', 'in', 'eq', 'select']) {
+    builder[op] = (...args: unknown[]) => {
+      calls.push([op, ...args]);
+      return builder;
+    };
+  }
+  builder.then = (resolve: (value: unknown) => unknown) =>
+    resolve({ data: [{ id: 'c1' }], error: null });
+  const client = {
+    from: (table: string) => {
+      calls.push(['from', table]);
+      return builder;
+    },
+  } as unknown as RateSupabaseClient;
+  const changed = await createSupabaseRekeyStore(client).moveExpertCitations(
+    'm-old',
+    'm-new',
+    'i-new',
+    ['c1']
+  );
+  assert.equal(changed, 1);
+  assert.deepEqual(calls, [
+    ['from', 'expert_citations'],
+    ['update', { master_product_id: 'm-new', item_id: 'i-new' }],
+    ['in', 'id', ['c1']],
+    // The guard a concurrent writer's move relies on: a citation no longer on the old master is skipped.
+    ['eq', 'master_product_id', 'm-old'],
+    ['select', 'id'],
+  ]);
+});

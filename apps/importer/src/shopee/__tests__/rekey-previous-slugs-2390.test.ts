@@ -2488,3 +2488,11 @@ test('#3649 the CLI entry accepts --citation-repoint without pairs (it got past 
     }
   }
 });
+
+test('#3649 a stranded citation on a finished merge still meets the merge guards', async () => {
+  const { db, old } = await finishedMergeFixture();
+  db.addCitation(old, 'src-rtings');
+  // An Item-direct review on the archived Item is a row the merge does not move: blocked, not planned.
+  db.itemRefs.set(old.item_id!, { itemReviews: 1 });
+  assert.match(await blockedReason(db), /rows that a merge does not move: 1 Item-direct review/);
+});
