@@ -13,7 +13,7 @@ const keyOf = (title: string): string | null => {
     title,
     priceMin: 1,
     priceMax: 1,
-  });
+  } as unknown as Parameters<ProductNormalizer['normalize']>[0]);
   return r.keyable === false ? null : r.model_key;
 };
 const brandOf = (title: string): string | undefined => keyOf(title)?.split(':')[0];
