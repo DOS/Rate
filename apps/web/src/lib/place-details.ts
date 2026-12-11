@@ -867,8 +867,9 @@ export function buildPlaceTitleCandidates(options: {
   }
   // A long name leaves no room for the kind, but the place still says where it is, so two
   // branches of one name in two cities never share a bare-name title (DOS/Rate#3636).
-  if (location) out.push(`${name} - ${location} | Rate.vn`);
-  if (province && province !== location) {
+  // Only for a place with a kind: a place with no kind keeps its bare-name title.
+  if (kind && location) out.push(`${name} - ${location} | Rate.vn`);
+  if (kind && province && province !== location) {
     out.push(`${name} - ${province} | Rate.vn`);
   }
   out.push(`${name} | Rate.vn`, name);

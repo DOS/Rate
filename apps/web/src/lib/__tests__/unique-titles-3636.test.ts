@@ -57,16 +57,49 @@ function testLongPlaceNameKeepsItsLocation() {
   assert.equal(candidates[candidates.length - 1], name);
   assert.equal(new Set(candidates).size, candidates.length);
 
-  // No location: nothing is invented.
+  // No location: nothing is invented, and the kind-only form is still offered first.
   const bare = buildPlaceTitleCandidates({
     name,
     categorySlug: 'hospitals-clinics',
     locale: 'vi',
   });
-  assert.ok(
-    bare.every((c) => !/ - (?!bệnh viện)/.test(c)),
-    bare.join('|')
-  );
+  assert.deepEqual(bare, [
+    `${name} - bệnh viện và phòng khám | Rate.vn`,
+    `${name} | Rate.vn`,
+    name,
+  ]);
+
+  // A place with no kind keeps its bare-name title, with or without a location: the new forms
+  // are for a place that has a kind.
+  for (const cat of [null, 'zzz-unknown']) {
+    assert.deepEqual(
+      buildPlaceTitleCandidates({
+        name: 'Cafe Yen',
+        categorySlug: cat,
+        districtCode: 'long-bien',
+        provinceCode: 'hanoi',
+        locale: 'vi',
+      }),
+      ['Cafe Yen | Rate.vn', 'Cafe Yen']
+    );
+  }
+
+  // The order is pinned: a name that fits with its kind and city keeps that title, and the
+  // kind-only form (offered before the new location forms) still wins when it fits.
+  const midName = 'X'.repeat(33);
+  const mid = placeTitle(midName, 'cafes', 'long-bien', 'hanoi');
+  assert.equal(mid, `${midName} - quán cà phê | Rate.vn`);
+
+  // English keeps its own joiner for the kind forms; the new forms use " - ".
+  const en = buildPlaceTitleCandidates({
+    name,
+    categorySlug: 'hospitals-clinics',
+    districtCode: 'long-bien',
+    provinceCode: 'hanoi',
+    locale: 'en',
+  });
+  assert.equal(new Set(en).size, en.length);
+  assert.equal(en[en.length - 1], name);
 }
 
 function testPackSizeSurvivesTheCut() {
@@ -134,6 +167,18 @@ function testVersusTitlesOfSiblingsDiffer() {
   assert.match(titles[0]!, /OCB Mastercard World 2in1$/);
   assert.match(titles[1]!, /OCB .*Lifestyle$/);
   assert.match(titles[0]!, /^MSB /);
+
+  // A credit card and a debit card of one issuer never read alike.
+  const debit = 'OCB Thẻ ghi nợ Mastercard World 2in1';
+  const pairs = [
+    [ocbWorld, debit],
+    [msb, ocbWorld],
+    [msb, debit],
+  ].map((names) => fitNamesTitle(names, MAX_TITLE_LENGTH, 'vi'));
+  assert.equal(new Set(pairs).size, pairs.length, pairs.join('\n'));
+  const sameIssuer = pairs[0] ?? '';
+  assert.ok(!/^(.+) vs \1$/.test(sameIssuer), sameIssuer);
+  assert.match(sameIssuer, /ghi nợ/);
 
   // Names that already fit are never rewritten.
   assert.equal(
