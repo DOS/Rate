@@ -3567,6 +3567,165 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/products/{id}/social-link': {
+        get: {
+          operationId: 'listOwnProductSocialLinks',
+          summary:
+            'List the authenticated user own pending/processed social review link submissions for a product',
+          description:
+            'Returns up to 10 recent social review links submitted by the authenticated user for the specified master product (`rate.social_reviews`).',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Master product UUID (`rate.master_products.id`)',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'User own submitted social review links for this product.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          submissions: {
+                            type: 'array',
+                            items: {
+                              type: 'object',
+                              properties: {
+                                id: { type: 'string', format: 'uuid' },
+                                source_platform: { type: 'string' },
+                                canonical_url: { type: 'string', format: 'uri' },
+                                status: { type: 'string' },
+                                created_at: { type: 'string', format: 'date-time' },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid product UUID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Origin not allowed or missing extension header.'),
+          },
+        },
+        post: {
+          operationId: 'submitProductSocialLink',
+          summary:
+            'Submit or retract a public social/YouTube/forum review link for AI scoring (`rate.social_reviews`)',
+          description:
+            'Queues a public HTTPS social/forum/YouTube review URL as `pending` for AI scoring (10/24h per eligible account) or retracts an existing `pending` submission to `removed`.',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Master product UUID (`rate.master_products.id`)',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: ['submit', 'retract'],
+                      default: 'submit',
+                    },
+                    url: {
+                      type: 'string',
+                      format: 'uri',
+                      description:
+                        'Public HTTPS URL from YouTube, Tinh Te, Voz, Reddit, Otofun, Facebook, TikTok, or Threads.',
+                    },
+                    submission_id: {
+                      type: 'string',
+                      format: 'uuid',
+                      description: 'Required when action is `retract`.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Pending submission retracted (`status: "removed"`).',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          status: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '201': {
+              description: 'Link queued as `pending` for AI review scoring.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          submission: {
+                            type: 'object',
+                            properties: {
+                              id: { type: 'string', format: 'uuid' },
+                              source_platform: { type: 'string' },
+                              canonical_url: { type: 'string', format: 'uri' },
+                              status: { type: 'string' },
+                              created_at: { type: 'string', format: 'date-time' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid product id, JSON body, or unsupported URL.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Account ineligible or forbidden origin.'),
+            '404': errorResponse('Pending submission not found for retraction.'),
+            '409': errorResponse('Duplicate link already submitted for this product.'),
+            '413': errorResponse('Request payload too large.'),
+            '429': rateLimitedResponse('Daily submission limit reached (10 per 24h).'),
+          },
+        },
+      },
       '/api/reviews/{id}/vote': {
         post: {
           operationId: 'voteOnReview',

@@ -581,6 +581,15 @@ async function main() {
           React.createElement('section', { id: 'jreviews-section' }),
       };
     }
+    if (req === '@/components/reviews/SocialSignalsCard') {
+      return {
+        __esModule: true,
+        default: () =>
+          React.createElement('section', {
+            'data-testid': 'social-signals-card',
+          }),
+      };
+    }
     if (req === '@/components/price-history/PriceHistorySection') {
       return {
         __esModule: true,

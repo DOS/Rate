@@ -158,6 +158,8 @@ import {
 } from '@/lib/seo';
 import { selectProductPoints } from '@/lib/product-points-display';
 import JReviewsSection from '@/components/reviews/JReviewsSection';
+import SocialSignalsCard from '@/components/reviews/SocialSignalsCard';
+import { fetchProductSocialSummary } from '@/lib/rate-api';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import ProductVariantLinks from '@/components/product/ProductVariantLinks';
 import {
@@ -2588,6 +2590,12 @@ export async function ProductDetailView({
                     isNonRetailEntity ||
                     (offers.length === 0 && heroStats.minPrice <= 0)
                   }
+                />
+                <SocialSignalsCard
+                  masterProductId={product.id}
+                  summary={await fetchProductSocialSummary(product.id).catch(
+                    () => null
+                  )}
                 />
               </div>
 

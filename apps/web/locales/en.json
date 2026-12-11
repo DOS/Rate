@@ -3831,5 +3831,26 @@
     "baitReportDismissedError": "This report was resolved by moderation and cannot be modified.",
     "baitReportRateLimitError": "You have reached the limit of 10 reports per 24 hours. Please try again later.",
     "baitReportGenericError": "Could not submit your report right now. Please try again."
+  },
+  "socialSignals": {
+    "sectionTitle": "Community and social reviews",
+    "sourceCount": "{count} analyzed sources",
+    "emptyState": "No community sources yet",
+    "weightedDisclaimer": "AI scores public reviews and comments and blends them into the Rate score with a per-source cap to prevent manipulation.",
+    "viewSource": "View source",
+    "submitTrigger": "+ Submit review or warning link",
+    "submitLabel": "Paste a public link (YouTube, forum, or social post)",
+    "submitPlaceholder": "https://www.youtube.com/watch?v=...",
+    "submitAction": "Submit link",
+    "submitting": "Submitting...",
+    "cancel": "Close",
+    "submitHint": "AI checks product relevance and filters spam before scoring. Limit 10 links per 24 hours.",
+    "submitAuthRequired": "Please sign in with DOS ID to submit a review link.",
+    "submitDuplicate": "This link has already been submitted for this product.",
+    "submitRateLimited": "You reached the daily limit of 10 link submissions per 24 hours.",
+    "submitInvalidUrl": "Please enter a valid public HTTPS link from YouTube, supported forums, or social networks.",
+    "submitSuccess": "Link queued for AI review scoring.",
+    "submitNetworkError": "Could not reach the server. Please try again later.",
+    "signInCta": "Sign in"
   }
 }
