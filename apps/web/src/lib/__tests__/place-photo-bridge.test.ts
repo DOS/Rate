@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   GOOGLE_BRIDGE_MAX_OWN_PHOTOS,
   countOwnPlacePhotos,
+  countStoredPlacePhotos,
   hasOfficialLogoImage,
   planGoogleBridge,
   sanitizeGooglePlaceId,
@@ -137,5 +138,42 @@ describe('place photo bridge rules (DOS/Rate#3575)', () => {
         0
       );
     }
+  });
+
+  it('wants the cover while the hero has no stored picture, even with uploads below', () => {
+    assert.deepEqual(
+      planGoogleBridge({
+        googlePlaceId: PID,
+        ownPhotoCount: 2,
+        heroPhotoCount: 0,
+      }),
+      { cover: true, gallery: true }
+    );
+    assert.deepEqual(
+      planGoogleBridge({
+        googlePlaceId: PID,
+        ownPhotoCount: 2,
+        heroPhotoCount: 1,
+      }),
+      { cover: false, gallery: true }
+    );
+    assert.deepEqual(
+      planGoogleBridge({
+        googlePlaceId: PID,
+        ownPhotoCount: 3,
+        heroPhotoCount: 0,
+      }),
+      { cover: false, gallery: false },
+      'three own photos switch Google off whatever the hero shows'
+    );
+    assert.equal(
+      countStoredPlacePhotos({
+        images: ['https://cdn/logo.png', 'https://a/1.jpg'],
+        metadata: {
+          image_source: { kind: 'official_logo', url: 'https://cdn/logo.png' },
+        },
+      }),
+      1
+    );
   });
 });

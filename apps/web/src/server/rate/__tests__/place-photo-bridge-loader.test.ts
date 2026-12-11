@@ -128,20 +128,27 @@ describe('place photo bridge loader (DOS/Rate#3575)', () => {
     );
   });
 
-  it('counts approved uploads as own photos: three switch Google off, one keeps only the gallery', async () => {
+  it('counts approved uploads as own photos: three switch Google off, fewer keep the cover and the gallery', async () => {
     const { d, calls } = deps();
     assert.equal(
       await loadPlacePhotoBridge({ ...place([]), approvedPhotoCount: 3 }, d),
       null
     );
     assert.deepEqual(calls, { id: 0, photos: 0 });
+    // Uploads show lower on the page, not in the hero: the empty hero still gets its Google cover.
     const one = await loadPlacePhotoBridge(
       { ...place([]), approvedPhotoCount: 1 },
       d
     );
-    assert.equal(one?.cover, null);
-    assert.deepEqual(one?.plan, { cover: false, gallery: true });
-    assert.equal(calls.photos, 0, 'no cover call for a place with an upload');
+    assert.ok(one?.cover);
+    assert.deepEqual(one?.plan, { cover: true, gallery: true });
+    assert.equal(calls.photos, 1);
+    // A stored picture plus two uploads is three own photos: Google is off.
+    assert.equal(
+      await loadPlacePhotoBridge({ ...place(['a']), approvedPhotoCount: 2 }, d),
+      null
+    );
+    assert.equal(calls.photos, 1, 'no further Google call');
   });
 
   it('asks for the cover budget when there is no own photo and the gallery budget otherwise', async () => {

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createServer } from 'node:http';
 import {
+  GALLERY_CALLS_PER_OPEN,
+  GALLERY_PHOTO_COUNT,
   GOOGLE_PLACES_DAILY_CAP_ENV,
   GOOGLE_PLACES_KEY_ENV,
   createGooglePlacesPhotoClient,
@@ -309,6 +311,30 @@ describe('google places photo client (DOS/Rate#3575)', () => {
       await client.fetchPlacePhotos('ChIJthirdPlaceId00000', { count: 1 })
     );
     assert.equal(client.state().galleryToday, 5);
+  });
+
+  it('prices a gallery open as the details call plus one call per gallery photo', () => {
+    assert.equal(GALLERY_CALLS_PER_OPEN, 1 + GALLERY_PHOTO_COUNT);
+  });
+
+  it('keeps the gallery off for a cap too small to pay for one open within its share', async () => {
+    const { fetchImpl, seen } = fakePlaces();
+    for (const cap of ['4', '19']) {
+      const client = createGooglePlacesPhotoClient({
+        fetchImpl,
+        env: { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: cap },
+      });
+      assert.equal(client.available('gallery'), false, `cap ${cap}`);
+      assert.equal(
+        await client.fetchPlacePhotos(PID, {
+          skip: 1,
+          count: 4,
+          budget: 'gallery',
+        }),
+        null
+      );
+    }
+    assert.equal(seen.length, 0);
   });
 
   it('gives the photo calls only what is left of one shared deadline', async () => {

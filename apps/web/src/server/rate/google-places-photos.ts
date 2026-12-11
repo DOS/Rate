@@ -29,7 +29,8 @@ const PHOTO_NAME_RE =
   /^places\/[A-Za-z0-9_-]{10,300}\/photos\/[A-Za-z0-9_-]{10,1000}$/;
 const MAX_PHOTOS = 5;
 /** Google calls one gallery open costs: the details call plus a photo call per gallery photo. */
-export const GALLERY_CALLS_PER_OPEN = 5;
+export const GALLERY_PHOTO_COUNT = 4;
+export const GALLERY_CALLS_PER_OPEN = 1 + GALLERY_PHOTO_COUNT;
 /**
  * Gallery opens may spend at most this share of the daily cap. A click is cheap for anyone to repeat
  * from many addresses; the cover (one pair of calls per place and revalidation) must not starve.

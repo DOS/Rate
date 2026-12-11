@@ -21,17 +21,17 @@ import {
   rateLimitExceededResponse,
 } from './api-handler';
 import {
+  GALLERY_PHOTO_COUNT,
   googlePlacesPhotos,
   type GooglePlacePhotoSet,
 } from './google-places-photos';
+
+export { GALLERY_PHOTO_COUNT };
 import { getPlaceGooglePlaceId } from './place-google-id';
 
 const log = createLogger('place-google-photos-api');
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Photos the gallery adds to the cover. */
-export const GALLERY_PHOTO_COUNT = 4;
 
 const NO_STORE_HEADERS: Record<string, string> = {
   'Cache-Control': 'private, no-store, max-age=0',

@@ -7,6 +7,7 @@
 import './server-only';
 import {
   countOwnPlacePhotos,
+  countStoredPlacePhotos,
   GOOGLE_BRIDGE_MAX_OWN_PHOTOS,
   googleMapsPlaceUrl,
   planGoogleBridge,
@@ -62,6 +63,10 @@ export async function loadPlacePhotoBridge(
   deps: PlacePhotoBridgeDeps = defaultDeps
 ): Promise<PlacePhotoBridge | null> {
   try {
+    const storedPhotoCount = countStoredPlacePhotos({
+      images: place.images,
+      metadata: place.metadata,
+    });
     const ownPhotoCount = countOwnPlacePhotos({
       images: place.images,
       metadata: place.metadata,
@@ -72,12 +77,17 @@ export async function loadPlacePhotoBridge(
     // offers the gallery.
     if (
       ownPhotoCount >= GOOGLE_BRIDGE_MAX_OWN_PHOTOS ||
-      !deps.bridgeAvailable(ownPhotoCount === 0 ? 'cover' : 'gallery')
+      !deps.bridgeAvailable(storedPhotoCount === 0 ? 'cover' : 'gallery')
     ) {
       return null;
     }
     const googlePlaceId = await deps.readGooglePlaceId(place.masterId);
-    const planned = planGoogleBridge({ googlePlaceId, ownPhotoCount });
+    // The cover is for an empty hero; uploads count toward the switch-off and the gallery only.
+    const planned = planGoogleBridge({
+      googlePlaceId,
+      ownPhotoCount,
+      heroPhotoCount: storedPhotoCount,
+    });
     if (!googlePlaceId || (!planned.cover && !planned.gallery)) return null;
     // The gallery button only while a whole gallery open still fits its share of the cap.
     const plan: GoogleBridgePlan = {
@@ -85,7 +95,7 @@ export async function loadPlacePhotoBridge(
       gallery: planned.gallery && deps.bridgeAvailable('gallery'),
     };
     const fallbackMaps = googleMapsPlaceUrl(googlePlaceId);
-    // One or two own photos: the own photo is the cover, only the gallery is offered.
+    // The hero already has a stored picture: it is the cover, only the gallery is offered.
     if (!plan.cover) {
       return plan.gallery ? { plan, cover: null, mapsUri: fallbackMaps } : null;
     }

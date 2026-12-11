@@ -59,16 +59,26 @@ export function countOwnPlacePhotos(input: {
     Number.isFinite(input.approvedPhotoCount)
       ? Math.max(0, Math.floor(input.approvedPhotoCount))
       : 0;
+  return countStoredPlacePhotos(input) + approved;
+}
+
+/**
+ * The stored pictures that fill the page's hero: images minus a logo standing in for a photo.
+ * Uploads are not here: they show lower on the page, so the hero still wants a Google cover.
+ */
+export function countStoredPlacePhotos(input: {
+  readonly images: readonly unknown[] | null | undefined;
+  readonly metadata?: unknown;
+}): number {
   const isLogoStandIn = hasOfficialLogoImage(input.metadata);
   const logoUrl = officialLogoUrl(input.metadata);
   const images = Array.isArray(input.images) ? input.images : [];
-  const stored = images.filter(
+  return images.filter(
     (url): url is string =>
       typeof url === 'string' &&
       url.trim() !== '' &&
       !(isLogoStandIn && (logoUrl === null || url.trim() === logoUrl))
   ).length;
-  return stored + approved;
 }
 
 export interface GoogleBridgePlan {
@@ -80,7 +90,13 @@ export interface GoogleBridgePlan {
 
 export function planGoogleBridge(input: {
   readonly googlePlaceId: string | null | undefined;
+  /** All own photos: stored pictures plus approved uploads. Three switch Google off. */
   readonly ownPhotoCount: number;
+  /**
+   * Stored pictures only, the ones the hero shows (default: `ownPhotoCount`). The cover is wanted
+   * while the hero has none, even if uploads further down the page exist.
+   */
+  readonly heroPhotoCount?: number;
 }): GoogleBridgePlan {
   const placeId = sanitizeGooglePlaceId(input.googlePlaceId);
   const own = Number.isFinite(input.ownPhotoCount)
@@ -89,7 +105,11 @@ export function planGoogleBridge(input: {
   if (!placeId || own >= GOOGLE_BRIDGE_MAX_OWN_PHOTOS) {
     return { cover: false, gallery: false };
   }
-  return { cover: own === 0, gallery: true };
+  const hero =
+    input.heroPhotoCount !== undefined && Number.isFinite(input.heroPhotoCount)
+      ? Math.max(0, Math.floor(input.heroPhotoCount))
+      : own;
+  return { cover: hero === 0, gallery: true };
 }
 
 /** Google's own link to a place by id: the Maps link Google requires when it sent none. */
