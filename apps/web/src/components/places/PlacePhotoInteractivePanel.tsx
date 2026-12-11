@@ -286,7 +286,7 @@ export default function PlacePhotoGallerySection({
     try {
       const res = await fetch(
         `/api/v1/rate/places/${encodeURIComponent(placeId)}/photos`,
-        { credentials: 'include' }
+        { credentials: 'include', redirect: 'error' }
       );
       if (!res.ok) return;
       const json = (await res.json()) as {
@@ -361,6 +361,7 @@ export default function PlacePhotoGallerySection({
           {
             method: 'POST',
             credentials: 'include',
+            redirect: 'error',
             body: formData,
           }
         );
@@ -410,6 +411,7 @@ export default function PlacePhotoGallerySection({
         {
           method: 'DELETE',
           credentials: 'include',
+          redirect: 'error',
         }
       );
       if (res.status === 401) {
@@ -445,6 +447,7 @@ export default function PlacePhotoGallerySection({
         {
           method: 'POST',
           credentials: 'include',
+          redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             reason: reportReason,
