@@ -105,3 +105,23 @@ test('a MacBook with a spaced pair keys apart from the base like the slash form'
   );
   assert.notEqual(keyOf('MacBook Air M5 15 inch 24GB 1TB'), keyOf('MacBook Air M5 15 inch 1TB'));
 });
+
+test('a spaced RAM and storage pair keys its storage like the slash form (DOS/Rate#3627)', () => {
+  const pairs: Array<[string, string]> = [
+    ['MacBook Pro 14 M4 Pro 48GB 512GB', 'MacBook Pro 14 M4 Pro 48GB/512GB'],
+    ['MacBook Pro 14 M5 Pro 48GB 1TB', 'MacBook Pro 14 M5 Pro 48GB/1TB'],
+    ['MacBook Air M5 15 inch 24GB 1TB', 'MacBook Air M5 15 inch 24GB/1TB'],
+    ['MacBook Pro 16 M3 Max 64GB 1TB', 'MacBook Pro 16 M3 Max 64GB/1TB'],
+    ['MacBook Pro 14 M6 32GB 1TB | Chính hãng', 'MacBook Pro 14 M6 32GB/1TB'],
+  ];
+  for (const [spaced, slash] of pairs) {
+    assert.equal(keyOf(spaced), keyOf(slash), spaced);
+    assert.doesNotMatch(keyOf(spaced) ?? '', /:unknown$/, spaced);
+  }
+  assert.match(keyOf('MacBook Pro 14 M4 Pro 48GB 512GB') ?? '', /:512gb$/);
+  // storage first, or a lone size, is unchanged
+  assert.match(keyOf('MacBook Air M3 13 inch 512GB') ?? '', /:512gb$/);
+  assert.match(keyOf('MacBook Air M3 13 inch 16GB 512GB') ?? '', /:512gb$/);
+  // another laptop keeps its rule
+  assert.match(keyOf('Laptop Dell Precision 5680 48GB 512GB') ?? '', /:(unknown|512gb)$/);
+});

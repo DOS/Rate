@@ -27,6 +27,7 @@ import {
   macbookProLine,
   namesTitaniumCaseBesideGps,
   namesTitaniumCase,
+  LAPTOP_RAM_SIZES,
   macbookBaseRams,
   namesLaptopSkuCode,
   readLaptopRam,
@@ -10200,7 +10201,14 @@ export class ProductNormalizer {
           (categorySlug === 'laptops' &&
             first.value <= 128 &&
             second.value >= 1024 &&
-            first.value < second.value))
+            first.value < second.value) ||
+          // A MacBook sells no storage that small below a RAM size: "48GB 512GB" is 48GB RAM
+          // and 512GB storage, as "48GB/512GB" is (DOS/Rate#3627).
+          (categorySlug === 'laptops' &&
+            /macbook/i.test(model) &&
+            LAPTOP_RAM_SIZES.includes(first.value) &&
+            first.value < second.value &&
+            second.value >= 256))
       ) {
         first.claimed = true;
       } else if (first.value >= 64 && second.value <= 32 && /^\s*\/\s*$/.test(between)) {
