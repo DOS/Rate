@@ -495,9 +495,11 @@ export function slugOf(text) {
 
 // A token that names a model: letters and digits together, such as "t21bu140uwv".
 // A size or rating ("9000btu1hp", "46mm", "13kg") describes the product, it is no model code.
+// A single-letter unit ("220v", "5w", "2l") must end the token: with a tail it would also match
+// real codes that start with digits ("55v75", "43v6b") and hide them from the model-code guard.
 const UNIT_TOKEN_RE =
-  /^\d+(?:btu|hp|kg|lit|l|w|v|gb|tb|ml|mm|cm|inch|mah|hz)\w*$/;
-const isCodeToken = (t) =>
+  /^\d+(?:(?:btu|hp|kg|lit|gb|tb|ml|mm|cm|inch|mah|hz)\w*|[lwv])$/;
+export const isCodeToken = (t) =>
   t.length >= 3 && /[a-z]/.test(t) && /\d/.test(t) && !UNIT_TOKEN_RE.test(t);
 
 // A brand the normalizer has read wrongly from a word of the title ("Google" TV OS, "1.0 HP"):
