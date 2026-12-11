@@ -486,14 +486,14 @@ describe('google places photo client (DOS/Rate#3575)', () => {
       timeoutMs: 10_000,
     });
     assert.equal(night.state().spentToday, 2, 'the new day holds its own 2');
-    gates[0](new Response('{}', { status: 404 }));
+    gates[0]?.(new Response('{}', { status: 404 }));
     assert.equal(await yesterdays, null);
     assert.equal(
       night.state().spentToday,
       2,
       "yesterday's refund of 3 does not touch the new day's calls"
     );
-    gates[1](new Response('{}', { status: 404 }));
+    gates[1]?.(new Response('{}', { status: 404 }));
     assert.equal(await todays, null);
     assert.equal(night.state().spentToday, 1, "today's own refund still works");
   });
