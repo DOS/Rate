@@ -21,11 +21,13 @@ import {
   resolveUploaderDisplayName,
   toPlacePhotoApiItem,
   tryAuthenticateOptionalPlacePhotoUser,
+  verifyReviewForPlaceAndAuthor,
   type PlacePhotoApiItem,
   type PlacePhotoSource,
 } from '@/server/rate/place-photos';
 
 const log = createLogger('api.places.photos');
+const MAX_MULTIPART_CONTENT_LENGTH = PLACE_PHOTO_MAX_BYTES + 65_536;
 
 export async function OPTIONS(request: NextRequest) {
   const { headers, origin, originAllowed } = buildPlacePhotosResponseHeaders(
@@ -249,6 +251,24 @@ export async function POST(
     );
   }
 
+  const rawContentLength = request.headers.get('content-length');
+  if (rawContentLength !== null && rawContentLength.trim() !== '') {
+    const parsedLength = Number.parseInt(rawContentLength.trim(), 10);
+    if (
+      Number.isFinite(parsedLength) &&
+      parsedLength > MAX_MULTIPART_CONTENT_LENGTH
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Photo upload exceeds the 5 MB maximum file size.',
+          code: 'FILE_TOO_LARGE',
+        },
+        { status: 413, headers }
+      );
+    }
+  }
+
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -368,8 +388,21 @@ export async function POST(
     }
   }
 
-  // Enforce max REVIEW_IMAGES_MAX (6) photos per (place_id, review_id)
+  // Validate review ownership and place match, then enforce max REVIEW_IMAGES_MAX (6) photos per (place_id, review_id)
   if (reviewId) {
+    const reviewCheck = await verifyReviewForPlaceAndAuthor(
+      adminClient,
+      placeId,
+      reviewId,
+      auth.userId
+    );
+    if (!reviewCheck.ok) {
+      return NextResponse.json(
+        { ok: false, error: reviewCheck.error, code: reviewCheck.code },
+        { status: reviewCheck.status, headers }
+      );
+    }
+
     const { count, error: countError } = await adminClient
       .schema('rate')
       .from('place_photos')

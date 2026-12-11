@@ -423,18 +423,44 @@ export async function tryAuthenticateOptionalPlacePhotoUser(
   return result.ok ? result : null;
 }
 
+export async function resolvePlaceItemId(
+  client: PlacePhotosAdminClient,
+  placeId: string
+): Promise<string> {
+  try {
+    const { data, error } = await client
+      .schema('rate')
+      .from('master_products')
+      .select('item_id')
+      .eq('id', placeId)
+      .maybeSingle();
+    if (
+      !error &&
+      data &&
+      typeof data.item_id === 'string' &&
+      isValidUuid(data.item_id)
+    ) {
+      return data.item_id.trim();
+    }
+  } catch {
+    // Fall back to placeId if lookup fails.
+  }
+  return placeId;
+}
+
 export async function isVerifiedPlaceOwner(
   client: PlacePhotosAdminClient,
   placeId: string,
   userId: string
 ): Promise<boolean> {
   try {
+    const resolvedItemId = await resolvePlaceItemId(client, placeId);
     const { data, error } = await client
       .schema('rate')
       .from('business_claims')
       .select('id')
-      .eq('item_id', placeId)
-      .eq('user_id', userId)
+      .eq('item_id', resolvedItemId)
+      .eq('claimant_user_id', userId)
       .eq('status', 'verified')
       .limit(1);
     if (error || !Array.isArray(data) || data.length === 0) {
@@ -443,6 +469,125 @@ export async function isVerifiedPlaceOwner(
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function verifyReviewForPlaceAndAuthor(
+  client: PlacePhotosAdminClient,
+  placeId: string,
+  reviewId: string,
+  userId: string
+): Promise<
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly status: 403 | 404 | 503;
+      readonly code: string;
+      readonly error: string;
+    }
+> {
+  try {
+    const { data: review, error: reviewError } = await client
+      .schema('rate')
+      .from('reviews')
+      .select('id, item_id, product_id')
+      .eq('id', reviewId)
+      .maybeSingle();
+
+    if (reviewError) {
+      if (isSchemaUnavailableError(reviewError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Reviews schema is not available yet',
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        code: 'REVIEW_NOT_FOUND',
+        error: 'Review not found.',
+      };
+    }
+
+    if (!review) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'REVIEW_NOT_FOUND',
+        error: 'Review not found.',
+      };
+    }
+
+    const resolvedItemId = await resolvePlaceItemId(client, placeId);
+    let belongsToPlace =
+      (typeof review.item_id === 'string' &&
+        review.item_id === resolvedItemId) ||
+      (typeof review.product_id === 'string' && review.product_id === placeId);
+
+    if (!belongsToPlace && typeof review.product_id === 'string') {
+      const { data: productRow, error: productError } = await client
+        .schema('rate')
+        .from('products')
+        .select('master_product_id')
+        .eq('id', review.product_id)
+        .maybeSingle();
+      if (!productError && productRow?.master_product_id === placeId) {
+        belongsToPlace = true;
+      }
+    }
+
+    if (!belongsToPlace) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'REVIEW_PLACE_MISMATCH',
+        error: 'Review does not belong to this place.',
+      };
+    }
+
+    const { data: authorRow, error: authorError } = await client
+      .schema('rate')
+      .from('review_authors')
+      .select('author_user_id')
+      .eq('review_id', reviewId)
+      .maybeSingle();
+
+    if (authorError && isSchemaUnavailableError(authorError)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Review authors schema is not available yet',
+      };
+    }
+
+    if (!authorRow || authorRow.author_user_id !== userId) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'REVIEW_AUTHOR_FORBIDDEN',
+        error: 'You can only attach photos to your own review.',
+      };
+    }
+
+    return { ok: true };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Reviews schema is not available yet',
+      };
+    }
+    return {
+      ok: false,
+      status: 403,
+      code: 'REVIEW_AUTHOR_FORBIDDEN',
+      error: 'Could not verify review ownership.',
+    };
   }
 }
 

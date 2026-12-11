@@ -34,7 +34,10 @@ import {
 } from '../admin/place-photos/route';
 
 const PLACE_ID = '11111111-1111-4111-8111-111111111111';
+const PLACE_ITEM_ID = '99999999-9999-4999-8999-999999999999';
+const OTHER_PLACE_ITEM_ID = '88888888-8888-4888-8888-888888888888';
 const REVIEW_ID = '22222222-2222-4222-8222-222222222222';
+const OTHER_PLACE_REVIEW_ID = '33333333-3333-4333-8333-333333333333';
 const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const USER_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const OWNER_USER = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -73,7 +76,19 @@ interface ReportRow {
 
 interface FakeState {
   places: Set<string>;
-  verifiedClaims: Array<{ item_id: string; user_id: string; status: string }>;
+  masterProducts: Array<{ id: string; item_id: string | null }>;
+  verifiedClaims: Array<{
+    item_id: string;
+    claimant_user_id: string;
+    status: string;
+  }>;
+  reviews: Array<{
+    id: string;
+    item_id: string | null;
+    product_id: string | null;
+  }>;
+  reviewAuthors: Array<{ review_id: string; author_user_id: string }>;
+  products: Array<{ id: string; master_product_id: string }>;
   photos: PhotoRow[];
   reports: ReportRow[];
   storageObjects: Map<string, Buffer>;
@@ -99,11 +114,23 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
       if (table === 'place_details') {
         return Array.from(state.places).map((id) => ({ master_id: id }));
       }
+      if (table === 'master_products') {
+        return state.masterProducts as unknown as Record<string, unknown>[];
+      }
       if (table === 'business_claims') {
         return state.verifiedClaims.map((c, idx) => ({
           id: `claim-${idx}`,
           ...c,
         }));
+      }
+      if (table === 'reviews') {
+        return state.reviews as unknown as Record<string, unknown>[];
+      }
+      if (table === 'review_authors') {
+        return state.reviewAuthors as unknown as Record<string, unknown>[];
+      }
+      if (table === 'products') {
+        return state.products as unknown as Record<string, unknown>[];
       }
       if (table === 'place_photos') {
         return state.photos as unknown as Record<string, unknown>[];
@@ -423,9 +450,27 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
     resetPlacePhotoRateLimitersForTests();
     state = {
       places: new Set([PLACE_ID]),
+      masterProducts: [{ id: PLACE_ID, item_id: PLACE_ITEM_ID }],
       verifiedClaims: [
-        { item_id: PLACE_ID, user_id: OWNER_USER, status: 'verified' },
+        {
+          item_id: PLACE_ITEM_ID,
+          claimant_user_id: OWNER_USER,
+          status: 'verified',
+        },
       ],
+      reviews: [
+        { id: REVIEW_ID, item_id: PLACE_ITEM_ID, product_id: null },
+        {
+          id: OTHER_PLACE_REVIEW_ID,
+          item_id: OTHER_PLACE_ITEM_ID,
+          product_id: null,
+        },
+      ],
+      reviewAuthors: [
+        { review_id: REVIEW_ID, author_user_id: USER_A },
+        { review_id: OTHER_PLACE_REVIEW_ID, author_user_id: USER_A },
+      ],
+      products: [],
       photos: [],
       reports: [],
       storageObjects: new Map(),
@@ -1019,5 +1064,77 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
       assert.equal(res.status, 204);
       assertPrivateNoStore(res, label);
     }
+  });
+
+  it('rejects attaching photos to another user review, wrong-place review, or oversized Content-Length', async () => {
+    const jpeg = await createSampleJpegBuffer();
+
+    // 1. User B trying to attach a photo to User A's review -> 403
+    const otherUserReviewForm = new FormData();
+    otherUserReviewForm.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'cafe.jpg', { type: 'image/jpeg' })
+    );
+    otherUserReviewForm.set('rights_granted', 'true');
+    otherUserReviewForm.set('source', 'review');
+    otherUserReviewForm.set('review_id', REVIEW_ID);
+    const forbiddenReviewRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-user-b' },
+          body: otherUserReviewForm,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(forbiddenReviewRes.status, 403);
+    const forbiddenJson = (await forbiddenReviewRes.json()) as { code: string };
+    assert.equal(forbiddenJson.code, 'REVIEW_AUTHOR_FORBIDDEN');
+
+    // 2. User A trying to attach a photo to their review from a different place -> 404
+    const wrongPlaceForm = new FormData();
+    wrongPlaceForm.set(
+      'file',
+      new File([new Uint8Array(jpeg)], 'cafe.jpg', { type: 'image/jpeg' })
+    );
+    wrongPlaceForm.set('rights_granted', 'true');
+    wrongPlaceForm.set('source', 'review');
+    wrongPlaceForm.set('review_id', OTHER_PLACE_REVIEW_ID);
+    const wrongPlaceRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token-user-a' },
+          body: wrongPlaceForm,
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(wrongPlaceRes.status, 404);
+    const wrongPlaceJson = (await wrongPlaceRes.json()) as { code: string };
+    assert.equal(wrongPlaceJson.code, 'REVIEW_PLACE_MISMATCH');
+
+    // 3. Oversized Content-Length header -> 413 before parsing formData
+    const oversizedHeaderRes = await postPhoto(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Length': String(5_242_880 + 65_537),
+          },
+          body: 'invalid-not-even-parsed',
+        }
+      ),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(oversizedHeaderRes.status, 413);
+    assertPrivateNoStore(oversizedHeaderRes, 'POST oversized Content-Length');
+    const oversizedJson = (await oversizedHeaderRes.json()) as { code: string };
+    assert.equal(oversizedJson.code, 'FILE_TOO_LARGE');
   });
 });
