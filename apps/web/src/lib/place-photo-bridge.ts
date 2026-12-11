@@ -112,6 +112,28 @@ export function planGoogleBridge(input: {
   return { cover: hero === 0, gallery: true };
 }
 
+/**
+ * The one rule behind the page's cover and gallery button and the gallery route: own photos are the
+ * stored pictures plus approved uploads, three switch Google off, and the cover looks at stored
+ * pictures only. Both callers pass counts, so they cannot drift apart.
+ */
+export function planGoogleBridgeForCounts(input: {
+  readonly googlePlaceId: string | null | undefined;
+  readonly storedPhotoCount: number;
+  readonly approvedPhotoCount?: number | null;
+}): GoogleBridgePlan {
+  const approved =
+    typeof input.approvedPhotoCount === 'number' &&
+    Number.isFinite(input.approvedPhotoCount)
+      ? Math.max(0, Math.floor(input.approvedPhotoCount))
+      : 0;
+  return planGoogleBridge({
+    googlePlaceId: input.googlePlaceId,
+    ownPhotoCount: input.storedPhotoCount + approved,
+    heroPhotoCount: input.storedPhotoCount,
+  });
+}
+
 /** Google's own link to a place by id: the Maps link Google requires when it sent none. */
 export function googleMapsPlaceUrl(googlePlaceId: string): string {
   return `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(googlePlaceId)}`;

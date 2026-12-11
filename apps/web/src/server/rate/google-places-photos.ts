@@ -253,12 +253,28 @@ export function createGooglePlacesPhotoClient(
     return budget !== 'gallery' || galleryToday + calls <= galleryCap(cap);
   }
 
-  /** Counts `calls` Google calls against today's cap; false when they do not fit. */
-  function reserve(calls: number, cap: number, budget: GoogleBudget): boolean {
-    if (!fits(calls, cap, budget)) return false;
+  /** Counts `calls` Google calls against today's cap; null when they do not fit, else the day counted. */
+  function reserve(
+    calls: number,
+    cap: number,
+    budget: GoogleBudget
+  ): string | null {
+    if (!fits(calls, cap, budget)) return null;
     spentToday += calls;
     if (budget === 'gallery') galleryToday += calls;
-    return true;
+    return spendDay;
+  }
+
+  /**
+   * Gives back reserved calls that never went out (fewer photos than asked for, a deadline or the
+   * breaker cutting the photo calls). A reservation of a day that has since rolled is not refunded:
+   * its counters are already gone.
+   */
+  function refund(day: string, calls: number, budget: GoogleBudget): void {
+    rollDay();
+    if (calls <= 0 || day !== spendDay) return;
+    spentToday = Math.max(0, spentToday - calls);
+    if (budget === 'gallery') galleryToday = Math.max(0, galleryToday - calls);
   }
 
   async function call(
@@ -321,8 +337,9 @@ export function createGooglePlacesPhotoClient(
     if (!key || cap <= 0) return null;
     if (now() < breakerOpenUntil) return null;
     // The details call plus one photo call per photo: reserved together, so a set is never cut short
-    // by the cap half way.
-    if (!reserve(1 + count, cap, budget)) return null;
+    // by the cap half way. Calls that turn out not to be needed are refunded below.
+    const reservedDay = reserve(1 + count, cap, budget);
+    if (!reservedDay) return null;
 
     // One deadline for the whole load: the photo calls get what the details call left.
     const deadlineAt = now() + timeoutMs;
@@ -334,7 +351,10 @@ export function createGooglePlacesPhotoClient(
       'photos,googleMapsUri',
       remaining()
     );
-    if (details.kind !== 'ok' || !isRecord(details.body)) return null;
+    if (details.kind !== 'ok' || !isRecord(details.body)) {
+      refund(reservedDay, count, budget);
+      return null;
+    }
     const rawPhotos = Array.isArray(details.body.photos)
       ? details.body.photos
       : [];
@@ -342,11 +362,15 @@ export function createGooglePlacesPhotoClient(
       .filter(isRecord)
       .filter((p) => typeof p.name === 'string' && PHOTO_NAME_RE.test(p.name))
       .slice(skip, skip + count);
+    refund(reservedDay, count - picked.length, budget);
     if (picked.length === 0) return null;
 
     const photos = await Promise.all(
       picked.map(async (p): Promise<GooglePlacePhoto | null> => {
-        if (now() < breakerOpenUntil || remaining() <= 0) return null;
+        if (now() < breakerOpenUntil || remaining() <= 0) {
+          refund(reservedDay, 1, budget);
+          return null;
+        }
         const media = await call(
           `${PLACES_BASE}/${String(p.name)}/media?maxHeightPx=900&maxWidthPx=1200&skipHttpRedirect=true`,
           key,

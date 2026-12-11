@@ -379,6 +379,125 @@ describe('google places photo client (DOS/Rate#3575)', () => {
     );
   });
 
+  it('refunds the reserved calls that never went out, so the daily cap does not leak', async () => {
+    // Google has two photos, a gallery open reserved five calls: only three went out.
+    const few = fakePlaces({ photos: 2 });
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl: few.fetchImpl,
+      env: ENV,
+    });
+    assert.ok(
+      await client.fetchPlacePhotos(PID, {
+        skip: 0,
+        count: 4,
+        budget: 'gallery',
+      })
+    );
+    assert.equal(few.seen.length, 3);
+    assert.deepEqual(
+      [client.state().spentToday, client.state().galleryToday],
+      [3, 3]
+    );
+    // A place with nothing past the cover: the details call only.
+    const none = fakePlaces({ photos: 1 });
+    const second = createGooglePlacesPhotoClient({
+      fetchImpl: none.fetchImpl,
+      env: ENV,
+    });
+    assert.equal(
+      await second.fetchPlacePhotos(PID, {
+        skip: 1,
+        count: 4,
+        budget: 'gallery',
+      }),
+      null
+    );
+    assert.deepEqual(
+      [second.state().spentToday, second.state().galleryToday],
+      [1, 1]
+    );
+    // An unknown place (404) and a refused key: the details call was spent, the photo calls were not.
+    for (const status of [404, 403]) {
+      const down = fakePlaces({ status });
+      const third = createGooglePlacesPhotoClient({
+        fetchImpl: down.fetchImpl,
+        env: ENV,
+      });
+      assert.equal(
+        await third.fetchPlacePhotos(PID, {
+          skip: 1,
+          count: 4,
+          budget: 'gallery',
+        }),
+        null
+      );
+      assert.equal(down.seen.length, 1);
+      assert.deepEqual(
+        [third.state().spentToday, third.state().galleryToday],
+        [1, 1],
+        `status ${status}`
+      );
+    }
+  });
+
+  it('refunds the photo calls a passed deadline cut, and keeps a rolled day out of the new day', async () => {
+    let t = Date.parse('2026-12-11T23:59:59.000Z');
+    const seen: string[] = [];
+    const fetchImpl = (async (input: string) => {
+      seen.push(String(input));
+      t += 900;
+      return Response.json({
+        googleMapsUri: 'https://maps.google.com/?cid=123',
+        photos: [0, 1, 2].map((i) => ({ name: NAME(i) })),
+      });
+    }) as unknown as typeof fetch;
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl,
+      now: () => t,
+      env: ENV,
+    });
+    // The details call ends past the 800 ms deadline: no photo call goes out and all three are refunded.
+    assert.equal(
+      await client.fetchPlacePhotos(PID, { count: 3, timeoutMs: 800 }),
+      null
+    );
+    assert.equal(seen.length, 1);
+    assert.equal(client.state().spentToday, 1);
+    // A load that crosses midnight must not refund into the new day: a second load reserves on the
+    // new day while the first one's details call is still out, then the first one fails.
+    const gates: Array<(r: Response) => void> = [];
+    const slowFetch = (async () =>
+      new Promise<Response>((resolve) => {
+        gates.push(resolve);
+      })) as unknown as typeof fetch;
+    t = Date.parse('2026-12-11T23:59:59.000Z');
+    const night = createGooglePlacesPhotoClient({
+      fetchImpl: slowFetch,
+      now: () => t,
+      env: ENV,
+    });
+    const yesterdays = night.fetchPlacePhotos('ChIJsecondPlaceId0000', {
+      count: 3,
+      timeoutMs: 10_000,
+    });
+    t = Date.parse('2026-12-12T00:00:01.000Z');
+    const todays = night.fetchPlacePhotos('ChIJthirdPlaceId00000', {
+      count: 1,
+      timeoutMs: 10_000,
+    });
+    assert.equal(night.state().spentToday, 2, 'the new day holds its own 2');
+    gates[0]?.(new Response('{}', { status: 404 }));
+    assert.equal(await yesterdays, null);
+    assert.equal(
+      night.state().spentToday,
+      2,
+      "yesterday's refund of 3 does not touch the new day's calls"
+    );
+    gates[1]?.(new Response('{}', { status: 404 }));
+    assert.equal(await todays, null);
+    assert.equal(night.state().spentToday, 1, "today's own refund still works");
+  });
+
   it('keeps googleapis.com storage hosts out of the photo allow-list', async () => {
     const { fetchImpl } = fakePlaces({
       photoUri: 'https://storage.googleapis.com/bucket/x.jpg',

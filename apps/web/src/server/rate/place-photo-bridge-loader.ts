@@ -10,7 +10,7 @@ import {
   countStoredPlacePhotos,
   GOOGLE_BRIDGE_MAX_OWN_PHOTOS,
   googleMapsPlaceUrl,
-  planGoogleBridge,
+  planGoogleBridgeForCounts,
   type GoogleBridgePlan,
 } from '@/lib/place-photo-bridge';
 import {
@@ -83,10 +83,10 @@ export async function loadPlacePhotoBridge(
     }
     const googlePlaceId = await deps.readGooglePlaceId(place.masterId);
     // The cover is for an empty hero; uploads count toward the switch-off and the gallery only.
-    const planned = planGoogleBridge({
+    const planned = planGoogleBridgeForCounts({
       googlePlaceId,
-      ownPhotoCount,
-      heroPhotoCount: storedPhotoCount,
+      storedPhotoCount,
+      approvedPhotoCount: place.approvedPhotoCount,
     });
     if (!googlePlaceId || (!planned.cover && !planned.gallery)) return null;
     // The gallery button only while a whole gallery open still fits its share of the cap.
