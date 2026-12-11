@@ -231,6 +231,65 @@ export function macbookProDeviations(
   return deviations;
 }
 
+// RAM sizes a laptop is sold with. Storage sizes (128GB and up) overlap the top of the list, so
+// a bare "512GB" is never a RAM: a name states its RAM with the word RAM or DDR, or as the first
+// number of a RAM/storage pair (DOS/Rate#3608).
+export const LAPTOP_RAM_SIZES: readonly number[] = [4, 8, 12, 16, 18, 24, 32, 36, 48, 64, 96, 128];
+const LAPTOP_RAM_WORD_RES: readonly RegExp[] = [
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*(?:lp)?(?:ddr\w*\s*)?ram(?![\p{L}\d])/giu,
+  /(?<![\p{L}\d])ram\s*(?:[:-]\s*)?(?:(?:lp)?ddr\w*\s*)?(?:\d{3,4}\s?mhz\s*)?(\d{1,3})\s?gb(?![\p{L}\d])/giu,
+  /(?<![\p{L}\d])(?:lp)?ddr\d\w*\s*(?:\d{3,5}\s?mhz\s*)?(\d{1,3})\s?gb(?![\p{L}\d])/giu,
+  // "16GB DDR5": the capacity first. GDDR (video memory) has its G before the D, so it never matches.
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*(?:lp)?ddr\d\w*(?![\p{L}\d])/giu,
+];
+const LAPTOP_RAM_PAIR_RE =
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s?[/+]\s?(\d{1,4})\s?(gb|tb)(?![\p{L}\d])/giu;
+
+/**
+ * The RAM in GB a laptop name states, or null when it states none or more than one size
+ * (DOS/Rate#3608). Only a RAM word, a DDR word or a RAM/storage pair ("16GB/512GB") counts.
+ */
+export function readLaptopRam(name: string): number | null {
+  const text = String(name ?? '')
+    .normalize('NFC')
+    .slice(0, 1000);
+  const rams = new Set<number>();
+  for (const re of LAPTOP_RAM_WORD_RES) {
+    for (const m of text.matchAll(re)) {
+      const value = Number(m[1]);
+      if (LAPTOP_RAM_SIZES.includes(value)) rams.add(value);
+    }
+  }
+  for (const m of text.matchAll(LAPTOP_RAM_PAIR_RE)) {
+    const value = Number(m[1]);
+    const storageGb = Number(m[2]) * (m[3]!.toLowerCase() === 'tb' ? 1024 : 1);
+    if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) rams.add(value);
+  }
+  return rams.size === 1 ? [...rams][0]! : null;
+}
+
+const MACBOOK_BASE_RE =
+  /(?<![\p{L}\d])macbook\s+(air|pro)\s+m(\d{1,2})(?![\p{L}\d])(?!\s?(?:pro|max|ultra))/iu;
+
+/**
+ * The RAM sizes in GB under which a base-chip MacBook (Air, Pro without a Pro or Max chip in its
+ * name, or the Neo) keeps its base key, or an empty list for any other name (DOS/Rate#3608). Shops
+ * write the RAM or leave it out, so "Air M4 16GB/256GB" and "Air M4 256GB" are one master. A Pro
+ * title of the first generations may omit its chip ("MacBook Pro M3 14 18GB" is an M3 Pro), so
+ * their Pro RAM sizes stay on the base key too.
+ */
+export function macbookBaseRams(name: string): readonly number[] {
+  const text = String(name ?? '').slice(0, 1000);
+  if (/(?<![\p{L}\d])macbook\s+neo(?![\p{L}\d])/iu.test(text)) return [8];
+  const m = MACBOOK_BASE_RE.exec(text);
+  if (!m) return [];
+  const generation = Number(m[2]);
+  // The M3 Air shipped with 8GB, then 16GB from late 2024: both stay on the base key.
+  if (m[1]!.toLowerCase() === 'air')
+    return generation <= 2 ? [8] : generation === 3 ? [8, 16] : [16];
+  return generation <= 3 ? [8, 16, 18] : [16];
+}
+
 /** True when the text names another Galaxy Watch line (Classic, FE, Pro, Ultra). */
 export function namesSamsungOtherWatchLine(text: string): boolean {
   return SAMSUNG_OTHER_LINE_RE.test(String(text ?? '').slice(0, 1000));
@@ -426,6 +485,26 @@ export function conflictingVariantAttributes(
     for (const fact of ['cpu', 'gpu', 'ram'] as const) {
       if (left[fact] !== right[fact]) conflicts.push(fact);
     }
+  } else if (categorySlug === 'laptops') {
+    // Another RAM is another SKU at 1.3 to 1.6 times the price (DOS/Rate#3608). Like a watch
+    // size, it conflicts only when both names state exactly one RAM: an unstated one may be either.
+    const left = readLaptopRam(a);
+    const right = readLaptopRam(b);
+    if (left !== null && right !== null && left !== right) conflicts.push('ram');
   }
   return conflicts;
+}
+
+/**
+ * True when a laptop model names one factory configuration by its own SKU code ("X1407AA-LY360W"):
+ * the code already fixes the RAM, so the key needs no RAM of its own (DOS/Rate#3608). A family
+ * code such as "15IAH8" is sold in several RAM sizes and is not one.
+ */
+export function namesLaptopSkuCode(model: string): boolean {
+  return String(model ?? '')
+    .split(/\s+/)
+    .some(
+      token =>
+        /^[a-z0-9]{4,}-[a-z0-9]{3,}$/i.test(token) && /\d/.test(token) && /[a-z]/i.test(token)
+    );
 }

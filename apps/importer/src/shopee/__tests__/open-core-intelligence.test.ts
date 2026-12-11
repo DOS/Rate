@@ -1253,7 +1253,7 @@ async function runSuite() {
   // yet, and a screen size after a numbered model (DOS/Rate#1448).
   for (const [title, key] of [
     ['Xiaomi Redmi 13/8GB/256GB', 'xiaomi:redmi-13:256gb'],
-    ['Asus Vivobook 14/8GB/512GB', 'asus:vivobook-14:512gb'],
+    ['Asus Vivobook 14/8GB/512GB', 'asus:vivobook-14-8gb-ram:512gb'],
     ['Lenovo LOQ 15/16GB/512GB/RTX 4050', 'lenovo:loq-15:512gb'],
     ['Samsung Galaxy Tab S9 11/8GB/128GB', 'samsung:galaxy-tab-s9:128gb'],
     ['Xiaomi Pad 6 11/8GB/256GB', 'xiaomi:pad-6:256gb'],
@@ -1263,7 +1263,7 @@ async function runSuite() {
     ['Xiaomi Redmi 13C/8GB/256GB', 'xiaomi:redmi-13c:256gb'],
     ['Xiaomi Redmi A3/4GB/64GB', 'xiaomi:redmi-a3:64gb'],
     ['Honor X9/8GB/256GB', 'honor:x9:256gb'],
-    ['Asus Vivobook 15.6/8GB/512GB', 'asus:vivobook:512gb'],
+    ['Asus Vivobook 15.6/8GB/512GB', 'asus:vivobook-8gb-ram:512gb'],
     // A RAM then a non-storage ("5G", mAh, inches) is no chain: no model number.
     ['Xiaomi Redmi 8/256GB/5G', 'xiaomi:redmi:256gb'],
     ['Oppo Reno 12/256GB/5G', 'oppo:reno:256gb'],
@@ -1283,12 +1283,12 @@ async function runSuite() {
     ['Samsung Galaxy A55 RAM/8GB/256GB', 'samsung:galaxy-a55:256gb'],
     ['Samsung Galaxy A55 Mới/8GB/256GB', 'samsung:galaxy-a55:256gb'],
     // A RAM word before a storage-first pair names a RAM.
-    ['Lenovo ThinkPad T14 RAM 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
-    ['Lenovo ThinkPad T14 RAM - 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
-    ['Lenovo ThinkPad T14 RAM-32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
+    ['Lenovo ThinkPad T14 RAM 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
+    ['Lenovo ThinkPad T14 RAM - 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
+    ['Lenovo ThinkPad T14 RAM-32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
     ['Samsung Galaxy Tab A9 64GB/4GB/128GB/8GB', 'samsung:galaxy-tab-a9:64gb'],
     // A memory type after the RAM word still names a RAM (DOS/Rate#1467).
-    ['Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
+    ['Lenovo ThinkPad T14 RAM DDR4 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
     // A shop word glued to the run is no model word; a word glued to a storage alone,
     // or to a shop word, is; "S24+" keeps its plus.
     ['Samsung Galaxy A55 ChínhHãng/8GB/256GB', 'samsung:galaxy-a55:256gb'],
@@ -1312,14 +1312,14 @@ async function runSuite() {
     ['Samsung Galaxy A55 Xanh Dương/256GB', 'samsung:galaxy-a55:256gb'],
     ['Oppo A58 Xanh Lá/128GB', 'oppo:a58:128gb'],
     // "Titan" alone is a model word.
-    ['Laptop MSI GT77 Titan/32GB/1TB', 'msi:gt77-titan:1024gb'],
-    ['Laptop MSI GT77 Titan RAM/32GB/1TB', 'msi:gt77-titan:1024gb'],
+    ['Laptop MSI GT77 Titan/32GB/1TB', 'msi:gt77-titan-32gb-ram:1024gb'],
+    ['Laptop MSI GT77 Titan RAM/32GB/1TB', 'msi:gt77-titan-32gb-ram:1024gb'],
     // Two colours glued together are no glued run: the cap still holds.
     ['Samsung Galaxy Note 20 Ultra Black/White 12GB/256GB', 'samsung:galaxy-note-20-ultra:256gb'],
     ['Xiaomi Pad 6 WiFi6/8GB/256GB', 'xiaomi:pad-6:256gb'],
     ['Lenovo ThinkPad P16 RAM 128GB/16GB RAM SSD 1TB', 'lenovo:thinkpad-p16:1024gb'],
-    ['Lenovo ThinkPad T14 RAM DDR 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14:512gb'],
-    ['Lenovo ThinkPad T14 RAM DDR4 3200MHz 32GB/16GB/512GB', 'lenovo:thinkpad-t14:512gb'],
+    ['Lenovo ThinkPad T14 RAM DDR 32GB/16GB/512GB SSD', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
+    ['Lenovo ThinkPad T14 RAM DDR4 3200MHz 32GB/16GB/512GB', 'lenovo:thinkpad-t14-32gb-ram:512gb'],
     // Two storages, largest first, form no pair: "128GB/64GB" lists two variants.
     ['Apple iPhone 11 128GB/64GB', 'apple:iphone-11:unknown'],
     ['Lenovo ThinkPad P16 RAM 128GB/32GB RAM SSD 1TB', 'lenovo:thinkpad-p16:1024gb'],
@@ -1414,9 +1414,9 @@ async function runSuite() {
   // "Titanium" and "Titan" are laptop model words, not colours; "Jade", "Gem" and "Sky"
   // start two-word colours; Garmin's GPS prefixes and its "GPS 73" (DOS/Rate#1495).
   for (const [title, key] of [
-    ['Lenovo ThinkPad X1 Titanium/16GB/512GB', 'lenovo:thinkpad-x1-titanium:512gb'],
-    ['Lenovo ThinkPad X1 Titanium 16GB/512GB', 'lenovo:thinkpad-x1-titanium:512gb'],
-    ['ThinkPad X1 Yoga Titanium Bạc/16GB/512GB', 'lenovo:thinkpad-x1-yoga-titanium:512gb'],
+    ['Lenovo ThinkPad X1 Titanium/16GB/512GB', 'lenovo:thinkpad-x1-titanium-16gb-ram:512gb'],
+    ['Lenovo ThinkPad X1 Titanium 16GB/512GB', 'lenovo:thinkpad-x1-titanium-16gb-ram:512gb'],
+    ['ThinkPad X1 Yoga Titanium Bạc/16GB/512GB', 'lenovo:thinkpad-x1-yoga-titanium-16gb-ram:512gb'],
     ['MSI GT77 Titan Đen/32GB/1TB', 'msi:gt77-titan:1024gb'],
     // A phone's "Titan" still starts its colour.
     ['Samsung Galaxy S24 Ultra Titan Đen/256GB', 'samsung:galaxy-s24-ultra:256gb'],
@@ -1438,13 +1438,13 @@ async function runSuite() {
     ['Tecno Phantom Black/12GB/256GB', 'khac:tecno-phantom:256gb'],
     ['MSI Pulse GL66 Titanium Gray/16GB/512GB', 'msi:pulse-gl66:512gb'],
     // A laptop's "Titan Gray" or "Titanium Gray" is still its colour name.
-    ['Laptop Dell Latitude 7440 Titan Gray/16GB/512GB', 'dell:latitude-7440:512gb'],
-    ['Laptop Lenovo Yoga Slim 7 Titanium Gray/16GB/512GB', 'lenovo:yoga-slim-7:512gb'],
+    ['Laptop Dell Latitude 7440 Titan Gray/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],
+    ['Laptop Lenovo Yoga Slim 7 Titanium Gray/16GB/512GB', 'lenovo:yoga-slim-7-16gb-ram:512gb'],
     ['MSI Prestige 14 Titan Gray/16GB/512GB', 'msi:prestige-14:512gb'],
     // Nor is it a model word in other laptop lines, before a Vietnamese colour or after one.
-    ['Laptop Dell Latitude 7440 Titan Xám/16GB/512GB', 'dell:latitude-7440:512gb'],
-    ['Laptop Dell Latitude 7440 Gray Titanium/16GB/512GB', 'dell:latitude-7440:512gb'],
-    ['Laptop Dell Latitude 7440 Black Titanium/16GB/512GB', 'dell:latitude-7440:512gb'],
+    ['Laptop Dell Latitude 7440 Titan Xám/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],
+    ['Laptop Dell Latitude 7440 Gray Titanium/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],
+    ['Laptop Dell Latitude 7440 Black Titanium/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],
     // "chính hãng" between the GPS prefix and the brand.
     ['Thiết bị định vị GPS chính hãng Garmin GPSMAP 65s', 'garmin:gpsmap-65s:unknown'],
     // A GPS device title that names no model stays unkeyable.
@@ -1786,7 +1786,7 @@ async function runSuite() {
     keyOf(
       'Laptop Lenovo ThinkPad X1 Carbon Gen 13 - 21NS010BVN (Ultra 7-258V/ 32GB/ 512GB/ Win 11 Pro)'
     ),
-    'lenovo:thinkpad-x1-carbon-gen-13:512gb'
+    'lenovo:thinkpad-x1-carbon-gen-13-32gb-ram:512gb'
   );
   assert.equal(
     keyOf('Lenovo ThinkPad X1 Carbon Gen 11 512GB'),

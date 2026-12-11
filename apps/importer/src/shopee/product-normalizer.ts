@@ -27,6 +27,9 @@ import {
   macbookProLine,
   namesTitaniumCaseBesideGps,
   namesTitaniumCase,
+  macbookBaseRams,
+  namesLaptopSkuCode,
+  readLaptopRam,
   readSamsungWatchVariant,
 } from './variant-attributes.js';
 
@@ -10402,13 +10405,40 @@ export class ProductNormalizer {
       }
     }
 
+    // A laptop keys apart by the RAM its title states: another RAM is another SKU at 1.3 to 1.6
+    // times the price (DOS/Rate#3608). A title that states none keeps the base key, and a MacBook
+    // Pro with a Pro or Max chip keeps its own rule (a RAM that departs from the line's base).
+    // A base-chip MacBook keys by RAM only when it departs from the line's base (Air M4 16GB is
+    // the Air M4), the way a Pro or Max chip does.
+    const statedLaptopRam =
+      categorySlug === 'laptops' && !hasExplicitServiceKey && !isMacbookProWithProChip(model)
+        ? readLaptopRam(
+            // "8GB + 512GB" is one pair; the gift cut would stop at the spaced plus.
+            ownProductPart(title.replace(/(\d{1,3}\s?gb)\s?\+\s?(\d{1,4}\s?(?:gb|tb))/giu, '$1/$2'))
+          )
+        : null;
+    const laptopRam =
+      statedLaptopRam !== null &&
+      (macbookBaseRams(model).includes(statedLaptopRam) ||
+        namesLaptopSkuCode(model) ||
+        // The RAM the seeded line ships with is its base: the key already means it.
+        statedLaptopRam === benchmark?.ram_gb ||
+        (storageGb !== null && statedLaptopRam === benchmark?.ram_by_storage_gb?.[storageGb]))
+        ? null
+        : statedLaptopRam;
+    // The RAM suffix is added after the cut, so a long model never loses it and re-merges RAMs.
+    // RAM alone is no model: a title with no model stays unkeyable.
+    if (laptopRam !== null && slugify(model))
+      model = `${model.slice(0, 100).trim()} ${laptopRam}GB RAM`;
     const keyable = hasExplicitServiceKey
       ? true
       : Boolean(slugify(brand) && slugify(model)) && !isAccessory;
     const itemKey = hasExplicitServiceKey
       ? explicitKeyParts.itemKey
       : keyable
-        ? baseKey
+        ? laptopRam !== null
+          ? `${slugify(brand)}:${slugify(model)}`
+          : baseKey
         : `${slugify(brand) || 'khac'}:${UNKEYED_MODEL_SEGMENT}`;
     const variantKey = hasExplicitServiceKey
       ? explicitKeyParts.variantKey
