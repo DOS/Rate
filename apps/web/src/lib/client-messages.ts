@@ -41,6 +41,9 @@ const PRODUCT_DETAIL_PICKS = [
   'reviews',
   'analyzerCopy',
   'priceVerdict',
+  'socialSignals.submit*',
+  'socialSignals.cancel',
+  'socialSignals.signInCta',
   // Only PriceWatchButton keys; keep /watchlist combo optimizer strings off product HTML (#1883).
   ...PRICE_WATCH_BUTTON_PICKS,
 ] as const;

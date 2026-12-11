@@ -13,6 +13,10 @@ import {
 } from './place-details';
 import { createLogger } from '@/lib/logger';
 import {
+  parseProductSocialSummaryRow,
+  type ProductSocialSummary,
+} from './social-signals';
+import {
   formatPlainPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -2159,7 +2163,30 @@ export async function fetchMerchantBaitReportSummaries(
   return result;
 }
 
-/** What rate.products says about a listing's state: availability and last crawl. */
+/**
+ * Fail-soft aggregate read for AI-scored social reviews (`rate.get_product_social_summary`).
+ * Returns `null` if the RPC is not yet deployed or has no active social reviews for this master.
+ */
+export async function fetchProductSocialSummary(
+  masterId: string
+): Promise<ProductSocialSummary | null> {
+  if (typeof masterId !== 'string') return null;
+  const trimmed = masterId.trim();
+  if (!BAIT_SUMMARY_UUID_RE.test(trimmed)) return null;
+  try {
+    const supabase = getRateClient();
+    const rpcRes = (await supabase.rpc(
+      'get_product_social_summary' as never,
+      { p_master_ids: [trimmed] } as never
+    )) as { data: unknown; error: unknown };
+    if (rpcRes.error || !safeIsArray(rpcRes.data) || rpcRes.data.length === 0) {
+      return null;
+    }
+    return parseProductSocialSummaryRow(rpcRes.data[0]);
+  } catch {
+    return null;
+  }
+}
 interface ListingState {
   availability: OfferAvailability | null;
   observedAt: string | null;
