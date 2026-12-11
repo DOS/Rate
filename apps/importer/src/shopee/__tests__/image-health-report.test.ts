@@ -8,6 +8,9 @@ import type { ImageProbe } from '../image-probe.js';
 import {
   buildPool,
   buildReport,
+  countStatuses,
+  formatStatuses,
+  MAX_STATUS_KEYS,
   DEFAULT_ARGS,
   EXIT_ERROR,
   EXIT_OK,
@@ -541,4 +544,67 @@ test('a run that read nothing is an error, not healthy', async () => {
   assert.match(verdict.reasons[0]!, /nothing was checked/);
   const { client } = fakeClient({ master_products: [], items: [], products: [] });
   assert.equal((await imageHealthReportWith(client, args(), probe)).code, EXIT_ERROR);
+});
+
+test('buildReport counts each failing reason per host in statuses (DOS/Rate#3599)', async () => {
+  const probe: ImageProbe = async u => {
+    const n = Number(u.match(/(\d+)\.jpg$/)![1]);
+    const host = new URL(u).hostname;
+    if (host === 'geo.com') return { verdict: 'unknown', reason: 'http 403' };
+    if (host === 'mixed.com') {
+      if (n < 3) return { verdict: 'unknown', reason: 'http 403' };
+      if (n < 5) return { verdict: 'unknown', reason: 'timeout' };
+      if (n < 6) return { verdict: 'dead', reason: 'http 404' };
+      return { verdict: 'ok' };
+    }
+    return { verdict: 'ok' };
+  };
+  const source: PictureSource = {
+    urls: [...many('geo.com', 6), ...many('mixed.com', 8), ...many('fine.com', 4)],
+    masters: [],
+  };
+  const report = await buildReport(source, args(), probe);
+  const by = Object.fromEntries(report.hosts.map(h => [h.host, h]));
+  assert.deepEqual(by['geo.com']!.statuses, { 'http 403': 6 });
+  assert.deepEqual(by['mixed.com']!.statuses, { 'http 403': 3, timeout: 2, 'http 404': 1 });
+  assert.deepEqual(by['fine.com']!.statuses, {});
+  // Every failing probe is counted, so the map adds up to dead + other.
+  for (const h of report.hosts) {
+    assert.equal(
+      Object.values(h.statuses).reduce((a, b) => a + b, 0),
+      h.dead + h.other
+    );
+  }
+  // The summary JSON carries the map.
+  const json = JSON.parse(JSON.stringify(report)) as { hosts: Array<{ statuses: object }> };
+  assert.ok(json.hosts.every(h => typeof h.statuses === 'object'));
+});
+
+test('the host alert keeps its prefix and appends the counts', async () => {
+  const probe: ImageProbe = async () => ({ verdict: 'unknown', reason: 'http 403' });
+  const report = await buildReport({ urls: many('geo.com', 5), masters: [] }, args(), probe);
+  const { reasons } = evaluate(report, args());
+  assert.match(
+    reasons[0]!,
+    /^geo\.com: 100% of 5 sampled URLs fail \(0 dead, 5 other\), limit \d+% \[http 403 x5\]$/
+  );
+});
+
+test('countStatuses orders by count, bounds keys and key length, and treats a hostile key as data', () => {
+  assert.deepEqual(countStatuses([]), {});
+  assert.equal(formatStatuses({}), '');
+  assert.equal(
+    formatStatuses(countStatuses(['timeout', 'http 403', 'http 403'])),
+    ' [http 403 x2, timeout x1]'
+  );
+  const many = Array.from({ length: MAX_STATUS_KEYS + 5 }, (_, i) => `http 200 content-type t${i}`);
+  const counted = countStatuses(many);
+  assert.equal(Object.keys(counted).length, MAX_STATUS_KEYS + 1);
+  assert.equal(counted['more'], 5);
+  const long = countStatuses(['x'.repeat(5000)]);
+  assert.ok(Object.keys(long)[0]!.length <= 80);
+  const hostile = countStatuses(['__proto__', 'constructor']);
+  assert.equal(Object.getPrototypeOf(hostile), Object.prototype);
+  assert.deepEqual(Object.keys(hostile).sort(), ['__proto__', 'constructor']);
+  assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
 });

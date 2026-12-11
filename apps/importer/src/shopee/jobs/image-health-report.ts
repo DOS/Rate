@@ -9,6 +9,10 @@
  * other failures and the failure rate. It also probes the pictures of a sample of published masters and
  * prints the share left with no working picture. It writes nothing.
  *
+ * Each host also lists how many failing probes gave each reason (`statuses`, e.g. `[http 403 x18,
+ * timeout x2]` after the counts and in `report.hosts[].statuses` of the summary), so a host whose every
+ * probe is refused (a geo block) reads differently from one that is merely flaky (DOS/Rate#3599).
+ *
  * - Sampling is deterministic: the distinct URLs of a host are sorted and `--per-host` of them taken at
  *   even steps, so two runs over the same data probe the same URLs and a change is a change in the CDN.
  * - Polite load, a hard bound per host: `--per-host` sampled URLs (default 20) plus at most
@@ -379,6 +383,32 @@ async function pool<T>(
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
 }
 
+/** Most distinct failure reasons one host lists; a hostile content type cannot grow the report. */
+export const MAX_STATUS_KEYS = 12;
+const MAX_STATUS_KEY_LENGTH = 80;
+
+/** Failure counts per reason, most frequent first, bounded in keys and key length. */
+export function countStatuses(reasons: readonly string[]): Record<string, number> {
+  const counts = new Map<string, number>();
+  for (const reason of reasons) {
+    const key =
+      reason.length > MAX_STATUS_KEY_LENGTH ? reason.slice(0, MAX_STATUS_KEY_LENGTH) : reason;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const sorted = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const kept = sorted.slice(0, MAX_STATUS_KEYS);
+  const rest = sorted.slice(MAX_STATUS_KEYS).reduce((sum, [, n]) => sum + n, 0);
+  if (rest > 0) kept.push(['more', rest]);
+  // fromEntries defines own properties, so a key such as "__proto__" stays plain data.
+  return Object.fromEntries(kept);
+}
+
+/** `[http 403 x18, timeout x2]`, or an empty string when nothing failed. */
+export function formatStatuses(statuses: Readonly<Record<string, number>>): string {
+  const parts = Object.entries(statuses).map(([reason, n]) => `${reason} x${n}`);
+  return parts.length === 0 ? '' : ` [${parts.join(', ')}]`;
+}
+
 export interface HostReport {
   readonly host: string;
   /** Distinct URLs stored for the host. */
@@ -387,6 +417,11 @@ export interface HostReport {
   readonly ok: number;
   readonly dead: number;
   readonly other: number;
+  /**
+   * How many failing probes gave each reason (`http 403`, `timeout`, `request failed (ECONNRESET)`),
+   * most frequent first; reasons beyond `MAX_STATUS_KEYS` are counted under `more` (DOS/Rate#3599).
+   */
+  readonly statuses: Readonly<Record<string, number>>;
   /** (dead + other) / sampled, in percent. */
   readonly failurePct: number;
   /** A few failing URLs with the reason, for the alert. */
@@ -519,6 +554,7 @@ export async function buildReport(
       ok,
       dead,
       other,
+      statuses: countStatuses(failing.map(f => f.reason)),
       failurePct: pct(dead + other, urls.length),
       examples: failing
         .slice(0, EXAMPLES_PER_HOST)
@@ -595,7 +631,7 @@ export function evaluate(
     if (ignored.has(h.host) || h.sampled < args.minSample) continue;
     if (h.failurePct > args.maxFailurePct) {
       reasons.push(
-        `${h.host}: ${h.failurePct}% of ${h.sampled} sampled URLs fail (${h.dead} dead, ${h.other} other), limit ${args.maxFailurePct}%`
+        `${h.host}: ${h.failurePct}% of ${h.sampled} sampled URLs fail (${h.dead} dead, ${h.other} other), limit ${args.maxFailurePct}%${formatStatuses(h.statuses)}`
       );
     }
   }
@@ -689,7 +725,7 @@ export async function imageHealthReportWith(
   const report = await buildReport(source, args, probe);
   const { code, reasons } = evaluate(report, args);
   for (const h of report.hosts) {
-    const line = `${h.host}: sampled ${h.sampled} of ${h.stored}, ok ${h.ok}, dead ${h.dead}, other ${h.other}, failing ${h.failurePct}%`;
+    const line = `${h.host}: sampled ${h.sampled} of ${h.stored}, ok ${h.ok}, dead ${h.dead}, other ${h.other}, failing ${h.failurePct}%${formatStatuses(h.statuses)}`;
     const failing = h.failurePct > args.maxFailurePct && h.sampled >= args.minSample;
     if (failing && !args.ignoreHosts.includes(h.host)) logger.warn('image.health.host', line);
     else logger.info('image.health.host', line);

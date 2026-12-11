@@ -10,6 +10,7 @@ import type http from 'node:http';
 import {
   classifyProbeTarget,
   createPinnedLookup,
+  failureReason,
   isPublicAddress,
   planMasterImages,
   probeImageUrl,
@@ -574,4 +575,62 @@ test('#3061: the CLI default probe answers with a reason (no network: a blocked 
     verdict: 'dead',
     reason: 'blocked address or scheme',
   });
+});
+
+test('a probe names a timeout and the code of any other fetch failure (DOS/Rate#3599)', async () => {
+  const publicLookup = async () => ['93.184.216.34'];
+  const failWith = (error: unknown) =>
+    probeImageUrlDetailed('https://cdn.example.com/a.jpg', {
+      lookup: publicLookup,
+      fetchImpl: (async () => {
+        throw error;
+      }) as typeof fetch,
+    });
+  const timeout = await failWith(new DOMException('The operation timed out.', 'TimeoutError'));
+  assert.deepEqual(timeout, { verdict: 'unknown', reason: 'timeout' });
+  const aborted = await failWith(new DOMException('aborted', 'AbortError'));
+  assert.deepEqual(aborted, { verdict: 'unknown', reason: 'timeout' });
+  const refused = await failWith(
+    Object.assign(new Error('connect ECONNREFUSED 1.2.3.4:443'), { code: 'ECONNREFUSED' })
+  );
+  assert.deepEqual(refused, { verdict: 'unknown', reason: 'request failed (ECONNREFUSED)' });
+  const fromCause = await failWith(
+    Object.assign(new TypeError('fetch failed'), { cause: { code: 'CERT_HAS_EXPIRED' } })
+  );
+  assert.equal(fromCause.reason, 'request failed (CERT_HAS_EXPIRED)');
+  const causedTimeout = await failWith(
+    Object.assign(new TypeError('fetch failed'), { cause: { name: 'TimeoutError' } })
+  );
+  assert.equal(causedTimeout.reason, 'timeout');
+});
+
+test('failureReason never echoes a URL, a message or a hostile value', () => {
+  assert.equal(
+    failureReason(new Error('GET https://secret.example/a.jpg?token=1 failed')),
+    'request failed'
+  );
+  assert.equal(
+    failureReason(Object.assign(new Error('x'), { code: 'https://evil/x' })),
+    'request failed'
+  );
+  assert.equal(
+    failureReason(Object.assign(new Error('x'), { code: 'A'.repeat(100) })),
+    'request failed'
+  );
+  assert.equal(failureReason(Object.assign(new Error('x'), { code: 42 })), 'request failed');
+  assert.equal(failureReason(null), 'request failed');
+  assert.equal(failureReason('boom'), 'request failed');
+  assert.equal(failureReason(undefined), 'request failed');
+  const throwing = {
+    get name(): string {
+      throw new Error('getter');
+    },
+    get code(): string {
+      throw new Error('getter');
+    },
+    get cause(): unknown {
+      throw new Error('getter');
+    },
+  };
+  assert.equal(failureReason(throwing), 'request failed');
 });
