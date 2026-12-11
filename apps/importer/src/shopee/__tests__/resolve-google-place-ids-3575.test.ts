@@ -4,6 +4,7 @@ import {
   GoogleStopError,
   MAX_DISTANCE_M,
   createGoogleSearch,
+  createResolveClient,
   distanceMeters,
   namesAgree,
   parseResolveArgs,
@@ -201,5 +202,19 @@ describe('resolve google place ids (DOS/Rate#3575)', () => {
     );
     const refused = (async () => new Response('{}', { status: 403 })) as unknown as typeof fetch;
     await assert.rejects(createGoogleSearch('k', refused)(place('cafe:a', 'x')), GoogleStopError);
+  });
+
+  it('reaches the database with the secret key or the rate_worker sign-in, and with nothing else', async () => {
+    const missing = /rate_worker|RATE_WORKER_PASSWORD/;
+    await assert.rejects(createResolveClient({}), missing);
+    await assert.rejects(
+      createResolveClient({
+        SUPABASE_URL: 'https://x.supabase.co',
+        SUPABASE_PUBLISHABLE_KEY: 'pk',
+        RATE_WORKER_EMAIL: 'w@example.test',
+      }),
+      missing,
+      'a worker sign-in without its password stops before any network call'
+    );
   });
 });
