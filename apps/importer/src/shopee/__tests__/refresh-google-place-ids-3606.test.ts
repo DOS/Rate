@@ -368,4 +368,30 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
       `b  ${ID_B} -> (cleared)  gone-cleared`,
     ]);
   });
+
+  it('with 4 workers and slow Google calls the run never makes more than --max-calls calls', async () => {
+    const places = Array.from({ length: 12 }, (_, i) =>
+      place(`p${i}`, `ChIJplace${String(i).padStart(12, '0')}`)
+    );
+    const tick = () => new Promise<void>(resolve => setTimeout(resolve, 3));
+    for (const maxCalls of [1, 2, 3, 5, 7]) {
+      const { store } = fakeStore(places);
+      let made = 0;
+      // Every place is gone, so each one needs a Details call and a Text Search call.
+      const check: CheckFn = async () => {
+        made++;
+        await tick();
+        return { kind: 'gone' };
+      };
+      const search = async () => {
+        made++;
+        await tick();
+        return [];
+      };
+      const plan = await planRefresh(store, check, search, { apply: false, maxCalls });
+      assert.ok(made <= maxCalls, `maxCalls ${maxCalls}: made ${made}`);
+      assert.equal(plan.calls, made, `maxCalls ${maxCalls}: counted ${plan.calls}, made ${made}`);
+      assert.match(plan.stoppedEarly ?? '', new RegExp(`--max-calls ${maxCalls}`));
+    }
+  });
 });
