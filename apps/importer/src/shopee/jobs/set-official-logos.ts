@@ -862,6 +862,10 @@ export function createLogoSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): Lo
 }
 
 /** A picture a revert may put back: an https URL, or a blank entry (a row that had no picture). */
+function isRestorableSourceUrl(value: unknown): boolean {
+  return value === null || (typeof value === 'string' && /^https:\/\/[^\s]+$/.test(value));
+}
+
 function isRestorablePicture(value: unknown): boolean {
   return typeof value === 'string' && (value.trim() === '' || /^https:\/\/[^\s]+$/.test(value));
 }
@@ -897,6 +901,14 @@ export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
     if (pm.thumbnail !== null && !isRestorablePicture(pm.thumbnail))
       return fail(`write ${i} previous thumbnail must be an https URL`);
     if (!isObj(pm.metadata)) return fail(`write ${i} metadata`);
+    // The metadata is written back as it is, and the web app reads `image_source.url` as the logo
+    // address: a stored one must be an object whose url, if any, is https.
+    if ('image_source' in pm.metadata) {
+      const src = pm.metadata.image_source;
+      if (src !== null && (!isObj(src) || ('url' in src && !isRestorableSourceUrl(src.url)))) {
+        return fail(`write ${i} previous metadata.image_source url must be https`);
+      }
+    }
     if (typeof pm.updated_at !== 'string') return fail(`write ${i} updated_at`);
     if (prev.item !== null) {
       if (
@@ -1176,7 +1188,7 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       const metadata: Record<string, unknown> = { ...(row.metadata ?? {}) };
       if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
       else delete metadata.image_source;
-      const m = await supabase
+      let masterUpdate = supabase
         .from('master_products')
         .update({
           images: [...prev.images],
@@ -1186,8 +1198,11 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
         })
         .eq('id', w.masterId)
         .eq('updated_at', row.updated_at)
-        .eq('thumbnail', w.logoUrl)
-        .select('id');
+        .eq('thumbnail', w.logoUrl);
+      // The Item is put back below only while it is the one this read saw: a master re-linked in
+      // between is not touched.
+      if (typeof row.item_id === 'string') masterUpdate = masterUpdate.eq('item_id', row.item_id);
+      const m = await masterUpdate.select('id');
       if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
       const master = Array.isArray(m.data) ? m.data.length : 0;
       let item = 0;

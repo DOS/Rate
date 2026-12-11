@@ -264,6 +264,35 @@ test('#3640 snapshot: previous pictures must be https URLs (or blank)', () => {
       `item image ${bad}`
     );
   }
+  // The metadata a revert writes back: its image_source url, if any, must be https too.
+  for (const bad of [
+    { kind: 'official_logo', url: 'javascript:alert(1)' },
+    { kind: 'official_logo', url: 'http://x.example/a.png' },
+    { kind: 'official_logo', url: 42 },
+    'javascript:alert(1)',
+    ['https://x.example/a.png'],
+  ]) {
+    assert.throws(
+      () =>
+        parseLogoSnapshot(
+          snapshotWith(w => {
+            previousOf(w).master.metadata = { image_source: bad };
+          })
+        ),
+      /previous metadata\.image_source url must be https/,
+      JSON.stringify(bad)
+    );
+  }
+  for (const ok of [{ kind: 'photo', url: 'https://x.example/a.jpg' }, { kind: 'manual' }, null]) {
+    assert.equal(
+      parseLogoSnapshot(
+        snapshotWith(w => {
+          previousOf(w).master.metadata = { note: 'x', image_source: ok };
+        })
+      ).writes.length,
+      1
+    );
+  }
   assert.throws(
     () =>
       parseLogoSnapshot(
@@ -287,7 +316,10 @@ test('#3640 snapshot: previous pictures must be https URLs (or blank)', () => {
 type Row = Record<string, unknown>;
 
 /** A tiny in-memory Supabase: `select` + `eq` + `maybeSingle`, and `update` + `eq` + `select`. */
-function fakeSupabase(tables: Record<string, Row[]>) {
+function fakeSupabase(
+  tables: Record<string, Row[]>,
+  beforeUpdate?: (tables: Record<string, Row[]>) => void
+) {
   const updates: Array<{ table: string; filters: Array<[string, unknown]>; payload: Row }> = [];
   const client = {
     from(table: string) {
@@ -298,6 +330,8 @@ function fakeSupabase(tables: Record<string, Row[]>) {
       const builder = {
         select() {
           if (payload === undefined) return builder;
+          beforeUpdate?.(tables);
+          beforeUpdate = undefined;
           const rows = matched();
           for (const r of rows) Object.assign(r, payload);
           updates.push({ table, filters: [...filters], payload });
@@ -417,4 +451,23 @@ test('#3640 restore: an Item that does not belong to the master is never touched
   const none = await createSupabaseLogoStore(second.client).restoreLogo(logoWrite());
   assert.deepEqual(none, { master: 1, item: 0 });
   assert.equal(noItem.items[0]!.thumbnail, LOGO);
+});
+
+test('#3640 restore: a master re-linked to another Item between the read and the write is not reverted', async () => {
+  const tables = {
+    master_products: [logoRow()],
+    items: [{ id: 'i-1', images: [LOGO], thumbnail: LOGO }],
+  };
+  const { client, updates } = fakeSupabase(tables, ({ master_products }) => {
+    // Runs just before the master update: another process re-links the master.
+    master_products[0]!.item_id = 'i-other';
+  });
+  const result = await createSupabaseLogoStore(client).restoreLogo(logoWrite());
+  assert.deepEqual(result, { master: 0, item: 0 });
+  assert.ok(
+    updates[0]!.filters.some(([c, v]) => c === 'item_id' && v === 'i-1'),
+    'the master update is guarded on the Item the read saw'
+  );
+  assert.equal(tables.master_products[0]!.thumbnail, LOGO, 'the master is left as it was');
+  assert.equal(tables.items[0]!.thumbnail, LOGO);
 });
