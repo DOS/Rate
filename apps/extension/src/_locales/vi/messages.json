@@ -989,5 +989,44 @@
   },
   "baitReportDismissedErr": {
     "message": "Báo cáo này đã được kiểm duyệt xử lý và không thể chỉnh sửa lại."
+  },
+  "socialLinkTrigger": {
+    "message": "Gửi link đánh giá cộng đồng"
+  },
+  "socialLinkTitle": {
+    "message": "Đóng góp bài đánh giá từ mạng xã hội"
+  },
+  "socialLinkHint": {
+    "message": "Dán đường dẫn công khai từ video đánh giá, Tinh Tế, Voz, Reddit hoặc bài viết công khai. AI sẽ chấm điểm và gộp vào điểm sản phẩm."
+  },
+  "socialLinkPlaceholder": {
+    "message": "https://www.youtube.com/watch?v=..."
+  },
+  "socialLinkSubmit": {
+    "message": "Gửi link"
+  },
+  "socialLinkSending": {
+    "message": "Đang gửi..."
+  },
+  "socialLinkSuccess": {
+    "message": "Đã tiếp nhận link đánh giá. Hệ thống sẽ phân tích sớm."
+  },
+  "socialLinkDuplicate": {
+    "message": "Link này đã được gửi trước đó cho sản phẩm này."
+  },
+  "socialLinkRateLimited": {
+    "message": "Bạn đã gửi quá nhiều link trong ngày. Vui lòng thử lại sau."
+  },
+  "socialLinkInvalidUrl": {
+    "message": "Link không hợp lệ. Vui lòng dán đường dẫn https:// công khai."
+  },
+  "socialLinkAuthRequired": {
+    "message": "Cần đăng nhập Rate.vn để gửi link đánh giá."
+  },
+  "socialLinkSignInCta": {
+    "message": "Đăng nhập"
+  },
+  "socialLinkNetworkError": {
+    "message": "Không thể kết nối tới Rate.vn. Vui lòng thử lại."
   }
 }

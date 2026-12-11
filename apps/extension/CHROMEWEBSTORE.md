@@ -1,7 +1,7 @@
 # Chrome Web Store Listing & Compliance - Rate.vn Browser Extension (MV3)
 
-- **Last Updated:** 2026-11-22
-- **Current Version:** 2.0.0
+- **Last Updated:** 2026-12-11
+- **Current Version:** 2.0.1
 - **Category:** Shopping
 
 ---
@@ -25,6 +25,7 @@ Rate.vn giúp người tiêu dùng mua sắm đồ công nghệ minh bạch và 
 - Điểm Đánh Giá Đã Lọc Seeding AI: Xem điểm chất lượng thực tế sau khi loại bỏ các bình luận spam cày xu và đánh giá ảo, kèm tóm tắt ưu nhược điểm rõ ràng.
 - Hồ Sơ Rủi Ro Gian Hàng Kép: Kiểm tra mức độ uy tín của người bán kết hợp giữa dữ liệu bảo mật DOSafe và chất lượng đánh giá thực tế.
 - So Sánh Thông Số 10 Nhóm: Mở nhanh bảng đối chiếu chi tiết cấu hình trên Rate.vn chỉ với 1 cú nhấp chuột.
+- Đóng Góp Link Đánh Giá Cộng Đồng: Khi thấy video hoặc bài đánh giá thực tế trên mạng xã hội hay diễn đàn công khai, bạn có thể gửi trực tiếp đường dẫn ngay trong thanh bên để AI chấm điểm và tổng hợp cho cộng đồng.
 
 ---
 
@@ -48,8 +49,8 @@ This table lists exactly what `manifest.json` requests; `test-extension-pipeline
 3. **Opt-in observation (off by default):** only when the user chooses "Có" / "Yes" on the consent page opened once at first install, or turns on "Đóng góp phát hiện sản phẩm mới (chỉ khi bạn bật)" (English: "Help find new products (only when you turn it on)") in the Side Panel, the extension sends an ExtensionObservation v1 to `POST /api/v1/rate/extension/observation` on the 22 supported stores listed above: the store, the cleaned URL (no query), the item and shop ids, the variant id (SKU), the selected variant, the price, the original price, the stock status and quantity, the time the user saw the price and the extension version, with how the page was read (DOS/Rate#1606, DOS/Rate#1762). It carries a random submitter id for the install, obtained once from `POST /api/v1/rate/extension/submitter`. No title, no ratings, no account data. The toggle's label and the consent page list these same fields; a test ties them to the payload. Observations go to a quarantine, stored with the time received and a salted hash of the network range (never the IP) to tell independent senders apart; the hash is deleted after 28 days and observations after 180 days. Rate.vn's servers may re-check the listing on the store. They never change public prices directly. Turning the opt-in off calls `DELETE /api/v1/rate/extension/submitter`, which deletes the id and every observation sent with it; the extension keeps retrying that erasure until the server confirms it. Uninstalling without turning it off leaves the observations to the 180-day purge. An opt-in given to the older crowd signal is not taken as consent to this: after the update it is off and the consent page asks again. Closing the consent page keeps the opt-in off, and updates or reloads do not open it again (DOS/Rate#1603).
 4. **Stored in the browser only:** the server address, the opt-in choice and, while the user contributes, the submitter id (`chrome.storage.local`), and a session-only cache of the products viewed in each tab, the latest side panel search, their lookup results and a lookup wait time after a rate limit (`chrome.storage.session`).
 5. **IP address:** like any web request, the Rate.vn server receives the user's IP address. The lookup and observation routes use it in memory for a per-minute request limit; the observation routes also derive the salted network-range hash above from it. Rate.vn's code never stores the IP itself; the hosting provider keeps standard access logs for a short time.
-6. **Side panel requests:** text the user types into the side panel search is sent to the same lookup endpoint; the side panel also reads public deals and merchant lists from the Rate.vn API.
-7. **Privacy policy:** https://rate.vn/privacy-policy has a section on the extension.
+6. **Side panel requests:** text the user types into the side panel search is sent to the same lookup endpoint; the side panel also reads public deals and merchant lists from the Rate.vn API. When a signed-in user explicitly pastes a public social review link and clicks submit in the side panel, the extension sends only that link and the matched product identifier to `POST /api/v1/rate/products/<id>/social-link` on `rate.vn` using the user's existing Rate.vn session (no background scraping, no new browser permissions, no third-party site access).
+7. **Privacy policy:** https://rate.vn/privacy has a section on the extension.
 
 ---
 
@@ -57,4 +58,5 @@ This table lists exactly what `manifest.json` requests; `test-extension-pipeline
 
 The release checklist and the store changelog for the next upload, in Vietnamese and English, are in [`RELEASE.md`](./RELEASE.md).
 
+- **2.0.1 (2026-12-11):** Added user-initiated community review link submission in the Side Panel, community bait-price reporting for suspicious out-of-stock listings, updated canonical privacy policy URL (`https://rate.vn/privacy`), and added deterministic Chrome Web Store ZIP packaging. Zero new permissions requested.
 - **2.0.0 (2026-10-14):** Complete Manifest V3 rewrite in TypeScript 7.0.2 featuring the Two-Speed Hybrid Lookup Pipeline, Shadow DOM Floating Trust Pill, Chrome Native Side Panel, Accessory Gatekeeper, Variant Disambiguation, Evidence-Based 5-Level Price Verdict, and Opt-In Quarantine Crowd Queue.

@@ -989,5 +989,44 @@
   },
   "baitReportDismissedErr": {
     "message": "Toto hlášení již bylo vyřešeno moderací a nelze jej upravit."
+  },
+  "socialLinkTrigger": {
+    "message": "Odeslat odkaz na recenzi"
+  },
+  "socialLinkTitle": {
+    "message": "Přidat recenzi z komunity"
+  },
+  "socialLinkHint": {
+    "message": "Vložte veřejný odkaz na video, fórum nebo recenzi. AI ji ohodnotí a započítá do skóre produktu."
+  },
+  "socialLinkPlaceholder": {
+    "message": "Např. https://www.youtube.com/watch?v=..."
+  },
+  "socialLinkSubmit": {
+    "message": "Odeslat odkaz"
+  },
+  "socialLinkSending": {
+    "message": "Odesílání..."
+  },
+  "socialLinkSuccess": {
+    "message": "Odkaz přijat. Brzy jej vyhodnotíme."
+  },
+  "socialLinkDuplicate": {
+    "message": "Tento odkaz už byl pro tento produkt odeslán."
+  },
+  "socialLinkRateLimited": {
+    "message": "Denní limit odeslání byl dosažen. Zkuste to později."
+  },
+  "socialLinkInvalidUrl": {
+    "message": "Neplatný odkaz. Vložte prosím veřejnou adresu https://."
+  },
+  "socialLinkAuthRequired": {
+    "message": "Pro odeslání odkazu se přihlaste na Rate.vn."
+  },
+  "socialLinkSignInCta": {
+    "message": "Přihlásit se"
+  },
+  "socialLinkNetworkError": {
+    "message": "Nepodařilo se spojit s Rate.vn. Zkuste to znovu."
   }
 }

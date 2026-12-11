@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { validateDistForWebStore } from './pack.mjs';
 import {
   DEFAULT_ICON_SIZES,
   MAX_ICON_SIZE,
@@ -321,5 +322,56 @@ test('buildExtension builds into isolated temp root without touching repo dist',
     );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('validateDistForWebStore accepts clean MV3 dist and rejects forbidden files or fake PNGs', () => {
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-ext-pack-test-'));
+  try {
+    fs.mkdirSync(path.join(tmpDist, 'icons'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDist, 'background'), { recursive: true });
+    for (const loc of ['vi', 'en', 'cs']) {
+      fs.mkdirSync(path.join(tmpDist, '_locales', loc), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDist, '_locales', loc, 'messages.json'),
+        '{"extName":{"message":"Rate.vn"}}'
+      );
+    }
+    fs.writeFileSync(
+      path.join(tmpDist, 'manifest.json'),
+      JSON.stringify({
+        manifest_version: 3,
+        version: '2.0.1',
+        icons: { 16: 'icons/icon-16.png' },
+        background: { service_worker: 'background/service-worker.js' },
+      })
+    );
+    fs.writeFileSync(
+      path.join(tmpDist, 'icons', 'icon-16.png'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+    );
+    fs.writeFileSync(
+      path.join(tmpDist, 'background', 'service-worker.js'),
+      'export {};'
+    );
+
+    const ok = validateDistForWebStore(tmpDist);
+    assert.equal(ok.version, '2.0.1');
+    assert.ok(ok.files.includes('manifest.json'));
+
+    const envPath = path.join(tmpDist, '.env');
+    fs.writeFileSync(envPath, 'SECRET=1');
+    assert.throws(() => validateDistForWebStore(tmpDist), /Forbidden file/);
+    fs.rmSync(envPath);
+
+    const mapPath = path.join(tmpDist, 'background', 'service-worker.js.map');
+    fs.writeFileSync(mapPath, '{}');
+    assert.throws(() => validateDistForWebStore(tmpDist), /Forbidden source\/map/);
+    fs.rmSync(mapPath);
+
+    fs.writeFileSync(path.join(tmpDist, 'icons', 'icon-16.png'), 'not-a-png');
+    assert.throws(() => validateDistForWebStore(tmpDist), /not a valid PNG/);
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
   }
 });

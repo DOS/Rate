@@ -1786,6 +1786,46 @@ function renderPanelContent(
     </div>
   `;
 
+  const rawMasterIdForSocial = master ? safeGetOwn(master, 'id') : null;
+  const masterUuidForSocial =
+    typeof rawMasterIdForSocial === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      rawMasterIdForSocial.trim()
+    )
+      ? rawMasterIdForSocial.trim()
+      : '';
+  const socialLinkHtml = masterUuidForSocial
+    ? `
+    <div class="card" data-social-link-card="true">
+      <button
+        type="button"
+        data-social-link-toggle="true"
+        style="width: 100%; background: var(--bg-card-alt); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 600; font-family: inherit; cursor: pointer; text-align: left;"
+      >${escapeHtml(t('socialLinkTrigger'))}</button>
+      <div data-social-link-panel="true" style="display: none; margin-top: 8px;">
+        <div style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">${escapeHtml(t('socialLinkTitle'))}</div>
+        <p style="font-size: 11px; color: var(--text-muted); margin: 0 0 8px 0; line-height: 1.4;">${escapeHtml(t('socialLinkHint'))}</p>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <input
+            type="url"
+            maxlength="1000"
+            class="input-url"
+            data-social-link-input="true"
+            placeholder="${escapeHtml(t('socialLinkPlaceholder'))}"
+            style="margin-top: 0; flex: 1;"
+          />
+          <button
+            type="button"
+            data-social-link-submit-btn="true"
+            style="background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;"
+          >${escapeHtml(t('socialLinkSubmit'))}</button>
+        </div>
+        <div role="status" data-social-link-feedback="true" style="margin-top: 6px; font-size: 12px;"></div>
+      </div>
+    </div>
+  `
+    : '';
+
   root.innerHTML = `
     ${summaryCardHtml}
     ${leaderboardCardHtml}
@@ -1794,6 +1834,7 @@ function renderPanelContent(
     ${historyHtml}
     ${offersHtml}
     ${reviewHtml}
+    ${socialLinkHtml}
     ${merchantRiskHtml}
     ${isNonRetail ? '' : '<div id="deal-radar-slot"></div>'}
     ${isNonRetail ? '' : '<div id="merchant-trust-slot"></div>'}
@@ -1925,6 +1966,122 @@ function renderPanelContent(
             submitBtn.disabled = false;
             submitBtn.textContent = t('baitReportSubmit');
           });
+      });
+    }
+  }
+
+  if (masterUuidForSocial) {
+    const socialToggleBtn = root.querySelector<HTMLButtonElement>(
+      '[data-social-link-toggle="true"]'
+    );
+    const socialPanel = root.querySelector<HTMLDivElement>(
+      '[data-social-link-panel="true"]'
+    );
+    const socialInput = root.querySelector<HTMLInputElement>(
+      '[data-social-link-input="true"]'
+    );
+    const socialSubmitBtn = root.querySelector<HTMLButtonElement>(
+      '[data-social-link-submit-btn="true"]'
+    );
+    const socialFeedbackEl = root.querySelector<HTMLDivElement>(
+      '[data-social-link-feedback="true"]'
+    );
+
+    if (socialToggleBtn && socialPanel) {
+      socialToggleBtn.addEventListener('click', () => {
+        const opening = socialPanel.style.display === 'none';
+        socialPanel.style.display = opening ? 'block' : 'none';
+        if (opening) {
+          socialInput?.focus();
+        }
+      });
+    }
+
+    if (socialSubmitBtn && socialInput && socialFeedbackEl) {
+      const targetMasterId = masterUuidForSocial;
+      socialSubmitBtn.addEventListener('click', () => {
+        void (async () => {
+          const rawUrl = safeString(socialInput.value, 1000).trim();
+          let validHttps = false;
+          if (rawUrl.length >= 12 && rawUrl.length <= 1000) {
+            try {
+              const parsed = new URL(rawUrl);
+              validHttps =
+                parsed.protocol === 'https:' &&
+                !parsed.username &&
+                !parsed.password &&
+                Boolean(parsed.hostname);
+            } catch {
+              validHttps = false;
+            }
+          }
+          if (!validHttps) {
+            socialFeedbackEl.style.color = '#f87171';
+            socialFeedbackEl.textContent = t('socialLinkInvalidUrl');
+            return;
+          }
+
+          socialSubmitBtn.disabled = true;
+          socialSubmitBtn.textContent = t('socialLinkSending');
+          socialFeedbackEl.textContent = '';
+
+          try {
+            const resp: unknown = await chrome.runtime.sendMessage({
+              type: 'RATE_SUBMIT_SOCIAL_LINK',
+              masterProductId: targetMasterId,
+              url: rawUrl,
+            });
+            const rec = isPlainRecord(resp) ? resp : null;
+            const ok = rec ? safeGetOwn(rec, 'ok') === true : false;
+            const status = rec ? Number(safeGetOwn(rec, 'status') ?? 0) : 0;
+            const errCode = rec ? String(safeGetOwn(rec, 'code') ?? '') : '';
+
+            if (ok) {
+              socialInput.value = '';
+              socialFeedbackEl.style.color = '#34d399';
+              socialFeedbackEl.textContent = t('socialLinkSuccess');
+              return;
+            }
+            if (status === 401) {
+              socialFeedbackEl.style.color = '#fcd34d';
+              socialFeedbackEl.textContent = `${t('socialLinkAuthRequired')} `;
+              const loginUrl = resolveSafeApiRelativeUrl(
+                settings.apiBaseUrl,
+                '/login',
+                '/login'
+              );
+              const safeHref = escapeSafeExternalHref(loginUrl);
+              if (safeHref) {
+                const link = document.createElement('a');
+                link.href = safeHref;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.style.color = '#ff6b66';
+                link.style.textDecoration = 'underline';
+                link.style.fontWeight = '600';
+                link.textContent = `${t('socialLinkSignInCta')} ↗`;
+                socialFeedbackEl.appendChild(link);
+              }
+              return;
+            }
+            socialFeedbackEl.style.color = '#f87171';
+            if (status === 409 && errCode === 'DUPLICATE_LINK') {
+              socialFeedbackEl.textContent = t('socialLinkDuplicate');
+            } else if (status === 429) {
+              socialFeedbackEl.textContent = t('socialLinkRateLimited');
+            } else if (status === 0) {
+              socialFeedbackEl.textContent = t('socialLinkNetworkError');
+            } else {
+              socialFeedbackEl.textContent = t('socialLinkInvalidUrl');
+            }
+          } catch {
+            socialFeedbackEl.style.color = '#f87171';
+            socialFeedbackEl.textContent = t('socialLinkNetworkError');
+          } finally {
+            socialSubmitBtn.disabled = false;
+            socialSubmitBtn.textContent = t('socialLinkSubmit');
+          }
+        })();
       });
     }
   }
