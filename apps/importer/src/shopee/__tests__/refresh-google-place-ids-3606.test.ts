@@ -12,6 +12,7 @@ import {
   type PlaceIdRefreshStore,
   type StoredPlace,
 } from '../jobs/refresh-google-place-ids.js';
+import type { PlaceRow } from '../jobs/resolve-google-place-ids.js';
 
 const ID_A = 'ChIJN1t_tDeuEmsRUsoyG83frY4';
 const ID_B = 'ChIJ2xYk3Z4vdTERAbCdEfGhIjK';
@@ -67,7 +68,7 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
       ['--only', ' , '],
       ['--nope'],
     ]) {
-      assert.throws(() => parseRefreshArgs(bad), undefined, JSON.stringify(bad));
+      assert.throws(() => parseRefreshArgs(bad), Error, JSON.stringify(bad));
     }
   });
 
@@ -98,7 +99,7 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
     const places = [place('a', ID_A, 'Highlands Coffee'), place('b', ID_B, 'Some Gone Cafe')];
     places.push(place('c', ID_C, 'Twin Cafe'));
     const { store } = fakeStore(places);
-    const search = async (p: StoredPlace) => {
+    const search = async (p: PlaceRow) => {
       if (p.modelKey === 'a') return [cand('ChIJnewIdForHighlands01', 'Highlands Coffee')];
       if (p.modelKey === 'c') {
         return [
