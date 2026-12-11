@@ -279,6 +279,80 @@ describe('google places photo client (DOS/Rate#3575)', () => {
     assert.equal(quota.available(), false, 'breaker open');
   });
 
+  it('limits gallery opens to a quarter of the daily cap and leaves the rest to covers', async () => {
+    const { fetchImpl, seen } = fakePlaces();
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl,
+      env: { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: '20' }, // gallery share: 5 calls, one open
+    });
+    assert.equal(client.available('gallery'), true);
+    assert.ok(
+      await client.fetchPlacePhotos(PID, {
+        skip: 1,
+        count: 4,
+        budget: 'gallery',
+      })
+    );
+    assert.equal(seen.length, 5);
+    assert.equal(client.available('gallery'), false, 'the share is used up');
+    assert.equal(
+      await client.fetchPlacePhotos('ChIJsecondPlaceId0000', {
+        skip: 1,
+        count: 4,
+        budget: 'gallery',
+      }),
+      null
+    );
+    assert.equal(seen.length, 5, 'no gallery call past its share');
+    assert.equal(client.available('cover'), true, 'covers keep the other 15');
+    assert.ok(
+      await client.fetchPlacePhotos('ChIJthirdPlaceId00000', { count: 1 })
+    );
+    assert.equal(client.state().galleryToday, 5);
+  });
+
+  it('gives the photo calls only what is left of one shared deadline', async () => {
+    let t = Date.parse('2026-12-11T10:00:00Z');
+    const timeouts: number[] = [];
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      // The signal's remaining time is not readable; the fake clock moves 900 ms per call instead.
+      timeouts.push(t);
+      t += 900;
+      if (String(input).includes('/media')) {
+        return Response.json({
+          photoUri: 'https://lh3.googleusercontent.com/places/abc=s1200',
+        });
+      }
+      void init;
+      return Response.json({
+        googleMapsUri: 'https://maps.google.com/?cid=123',
+        photos: [{ name: NAME(0), widthPx: 10, heightPx: 10 }],
+      });
+    }) as unknown as typeof fetch;
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl,
+      now: () => t,
+      env: ENV,
+    });
+    // 1,500 ms in all: the details call ends at 900, the photo call still has 600 ms and goes out.
+    assert.ok(await client.fetchPlacePhotos(PID, { timeoutMs: 1_500 }));
+    assert.equal(timeouts.length, 2);
+    // 800 ms in all (the 500 ms floor lifts nothing here): details end at 900, nothing is left.
+    t = Date.parse('2026-12-11T11:00:00Z');
+    timeouts.length = 0;
+    assert.equal(
+      await client.fetchPlacePhotos('ChIJsecondPlaceId0000', {
+        timeoutMs: 800,
+      }),
+      null
+    );
+    assert.equal(
+      timeouts.length,
+      1,
+      'the photo call is not sent past the deadline'
+    );
+  });
+
   it('keeps googleapis.com storage hosts out of the photo allow-list', async () => {
     const { fetchImpl } = fakePlaces({
       photoUri: 'https://storage.googleapis.com/bucket/x.jpg',

@@ -127,4 +127,65 @@ describe('place photo bridge loader (DOS/Rate#3575)', () => {
       `https://www.google.com/maps/place/?q=place_id:${PID}`
     );
   });
+
+  it('counts approved uploads as own photos: three switch Google off, one keeps only the gallery', async () => {
+    const { d, calls } = deps();
+    assert.equal(
+      await loadPlacePhotoBridge({ ...place([]), approvedPhotoCount: 3 }, d),
+      null
+    );
+    assert.deepEqual(calls, { id: 0, photos: 0 });
+    const one = await loadPlacePhotoBridge(
+      { ...place([]), approvedPhotoCount: 1 },
+      d
+    );
+    assert.equal(one?.cover, null);
+    assert.deepEqual(one?.plan, { cover: false, gallery: true });
+    assert.equal(calls.photos, 0, 'no cover call for a place with an upload');
+  });
+
+  it('asks for the cover budget when there is no own photo and the gallery budget otherwise', async () => {
+    const asked: string[] = [];
+    const { d } = deps({
+      bridgeAvailable: (budget) => {
+        asked.push(budget);
+        return true;
+      },
+    });
+    await loadPlacePhotoBridge(place([]), d);
+    assert.deepEqual(asked, ['cover', 'gallery']);
+    asked.length = 0;
+    await loadPlacePhotoBridge(place(['a']), d);
+    assert.deepEqual(asked, ['gallery', 'gallery']);
+  });
+
+  it('hides the gallery button when the gallery share of the cap is used up, keeping the cover', async () => {
+    const { d } = deps({ bridgeAvailable: (budget) => budget === 'cover' });
+    const bridge = await loadPlacePhotoBridge(place([]), d);
+    assert.ok(bridge?.cover);
+    assert.deepEqual(bridge?.plan, { cover: true, gallery: false });
+    const own = deps({ bridgeAvailable: (budget) => budget === 'cover' });
+    assert.equal(
+      await loadPlacePhotoBridge(place(['a']), own.d),
+      null,
+      'nothing to offer: an own cover and no gallery'
+    );
+  });
+
+  it('sends the cover call on the cover budget with one deadline', async () => {
+    let seen: unknown;
+    const { d } = deps({
+      fetchPhotos: async (_id, options) => {
+        seen = options;
+        return COVER;
+      },
+    });
+    await loadPlacePhotoBridge(place([]), d);
+    assert.deepEqual(seen, {
+      skip: 0,
+      count: 1,
+      timeoutMs: 1_500,
+      budget: 'cover',
+    });
+  });
 });

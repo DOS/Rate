@@ -94,4 +94,48 @@ describe('place photo bridge rules (DOS/Rate#3575)', () => {
       1
     );
   });
+
+  it('counts a real photo stored beside a chain logo, and approved uploads', () => {
+    const logo = 'https://cdn/logo.png';
+    const meta = { image_source: { kind: 'official_logo', url: logo } };
+    assert.equal(
+      countOwnPlacePhotos({
+        images: [logo, 'https://a/1.jpg', 'https://a/2.jpg', 'https://a/3.jpg'],
+        metadata: meta,
+      }),
+      3,
+      'the logo is not a photo, the three real ones are'
+    );
+    assert.equal(
+      countOwnPlacePhotos({ images: [logo], metadata: meta }),
+      0,
+      'the logo alone'
+    );
+    assert.equal(
+      countOwnPlacePhotos({
+        images: [logo, 'https://a/1.jpg'],
+        metadata: { image_source: { kind: 'official_logo' } },
+      }),
+      0,
+      'a logo with no known address: every stored image is taken for it'
+    );
+    assert.equal(
+      countOwnPlacePhotos({ images: [], approvedPhotoCount: 3 }),
+      3,
+      'approved uploads count'
+    );
+    assert.equal(
+      countOwnPlacePhotos({
+        images: ['https://a/1.jpg'],
+        approvedPhotoCount: 2,
+      }),
+      3
+    );
+    for (const bad of [-4, Number.NaN, null, undefined]) {
+      assert.equal(
+        countOwnPlacePhotos({ images: [], approvedPhotoCount: bad }),
+        0
+      );
+    }
+  });
 });

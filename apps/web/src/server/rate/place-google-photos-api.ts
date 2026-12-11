@@ -14,7 +14,7 @@ import {
   googleMapsPlaceUrl,
   planGoogleBridge,
 } from '@/lib/place-photo-bridge';
-import { getRateClient } from '@/lib/rate-api';
+import { getPlacePhotosSummary, getRateClient } from '@/lib/rate-api';
 import {
   BoundedSlidingWindowRateLimiter,
   extractClientRateLimitKey,
@@ -75,10 +75,14 @@ export async function loadGalleryPlace(
     return null;
   }
   const row = data as { images?: unknown; metadata?: unknown };
+  // Approved reviewer and owner uploads count as the place's own photos (DOS/Rate#3576); the read
+  // answers 0 while that table is not deployed.
+  const uploads = await getPlacePhotosSummary(masterId).catch(() => null);
   return {
     ownPhotoCount: countOwnPlacePhotos({
       images: Array.isArray(row.images) ? row.images : [],
       metadata: row.metadata,
+      approvedPhotoCount: uploads?.ownPhotoCount ?? 0,
     }),
     googlePlaceId: await getPlaceGooglePlaceId(masterId),
   };
@@ -87,7 +91,11 @@ export async function loadGalleryPlace(
 const defaultDeps: GalleryDeps = {
   loadPlace: loadGalleryPlace,
   fetchPhotos: (id, options) =>
-    googlePlacesPhotos.fetchPlacePhotos(id, { ...options, timeoutMs: 4_000 }),
+    googlePlacesPhotos.fetchPlacePhotos(id, {
+      ...options,
+      timeoutMs: 4_000,
+      budget: 'gallery',
+    }),
   allow: (key) => googleGalleryRateLimiter.allow(key),
 };
 
