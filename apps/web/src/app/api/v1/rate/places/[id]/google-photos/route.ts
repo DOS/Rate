@@ -5,8 +5,8 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ masterId: string }> }
+  { params }: { params: Promise<{ id: string }> }
 ) {
-  const { masterId } = await params;
-  return handleGooglePhotosRequest(request, masterId);
+  const { id } = await params;
+  return handleGooglePhotosRequest(request, id);
 }
