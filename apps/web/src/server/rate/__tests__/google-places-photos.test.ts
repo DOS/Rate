@@ -463,16 +463,39 @@ describe('google places photo client (DOS/Rate#3575)', () => {
     );
     assert.equal(seen.length, 1);
     assert.equal(client.state().spentToday, 1);
-    // The details call of a load that crosses midnight is yesterday's: today's counters stay clean.
-    t = Date.parse('2026-12-11T23:59:59.500Z');
+    // A load that crosses midnight must not refund into the new day: a second load reserves on the
+    // new day while the first one's details call is still out, then the first one fails.
+    const gates: Array<(r: Response) => void> = [];
+    const slowFetch = (async () =>
+      new Promise<Response>((resolve) => {
+        gates.push(resolve);
+      })) as unknown as typeof fetch;
+    t = Date.parse('2026-12-11T23:59:59.000Z');
+    const night = createGooglePlacesPhotoClient({
+      fetchImpl: slowFetch,
+      now: () => t,
+      env: ENV,
+    });
+    const yesterdays = night.fetchPlacePhotos('ChIJsecondPlaceId0000', {
+      count: 3,
+      timeoutMs: 10_000,
+    });
+    t = Date.parse('2026-12-12T00:00:01.000Z');
+    const todays = night.fetchPlacePhotos('ChIJthirdPlaceId00000', {
+      count: 1,
+      timeoutMs: 10_000,
+    });
+    assert.equal(night.state().spentToday, 2, 'the new day holds its own 2');
+    gates[0](new Response('{}', { status: 404 }));
+    assert.equal(await yesterdays, null);
     assert.equal(
-      await client.fetchPlacePhotos('ChIJsecondPlaceId0000', {
-        count: 3,
-        timeoutMs: 500,
-      }),
-      null
+      night.state().spentToday,
+      2,
+      "yesterday's refund of 3 does not touch the new day's calls"
     );
-    assert.equal(client.state().spentToday, 0, 'a new day starts at zero');
+    gates[1](new Response('{}', { status: 404 }));
+    assert.equal(await todays, null);
+    assert.equal(night.state().spentToday, 1, "today's own refund still works");
   });
 
   it('keeps googleapis.com storage hosts out of the photo allow-list', async () => {
