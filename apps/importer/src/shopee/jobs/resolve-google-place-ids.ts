@@ -39,7 +39,7 @@ const PAGE_SIZE = 1000;
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_SAMPLES = 10;
 const DEFAULT_MAX_CALLS = 2000;
-const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
+export const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
 const SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
 
 /* ------------------------------------------------------------------------------------------ */
