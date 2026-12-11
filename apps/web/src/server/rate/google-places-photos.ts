@@ -1,0 +1,400 @@
+/**
+ * Live Google Places photos for a place page (DOS/Rate#3575, JOY's decisions on #3555).
+ *
+ * Google's terms forbid keeping Places photos, so nothing here is stored: the only thing that
+ * persists anywhere is the place id, in `rate.place_details.google_place_id`. A photo is a short
+ * lived `photoUri` that is fetched while a page renders or while a user opens the gallery, shown with
+ * Google's attribution and never written to the database, to storage or to a cache that outlives the
+ * request (identical requests that are in flight at the same moment share one answer, nothing more).
+ *
+ * Spend is capped on three levels, and every one of them answers "no photo", never an error:
+ * - the key lives in `GOOGLE_PLACES_SERVER_KEY` and without it the bridge is off;
+ * - an app-level daily cap of Google calls, `GOOGLE_PLACES_DAILY_CALL_CAP` (a whole number of calls
+ *   per UTC day and per server instance; unset, zero or malformed turns the bridge off);
+ * - a circuit breaker per instance that opens on a quota stop (429, RESOURCE_EXHAUSTED), on a key or
+ *   permission refusal and on outages, and closes again by time.
+ * The page then falls back to the chain logo or the category icon, with a normal 200.
+ */
+import './server-only';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { sanitizeGooglePlaceId } from '@/lib/place-photo-bridge';
+
+export const GOOGLE_PLACES_KEY_ENV = 'GOOGLE_PLACES_SERVER_KEY';
+export const GOOGLE_PLACES_DAILY_CAP_ENV = 'GOOGLE_PLACES_DAILY_CALL_CAP';
+
+const PLACES_BASE = 'https://places.googleapis.com/v1';
+const PHOTO_NAME_RE =
+  /^places\/[A-Za-z0-9_-]{10,300}\/photos\/[A-Za-z0-9_-]{10,1000}$/;
+const MAX_PHOTOS = 5;
+const MAX_NAME_LENGTH = 120;
+/** Hosts a `photoUri` may point at; anything else is dropped before it reaches a page. */
+const PHOTO_HOSTS = ['googleusercontent.com', 'ggpht.com'] as const;
+const ATTRIBUTION_HOSTS = [
+  'google.com',
+  'goo.gl',
+  'googleusercontent.com',
+] as const;
+
+const BREAKER_QUOTA_MS = 30 * 60_000;
+const BREAKER_REFUSED_MS = 15 * 60_000;
+const BREAKER_OUTAGE_MS = 60_000;
+
+const MAX_RESPONSE_BYTES = 1_000_000;
+
+/**
+ * Plain Node HTTP, not the global `fetch`. Next patches `fetch` and treats a `no-store` (or any
+ * uncached) call made while a page renders as "this route is dynamic": on the place page, which is
+ * cached and revalidated every 300 s, that would either throw out of the render or turn every place
+ * with a place id into a per-request render. This transport is invisible to that bookkeeping, and it
+ * also guarantees Next's data cache never holds a Google answer (a photo name or a `photoUri`).
+ * `http:` exists only so the test can talk to a local server; every real URL is https.
+ */
+export function createNodeFetch(): typeof fetch {
+  return ((input: string | URL | Request, init?: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const send = url.protocol === 'http:' ? httpRequest : httpsRequest;
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((value, name) => {
+        headers[name] = value;
+      });
+      const req = send(
+        url,
+        {
+          method: init?.method ?? 'GET',
+          headers,
+          signal: init?.signal ?? undefined,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_RESPONSE_BYTES) {
+              req.destroy(new Error('Google response too large'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            const status = res.statusCode ?? 502;
+            // Node http never follows a redirect; `redirect: 'error'` makes that a failure, as fetch does.
+            if (status >= 300 && status < 400 && init?.redirect === 'error') {
+              reject(new TypeError('redirect mode is set to error'));
+              return;
+            }
+            const bodyless = status === 204 || status === 205 || status === 304;
+            resolve(
+              new Response(bodyless ? null : Buffer.concat(chunks), {
+                status: status >= 200 && status <= 599 ? status : 502,
+              })
+            );
+          });
+          res.on('error', reject);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    })) as typeof fetch;
+}
+
+export interface GooglePhotoAttribution {
+  readonly name: string;
+  readonly url: string | null;
+}
+
+export interface GooglePlacePhoto {
+  readonly uri: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly attributions: readonly GooglePhotoAttribution[];
+}
+
+export interface GooglePlacePhotoSet {
+  /** The place's Google Maps page; Google requires a link to it next to its photos. */
+  readonly mapsUri: string | null;
+  readonly photos: readonly GooglePlacePhoto[];
+}
+
+export interface GooglePlacesPhotoOptions {
+  /** Photos to skip from the start: the gallery skips the cover that is already on the page. */
+  readonly skip?: number;
+  /** Photos to return, 1 to 5. */
+  readonly count?: number;
+  /** Milliseconds a Google call may take before the page gives up on it. */
+  readonly timeoutMs?: number;
+}
+
+export interface GooglePlacesPhotoClientDeps {
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+function hostMatches(host: string, domains: readonly string[]): boolean {
+  const h = host.toLowerCase();
+  return domains.some((d) => h === d || h.endsWith(`.${d}`));
+}
+
+function safeHttpsUrl(raw: unknown, domains: readonly string[]): string | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) {
+    return null;
+  }
+  const absolute = raw.startsWith('//') ? `https:${raw}` : raw;
+  let url: URL;
+  try {
+    url = new URL(absolute);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  if (!hostMatches(url.hostname, domains)) return null;
+  return url.toString();
+}
+
+function cleanName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const text = raw
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NAME_LENGTH);
+  return text === '' ? null : text;
+}
+
+function positiveInt(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0
+    ? raw
+    : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseDailyCap(raw: string | undefined): number {
+  if (typeof raw !== 'string' || !/^\d{1,9}$/.test(raw.trim())) return 0;
+  return Number(raw.trim());
+}
+
+function parseAttributions(raw: unknown): GooglePhotoAttribution[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GooglePhotoAttribution[] = [];
+  for (const entry of raw.slice(0, 4)) {
+    if (!isRecord(entry)) continue;
+    const name = cleanName(entry.displayName);
+    if (!name) continue;
+    out.push({ name, url: safeHttpsUrl(entry.uri, ATTRIBUTION_HOSTS) });
+  }
+  return out;
+}
+
+type CallOutcome =
+  | { readonly kind: 'ok'; readonly body: unknown }
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'fail' };
+
+export function createGooglePlacesPhotoClient(
+  deps: GooglePlacesPhotoClientDeps = {}
+) {
+  const fetchImpl = deps.fetchImpl ?? createNodeFetch();
+  const now = deps.now ?? Date.now;
+  const readEnv = (name: string): string | undefined =>
+    (deps.env ?? process.env)[name];
+
+  let breakerOpenUntil = 0;
+  let spendDay = '';
+  let spentToday = 0;
+  const inFlight = new Map<string, Promise<GooglePlacePhotoSet | null>>();
+
+  const today = () => new Date(now()).toISOString().slice(0, 10);
+
+  function openBreaker(ms: number): void {
+    breakerOpenUntil = Math.max(breakerOpenUntil, now() + ms);
+  }
+
+  /** Counts `calls` Google calls against today's cap; false when they do not fit. */
+  function reserve(calls: number, cap: number): boolean {
+    const day = today();
+    if (day !== spendDay) {
+      spendDay = day;
+      spentToday = 0;
+    }
+    if (spentToday + calls > cap) return false;
+    spentToday += calls;
+    return true;
+  }
+
+  async function call(
+    url: string,
+    key: string,
+    fieldMask: string | null,
+    timeoutMs: number
+  ): Promise<CallOutcome> {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          'X-Goog-Api-Key': key,
+          ...(fieldMask ? { 'X-Goog-FieldMask': fieldMask } : {}),
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch {
+      openBreaker(BREAKER_OUTAGE_MS);
+      return { kind: 'fail' };
+    }
+    if (response.ok) {
+      try {
+        return { kind: 'ok', body: await response.json() };
+      } catch {
+        return { kind: 'fail' };
+      }
+    }
+    if (response.status === 404) return { kind: 'skip' };
+    let status = '';
+    try {
+      const body: unknown = await response.json();
+      if (isRecord(body) && isRecord(body.error)) {
+        status = String(body.error.status ?? '');
+      }
+    } catch {
+      // An empty or non-JSON error body: the HTTP status decides.
+    }
+    if (response.status === 429 || status === 'RESOURCE_EXHAUSTED') {
+      openBreaker(BREAKER_QUOTA_MS);
+    } else if (response.status === 401 || response.status === 403) {
+      openBreaker(BREAKER_REFUSED_MS);
+    } else if (response.status >= 500) {
+      openBreaker(BREAKER_OUTAGE_MS);
+    }
+    return { kind: 'fail' };
+  }
+
+  async function load(
+    placeId: string,
+    skip: number,
+    count: number,
+    timeoutMs: number
+  ): Promise<GooglePlacePhotoSet | null> {
+    const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
+    const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
+    if (!key || cap <= 0) return null;
+    if (now() < breakerOpenUntil) return null;
+    // The details call plus one photo call per photo: reserved together, so a set is never cut short
+    // by the cap half way.
+    if (!reserve(1 + count, cap)) return null;
+
+    const details = await call(
+      `${PLACES_BASE}/places/${encodeURIComponent(placeId)}`,
+      key,
+      'photos,googleMapsUri',
+      timeoutMs
+    );
+    if (details.kind !== 'ok' || !isRecord(details.body)) return null;
+    const rawPhotos = Array.isArray(details.body.photos)
+      ? details.body.photos
+      : [];
+    const picked = rawPhotos
+      .filter(isRecord)
+      .filter((p) => typeof p.name === 'string' && PHOTO_NAME_RE.test(p.name))
+      .slice(skip, skip + count);
+    if (picked.length === 0) return null;
+
+    const photos = await Promise.all(
+      picked.map(async (p): Promise<GooglePlacePhoto | null> => {
+        if (now() < breakerOpenUntil) return null;
+        const media = await call(
+          `${PLACES_BASE}/${String(p.name)}/media?maxHeightPx=900&maxWidthPx=1200&skipHttpRedirect=true`,
+          key,
+          null,
+          timeoutMs
+        );
+        if (media.kind !== 'ok' || !isRecord(media.body)) return null;
+        const uri = safeHttpsUrl(media.body.photoUri, PHOTO_HOSTS);
+        if (!uri) return null;
+        return {
+          uri,
+          width: positiveInt(p.widthPx),
+          height: positiveInt(p.heightPx),
+          attributions: parseAttributions(p.authorAttributions),
+        };
+      })
+    );
+    const shown = photos.filter((p): p is GooglePlacePhoto => p !== null);
+    if (shown.length === 0) return null;
+    return {
+      mapsUri: safeHttpsUrl(details.body.googleMapsUri, ATTRIBUTION_HOSTS),
+      photos: shown,
+    };
+  }
+
+  /**
+   * Cheap "could a call go out right now": the key and the cap are set, the breaker is closed and
+   * today's cap holds at least a cover (two calls). The page uses it to skip the place id read and to
+   * hide the gallery button while the bridge is off, so a stop never shows an empty gallery.
+   */
+  function available(): boolean {
+    const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
+    const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
+    if (!key || cap <= 0 || now() < breakerOpenUntil) return false;
+    const spent = today() === spendDay ? spentToday : 0;
+    return spent + 2 <= cap;
+  }
+
+  /**
+   * The photos of one place, or null for every reason there is none: no key, no cap, the cap used up,
+   * the breaker open, an unknown place id, a Google error or a timeout. Never throws.
+   */
+  function fetchPlacePhotos(
+    googlePlaceId: unknown,
+    options: GooglePlacesPhotoOptions = {}
+  ): Promise<GooglePlacePhotoSet | null> {
+    const placeId = sanitizeGooglePlaceId(googlePlaceId);
+    if (!placeId) return Promise.resolve(null);
+    const skip = Math.min(
+      MAX_PHOTOS - 1,
+      Math.max(0, Math.floor(options.skip ?? 0))
+    );
+    const count = Math.min(
+      MAX_PHOTOS,
+      Math.max(1, Math.floor(options.count ?? 1))
+    );
+    const timeoutMs = Math.min(
+      10_000,
+      Math.max(500, options.timeoutMs ?? 3_000)
+    );
+    const coalesceKey = `${placeId}|${skip}|${count}`;
+    const running = inFlight.get(coalesceKey);
+    if (running) return running;
+    const promise = load(placeId, skip, count, timeoutMs)
+      .catch(() => null)
+      .finally(() => {
+        inFlight.delete(coalesceKey);
+      });
+    inFlight.set(coalesceKey, promise);
+    return promise;
+  }
+
+  return {
+    fetchPlacePhotos,
+    available,
+    /** For tests and diagnostics: today's reserved calls and whether the breaker is open. */
+    state: () => ({
+      spentToday: today() === spendDay ? spentToday : 0,
+      breakerOpen: now() < breakerOpenUntil,
+    }),
+  };
+}
+
+/** The instance-wide client the page and the gallery route share (one cap, one breaker). */
+export const googlePlacesPhotos = createGooglePlacesPhotoClient();

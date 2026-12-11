@@ -397,17 +397,16 @@ export function addReviewStarCounts(
 export const REVIEW_IMAGES_MAX = 6;
 
 /**
- * Hosts allowed to serve review photos (#1964). A host matches when it equals an
- * entry or is a subdomain of it. Sourced from the shared DB (read-only check on
- * `rate.reviews.images`: only `down-vn.img.susercontent.com` and
- * `salt.tikicdn.com`) plus legacy Shopee `cf.shopee.vn`. There is no community
- * photo upload yet; add the Rate storage bucket host here when one is built, and
- * tighten CSP `img-src` to the same list once it is stable.
+ * Hosts allowed to serve review and place photos (#1964, #3576). A host matches
+ * when it equals an entry or is a subdomain of it. Includes Shopee/Tiki CDN
+ * hosts plus the Rate shared Supabase storage hosts (prod & beta).
  */
 export const REVIEW_IMAGE_HOST_ALLOWLIST: readonly string[] = [
   'susercontent.com',
   'cf.shopee.vn',
   'tikicdn.com',
+  'gulptwduchsjcsbndmua.supabase.co',
+  'oyajkbadsykigtfrpdpg.supabase.co',
 ];
 
 /** True when `host` (lowercase hostname) is an allowlisted review-photo host. */

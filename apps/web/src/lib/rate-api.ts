@@ -13,6 +13,10 @@ import {
 } from './place-details';
 import { createLogger } from '@/lib/logger';
 import {
+  parseProductSocialSummaryRow,
+  type ProductSocialSummary,
+} from './social-signals';
+import {
   formatPlainPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
@@ -96,6 +100,11 @@ import {
   resolveCompareEffectiveUserRating,
   isPlaceCategorySlug,
 } from './rate-domain-core';
+import {
+  buildPlacePhotoPublicUrl,
+  type PlacePhotoItem,
+  type PlacePhotosSummary,
+} from './place-photo-urls';
 import {
   extractMerchantBaitSignal,
   mergeCommunityBaitSummary,
@@ -2159,7 +2168,30 @@ export async function fetchMerchantBaitReportSummaries(
   return result;
 }
 
-/** What rate.products says about a listing's state: availability and last crawl. */
+/**
+ * Fail-soft aggregate read for AI-scored social reviews (`rate.get_product_social_summary`).
+ * Returns `null` if the RPC is not yet deployed or has no active social reviews for this master.
+ */
+export async function fetchProductSocialSummary(
+  masterId: string
+): Promise<ProductSocialSummary | null> {
+  if (typeof masterId !== 'string') return null;
+  const trimmed = masterId.trim();
+  if (!BAIT_SUMMARY_UUID_RE.test(trimmed)) return null;
+  try {
+    const supabase = getRateClient();
+    const rpcRes = (await supabase.rpc(
+      'get_product_social_summary' as never,
+      { p_master_ids: [trimmed] } as never
+    )) as { data: unknown; error: unknown };
+    if (rpcRes.error || !safeIsArray(rpcRes.data) || rpcRes.data.length === 0) {
+      return null;
+    }
+    return parseProductSocialSummaryRow(rpcRes.data[0]);
+  } catch {
+    return null;
+  }
+}
 interface ListingState {
   availability: OfferAvailability | null;
   observedAt: string | null;
@@ -7864,4 +7896,97 @@ export async function getMasterProductExpertCitations(params: {
   }
 
   return normalizeExpertCitationRows(Array.isArray(data) ? data : []);
+}
+
+export type { PlacePhotoItem, PlacePhotosSummary } from './place-photo-urls';
+
+export const EMPTY_PLACE_PHOTOS_SUMMARY: PlacePhotosSummary = Object.freeze({
+  ownPhotoCount: 0,
+  photos: Object.freeze([]),
+});
+
+/**
+ * Fetches approved community and owner photos for a place (`rate.place_photos`),
+ * ordered with the primary photo first, then newest approved.
+ * Fails open with `{ ownPhotoCount: 0, photos: [] }` when the table is not yet
+ * deployed or env is unavailable so place pages stay resilient (DOS/Rate#3576).
+ */
+export async function getPlacePhotosSummary(
+  placeId: string
+): Promise<PlacePhotosSummary> {
+  const cleanPlaceId = sanitizeRateEntityId(placeId);
+  if (!cleanPlaceId) return EMPTY_PLACE_PHOTOS_SUMMARY;
+
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
+    return EMPTY_PLACE_PHOTOS_SUMMARY;
+  }
+
+  try {
+    const { data, error } = await untypedRate()
+      .from('place_photos')
+      .select(
+        'id, place_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
+      )
+      .eq('place_id', cleanPlaceId)
+      .eq('status', 'approved')
+      .order('is_primary', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(24);
+
+    if (error) {
+      return EMPTY_PLACE_PHOTOS_SUMMARY;
+    }
+
+    const photos: PlacePhotoItem[] = [];
+    for (const raw of Array.isArray(data) ? data : []) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const row = raw as Record<string, unknown>;
+      const id = typeof row.id === 'string' ? row.id : '';
+      const storagePath =
+        typeof row.storage_path === 'string' ? row.storage_path : '';
+      const thumbPath =
+        typeof row.thumb_storage_path === 'string'
+          ? row.thumb_storage_path
+          : storagePath;
+      if (!id || !storagePath) continue;
+      const url = buildPlacePhotoPublicUrl(storagePath);
+      const thumbUrl = buildPlacePhotoPublicUrl(thumbPath) ?? url;
+      if (!url || !thumbUrl) continue;
+
+      photos.push({
+        id,
+        place_id: cleanPlaceId,
+        uploader_display_name:
+          typeof row.uploader_display_name === 'string' &&
+          row.uploader_display_name.trim()
+            ? row.uploader_display_name.trim()
+            : 'Rate Member',
+        source: row.source === 'owner' ? 'owner' : 'review',
+        review_id: typeof row.review_id === 'string' ? row.review_id : null,
+        url,
+        thumb_url: thumbUrl,
+        width:
+          typeof row.width === 'number' && Number.isFinite(row.width)
+            ? row.width
+            : 0,
+        height:
+          typeof row.height === 'number' && Number.isFinite(row.height)
+            ? row.height
+            : 0,
+        status: 'approved',
+        is_primary: row.is_primary === true,
+        created_at:
+          typeof row.created_at === 'string'
+            ? row.created_at
+            : new Date(0).toISOString(),
+      });
+    }
+
+    return {
+      ownPhotoCount: photos.length,
+      photos,
+    };
+  } catch {
+    return EMPTY_PLACE_PHOTOS_SUMMARY;
+  }
 }

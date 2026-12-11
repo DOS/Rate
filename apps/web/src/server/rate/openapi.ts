@@ -645,6 +645,85 @@ function buildBaseRateOpenApiSpec(
       },
     ],
     paths: {
+      '/api/v1/rate/places/{id}/google-photos': {
+        get: {
+          operationId: 'getPlaceGooglePhotos',
+          summary:
+            'Live Google Maps photos for a published place that has no photos of its own',
+          description:
+            'The gallery behind the temporary Google photo bridge on a place page: up to 4 photos after the cover, fetched live from Google Places and never stored, each with its author attribution and a Google Maps link. Takes the place master id only (never a Google place id). Answers `photos: []` when the place has 3 or more own photos, has no Google place id, or Google is off (no key, daily cap used, quota stop). Same-origin use by the place page; not a catalog data endpoint, and the response is never cacheable because a photo URL is short lived.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'UUID of a published place master record.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'skip',
+              in: 'query',
+              required: false,
+              description:
+                'Photos to skip: `1` when the cover on the page is already a Google photo, else `0`.',
+              schema: { type: 'string', enum: ['0', '1'], default: '0' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Photos (possibly none) and the place Google Maps link.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Never cached: Google photo URLs are short lived.',
+                  schema: {
+                    type: 'string',
+                    example: 'private, no-store, max-age=0',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['photos', 'mapsUri'],
+                properties: {
+                  photos: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      required: ['uri', 'attributions'],
+                      properties: {
+                        uri: { type: 'string', format: 'uri' },
+                        width: { type: ['integer', 'null'] },
+                        height: { type: ['integer', 'null'] },
+                        attributions: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            required: ['name'],
+                            properties: {
+                              name: { type: 'string' },
+                              url: { type: ['string', 'null'], format: 'uri' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                  mapsUri: { type: ['string', 'null'], format: 'uri' },
+                },
+              }),
+            },
+            '404': errorResponse(
+              'Not a published place (`code: "NOT_FOUND"`).'
+            ),
+            '429': errorResponse(
+              'More than 12 gallery opens per minute from one client.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/products': {
         get: {
           operationId: 'listMasterProducts',
@@ -3567,6 +3646,186 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/products/{slug}/social-link': {
+        get: {
+          operationId: 'listOwnProductSocialLinks',
+          summary:
+            'List the authenticated user own pending/processed social review link submissions for a product',
+          description:
+            'Returns up to 10 recent social review links submitted by the authenticated user for the specified master product (`rate.social_reviews`).',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description: 'Master product UUID (`rate.master_products.id`)',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'User own submitted social review links for this product.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          submissions: {
+                            type: 'array',
+                            items: {
+                              type: 'object',
+                              properties: {
+                                id: { type: 'string', format: 'uuid' },
+                                source_platform: { type: 'string' },
+                                canonical_url: {
+                                  type: 'string',
+                                  format: 'uri',
+                                },
+                                status: { type: 'string' },
+                                created_at: {
+                                  type: 'string',
+                                  format: 'date-time',
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse('Invalid product UUID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Origin not allowed or missing extension header.'
+            ),
+          },
+        },
+        post: {
+          operationId: 'submitProductSocialLink',
+          summary:
+            'Submit or retract a public social/YouTube/forum review link for AI scoring (`rate.social_reviews`)',
+          description:
+            'Queues a public HTTPS social/forum/YouTube review URL as `pending` for AI scoring (10/24h per eligible account) or retracts an existing `pending` submission to `removed`.',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description: 'Master product UUID (`rate.master_products.id`)',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: ['submit', 'retract'],
+                      default: 'submit',
+                    },
+                    url: {
+                      type: 'string',
+                      format: 'uri',
+                      description:
+                        'Public HTTPS URL from YouTube, Tinh Te, Voz, Reddit, Otofun, Facebook, TikTok, or Threads.',
+                    },
+                    submission_id: {
+                      type: 'string',
+                      format: 'uuid',
+                      description: 'Required when action is `retract`.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Pending submission retracted (`status: "removed"`).',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          status: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '201': {
+              description: 'Link queued as `pending` for AI review scoring.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean' },
+                      data: {
+                        type: 'object',
+                        properties: {
+                          submission: {
+                            type: 'object',
+                            properties: {
+                              id: { type: 'string', format: 'uuid' },
+                              source_platform: { type: 'string' },
+                              canonical_url: { type: 'string', format: 'uri' },
+                              status: { type: 'string' },
+                              created_at: {
+                                type: 'string',
+                                format: 'date-time',
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse(
+              'Invalid product id, JSON body, or unsupported URL.'
+            ),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Account ineligible or forbidden origin.'),
+            '404': errorResponse(
+              'Pending submission not found for retraction.'
+            ),
+            '409': errorResponse(
+              'Duplicate link already submitted for this product.'
+            ),
+            '413': errorResponse('Request payload too large.'),
+            '429': rateLimitedResponse(
+              'Daily submission limit reached (10 per 24h).'
+            ),
+          },
+        },
+      },
       '/api/reviews/{id}/vote': {
         post: {
           operationId: 'voteOnReview',
@@ -4517,6 +4776,197 @@ function buildBaseRateOpenApiSpec(
               description: 'OpenAPI 3.1.0 JSON document.',
             },
             '500': errorResponse('Failed to build OpenAPI specification.'),
+          },
+        },
+      },
+      '/api/v1/rate/places/{id}/photos': {
+        get: {
+          operationId: 'listPlacePhotos',
+          summary: 'List approved photos for a place',
+          description:
+            'Returns approved community and verified-owner photos for a place (primary photo first, then newest approved), `own_photo_count`, and when authenticated the caller own pending or rejected uploads.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Approved place photos and optional caller uploads.',
+            },
+            '400': errorResponse('Invalid place UUID.'),
+          },
+        },
+        post: {
+          operationId: 'uploadPlacePhoto',
+          summary: 'Upload a reviewer or verified-owner place photo',
+          description:
+            'Validates magic bytes (JPEG, PNG, WebP), strips 100% of EXIF/GPS metadata via WebP re-encoding, and stores the main image plus 480px thumbnail. Reviewer uploads enter pending moderation; verified owner uploads (`source=owner`) are approved immediately.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '201': {
+              description: 'Photo processed and uploaded.',
+            },
+            '400': errorResponse(
+              'Invalid multipart upload, missing rights grant, or invalid image.'
+            ),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Verified owner status or review authorship required.'
+            ),
+            '404': errorResponse('Place or review not found.'),
+            '413': errorResponse('Photo exceeds the 5 MB size limit.'),
+            '429': errorResponse('Upload rate limit exceeded.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/places/{id}/photos/{photoId}': {
+        patch: {
+          operationId: 'updatePlacePhotoPrimary',
+          summary: 'Set or clear the primary photo for a place',
+          description:
+            'Allows a verified owner of the place to promote an approved photo to primary (clearing any prior primary photo on that place).',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'photoId',
+              in: 'path',
+              required: true,
+              description: 'Place photo UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Updated place photo record.',
+            },
+            '400': errorResponse('Invalid payload or photo not approved.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Verified owner status required.'),
+            '404': errorResponse('Photo not found.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+        delete: {
+          operationId: 'deletePlacePhoto',
+          summary: 'Delete a place photo and its storage objects',
+          description:
+            'Allows the original uploader or an administrator to remove a place photo row and delete both main and thumbnail objects from Storage.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'photoId',
+              in: 'path',
+              required: true,
+              description: 'Place photo UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Photo deleted.',
+            },
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Only the uploader or admin can delete.'),
+            '404': errorResponse('Photo not found.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/places/{id}/photos/{photoId}/report': {
+        post: {
+          operationId: 'reportPlacePhoto',
+          summary: 'Report an approved place photo for moderation review',
+          description:
+            'Submits an authenticated report (`inappropriate`, `wrong_place`, `copyright`, `privacy`, `spam`, optional note <= 280 chars) and increments the photo report counter.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'photoId',
+              in: 'path',
+              required: true,
+              description: 'Place photo UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '201': {
+              description: 'Report recorded.',
+            },
+            '400': errorResponse('Invalid reason or note length.'),
+            '401': errorResponse('Authentication required.'),
+            '404': errorResponse('Approved photo not found.'),
+            '409': errorResponse('Caller already reported this photo.'),
+            '429': errorResponse('Report rate limit exceeded.'),
+            '503': errorResponse('Place photos schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/admin/place-photos': {
+        get: {
+          operationId: 'listAdminPlacePhotosQueue',
+          summary: 'List pending and reported place photos for moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Lists pending or reported place photos.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description: 'Moderation queue entries.',
+            },
+            '401': errorResponse('Unauthorized moderation token.'),
+            '503': errorResponse('Moderation secret not configured.'),
+          },
+        },
+        patch: {
+          operationId: 'moderateAdminPlacePhoto',
+          summary: 'Approve, reject, or delete a place photo in moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Approves, rejects with reason, or deletes a photo and its storage objects.',
+          tags: ['Platform Telemetry'],
+          responses: {
+            '200': {
+              description: 'Moderation action applied.',
+            },
+            '400': errorResponse('Invalid photo_id or action.'),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '404': errorResponse('Photo not found.'),
+            '503': errorResponse('Moderation secret or schema unavailable.'),
           },
         },
       },

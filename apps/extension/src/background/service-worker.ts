@@ -1998,6 +1998,84 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       return true;
     }
 
+    if (msgType === 'RATE_SUBMIT_SOCIAL_LINK') {
+      if (!isPrivilegedExtensionSender(sender)) {
+        reply({ ok: false, status: 403, error: 'Unauthorized sender' });
+        return false;
+      }
+      const UUID_RE =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const rawMasterId = safeGetOwn(message, 'masterProductId');
+      const rawUrl = safeGetOwn(message, 'url');
+      if (typeof rawMasterId !== 'string' || !UUID_RE.test(rawMasterId.trim())) {
+        reply({ ok: false, status: 400, error: 'Invalid masterProductId' });
+        return false;
+      }
+      if (
+        typeof rawUrl !== 'string' ||
+        rawUrl.trim().length < 12 ||
+        rawUrl.trim().length > 1000 ||
+        !rawUrl.trim().startsWith('https://')
+      ) {
+        reply({ ok: false, status: 400, error: 'Invalid social review URL' });
+        return false;
+      }
+
+      const masterId = rawMasterId.trim();
+      const targetUrl = rawUrl.trim();
+      void (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const settings = await getSettings();
+          const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
+          if (!apiBaseUrl) {
+            reply({ ok: false, status: 400, error: 'Invalid API base URL' });
+            return;
+          }
+          const extVersion = chrome.runtime.getManifest()?.version || '2.0.1';
+          const endpoint = `${apiBaseUrl}/api/v1/rate/products/${encodeURIComponent(masterId)}/social-link`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            credentials: 'include',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Extension-Version': extVersion,
+            },
+            body: JSON.stringify({ url: targetUrl }),
+            signal: controller.signal,
+          });
+          let parsed: Record<string, unknown> | null = null;
+          try {
+            const rawJson: unknown = await res.json();
+            parsed = isPlainRecord(rawJson) ? rawJson : null;
+          } catch {
+            releaseResponseBody(res);
+          }
+          const code =
+            parsed && typeof safeGetOwn(parsed, 'code') === 'string'
+              ? String(safeGetOwn(parsed, 'code'))
+              : '';
+          reply({
+            ok: res.ok,
+            status: res.status,
+            code,
+            data: parsed ? (safeGetOwn(parsed, 'data') ?? null) : null,
+          });
+        } catch (err) {
+          reply({
+            ok: false,
+            status: 0,
+            error: sanitizeErrorMessage(err, 'Social link submit failed'),
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      return true;
+    }
+
     return false;
   });
 }
