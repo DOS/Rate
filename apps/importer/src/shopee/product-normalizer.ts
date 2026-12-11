@@ -29,6 +29,7 @@ import {
   namesTitaniumCase,
   LAPTOP_RAM_SIZES,
   macbookBaseRams,
+  withLaptopRamSuffix,
   namesLaptopSkuCode,
   readLaptopRam,
   readSamsungWatchVariant,
@@ -10436,8 +10437,9 @@ export class ProductNormalizer {
         : statedLaptopRam;
     // The RAM suffix is added after the cut, so a long model never loses it and re-merges RAMs.
     // RAM alone is no model: a title with no model stays unkeyable.
-    if (laptopRam !== null && slugify(model))
-      model = `${model.slice(0, 100).trim()} ${laptopRam}GB RAM`;
+    if (laptopRam !== null && slugify(model)) {
+      model = withLaptopRamSuffix(model, laptopRam);
+    }
     const keyable = hasExplicitServiceKey
       ? true
       : Boolean(slugify(brand) && slugify(model)) && !isAccessory;

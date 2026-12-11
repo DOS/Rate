@@ -6,7 +6,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ProductNormalizer } from '../product-normalizer.js';
-import { conflictingVariantAttributes, readLaptopRam } from '../variant-attributes.js';
+import {
+  conflictingVariantAttributes,
+  readLaptopRam,
+  withLaptopRamSuffix,
+} from '../variant-attributes.js';
 
 const normalizer = new ProductNormalizer();
 const keyOf = (title: string, categorySlug = 'laptops'): string | null => {
@@ -119,4 +123,22 @@ test('a spaced plus pair and a capacity before DDR read as RAM; RAM alone never 
   );
   const modelless = keyOf('Laptop Lenovo 8GB/512GB');
   assert.ok(!modelless || !/8gb-ram/.test(modelless), `${modelless}`);
+});
+
+test('the RAM suffix keeps the whole model when it fits and never passes 120 characters', () => {
+  const model = `ThinkPad ${'Mobile Workstation Edition '.repeat(3)}Alpha1234567890`
+    .slice(0, 108)
+    .trim();
+  assert.ok(model.length > 100 && model.length <= 109, `${model.length}`);
+  // the old cut at 100 characters changed the model text; now only the suffix is added
+  assert.equal(withLaptopRamSuffix(model, 16), `${model} 16GB RAM`);
+  // two long models that differ only after character 100 stay apart
+  const a = `${'x'.repeat(104)}AAAA`;
+  const b = `${'x'.repeat(104)}BBBB`;
+  assert.equal(a.length, 108);
+  assert.notEqual(withLaptopRamSuffix(a, 16), withLaptopRamSuffix(b, 16));
+  // a 120-character model gives up room to the suffix and still ends with it
+  const full = withLaptopRamSuffix('y'.repeat(120), 128);
+  assert.equal(full.length, 120);
+  assert.ok(full.endsWith(' 128GB RAM'));
 });
