@@ -512,7 +512,9 @@ const MISREAD_BRANDS = new Set(['google', 'hp']);
  * - brand-loss: a real stored brand never becomes `khac` (unknown brand), and a
  *   brand the master's own titles name is never swapped for another;
  * - model-code: the stored model code must stay in the key, and descriptor words
- *   ("inverter 13 kg") may only follow it, never come before it.
+ *   ("inverter 13 kg") may only follow it, never come before it;
+ * - truncated: a whole-name stored key is never cut short to its first words (DOS/Rate#3656):
+ *   the key would be shared by every product that starts the same way.
  */
 export function heldReason(oldKey, newKey, titles = []) {
   const o = splitKey(oldKey);
@@ -539,6 +541,13 @@ export function heldReason(oldKey, newKey, titles = []) {
     // The code is gone and no other code takes its place.
     if (at < 0 && !newTokens.some(isCodeToken)) return 'model-code';
   }
+  if (
+    isWholeNameKey(oldKey) &&
+    newTokens.length > 0 &&
+    newTokens.length < oldTokens.length &&
+    newTokens.every((t, i) => t === oldTokens[i])
+  )
+    return 'truncated';
   return null;
 }
 

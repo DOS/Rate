@@ -1238,6 +1238,13 @@ test('a service master is skipped, not re-keyed by the product normalizer', () =
 // [old key, key the audit proposed, listing titles]: every one is held back.
 const HELD_SAMPLE = [
   [
+    // DOS/Rate#3656: the new key only cuts the whole-name key short.
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown',
+    'locknlock:may-tam-nuoc-khong:unknown',
+    ['Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator'],
+    'truncated',
+  ],
+  [
     'fitobimbi:siro-an-ngon-appetito-ho-tro-tang-cuong-tieu-hoa:unknown',
     'khac:siro-an-ngon-appetito:unknown',
     [
@@ -1488,4 +1495,38 @@ test('a code that starts with digits and ends in a unit letter is still a code (
     ]),
     'model-code'
   );
+});
+
+test('a truncating proposal is held only for a whole-name stored key (DOS/Rate#3656)', () => {
+  const whole =
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown';
+  assert.equal(
+    heldReason(whole, 'locknlock:may-tam-nuoc-khong:unknown', []),
+    'truncated'
+  );
+  // the same words with a model code after them are not a cut
+  assert.equal(
+    heldReason(
+      whole,
+      'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator-enr156:unknown',
+      []
+    ),
+    null
+  );
+  // a shorter key that is not the first words of the stored one is not this rule's case
+  assert.equal(
+    heldReason(whole, 'locknlock:may-tam-nuoc-irrigator:unknown', []),
+    null
+  );
+  // a stored key of fewer than six words is no whole-name key
+  assert.equal(
+    heldReason(
+      'daikin:1-chieu-inverter-15hp:unknown',
+      'daikin:1-chieu-inverter:unknown',
+      []
+    ),
+    null
+  );
+  // an unchanged key is not a truncation
+  assert.equal(heldReason(whole, whole, []), null);
 });
