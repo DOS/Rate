@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import {
   BsArrowClockwise,
   BsCheckCircle,
@@ -26,8 +26,6 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-
-const SESSION_STORAGE_KEY = 'rate.admin.moderation.secret.v1';
 
 const PHOTO_FILTERS = [
   'queue',
@@ -96,8 +94,7 @@ interface ModerationCopy {
   readonly unlockDescription: string;
   readonly secretLabel: string;
   readonly secretPlaceholder: string;
-  readonly rememberLabel: string;
-  readonly rememberHint: string;
+  readonly memoryOnlyHint: string;
   readonly unlockButton: string;
   readonly unlockingButton: string;
   readonly lockSessionButton: string;
@@ -183,9 +180,8 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
       'Nhập mã bí mật kiểm duyệt để tải hàng đợi. Mã chỉ được gửi qua tiêu đề X-Rate-Moderation-Secret và không bao giờ lưu trên URL.',
     secretLabel: 'Mã bí mật kiểm duyệt',
     secretPlaceholder: 'Nhập mã bí mật kiểm duyệt...',
-    rememberLabel: 'Ghi nhớ trong phiên tab hiện tại (sessionStorage)',
-    rememberHint:
-      'Mặc định tắt. Khi bật, mã sẽ tự xóa khi đóng tab hoặc khi bấm Khóa phiên.',
+    memoryOnlyHint:
+      'Mã chỉ lưu tạm trong bộ nhớ phiên trang hiện tại (không ghi vào trình duyệt) và tự xóa khi tải lại trang, đóng tab hoặc bấm Khóa phiên.',
     unlockButton: 'Mở khóa bảng kiểm duyệt',
     unlockingButton: 'Đang xác thực...',
     lockSessionButton: 'Khóa phiên',
@@ -303,9 +299,8 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
       'Enter the moderation secret to access the queues. The secret is sent only in the X-Rate-Moderation-Secret header and never stored in URLs.',
     secretLabel: 'Moderation secret',
     secretPlaceholder: 'Enter moderation secret...',
-    rememberLabel: 'Remember in current browser tab (sessionStorage)',
-    rememberHint:
-      'Off by default. When checked, the secret is cleared when the tab closes or when you click Lock Session.',
+    memoryOnlyHint:
+      'Kept in page memory only (never written to browser storage) and cleared on refresh, tab close, or when you click Lock Session.',
     unlockButton: 'Unlock Console',
     unlockingButton: 'Verifying...',
     lockSessionButton: 'Lock Session',
@@ -422,9 +417,8 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
       'Zadejte moderační tajný klíč pro přístup k frontám. Klíč se posílá pouze v hlavičce X-Rate-Moderation-Secret a nikdy v URL.',
     secretLabel: 'Moderační klíč',
     secretPlaceholder: 'Zadejte moderační klíč...',
-    rememberLabel: 'Zapamatovat v aktuální kartě prohlížeče (sessionStorage)',
-    rememberHint:
-      'Ve výchozím stavu vypnuto. Při zapnutí se klíč smaže po zavření karty nebo kliknutí na Zamknout relaci.',
+    memoryOnlyHint:
+      'Klíč zůstává pouze v paměti aktuální stránky (neukládá se do úložiště prohlížeče) a smaže se po obnovení, zavření karty nebo kliknutí na Zamknout relaci.',
     unlockButton: 'Odemknout konzoli',
     unlockingButton: 'Ověřování...',
     lockSessionButton: 'Zamknout relaci',
@@ -572,33 +566,6 @@ function formatTimestamp(iso: string | null, locale: string): string {
   }
 }
 
-function readStoredSessionSecret(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    return window.sessionStorage.getItem(SESSION_STORAGE_KEY)?.trim() ?? '';
-  } catch {
-    return '';
-  }
-}
-
-function writeStoredSessionSecret(secret: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, secret);
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
-}
-
-function clearStoredSessionSecret(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore storage restrictions.
-  }
-}
-
 function photoStatusBadgeVariant(
   status: AdminPlacePhoto['status']
 ): 'warning' | 'success' | 'danger' {
@@ -629,7 +596,6 @@ export default function PlaceModerationConsole({
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
 
   const [secretInput, setSecretInput] = useState('');
-  const [rememberInTab, setRememberInTab] = useState(false);
   const [activeSecret, setActiveSecret] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -661,7 +627,6 @@ export default function PlaceModerationConsole({
   const [revokeReasonInput, setRevokeReasonInput] = useState('');
 
   const lockWithError = useCallback((message: string | null) => {
-    clearStoredSessionSecret();
     setActiveSecret(null);
     setPhotos([]);
     setClaims([]);
@@ -675,7 +640,6 @@ export default function PlaceModerationConsole({
   const handleLockSession = useCallback(() => {
     lockWithError(null);
     setSecretInput('');
-    setRememberInTab(false);
     setStatusNotice({ kind: 'info', message: copy.sessionLockedNotice });
   }, [copy.sessionLockedNotice, lockWithError]);
 
@@ -800,7 +764,7 @@ export default function PlaceModerationConsole({
   );
 
   const unlockWithSecret = useCallback(
-    async (candidateSecret: string, persistInSession: boolean) => {
+    async (candidateSecret: string) => {
       const cleaned = candidateSecret.trim();
       if (!cleaned) {
         setAuthError(copy.secretRequiredError);
@@ -818,11 +782,6 @@ export default function PlaceModerationConsole({
         if (photosOk && claimsOk) {
           setActiveSecret(cleaned);
           setSecretInput('');
-          if (persistInSession) {
-            writeStoredSessionSecret(cleaned);
-          } else {
-            clearStoredSessionSecret();
-          }
         }
       } finally {
         setUnlocking(false);
@@ -837,19 +796,10 @@ export default function PlaceModerationConsole({
     ]
   );
 
-  useEffect(() => {
-    const stored = readStoredSessionSecret();
-    if (!stored) return;
-    setRememberInTab(true);
-    void unlockWithSecret(stored, true);
-    // Only auto-restore on initial mount when user opted into sessionStorage.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const handleUnlockSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (unlocking) return;
-    void unlockWithSecret(secretInput, rememberInTab);
+    void unlockWithSecret(secretInput);
   };
 
   const handleSelectPhotoFilter = (nextFilter: PhotoFilter) => {
@@ -1175,28 +1125,12 @@ export default function PlaceModerationConsole({
                 />
               </div>
 
-              <div className="flex items-start gap-[8px] text-[13px] text-fg-primary">
-                <input
-                  id={`${idPrefix}-remember`}
-                  type="checkbox"
-                  checked={rememberInTab}
-                  onChange={(event) => setRememberInTab(event.target.checked)}
-                  disabled={unlocking}
-                  className="mt-[3px]"
-                  data-testid="moderation-remember-checkbox"
-                />
-                <label
-                  htmlFor={`${idPrefix}-remember`}
-                  className="flex cursor-pointer flex-col gap-[2px]"
-                >
-                  <span className="font-medium text-fg-primary">
-                    {copy.rememberLabel}
-                  </span>
-                  <span className="text-[12px] text-fg-secondary">
-                    {copy.rememberHint}
-                  </span>
-                </label>
-              </div>
+              <p
+                className="m-[0px]! text-[12px] leading-[1.45] text-fg-secondary"
+                data-testid="moderation-memory-hint"
+              >
+                {copy.memoryOnlyHint}
+              </p>
 
               {authError && (
                 <div
@@ -1318,7 +1252,7 @@ export default function PlaceModerationConsole({
                           {safeThumb ? (
                             <img
                               src={safeThumb}
-                              alt={`${photo.uploader_display_name} - ${photo.place_id}`}
+                              alt=""
                               loading="lazy"
                               className="h-full w-full object-cover"
                             />

@@ -36,7 +36,7 @@ async function main() {
         'Kiểm duyệt nội bộ Rate',
         'Mở khóa phiên kiểm duyệt',
         'Mã bí mật kiểm duyệt',
-        'Ghi nhớ trong phiên tab hiện tại (sessionStorage)',
+        'không ghi vào trình duyệt',
         'Mở khóa bảng kiểm duyệt',
       ],
     },
@@ -46,7 +46,7 @@ async function main() {
         'Rate Internal Moderation',
         'Unlock Moderation Session',
         'Moderation secret',
-        'Remember in current browser tab (sessionStorage)',
+        'never written to browser storage',
         'Unlock Console',
       ],
     },
@@ -56,7 +56,7 @@ async function main() {
         'Interní moderace Rate',
         'Odemknout moderační relaci',
         'Moderační klíč',
-        'Zapamatovat v aktuální kartě prohlížeče (sessionStorage)',
+        'neukládá se do úložiště prohlížeče',
         'Odemknout konzoli',
       ],
     },
@@ -75,11 +75,11 @@ async function main() {
     assert.match(html, /data-testid="moderation-secret-input"/);
     assert.match(html, /type="password"/);
     assert.match(html, /autoComplete="off"|autocomplete="off"/);
-    assert.match(html, /data-testid="moderation-remember-checkbox"/);
+    assert.match(html, /data-testid="moderation-memory-hint"/);
     assert.doesNotMatch(
       html,
-      /<input[^>]*data-testid="moderation-remember-checkbox"[^>]*\bchecked\b/,
-      `${locale}: sessionStorage remember checkbox must be unchecked by default`
+      /data-testid="moderation-remember-checkbox"/,
+      `${locale}: must not persist moderation secret in browser storage`
     );
     assert.match(html, /data-testid="moderation-unlock-submit"/);
     assert.doesNotMatch(
@@ -157,8 +157,12 @@ async function main() {
 
   assert.doesNotMatch(
     consoleSrc,
-    /\blocalStorage\b/,
-    'PlaceModerationConsole.tsx must never touch localStorage'
+    /\blocalStorage\b|\bsessionStorage\b/,
+    'PlaceModerationConsole.tsx must never touch localStorage or sessionStorage'
+  );
+  assert.ok(
+    tabsSrc.includes('ref={ref}'),
+    'tabs.tsx TabsTrigger must forward ref to the underlying button element'
   );
   assert.doesNotMatch(
     consoleSrc,

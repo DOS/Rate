@@ -56,11 +56,13 @@ function TabsTrigger({
   active = false,
   className,
   type = 'button',
+  ref,
   children,
   ...props
 }: TabsTriggerProps) {
   return (
     <button
+      ref={ref}
       role="tab"
       type={type}
       data-slot="tabs-trigger"
