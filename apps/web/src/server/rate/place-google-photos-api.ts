@@ -10,9 +10,9 @@ import './server-only';
 import { NextResponse } from 'next/server';
 import { createLogger } from '@/lib/logger';
 import {
-  countOwnPlacePhotos,
+  countStoredPlacePhotos,
   googleMapsPlaceUrl,
-  planGoogleBridge,
+  planGoogleBridgeForCounts,
 } from '@/lib/place-photo-bridge';
 import { getPlacePhotosSummary, getRateClient } from '@/lib/rate-api';
 import {
@@ -46,7 +46,9 @@ export const googleGalleryRateLimiter = new BoundedSlidingWindowRateLimiter({
 
 export interface GalleryPlace {
   readonly googlePlaceId: string | null;
-  readonly ownPhotoCount: number;
+  /** Stored pictures minus a logo stand-in, and approved uploads: the same two counts the page uses. */
+  readonly storedPhotoCount: number;
+  readonly approvedPhotoCount: number;
 }
 
 export interface GalleryDeps {
@@ -79,11 +81,11 @@ export async function loadGalleryPlace(
   // answers 0 while that table is not deployed.
   const uploads = await getPlacePhotosSummary(masterId).catch(() => null);
   return {
-    ownPhotoCount: countOwnPlacePhotos({
+    storedPhotoCount: countStoredPlacePhotos({
       images: Array.isArray(row.images) ? row.images : [],
       metadata: row.metadata,
-      approvedPhotoCount: uploads?.ownPhotoCount ?? 0,
     }),
+    approvedPhotoCount: uploads?.ownPhotoCount ?? 0,
     googlePlaceId: await getPlaceGooglePlaceId(masterId),
   };
 }
@@ -131,9 +133,11 @@ export async function handleGooglePhotosRequest(
   }
   if (!place) return json({ error: 'Not found' }, 404);
 
-  const plan = planGoogleBridge({
+  // The page's rule, not a copy of it: a gallery the page would not offer is not served here either.
+  const plan = planGoogleBridgeForCounts({
     googlePlaceId: place.googlePlaceId,
-    ownPhotoCount: place.ownPhotoCount,
+    storedPhotoCount: place.storedPhotoCount,
+    approvedPhotoCount: place.approvedPhotoCount,
   });
   if (!plan.gallery || !place.googlePlaceId) {
     return json({ photos: [], mapsUri: null });

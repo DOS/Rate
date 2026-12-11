@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  loadPlacePhotoBridge,
+  type PlacePhotoBridgeDeps,
+} from '../place-photo-bridge-loader';
+import {
   GALLERY_PHOTO_COUNT,
   handleGooglePhotosRequest,
   type GalleryDeps,
@@ -23,7 +27,11 @@ const SET = {
 function deps(over: Partial<GalleryDeps> = {}) {
   const asked: { skip: number; count: number }[] = [];
   const d: GalleryDeps = {
-    loadPlace: async () => ({ googlePlaceId: PID, ownPhotoCount: 0 }),
+    loadPlace: async () => ({
+      googlePlaceId: PID,
+      storedPhotoCount: 0,
+      approvedPhotoCount: 0,
+    }),
     fetchPhotos: async (_id, options) => {
       asked.push(options);
       return SET;
@@ -50,8 +58,10 @@ describe('google photos gallery route (DOS/Rate#3575)', () => {
 
   it('does not call Google for a place with three own photos, or without a place id', async () => {
     for (const place of [
-      { googlePlaceId: PID, ownPhotoCount: 3 },
-      { googlePlaceId: null, ownPhotoCount: 0 },
+      { googlePlaceId: PID, storedPhotoCount: 3, approvedPhotoCount: 0 },
+      { googlePlaceId: PID, storedPhotoCount: 0, approvedPhotoCount: 3 },
+      { googlePlaceId: PID, storedPhotoCount: 1, approvedPhotoCount: 2 },
+      { googlePlaceId: null, storedPhotoCount: 0, approvedPhotoCount: 0 },
     ]) {
       const { d, asked } = deps({ loadPlace: async () => place });
       const res = await handleGooglePhotosRequest(req(), ID, d);
@@ -97,5 +107,54 @@ describe('google photos gallery route (DOS/Rate#3575)', () => {
       d
     );
     assert.equal(asked.length, 1);
+  });
+  it('offers the gallery exactly when the page offers its button, for every mix of stored photos and uploads', async () => {
+    const SET_ONE = SET;
+    const pageDeps: PlacePhotoBridgeDeps = {
+      bridgeAvailable: () => true,
+      readGooglePlaceId: async () => PID,
+      fetchPhotos: async () => SET_ONE,
+    };
+    for (let stored = 0; stored <= 4; stored++) {
+      for (let uploads = 0; uploads <= 4; uploads++) {
+        const bridge = await loadPlacePhotoBridge(
+          {
+            masterId: 'm1',
+            images: Array.from({ length: stored }, (_, i) => `https://x/${i}`),
+            approvedPhotoCount: uploads,
+          },
+          pageDeps
+        );
+        const { d, asked } = deps({
+          loadPlace: async () => ({
+            googlePlaceId: PID,
+            storedPhotoCount: stored,
+            approvedPhotoCount: uploads,
+          }),
+        });
+        await handleGooglePhotosRequest(req(), ID, d);
+        assert.equal(
+          asked.length === 1,
+          bridge?.plan.gallery === true,
+          `stored ${stored}, uploads ${uploads}`
+        );
+      }
+    }
+    // Three uploads and no stored picture: no button on the page and an empty gallery here.
+    const { d, asked } = deps({
+      loadPlace: async () => ({
+        googlePlaceId: PID,
+        storedPhotoCount: 0,
+        approvedPhotoCount: 3,
+      }),
+    });
+    assert.deepEqual(
+      await (await handleGooglePhotosRequest(req(), ID, d)).json(),
+      {
+        photos: [],
+        mapsUri: null,
+      }
+    );
+    assert.equal(asked.length, 0);
   });
 });
