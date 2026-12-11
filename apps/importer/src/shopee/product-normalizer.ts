@@ -2769,6 +2769,15 @@ function isProductCodeToken(token: string): boolean {
     );
 }
 
+/**
+ * A generic product noun that opens a title naming no model yet ("Máy Tăm Nước Không Dây
+ * Philips HX3806", "Quạt Không Dây ..."), not a phone, tablet or watch line (DOS/Rate#3656).
+ */
+const GENERIC_PRODUCT_NOUN_RE =
+  /^(?:m[aá]y|bộ|quạt|nồi|bếp|tủ|bình|lò|đèn|loa|robot|ấm|chảo|bơm|vòi|bàn|ghế)$/iu;
+/** Words a title of that kind may spend on its name before its model code (DOS/Rate#3656). */
+const GENERIC_PRODUCT_MODEL_CAP = 8;
+
 // Screen sizes an Apple line is sold in. A bare number counts only on its own: not in a
 // part code ("Z15S"), after "RAM" or an OS name ("macOS 14"), or before a storage, a
 // RAM/ROM pair or a core count ("16GB", "16G", "16/512", "16-core", "16 nhân CPU").
@@ -9818,9 +9827,27 @@ export class ProductNormalizer {
         // A trailing "Plus" word is part of the model even past the 4-token cap,
         // so "Redmi Note 13 Pro Plus" keys like "Redmi Note 13 Pro+" (#597); so is
         // "Max" after "Pro": "Redmi Note 17 Pro Max" is not the Pro (DOS/Rate#815).
-        const tokenCap = categorySlug === 'earbuds' ? 6 : 4;
+        // A title that opens with a generic product noun and has no digit yet keeps its words
+        // up to its model code (or eight words), not four: the four-word cut made every
+        // "Máy Tăm Nước Không Dây <brand> <code>" the same "may-tam-nuoc-khong" key
+        // (DOS/Rate#3656). A "không" is never cut from the word that completes it
+        // ("không dây", "không chổi than").
+        const genericNounTitle =
+          modelTokens.length > 0 &&
+          GENERIC_PRODUCT_NOUN_RE.test(modelTokens[0]!.normalize('NFC')) &&
+          !modelTokens.some(t => /\d/.test(t));
+        const tokenCap = genericNounTitle
+          ? GENERIC_PRODUCT_MODEL_CAP
+          : categorySlug === 'earbuds'
+            ? 6
+            : 4;
+        const lastModelToken = (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC');
+        const completesNegation =
+          (/^kh[oô]ng$/iu.test(lastModelToken) && /^(?:d[aâ]y|ch[oổ]i)[,;]?$/iu.test(tok)) ||
+          (/^ch[oổ]i$/iu.test(lastModelToken) && /^than[,;]?$/iu.test(tok));
         if (
           modelTokens.length >= tokenCap &&
+          !completesNegation &&
           !(modelTokens.length === tokenCap && /^plus(?:[,;]?$|\/)/i.test(tok)) &&
           // A glued colour past the cap still takes its first word back out
           // ("S24 Ultra Titan Gray/256GB", DOS/Rate#1481).
@@ -9988,9 +10015,30 @@ export class ProductNormalizer {
           if (tok.length > 1) modelTokens.push(tok.slice(0, -1));
           break;
         }
+        // The brand is the key's own first part: a generic noun title that names it again
+        // ("... Không Dây Philips HX3806") does not repeat it in the model (DOS/Rate#3656).
+        if (
+          modelTokens.length > 0 &&
+          GENERIC_PRODUCT_NOUN_RE.test(modelTokens[0]!.normalize('NFC')) &&
+          brand !== 'Khác' &&
+          tok.normalize('NFC').toLowerCase() === brand.normalize('NFC').toLowerCase()
+        ) {
+          if (endsAfterBoundary) break;
+          continue;
+        }
         modelTokens.push(tok);
         hasProductCode ||= isProductCodeToken(tok);
         if (endsAfterBoundary) break;
+        // The model code ends a generic noun title ("... Philips HX3806"): what follows it
+        // (colour, packaging, shop words) names no other model (DOS/Rate#3656).
+        if (
+          GENERIC_PRODUCT_NOUN_RE.test(modelTokens[0]!.normalize('NFC')) &&
+          modelTokens.length > 1 &&
+          /\d/.test(tok) &&
+          /\p{L}/u.test(tok)
+        ) {
+          break;
+        }
       }
       // No model token is no model: the title is unkeyable (DOS/Rate#1151) rather than
       // keyed on whatever came first, which linked different phones to one master

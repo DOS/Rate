@@ -1,0 +1,113 @@
+/**
+ * DOS/Rate#3656: a title that opens with a generic product noun ("Máy Tăm Nước Không Dây ...")
+ * was keyed by its first four words, so every brand's water flosser became
+ * `<brand>:may-tam-nuoc-khong`. It keeps its words up to its model code, and a "không" is never
+ * cut from the word that completes it. Phone, tablet and watch keys do not move.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ProductNormalizer } from '../product-normalizer.js';
+
+const normalizer = new ProductNormalizer();
+const keyOf = (title: string, categorySlug = 'smartphones'): string | null => {
+  const r = normalizer.normalize({
+    itemId: 'x',
+    shopId: 'x',
+    title,
+    categorySlug,
+    priceMin: 1,
+    priceMax: 1,
+  } as unknown as Parameters<ProductNormalizer['normalize']>[0]);
+  return r.keyable === false ? null : r.model_key;
+};
+
+test('two models of one brand under a "không dây" noun title key apart', () => {
+  assert.equal(
+    keyOf('Máy Tăm Nước Không Dây Philips HX3806'),
+    'philips:may-tam-nuoc-khong-day-hx3806:unknown'
+  );
+  assert.equal(
+    keyOf('Máy Tăm Nước Không Dây Philips HX3826'),
+    'philips:may-tam-nuoc-khong-day-hx3826:unknown'
+  );
+  assert.notEqual(
+    keyOf('Máy Tăm Nước Không Dây Philips HX3806'),
+    keyOf('Máy Tăm Nước Không Dây Philips HX3826')
+  );
+});
+
+test('the live titles of the audit proposal no longer end at "khong"', () => {
+  const live = [
+    'Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator',
+    'Máy Tăm Nước Không Dây Xiaomi Mijia F300',
+    'Máy Hút Bụi Không Dây Dyson V15 Detect',
+    'Máy Cạo Râu Không Dây Philips S5000',
+    'Quạt Không Dây Xiaomi',
+  ];
+  for (const title of live) {
+    const key = keyOf(title)!;
+    assert.ok(!/-khong:[^:]*$/.test(key), `${key} <- ${title}`);
+    assert.ok(key.split(':')[1]!.includes('khong-day'), `${key} <- ${title}`);
+  }
+  assert.equal(
+    keyOf('Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator'),
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown'
+  );
+});
+
+test('a model code ends the key: what follows it (colour, shop words) is not a model', () => {
+  assert.equal(
+    keyOf('Máy Tăm Nước LocknLock ENR156 Màu Trắng'),
+    'locknlock:may-tam-nuoc-enr156:unknown'
+  );
+  assert.equal(
+    keyOf('Máy Tăm Nước LocknLock ENR156 Màu Trắng'),
+    keyOf('Máy Tăm Nước LocknLock ENR156')
+  );
+});
+
+test('"không chổi than" and "không dây" are kept whole', () => {
+  assert.equal(
+    keyOf('Máy Khoan Không Chổi Than Bosch GSB 18V-50 Professional'),
+    'bosch:may-khoan-khong-choi-than-gsb-18v-50:unknown'
+  );
+  assert.equal(
+    keyOf('Loa Bluetooth Không Dây JBL Charge 5'),
+    'jbl:loa-bluetooth-khong-day-charge-5:unknown'
+  );
+});
+
+test('a title without a model code keeps at most eight words', () => {
+  const key = keyOf('Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator Portable Travel')!;
+  assert.equal(key.split(':')[1]!.split('-').length, 8);
+});
+
+test('phone, tablet, watch and laptop keys do not move', () => {
+  assert.equal(keyOf('Apple iPhone 15 Pro Max 256GB'), 'apple:iphone-15-pro-max:256gb');
+  assert.equal(keyOf('Samsung Galaxy S24 Ultra 12GB/256GB'), 'samsung:galaxy-s24-ultra:256gb');
+  assert.equal(
+    keyOf('Samsung Galaxy Tab A11 Wifi 4GB 64GB', 'tablets'),
+    'samsung:galaxy-tab-a11-wi-fi:64gb'
+  );
+  assert.equal(
+    keyOf('Samsung Galaxy Watch8 44mm', 'smartwatches'),
+    'samsung:galaxy-watch8-44mm:32gb'
+  );
+  assert.equal(keyOf('Tai nghe không dây Sony WH-1000XM5'), 'sony:wh-1000xm5:unknown');
+});
+
+test('the brand is not repeated inside the model of a generic noun title', () => {
+  for (const title of [
+    'Máy Tăm Nước Không Dây Philips HX3806',
+    'Máy Hút Bụi Không Dây Dyson V15 Detect',
+    'Máy Cạo Râu Không Dây Philips S5000',
+  ]) {
+    const [brand, model] = keyOf(title)!.split(':') as [string, string];
+    assert.ok(!model.split('-').includes(brand), `${brand}:${model}`);
+  }
+  // a stored key written by the old whole-name path is the key the live title now computes
+  assert.equal(
+    keyOf('Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator'),
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown'
+  );
+});
