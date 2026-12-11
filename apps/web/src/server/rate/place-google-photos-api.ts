@@ -11,6 +11,7 @@ import { NextResponse } from 'next/server';
 import { createLogger } from '@/lib/logger';
 import {
   countOwnPlacePhotos,
+  googleMapsPlaceUrl,
   planGoogleBridge,
 } from '@/lib/place-photo-bridge';
 import { getRateClient } from '@/lib/rate-api';
@@ -133,5 +134,8 @@ export async function handleGooglePhotosRequest(
     skip,
     count: GALLERY_PHOTO_COUNT,
   });
-  return json({ photos: set?.photos ?? [], mapsUri: set?.mapsUri ?? null });
+  return json({
+    photos: set?.photos ?? [],
+    mapsUri: set?.mapsUri ?? googleMapsPlaceUrl(place.googlePlaceId),
+  });
 }

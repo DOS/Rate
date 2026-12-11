@@ -21,6 +21,7 @@ const COVER = {
 function deps(over: Partial<PlacePhotoBridgeDeps> = {}) {
   const calls = { id: 0, photos: 0 };
   const d: PlacePhotoBridgeDeps = {
+    bridgeAvailable: () => true,
     readGooglePlaceId: async () => {
       calls.id++;
       return PID;
@@ -62,7 +63,7 @@ describe('place photo bridge loader (DOS/Rate#3575)', () => {
     assert.deepEqual(bridge, {
       plan: { cover: false, gallery: true },
       cover: null,
-      mapsUri: null,
+      mapsUri: `https://www.google.com/maps/place/?q=place_id:${PID}`,
     });
     assert.equal(
       calls.photos,
@@ -97,14 +98,33 @@ describe('place photo bridge loader (DOS/Rate#3575)', () => {
       },
     }).d;
     assert.equal(await loadPlacePhotoBridge(place([]), failing), null);
+    // Google has no photo, or a stop: no cover and no gallery button promising photos.
     const noCover = await loadPlacePhotoBridge(
       place([]),
       deps({ fetchPhotos: async () => null }).d
     );
     assert.equal(
-      noCover?.cover,
+      noCover,
       null,
-      'quota, breaker or error: no cover, the page keeps its logo or icon'
+      'the page keeps its logo or icon, nothing else'
+    );
+  });
+
+  it('does no bridge work at all while Google is off (no key, cap used, breaker open)', async () => {
+    const { d, calls } = deps({ bridgeAvailable: () => false });
+    assert.equal(await loadPlacePhotoBridge(place([]), d), null);
+    assert.equal(await loadPlacePhotoBridge(place(['a']), d), null);
+    assert.deepEqual(calls, { id: 0, photos: 0 }, 'not even the place id read');
+  });
+
+  it('falls back to the Google Maps place link when Google sent none', async () => {
+    const { d } = deps({
+      fetchPhotos: async () => ({ mapsUri: null, photos: COVER.photos }),
+    });
+    const bridge = await loadPlacePhotoBridge(place([]), d);
+    assert.equal(
+      bridge?.mapsUri,
+      `https://www.google.com/maps/place/?q=place_id:${PID}`
     );
   });
 });

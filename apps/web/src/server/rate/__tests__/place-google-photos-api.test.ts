@@ -64,7 +64,10 @@ describe('google photos gallery route (DOS/Rate#3575)', () => {
     const { d } = deps({ fetchPhotos: async () => null });
     const res = await handleGooglePhotosRequest(req(), ID, d);
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { photos: [], mapsUri: null });
+    assert.deepEqual(await res.json(), {
+      photos: [],
+      mapsUri: `https://www.google.com/maps/place/?q=place_id:${PID}`,
+    });
   });
 
   it('is 404 for a bad id or a place that is not published, 429 when rate limited', async () => {

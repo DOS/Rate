@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createServer } from 'node:http';
 import {
   GOOGLE_PLACES_DAILY_CAP_ENV,
   GOOGLE_PLACES_KEY_ENV,
   createGooglePlacesPhotoClient,
+  createNodeFetch,
 } from '../google-places-photos';
 
 const PID = 'ChIJN1t_tDeuEmsRUsoyG83frY4';
@@ -246,5 +248,80 @@ describe('google places photo client (DOS/Rate#3575)', () => {
       4,
       'a later request asks Google again: no cache outlives the request'
     );
+  });
+
+  it('reports whether a call could go out: key, cap, breaker and what is left of the cap', async () => {
+    const { fetchImpl } = fakePlaces();
+    assert.equal(
+      createGooglePlacesPhotoClient({ fetchImpl, env: {} }).available(),
+      false
+    );
+    assert.equal(
+      createGooglePlacesPhotoClient({
+        fetchImpl,
+        env: { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: '1' },
+      }).available(),
+      false,
+      'a cap of 1 cannot pay for a cover (2 calls)'
+    );
+    const client = createGooglePlacesPhotoClient({
+      fetchImpl,
+      env: { ...ENV, [GOOGLE_PLACES_DAILY_CAP_ENV]: '3' },
+    });
+    assert.equal(client.available(), true);
+    await client.fetchPlacePhotos(PID, { count: 1 });
+    assert.equal(client.available(), false, 'two calls spent, one left');
+    const quota = createGooglePlacesPhotoClient({
+      fetchImpl: fakePlaces({ status: 429 }).fetchImpl,
+      env: ENV,
+    });
+    await quota.fetchPlacePhotos(PID);
+    assert.equal(quota.available(), false, 'breaker open');
+  });
+
+  it('keeps googleapis.com storage hosts out of the photo allow-list', async () => {
+    const { fetchImpl } = fakePlaces({
+      photoUri: 'https://storage.googleapis.com/bucket/x.jpg',
+    });
+    const client = createGooglePlacesPhotoClient({ fetchImpl, env: ENV });
+    assert.equal(await client.fetchPlacePhotos(PID), null);
+  });
+
+  it('uses plain Node http, not the global fetch Next patches, and sends the key as a header', async () => {
+    const seen: {
+      url: string | undefined;
+      key: string | string[] | undefined;
+    }[] = [];
+    const server = createServer((req, res) => {
+      seen.push({ url: req.url, key: req.headers['x-goog-api-key'] });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve)
+    );
+    const { port } = server.address() as { port: number };
+    const originalFetch = globalThis.fetch;
+    let globalFetchCalls = 0;
+    globalThis.fetch = (async () => {
+      globalFetchCalls++;
+      throw new Error('the bridge must not use the global fetch');
+    }) as typeof fetch;
+    try {
+      const response = await createNodeFetch()(
+        `http://127.0.0.1:${port}/v1/places/x`,
+        {
+          headers: { 'X-Goog-Api-Key': 'k' },
+          signal: AbortSignal.timeout(2000),
+        }
+      );
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { ok: true });
+      assert.equal(seen[0]?.key, 'k');
+      assert.equal(globalFetchCalls, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      server.close();
+    }
   });
 });

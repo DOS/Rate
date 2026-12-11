@@ -16,6 +16,8 @@
  * The page then falls back to the chain logo or the category icon, with a normal 200.
  */
 import './server-only';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { sanitizeGooglePlaceId } from '@/lib/place-photo-bridge';
 
 export const GOOGLE_PLACES_KEY_ENV = 'GOOGLE_PLACES_SERVER_KEY';
@@ -27,11 +29,7 @@ const PHOTO_NAME_RE =
 const MAX_PHOTOS = 5;
 const MAX_NAME_LENGTH = 120;
 /** Hosts a `photoUri` may point at; anything else is dropped before it reaches a page. */
-const PHOTO_HOSTS = [
-  'googleusercontent.com',
-  'ggpht.com',
-  'googleapis.com',
-] as const;
+const PHOTO_HOSTS = ['googleusercontent.com', 'ggpht.com'] as const;
 const ATTRIBUTION_HOSTS = [
   'google.com',
   'goo.gl',
@@ -41,6 +39,71 @@ const ATTRIBUTION_HOSTS = [
 const BREAKER_QUOTA_MS = 30 * 60_000;
 const BREAKER_REFUSED_MS = 15 * 60_000;
 const BREAKER_OUTAGE_MS = 60_000;
+
+const MAX_RESPONSE_BYTES = 1_000_000;
+
+/**
+ * Plain Node HTTP, not the global `fetch`. Next patches `fetch` and treats a `no-store` (or any
+ * uncached) call made while a page renders as "this route is dynamic": on the place page, which is
+ * cached and revalidated every 300 s, that would either throw out of the render or turn every place
+ * with a place id into a per-request render. This transport is invisible to that bookkeeping, and it
+ * also guarantees Next's data cache never holds a Google answer (a photo name or a `photoUri`).
+ * `http:` exists only so the test can talk to a local server; every real URL is https.
+ */
+export function createNodeFetch(): typeof fetch {
+  return ((input: string | URL | Request, init?: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const send = url.protocol === 'http:' ? httpRequest : httpsRequest;
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((value, name) => {
+        headers[name] = value;
+      });
+      const req = send(
+        url,
+        {
+          method: init?.method ?? 'GET',
+          headers,
+          signal: init?.signal ?? undefined,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_RESPONSE_BYTES) {
+              req.destroy(new Error('Google response too large'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            const status = res.statusCode ?? 502;
+            // Node http never follows a redirect; `redirect: 'error'` makes that a failure, as fetch does.
+            if (status >= 300 && status < 400 && init?.redirect === 'error') {
+              reject(new TypeError('redirect mode is set to error'));
+              return;
+            }
+            const bodyless = status === 204 || status === 205 || status === 304;
+            resolve(
+              new Response(bodyless ? null : Buffer.concat(chunks), {
+                status: status >= 200 && status <= 599 ? status : 502,
+              })
+            );
+          });
+          res.on('error', reject);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    })) as typeof fetch;
+}
 
 export interface GooglePhotoAttribution {
   readonly name: string;
@@ -141,7 +204,7 @@ type CallOutcome =
 export function createGooglePlacesPhotoClient(
   deps: GooglePlacesPhotoClientDeps = {}
 ) {
-  const fetchImpl = deps.fetchImpl ?? ((...args) => fetch(...args));
+  const fetchImpl = deps.fetchImpl ?? createNodeFetch();
   const now = deps.now ?? Date.now;
   const readEnv = (name: string): string | undefined =>
     (deps.env ?? process.env)[name];
@@ -183,7 +246,7 @@ export function createGooglePlacesPhotoClient(
           'X-Goog-Api-Key': key,
           ...(fieldMask ? { 'X-Goog-FieldMask': fieldMask } : {}),
         },
-        cache: 'no-store',
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
@@ -276,6 +339,19 @@ export function createGooglePlacesPhotoClient(
   }
 
   /**
+   * Cheap "could a call go out right now": the key and the cap are set, the breaker is closed and
+   * today's cap holds at least a cover (two calls). The page uses it to skip the place id read and to
+   * hide the gallery button while the bridge is off, so a stop never shows an empty gallery.
+   */
+  function available(): boolean {
+    const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
+    const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
+    if (!key || cap <= 0 || now() < breakerOpenUntil) return false;
+    const spent = today() === spendDay ? spentToday : 0;
+    return spent + 2 <= cap;
+  }
+
+  /**
    * The photos of one place, or null for every reason there is none: no key, no cap, the cap used up,
    * the breaker open, an unknown place id, a Google error or a timeout. Never throws.
    */
@@ -311,6 +387,7 @@ export function createGooglePlacesPhotoClient(
 
   return {
     fetchPlacePhotos,
+    available,
     /** For tests and diagnostics: today's reserved calls and whether the breaker is open. */
     state: () => ({
       spentToday: today() === spendDay ? spentToday : 0,

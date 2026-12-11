@@ -68,3 +68,8 @@ export function planGoogleBridge(input: {
   }
   return { cover: own === 0, gallery: true };
 }
+
+/** Google's own link to a place by id: the Maps link Google requires when it sent none. */
+export function googleMapsPlaceUrl(googlePlaceId: string): string {
+  return `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(googlePlaceId)}`;
+}

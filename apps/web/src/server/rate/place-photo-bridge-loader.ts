@@ -7,6 +7,7 @@
 import './server-only';
 import {
   countOwnPlacePhotos,
+  googleMapsPlaceUrl,
   planGoogleBridge,
   type GoogleBridgePlan,
 } from '@/lib/place-photo-bridge';
@@ -24,6 +25,8 @@ export interface PlacePhotoBridge {
 }
 
 export interface PlacePhotoBridgeDeps {
+  /** False while the key, the cap or the breaker keep Google off: the page then does no bridge work. */
+  readonly bridgeAvailable: () => boolean;
   readonly readGooglePlaceId: (masterId: string) => Promise<string | null>;
   readonly fetchPhotos: (
     googlePlaceId: string,
@@ -32,13 +35,14 @@ export interface PlacePhotoBridgeDeps {
 }
 
 const defaultDeps: PlacePhotoBridgeDeps = {
+  bridgeAvailable: () => googlePlacesPhotos.available(),
   readGooglePlaceId: getCachedPlaceGooglePlaceId,
   fetchPhotos: (id, options) =>
     googlePlacesPhotos.fetchPlacePhotos(id, options),
 };
 
 /** The cover must not hold a page render for long: a slow Google answers "no cover". */
-export const COVER_TIMEOUT_MS = 2_500;
+export const COVER_TIMEOUT_MS = 1_500;
 
 export async function loadPlacePhotoBridge(
   place: {
@@ -53,22 +57,25 @@ export async function loadPlacePhotoBridge(
       images: place.images,
       metadata: place.metadata,
     });
-    // Three own photos or more: Google is not even asked for the place id.
-    if (ownPhotoCount >= 3) return null;
+    // Three own photos or more, or Google off (no key, cap used, breaker open): no bridge work at all,
+    // not even the place id read.
+    if (ownPhotoCount >= 3 || !deps.bridgeAvailable()) return null;
     const googlePlaceId = await deps.readGooglePlaceId(place.masterId);
     const plan = planGoogleBridge({ googlePlaceId, ownPhotoCount });
     if (!googlePlaceId || (!plan.cover && !plan.gallery)) return null;
-    if (!plan.cover) return { plan, cover: null, mapsUri: null };
+    const fallbackMaps = googleMapsPlaceUrl(googlePlaceId);
+    // One or two own photos: the own photo is the cover, only the gallery is offered.
+    if (!plan.cover) return { plan, cover: null, mapsUri: fallbackMaps };
     const set = await deps.fetchPhotos(googlePlaceId, {
       skip: 0,
       count: 1,
       timeoutMs: COVER_TIMEOUT_MS,
     });
-    return {
-      plan,
-      cover: set?.photos[0] ?? null,
-      mapsUri: set?.mapsUri ?? null,
-    };
+    const cover = set?.photos[0] ?? null;
+    // No cover (Google has none for this place, a stop, a timeout): the page is as before, with no
+    // gallery button promising photos that are not there.
+    if (!cover) return null;
+    return { plan, cover, mapsUri: set?.mapsUri ?? fallbackMaps };
   } catch {
     return null;
   }

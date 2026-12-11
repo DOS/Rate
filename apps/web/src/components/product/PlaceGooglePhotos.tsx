@@ -56,24 +56,40 @@ function Attribution({
   readonly mapsUri: string | null;
   readonly labels: PlaceGooglePhotosLabels;
 }) {
-  const author = photo.attributions[0];
+  // "Photo: {name}": the text around the placeholder, with every author in between as a link.
+  const marker = labels.photoBy.indexOf('{name}');
+  const before =
+    marker === -1 ? labels.photoBy : labels.photoBy.slice(0, marker);
+  const after =
+    marker === -1 ? '' : labels.photoBy.slice(marker + '{name}'.length);
+  const authors = photo.attributions;
   return (
     <p className="mt-[6px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-      {author &&
-        (author.url ? (
-          <a
-            href={author.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-slot="link"
-            className="text-fg-secondary underline hover:text-fg-primary"
-          >
-            {labels.photoBy.replace('{name}', author.name)}
-          </a>
-        ) : (
-          <span>{labels.photoBy.replace('{name}', author.name)}</span>
-        ))}
-      {author && ' · '}
+      {authors.length > 0 && (
+        <>
+          {before}
+          {authors.map((author, i) => (
+            <React.Fragment key={`${author.name}-${i}`}>
+              {i > 0 && ', '}
+              {author.url ? (
+                <a
+                  href={author.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-slot="link"
+                  className="text-fg-secondary underline hover:text-fg-primary"
+                >
+                  {author.name}
+                </a>
+              ) : (
+                <span>{author.name}</span>
+              )}
+            </React.Fragment>
+          ))}
+          {after}
+          {' · '}
+        </>
+      )}
       {mapsUri ? (
         <a
           href={mapsUri}
@@ -155,7 +171,7 @@ export default function PlaceGooglePhotos({
     try {
       const response = await fetch(
         `/api/v1/rate/places/${encodeURIComponent(masterId)}/google-photos?skip=${cover && !coverFailed ? 1 : 0}`,
-        { cache: 'no-store' }
+        { cache: 'no-store', redirect: 'error' }
       );
       const body: unknown = response.ok ? await response.json() : null;
       const photos =

@@ -34,8 +34,11 @@ describe('google photo bridge keeps nothing (DOS/Rate#3575)', () => {
     }
   });
 
-  it('fetches Google with no-store and answers the gallery as private no-store', () => {
-    assert.match(files.client, /cache: 'no-store'/);
+  it("talks to Google over plain Node http (not Next's patched fetch) and answers the gallery as private no-store", () => {
+    // Next's patched fetch would treat an uncached call during the cached place page render as a
+    // dynamic bailout, or keep the Google answer in its data cache.
+    assert.match(files.client, /deps\.fetchImpl \?\? createNodeFetch\(\)/);
+    assert.ok(!/cache: 'no-store'|next: \{/.test(files.client));
     assert.match(files.api, /private, no-store/);
   });
 

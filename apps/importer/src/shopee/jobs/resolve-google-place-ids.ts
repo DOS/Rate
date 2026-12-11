@@ -9,6 +9,11 @@
  * (250 m) of the place AND its name matches. An ambiguous result or one with no match is listed, never
  * guessed. Only the id is written: no name, address, location, photo or rating from Google.
  *
+ * Cost: the field mask asks for `places.id,places.displayName,places.location`, which is the Text Search
+ * Pro tier, not the IDs Only SKU (the name and the location are what make the 250 m and name check
+ * possible). One call per place, about 1,650 for the catalog, inside Google's free monthly allowance for
+ * that tier and in any case under the Maps startup credit of the `rate-places` project.
+ *
  * Usage (from apps/importer, with the target database's env and GOOGLE_PLACES_SERVER_KEY loaded):
  *   pnpm exec tsx src/shopee/jobs/resolve-google-place-ids.ts                       (dry run: counts, samples, the lists)
  *   pnpm exec tsx src/shopee/jobs/resolve-google-place-ids.ts --only <model_key,...>  (pin the places)
@@ -199,10 +204,7 @@ export class GoogleStopError extends Error {}
 export type SearchFn = (place: PlaceRow) => Promise<readonly SearchCandidate[]>;
 
 /** Text Search by name and address, biased to the place; only id, name and location are asked for. */
-export function createGoogleSearch(
-  key: string,
-  fetchImpl: typeof fetch = (...args) => fetch(...args)
-): SearchFn {
+export function createGoogleSearch(key: string, fetchImpl: typeof fetch = fetch): SearchFn {
   return async place => {
     const response = await fetchImpl(SEARCH_URL, {
       method: 'POST',
@@ -220,6 +222,7 @@ export function createGoogleSearch(
           circle: { center: { latitude: place.lat, longitude: place.lng }, radius: MAX_DISTANCE_M },
         },
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 429 || response.status === 401 || response.status === 403) {
