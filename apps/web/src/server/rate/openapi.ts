@@ -645,6 +645,85 @@ function buildBaseRateOpenApiSpec(
       },
     ],
     paths: {
+      '/api/v1/rate/places/{masterId}/google-photos': {
+        get: {
+          operationId: 'getPlaceGooglePhotos',
+          summary:
+            'Live Google Maps photos for a published place that has no photos of its own',
+          description:
+            'The gallery behind the temporary Google photo bridge on a place page: up to 4 photos after the cover, fetched live from Google Places and never stored, each with its author attribution and a Google Maps link. Takes the place master id only (never a Google place id). Answers `photos: []` when the place has 3 or more own photos, has no Google place id, or Google is off (no key, daily cap used, quota stop). Same-origin use by the place page; not a catalog data endpoint, and the response is never cacheable because a photo URL is short lived.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'masterId',
+              in: 'path',
+              required: true,
+              description: 'UUID of a published place master record.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'skip',
+              in: 'query',
+              required: false,
+              description:
+                'Photos to skip: `1` when the cover on the page is already a Google photo, else `0`.',
+              schema: { type: 'string', enum: ['0', '1'], default: '0' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Photos (possibly none) and the place Google Maps link.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Never cached: Google photo URLs are short lived.',
+                  schema: {
+                    type: 'string',
+                    example: 'private, no-store, max-age=0',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['photos', 'mapsUri'],
+                properties: {
+                  photos: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      required: ['uri', 'attributions'],
+                      properties: {
+                        uri: { type: 'string', format: 'uri' },
+                        width: { type: ['integer', 'null'] },
+                        height: { type: ['integer', 'null'] },
+                        attributions: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            required: ['name'],
+                            properties: {
+                              name: { type: 'string' },
+                              url: { type: ['string', 'null'], format: 'uri' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                  mapsUri: { type: ['string', 'null'], format: 'uri' },
+                },
+              }),
+            },
+            '404': errorResponse(
+              'Not a published place (`code: "NOT_FOUND"`).'
+            ),
+            '429': errorResponse(
+              'More than 12 gallery opens per minute from one client.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/products': {
         get: {
           operationId: 'listMasterProducts',

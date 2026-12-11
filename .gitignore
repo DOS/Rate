@@ -209,6 +209,9 @@ storageState*.json
 !Docs/Proposals/2026-12-10-dos-me-search-rating-zero-authentic.sql
 !Docs/Proposals/2026-12-10-dos-me-search-rating-zero-authentic-rollback.sql
 !Docs/Proposals/2026-12-10-dos-me-search-rating-zero-authentic-verify.sql
+!Docs/Proposals/2026-12-11-dos-me-place-google-place-id.sql
+!Docs/Proposals/2026-12-11-dos-me-place-google-place-id-rollback.sql
+!Docs/Proposals/2026-12-11-dos-me-place-google-place-id-verify.sql
 
 # Re-key pre-apply snapshots (DOS/Rate#2460), uploaded as a workflow artifact
 purge-backup/
