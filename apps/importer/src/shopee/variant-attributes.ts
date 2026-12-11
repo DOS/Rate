@@ -239,6 +239,8 @@ const LAPTOP_RAM_WORD_RES: readonly RegExp[] = [
   /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*(?:lp)?(?:ddr\w*\s*)?ram(?![\p{L}\d])/giu,
   /(?<![\p{L}\d])ram\s*(?:[:-]\s*)?(?:(?:lp)?ddr\w*\s*)?(?:\d{3,4}\s?mhz\s*)?(\d{1,3})\s?gb(?![\p{L}\d])/giu,
   /(?<![\p{L}\d])(?:lp)?ddr\d\w*\s*(?:\d{3,5}\s?mhz\s*)?(\d{1,3})\s?gb(?![\p{L}\d])/giu,
+  // "16GB DDR5": the capacity first. GDDR (video memory) has its G before the D, so it never matches.
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*(?:lp)?ddr\d\w*(?![\p{L}\d])/giu,
 ];
 const LAPTOP_RAM_PAIR_RE =
   /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s?[/+]\s?(\d{1,4})\s?(gb|tb)(?![\p{L}\d])/giu;

@@ -10412,7 +10412,10 @@ export class ProductNormalizer {
     // the Air M4), the way a Pro or Max chip does.
     const statedLaptopRam =
       categorySlug === 'laptops' && !hasExplicitServiceKey && !isMacbookProWithProChip(model)
-        ? readLaptopRam(ownProductPart(title))
+        ? readLaptopRam(
+            // "8GB + 512GB" is one pair; the gift cut would stop at the spaced plus.
+            ownProductPart(title.replace(/(\d{1,3}\s?gb)\s?\+\s?(\d{1,4}\s?(?:gb|tb))/giu, '$1/$2'))
+          )
         : null;
     const laptopRam =
       statedLaptopRam !== null &&
@@ -10424,7 +10427,9 @@ export class ProductNormalizer {
         ? null
         : statedLaptopRam;
     // The RAM suffix is added after the cut, so a long model never loses it and re-merges RAMs.
-    if (laptopRam !== null) model = `${model.slice(0, 100).trim()} ${laptopRam}GB RAM`;
+    // RAM alone is no model: a title with no model stays unkeyable.
+    if (laptopRam !== null && slugify(model))
+      model = `${model.slice(0, 100).trim()} ${laptopRam}GB RAM`;
     const keyable = hasExplicitServiceKey
       ? true
       : Boolean(slugify(brand) && slugify(model)) && !isAccessory;

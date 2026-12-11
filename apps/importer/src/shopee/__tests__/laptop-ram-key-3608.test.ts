@@ -108,3 +108,15 @@ test('the M3 Air keeps both RAMs it shipped with on the base key; a long model k
   const b = keyOf(`${long} 32GB/512GB`);
   assert.ok(a && b && a !== b, `${a} vs ${b}`);
 });
+
+test('a spaced plus pair and a capacity before DDR read as RAM; RAM alone never makes a model', () => {
+  assert.equal(readLaptopRam('Laptop Lenovo IdeaPad Slim 3 15IAH8 i5 8GB + 512GB'), 8);
+  assert.equal(readLaptopRam('Laptop Lenovo IdeaPad Slim 3 15IAH8 16GB DDR5 512GB SSD'), 16);
+  assert.equal(readLaptopRam('Laptop Gaming RTX 4060 8GB GDDR6 512GB SSD'), null);
+  assert.notEqual(
+    keyOf('Laptop Lenovo IdeaPad Slim 3 15IAH8 i5 8GB + 512GB'),
+    keyOf('Laptop Lenovo IdeaPad Slim 3 15IAH8 i5 16GB + 512GB')
+  );
+  const modelless = keyOf('Laptop Lenovo 8GB/512GB');
+  assert.ok(!modelless || !/8gb-ram/.test(modelless), `${modelless}`);
+});
