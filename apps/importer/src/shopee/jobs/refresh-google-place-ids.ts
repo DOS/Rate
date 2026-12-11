@@ -374,13 +374,18 @@ export async function runRefresh(
   }
   let written = 0;
   const skipped: string[] = [];
+  const done: string[] = [];
   for (const c of plan.changes) {
     try {
-      if (await store.swapPlaceId(c.place.masterId, c.place.googlePlaceId, c.next)) written++;
-      else skipped.push(`${c.place.modelKey} (changed since the plan)`);
+      if (await store.swapPlaceId(c.place.masterId, c.place.googlePlaceId, c.next)) {
+        written++;
+        done.push(`${c.place.modelKey}  ${c.place.googlePlaceId} -> ${c.next ?? '(cleared)'}`);
+      } else skipped.push(`${c.place.modelKey} (changed since the plan)`);
     } catch (err) {
+      // The old ids of the rows already written exist nowhere else: keep them in the error.
       throw new Error(
-        `${err instanceof Error ? err.message : String(err)} (after ${written} id(s) written; stopped at ${c.place.modelKey})`
+        `${err instanceof Error ? err.message : String(err)} (after ${written} id(s) written; stopped at ${c.place.modelKey})` +
+          (done.length > 0 ? `\nwritten so far:\n  ${done.join('\n  ')}` : '')
       );
     }
   }

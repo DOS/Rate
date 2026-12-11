@@ -350,7 +350,7 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
         expect: 2,
         maxCalls: 10,
       }),
-      /boom \(after 1 id\(s\) written; stopped at b\)/
+      /boom \(after 1 id\(s\) written; stopped at b\)\nwritten so far:\n {2}a {2}ChIJN1t_tDeuEmsRUsoyG83frY4 -> ChIJLU7jZClu5kcR4PcOOO6p3I0/
     );
   });
 
