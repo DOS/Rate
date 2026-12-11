@@ -9,11 +9,14 @@ import {
   resetPlaceClaimsRateLimitersForTests,
   resetPlaceClaimsTestOverrides,
   setPlaceClaimsTestOverrides,
+  toPlaceClaimApiItem,
+  verifyPlaceClaimDnsTxt,
   type PlaceClaimsAdminClient,
 } from '@/server/rate/place-claims';
 import {
   GET as getPlaceClaim,
   OPTIONS as optionsPlaceClaim,
+  PATCH as patchPlaceClaim,
   POST as postPlaceClaim,
 } from '../places/[id]/claim/route';
 import {
@@ -53,6 +56,7 @@ interface FakeState {
   places: Array<{ master_id: string; website: string | null }>;
   masterProducts: Array<{ id: string; item_id: string | null }>;
   claims: ClaimRow[];
+  onBeforeClaimUpdate?: () => void;
 }
 
 function projectRow(
@@ -143,6 +147,11 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
       }
 
       if (mode === 'update' && table === 'business_claims' && payload) {
+        if (state.onBeforeClaimUpdate) {
+          const hook = state.onBeforeClaimUpdate;
+          state.onBeforeClaimUpdate = undefined;
+          hook();
+        }
         const matched = state.claims.filter((row) =>
           filters.every((fn) => fn(row as unknown as Record<string, unknown>))
         );
@@ -228,6 +237,10 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
         filters.push((row) => row[col] === val);
         return builder;
       },
+      neq(col: string, val: unknown) {
+        filters.push((row) => row[col] !== val);
+        return builder;
+      },
       order(col: string, opts?: { ascending?: boolean }) {
         orders.push({ col, ascending: opts?.ascending !== false });
         return builder;
@@ -269,28 +282,60 @@ function makeFakeAuth(userMap: Record<string, { id: string; email: string }>) {
     _action: string,
     headers: Record<string, string> = {}
   ) => {
-    const authHeader = request.headers.get('authorization') ?? '';
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    const user = userMap[token];
-    if (!user) {
+    const authHeader = (request.headers.get('authorization') ?? '').trim();
+    if (authHeader) {
+      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+      const user = userMap[token];
+      if (!user) {
+        return {
+          ok: false as const,
+          response: NextResponse.json(
+            {
+              ok: false,
+              error: 'Invalid or expired authentication token',
+              code: 'AUTH_INVALID',
+            },
+            { status: 401, headers }
+          ),
+        };
+      }
+      return {
+        ok: true as const,
+        userId: user.id,
+        email: user.email,
+        user: { id: user.id, email: user.email } as never,
+        rateClient: {} as never,
+      };
+    }
+
+    const cookieHeader = (request.headers.get('cookie') ?? '').trim();
+    if (
+      cookieHeader &&
+      /(?:^|;\s*)sb-[a-z0-9_-]+-auth-token/i.test(cookieHeader)
+    ) {
       return {
         ok: false as const,
         response: NextResponse.json(
           {
             ok: false,
-            error: 'Authentication required',
-            code: 'AUTH_REQUIRED',
+            error: 'Invalid or expired authentication token',
+            code: 'AUTH_INVALID',
           },
           { status: 401, headers }
         ),
       };
     }
+
     return {
-      ok: true as const,
-      userId: user.id,
-      email: user.email,
-      user: { id: user.id, email: user.email } as never,
-      rateClient: {} as never,
+      ok: false as const,
+      response: NextResponse.json(
+        {
+          ok: false,
+          error: 'Authentication required',
+          code: 'AUTH_REQUIRED',
+        },
+        { status: 401, headers }
+      ),
     };
   };
 }
@@ -824,5 +869,508 @@ describe('place-claims API (DOS/Rate#3619)', () => {
     );
     assert.equal(manualRes.status, 201);
     assertPrivateNoStore(manualRes, 'POST manual_docs 201');
+  });
+
+  it('enforces strict admin state transitions and optimistic concurrency guard (DOS/Rate#3631)', async () => {
+    const claimARes = await postPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-a',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          verification_method: 'domain_email',
+          business_email: 'owner@phohanoi.vn',
+        }),
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const claimAId = (
+      (await claimARes.json()) as { data: { claim: { id: string } } }
+    ).data.claim.id;
+
+    const claimBRes = await postPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-b',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          verification_method: 'manual_docs',
+          business_email: 'manager@phohanoi.vn',
+        }),
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const claimBId = (
+      (await claimBRes.json()) as { data: { claim: { id: string } } }
+    ).data.claim.id;
+
+    // pending -> revoked is disallowed (409 INVALID_STATE_TRANSITION)
+    const pendingToRevoked = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimAId, status: 'revoked' }),
+      })
+    );
+    assert.equal(pendingToRevoked.status, 409);
+    assert.equal(
+      ((await pendingToRevoked.json()) as { code: string }).code,
+      'INVALID_STATE_TRANSITION'
+    );
+
+    // pending -> verified (ok)
+    const verifyA = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimAId, status: 'verified' }),
+      })
+    );
+    assert.equal(verifyA.status, 200);
+
+    // verified -> rejected is disallowed
+    const verifiedToRejected = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimAId, status: 'rejected' }),
+      })
+    );
+    assert.equal(verifiedToRejected.status, 409);
+    assert.equal(
+      ((await verifiedToRejected.json()) as { code: string }).code,
+      'INVALID_STATE_TRANSITION'
+    );
+
+    // verified -> verified (same-status no-op) is disallowed
+    const verifiedToVerified = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimAId, status: 'verified' }),
+      })
+    );
+    assert.equal(verifiedToVerified.status, 409);
+    assert.equal(
+      ((await verifiedToVerified.json()) as { code: string }).code,
+      'INVALID_STATE_TRANSITION'
+    );
+
+    // verified -> revoked (ok), then revoked -> verified is disallowed
+    const revokeA = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimAId, status: 'revoked' }),
+      })
+    );
+    assert.equal(revokeA.status, 200);
+
+    const revokedToVerified = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimAId, status: 'verified' }),
+      })
+    );
+    assert.equal(revokedToVerified.status, 409);
+    assert.equal(
+      ((await revokedToVerified.json()) as { code: string }).code,
+      'INVALID_STATE_TRANSITION'
+    );
+
+    // pending -> rejected (ok), then rejected -> verified is disallowed
+    const rejectB = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimBId, status: 'rejected' }),
+      })
+    );
+    assert.equal(rejectB.status, 200);
+
+    const rejectedToVerified = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimBId, status: 'verified' }),
+      })
+    );
+    assert.equal(rejectedToVerified.status, 409);
+    assert.equal(
+      ((await rejectedToVerified.json()) as { code: string }).code,
+      'INVALID_STATE_TRANSITION'
+    );
+
+    // Concurrent admin race: claim status mutates between SELECT and guarded UPDATE -> 409 CLAIM_STATE_CONFLICT
+    const claimCRes = await postPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-a',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          verification_method: 'domain_email',
+          business_email: 'owner@phohanoi.vn',
+        }),
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const claimCId = (
+      (await claimCRes.json()) as { data: { claim: { id: string } } }
+    ).data.claim.id;
+
+    state.onBeforeClaimUpdate = () => {
+      const target = state.claims.find((c) => c.id === claimCId);
+      if (target) target.status = 'rejected';
+    };
+
+    const raceRes = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimCId, status: 'verified' }),
+      })
+    );
+    assert.equal(raceRes.status, 409);
+    assertPrivateNoStore(raceRes, 'admin PATCH concurrent race');
+    assert.equal(
+      ((await raceRes.json()) as { code: string }).code,
+      'CLAIM_STATE_CONFLICT'
+    );
+  });
+
+  it('propagates 401 on GET /claim for invalid/expired Bearer or Supabase auth cookie while keeping non-auth cookies anonymous', async () => {
+    // Expired or invalid Bearer token -> 401 AUTH_INVALID (not 200 anonymous)
+    const expiredBearerRes = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Authorization: 'Bearer expired-token-xyz' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(expiredBearerRes.status, 401);
+    assertPrivateNoStore(expiredBearerRes, 'GET expired bearer');
+    assert.equal(
+      ((await expiredBearerRes.json()) as { code: string }).code,
+      'AUTH_INVALID'
+    );
+
+    // Malformed Authorization header -> 401 AUTH_INVALID
+    const malformedAuthRes = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Authorization: 'Basic dXNlcjpwYXNz' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(malformedAuthRes.status, 401);
+    assertPrivateNoStore(malformedAuthRes, 'GET malformed auth');
+    assert.equal(
+      ((await malformedAuthRes.json()) as { code: string }).code,
+      'AUTH_INVALID'
+    );
+
+    // Expired Supabase auth cookie -> 401 AUTH_INVALID
+    const expiredCookieRes = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Cookie: 'sb-gulptwduchsjcsbndmua-auth-token=expired' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(expiredCookieRes.status, 401);
+    assertPrivateNoStore(expiredCookieRes, 'GET expired supabase cookie');
+    assert.equal(
+      ((await expiredCookieRes.json()) as { code: string }).code,
+      'AUTH_INVALID'
+    );
+
+    // Non-auth browser cookie (NEXT_LOCALE=vi) -> 200 anonymous
+    const localeCookieRes = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Cookie: 'NEXT_LOCALE=vi' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(localeCookieRes.status, 200);
+    assertPrivateNoStore(localeCookieRes, 'GET non-auth cookie');
+    const localeJson = (await localeCookieRes.json()) as {
+      ok: boolean;
+      data: { my_claim: unknown; is_verified_owner: boolean };
+    };
+    assert.equal(localeJson.ok, true);
+    assert.equal(localeJson.data.my_claim, null);
+    assert.equal(localeJson.data.is_verified_owner, false);
+  });
+
+  it('enforces real DNS TXT verification for creation, claimant PATCH self-verification, and admin approval', async () => {
+    // Rejects dns_txt when place has no website_host -> 400 PLACE_WEBSITE_REQUIRED
+    const noWebsiteDnsRes = await postPlaceClaim(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${NO_WEBSITE_PLACE_ID}/claim`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-user-a',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            verification_method: 'dns_txt',
+            business_email: 'owner@example.vn',
+          }),
+        }
+      ),
+      { params: Promise.resolve({ id: NO_WEBSITE_PLACE_ID }) }
+    );
+    assert.equal(noWebsiteDnsRes.status, 400);
+    assert.equal(
+      ((await noWebsiteDnsRes.json()) as { code: string }).code,
+      'PLACE_WEBSITE_REQUIRED'
+    );
+
+    // Rejects invalid/local/IP hosts directly in verifyPlaceClaimDnsTxt
+    const dummyHash = createHash('sha256').update('a'.repeat(48)).digest('hex');
+    assert.equal(await verifyPlaceClaimDnsTxt('localhost', dummyHash), false);
+    assert.equal(await verifyPlaceClaimDnsTxt('127.0.0.1', dummyHash), false);
+    assert.equal(await verifyPlaceClaimDnsTxt('foo.local', dummyHash), false);
+    assert.equal(await verifyPlaceClaimDnsTxt('db.internal', dummyHash), false);
+
+    // Create dns_txt claim on PLACE_ID (website phohanoi.vn)
+    const dnsCreateRes = await postPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-a',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          verification_method: 'dns_txt',
+          business_email: 'ops@agency.vn',
+        }),
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(dnsCreateRes.status, 201);
+    const dnsCreateJson = (await dnsCreateRes.json()) as {
+      data: {
+        claim: { id: string; metadata: Record<string, unknown> | null };
+        dns_txt_record: string;
+      };
+    };
+    const claimId = dnsCreateJson.data.claim.id;
+    const dnsRecord = dnsCreateJson.data.dns_txt_record;
+    assert.equal(
+      dnsCreateJson.data.claim.metadata?.dns_txt_host,
+      'phohanoi.vn'
+    );
+
+    // Mock DNS with no matching TXT record
+    let dnsMap: Record<string, string[][]> = {
+      'phohanoi.vn': [['v=spf1 include:_spf.google.com ~all']],
+    };
+    setPlaceClaimsTestOverrides({
+      adminClient: createFakeAdminClient(state),
+      authenticate: makeFakeAuth({
+        'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+        'token-user-b': { id: USER_B, email: 'manager@phohanoi.vn' },
+      }),
+      resolveTxt: async (hostname: string) => dnsMap[hostname] ?? [],
+    });
+
+    // Admin approval without DNS TXT record -> 409 DNS_TXT_NOT_VERIFIED
+    const adminNoDnsRes = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimId, status: 'verified' }),
+      })
+    );
+    assert.equal(adminNoDnsRes.status, 409);
+    assert.equal(
+      ((await adminNoDnsRes.json()) as { code: string }).code,
+      'DNS_TXT_NOT_VERIFIED'
+    );
+
+    // Claimant PATCH without DNS TXT record -> 409 DNS_TXT_NOT_VERIFIED
+    const selfNoDnsRes = await patchPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(selfNoDnsRes.status, 409);
+    assertPrivateNoStore(selfNoDnsRes, 'PATCH dns not verified');
+    assert.equal(
+      ((await selfNoDnsRes.json()) as { code: string }).code,
+      'DNS_TXT_NOT_VERIFIED'
+    );
+
+    // Publish split TXT chunks on _rate-verify.phohanoi.vn -> claimant PATCH succeeds
+    dnsMap = {
+      '_rate-verify.phohanoi.vn': [
+        [dnsRecord.slice(0, 18), dnsRecord.slice(18)],
+      ],
+    };
+    const selfOkRes = await patchPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'PATCH',
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(selfOkRes.status, 200);
+    assertPrivateNoStore(selfOkRes, 'PATCH dns verified');
+    const selfOkJson = (await selfOkRes.json()) as {
+      ok: boolean;
+      data: {
+        claim: {
+          status: string;
+          reviewed_by: string | null;
+          metadata: Record<string, unknown> | null;
+        };
+      };
+    };
+    assert.equal(selfOkJson.ok, true);
+    assert.equal(selfOkJson.data.claim.status, 'verified');
+    assert.equal(selfOkJson.data.claim.reviewed_by, 'dns_txt_auto');
+    assert.equal(
+      typeof selfOkJson.data.claim.metadata?.dns_txt_verified_at,
+      'string'
+    );
+
+    // Revoke claim A and test admin approval of User B dns_txt with matching DNS record
+    await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ claim_id: claimId, status: 'revoked' }),
+      })
+    );
+
+    const dnsBCreateRes = await postPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-b',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          verification_method: 'dns_txt',
+          business_email: 'manager@agency.vn',
+        }),
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    const dnsBJson = (await dnsBCreateRes.json()) as {
+      data: { claim: { id: string }; dns_txt_record: string };
+    };
+    dnsMap = {
+      'phohanoi.vn': [[dnsBJson.data.dns_txt_record]],
+    };
+
+    const adminDnsOkRes = await patchAdminClaim(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        headers: {
+          'X-Rate-Moderation-Secret': ADMIN_SECRET,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          claim_id: dnsBJson.data.claim.id,
+          status: 'verified',
+          reviewed_by: 'ops-bob',
+        }),
+      })
+    );
+    assert.equal(adminDnsOkRes.status, 200);
+    const adminDnsOkJson = (await adminDnsOkRes.json()) as {
+      data: {
+        claim: {
+          status: string;
+          metadata: Record<string, unknown> | null;
+        };
+      };
+    };
+    assert.equal(adminDnsOkJson.data.claim.status, 'verified');
+    assert.equal(
+      typeof adminDnsOkJson.data.claim.metadata?.dns_txt_verified_at,
+      'string'
+    );
+  });
+
+  it('allows nullable business_email in serializer and fails closed when master_products.item_id is unlinked', async () => {
+    const serialized = toPlaceClaimApiItem({
+      id: randomUUID(),
+      item_id: PLACE_ITEM_ID,
+      merchant_id: null,
+      business_email: null,
+      verification_method: 'platform_oauth',
+      status: 'verified',
+      verified_at: new Date().toISOString(),
+      revoked_at: null,
+      reviewed_by: 'oauth',
+      metadata: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    assert.ok(serialized);
+    assert.equal(serialized.business_email, null);
+
+    // Unlinked master_products.item_id -> 409 PLACE_ITEM_UNLINKED
+    const unlinkedPlaceId = '44444444-4444-4444-8444-444444444444';
+    state.places.push({
+      master_id: unlinkedPlaceId,
+      website: 'https://unlinked.vn',
+    });
+    state.masterProducts.push({ id: unlinkedPlaceId, item_id: null });
+
+    const unlinkedRes = await getPlaceClaim(
+      new NextRequest(
+        `http://localhost/api/v1/rate/places/${unlinkedPlaceId}/claim`
+      ),
+      { params: Promise.resolve({ id: unlinkedPlaceId }) }
+    );
+    assert.equal(unlinkedRes.status, 409);
+    assert.equal(
+      ((await unlinkedRes.json()) as { code: string }).code,
+      'PLACE_ITEM_UNLINKED'
+    );
   });
 });

@@ -4960,7 +4960,12 @@ function buildBaseRateOpenApiSpec(
                 'Place ownership verification status and optional caller claim.',
             },
             '400': errorResponse('Invalid place UUID.'),
+            '401': errorResponse(
+              'Invalid, malformed, or expired authentication credentials.'
+            ),
+            '403': errorResponse('Cross-site cookie authentication rejected.'),
             '404': errorResponse('Place not found.'),
+            '409': errorResponse('Place is not linked to a canonical item.'),
           },
         },
         post: {
@@ -5019,6 +5024,39 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request body too large.'),
             '429': errorResponse('Claim submission rate limit exceeded.'),
+            '503': errorResponse('Business claims schema unavailable.'),
+          },
+        },
+        patch: {
+          operationId: 'verifyPlaceClaimDnsTxt',
+          summary: 'Verify caller pending DNS TXT ownership claim',
+          description:
+            'Checks live DNS TXT records on the place website host (and `_rate-verify.<host>`) for a `rate-verify=<token>` value whose SHA-256 hash matches the caller pending `dns_txt` claim. Promotes the claim to `verified` atomically when matched.',
+          tags: ['Community Reviews'],
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              description: 'Place master product UUID.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'DNS TXT record verified and claim promoted to verified.',
+            },
+            '400': errorResponse('Invalid place UUID.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Origin not allowed or cross-site request.'),
+            '404': errorResponse(
+              'Place not found or no pending DNS TXT claim found for caller.'
+            ),
+            '409': errorResponse(
+              'DNS TXT record not found yet, place already verified, or concurrent state conflict.'
+            ),
+            '429': errorResponse('DNS verification rate limit exceeded.'),
             '503': errorResponse('Business claims schema unavailable.'),
           },
         },
