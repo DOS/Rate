@@ -27,6 +27,9 @@ import {
   macbookProLine,
   namesTitaniumCaseBesideGps,
   namesTitaniumCase,
+  macbookBaseRams,
+  namesLaptopSkuCode,
+  readLaptopRam,
   readSamsungWatchVariant,
 } from './variant-attributes.js';
 
@@ -10402,13 +10405,34 @@ export class ProductNormalizer {
       }
     }
 
+    // A laptop keys apart by the RAM its title states: another RAM is another SKU at 1.3 to 1.6
+    // times the price (DOS/Rate#3608). A title that states none keeps the base key, and a MacBook
+    // Pro with a Pro or Max chip keeps its own rule (a RAM that departs from the line's base).
+    // A base-chip MacBook keys by RAM only when it departs from the line's base (Air M4 16GB is
+    // the Air M4), the way a Pro or Max chip does.
+    const statedLaptopRam =
+      categorySlug === 'laptops' && !hasExplicitServiceKey && !isMacbookProWithProChip(model)
+        ? readLaptopRam(ownProductPart(title))
+        : null;
+    const laptopRam =
+      statedLaptopRam !== null &&
+      (macbookBaseRams(model).includes(statedLaptopRam) ||
+        namesLaptopSkuCode(model) ||
+        // The RAM the seeded line ships with is its base: the key already means it.
+        statedLaptopRam === benchmark?.ram_gb ||
+        (storageGb !== null && statedLaptopRam === benchmark?.ram_by_storage_gb?.[storageGb]))
+        ? null
+        : statedLaptopRam;
+    if (laptopRam !== null) model = `${model} ${laptopRam}GB RAM`.slice(0, 120).trim();
     const keyable = hasExplicitServiceKey
       ? true
       : Boolean(slugify(brand) && slugify(model)) && !isAccessory;
     const itemKey = hasExplicitServiceKey
       ? explicitKeyParts.itemKey
       : keyable
-        ? baseKey
+        ? laptopRam !== null
+          ? `${slugify(brand)}:${slugify(model)}`
+          : baseKey
         : `${slugify(brand) || 'khac'}:${UNKEYED_MODEL_SEGMENT}`;
     const variantKey = hasExplicitServiceKey
       ? explicitKeyParts.variantKey
