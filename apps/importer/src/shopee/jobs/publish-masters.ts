@@ -2058,9 +2058,10 @@ export async function runCrawledPublish(
     }
     const slug = readOwnString(candidate.row, 'slug') ?? '';
     const categorySlug = candidate.categorySlug!;
+    // An empty id (not reachable: the blockers passed) would match no row, so the write fails closed.
     plannedCategoryIdById.set(
       candidate.id,
-      (ownProp(candidate.row, 'category_id') as string).trim()
+      (readOwnString(candidate.row, 'category_id') ?? '').trim()
     );
     const wave = resolveWaveForCategory(categorySlug)!;
     const rawThumb = ownProp(candidate.row, 'thumbnail');
