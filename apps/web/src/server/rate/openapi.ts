@@ -667,7 +667,7 @@ function buildBaseRateOpenApiSpec(
               required: false,
               description:
                 'Photos to skip: `1` when the cover on the page is already a Google photo, else `0`.',
-              schema: { type: 'integer', enum: [0, 1], default: 0 },
+              schema: { type: 'string', enum: ['0', '1'], default: '0' },
             },
           ],
           responses: {
