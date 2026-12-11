@@ -71,7 +71,8 @@ export default async function SocialSignalsCard({
                   key={k}
                   className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[8px] py-[4px] text-[12px] text-fg-primary"
                 >
-                  {k}: <strong className="text-fg-primary">{v.toFixed(1)}/5</strong>
+                  {k}:{' '}
+                  <strong className="text-fg-primary">{v.toFixed(1)}/5</strong>
                 </span>
               ))}
             </div>
@@ -108,7 +109,10 @@ export default async function SocialSignalsCard({
         </>
       )}
 
-      <SocialLinkSubmitForm masterProductId={masterProductId} />
+      <SocialLinkSubmitForm
+        masterProductId={masterProductId}
+        triggerLabel={t('submitTrigger')}
+      />
     </section>
   );
 }
