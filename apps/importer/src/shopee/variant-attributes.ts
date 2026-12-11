@@ -542,3 +542,14 @@ export function namesLaptopSkuCode(model: string): boolean {
         /^[a-z0-9]{4,}-[a-z0-9]{3,}$/i.test(token) && /\d/.test(token) && /[a-z]/i.test(token)
     );
 }
+
+/**
+ * A laptop model with its stated RAM appended (`... 16GB RAM`), within the 120 characters a model
+ * may have (DOS/Rate#3608). The model is already cut to 120: the suffix takes only the room it
+ * needs, so a model that fits keeps its whole text and the RAM key differs from the base key by
+ * the suffix alone, and two long models that differ only after character 100 stay apart.
+ */
+export function withLaptopRamSuffix(model: string, ram: number): string {
+  const suffix = ` ${ram}GB RAM`;
+  return `${model.slice(0, 120 - suffix.length).trim()}${suffix}`;
+}
