@@ -32,7 +32,7 @@ type ClaimMethod = (typeof CLAIM_METHODS)[number];
 
 interface PlaceClaimSummary {
   readonly id: string;
-  readonly business_email: string;
+  readonly business_email: string | null;
   readonly verification_method: string;
   readonly status: 'pending' | 'verified' | 'rejected' | 'revoked';
   readonly created_at: string;
@@ -117,6 +117,11 @@ interface GalleryCopy {
   claimSignInRequired: string;
   claimDnsHeading: string;
   claimDnsInstructions: (host: string | null) => string;
+  claimAuthExpiredNotice: string;
+  claimVerifyDnsButton: string;
+  claimVerifyingDnsButton: string;
+  claimDnsVerifiedSuccess: string;
+  claimDnsNotVerified: string;
 }
 
 const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', GalleryCopy> = {
@@ -222,6 +227,14 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', GalleryCopy> = {
       host
         ? `Hãy thêm bản ghi TXT dưới đây vào cấu hình DNS của ${host} và giữ nguyên cho đến khi quá trình xác minh hoàn tất.`
         : 'Hãy thêm bản ghi TXT dưới đây vào cấu hình DNS tên miền của bạn và giữ nguyên cho đến khi quá trình xác minh hoàn tất.',
+    claimAuthExpiredNotice:
+      'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để xem trạng thái quyền sở hữu địa điểm.',
+    claimVerifyDnsButton: 'Kiểm tra DNS TXT ngay',
+    claimVerifyingDnsButton: 'Đang kiểm tra DNS...',
+    claimDnsVerifiedSuccess:
+      'Đã xác minh bản ghi DNS TXT thành công! Bạn đã là chủ địa điểm được xác minh.',
+    claimDnsNotVerified:
+      'Chưa tìm thấy bản ghi DNS TXT khớp. Vui lòng kiểm tra lại cấu hình DNS và thử lại sau vài phút.',
   },
   en: {
     eyebrow: 'Community & owner photos',
@@ -325,6 +338,14 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', GalleryCopy> = {
       host
         ? `Add the TXT record below to DNS for ${host} and keep it in place until verification completes.`
         : 'Add the TXT record below to your domain DNS and keep it in place until verification completes.',
+    claimAuthExpiredNotice:
+      'Your session has expired. Please sign in again to check your place ownership status.',
+    claimVerifyDnsButton: 'Verify DNS TXT now',
+    claimVerifyingDnsButton: 'Checking DNS...',
+    claimDnsVerifiedSuccess:
+      'DNS TXT record verified! You are now the verified owner of this place.',
+    claimDnsNotVerified:
+      'Matching DNS TXT record was not found yet. Confirm your DNS record is published and try again shortly.',
   },
   cs: {
     eyebrow: 'Fotky komunity a majitele',
@@ -428,6 +449,14 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', GalleryCopy> = {
       host
         ? `Přidejte níže uvedený TXT záznam do DNS domény ${host} a ponechte jej aktivní do dokončení ověření.`
         : 'Přidejte níže uvedený TXT záznam do DNS vaší domény a ponechte jej aktivní do dokončení ověření.',
+    claimAuthExpiredNotice:
+      'Vaše relace vypršela. Přihlaste se prosím znovu pro zobrazení stavu vlastnictví místa.',
+    claimVerifyDnsButton: 'Ověřit DNS TXT nyní',
+    claimVerifyingDnsButton: 'Ověřování DNS...',
+    claimDnsVerifiedSuccess:
+      'DNS TXT záznam byl úspěšně ověřen! Nyní jste ověřeným majitelem tohoto místa.',
+    claimDnsNotVerified:
+      'Odpovídající DNS TXT záznam zatím nebyl nalezen. Zkontrolujte publikování v DNS a zkuste to znovu.',
   },
 };
 
@@ -455,6 +484,12 @@ export default function PlacePhotoGallerySection({
   const [myPhotos, setMyPhotos] = useState<readonly PlacePhotoItem[]>([]);
 
   const [claimState, setClaimState] = useState<PlaceClaimState | null>(null);
+  const [claimAuthExpired, setClaimAuthExpired] = useState(false);
+  const [verifyingDns, setVerifyingDns] = useState(false);
+  const [dnsVerifyFeedback, setDnsVerifyFeedback] = useState<{
+    kind: 'success' | 'error' | 'auth';
+    message: string;
+  } | null>(null);
   const [uploadSource, setUploadSource] = useState<'review' | 'owner'>(
     'review'
   );
@@ -530,7 +565,13 @@ export default function PlacePhotoGallerySection({
         `/api/v1/rate/places/${encodeURIComponent(placeId)}/claim`,
         { credentials: 'include', redirect: 'error' }
       );
+      if (res.status === 401) {
+        setClaimAuthExpired(true);
+        setClaimState(null);
+        return;
+      }
       if (!res.ok) return;
+      setClaimAuthExpired(false);
       const json = (await res.json()) as {
         ok?: boolean;
         data?: {
@@ -631,6 +672,59 @@ export default function PlacePhotoGallerySection({
       setClaimFeedback({ kind: 'error', message: copy.genericError });
     } finally {
       setClaimSubmitting(false);
+    }
+  };
+
+  const handleVerifyDnsTxt = async () => {
+    if (verifyingDns) return;
+    setVerifyingDns(true);
+    setDnsVerifyFeedback(null);
+
+    try {
+      const res = await fetch(
+        `/api/v1/rate/places/${encodeURIComponent(placeId)}/claim`,
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          redirect: 'error',
+        }
+      );
+
+      if (res.status === 401) {
+        setClaimAuthExpired(true);
+        setDnsVerifyFeedback({
+          kind: 'auth',
+          message: copy.claimAuthExpiredNotice,
+        });
+        return;
+      }
+
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: string;
+        error?: string;
+      } | null;
+
+      if (!res.ok) {
+        setDnsVerifyFeedback({
+          kind: 'error',
+          message:
+            json?.code === 'DNS_TXT_NOT_VERIFIED'
+              ? copy.claimDnsNotVerified
+              : json?.error || copy.genericError,
+        });
+        return;
+      }
+
+      setDnsVerifyFeedback({
+        kind: 'success',
+        message: copy.claimDnsVerifiedSuccess,
+      });
+      await refreshClaimStatus();
+    } catch {
+      setDnsVerifyFeedback({ kind: 'error', message: copy.genericError });
+    } finally {
+      setVerifyingDns(false);
     }
   };
 
@@ -839,10 +933,17 @@ export default function PlacePhotoGallerySection({
   };
 
   const showClaimTrigger =
+    !claimAuthExpired &&
     claimState !== null &&
     !claimState.is_verified_owner &&
     !claimState.has_verified_owner &&
     claimState.my_claim?.status !== 'pending';
+
+  const showVerifyDnsButton =
+    !claimAuthExpired &&
+    !isVerifiedOwner &&
+    claimState?.my_claim?.status === 'pending' &&
+    claimState.my_claim.verification_method === 'dns_txt';
 
   return (
     <Card
@@ -871,6 +972,20 @@ export default function PlacePhotoGallerySection({
               {copy.claimPendingPill}
             </Badge>
           )}
+          {showVerifyDnsButton && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="place-claim-verify-dns"
+              disabled={verifyingDns}
+              onClick={() => void handleVerifyDnsTxt()}
+            >
+              {verifyingDns
+                ? copy.claimVerifyingDnsButton
+                : copy.claimVerifyDnsButton}
+            </Button>
+          )}
           {showClaimTrigger && (
             <Button
               type="button"
@@ -885,6 +1000,37 @@ export default function PlacePhotoGallerySection({
           <Badge variant="secondary">{copy.photoCount(ownPhotoCount)}</Badge>
         </div>
       </div>
+
+      {claimAuthExpired && (
+        <div
+          role="status"
+          data-testid="place-claim-auth-expired"
+          className="mb-[16px] rounded-[10px] border-[1px] border-solid border-border-default bg-bg-elevated px-[14px] py-[10px] text-[13px] text-fg-primary"
+        >
+          <span>{copy.claimAuthExpiredNotice}</span>{' '}
+          <Link href="/auth/sign-in" className="font-semibold underline">
+            {copy.signInLink}
+          </Link>
+        </div>
+      )}
+
+      {dnsVerifyFeedback && (
+        <div
+          role="status"
+          data-testid="place-claim-dns-feedback"
+          className="mb-[16px] rounded-[10px] border-[1px] border-solid border-border-default bg-bg-elevated px-[14px] py-[10px] text-[13px] text-fg-primary"
+        >
+          <span>{dnsVerifyFeedback.message}</span>
+          {dnsVerifyFeedback.kind === 'auth' && (
+            <>
+              {' '}
+              <Link href="/auth/sign-in" className="font-semibold underline">
+                {copy.signInLink}
+              </Link>
+            </>
+          )}
+        </div>
+      )}
 
       {photos.length === 0 ? (
         <p className="mb-[20px] rounded-[10px] border-[1px] border-solid border-border-default bg-bg-elevated px-[14px] py-[12px] text-[14px] text-fg-secondary">

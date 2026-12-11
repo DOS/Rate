@@ -1,11 +1,12 @@
-import { createHash, randomBytes } from 'node:crypto';
-import type { NextRequest } from 'next/server';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { NextResponse, type NextRequest } from 'next/server';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import {
   getPlacePhotosAdminClient,
   isSchemaUnavailableError,
   isValidUuid,
-  resolvePlaceItemId,
   sanitizePlacePhotoText,
   verifyPlacePhotoAdminSecret,
   type PlacePhotosAdminClient,
@@ -69,6 +70,20 @@ const CONTROL_OR_SPACE_RE = /[\s\p{Cc}]/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+const BEARER_HEADER_RE = /^Bearer\s+\S+/i;
+const DNS_VERIFY_TOKEN_RE = /^rate-verify=([A-Za-z0-9_-]{16,128})$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const DNS_TXT_TIMEOUT_MS = 5_000;
+
+const ALLOWED_CLAIM_TRANSITIONS: Readonly<
+  Record<PlaceClaimStatus, ReadonlySet<PlaceClaimReviewStatus>>
+> = {
+  pending: new Set<PlaceClaimReviewStatus>(['verified', 'rejected']),
+  verified: new Set<PlaceClaimReviewStatus>(['revoked']),
+  rejected: new Set<PlaceClaimReviewStatus>(),
+  revoked: new Set<PlaceClaimReviewStatus>(),
+};
+
 const SAFE_CLAIM_SELECT_COLUMNS =
   'id, item_id, merchant_id, claimant_user_id, business_email, verification_method, status, verified_at, revoked_at, reviewed_by, metadata, created_at, updated_at';
 
@@ -77,7 +92,7 @@ export interface PlaceClaimApiItem {
   readonly item_id: string;
   readonly merchant_id: string | null;
   readonly claimant_user_id?: string;
-  readonly business_email: string;
+  readonly business_email: string | null;
   readonly verification_method: PlaceClaimVerificationMethod;
   readonly status: PlaceClaimStatus;
   readonly verified_at: string | null;
@@ -87,6 +102,11 @@ export interface PlaceClaimApiItem {
   readonly created_at: string;
   readonly updated_at: string;
 }
+
+export type OptionalPlaceClaimAuthOutcome =
+  | { readonly kind: 'authenticated'; readonly auth: AuthenticatedRateRequest }
+  | { readonly kind: 'anonymous' }
+  | { readonly kind: 'rejected'; readonly response: NextResponse };
 
 export interface PlaceClaimStatusPayload {
   readonly place_id: string;
@@ -111,6 +131,7 @@ export interface PlaceClaimsTestOverrides {
     action: string,
     headers?: Record<string, string>
   ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
+  resolveTxt?: (hostname: string) => Promise<string[][]>;
 }
 
 let testOverrides: PlaceClaimsTestOverrides | null = null;
@@ -123,7 +144,16 @@ function createClaimSubmissionLimiter() {
   });
 }
 
+function createClaimVerifyLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 15,
+    maxBuckets: 5_000,
+  });
+}
+
 let claimSubmissionLimiter = createClaimSubmissionLimiter();
+let claimVerifyLimiter = createClaimVerifyLimiter();
 
 export function checkPlaceClaimCreateRateLimit(userId: string): {
   allowed: boolean;
@@ -135,8 +165,19 @@ export function checkPlaceClaimCreateRateLimit(userId: string): {
   };
 }
 
+export function checkPlaceClaimVerifyRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: claimVerifyLimiter.allow(`place-claim-verify:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
 export function resetPlaceClaimsRateLimitersForTests(): void {
   claimSubmissionLimiter = createClaimSubmissionLimiter();
+  claimVerifyLimiter = createClaimVerifyLimiter();
 }
 
 export function setPlaceClaimsTestOverrides(
@@ -170,18 +211,56 @@ export async function authenticatePlaceClaimUser(
 export async function tryAuthenticateOptionalPlaceClaimUser(
   request: NextRequest,
   headers: Record<string, string>
-): Promise<AuthenticatedRateRequest | null> {
-  const hasAuthHeader = Boolean(request.headers.get('authorization')?.trim());
+): Promise<OptionalPlaceClaimAuthOutcome> {
+  const rawAuthHeader = request.headers.get('authorization');
+  const trimmedAuthHeader = rawAuthHeader?.trim() ?? '';
+  const hasAuthHeader = Boolean(trimmedAuthHeader);
   const hasCookie = Boolean(request.headers.get('cookie')?.trim());
-  if (!hasAuthHeader && !hasCookie) {
-    return null;
+
+  if (hasAuthHeader && !BEARER_HEADER_RE.test(trimmedAuthHeader)) {
+    return {
+      kind: 'rejected',
+      response: NextResponse.json(
+        {
+          ok: false,
+          error: 'Invalid or malformed Authorization header',
+          code: 'AUTH_INVALID',
+        },
+        { status: 401, headers }
+      ),
+    };
   }
+
+  if (!hasAuthHeader && !hasCookie) {
+    return { kind: 'anonymous' };
+  }
+
   const result = await authenticatePlaceClaimUser(
     request,
     'view place claim status',
     headers
   );
-  return result.ok ? result : null;
+  if (result.ok) {
+    return { kind: 'authenticated', auth: result };
+  }
+
+  let code = '';
+  try {
+    const body = (await result.response.clone().json()) as {
+      code?: unknown;
+    } | null;
+    if (body && typeof body.code === 'string') {
+      code = body.code;
+    }
+  } catch {
+    code = '';
+  }
+
+  if (code === 'AUTH_REQUIRED' && !hasAuthHeader) {
+    return { kind: 'anonymous' };
+  }
+
+  return { kind: 'rejected', response: result.response };
 }
 
 export function verifyPlaceClaimAdminSecret(request: NextRequest): {
@@ -327,6 +406,103 @@ export function generateClaimVerificationToken(): {
   return { token, tokenHash };
 }
 
+function normalizeDnsVerificationHost(
+  host: string | null | undefined
+): string | null {
+  if (typeof host !== 'string') return null;
+  const clean = host.trim().toLowerCase().replace(/\.$/, '');
+  if (!clean || clean.length > 253) return null;
+  if (isIP(clean) !== 0) return null;
+  if (
+    clean === 'localhost' ||
+    clean.endsWith('.localhost') ||
+    clean.endsWith('.local') ||
+    clean.endsWith('.internal')
+  ) {
+    return null;
+  }
+  const labels = clean.split('.');
+  if (labels.length < 2) return null;
+  for (const label of labels) {
+    if (!label || label.length > 63) return null;
+  }
+  if (!HOSTNAME_RE.test(clean)) return null;
+  return clean;
+}
+
+async function resolveTxtRecordsWithTimeout(
+  hostname: string,
+  timeoutMs: number
+): Promise<string[][]> {
+  const resolver = testOverrides?.resolveTxt ?? dnsResolveTxt;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const lookupPromise = resolver(hostname);
+  // Prevent unhandled rejections if the timeout wins before DNS settles.
+  lookupPromise.catch(() => undefined);
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('DNS TXT lookup timed out'));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([lookupPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export async function verifyPlaceClaimDnsTxt(
+  host: string | null | undefined,
+  expectedTokenHash: string | null | undefined
+): Promise<boolean> {
+  const cleanHost = normalizeDnsVerificationHost(host);
+  if (!cleanHost) return false;
+  if (
+    typeof expectedTokenHash !== 'string' ||
+    !SHA256_HEX_RE.test(expectedTokenHash.trim())
+  ) {
+    return false;
+  }
+
+  const expectedBuf = Buffer.from(
+    expectedTokenHash.trim().toLowerCase(),
+    'hex'
+  );
+  const candidates = [cleanHost, `_rate-verify.${cleanHost}`];
+
+  for (const candidate of candidates) {
+    let records: string[][];
+    try {
+      records = await resolveTxtRecordsWithTimeout(
+        candidate,
+        DNS_TXT_TIMEOUT_MS
+      );
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(records)) continue;
+    for (const chunks of records) {
+      if (!Array.isArray(chunks)) continue;
+      const joined = chunks.join('').trim();
+      const match = DNS_VERIFY_TOKEN_RE.exec(joined);
+      if (!match?.[1]) continue;
+      const candidateHash = createHash('sha256').update(match[1]).digest();
+      if (
+        candidateHash.length === expectedBuf.length &&
+        timingSafeEqual(candidateHash, expectedBuf)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export function isUniqueViolationError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const rec = error as Record<string, unknown>;
@@ -344,7 +520,9 @@ export function toPlaceClaimApiItem(
   const id = typeof raw.id === 'string' ? raw.id : '';
   const itemId = typeof raw.item_id === 'string' ? raw.item_id : '';
   const businessEmail =
-    typeof raw.business_email === 'string' ? raw.business_email : '';
+    typeof raw.business_email === 'string' && raw.business_email.trim()
+      ? raw.business_email
+      : null;
   const method = PLACE_CLAIM_VERIFICATION_METHODS.includes(
     raw.verification_method as PlaceClaimVerificationMethod
   )
@@ -354,7 +532,7 @@ export function toPlaceClaimApiItem(
     ? (raw.status as PlaceClaimStatus)
     : null;
 
-  if (!id || !itemId || !businessEmail || !method || !status) {
+  if (!id || !itemId || !method || !status) {
     return null;
   }
 
@@ -400,7 +578,7 @@ export async function resolvePlaceClaimTarget(
   | { readonly ok: true; readonly target: PlaceClaimTarget }
   | {
       readonly ok: false;
-      readonly status: 404 | 500 | 503;
+      readonly status: 404 | 409 | 500 | 503;
       readonly code: string;
       readonly error: string;
     }
@@ -439,7 +617,46 @@ export async function resolvePlaceClaimTarget(
       };
     }
 
-    const itemId = await resolvePlaceItemId(client, placeId);
+    const { data: masterRow, error: masterError } = await client
+      .schema('rate')
+      .from('master_products')
+      .select('item_id')
+      .eq('id', placeId)
+      .maybeSingle();
+
+    if (masterError) {
+      if (isSchemaUnavailableError(masterError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Master products schema is not available yet',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'QUERY_FAILED',
+        error: 'Could not resolve place item linkage',
+      };
+    }
+
+    const itemId =
+      masterRow &&
+      typeof masterRow.item_id === 'string' &&
+      isValidUuid(masterRow.item_id)
+        ? masterRow.item_id
+        : null;
+
+    if (!itemId) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'PLACE_ITEM_UNLINKED',
+        error: 'Place is not linked to a canonical item',
+      };
+    }
+
     const websiteHost = normalizeWebsiteHost(
       typeof placeRow.website === 'string' ? placeRow.website : null
     );
@@ -629,6 +846,16 @@ export async function createPendingPlaceClaim(
     }
   }
 
+  if (input.verificationMethod === 'dns_txt' && !target.websiteHost) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PLACE_WEBSITE_REQUIRED',
+      error:
+        'This place does not have a website on file for DNS TXT verification. Use manual documents instead.',
+    };
+  }
+
   try {
     const { data: verifiedRows, error: verifiedError } = await client
       .schema('rate')
@@ -703,6 +930,9 @@ export async function createPendingPlaceClaim(
     const metadata: Record<string, unknown> = {
       place_id: target.placeId,
       ...(target.websiteHost ? { website_host: target.websiteHost } : {}),
+      ...(input.verificationMethod === 'dns_txt' && target.websiteHost
+        ? { dns_txt_host: target.websiteHost }
+        : {}),
       ...(input.evidenceNote ? { evidence_note: input.evidenceNote } : {}),
     };
 
@@ -858,6 +1088,224 @@ export async function listAdminPlaceClaims(
   }
 }
 
+export async function verifyOwnPendingDnsTxtClaim(
+  client: PlaceClaimsAdminClient,
+  input: {
+    readonly placeId: string;
+    readonly userId: string;
+  }
+): Promise<
+  | { readonly ok: true; readonly claim: PlaceClaimApiItem }
+  | {
+      readonly ok: false;
+      readonly status: 404 | 409 | 500 | 503;
+      readonly code: string;
+      readonly error: string;
+    }
+> {
+  const targetResult = await resolvePlaceClaimTarget(client, input.placeId);
+  if (!targetResult.ok) {
+    return targetResult;
+  }
+  const { target } = targetResult;
+
+  try {
+    const { data: pendingRows, error: pendingError } = await client
+      .schema('rate')
+      .from('business_claims')
+      .select(
+        'id, item_id, status, verification_method, verification_token_hash, metadata'
+      )
+      .eq('item_id', target.itemId)
+      .eq('claimant_user_id', input.userId)
+      .eq('status', 'pending')
+      .eq('verification_method', 'dns_txt')
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (pendingError) {
+      if (isSchemaUnavailableError(pendingError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business claims schema is not available yet',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'QUERY_FAILED',
+        error: 'Could not load pending DNS TXT claim',
+      };
+    }
+
+    const pendingRow =
+      Array.isArray(pendingRows) &&
+      pendingRows[0] &&
+      typeof pendingRows[0] === 'object'
+        ? (pendingRows[0] as Record<string, unknown>)
+        : null;
+
+    if (!pendingRow || typeof pendingRow.id !== 'string') {
+      return {
+        ok: false,
+        status: 404,
+        code: 'CLAIM_NOT_FOUND',
+        error: 'No pending DNS TXT claim found for this place.',
+      };
+    }
+
+    const pendingId = pendingRow.id;
+    const { data: verifiedRows, error: verifiedError } = await client
+      .schema('rate')
+      .from('business_claims')
+      .select('id')
+      .eq('item_id', target.itemId)
+      .eq('status', 'verified')
+      .neq('id', pendingId)
+      .limit(1);
+
+    if (verifiedError) {
+      if (isSchemaUnavailableError(verifiedError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business claims schema is not available yet',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'QUERY_FAILED',
+        error: 'Could not verify existing claim state',
+      };
+    }
+
+    if (Array.isArray(verifiedRows) && verifiedRows.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'ALREADY_VERIFIED',
+        error: 'Another verified owner claim already exists for this place.',
+      };
+    }
+
+    const pendingMeta =
+      pendingRow.metadata &&
+      typeof pendingRow.metadata === 'object' &&
+      !Array.isArray(pendingRow.metadata)
+        ? (pendingRow.metadata as Record<string, unknown>)
+        : {};
+
+    const dnsHost =
+      typeof pendingMeta.dns_txt_host === 'string'
+        ? normalizeWebsiteHost(pendingMeta.dns_txt_host)
+        : target.websiteHost;
+
+    const tokenHash =
+      typeof pendingRow.verification_token_hash === 'string'
+        ? pendingRow.verification_token_hash
+        : null;
+
+    const dnsVerified = await verifyPlaceClaimDnsTxt(dnsHost, tokenHash);
+    if (!dnsVerified) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'DNS_TXT_NOT_VERIFIED',
+        error:
+          'DNS TXT verification record was not found yet. Confirm the TXT record is published and try again.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextMetadata: Record<string, unknown> = {
+      ...pendingMeta,
+      dns_txt_verified_at: nowIso,
+    };
+
+    const { data: updated, error: updateError } = await client
+      .schema('rate')
+      .from('business_claims')
+      .update({
+        status: 'verified',
+        verified_at: nowIso,
+        revoked_at: null,
+        reviewed_by: 'dns_txt_auto',
+        metadata: nextMetadata,
+        updated_at: nowIso,
+      })
+      .eq('id', pendingId)
+      .eq('status', 'pending')
+      .select(SAFE_CLAIM_SELECT_COLUMNS)
+      .maybeSingle();
+
+    if (updateError) {
+      if (isUniqueViolationError(updateError)) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'ALREADY_VERIFIED',
+          error: 'Another verified owner claim already exists for this place.',
+        };
+      }
+      if (isSchemaUnavailableError(updateError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business claims schema is not available yet',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'UPDATE_FAILED',
+        error: 'Could not verify business claim',
+      };
+    }
+
+    if (!updated) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CLAIM_STATE_CONFLICT',
+        error:
+          'Business claim status changed concurrently. Refresh and try again.',
+      };
+    }
+
+    const claim = toPlaceClaimApiItem(updated as Record<string, unknown>);
+    if (!claim) {
+      return {
+        ok: false,
+        status: 500,
+        code: 'UPDATE_FAILED',
+        error: 'Could not serialize verified claim',
+      };
+    }
+
+    return { ok: true, claim };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business claims schema is not available yet',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'UPDATE_FAILED',
+      error: 'Could not verify business claim',
+    };
+  }
+}
+
 export async function reviewAdminPlaceClaim(
   client: PlaceClaimsAdminClient,
   input: {
@@ -888,7 +1336,9 @@ export async function reviewAdminPlaceClaim(
     const { data: existing, error: fetchError } = await client
       .schema('rate')
       .from('business_claims')
-      .select('id, item_id, status, metadata')
+      .select(
+        'id, item_id, status, verification_method, verification_token_hash, metadata'
+      )
       .eq('id', input.claimId)
       .maybeSingle();
 
@@ -918,18 +1368,127 @@ export async function reviewAdminPlaceClaim(
       };
     }
 
+    const existingRecord = existing as Record<string, unknown>;
+    const existingStatus = PLACE_CLAIM_STATUSES.includes(
+      existingRecord.status as PlaceClaimStatus
+    )
+      ? (existingRecord.status as PlaceClaimStatus)
+      : null;
+
+    if (
+      !existingStatus ||
+      !ALLOWED_CLAIM_TRANSITIONS[existingStatus].has(input.status)
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'INVALID_STATE_TRANSITION',
+        error: `Cannot transition business claim from "${String(existingRecord.status)}" to "${input.status}".`,
+      };
+    }
+
+    const existingId =
+      typeof existingRecord.id === 'string' ? existingRecord.id : input.claimId;
+    const existingItemId =
+      typeof existingRecord.item_id === 'string' ? existingRecord.item_id : '';
+
     const nowIso = new Date().toISOString();
     const existingMeta =
-      existing.metadata &&
-      typeof existing.metadata === 'object' &&
-      !Array.isArray(existing.metadata)
-        ? (existing.metadata as Record<string, unknown>)
+      existingRecord.metadata &&
+      typeof existingRecord.metadata === 'object' &&
+      !Array.isArray(existingRecord.metadata)
+        ? (existingRecord.metadata as Record<string, unknown>)
         : {};
 
     const nextMetadata: Record<string, unknown> = {
       ...existingMeta,
       ...(input.note ? { review_note: input.note } : {}),
     };
+
+    if (input.status === 'verified') {
+      const { data: conflictingRows, error: conflictError } = await client
+        .schema('rate')
+        .from('business_claims')
+        .select('id')
+        .eq('item_id', existingItemId)
+        .eq('status', 'verified')
+        .neq('id', existingId)
+        .limit(1);
+
+      if (conflictError) {
+        if (isSchemaUnavailableError(conflictError)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Business claims schema is not available yet',
+          };
+        }
+        return {
+          ok: false,
+          status: 500,
+          code: 'QUERY_FAILED',
+          error: 'Could not verify existing claim state',
+        };
+      }
+
+      if (Array.isArray(conflictingRows) && conflictingRows.length > 0) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'ALREADY_VERIFIED',
+          error: 'Another verified owner claim already exists for this place.',
+        };
+      }
+
+      if (existingRecord.verification_method === 'dns_txt') {
+        const alreadyVerifiedAt =
+          typeof existingMeta.dns_txt_verified_at === 'string' &&
+          existingMeta.dns_txt_verified_at.length > 0;
+
+        if (!alreadyVerifiedAt) {
+          let dnsHost: string | null =
+            typeof existingMeta.dns_txt_host === 'string'
+              ? normalizeWebsiteHost(existingMeta.dns_txt_host)
+              : typeof existingMeta.website_host === 'string'
+                ? normalizeWebsiteHost(existingMeta.website_host)
+                : null;
+
+          if (
+            !dnsHost &&
+            typeof existingMeta.place_id === 'string' &&
+            isValidUuid(existingMeta.place_id)
+          ) {
+            const { data: placeRow } = await client
+              .schema('rate')
+              .from('place_details')
+              .select('website')
+              .eq('master_id', existingMeta.place_id)
+              .maybeSingle();
+            if (placeRow && typeof placeRow.website === 'string') {
+              dnsHost = normalizeWebsiteHost(placeRow.website);
+            }
+          }
+
+          const tokenHash =
+            typeof existingRecord.verification_token_hash === 'string'
+              ? existingRecord.verification_token_hash
+              : null;
+
+          const dnsVerified = await verifyPlaceClaimDnsTxt(dnsHost, tokenHash);
+          if (!dnsVerified) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'DNS_TXT_NOT_VERIFIED',
+              error:
+                'Required DNS TXT verification record was not found for this domain.',
+            };
+          }
+          nextMetadata.dns_txt_verified_at = nowIso;
+        }
+      }
+    }
 
     const updateFields: Record<string, unknown> = {
       status: input.status,
@@ -947,8 +1506,9 @@ export async function reviewAdminPlaceClaim(
       .from('business_claims')
       .update(updateFields)
       .eq('id', input.claimId)
+      .eq('status', existingStatus)
       .select(SAFE_CLAIM_SELECT_COLUMNS)
-      .single();
+      .maybeSingle();
 
     if (updateError) {
       if (isUniqueViolationError(updateError)) {
@@ -975,11 +1535,19 @@ export async function reviewAdminPlaceClaim(
       };
     }
 
-    const claim = updated
-      ? toPlaceClaimApiItem(updated as Record<string, unknown>, {
-          includeClaimantUserId: true,
-        })
-      : null;
+    if (!updated) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CLAIM_STATE_CONFLICT',
+        error:
+          'Business claim status changed concurrently. Refresh and try again.',
+      };
+    }
+
+    const claim = toPlaceClaimApiItem(updated as Record<string, unknown>, {
+      includeClaimantUserId: true,
+    });
 
     if (!claim) {
       return {
