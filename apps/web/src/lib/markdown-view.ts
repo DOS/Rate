@@ -61,9 +61,7 @@ const MARKDOWN_NEGOTIATION_KEY_SYMBOL = Symbol.for(
 );
 
 function getMarkdownNegotiationKey(): string | Buffer {
-  const envKey =
-    process.env.RATE_REVALIDATE_SECRET?.trim() ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const envKey = process.env.RATE_REVALIDATE_SECRET?.trim();
   if (envKey) return envKey;
   const globalStore = globalThis as Record<symbol, Buffer | undefined>;
   let fallback = globalStore[MARKDOWN_NEGOTIATION_KEY_SYMBOL];

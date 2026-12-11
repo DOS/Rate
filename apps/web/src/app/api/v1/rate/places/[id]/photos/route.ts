@@ -15,6 +15,8 @@ import {
   checkPlaceExists,
   checkPlacePhotoUploadRateLimit,
   getPlacePhotosAdminClient,
+  getPlacePhotosReadClient,
+  isLegacyApiKeyDisabledError,
   isSchemaUnavailableError,
   isValidUuid,
   isVerifiedPlaceOwner,
@@ -61,8 +63,8 @@ export async function GET(
     );
   }
 
-  const adminClient = getPlacePhotosAdminClient();
-  if (!adminClient) {
+  const readClient = getPlacePhotosReadClient();
+  if (!readClient) {
     return NextResponse.json(
       {
         ok: true,
@@ -83,11 +85,11 @@ export async function GET(
   const viewerUserId = optionalAuth?.userId ?? null;
 
   try {
-    const { data: approvedRows, error: approvedError } = await adminClient
+    const { data: approvedRows, error: approvedError } = await readClient
       .schema('rate')
       .from('place_photos')
       .select(
-        'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
+        'id, place_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
       )
       .eq('place_id', placeId)
       .eq('status', 'approved')
@@ -136,27 +138,66 @@ export async function GET(
 
     const myPhotos: PlacePhotoApiItem[] = [];
     if (viewerUserId) {
-      const { data: ownRows, error: ownError } = await adminClient
-        .schema('rate')
-        .from('place_photos')
-        .select(
-          'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, moderation_reason, created_at'
-        )
-        .eq('place_id', placeId)
-        .eq('uploader_id', viewerUserId)
-        .in('status', ['pending', 'rejected'])
-        .order('created_at', { ascending: false })
-        .limit(24);
+      const adminClient = getPlacePhotosAdminClient();
+      if (!adminClient) {
+        log.warn(
+          'skipping my_photos query because place-photos admin client is unavailable',
+          { placeId }
+        );
+      } else {
+        try {
+          const { data: ownRows, error: ownError } = await adminClient
+            .schema('rate')
+            .from('place_photos')
+            .select(
+              'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, moderation_reason, created_at'
+            )
+            .eq('place_id', placeId)
+            .eq('uploader_id', viewerUserId)
+            .in('status', ['pending', 'rejected'])
+            .order('created_at', { ascending: false })
+            .limit(24);
 
-      if (!ownError && Array.isArray(ownRows)) {
-        for (const raw of ownRows) {
-          if (!raw || typeof raw !== 'object') continue;
-          const item = toPlacePhotoApiItem(raw as Record<string, unknown>, {
-            viewerUserId,
-          });
-          if (item) {
-            myPhotos.push(item);
+          if (ownError) {
+            if (
+              isSchemaUnavailableError(ownError) ||
+              isLegacyApiKeyDisabledError(ownError)
+            ) {
+              log.warn(
+                'degrading my_photos to empty list due to unavailable admin key or schema',
+                {
+                  placeId,
+                  error: serializeError(ownError),
+                }
+              );
+            } else {
+              log.warn(
+                'failed to query own place photos; degrading my_photos to empty list',
+                {
+                  placeId,
+                  error: serializeError(ownError),
+                }
+              );
+            }
+          } else if (Array.isArray(ownRows)) {
+            for (const raw of ownRows) {
+              if (!raw || typeof raw !== 'object') continue;
+              const item = toPlacePhotoApiItem(raw as Record<string, unknown>, {
+                viewerUserId,
+              });
+              if (item) {
+                myPhotos.push(item);
+              }
+            }
           }
+        } catch (myError) {
+          log.warn(
+            'unexpected error querying own place photos; degrading my_photos to empty list',
+            {
+              placeId,
+              error: serializeError(myError),
+            }
+          );
         }
       }
     }

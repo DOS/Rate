@@ -69,7 +69,7 @@ import {
 } from '../product-normalizer.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import {
-  hasLatinLetters,
+  placeScriptBlockers,
   resolveProvinceCodeFromAddress,
   UNRESOLVED_PLACE_PROVINCE,
 } from '../place-province.js';
@@ -1439,6 +1439,15 @@ function listingMatchesExpectedCurrency(
   return currency === expectedCurrency;
 }
 
+/** The product waves (E1, E3, E6 products): a master needs a category and a picture to publish. */
+function isCrawledProductCategory(categorySlug: string): boolean {
+  return (
+    WAVE_E1_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug) ||
+    WAVE_E3_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug) ||
+    WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)
+  );
+}
+
 function resolveWaveForCategory(categorySlug: string): CrawledWave | null {
   if (WAVE_E1_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) return 'wave_e1';
   if (WAVE_E2_SERVICE_CATEGORY_SLUGS.has(categorySlug as CanonicalCategorySlug)) return 'wave_e2';
@@ -1618,12 +1627,9 @@ function collectWaveCrawledBlockers(
           : 'place_details province_code is unresolved ("vn"): resolve the province first'
       );
     }
-    const rowName = readOwnString(row, 'name');
-    if (!hasLatinLetters(rowName)) {
-      problems.push(
-        `name ${JSON.stringify(rowName)} has no Latin letters: keep it in review until a Vietnamese or English name is set`
-      );
-    }
+    problems.push(
+      ...placeScriptBlockers(readOwnString(row, 'name'), readOwnString(detail, 'address'))
+    );
     // A place source can label a Vietnamese branch with another branch's name abroad
     // ("Anytime Fitness Sec-7 Dwarka Delhi" on a Thu Duc gym, DOS/Rate#2200): never publish
     // it. Only a sector-marker tail counts; a bare city word is a real venue ("Taj Mumbai").
@@ -2029,6 +2035,8 @@ export async function runCrawledPublish(
   }
 
   const passingDrafts: CrawledEligibleMaster[] = [];
+  // The category each planned master had: the apply writes only while it is still the same.
+  const plannedCategoryIdById = new Map<string, string>();
   for (const candidate of draftCandidates) {
     const reasons = crawledPublishBlockers(candidate.row, {
       categorySlug: candidate.categorySlug,
@@ -2047,6 +2055,11 @@ export async function runCrawledPublish(
     }
     const slug = readOwnString(candidate.row, 'slug') ?? '';
     const categorySlug = candidate.categorySlug!;
+    // An empty id (not reachable: the blockers passed) would match no row, so the write fails closed.
+    plannedCategoryIdById.set(
+      candidate.id,
+      (readOwnString(candidate.row, 'category_id') ?? '').trim()
+    );
     const wave = resolveWaveForCategory(categorySlug)!;
     const rawThumb = ownProp(candidate.row, 'thumbnail');
     const thumbnail = typeof rawThumb === 'string' ? rawThumb : null;
@@ -2133,7 +2146,14 @@ export async function runCrawledPublish(
     const mpEqId = callClientMethod(mpUp, 'eq', 'id', item.id);
     const mpEqStatus = callClientMethod(mpEqId, 'eq', 'status', 'draft');
     let updateQuery = callClientMethod(mpEqStatus, 'eq', 'slug', item.slug);
-    if ((item.wave === 'wave_e1' || item.wave === 'wave_e3') && item.thumbnail !== null) {
+    // A master that lost its category, or moved to another, since the plan is not published
+    // (DOS/Rate#3640, as the #3578 predicate requires a category).
+    const plannedCategoryId = plannedCategoryIdById.get(item.id);
+    if (plannedCategoryId !== undefined) {
+      updateQuery = callClientMethod(updateQuery, 'eq', 'category_id', plannedCategoryId);
+    }
+    // A product wave needs the picture the plan checked: one that changed or went since is not published.
+    if (isCrawledProductCategory(item.categorySlug) && item.thumbnail !== null) {
       updateQuery = callClientMethod(updateQuery, 'eq', 'thumbnail', item.thumbnail);
     }
     const mpSel = callClientMethod(updateQuery, 'select', 'id, item_id');

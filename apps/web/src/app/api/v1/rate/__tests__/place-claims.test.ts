@@ -56,6 +56,11 @@ interface FakeState {
   places: Array<{ master_id: string; website: string | null }>;
   masterProducts: Array<{ id: string; item_id: string | null }>;
   claims: ClaimRow[];
+  subscriptions?: Array<{
+    item_id: string;
+    verified_badge: boolean;
+    claim_id: string | null;
+  }>;
   onBeforeClaimUpdate?: () => void;
 }
 
@@ -95,6 +100,12 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
       }
       if (table === 'business_claims') {
         return state.claims as unknown as Record<string, unknown>[];
+      }
+      if (table === 'business_subscriptions') {
+        return (state.subscriptions ?? []) as unknown as Record<
+          string,
+          unknown
+        >[];
       }
       return [];
     };
@@ -241,6 +252,10 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
         filters.push((row) => row[col] !== val);
         return builder;
       },
+      is(col: string, val: unknown) {
+        filters.push((row) => (row[col] ?? null) === val);
+        return builder;
+      },
       order(col: string, opts?: { ascending?: boolean }) {
         orders.push({ col, ascending: opts?.ascending !== false });
         return builder;
@@ -276,7 +291,35 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
   } as unknown as PlaceClaimsAdminClient;
 }
 
-function makeFakeAuth(userMap: Record<string, { id: string; email: string }>) {
+function createFakeUserRateClient(
+  state: FakeState,
+  userId: string,
+  onSelect?: (table: string, cols: string) => void
+) {
+  const baseClient = createFakeAdminClient(state);
+  const rateSchema = baseClient.schema('rate');
+  return {
+    from(table: string) {
+      const q = rateSchema.from(table);
+      const origSelect = q.select.bind(q);
+      q.select = ((cols: string) => {
+        onSelect?.(table, cols);
+        const res = origSelect(cols);
+        if (table === 'business_claims') {
+          res.eq('claimant_user_id', userId);
+        }
+        return res;
+      }) as typeof q.select;
+      return q;
+    },
+  };
+}
+
+function makeFakeAuth(
+  userMap: Record<string, { id: string; email: string }>,
+  state?: FakeState,
+  onUserSelect?: (table: string, cols: string) => void
+) {
   return async (
     request: Request,
     _action: string,
@@ -304,7 +347,9 @@ function makeFakeAuth(userMap: Record<string, { id: string; email: string }>) {
         userId: user.id,
         email: user.email,
         user: { id: user.id, email: user.email } as never,
-        rateClient: {} as never,
+        rateClient: (state
+          ? createFakeUserRateClient(state, user.id, onUserSelect)
+          : {}) as never,
       };
     }
 
@@ -369,10 +414,13 @@ describe('place-claims API (DOS/Rate#3619)', () => {
     };
     setPlaceClaimsTestOverrides({
       adminClient: createFakeAdminClient(state),
-      authenticate: makeFakeAuth({
-        'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
-        'token-user-b': { id: USER_B, email: 'manager@phohanoi.vn' },
-      }),
+      authenticate: makeFakeAuth(
+        {
+          'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+          'token-user-b': { id: USER_B, email: 'manager@phohanoi.vn' },
+        },
+        state
+      ),
     });
   });
 
@@ -1200,10 +1248,13 @@ describe('place-claims API (DOS/Rate#3619)', () => {
     };
     setPlaceClaimsTestOverrides({
       adminClient: createFakeAdminClient(state),
-      authenticate: makeFakeAuth({
-        'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
-        'token-user-b': { id: USER_B, email: 'manager@phohanoi.vn' },
-      }),
+      authenticate: makeFakeAuth(
+        {
+          'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+          'token-user-b': { id: USER_B, email: 'manager@phohanoi.vn' },
+        },
+        state
+      ),
       resolveTxt: async (hostname: string) => dnsMap[hostname] ?? [],
     });
 
@@ -1372,5 +1423,220 @@ describe('place-claims API (DOS/Rate#3619)', () => {
       ((await unlinkedRes.json()) as { code: string }).code,
       'PLACE_ITEM_UNLINKED'
     );
+  });
+
+  it('serves GET /claim via least-privilege readClient and user-scoped rateClient even when adminClient is null or returns Legacy API keys are disabled', async () => {
+    const claimId = randomUUID();
+    state.claims.push({
+      id: claimId,
+      item_id: PLACE_ITEM_ID,
+      merchant_id: null,
+      claimant_user_id: USER_A,
+      business_email: 'owner@phohanoi.vn',
+      verification_method: 'domain_email',
+      verification_token_hash: 'secret-hash-must-not-be-selected',
+      status: 'pending',
+      verified_at: null,
+      revoked_at: null,
+      reviewed_by: 'internal-admin',
+      metadata: { internal: true },
+      created_at: '2026-12-10T00:00:00.000Z',
+      updated_at: '2026-12-10T00:00:00.000Z',
+    });
+    state.subscriptions = [
+      { item_id: PLACE_ITEM_ID, verified_badge: true, claim_id: claimId },
+    ];
+
+    const userSelects: Array<{ table: string; cols: string }> = [];
+
+    // 1. adminClient is null -> GET /claim still returns 200 using readClient + auth.rateClient
+    setPlaceClaimsTestOverrides({
+      readClient: createFakeAdminClient(state),
+      adminClient: null,
+      authenticate: makeFakeAuth(
+        {
+          'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+        },
+        state,
+        (table, cols) => userSelects.push({ table, cols })
+      ),
+    });
+
+    const resNullAdmin = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(resNullAdmin.status, 200);
+    const jsonNullAdmin = (await resNullAdmin.json()) as {
+      ok: boolean;
+      data: {
+        has_verified_owner: boolean;
+        is_verified_owner: boolean;
+        website_host: string | null;
+        my_claim: {
+          id: string;
+          status: string;
+          reviewed_by: string | null;
+          metadata: Record<string, unknown> | null;
+        } | null;
+      };
+    };
+    assert.equal(jsonNullAdmin.ok, true);
+    assert.equal(jsonNullAdmin.data.has_verified_owner, true);
+    assert.equal(jsonNullAdmin.data.is_verified_owner, false);
+    assert.equal(jsonNullAdmin.data.website_host, 'phohanoi.vn');
+    assert.equal(jsonNullAdmin.data.my_claim?.id, claimId);
+    assert.equal(jsonNullAdmin.data.my_claim?.reviewed_by, null);
+    assert.equal(jsonNullAdmin.data.my_claim?.metadata, null);
+
+    // Assert user-scoped SELECT on business_claims only selects the 11 columns granted to authenticated
+    const claimSelect = userSelects.find((s) => s.table === 'business_claims');
+    assert.ok(
+      claimSelect,
+      'expected user-scoped SELECT on rate.business_claims'
+    );
+    const selectedCols = claimSelect.cols
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+    assert.deepEqual(selectedCols, [
+      'id',
+      'item_id',
+      'merchant_id',
+      'claimant_user_id',
+      'business_email',
+      'verification_method',
+      'status',
+      'verified_at',
+      'revoked_at',
+      'created_at',
+      'updated_at',
+    ]);
+    assert.equal(selectedCols.includes('metadata'), false);
+    assert.equal(selectedCols.includes('reviewed_by'), false);
+    assert.equal(selectedCols.includes('verification_token_hash'), false);
+
+    // 2. Unclaimed subscription (verified_badge=true, claim_id=null) + adminClient returns "Legacy API keys are disabled" -> has_verified_owner stays false and GET /claim returns 200 cleanly
+    state.subscriptions = [
+      { item_id: PLACE_ITEM_ID, verified_badge: true, claim_id: null },
+    ];
+    const legacyErrorAdminClient = {
+      schema() {
+        return {
+          from() {
+            const builder: Record<string, unknown> = {
+              select: () => builder,
+              eq: () => builder,
+              is: () => builder,
+              order: () => builder,
+              limit: () => builder,
+              then: (resolveFn: (v: unknown) => unknown) =>
+                Promise.resolve({
+                  data: null,
+                  error: { message: 'Legacy API keys are disabled' },
+                }).then(resolveFn),
+            };
+            return builder;
+          },
+        };
+      },
+    } as unknown as PlaceClaimsAdminClient;
+
+    setPlaceClaimsTestOverrides({
+      readClient: createFakeAdminClient(state),
+      adminClient: legacyErrorAdminClient,
+      authenticate: makeFakeAuth(
+        {
+          'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+        },
+        state
+      ),
+    });
+
+    const resLegacyErr = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(resLegacyErr.status, 200);
+    const jsonLegacyErr = (await resLegacyErr.json()) as {
+      ok: boolean;
+      data: {
+        has_verified_owner: boolean;
+        is_verified_owner: boolean;
+        my_claim: { id: string } | null;
+      };
+    };
+    assert.equal(jsonLegacyErr.ok, true);
+    assert.equal(jsonLegacyErr.data.has_verified_owner, false);
+    assert.equal(jsonLegacyErr.data.is_verified_owner, false);
+    assert.equal(jsonLegacyErr.data.my_claim?.id, claimId);
+
+    // 3. Revoked claim (status='verified' with non-null revoked_at) must NOT be treated as active verified owner
+    state.subscriptions = [];
+    state.claims[0]!.status = 'verified';
+    state.claims[0]!.revoked_at = '2026-12-10T01:00:00.000Z';
+
+    setPlaceClaimsTestOverrides({
+      readClient: createFakeAdminClient(state),
+      adminClient: createFakeAdminClient(state),
+      authenticate: makeFakeAuth(
+        {
+          'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+        },
+        state
+      ),
+    });
+
+    const resRevoked = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(resRevoked.status, 200);
+    const jsonRevoked = (await resRevoked.json()) as {
+      ok: boolean;
+      data: {
+        has_verified_owner: boolean;
+        is_verified_owner: boolean;
+        my_claim: { id: string } | null;
+      };
+    };
+    assert.equal(jsonRevoked.ok, true);
+    assert.equal(jsonRevoked.data.has_verified_owner, false);
+    assert.equal(jsonRevoked.data.is_verified_owner, false);
+    assert.equal(jsonRevoked.data.my_claim?.id, claimId);
+
+    // 4. When userRateClient is absent, GET /claim falls back to adminClient to load my_claim
+    setPlaceClaimsTestOverrides({
+      readClient: createFakeAdminClient(state),
+      adminClient: createFakeAdminClient(state),
+      authenticate: makeFakeAuth({
+        'token-user-a': { id: USER_A, email: 'owner@phohanoi.vn' },
+      }),
+    });
+
+    const resFallbackMyClaim = await getPlaceClaim(
+      new NextRequest(`http://localhost/api/v1/rate/places/${PLACE_ID}/claim`, {
+        headers: { Authorization: 'Bearer token-user-a' },
+      }),
+      { params: Promise.resolve({ id: PLACE_ID }) }
+    );
+    assert.equal(resFallbackMyClaim.status, 200);
+    const jsonFallbackMyClaim = (await resFallbackMyClaim.json()) as {
+      ok: boolean;
+      data: {
+        has_verified_owner: boolean;
+        is_verified_owner: boolean;
+        my_claim: { id: string } | null;
+      };
+    };
+    assert.equal(jsonFallbackMyClaim.ok, true);
+    assert.equal(jsonFallbackMyClaim.data.my_claim?.id, claimId);
+    assert.equal(jsonFallbackMyClaim.data.is_verified_owner, false);
   });
 });

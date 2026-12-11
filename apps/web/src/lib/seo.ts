@@ -445,10 +445,18 @@ export function fitTitle(
 // A category word a display title puts before the brand ("Laptop Apple MacBook ...", "Đồng hồ
 // thông minh Apple Watch ..."): the first thing a long name can lose without losing the product.
 const GENERIC_NAME_PREFIX_RE =
-  /^(?:đồng hồ thông minh|smart ?watch|tai nghe(?: không dây)?|laptop|máy tính bảng|tablet|điện thoại(?: thông minh)?|smartphone|màn hình|smart ?tivi|tivi|tủ lạnh|máy giặt|điều hòa|máy lọc không khí|máy ảnh)\s+/iu;
+  /^(?:đồng hồ thông minh|smart ?watch|tai nghe(?: không dây)?|laptop|máy tính bảng|tablet|điện thoại(?: thông minh)?|smartphone|màn hình|smart ?tivi|tivi|tủ lạnh|máy giặt|điều hòa|máy lọc không khí|máy ảnh|thẻ tín dụng)\s+/iu;
 // A trailing token that tells two variants apart: a size, a storage or a refresh rate.
+// A pack word that sizes the number before it ("1 gói" against "3 gói", "50 tờ" against "100 tờ"):
+// the count is what tells two pack sizes of one product apart (DOS/Rate#3636).
+const PACK_WORD_RE =
+  /^(?:gói|viên|hộp|chai|lọ|tuýp|ống|miếng|tờ|túi|cuộn|combo|pack|pcs)$/iu;
+// The credit-card phrase right after the brand ("OCB Thẻ tín dụng Mastercard World"): when two versus
+// names still do not fit, it is the first thing a long name can lose. A debit card keeps its own
+// phrase, so a credit and a debit sibling never read alike (DOS/Rate#3636).
+const INNER_GENERIC_PHRASE_RE = /^(\S+)\s+thẻ tín dụng\s+(?=\S)/iu;
 const VARIANT_UNIT_TOKEN_RE =
-  /^(?:\d+(?:[.,]\d+)?(?:gb|tb|mm|cm|hz|w|l|kg|"|″)|\d+(?:gb|tb)(?:\/\d+(?:gb|tb))+|inch|in)$/iu;
+  /^(?:\d+(?:[.,]\d+)?(?:gb|tb|mm|cm|hz|w|l|kg|ml|"|″)|\d{2,}(?:[.,]\d+)?g|\d+(?:gb|tb)(?:\/\d+(?:gb|tb))+|inch|in)$/iu;
 // Lineup or tier tokens that tell sibling models apart when a long name is cut.
 const VARIANT_TIER_TOKEN_RE =
   /^(?:max|pro|plus|ultra|air|mini|lite|neo|se|fe|gt|ti|super|studio|fold|flip|oled|qled|amoled)$/iu;
@@ -560,8 +568,12 @@ export function shortenName(
     const sizeOfUnit =
       BARE_NUMBER_RE.test(last) &&
       firstTail !== undefined &&
-      INCH_WORD_RE.test(firstTail);
-    if (!VARIANT_UNIT_TOKEN_RE.test(last) && !sizeOfUnit) break;
+      (INCH_WORD_RE.test(firstTail) || PACK_WORD_RE.test(firstTail));
+    const packWord =
+      tailCount === 0 &&
+      PACK_WORD_RE.test(last) &&
+      BARE_NUMBER_RE.test(tokens[tokenCount - 2] ?? '');
+    if (!VARIANT_UNIT_TOKEN_RE.test(last) && !sizeOfUnit && !packWord) break;
     tokenCount -= 1;
     tailCount += 1;
   }
@@ -755,6 +767,22 @@ export function fitNamesTitle(
   for (let i = 0; i < clean.length; i += 1) {
     appendItem(working, stripGenericNamePrefix(clean[i]!));
     appendItem(brandStripped, false);
+  }
+  if (working.join(separator).length <= limit) return working.join(separator);
+
+  const withoutPhrase = working.map((name) =>
+    name.replace(INNER_GENERIC_PHRASE_RE, '$1 ')
+  );
+  // Only when the sides stay distinct, as the GPU and storage stages below.
+  if (
+    new Set(withoutPhrase.map((n) => n.toLowerCase())).size >=
+    new Set(working.map((n) => n.toLowerCase())).size
+  ) {
+    for (let i = 0; i < working.length; i += 1) {
+      if (withoutPhrase[i] !== working[i]) {
+        setOwnProperty(working, i, withoutPhrase[i]!);
+      }
+    }
   }
   if (working.join(separator).length <= limit) return working.join(separator);
 

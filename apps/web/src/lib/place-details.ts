@@ -824,8 +824,10 @@ export function formatPlaceKindLabel(
 /**
  * Title candidates for a place page, longest first, for `fitTitle`:
  * `<name> - <kind> <district>, <city> | Rate.vn`, then shorter forms, ending
- * with the bare name (DOS/Rate#2253). The kind and the place names follow the
- * locale; a place with no kind or location keeps `<name> | Rate.vn`.
+ * with the bare name (DOS/Rate#2253). A name too long for the kind keeps its
+ * location: `<name> - <district>, <city> | Rate.vn`, then `<name> - <city>`
+ * (DOS/Rate#3636). The kind and the place names follow the locale; a place with
+ * no kind or location keeps `<name> | Rate.vn`.
  */
 export function buildPlaceTitleCandidates(options: {
   readonly name: string;
@@ -862,6 +864,13 @@ export function buildPlaceTitleCandidates(options: {
   const out: string[] = [];
   for (const full of candidates) {
     if (full) out.push(`${full} | Rate.vn`);
+  }
+  // A long name leaves no room for the kind, but the place still says where it is, so two
+  // branches of one name in two cities never share a bare-name title (DOS/Rate#3636).
+  // Only for a place with a kind: a place with no kind keeps its bare-name title.
+  if (kind && location) out.push(`${name} - ${location} | Rate.vn`);
+  if (kind && province && province !== location) {
+    out.push(`${name} - ${province} | Rate.vn`);
   }
   out.push(`${name} | Rate.vn`, name);
   return out.filter((c, i) => out.indexOf(c) === i);

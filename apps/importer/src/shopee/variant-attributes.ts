@@ -265,10 +265,12 @@ const LAPTOP_RAM_WORD_RES: readonly RegExp[] = [
   // "16GB DDR5": the capacity first. GDDR (video memory) has its G before the D, so it never matches.
   /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*(?:lp)?ddr\d\w*(?![\p{L}\d])/giu,
 ];
+// The storage after the separator is a lookahead, so it can also start the next pair:
+// "32GB/16GB/512GB" holds two RAM-looking sizes, and a name with two RAMs states none.
 const MACBOOK_RAM_SPACED_PAIR_RE =
-  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*[|,-]?\s+(\d{1,4})\s?(gb|tb)(?![\p{L}\d])/giu;
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s*[|,-]?\s+(?=(\d{1,4})\s?(gb|tb)(?![\p{L}\d]))/giu;
 const LAPTOP_RAM_PAIR_RE =
-  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s?[/+]\s?(\d{1,4})\s?(gb|tb)(?![\p{L}\d])/giu;
+  /(?<![\p{L}\d.,])(\d{1,3})\s?gb\s?[/+]\s?(?=(\d{1,4})\s?(gb|tb)(?![\p{L}\d]))/giu;
 
 /**
  * The RAM in GB a laptop name states, or null when it states none or more than one size
@@ -288,7 +290,13 @@ export function readLaptopRam(name: string): number | null {
   for (const m of text.matchAll(LAPTOP_RAM_PAIR_RE)) {
     const value = Number(m[1]);
     const storageGb = Number(m[2]) * (m[3]!.toLowerCase() === 'tb' ? 1024 : 1);
-    if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) rams.add(value);
+    if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) {
+      rams.add(value);
+      // "32GB/16GB/512GB": another RAM-looking size chained before the pair, so the name does not
+      // say which is the RAM (RS edge case of DOS/Rate#3608).
+      const before = /(\d{1,3})\s?gb\s?[/+]\s?$/iu.exec(text.slice(0, m.index));
+      if (before && LAPTOP_RAM_SIZES.includes(Number(before[1]))) rams.add(Number(before[1]));
+    }
   }
   // A MacBook has no separate video memory to mistake for RAM, so its pair may be spaced:
   // "24GB 1TB", "16GB | 512GB".
@@ -296,7 +304,12 @@ export function readLaptopRam(name: string): number | null {
     for (const m of text.matchAll(MACBOOK_RAM_SPACED_PAIR_RE)) {
       const value = Number(m[1]);
       const storageGb = Number(m[2]) * (m[3]!.toLowerCase() === 'tb' ? 1024 : 1);
-      if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) rams.add(value);
+      if (LAPTOP_RAM_SIZES.includes(value) && storageGb >= 64 && storageGb > value) {
+        rams.add(value);
+        // "16GB 24GB 512GB": a RAM-looking size chained before the pair, as in the slash form.
+        const before = /(\d{1,3})\s?gb\s*[|,-]?\s+$/iu.exec(text.slice(0, m.index));
+        if (before && LAPTOP_RAM_SIZES.includes(Number(before[1]))) rams.add(Number(before[1]));
+      }
     }
   }
   return rams.size === 1 ? [...rams][0]! : null;
@@ -532,14 +545,19 @@ export function conflictingVariantAttributes(
 /**
  * True when a laptop model names one factory configuration by its own SKU code ("X1407AA-LY360W"):
  * the code already fixes the RAM, so the key needs no RAM of its own (DOS/Rate#3608). A family
- * code such as "15IAH8" is sold in several RAM sizes and is not one.
+ * code such as "15IAH8" is sold in several RAM sizes and is not one. Also true for an
+ * unhyphenated Lenovo SKU ("83Y9003XVN").
  */
 export function namesLaptopSkuCode(model: string): boolean {
   return String(model ?? '')
     .split(/\s+/)
     .some(
       token =>
-        /^[a-z0-9]{4,}-[a-z0-9]{3,}$/i.test(token) && /\d/.test(token) && /[a-z]/i.test(token)
+        (/^[a-z0-9]{4,}-[a-z0-9]{3,}$/i.test(token) && /\d/.test(token) && /[a-z]/i.test(token)) ||
+        // An unhyphenated factory SKU: Lenovo "83Y9003XVN", "21KC008PVN" (two digits, a letter or
+        // two, the digits of the build, the letters of the market). A family code such as
+        // "15IRH11E" or "15IAH8" has no letters after its last digits.
+        /^\d{2}[a-z]{1,2}\d{2,4}[a-z]{2,4}$/i.test(token)
     );
 }
 

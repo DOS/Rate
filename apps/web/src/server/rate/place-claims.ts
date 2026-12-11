@@ -2,9 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { NextResponse, type NextRequest } from 'next/server';
+import { createLogger, serializeError } from '@/lib/logger';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import {
   getPlacePhotosAdminClient,
+  getPlacePhotosReadClient,
+  isLegacyApiKeyDisabledError,
   isSchemaUnavailableError,
   isValidUuid,
   sanitizePlacePhotoText,
@@ -84,8 +87,13 @@ const ALLOWED_CLAIM_TRANSITIONS: Readonly<
   revoked: new Set<PlaceClaimReviewStatus>(),
 };
 
+const log = createLogger('server.place-claims');
+
 const SAFE_CLAIM_SELECT_COLUMNS =
   'id, item_id, merchant_id, claimant_user_id, business_email, verification_method, status, verified_at, revoked_at, reviewed_by, metadata, created_at, updated_at';
+
+const USER_SCOPED_CLAIM_SELECT_COLUMNS =
+  'id, item_id, merchant_id, claimant_user_id, business_email, verification_method, status, verified_at, revoked_at, created_at, updated_at';
 
 export interface PlaceClaimApiItem {
   readonly id: string;
@@ -126,6 +134,7 @@ export type PlaceClaimsAdminClient = PlacePhotosAdminClient;
 
 export interface PlaceClaimsTestOverrides {
   adminClient?: PlaceClaimsAdminClient | null;
+  readClient?: PlaceClaimsAdminClient | null;
   authenticate?: (
     request: Request,
     action: string,
@@ -188,6 +197,16 @@ export function setPlaceClaimsTestOverrides(
 
 export function resetPlaceClaimsTestOverrides(): void {
   testOverrides = null;
+}
+
+export function getPlaceClaimsReadClient(): PlaceClaimsAdminClient | null {
+  if (testOverrides && 'readClient' in testOverrides) {
+    return testOverrides.readClient ?? null;
+  }
+  if (testOverrides && 'adminClient' in testOverrides) {
+    return testOverrides.adminClient ?? null;
+  }
+  return getPlacePhotosReadClient();
 }
 
 export function getPlaceClaimsAdminClient(): PlaceClaimsAdminClient | null {
@@ -687,10 +706,26 @@ export async function resolvePlaceClaimTarget(
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isRateSchemaClient(
+  client: unknown
+): client is ReturnType<PlaceClaimsAdminClient['schema']> {
+  return isPlainObject(client) && typeof client.from === 'function';
+}
+
+export interface GetPlaceClaimStatusOptions {
+  readonly userRateClient?: AuthenticatedRateRequest['rateClient'] | null;
+  readonly adminClient?: PlaceClaimsAdminClient | null;
+}
+
 export async function getPlaceClaimStatus(
-  client: PlaceClaimsAdminClient,
+  readClient: PlaceClaimsAdminClient,
   target: PlaceClaimTarget,
-  viewerUserId: string | null
+  viewerUserId: string | null,
+  options?: GetPlaceClaimStatusOptions
 ): Promise<
   | { readonly ok: true; readonly data: PlaceClaimStatusPayload }
   | {
@@ -701,77 +736,198 @@ export async function getPlaceClaimStatus(
     }
 > {
   try {
-    const { data: verifiedRows, error: verifiedError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select('id, claimant_user_id')
-      .eq('item_id', target.itemId)
-      .eq('status', 'verified')
-      .limit(1);
+    let subscriptionVerified = false;
+    try {
+      const { data: subRow, error: subError } = await readClient
+        .schema('rate')
+        .from('business_subscriptions')
+        .select('item_id, verified_badge, claim_id')
+        .eq('item_id', target.itemId)
+        .maybeSingle();
 
-    if (verifiedError) {
-      if (isSchemaUnavailableError(verifiedError)) {
-        return {
-          ok: false,
-          status: 503,
-          code: 'schema_unavailable',
-          error: 'Business claims schema is not available yet',
-        };
+      if (subError) {
+        if (!isSchemaUnavailableError(subError)) {
+          log.warn('failed to read business_subscriptions for place claim', {
+            placeId: target.placeId,
+            itemId: target.itemId,
+            error: serializeError(subError),
+          });
+        }
+      } else if (
+        isPlainObject(subRow) &&
+        subRow.verified_badge === true &&
+        typeof subRow.claim_id === 'string' &&
+        subRow.claim_id.trim().length > 0
+      ) {
+        subscriptionVerified = true;
       }
-      return {
-        ok: false,
-        status: 500,
-        code: 'QUERY_FAILED',
-        error: 'Could not load claim status',
-      };
+    } catch (subErr) {
+      log.warn('unexpected error reading business_subscriptions for claim', {
+        placeId: target.placeId,
+        itemId: target.itemId,
+        error: serializeError(subErr),
+      });
     }
 
-    const verifiedList = Array.isArray(verifiedRows) ? verifiedRows : [];
-    const hasVerifiedOwner = verifiedList.length > 0;
-    const isVerifiedOwner = Boolean(
-      viewerUserId &&
-      verifiedList.some(
-        (row) =>
-          row &&
-          typeof row === 'object' &&
-          (row as Record<string, unknown>).claimant_user_id === viewerUserId
-      )
-    );
+    const adminClient =
+      options && 'adminClient' in options
+        ? (options.adminClient ?? null)
+        : getPlaceClaimsAdminClient();
 
     let myClaim: PlaceClaimApiItem | null = null;
+    let myClaimMatchesViewer = false;
     if (viewerUserId) {
-      const { data: myRows, error: myError } = await client
-        .schema('rate')
-        .from('business_claims')
-        .select(SAFE_CLAIM_SELECT_COLUMNS)
-        .eq('item_id', target.itemId)
-        .eq('claimant_user_id', viewerUserId)
-        .order('created_at', { ascending: false })
-        .limit(1);
+      const rawUserRateClient: unknown = options?.userRateClient;
+      if (isRateSchemaClient(rawUserRateClient)) {
+        const { data: myRows, error: myError } = await rawUserRateClient
+          .from('business_claims')
+          .select(USER_SCOPED_CLAIM_SELECT_COLUMNS)
+          .eq('item_id', target.itemId)
+          .eq('claimant_user_id', viewerUserId)
+          .order('created_at', { ascending: false })
+          .limit(1);
 
-      if (myError) {
-        if (isSchemaUnavailableError(myError)) {
-          return {
-            ok: false,
-            status: 503,
-            code: 'schema_unavailable',
-            error: 'Business claims schema is not available yet',
-          };
+        if (myError) {
+          if (isSchemaUnavailableError(myError)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'schema_unavailable',
+              error: 'Business claims schema is not available yet',
+            };
+          }
+          log.warn('failed to load caller claim via user-scoped client', {
+            placeId: target.placeId,
+            itemId: target.itemId,
+            error: serializeError(myError),
+          });
+        } else if (Array.isArray(myRows) && isPlainObject(myRows[0])) {
+          const first = myRows[0];
+          myClaim = toPlaceClaimApiItem(first);
+          myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
         }
-        return {
-          ok: false,
-          status: 500,
-          code: 'QUERY_FAILED',
-          error: 'Could not load caller claim',
-        };
-      }
+      } else if (adminClient) {
+        try {
+          const { data: myRows, error: myError } = await adminClient
+            .schema('rate')
+            .from('business_claims')
+            .select(SAFE_CLAIM_SELECT_COLUMNS)
+            .eq('item_id', target.itemId)
+            .eq('claimant_user_id', viewerUserId)
+            .order('created_at', { ascending: false })
+            .limit(1);
 
-      const first =
-        Array.isArray(myRows) && myRows[0] && typeof myRows[0] === 'object'
-          ? (myRows[0] as Record<string, unknown>)
-          : null;
-      if (first) {
-        myClaim = toPlaceClaimApiItem(first);
+          if (myError) {
+            if (
+              isSchemaUnavailableError(myError) ||
+              isLegacyApiKeyDisabledError(myError)
+            ) {
+              log.warn(
+                'degrading admin fallback caller claim query due to unavailable key or schema',
+                {
+                  placeId: target.placeId,
+                  itemId: target.itemId,
+                  error: serializeError(myError),
+                }
+              );
+            } else {
+              log.warn(
+                'admin fallback caller claim query failed; continuing with null my_claim',
+                {
+                  placeId: target.placeId,
+                  itemId: target.itemId,
+                  error: serializeError(myError),
+                }
+              );
+            }
+          } else if (Array.isArray(myRows) && isPlainObject(myRows[0])) {
+            const first = myRows[0];
+            myClaim = toPlaceClaimApiItem(first);
+            myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
+          }
+        } catch (myErr) {
+          log.warn(
+            'unexpected error during admin fallback caller claim query',
+            {
+              placeId: target.placeId,
+              itemId: target.itemId,
+              error: serializeError(myErr),
+            }
+          );
+        }
+      }
+    }
+
+    let isVerifiedOwner = Boolean(
+      myClaim &&
+      myClaimMatchesViewer &&
+      myClaim.status === 'verified' &&
+      myClaim.revoked_at === null
+    );
+    let hasVerifiedOwner = subscriptionVerified || isVerifiedOwner;
+
+    if (!hasVerifiedOwner && adminClient) {
+      try {
+        const { data: verifiedRows, error: verifiedError } = await adminClient
+          .schema('rate')
+          .from('business_claims')
+          .select('id, claimant_user_id, revoked_at')
+          .eq('item_id', target.itemId)
+          .eq('status', 'verified')
+          .is('revoked_at', null)
+          .limit(1);
+
+        if (verifiedError) {
+          if (
+            isSchemaUnavailableError(verifiedError) ||
+            isLegacyApiKeyDisabledError(verifiedError)
+          ) {
+            log.warn(
+              'degrading verified-owner check due to unavailable admin key or schema',
+              {
+                placeId: target.placeId,
+                itemId: target.itemId,
+                error: serializeError(verifiedError),
+              }
+            );
+          } else {
+            log.warn(
+              'admin verified-owner check failed; falling back to least-privilege status',
+              {
+                placeId: target.placeId,
+                itemId: target.itemId,
+                error: serializeError(verifiedError),
+              }
+            );
+          }
+        } else if (Array.isArray(verifiedRows)) {
+          const activeVerifiedRows = verifiedRows.filter(
+            (row) =>
+              isPlainObject(row) &&
+              (row.revoked_at === null || row.revoked_at === undefined)
+          );
+          if (activeVerifiedRows.length > 0) {
+            hasVerifiedOwner = true;
+            if (
+              viewerUserId &&
+              !isVerifiedOwner &&
+              activeVerifiedRows.some(
+                (row) => row.claimant_user_id === viewerUserId
+              )
+            ) {
+              isVerifiedOwner = true;
+            }
+          }
+        }
+      } catch (adminErr) {
+        log.warn(
+          'unexpected error during admin verified-owner check; falling back cleanly',
+          {
+            placeId: target.placeId,
+            itemId: target.itemId,
+            error: serializeError(adminErr),
+          }
+        );
       }
     }
 
