@@ -6,7 +6,11 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 
-import BusinessDirectoryView from '../BusinessDirectoryView';
+import BusinessDirectoryView, {
+  ROLE_FILTER_GROUPS,
+  buildBusinessDirectoryApiUrl,
+  requestBusinessDirectory,
+} from '../BusinessDirectoryView';
 import BusinessOwnerDashboard from '../BusinessOwnerDashboard';
 import {
   generateMetadata as generateDirectoryMetadata,
@@ -16,7 +20,10 @@ import {
   dynamic as portalDynamic,
   generateMetadata as generatePortalMetadata,
 } from '../../../app/[locale]/business/page';
-import type { PublicBusinessProfile } from '@/lib/business-directory';
+import {
+  parseBusinessRoleFilters,
+  type PublicBusinessProfile,
+} from '@/lib/business-directory';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const businessCompDir = join(testDir, '..');
@@ -195,6 +202,187 @@ async function main() {
 
   assert.equal(directoryRevalidate, 300);
   assert.equal(portalDynamic, 'force-dynamic');
+
+  // 1b. Grouped role filter pill URL generation & API parser round-trip (DOS/Rate#3700)
+  const allUrl = new URL(
+    buildBusinessDirectoryApiUrl('', 'all'),
+    'https://rate.vn'
+  );
+  assert.equal(allUrl.pathname, '/api/v1/rate/businesses');
+  assert.deepEqual(allUrl.searchParams.getAll('role'), []);
+  assert.equal(allUrl.searchParams.get('limit'), '36');
+
+  const mfgBrandUrl = new URL(
+    buildBusinessDirectoryApiUrl('', 'manufacturer_brand'),
+    'https://rate.vn'
+  );
+  assert.deepEqual(mfgBrandUrl.searchParams.getAll('role'), [
+    'manufacturer',
+    'brand',
+  ]);
+  assert.equal(mfgBrandUrl.searchParams.get('role'), 'manufacturer');
+
+  const sellerDistUrl = new URL(
+    buildBusinessDirectoryApiUrl('  cellphones.com.vn  ', 'seller_distributor'),
+    'https://rate.vn'
+  );
+  assert.equal(sellerDistUrl.searchParams.get('q'), 'cellphones.com.vn');
+  assert.deepEqual(sellerDistUrl.searchParams.getAll('role'), [
+    'seller',
+    'distributor',
+  ]);
+  assert.equal(sellerDistUrl.searchParams.get('role'), 'seller');
+
+  const serviceUrl = new URL(
+    buildBusinessDirectoryApiUrl('', 'service_provider'),
+    'https://rate.vn'
+  );
+  assert.deepEqual(serviceUrl.searchParams.getAll('role'), [
+    'service_provider',
+  ]);
+
+  for (const group of ROLE_FILTER_GROUPS) {
+    const built = new URL(
+      buildBusinessDirectoryApiUrl('', group.key),
+      'https://rate.vn'
+    );
+    const parsed = parseBusinessRoleFilters(built.searchParams);
+    assert.deepEqual(
+      parsed,
+      { ok: true, roles: group.matches },
+      `Group "${group.key}" URL must round-trip cleanly through parseBusinessRoleFilters`
+    );
+  }
+
+  // 1c. Outgoing fetch requests for grouped role pills send both roles and return
+  // brand-only and distributor-only business cards (DOS/Rate#3700)
+  const groupedFixtures: readonly PublicBusinessProfile[] = [
+    {
+      ...SAMPLE_BUSINESSES[0]!,
+      id: '22222222-2222-4222-8222-222222223700',
+      slug: 'brand-only-vn',
+      name: 'Brand Only VN',
+      primary_type: 'brand',
+      business_roles: ['brand'],
+      primary_domain: 'brand-only.vn',
+      website_url: 'https://brand-only.vn',
+    },
+    {
+      ...SAMPLE_BUSINESSES[0]!,
+      id: '33333333-3333-4333-8333-333333333700',
+      slug: 'distributor-only-vn',
+      name: 'Distributor Only VN',
+      primary_type: 'distributor',
+      business_roles: ['distributor'],
+      primary_domain: 'distributor-only.vn',
+      website_url: 'https://distributor-only.vn',
+    },
+  ];
+
+  const capturedRequests: Array<{
+    roles: string[];
+    redirect: RequestRedirect | undefined;
+    cache: RequestCache | undefined;
+  }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => {
+    const reqUrl = new URL(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url,
+      'https://rate.vn'
+    );
+    const roles = reqUrl.searchParams.getAll('role');
+    capturedRequests.push({
+      roles,
+      redirect: init?.redirect,
+      cache: init?.cache,
+    });
+    const parsed = parseBusinessRoleFilters(reqUrl.searchParams);
+    assert.equal(parsed.ok, true);
+    const matched =
+      parsed.roles.length === 0
+        ? groupedFixtures
+        : groupedFixtures.filter((biz) =>
+            biz.business_roles.some((r) => parsed.roles.includes(r))
+          );
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        data: { businesses: matched, total: matched.length },
+      }),
+    } as Response;
+  }) as typeof fetch;
+
+  try {
+    const mfgBrandResult = await requestBusinessDirectory(
+      '',
+      'manufacturer_brand'
+    );
+    assert.equal(mfgBrandResult.ok, true);
+    assert.deepEqual(capturedRequests.at(-1), {
+      roles: ['manufacturer', 'brand'],
+      redirect: 'error',
+      cache: 'no-store',
+    });
+    assert.deepEqual(
+      mfgBrandResult.businesses.map((b) => b.slug),
+      ['brand-only-vn']
+    );
+    const brandCardHtml = renderWithIntl(
+      'en',
+      React.createElement(BusinessDirectoryView, {
+        locale: 'en',
+        initialBusinesses: mfgBrandResult.businesses,
+        initialTotal: mfgBrandResult.total,
+      })
+    );
+    assert.match(brandCardHtml, /data-testid="business-card-brand-only-vn"/);
+    assert.doesNotMatch(
+      brandCardHtml,
+      /data-testid="business-card-distributor-only-vn"/
+    );
+
+    const sellerDistResult = await requestBusinessDirectory(
+      '',
+      'seller_distributor'
+    );
+    assert.equal(sellerDistResult.ok, true);
+    assert.deepEqual(capturedRequests.at(-1), {
+      roles: ['seller', 'distributor'],
+      redirect: 'error',
+      cache: 'no-store',
+    });
+    assert.deepEqual(
+      sellerDistResult.businesses.map((b) => b.slug),
+      ['distributor-only-vn']
+    );
+    const distributorCardHtml = renderWithIntl(
+      'en',
+      React.createElement(BusinessDirectoryView, {
+        locale: 'en',
+        initialBusinesses: sellerDistResult.businesses,
+        initialTotal: sellerDistResult.total,
+      })
+    );
+    assert.match(
+      distributorCardHtml,
+      /data-testid="business-card-distributor-only-vn"/
+    );
+    assert.doesNotMatch(
+      distributorCardHtml,
+      /data-testid="business-card-brand-only-vn"/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
   // 2. Source hygiene & security guards on all Business Directory & Dashboard files
   const filesToCheck = [

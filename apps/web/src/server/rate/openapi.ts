@@ -20,6 +20,8 @@ export interface OpenApiParameter {
   name: string;
   in: 'query' | 'path' | 'header';
   required?: boolean;
+  style?: 'form' | 'simple';
+  explode?: boolean;
   description: string;
   schema: {
     type: string;
@@ -29,6 +31,11 @@ export interface OpenApiParameter {
     minimum?: number;
     maximum?: number;
     maxLength?: number;
+    maxItems?: number;
+    items?: {
+      type: string;
+      enum?: string[];
+    };
   };
 }
 
@@ -5100,19 +5107,52 @@ function buildBaseRateOpenApiSpec(
               name: 'role',
               in: 'query',
               required: false,
-              description: 'Filter by multi-role business capability.',
+              style: 'form',
+              explode: true,
+              description:
+                'Filter by multi-role business capability. May be repeated (e.g. role=manufacturer&role=brand) or comma-separated to match businesses holding at least one requested role.',
               schema: {
-                type: 'string',
-                enum: [
-                  'manufacturer',
-                  'brand',
-                  'seller',
-                  'distributor',
-                  'service_provider',
-                  'place_operator',
-                  'developer_contractor',
-                  'other',
-                ],
+                type: 'array',
+                maxItems: 32,
+                items: {
+                  type: 'string',
+                  enum: [
+                    'manufacturer',
+                    'brand',
+                    'seller',
+                    'distributor',
+                    'service_provider',
+                    'place_operator',
+                    'developer_contractor',
+                    'other',
+                  ],
+                },
+              },
+            },
+            {
+              name: 'roles',
+              in: 'query',
+              required: false,
+              style: 'form',
+              explode: false,
+              description:
+                'Comma-separated business roles (e.g. roles=manufacturer,brand). May also be repeated; matches verified businesses holding at least one requested role.',
+              schema: {
+                type: 'array',
+                maxItems: 32,
+                items: {
+                  type: 'string',
+                  enum: [
+                    'manufacturer',
+                    'brand',
+                    'seller',
+                    'distributor',
+                    'service_provider',
+                    'place_operator',
+                    'developer_contractor',
+                    'other',
+                  ],
+                },
               },
             },
             {
