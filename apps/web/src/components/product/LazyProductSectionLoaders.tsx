@@ -4,6 +4,7 @@ import React, { Suspense, type ComponentProps, type ReactNode } from 'react';
 import type ChainBranchesSection from '@/components/item/ChainBranchesSection';
 import type ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
 import type PlaceGooglePhotos from '@/components/product/PlaceGooglePhotos';
+import type PlacePhotoInteractiveLoader from '@/components/places/PlacePhotoInteractiveLoader';
 import type ItemLazySizePanel from '@/components/product/item/ItemLazySizePanel';
 import type ItemVariantPanels from '@/components/product/item/ItemVariantPanels';
 import type ItemVariantPicker from '@/components/product/item/ItemVariantPicker';
@@ -27,6 +28,10 @@ const InnerChainBranchesSection = React.lazy(
 
 const InnerPlaceGooglePhotos = React.lazy(
   () => import('@/components/product/PlaceGooglePhotos')
+);
+
+const InnerPlacePhotoInteractiveLoader = React.lazy(
+  () => import('@/components/places/PlacePhotoInteractiveLoader')
 );
 
 const InnerItemLazySizePanel = React.lazy(
@@ -85,6 +90,16 @@ export function LazyPlaceGooglePhotos(
   return (
     <Suspense fallback={props.children ?? null}>
       <InnerPlaceGooglePhotos {...props} />
+    </Suspense>
+  );
+}
+
+export function LazyPlacePhotoGallerySection(
+  props: ComponentProps<typeof PlacePhotoInteractiveLoader>
+) {
+  return (
+    <Suspense fallback={null}>
+      <InnerPlacePhotoInteractiveLoader {...props} />
     </Suspense>
   );
 }

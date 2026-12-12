@@ -39,8 +39,13 @@ import {
   LazyItemVariantPanels as ItemVariantPanels,
   LazyItemVariantPicker as ItemVariantPicker,
   LazyPlaceGooglePhotos as PlaceGooglePhotos,
+  LazyPlacePhotoGallerySection as PlacePhotoGallerySection,
   LazyReverseRelatedItemsSection as ReverseRelatedItemsSection,
 } from '@/components/product/LazyProductSectionLoaders';
+import {
+  LazyProductShareAuditButton as ProductShareAuditButton,
+  LazyProductSpecsExportToolbar as ProductSpecsExportToolbar,
+} from '@/components/product/LazyProductExportActions';
 import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
 import {
   getCachedChainBranches,
@@ -210,16 +215,13 @@ import {
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
-import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
-import DeferredProductValueCalculator from '@/components/product/DeferredValueCalculator';
+import ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
 import ProductOffersExplorer, {
   type OfferStoreBrandTile,
 } from '@/components/leaderboard/ProductOffersExplorer';
-import ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExportToolbar';
 import PlaceDetailsSection, {
   type PlaceAmenityItem,
 } from '@/components/product/PlaceDetailsSection';
-import PlacePhotoGallerySection from '@/components/places/PlacePhotoGallerySection';
 import specStyles from '@/components/product/SpecsSection.module.css';
 import RelatedItemsFields from '@/components/item/RelatedItemsFields';
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
@@ -2860,11 +2862,7 @@ export async function ProductDetailView({
                     'combined'
                   );
                   return (
-                    <DeferredProductValueCalculator
-                      placeholderEyebrow={t('valueCalcEyebrow')}
-                      placeholderHeading={t('valueCalcHeading', {
-                        name: formattedProductName,
-                      })}
+                    <ProductValueCalculator
                       productName={formattedProductName}
                       brand={product.brand}
                       categorySlug={categorySlug}

@@ -607,14 +607,20 @@ async function main() {
           React.createElement('div', { 'data-testid': 'offers-explorer' }),
       };
     }
-    if (
-      req === '@/components/leaderboard/ProductValueCalculator' ||
-      req === '@/components/product/DeferredValueCalculator'
-    ) {
+    if (req === '@/components/leaderboard/ProductValueCalculator') {
       return {
         __esModule: true,
         default: () =>
           React.createElement('div', { 'data-testid': 'value-calculator' }),
+      };
+    }
+    if (req === '@/components/product/LazyProductExportActions') {
+      return {
+        __esModule: true,
+        LazyProductSpecsExportToolbar: () =>
+          React.createElement('div', { 'data-testid': 'specs-export' }),
+        LazyProductShareAuditButton: () =>
+          React.createElement('button', { type: 'button' }, 'Share'),
       };
     }
     if (req === '@/components/leaderboard/ProductSpecsExportToolbar') {

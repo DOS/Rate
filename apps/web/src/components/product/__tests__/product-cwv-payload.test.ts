@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
@@ -17,8 +18,10 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar-format';
 import { selectProductPoints } from '@/lib/product-points-display';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-core';
-import DeferredProductValueCalculator from '../DeferredValueCalculator';
+import {
+  LazyProductShareAuditButton,
+  LazyProductSpecsExportToolbar,
+} from '../LazyProductExportActions';
 import {
   compactProductPointsForClient,
   compactRadarSignalForClient,
@@ -467,50 +470,58 @@ function run() {
   revokeArr();
   assert.deepEqual(compactProductPointsForClient(revokedArr), []);
 
-  // 4. DeferredProductValueCalculator SSR renders clean skeleton for valid price & null for invalid price
-  const skeletonHtml = renderToStaticMarkup(
-    React.createElement(DeferredProductValueCalculator, {
-      placeholderEyebrow: 'Value Efficiency',
-      placeholderHeading: '2-Year Cost Calculator for iPhone 16 Pro Max',
-      productName: 'iPhone 16 Pro Max 256GB',
-      brand: 'Apple',
-      categorySlug: 'smartphones',
-      minPriceVnd: 29_990_000,
-      maxPriceVnd: 34_990_000,
-      userScore5: 4.8,
-      expertScore10: 9.2,
-      valueCriterionScore5: 4.5,
-    })
-  );
-  assert.match(skeletonHtml, /data-testid="deferred-value-calculator"/);
-  assert.match(
-    skeletonHtml,
-    /<h3[^>]*>2-Year Cost Calculator for iPhone 16 Pro Max<\/h3>/
-  );
-  assert.doesNotMatch(skeletonHtml, /\/10/);
-  assert.doesNotMatch(skeletonHtml, /[\u2013\u2014]/);
+  // 4. LazyProductSpecsExportToolbar and LazyProductShareAuditButton preserve exact SSR DOM & test IDs
+  for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
+    const providerProps = {
+      locale,
+      messages,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    } as unknown as React.ComponentProps<typeof NextIntlClientProvider>;
 
-  // Non-positive or out-of-range price renders nothing (zero phantom skeleton / CLS)
-  for (const invalidPrice of [0, -100, Number.NaN, MAX_VALID_VND_PRICE + 1]) {
-    const emptyHtml = renderToStaticMarkup(
-      React.createElement(DeferredProductValueCalculator, {
-        placeholderEyebrow: 'Value Efficiency',
-        placeholderHeading: '2-Year Cost Calculator',
-        productName: 'Out of Stock Phone',
-        brand: 'Apple',
-        categorySlug: 'smartphones',
-        minPriceVnd: invalidPrice,
-        maxPriceVnd: 0,
-        userScore5: 4.8,
-        expertScore10: 9.2,
-        valueCriterionScore5: 4.5,
-      })
+    const specsHtml = renderToStaticMarkup(
+      React.createElement(
+        NextIntlClientProvider,
+        providerProps,
+        React.createElement(LazyProductSpecsExportToolbar, {
+          productName: 'iPhone 16 Pro Max 256GB',
+          productSlug: 'iphone-16-pro-max-256gb',
+          brand: 'Apple',
+          specifications: {},
+          keySpecs: {},
+          categorySlug: 'smartphones',
+        })
+      )
     );
-    assert.equal(
-      emptyHtml,
-      '',
-      `DeferredProductValueCalculator must render null for minPriceVnd=${invalidPrice}`
+    assert.match(specsHtml, /data-testid="copy-specs-md-btn"/);
+    assert.match(specsHtml, /data-testid="download-specs-csv-btn"/);
+    assert.match(specsHtml, /data-testid="download-specs-json-btn"/);
+    assert.match(specsHtml, /class="rate-export-menu"/);
+    assert.doesNotMatch(specsHtml, /\/10/);
+
+    const shareHtml = renderToStaticMarkup(
+      React.createElement(
+        NextIntlClientProvider,
+        providerProps,
+        React.createElement(LazyProductShareAuditButton, {
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          modelKey: 'iphone-16-pro-max-256gb',
+          userScore5: 4.8,
+          expertScore10: 9.2,
+          authenticReviews: 42,
+          minPriceVnd: 29_990_000,
+          currency: 'VND',
+          categorySlug: 'smartphones',
+          offerCount: 5,
+        })
+      )
     );
+    assert.match(shareHtml, /data-testid="product-export-og-png-btn"/);
+    assert.match(shareHtml, /data-testid="product-export-csv-btn"/);
+    assert.match(shareHtml, /data-testid="product-export-json-btn"/);
+    assert.match(shareHtml, /class="rate-export-menu"/);
+    assert.doesNotMatch(shareHtml, /\/10/);
   }
 
   console.log('Product Detail CWV payload tests passed');

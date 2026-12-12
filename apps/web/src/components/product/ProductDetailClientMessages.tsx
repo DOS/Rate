@@ -90,7 +90,7 @@ export interface ProductDetailMessageOptions {
   readonly reviewCategorySlug?: string | null;
   /** True when `ProductOffersExplorer` or `PriceHistorySection` can render. */
   readonly hasOffersOrHistory?: boolean;
-  /** True when `DeferredProductValueCalculator` / `ProductValueCalculator` can render. */
+  /** True when `ProductValueCalculator` can render. */
   readonly showValueCalculator?: boolean;
   /** True when `ItemLazySizePanel` is rendered for multi-size items. */
   readonly lazySizes?: boolean;
