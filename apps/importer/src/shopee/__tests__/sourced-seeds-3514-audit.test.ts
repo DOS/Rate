@@ -202,8 +202,16 @@ test('colours match the colours column, so a seed update writes them (#1955)', (
   }
 });
 
-test('no seed carries a picture or a price (Rate holds no licensed image, spec-only seeds)', () => {
-  for (const seed of SEEDS) assert.deepEqual(seed.images, [], seed.model_key);
+test('no seed carries a price; only the Tab A11 Wi-Fi seed carries one Samsung picture (#3664)', () => {
+  for (const seed of SEEDS) {
+    if (seed.model_key === 'samsung:galaxy-tab-a11-wi-fi:64gb') {
+      assert.equal(seed.images.length, 1, seed.model_key);
+      assert.match(seed.images[0]!, /^https:\/\/images\.samsung\.com\/is\/image\/samsung\//);
+    } else {
+      assert.deepEqual(seed.images, [], seed.model_key);
+    }
+    assert.ok(!('min_price' in seed), seed.model_key);
+  }
 });
 
 test('real Production titles key to exactly the seed key', () => {

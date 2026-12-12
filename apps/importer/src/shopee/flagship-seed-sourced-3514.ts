@@ -5,7 +5,8 @@ import { SOURCED_SEEDS_WAVE2_TABLETS } from './flagship-seed-sourced-wave2-table
 
 /**
  * Sourced seeds for the sized masters the #3492 drafts were missing (DOS/Rate#3514). Spec-only,
- * like every seed: no listing, price, merchant or review, `images: []`. Each seed reuses the
+ * like every seed: no listing, price, merchant or review, `images: []` (except the Tab A11 Wi-Fi
+ * seed, which carries one Samsung Vietnam gallery picture since #3664). Each seed reuses the
  * sourced seed of the sibling storage size and changes only what the manufacturer's pages tie to
  * the size, so every spec group keeps the source URL it already has.
  *
@@ -131,6 +132,11 @@ function galaxyTabA11WiFi64(): FlagshipDeviceSeed {
       connectivity: { ...specs.connectivity, sensors: 'Accelerometer, geomagnetic, light' },
       regulatory: { certifications: 'Samsung Vietnam page SKU SM-X133NZAAXEV (Wi-Fi)' },
     },
+    // One picture, Samsung Vietnam's own gallery image of the Wi-Fi SKU: `publish-masters` seed
+    // mode refuses a seed with no image (DOS/Rate#1756, #3664).
+    images: [
+      'https://images.samsung.com/is/image/samsung/p6pim/vn/sm-x133nzaaxev/gallery/vn-galaxy-tab-a11-sm-x130-567465-sm-x133nzaaxev-thumb-549483630',
+    ],
     sources: moveSources(base.sources, VN_A11_LTE_PAGE, VN_A11_WIFI),
     aliases: [
       'Samsung Galaxy Tab A11 Wifi 4GB/64GB',
