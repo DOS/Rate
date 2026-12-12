@@ -424,6 +424,7 @@ export interface BusinessTruthCardData {
   readonly countryCode: string;
   readonly isDomainVerified: boolean;
   readonly approvedListingCount: number;
+  readonly approvedListingCountCapped?: boolean;
   readonly ratingValue5: number | null;
   readonly reviewCount: number;
 }
@@ -1087,10 +1088,12 @@ export function resolveOgBusinessTypeLabel(
   primaryType: unknown,
   locale: OgTruthCardLocale
 ): string {
+  const safeLocale: OgTruthCardLocale =
+    locale === 'en' || locale === 'cs' ? locale : 'vi';
   const safeType: BusinessType = isBusinessType(primaryType)
     ? primaryType
     : 'other';
-  return OG_BUSINESS_TYPE_LABELS[locale][safeType];
+  return OG_BUSINESS_TYPE_LABELS[safeLocale][safeType];
 }
 
 const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
@@ -1196,8 +1199,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     businessDomainVerifiedPill: 'Tên miền đã xác thực',
     businessRatingBoxLabel: 'ĐÁNH GIÁ TỔ CHỨC (THANG 5 SAO)',
     businessProfileBoxLabel: 'HỒ SƠ DOANH NGHIỆP CÔNG KHAI',
-    businessReviewsCount: (_count, formatted) =>
-      `${formatted} đánh giá đã xác thực`,
+    businessReviewsCount: (_count, formatted) => `${formatted} đánh giá`,
     businessUnratedHeadline: 'Chưa đủ đánh giá',
     businessUnratedSubtitle: 'Hồ sơ doanh nghiệp minh bạch trên Rate.vn',
     businessListingsCountPill: (_count, formatted) =>
@@ -1310,7 +1312,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     businessRatingBoxLabel: 'ORGANIZATION RATING (5-STAR SCALE)',
     businessProfileBoxLabel: 'PUBLIC BUSINESS PROFILE',
     businessReviewsCount: (count, formatted) =>
-      count === 1 ? '1 verified review' : `${formatted} verified reviews`,
+      count === 1 ? '1 review' : `${formatted} reviews`,
     businessUnratedHeadline: 'Not enough ratings yet',
     businessUnratedSubtitle: 'Transparent business profile on Rate.vn',
     businessListingsCountPill: (count, formatted) =>
@@ -1421,8 +1423,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     businessDomainVerifiedPill: 'Ověřená doména',
     businessRatingBoxLabel: 'HODNOCENÍ ORGANIZACE (5HVĚZDIČKOVÁ ŠKÁLA)',
     businessProfileBoxLabel: 'VEŘEJNÝ PROFIL FIRMY',
-    businessReviewsCount: (count, formatted) =>
-      `${formatted} ${csPlural(count, 'ověřená recenze', 'ověřené recenze', 'ověřených recenzí')}`,
+    businessReviewsCount: (_count, formatted) => `${formatted} hodnocení`,
     businessUnratedHeadline: 'Zatím málo hodnocení',
     businessUnratedSubtitle: 'Transparentní profil firmy na Rate.vn',
     businessListingsCountPill: (count, formatted) =>
@@ -3165,13 +3166,17 @@ function renderBusinessCardElement(
     data.primaryType,
     locale
   );
+  const originalName = typeof data.name === 'string' ? data.name : '';
+  const hadOriginalLetters = /\p{L}/u.test(originalName);
   const rawName = sanitizeOgCardText(data.name, isPortrait ? 90 : 72);
-  const safeName =
-    rawName && /\p{L}/u.test(rawName)
-      ? rawName
-      : safeDomain ||
-        sanitizeOgCardText(ogSlugWords(safeSlug), isPortrait ? 90 : 72) ||
-        'Rate.vn';
+  const hasDrawableTitle =
+    Boolean(rawName) &&
+    (/\p{L}/u.test(rawName) || (!hadOriginalLetters && /\p{N}/u.test(rawName)));
+  const safeName = hasDrawableTitle
+    ? rawName
+    : safeDomain ||
+      sanitizeOgCardText(ogSlugWords(safeSlug), isPortrait ? 90 : 72) ||
+      'Rate.vn';
   const eyebrowCandidate = sanitizeOgCardText(
     businessTypeLabel.toUpperCase(),
     40
@@ -3199,9 +3204,12 @@ function renderBusinessCardElement(
     ? formatOgScore5(data.ratingValue5 as number, locale)
     : '';
 
+  const formattedListingCount = data.approvedListingCountCapped
+    ? `${formatNumber(safeListingCount, locale)}+`
+    : formatNumber(safeListingCount, locale);
   const listingCountText = copy.businessListingsCountPill(
-    safeListingCount,
-    formatNumber(safeListingCount, locale)
+    data.approvedListingCountCapped ? safeListingCount + 1 : safeListingCount,
+    formattedListingCount
   );
   const reviewsCountText =
     ratingStr && safeReviewCount > 0
@@ -3303,7 +3311,7 @@ function renderBusinessCardElement(
             {safeName}
           </div>
 
-          {safeDomain ? (
+          {safeDomain && safeDomain.toLowerCase() !== safeName.toLowerCase() ? (
             <div
               style={{
                 display: 'flex',

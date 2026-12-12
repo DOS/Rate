@@ -20,6 +20,7 @@ import {
   normalizeBusinessDomain,
 } from '@/lib/business-directory';
 import {
+  getBusinessesReadClient,
   getPublicBusinessDetail,
   getPublicBusinessOrganizationRating,
 } from '@/server/rate/businesses';
@@ -933,7 +934,37 @@ export async function defaultResolveComboTruthCard(
   };
 }
 
-export async function defaultResolveBusinessTruthCard(
+const BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT = 100;
+
+async function countApprovedBusinessListingsExact(
+  businessId: string
+): Promise<number | null> {
+  const readClient = getBusinessesReadClient();
+  if (!readClient || !businessId) {
+    return null;
+  }
+  try {
+    const { count, error } = await readClient
+      .schema('rate')
+      .from('business_listings')
+      .select('id', { count: 'exact', head: true })
+      .eq('business_id', businessId)
+      .eq('status', 'approved');
+    if (
+      !error &&
+      typeof count === 'number' &&
+      Number.isSafeInteger(count) &&
+      count >= 0
+    ) {
+      return count;
+    }
+  } catch {
+    // Fall back to capped indicator when exact count cannot be queried.
+  }
+  return null;
+}
+
+async function defaultResolveBusinessTruthCard(
   slug: string,
   _locale?: string | null
 ): Promise<BusinessTruthCardData | null> {
@@ -954,13 +985,27 @@ export async function defaultResolveBusinessTruthCard(
   const canonicalSlug = sanitizeLoneSurrogates(business.slug)
     .trim()
     .toLowerCase();
-  if (!isValidPublicBusinessSlug(canonicalSlug)) {
+  if (
+    !isValidPublicBusinessSlug(canonicalSlug) ||
+    !isValidOgSlug(canonicalSlug, 120)
+  ) {
     return null;
   }
 
-  const organizationRating = await getPublicBusinessOrganizationRating(
-    business
-  ).catch(() => null);
+  const baseApprovedCount = Math.max(
+    safeNonNegativeInt(business.approved_listing_count),
+    safeArrayLength(listings)
+  );
+  const mayHitDetailPageCap =
+    safeArrayLength(listings) >= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT &&
+    baseApprovedCount <= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT;
+
+  const [organizationRating, exactApprovedCount] = await Promise.all([
+    getPublicBusinessOrganizationRating(business).catch(() => null),
+    mayHitDetailPageCap
+      ? countApprovedBusinessListingsExact(business.id)
+      : Promise.resolve(null),
+  ]);
 
   const rawRatingValue = organizationRating?.ratingValue;
   const rawReviewCount = organizationRating?.reviewCount;
@@ -973,10 +1018,12 @@ export async function defaultResolveBusinessTruthCard(
     Number.isSafeInteger(rawReviewCount) &&
     rawReviewCount > 0;
 
-  const approvedListingCount = Math.max(
-    safeNonNegativeInt(business.approved_listing_count),
-    safeArrayLength(listings)
-  );
+  const approvedListingCount =
+    exactApprovedCount !== null
+      ? Math.max(baseApprovedCount, exactApprovedCount)
+      : baseApprovedCount;
+  const approvedListingCountCapped =
+    mayHitDetailPageCap && exactApprovedCount === null;
 
   const safeDomain =
     typeof business.primary_domain === 'string'
@@ -1003,6 +1050,7 @@ export async function defaultResolveBusinessTruthCard(
     countryCode: safeCountryCode,
     isDomainVerified,
     approvedListingCount,
+    approvedListingCountCapped,
     ratingValue5: hasValidRating ? normalizeZero(rawRatingValue) : null,
     reviewCount: hasValidRating ? normalizeZero(rawReviewCount) : 0,
   };

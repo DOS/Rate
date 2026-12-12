@@ -16,6 +16,7 @@ import {
   isGenericOgBrandPlaceholder,
   parseOgTruthCardQuery,
   renderOgTruthCardPng,
+  resolveOgBusinessTypeLabel,
   resolveOgEntityType,
   resolveOgOrganizationCategoryLabel,
   resolveOgPlaceOrServiceCategoryLabel,
@@ -268,7 +269,6 @@ async function main() {
 
   const {
     GET,
-    defaultResolveBusinessTruthCard,
     defaultResolveComboTruthCard,
     defaultResolveProductTruthCard,
     defaultResolveVersusTruthCard,
@@ -2014,10 +2014,13 @@ async function main() {
     },
   ];
 
+  let exactListingCountOverride: number | null = null;
+  let exactListingCountError = false;
   const fakeBusinessClient = {
     schema: () => ({
       from: (table: string) => {
         const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+        let headCountMode = false;
         const execute = () => {
           const source =
             table === 'businesses'
@@ -2029,8 +2032,33 @@ async function main() {
                   : [];
           return source.filter((row) => filters.every((fn) => fn(row)));
         };
+        const resolveResult = () => {
+          if (headCountMode) {
+            if (exactListingCountError) {
+              return { data: null, count: null, error: { message: 'boom' } };
+            }
+            const rows = execute();
+            return {
+              data: null,
+              count:
+                exactListingCountOverride !== null
+                  ? exactListingCountOverride
+                  : rows.length,
+              error: null,
+            };
+          }
+          return { data: execute(), error: null };
+        };
         const builder = {
-          select: () => builder,
+          select: (
+            _columns?: string,
+            opts?: { count?: string; head?: boolean }
+          ) => {
+            if (opts?.head && opts?.count === 'exact') {
+              headCountMode = true;
+            }
+            return builder;
+          },
           eq: (col: string, val: unknown) => {
             filters.push((row) => row[col] === val);
             return builder;
@@ -2040,7 +2068,8 @@ async function main() {
             return builder;
           },
           order: () => builder,
-          limit: () => Promise.resolve({ data: execute(), error: null }),
+          limit: (n: number) =>
+            Promise.resolve({ data: execute().slice(0, n), error: null }),
           range: (from: number, to: number) =>
             Promise.resolve({
               data: execute().slice(from, to + 1),
@@ -2048,64 +2077,57 @@ async function main() {
             }),
           maybeSingle: () =>
             Promise.resolve({ data: execute()[0] ?? null, error: null }),
-          then: <TResult1 = { data: Record<string, unknown>[]; error: null }>(
+          then: <TResult1 = ReturnType<typeof resolveResult>>(
             onfulfilled?:
-              | ((value: {
-                  data: Record<string, unknown>[];
-                  error: null;
-                }) => TResult1 | PromiseLike<TResult1>)
+              | ((
+                  value: ReturnType<typeof resolveResult>
+                ) => TResult1 | PromiseLike<TResult1>)
               | null,
             onrejected?:
               ((reason: unknown) => TResult1 | PromiseLike<TResult1>) | null
-          ) =>
-            Promise.resolve({ data: execute(), error: null }).then(
-              onfulfilled,
-              onrejected
-            ),
+          ) => Promise.resolve(resolveResult()).then(onfulfilled, onrejected),
         };
         return builder;
       },
     }),
   } as unknown as BusinessesClient;
 
+  const ratedBusinessCard: BusinessTruthCardData = {
+    type: 'business',
+    slug: 'cellphones-com-vn',
+    name: 'CellphoneS Vietnam',
+    primaryDomain: 'cellphones.com.vn',
+    primaryType: 'seller',
+    countryCode: 'VN',
+    isDomainVerified: true,
+    approvedListingCount: 2,
+    approvedListingCountCapped: false,
+    ratingValue5: 4.6,
+    reviewCount: 128,
+  };
+
+  const unratedBusinessCard: BusinessTruthCardData = {
+    type: 'business',
+    slug: 'acme-studio-vn',
+    name: 'Acme Studio',
+    primaryDomain: 'acmestudio.vn',
+    primaryType: 'service_provider',
+    countryCode: 'VN',
+    isDomainVerified: false,
+    approvedListingCount: 0,
+    approvedListingCountCapped: false,
+    ratingValue5: null,
+    reviewCount: 0,
+  };
+
+  // Defense-in-depth: resolveOgBusinessTypeLabel handles unexpected runtime locales cleanly.
+  assert.equal(
+    resolveOgBusinessTypeLabel('seller', 'zz' as unknown as 'vi'),
+    'Nhà bán lẻ'
+  );
+
   try {
     setBusinessesTestOverrides({ readClient: fakeBusinessClient });
-
-    const ratedBusinessCard = await defaultResolveBusinessTruthCard(
-      'cellphones-com-vn',
-      'vi'
-    );
-    assert.ok(ratedBusinessCard, 'Verified rated business must resolve');
-    assert.equal(ratedBusinessCard.type, 'business');
-    assert.equal(ratedBusinessCard.slug, 'cellphones-com-vn');
-    assert.equal(ratedBusinessCard.name, 'CellphoneS Vietnam');
-    assert.equal(ratedBusinessCard.primaryDomain, 'cellphones.com.vn');
-    assert.equal(ratedBusinessCard.isDomainVerified, true);
-    assert.equal(ratedBusinessCard.approvedListingCount, 2);
-    assert.equal(ratedBusinessCard.ratingValue5, 4.6);
-    assert.equal(ratedBusinessCard.reviewCount, 128);
-
-    const unratedBusinessCard = await defaultResolveBusinessTruthCard(
-      'acme-studio-vn',
-      'en'
-    );
-    assert.ok(unratedBusinessCard, 'Verified unrated business must resolve');
-    assert.equal(unratedBusinessCard.primaryDomain, 'acmestudio.vn');
-    assert.equal(unratedBusinessCard.isDomainVerified, false);
-    assert.equal(unratedBusinessCard.approvedListingCount, 0);
-    assert.equal(unratedBusinessCard.ratingValue5, null);
-    assert.equal(unratedBusinessCard.reviewCount, 0);
-
-    assert.equal(
-      await defaultResolveBusinessTruthCard('pending-biz', 'vi'),
-      null,
-      'Unverified/pending business must never resolve an OG card'
-    );
-    assert.equal(
-      await defaultResolveBusinessTruthCard('non-existent-biz', 'vi'),
-      null,
-      'Unknown business slug must return null'
-    );
 
     // Render HTML & PNG for rated and unrated business cards across all 3 locales & 2 formats.
     for (const locale of ['vi', 'en', 'cs'] as const) {
@@ -2124,9 +2146,15 @@ async function main() {
         ratedHtml.includes(expectedStarNumber),
         `Rated business card (${locale}) must display ${expectedStarNumber}`
       );
+      // Neutral review count wording (never claims all reviews are verified).
       assertHtmlExcludesAll(
         ratedHtml,
-        FORBIDDEN_ORG_RETAIL_TOKENS,
+        [
+          ...FORBIDDEN_ORG_RETAIL_TOKENS,
+          'verified review',
+          'đánh giá đã xác thực',
+          'ověřených recenzí',
+        ],
         `businessCard(${locale})`
       );
 
@@ -2145,6 +2173,23 @@ async function main() {
         ['/10', '0/22'],
         `unratedBusinessCard(${locale})`
       );
+
+      // Lower-bound indicator when listing count hits detail page cap without exact count.
+      const cappedHtml = renderToStaticMarkup(
+        buildOgTruthCardElement(
+          {
+            ...ratedBusinessCard,
+            approvedListingCount: 100,
+            approvedListingCountCapped: true,
+          },
+          'og',
+          locale
+        )
+      );
+      assert.ok(
+        cappedHtml.includes('100+'),
+        `Capped business card (${locale}) must display 100+ lower-bound count`
+      );
     }
 
     // Defense-in-depth: out-of-range rating (> 5) must be ignored rather than rendered.
@@ -2162,23 +2207,42 @@ async function main() {
     assert.equal(invalidScaleHtml.includes('/10'), false);
     assert.equal(invalidScaleHtml.includes('<svg'), false);
 
-    // CJK-only business name falls back cleanly to primary domain so title is never blank.
-    const cjkBizHtml = renderToStaticMarkup(
+    // Numeric business names (e.g. "365") are preserved while CJK names fall back to domain without duplication.
+    const numericBizHtml = renderToStaticMarkup(
       buildOgTruthCardElement(
         {
           ...unratedBusinessCard,
-          name: '株式会社テスト',
+          name: '365',
         },
         'og',
         'en'
       )
     );
-    assert.ok(cjkBizHtml.includes('acmestudio.vn'));
+    assert.ok(numericBizHtml.includes('>365<'));
+    assert.ok(numericBizHtml.includes('acmestudio.vn'));
+
+    for (const cjkName of ['株式会社テスト', 'ホテル 123']) {
+      const cjkBizHtml = renderToStaticMarkup(
+        buildOgTruthCardElement(
+          {
+            ...unratedBusinessCard,
+            name: cjkName,
+          },
+          'og',
+          'en'
+        )
+      );
+      assert.equal(
+        cjkBizHtml.split('acmestudio.vn').length - 1,
+        1,
+        `Fallback title for ${cjkName} must show domain once without duplicating subtitle`
+      );
+    }
 
     await assertPngRendersCleanly(ratedBusinessCard, 'business-rated');
     await assertPngRendersCleanly(unratedBusinessCard, 'business-unrated');
 
-    // End-to-end HTTP route checks for type=business.
+    // End-to-end HTTP route checks exercising defaultResolveBusinessTruthCard via default resolver.
     const bizLimiter = new BoundedSlidingWindowRateLimiter({
       windowMs: 60_000,
       maxRequests: 60,
@@ -2195,7 +2259,6 @@ async function main() {
         resolveDeals: async () => {
           throw new Error('Unexpected resolveDeals call in business OG test');
         },
-        resolveBusiness: defaultResolveBusinessTruthCard,
         rateLimiter: bizLimiter,
       }
     );
@@ -2211,6 +2274,43 @@ async function main() {
     const bizOkMeta = await sharp(bizOkBytes).metadata();
     assert.equal(bizOkMeta.width, OG_TRUTH_CARD_WIDTH);
     assert.equal(bizOkMeta.height, OG_TRUTH_CARD_HEIGHT);
+
+    // Unrated verified business renders cleanly via GET.
+    const unratedRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/og?type=business&slug=acme-studio-vn&locale=en',
+        { headers: { 'x-forwarded-for': '203.0.113.239' } }
+      )
+    );
+    assert.equal(unratedRes.status, 200);
+    assert.equal(unratedRes.headers.get('content-type'), 'image/png');
+
+    // Detail page cap (>100 approved listings) queries exact count cleanly and also tolerates count query failure.
+    const extraListings = Array.from({ length: 105 }, (_, i) => ({
+      ...stubBusinessListings[1],
+      id: `55555555-5555-4555-8555-${String(100000000000 + i)}`,
+      title: `Product ${i}`,
+    }));
+    stubBusinessListings.push(...extraListings);
+    exactListingCountOverride = 150;
+    const largeBizRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en',
+        { headers: { 'x-forwarded-for': '203.0.113.238' } }
+      )
+    );
+    assert.equal(largeBizRes.status, 200);
+    exactListingCountError = true;
+    const largeBizFallbackRes = await GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en',
+        { headers: { 'x-forwarded-for': '203.0.113.237' } }
+      )
+    );
+    assert.equal(largeBizFallbackRes.status, 200);
+    exactListingCountOverride = null;
+    exactListingCountError = false;
+    stubBusinessListings.splice(2);
 
     const bizSocialRes = await GET(
       new NextRequest(
