@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator, NextIntlClientProvider } from 'next-intl';
+import { pickClientMessages } from '../../../../lib/client-messages';
 import {
   AppRouterContext,
   type AppRouterInstance,
@@ -163,21 +164,6 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
           React.createElement('main', { id: 'main-content' }, children),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
-      return {
-        __esModule: true,
-        default: ({ children }: { children: React.ReactNode }) =>
-          React.createElement(
-            IntlProvider,
-            {
-              locale: 'vi',
-              messages: viMessages as unknown as Record<string, unknown>,
-              timeZone: 'Asia/Ho_Chi_Minh',
-            },
-            children
-          ),
-      };
-    }
     if (req === '@/server/rate') {
       return {
         getCachedMerchantProfileById: async () => activeMerchant,
@@ -219,7 +205,18 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
         React.createElement(
           AppRouterContext.Provider,
           { value: mockRouter },
-          el
+          React.createElement(
+            IntlProvider,
+            {
+              locale: 'vi',
+              messages: pickClientMessages(
+                viMessages as unknown as Record<string, unknown>,
+                'shared'
+              ),
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            el
+          )
         )
       );
     };

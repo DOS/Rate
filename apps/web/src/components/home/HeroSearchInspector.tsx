@@ -70,46 +70,18 @@ import { getRadarSignal } from '@/lib/deal-radar';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   BsArrowRight,
-  BsBank,
-  BsBoxSeam,
-  BsBuilding,
-  BsBuildings,
-  BsCamera,
-  BsCapsule,
   BsCheckCircleFill,
-  BsClipboardCheck,
   BsCpu,
-  BsCreditCard2Front,
-  BsCupHot,
   BsDeviceSsd,
-  BsDisplay,
-  BsDroplet,
   BsExclamationTriangleFill,
-  BsForkKnife,
-  BsHammer,
-  BsHeadphones,
-  BsHeartPulse,
-  BsHospital,
-  BsHouseHeart,
-  BsLaptop,
   BsLightningChargeFill,
   BsLink45Deg,
-  BsMortarboard,
-  BsPersonArmsUp,
-  BsPhone,
   BsSearch,
-  BsServer,
   BsShieldCheck,
   BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsStars,
-  BsTabletLandscape,
-  BsTv,
-  BsWifi,
-  BsWind,
   BsXLg,
 } from 'react-icons/bs';
+import { HomeCategoryIcon } from './HomeIcon';
 import ContentText from '@/components/elementary/ContentText';
 import ProductImage from '@/components/elementary/ProductImage';
 import SpecText from '@/components/elementary/SpecText';
@@ -406,79 +378,7 @@ export function resolveHeroItemEntityType(
 }
 
 function renderHeroCategoryIcon(categorySlug: string) {
-  const props = { 'aria-hidden': true as const, className: 'text-fg-muted' };
-  switch (categorySlug) {
-    case 'smartphones':
-      return <BsPhone {...props} />;
-    case 'laptops':
-      return <BsLaptop {...props} />;
-    case 'tablets':
-      return <BsTabletLandscape {...props} />;
-    case 'smartwatches':
-      return <BsSmartwatch {...props} />;
-    case 'earbuds':
-      return <BsHeadphones {...props} />;
-    case 'tvs':
-      return <BsTv {...props} />;
-    case 'air-conditioners':
-      return <BsSnow {...props} />;
-    case 'refrigerators':
-      return <BsBoxSeam {...props} />;
-    case 'washing-machines':
-      return <BsDroplet {...props} />;
-    case 'air-purifiers':
-      return <BsWind {...props} />;
-    case 'bank-savings':
-    case 'banks':
-    case 'bank-branches':
-      return <BsBank {...props} />;
-    case 'internet-telecom':
-    case 'telecom-providers':
-      return <BsWifi {...props} />;
-    case 'supplements':
-      return <BsCapsule {...props} />;
-    case 'cosmetics':
-    case 'spas-aesthetics':
-      return <BsStars {...props} />;
-    case 'mother-baby':
-      return <BsHeartPulse {...props} />;
-    case 'restaurants':
-      return <BsForkKnife {...props} />;
-    case 'cafes':
-      return <BsCupHot {...props} />;
-    case 'hotels':
-    case 'real-estate-developers':
-      return <BsBuilding {...props} />;
-    case 'homestays':
-      return <BsHouseHeart {...props} />;
-    case 'dental-clinics':
-    case 'hospitals-clinics':
-      return <BsHospital {...props} />;
-    case 'gyms-fitness':
-      return <BsPersonArmsUp {...props} />;
-    case 'english-centers':
-    case 'schools':
-      return <BsMortarboard {...props} />;
-    case 'credit-cards':
-      return <BsCreditCard2Front {...props} />;
-    case 'monitors':
-      return <BsDisplay {...props} />;
-    case 'cameras':
-      return <BsCamera {...props} />;
-    case 'vps-hosting':
-    case 'hosting-providers':
-      return <BsServer {...props} />;
-    case 'real-estate-projects':
-      return <BsBuildings {...props} />;
-    case 'real-estate-contractors':
-      return <BsHammer {...props} />;
-    case 'property-management':
-      return <BsClipboardCheck {...props} />;
-    case 'chains':
-      return <BsShop {...props} />;
-    default:
-      return <BsCpu {...props} />;
-  }
+  return <HomeCategoryIcon slug={categorySlug} className="text-fg-muted" />;
 }
 
 function parseHeroTrustScore(value: unknown): number | null {

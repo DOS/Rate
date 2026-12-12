@@ -2,438 +2,101 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Button } from '@/components/ui/button';
-import { trimOuterChars } from '@/lib/string-trim';
-import { escapeCsvCell } from '@/lib/csv-safe';
+import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
+import {
+  buildMerchantAuditCsv,
+  buildMerchantAuditCsvBlob,
+  buildMerchantAuditJson,
+  buildMerchantAuditMarkdown,
+  computeAuthenticReviewPercentage,
+  createMerchantAuditTranslator,
+  MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
+  readSafeOwnProp,
+  resolvePreRenderedMerchantAuditMarkdown,
+  sanitizeMerchantAuditProfileUrl,
+  sanitizeMerchantAuditText,
+  sanitizeMerchantCount,
+  sanitizeMerchantDownloadSlug,
+  sanitizeMerchantScore100,
+  sanitizeNullableMerchantScore100,
+  type MerchantAuditTranslateFn,
+  type MerchantShareAuditButtonProps,
+  type MerchantShareAuditLabelsTuple,
+} from './merchant-audit-export';
 
-const LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const LONE_SURROGATE_TEST_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const CONTROL_CHAR_TEST_RE = /\p{Cc}/u;
-const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
-const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
-
-function sliceUtf16Safe(value: string, maxLength: number): string {
-  if (maxLength <= 0 || value.length === 0) return '';
-  if (value.length <= maxLength) return value;
-  const lastCode = value.charCodeAt(maxLength - 1);
-  return lastCode >= 0xd800 && lastCode <= 0xdbff
-    ? value.slice(0, maxLength - 1)
-    : value.slice(0, maxLength);
-}
-
-function readSafeOwnProp(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object') return undefined;
-  try {
-    if (Array.isArray(obj)) return undefined;
-    const proto = Object.getPrototypeOf(obj);
-    if (proto !== Object.prototype && proto !== null) return undefined;
-    return Object.hasOwn(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function toSafeFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) return null;
-    return Object.is(value, -0) ? 0 : value;
-  }
-  if (typeof value === 'string') {
-    if (
-      LONE_SURROGATE_TEST_RE.test(value) ||
-      CONTROL_CHAR_TEST_RE.test(value)
-    ) {
-      return null;
-    }
-    const trimmed = value.trim();
-    if (
-      !trimmed ||
-      trimmed.length > 32 ||
-      RADIX_PREFIX_RE.test(trimmed) ||
-      !STRICT_DECIMAL_RE.test(trimmed)
-    ) {
-      return null;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return null;
-    return Object.is(parsed, -0) ? 0 : parsed;
-  }
-  return null;
-}
-
-export function sanitizeMerchantAuditText(
-  value: unknown,
-  fallback = '',
-  maxLen = 160
-): string {
-  const safeFallback = typeof fallback === 'string' ? fallback : '';
-  const safeMax =
-    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
-      ? Math.floor(maxLen)
-      : 160;
-  if (typeof value !== 'string') return safeFallback;
-  const cleaned = value
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(CONTROL_CHARS_RE, ' ')
-    .replace(/\|/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return safeFallback;
-  return sliceUtf16Safe(cleaned, safeMax);
-}
-
-export function sanitizeMerchantScore100(value: unknown): number {
-  const num = toSafeFiniteNumber(value);
-  if (num === null) return 0;
-  const clamped = Math.min(100, Math.max(0, Math.round(num)));
-  return clamped === 0 ? 0 : clamped;
-}
-
-export function sanitizeNullableMerchantScore100(
-  value: unknown
-): number | null {
-  const num = toSafeFiniteNumber(value);
-  if (num === null) return null;
-  const clamped = Math.min(100, Math.max(0, Math.round(num)));
-  return clamped === 0 ? 0 : clamped;
-}
-
-const DEFAULT_MERCHANT_AUDIT_URL = 'https://rate.vn/merchants';
-
-export function sanitizeMerchantAuditProfileUrl(rawUrl: unknown): string {
-  if (
-    typeof rawUrl !== 'string' ||
-    LONE_SURROGATE_TEST_RE.test(rawUrl) ||
-    /[\s\p{Cc}\\]/u.test(rawUrl)
-  ) {
-    return DEFAULT_MERCHANT_AUDIT_URL;
-  }
-  const trimmed = rawUrl.trim();
-  if (
-    !trimmed ||
-    trimmed.length > 2048 ||
-    trimmed.startsWith('//') ||
-    /(?:^|\/)\.\.(?:\/|$|[?#])/i.test(trimmed) ||
-    /%2e%2e|%5c/i.test(trimmed)
-  ) {
-    return DEFAULT_MERCHANT_AUDIT_URL;
-  }
-  try {
-    const isAbsolute = /^https?:\/\//i.test(trimmed);
-    if (!isAbsolute && !trimmed.startsWith('/')) {
-      return DEFAULT_MERCHANT_AUDIT_URL;
-    }
-    const parsed = isAbsolute
-      ? new URL(trimmed)
-      : new URL(trimmed, 'https://rate.vn');
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return DEFAULT_MERCHANT_AUDIT_URL;
-    }
-    if (parsed.username || parsed.password || !parsed.hostname) {
-      return DEFAULT_MERCHANT_AUDIT_URL;
-    }
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return DEFAULT_MERCHANT_AUDIT_URL;
-  }
-}
-
-export function sanitizeMerchantCount(value: unknown): number {
-  const num = toSafeFiniteNumber(value);
-  if (num === null || num <= 0) return 0;
-  const rounded = Math.min(10_000_000, Math.round(num));
-  return rounded === 0 ? 0 : rounded;
-}
-
-export function computeAuthenticReviewPercentage(
-  authenticReviews: unknown,
-  totalReviews: unknown
-): number {
-  const total = sanitizeMerchantCount(totalReviews);
-  if (total <= 0) return 100;
-  const authentic = Math.min(total, sanitizeMerchantCount(authenticReviews));
-  return Math.min(100, Math.max(0, Math.round((authentic / total) * 100)));
-}
-
-export function sanitizeMerchantDownloadSlug(
-  value: unknown,
-  fallback = 'merchant'
-): string {
-  const safeFallback =
-    typeof fallback === 'string' && fallback ? fallback : 'merchant';
-  if (typeof value !== 'string') return safeFallback;
-  const normalized = value
-    .replace(LONE_SURROGATE_RE, '')
-    .replace(CONTROL_CHARS_RE, '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-');
-  const slug = trimOuterChars(normalized, '-').slice(0, 80);
-  return slug || safeFallback;
-}
-
-export interface MerchantShareAuditButtonProps {
-  readonly merchantName: string;
-  readonly platform: string;
-  readonly platformShopId: string;
-  readonly isOfficial: boolean;
-  /** Null for a store with no data to score (DOS/Rate#1484). */
-  readonly trustScore: number | null;
-  readonly trustLevelLabel: string;
-  /** Null when the seller has no DOSafe score (DOS/Rate#1479). */
-  readonly dosafeRiskScore: number | null;
-  /** Null when the seller has no measured review seeding risk (DOS/Rate#1821). */
-  readonly reviewSeedingRiskScore: number | null;
-  readonly authenticReviews: number;
-  readonly totalReviews: number;
-  readonly flaggedReviews: number;
-  readonly productCount: number;
-  readonly genuineDealCount?: number;
-  readonly fakeSaleTrapCount?: number;
-}
-
-type SanitizedMerchantAuditFields = {
-  safeMerchantName: string;
-  safePlatform: string;
-  safeShopId: string;
-  isOfficial: boolean;
-  safeTrustScore: number | null;
-  safeTrustLevelLabel: string;
-  safeDosafeRisk: number | null;
-  safeSeedingRisk: number | null;
-  safeTotalReviews: number;
-  safeAuthenticReviews: number;
-  safeFlaggedReviews: number;
-  safeProductCount: number;
-  safeGenuineDeals: number;
-  safeFakeTraps: number;
+export {
+  buildMerchantAuditCsv,
+  buildMerchantAuditJson,
+  buildMerchantAuditMarkdown,
+  computeAuthenticReviewPercentage,
+  MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
+  resolvePreRenderedMerchantAuditMarkdown,
+  sanitizeMerchantAuditProfileUrl,
+  sanitizeMerchantAuditText,
+  sanitizeMerchantCount,
+  sanitizeMerchantDownloadSlug,
+  sanitizeMerchantScore100,
+  sanitizeNullableMerchantScore100,
+  type MerchantAuditTranslateFn,
+  type MerchantShareAuditButtonProps,
+  type MerchantShareAuditLabelsTuple,
 };
 
-function sanitizeMerchantAuditFields(
-  props: MerchantShareAuditButtonProps
-): SanitizedMerchantAuditFields {
-  const safeMerchantName = sanitizeMerchantAuditText(
-    readSafeOwnProp(props, 'merchantName'),
-    'Unknown'
-  );
-  const safePlatform = sanitizeMerchantAuditText(
-    readSafeOwnProp(props, 'platform'),
-    'shopee',
-    32
-  );
-  const safeShopId = sanitizeMerchantAuditText(
-    readSafeOwnProp(props, 'platformShopId'),
-    'shop',
-    80
-  );
-  const safeTrustLevelLabel = sanitizeMerchantAuditText(
-    readSafeOwnProp(props, 'trustLevelLabel'),
-    '-',
-    80
-  );
-  const safeTrustScore = sanitizeNullableMerchantScore100(
-    readSafeOwnProp(props, 'trustScore')
-  );
-  const safeDosafeRisk = sanitizeNullableMerchantScore100(
-    readSafeOwnProp(props, 'dosafeRiskScore')
-  );
-  const safeSeedingRisk = sanitizeNullableMerchantScore100(
-    readSafeOwnProp(props, 'reviewSeedingRiskScore')
-  );
-  const safeTotalReviews = sanitizeMerchantCount(
-    readSafeOwnProp(props, 'totalReviews')
-  );
-  const rawAuthenticCount = sanitizeMerchantCount(
-    readSafeOwnProp(props, 'authenticReviews')
-  );
-  const safeAuthenticReviews = Math.min(
-    safeTotalReviews > 0 ? safeTotalReviews : rawAuthenticCount,
-    rawAuthenticCount
-  );
-  const safeFlaggedReviews = sanitizeMerchantCount(
-    readSafeOwnProp(props, 'flaggedReviews')
-  );
-  const safeProductCount = sanitizeMerchantCount(
-    readSafeOwnProp(props, 'productCount')
-  );
-  const safeGenuineDeals = sanitizeMerchantCount(
-    readSafeOwnProp(props, 'genuineDealCount') ?? 0
-  );
-  const safeFakeTraps = sanitizeMerchantCount(
-    readSafeOwnProp(props, 'fakeSaleTrapCount') ?? 0
-  );
-  return {
-    safeMerchantName,
-    safePlatform,
-    safeShopId,
-    isOfficial: readSafeOwnProp(props, 'isOfficial') === true,
-    safeTrustScore,
-    safeTrustLevelLabel,
-    safeDosafeRisk,
-    safeSeedingRisk,
-    safeTotalReviews,
-    safeAuthenticReviews,
-    safeFlaggedReviews,
-    safeProductCount,
-    safeGenuineDeals,
-    safeFakeTraps,
-  };
+type SupportedAuditLocale = 'vi' | 'en' | 'cs';
+
+const cachedTranslators: Partial<
+  Record<SupportedAuditLocale, MerchantAuditTranslateFn>
+> = {};
+const inflightTranslators: Partial<
+  Record<SupportedAuditLocale, Promise<MerchantAuditTranslateFn>>
+> = {};
+
+function normalizeAuditLocale(rawLocale: unknown): SupportedAuditLocale {
+  return rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
 }
 
-export type MerchantAuditTranslateFn = (
-  key:
-    | 'mdHeading'
-    | 'mdCategoryLine'
-    | 'officialMallLabel'
-    | 'standardShopLabel'
-    | 'mdTrustLineNoData'
-    | 'mdTrustLine'
-    | 'mdDosafeLineNoData'
-    | 'mdDosafeLine'
-    | 'mdSeedingLine'
-    | 'mdSeedingLineNoReviews'
-    | 'riskReviewLabel'
-    | 'reviewRiskNoDataShort'
-    | 'mdRadarLine'
-    | 'mdAuthenticLine'
-    | 'mdAuthenticLineNoReviews'
-    | 'mdProductsLine'
-    | 'mdUrlLine',
-  values?: Record<string, string | number>
-) => string;
+function loadMerchantAuditTranslator(
+  rawLocale: unknown
+): Promise<MerchantAuditTranslateFn> {
+  const locale = normalizeAuditLocale(rawLocale);
+  const existing = cachedTranslators[locale];
+  if (existing) return Promise.resolve(existing);
+  const inflight = inflightTranslators[locale];
+  if (inflight) return inflight;
 
-export function buildMerchantAuditMarkdown(
-  props: MerchantShareAuditButtonProps,
-  t: MerchantAuditTranslateFn,
-  profileUrl: string
-): string {
-  if (typeof t !== 'function') return '';
-  const f = sanitizeMerchantAuditFields(props);
-  const safeProfileUrl = sanitizeMerchantAuditProfileUrl(profileUrl);
-  const authenticPct = computeAuthenticReviewPercentage(
-    f.safeAuthenticReviews,
-    f.safeTotalReviews
-  );
-  const lines = [
-    t('mdHeading', {
-      name: f.safeMerchantName,
-      platform: f.safePlatform.toUpperCase(),
-    }),
-    t('mdCategoryLine', {
-      type: f.isOfficial ? t('officialMallLabel') : t('standardShopLabel'),
-      shopId: f.safeShopId,
-    }),
-    f.safeTrustScore == null
-      ? t('mdTrustLineNoData')
-      : t('mdTrustLine', {
-          score: f.safeTrustScore,
-          label: f.safeTrustLevelLabel,
-        }),
-    f.safeDosafeRisk == null
-      ? t('mdDosafeLineNoData')
-      : t('mdDosafeLine', { score: f.safeDosafeRisk }),
-    // Never coerce null/unknown review seeding risk to 0/100 (DOS/Rate#1249, #1821).
-    f.safeSeedingRisk == null
-      ? f.safeTotalReviews > 0
-        ? `- **${t('riskReviewLabel')}:** ${t('reviewRiskNoDataShort').toLowerCase()}`
-        : t('mdSeedingLineNoReviews')
-      : t('mdSeedingLine', { score: f.safeSeedingRisk }),
-    t('mdRadarLine', {
-      genuine: f.safeGenuineDeals,
-      traps: f.safeFakeTraps,
-    }),
-    f.safeTotalReviews > 0
-      ? t('mdAuthenticLine', {
-          pct: authenticPct,
-          auth: f.safeAuthenticReviews,
-          total: f.safeTotalReviews,
-          flagged: f.safeFlaggedReviews,
-        })
-      : t('mdAuthenticLineNoReviews'),
-    t('mdProductsLine', { count: f.safeProductCount }),
-    t('mdUrlLine', { url: safeProfileUrl }),
-  ];
-  return lines.join('\n');
+  const loader =
+    locale === 'en'
+      ? import('./merchant-audit-locale-en')
+      : locale === 'cs'
+        ? import('./merchant-audit-locale-cs')
+        : import('./merchant-audit-locale-vi');
+
+  const promise = loader
+    .then((mod) => {
+      const fn = createMerchantAuditTranslator(
+        locale,
+        mod.merchantAuditMessages
+      );
+      cachedTranslators[locale] = fn;
+      return fn;
+    })
+    .finally(() => {
+      delete inflightTranslators[locale];
+    });
+
+  inflightTranslators[locale] = promise;
+  return promise;
 }
 
-export function buildMerchantAuditCsv(
-  props: MerchantShareAuditButtonProps
-): string {
-  const f = sanitizeMerchantAuditFields(props);
-  const headers = [
-    'MerchantName',
-    'Platform',
-    'ShopID',
-    'Tier',
-    'TrustScore(/100)',
-    'TrustLevel',
-    'DOSafeRisk(/100)',
-    'SeedingRisk(/100)',
-    'GenuineDeals60D',
-    'FakeSaleTraps60D',
-    'AuthenticReviews',
-    'TotalReviews',
-    'FlaggedReviews',
-    'TrackedProducts',
-  ];
-  const row = [
-    f.safeMerchantName,
-    f.safePlatform.toUpperCase(),
-    f.safeShopId,
-    f.isOfficial ? 'Official Mall' : 'Standard',
-    // Empty for a store with no data (DOS/Rate#1484).
-    f.safeTrustScore ?? '',
-    f.safeTrustLevelLabel,
-    // Empty without a DOSafe score (DOS/Rate#1479).
-    f.safeDosafeRisk ?? '',
-    // Empty without measured review seeding risk (DOS/Rate#1258, #1821).
-    f.safeSeedingRisk ?? '',
-    f.safeGenuineDeals,
-    f.safeFakeTraps,
-    f.safeAuthenticReviews,
-    f.safeTotalReviews,
-    f.safeFlaggedReviews,
-    f.safeProductCount,
-  ];
-  return `\uFEFF${headers.map(escapeCsvCell).join(',')}\n${row.map(escapeCsvCell).join(',')}`;
-}
-
-export function buildMerchantAuditJson(
-  props: MerchantShareAuditButtonProps,
-  exportedAt = new Date().toISOString()
-) {
-  const f = sanitizeMerchantAuditFields(props);
-  return {
-    source: 'Rate.vn seller risk summary',
-    exportedAt,
-    merchant: {
-      name: f.safeMerchantName,
-      platform: f.safePlatform,
-      platformShopId: f.safeShopId,
-      isOfficial: f.isOfficial,
-      trustScore: f.safeTrustScore,
-      trustLevelLabel: f.safeTrustLevelLabel,
-      dosafeRiskScore: f.safeDosafeRisk,
-      reviewSeedingRiskScore: f.safeSeedingRisk,
-      genuineDealCount: f.safeGenuineDeals,
-      fakeSaleTrapCount: f.safeFakeTraps,
-      authenticReviews: f.safeAuthenticReviews,
-      totalReviews: f.safeTotalReviews,
-      flaggedReviews: f.safeFlaggedReviews,
-      productCount: f.safeProductCount,
-    },
-  };
-}
-
-export default function MerchantShareAuditButton(
-  props: MerchantShareAuditButtonProps
-) {
-  const t = useTranslations('merchants');
+function MerchantShareAuditButtonCore({
+  auditProps,
+  labels,
+  translateMarkdown,
+}: {
+  readonly auditProps: MerchantShareAuditButtonProps;
+  readonly labels: MerchantShareAuditLabelsTuple;
+  readonly translateMarkdown?: MerchantAuditTranslateFn;
+}) {
   const [copiedMd, setCopiedMd] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const mountedRef = useRef(true);
@@ -456,27 +119,109 @@ export default function MerchantShareAuditButton(
   }, []);
 
   const safePlatform = sanitizeMerchantAuditText(
-    readSafeOwnProp(props, 'platform'),
+    readSafeOwnProp(auditProps, 'platform'),
     'shopee',
     32
   );
   const safeShopId = sanitizeMerchantAuditText(
-    readSafeOwnProp(props, 'platformShopId'),
+    readSafeOwnProp(auditProps, 'platformShopId'),
     'shop',
     80
   );
   const downloadFileBase = `rate-merchant-${sanitizeMerchantDownloadSlug(safePlatform, 'platform')}-${sanitizeMerchantDownloadSlug(safeShopId, 'shop')}`;
 
+  const preloadMarkdownLocale = () => {
+    if (translateMarkdown) return;
+    const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
+    if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
+      return;
+    }
+    const loc = readSafeOwnProp(auditProps, 'locale');
+    void loadMerchantAuditTranslator(loc).catch(() => {
+      // Retry on click if background preload fails
+    });
+  };
+
   const handleCopyMerchantMarkdown = async () => {
     if (typeof window === 'undefined') return;
     try {
-      if (!navigator.clipboard?.writeText) return;
-      const md = buildMerchantAuditMarkdown(
-        props,
-        (key, values) => t(key, values),
-        `${window.location.origin}${window.location.pathname}`
-      );
-      await navigator.clipboard.writeText(md);
+      const clipboard = navigator.clipboard;
+      if (!clipboard?.writeText && !clipboard?.write) return;
+      const runtimeUrl = `${window.location.origin}${window.location.pathname}`;
+      const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
+      let syncMd = '';
+      if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
+        syncMd = resolvePreRenderedMerchantAuditMarkdown(
+          preRendered,
+          runtimeUrl
+        );
+      } else if (translateMarkdown) {
+        syncMd = buildMerchantAuditMarkdown(
+          auditProps,
+          translateMarkdown,
+          runtimeUrl
+        );
+      } else {
+        const locale = normalizeAuditLocale(
+          readSafeOwnProp(auditProps, 'locale')
+        );
+        const cached = cachedTranslators[locale];
+        if (cached) {
+          syncMd = buildMerchantAuditMarkdown(auditProps, cached, runtimeUrl);
+        }
+      }
+
+      if (syncMd) {
+        if (typeof clipboard.writeText === 'function') {
+          await clipboard.writeText(syncMd);
+        } else if (
+          typeof ClipboardItem !== 'undefined' &&
+          typeof clipboard.write === 'function'
+        ) {
+          await clipboard.write([
+            new ClipboardItem({
+              'text/plain': new Blob([syncMd], { type: 'text/plain' }),
+            }),
+          ]);
+        } else {
+          return;
+        }
+      } else {
+        const locale = normalizeAuditLocale(
+          readSafeOwnProp(auditProps, 'locale')
+        );
+        const mdPromise = loadMerchantAuditTranslator(locale).then((fn) =>
+          buildMerchantAuditMarkdown(auditProps, fn, runtimeUrl)
+        );
+        if (
+          typeof ClipboardItem !== 'undefined' &&
+          typeof clipboard.write === 'function'
+        ) {
+          try {
+            // Invoke clipboard.write synchronously with a Promise-backed Blob so
+            // Safari/iOS WebKit preserves transient user activation across the
+            // lazy locale chunk fetch on a cold first tap.
+            await clipboard.write([
+              new ClipboardItem({
+                'text/plain': mdPromise.then((text) => {
+                  if (!text) throw new Error('empty');
+                  return new Blob([text], { type: 'text/plain' });
+                }),
+              }),
+            ]);
+          } catch {
+            if (!clipboard.writeText) return;
+            const md = await mdPromise;
+            if (!md) return;
+            await clipboard.writeText(md);
+          }
+        } else {
+          if (!clipboard.writeText) return;
+          const md = await mdPromise;
+          if (!md) return;
+          await clipboard.writeText(md);
+        }
+      }
       if (!mountedRef.current) return;
       setCopiedMd(true);
       if (copiedMdTimerRef.current !== null) {
@@ -518,8 +263,7 @@ export default function MerchantShareAuditButton(
     if (typeof window === 'undefined') return;
     let objectUrl: string | null = null;
     try {
-      const csvContent = buildMerchantAuditCsv(props);
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const blob = buildMerchantAuditCsvBlob(auditProps);
       objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;
@@ -544,7 +288,7 @@ export default function MerchantShareAuditButton(
     if (typeof window === 'undefined') return;
     let objectUrl: string | null = null;
     try {
-      const payload = buildMerchantAuditJson(props);
+      const payload = buildMerchantAuditJson(auditProps);
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json;charset=utf-8;',
       });
@@ -569,47 +313,85 @@ export default function MerchantShareAuditButton(
   };
 
   return (
-    <div className="mt-[8px] flex flex-wrap justify-center gap-[8px]">
-      <Button
+    <div className={styles.shareBar}>
+      <button
         type="button"
-        variant="primary"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="p"
+        onPointerEnter={preloadMarkdownLocale}
+        onTouchStart={preloadMarkdownLocale}
+        onFocus={preloadMarkdownLocale}
         onClick={handleCopyMerchantMarkdown}
-        title={t('shareBtnTitle')}
+        title={labels[0]}
       >
-        {copiedMd ? t('shareCopiedMd') : t('shareCopyMd')}
-      </Button>
-      <Button
+        {copiedMd ? labels[2] : labels[1]}
+      </button>
+      <button
         type="button"
-        variant="outline"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="o"
         onClick={handleDownloadMerchantCsv}
         data-testid="merchant-export-csv-btn"
       >
         CSV
-      </Button>
-      <Button
+      </button>
+      <button
         type="button"
-        variant="outline"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="o"
         onClick={handleDownloadMerchantJson}
         data-testid="merchant-export-json-btn"
       >
         JSON
-      </Button>
-      <Button
+      </button>
+      <button
         type="button"
-        variant="outline"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="o"
         onClick={handleCopyMerchantUrl}
-        title={t('shareCopyUrlTitle')}
+        title={labels[3]}
       >
-        {copiedUrl ? t('shareCopiedUrl') : t('shareCopyUrl')}
-      </Button>
+        {copiedUrl ? labels[5] : labels[4]}
+      </button>
     </div>
   );
+}
+
+function MerchantShareAuditButtonWithIntl(
+  props: MerchantShareAuditButtonProps
+) {
+  const t = useTranslations('merchants');
+  const labels: MerchantShareAuditLabelsTuple = [
+    t('shareBtnTitle'),
+    t('shareCopyMd'),
+    t('shareCopiedMd'),
+    t('shareCopyUrlTitle'),
+    t('shareCopyUrl'),
+    t('shareCopiedUrl'),
+  ];
+  return (
+    <MerchantShareAuditButtonCore
+      auditProps={props}
+      labels={labels}
+      translateMarkdown={(key, values) => t(key, values)}
+    />
+  );
+}
+
+export default function MerchantShareAuditButton(
+  props: MerchantShareAuditButtonProps
+) {
+  const { labels, preRenderedMarkdown, locale } = props;
+  const hasLabels =
+    Array.isArray(labels) &&
+    labels.length === 6 &&
+    labels.every((item) => typeof item === 'string' && item.trim().length > 0);
+  const hasMarkdownSource =
+    (typeof preRenderedMarkdown === 'string' &&
+      preRenderedMarkdown.trim().length > 0) ||
+    (typeof locale === 'string' && locale.trim().length > 0);
+  if (hasLabels && hasMarkdownSource) {
+    return <MerchantShareAuditButtonCore auditProps={props} labels={labels} />;
+  }
+  return <MerchantShareAuditButtonWithIntl {...props} />;
 }

@@ -14,6 +14,8 @@ import {
   modeOf,
   parseNumericBound,
   parseRunnerArgs,
+  resolveConcurrency,
+  runWithConcurrency,
   sanitizeOutputText,
 } from './run-tests.mjs';
 
@@ -88,46 +90,43 @@ test('parseRunnerArgs preserves CLI contract and rejects hostile or malformed in
     ok: true,
     list: false,
     filters: [],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
   assert.deepEqual(parseRunnerArgs(['--list', 'shopee', 'logger']), {
     ok: true,
     list: true,
     filters: ['shopee', 'logger'],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
-  assert.deepEqual(
-    parseRunnerArgs(['--concurrency=4', '--timeout', '5000', '--', '--literal']),
-    {
-      ok: true,
-      list: false,
-      filters: ['--literal'],
-      concurrency: 4,
-      timeoutMs: 5000,
-    }
-  );
+  assert.deepEqual(parseRunnerArgs(['--concurrency=4', '--timeout', '5000', '--', '--literal']), {
+    ok: true,
+    list: false,
+    filters: ['--literal'],
+    concurrency: 4,
+    timeoutMs: 5000,
+  });
   // Leading pnpm `--` separator still allows option parsing; a second `--` ends options
   assert.deepEqual(parseRunnerArgs(['--', '--list']), {
     ok: true,
     list: true,
     filters: [],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
   assert.deepEqual(parseRunnerArgs(['--', '--timeout=5000', 'seo']), {
     ok: true,
     list: false,
     filters: ['seo'],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: 5000,
   });
   assert.deepEqual(parseRunnerArgs(['--', '--', '--literal']), {
     ok: true,
     list: false,
     filters: ['--literal'],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
 
@@ -181,10 +180,7 @@ test('parseRunnerArgs preserves CLI contract and rejects hostile or malformed in
   }
 
   // Too many filters
-  assert.equal(
-    parseRunnerArgs(Array.from({ length: 65 }, (_, i) => `f${i}`)).ok,
-    false
-  );
+  assert.equal(parseRunnerArgs(Array.from({ length: 65 }, (_, i) => `f${i}`)).ok, false);
 });
 
 test('parseNumericBound guards -0, negative, NaN, Infinity, non-safe ints, and hostile options', () => {
@@ -337,4 +333,100 @@ test('filterPlan, modeOf, discoverTests, buildPlan, and isMainModule guard runti
   for (const bad of [null, undefined, '', 'bad\u0000', 'bad\ud800', revoked.proxy]) {
     assert.equal(isMainModule(bad, pathToFileURL(selfPath).href), false);
   }
+});
+
+test('resolveConcurrency and runWithConcurrency bound worker parallelism and preserve index order', async () => {
+  assert.equal(resolveConcurrency(null, 1), 1);
+  assert.equal(resolveConcurrency(null, 4), 4);
+  assert.equal(resolveConcurrency(null, 18), 6);
+  assert.equal(resolveConcurrency(undefined, 0), 1);
+  assert.equal(resolveConcurrency(undefined, -0), 1);
+  assert.equal(resolveConcurrency(1, 18), 1);
+  assert.equal(resolveConcurrency(8, 4), 8);
+  assert.throws(() => resolveConcurrency(0, 4), RangeError);
+  assert.throws(() => resolveConcurrency(-0, 4), RangeError);
+  assert.throws(() => resolveConcurrency(33, 4), RangeError);
+  assert.throws(() => resolveConcurrency(Number.NaN, 4), RangeError);
+
+  let active = 0;
+  let peak = 0;
+  const output = await runWithConcurrency([30, 10, 20, 5, 15], 2, async (ms, idx) => {
+    active += 1;
+    if (active > peak) peak = active;
+    await new Promise(resolve => setTimeout(resolve, ms));
+    active -= 1;
+    return `${idx}:${ms}`;
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(output, ['0:30', '1:10', '2:20', '3:5', '4:15']);
+  assert.deepEqual(await runWithConcurrency([], 4, async () => 'never'), []);
+
+  // Hostile inputs & abort/drain guards (#3338 parity)
+  const revokedArr = Proxy.revocable([], {});
+  revokedArr.revoke();
+  const revokedFn = Proxy.revocable(async () => 'ok', {});
+  revokedFn.revoke();
+  await assert.rejects(
+    runWithConcurrency(null, 2, async () => 1),
+    TypeError
+  );
+  await assert.rejects(
+    runWithConcurrency(revokedArr.proxy, 2, async () => 1),
+    TypeError
+  );
+  await assert.rejects(runWithConcurrency([1], 2, revokedFn.proxy), TypeError);
+
+  const throwingLenProxy = new Proxy([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') throw new Error('boom-len');
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  await assert.rejects(
+    runWithConcurrency(throwingLenProxy, 2, async () => 1),
+    TypeError
+  );
+
+  const hugeLenProxy = new Proxy([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return 1_000_000;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  await assert.rejects(
+    runWithConcurrency(hugeLenProxy, 2, async () => 1),
+    RangeError
+  );
+
+  const throwingItemArr = ['ok'];
+  Object.defineProperty(throwingItemArr, 1, {
+    enumerable: true,
+    get() {
+      throw new RangeError('boom-elem');
+    },
+  });
+  let startedBeforeGetterError = 0;
+  await assert.rejects(
+    runWithConcurrency(throwingItemArr, 2, async () => {
+      startedBeforeGetterError += 1;
+      return 1;
+    }),
+    TypeError
+  );
+  assert.equal(startedBeforeGetterError, 0);
+
+  let pulledAfterError = 0;
+  let siblingSettled = false;
+  await assert.rejects(
+    runWithConcurrency([0, 1, 2, 3, 4], 2, async item => {
+      pulledAfterError += 1;
+      if (item === 0) throw new Error('worker-boom');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      siblingSettled = true;
+      return item;
+    }),
+    /worker-boom/
+  );
+  assert.equal(siblingSettled, true);
+  assert.equal(pulledAfterError, 2);
 });

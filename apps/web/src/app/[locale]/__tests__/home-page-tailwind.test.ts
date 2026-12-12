@@ -14,6 +14,7 @@ import {
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
@@ -543,6 +544,8 @@ async function main() {
       return {
         setRequestLocale: () => {},
         getLocale: async () => activeLocale,
+        getMessages: async () =>
+          messagesForLocale(activeLocale) as unknown as Record<string, unknown>,
         getTranslations: async (opts?: {
           locale?: string;
           namespace?: string;
@@ -567,24 +570,6 @@ async function main() {
         __esModule: true,
         default: ({ children }: { children: React.ReactNode }) =>
           React.createElement('main', { id: 'main-content' }, children),
-      };
-    }
-    if (req === '@/components/providers/ClientMessages') {
-      return {
-        __esModule: true,
-        default: ({ children }: { children: React.ReactNode }) =>
-          React.createElement(
-            IntlProvider,
-            {
-              locale: activeLocale,
-              messages: messagesForLocale(activeLocale) as unknown as Record<
-                string,
-                unknown
-              >,
-              timeZone: 'Asia/Ho_Chi_Minh',
-            },
-            children
-          ),
       };
     }
     if (req === '@/lib/navigation') {
@@ -735,12 +720,39 @@ async function main() {
     for (const locale of LOCALES) {
       activeLocale = locale;
       const el = await Home({ params: Promise.resolve({ locale }) });
-      const html = renderToStaticMarkup(
-        React.createElement(
-          AppRouterContext.Provider,
-          { value: mockRouter },
-          el
-        )
+      const intlErrors: unknown[] = [];
+      const origConsoleError = console.error;
+      console.error = (...args: unknown[]) => {
+        intlErrors.push(args);
+        origConsoleError(...args);
+      };
+      let html = '';
+      try {
+        html = renderToStaticMarkup(
+          React.createElement(
+            IntlProvider,
+            {
+              locale,
+              messages: pickClientMessages(
+                messagesForLocale(locale) as unknown as Record<string, unknown>,
+                'shared'
+              ),
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            React.createElement(
+              AppRouterContext.Provider,
+              { value: mockRouter },
+              el
+            )
+          )
+        );
+      } finally {
+        console.error = origConsoleError;
+      }
+      assert.equal(
+        intlErrors.length,
+        0,
+        `${locale}: homepage SSR must not emit MISSING_MESSAGE or console.error warnings`
       );
 
       assertValidHeadingHierarchy(extractHeadingLevels(html), `${locale} home`);

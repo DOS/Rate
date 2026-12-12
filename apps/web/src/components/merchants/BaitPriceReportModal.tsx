@@ -7,6 +7,7 @@ import {
   BAIT_REPORT_REASONS,
   type BaitReportReason,
 } from '@/lib/merchant-bait-signals';
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogClose,
@@ -26,6 +27,8 @@ export interface BaitPriceReportDialogProps {
   productTitle?: string | null;
   listedPriceVnd?: number | null;
   onClose: () => void;
+  /** Optional pre-loaded `baitReport` message map so lazy loaders avoid mounting a nested NextIntlClientProvider. */
+  messages?: Readonly<Record<string, string>>;
 }
 
 export interface BaitPriceReportModalProps {
@@ -48,15 +51,17 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function BaitPriceReportDialog({
+function BaitPriceReportDialogCore({
   merchantId,
   merchantName,
   productId = null,
   productTitle = null,
   listedPriceVnd = null,
   onClose,
-}: BaitPriceReportDialogProps) {
-  const t = useTranslations('baitReport');
+  t,
+}: Omit<BaitPriceReportDialogProps, 'messages'> & {
+  readonly t: (key: string) => string;
+}) {
   const dialogId = useId();
   const [reason, setReason] = useState<BaitReportReason>(
     'messaged_out_of_stock'
@@ -388,35 +393,61 @@ export function BaitPriceReportDialog({
 
       <DialogFooter>
         {existing?.status === 'active' && (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={submitting}
             onClick={() => void handleSubmit('retract')}
-            className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
           >
             {t('baitReportRetractButton')}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           disabled={submitting}
           onClick={onClose}
-          className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
         >
           {t('baitReportClose')}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
           disabled={submitting || existing?.status === 'dismissed'}
           data-testid="bait-report-submit-btn"
           onClick={() => void handleSubmit('report')}
-          className="cursor-pointer rounded-[8px] border-0 bg-accent-primary px-[14px] py-[8px] text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
         >
           {submitting ? t('baitReportSubmitting') : t('baitReportSubmit')}
-        </button>
+        </Button>
       </DialogFooter>
     </Dialog>
   );
+}
+
+function BaitPriceReportDialogWithIntl(
+  props: Omit<BaitPriceReportDialogProps, 'messages'>
+) {
+  const t = useTranslations('baitReport');
+  const translate = useCallback((key: string) => t(key), [t]);
+  return <BaitPriceReportDialogCore {...props} t={translate} />;
+}
+
+export function BaitPriceReportDialog({
+  messages,
+  ...rest
+}: BaitPriceReportDialogProps) {
+  const translateFromMap = useCallback(
+    (key: string) =>
+      messages && Object.hasOwn(messages, key) ? (messages[key] ?? key) : key,
+    [messages]
+  );
+  if (messages) {
+    return <BaitPriceReportDialogCore {...rest} t={translateFromMap} />;
+  }
+  return <BaitPriceReportDialogWithIntl {...rest} />;
 }
 
 export function BaitPriceReportModal({

@@ -1,0 +1,395 @@
+import { NextIntlClientProvider } from 'next-intl';
+import { getLocale, getMessages } from 'next-intl/server';
+import {
+  getRatingCriteria,
+  getRatingCriteriaVersions,
+  hasRatingCriteria,
+} from '@repo/shared-data/rules';
+import {
+  pickClientMessages,
+  type ClientMessageScope,
+} from '@/lib/client-messages';
+import {
+  mapLegacyPointCriterionKey,
+  normalizePointCriterionKey,
+  pointCriterionMessageKey,
+} from '@/lib/product-points-display';
+
+type Messages = Record<string, unknown>;
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const ALWAYS_PRODUCT_DETAIL_EXACT: ReadonlySet<string> = new Set([
+  'exportMenu',
+]);
+
+const ALWAYS_PRODUCT_DETAIL_PREFIXES = ['shareAudit', 'specsToolbar'] as const;
+
+const OFFERS_HISTORY_EXACT: ReadonlySet<string> = new Set([
+  'oImp',
+  'oShop',
+  'oUnk',
+  'oVat',
+  'oVna',
+  'oVnaBtn',
+  'valueCalcNotAvailable',
+]);
+
+const OFFERS_HISTORY_PREFIXES = ['offers', 'priceHistory'] as const;
+
+const VALUE_CALC_EXACT: ReadonlySet<string> = new Set([
+  'cheaperByBadge',
+  'oVna',
+  'offersSpreadLowLabel',
+]);
+
+const VALUE_CALC_PREFIXES = ['valueCalc', 'eff'] as const;
+
+const LAZY_SIZES_EXACT: ReadonlySet<string> = new Set([
+  'allTimeLowBadge',
+  'allTimeLowBadgeCurrency',
+  'auditPriceBtn',
+  'noOffersYet',
+  'offersEyebrow',
+  'offersMedianBadge',
+  'offersTitle',
+  'priceNoneInStock',
+  'priceReferenceLabel',
+  'sizePanelLoadFailed',
+  'sizePanelLoading',
+  'sizePanelRetry',
+]);
+
+const REVERSE_RELATIONS_PREFIXES = [
+  'relatedKpi',
+  'relatedTrackRecord',
+  'relatedReverse_',
+] as const;
+
+const WATCHLIST_SHARED_PREFIX = 'quickToggle';
+
+// Legacy v1 criterion keys that may appear on older reviews (including page 2+
+// loaded on demand via JReviewsSection pagination) and map onto category keys.
+const LEGACY_REVIEW_CRITERION_KEYS = [
+  'performance',
+  'display',
+  'screen',
+  'camera',
+  'battery',
+  'value',
+] as const;
+
+export interface ProductDetailMessageOptions {
+  /** Canonical route category slug for narrowing `reviews.pointCrit_*` labels. */
+  readonly categorySlug?: string | null;
+  /** Authoritative DB review category slug when it differs from `categorySlug`. */
+  readonly reviewCategorySlug?: string | null;
+  /** True when `ProductOffersExplorer` or `PriceHistorySection` can render. */
+  readonly hasOffersOrHistory?: boolean;
+  /** True when `ProductValueCalculator` can render. */
+  readonly showValueCalculator?: boolean;
+  /** True when `ItemLazySizePanel` is rendered for multi-size items. */
+  readonly lazySizes?: boolean;
+  /** True when `ReverseRelatedItemsSection` is rendered. */
+  readonly hasReverseRelations?: boolean;
+  /** True when `ChainBranchesSection` is rendered. */
+  readonly showChainBranches?: boolean;
+  /** True when `PriceWatchButton` is rendered on the page. */
+  readonly showPriceWatch?: boolean;
+  /** True when `SocialSignalsCard` (and its link submit form) is rendered. */
+  readonly showSocialSignals?: boolean;
+  /** Extra criterion keys observed on stored points or reviews for this product. */
+  readonly extraPointCriterionKeys?: readonly (string | null | undefined)[];
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Messages {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      typeof proto === 'object' &&
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeOwnEntries(obj: Messages): Array<[string, unknown]> {
+  let keys: string[];
+  try {
+    keys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const entries: Array<[string, unknown]> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(obj, key)) continue;
+      entries.push([key, obj[key]]);
+    } catch {
+      continue;
+    }
+  }
+  return entries;
+}
+
+function startsWithAny(key: string, prefixes: readonly string[]): boolean {
+  for (let i = 0; i < prefixes.length; i += 1) {
+    if (key.startsWith(prefixes[i]!)) return true;
+  }
+  return false;
+}
+
+function shouldKeepProductDetailKey(
+  key: string,
+  flags: {
+    keepOffersOrHistory: boolean;
+    showValueCalculator: boolean;
+    lazySizes: boolean;
+    hasReverseRelations: boolean;
+  }
+): boolean {
+  if (
+    ALWAYS_PRODUCT_DETAIL_EXACT.has(key) ||
+    startsWithAny(key, ALWAYS_PRODUCT_DETAIL_PREFIXES)
+  ) {
+    return true;
+  }
+  if (
+    flags.keepOffersOrHistory &&
+    (OFFERS_HISTORY_EXACT.has(key) ||
+      startsWithAny(key, OFFERS_HISTORY_PREFIXES))
+  ) {
+    return true;
+  }
+  if (
+    flags.showValueCalculator &&
+    (VALUE_CALC_EXACT.has(key) || startsWithAny(key, VALUE_CALC_PREFIXES))
+  ) {
+    return true;
+  }
+  if (flags.lazySizes && LAZY_SIZES_EXACT.has(key)) {
+    return true;
+  }
+  if (
+    flags.hasReverseRelations &&
+    startsWithAny(key, REVERSE_RELATIONS_PREFIXES)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function collectAllowedPointCriterionMsgKeys(
+  categorySlugs: readonly (string | null | undefined)[],
+  extraKeys: unknown
+): ReadonlySet<string> | null {
+  const registeredCats: string[] = [];
+  for (let i = 0; i < categorySlugs.length; i += 1) {
+    const raw = categorySlugs[i];
+    const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (clean && hasRatingCriteria(clean) && !registeredCats.includes(clean)) {
+      registeredCats.push(clean);
+    }
+  }
+  if (registeredCats.length === 0) {
+    return null;
+  }
+
+  const allowed = new Set<string>();
+  const addKeyForCat = (cat: string, rawKey: string | null | undefined) => {
+    const normalized = normalizePointCriterionKey(rawKey, cat);
+    if (normalized) {
+      const msgKey = pointCriterionMessageKey(normalized);
+      if (msgKey) allowed.add(msgKey);
+      const legacyMapped = mapLegacyPointCriterionKey(cat, normalized);
+      if (legacyMapped) {
+        const mappedMsgKey = pointCriterionMessageKey(legacyMapped);
+        if (mappedMsgKey) allowed.add(mappedMsgKey);
+      }
+    }
+    const rawNormalized = normalizePointCriterionKey(rawKey);
+    if (rawNormalized) {
+      const rawMsgKey = pointCriterionMessageKey(rawNormalized);
+      if (rawMsgKey) allowed.add(rawMsgKey);
+      const rawLegacyMapped = mapLegacyPointCriterionKey(cat, rawNormalized);
+      if (rawLegacyMapped) {
+        const mappedMsgKey = pointCriterionMessageKey(rawLegacyMapped);
+        if (mappedMsgKey) allowed.add(mappedMsgKey);
+      }
+    }
+  };
+
+  for (const cat of registeredCats) {
+    for (const criterion of getRatingCriteria(cat)) {
+      addKeyForCat(cat, criterion.key);
+    }
+    for (const version of getRatingCriteriaVersions(cat)) {
+      for (const criterion of getRatingCriteria(cat, version)) {
+        addKeyForCat(cat, criterion.key);
+      }
+    }
+    for (const legacyKey of LEGACY_REVIEW_CRITERION_KEYS) {
+      addKeyForCat(cat, legacyKey);
+    }
+  }
+
+  if (safeIsArray(extraKeys)) {
+    let length = 0;
+    try {
+      length = extraKeys.length;
+    } catch {
+      length = 0;
+    }
+    for (let i = 0; i < length; i += 1) {
+      let item: unknown;
+      try {
+        if (!Object.hasOwn(extraKeys, i)) continue;
+        item = extraKeys[i];
+      } catch {
+        continue;
+      }
+      if (typeof item !== 'string') continue;
+      for (const cat of registeredCats) {
+        addKeyForCat(cat, item);
+      }
+    }
+  }
+
+  return allowed;
+}
+
+/**
+ * Prunes server-only `productDetail` strings, inactive conditional namespaces,
+ * and cross-category `reviews.pointCrit_*` labels from an already-picked client
+ * message bag (DOS/Rate#3740).
+ */
+export function pruneProductDetailClientMessages(
+  picked: Messages,
+  options?: ProductDetailMessageOptions | null
+): Messages {
+  if (!isPlainRecord(picked)) return {};
+  const safeOptions: ProductDetailMessageOptions = isPlainRecord(options)
+    ? (options as ProductDetailMessageOptions)
+    : {};
+
+  // A lazily loaded size panel can dynamically mount ProductOffersExplorer,
+  // PriceHistorySection, and PriceWatchButton when a user switches sizes.
+  const lazySizes = Boolean(safeOptions.lazySizes);
+  const keepOffersOrHistory = Boolean(
+    safeOptions.hasOffersOrHistory || lazySizes
+  );
+  const keepPriceWatch = Boolean(safeOptions.showPriceWatch || lazySizes);
+  const showValueCalculator = Boolean(safeOptions.showValueCalculator);
+  const hasReverseRelations = Boolean(safeOptions.hasReverseRelations);
+  const showChainBranches = Boolean(safeOptions.showChainBranches);
+  const showSocialSignals = Boolean(safeOptions.showSocialSignals);
+
+  const out: Messages = {};
+  for (const [ns, val] of safeOwnEntries(picked)) {
+    if (ns === 'saleState' && !lazySizes) continue;
+    if (ns === 'priceVerdict' && !keepOffersOrHistory) continue;
+    if (ns === 'socialSignals' && !showSocialSignals) continue;
+    if (ns === 'chainBranches' && !showChainBranches) continue;
+    if (ns === 'bankDetail' && !hasReverseRelations) continue;
+
+    if (ns === 'productDetail' && isPlainRecord(val)) {
+      const filtered: Messages = {};
+      for (const [key, msg] of safeOwnEntries(val)) {
+        if (
+          shouldKeepProductDetailKey(key, {
+            keepOffersOrHistory,
+            showValueCalculator,
+            lazySizes,
+            hasReverseRelations,
+          })
+        ) {
+          filtered[key] = msg;
+        }
+      }
+      out.productDetail = filtered;
+      continue;
+    }
+
+    if (ns === 'watchlist' && !keepPriceWatch && isPlainRecord(val)) {
+      const filtered: Messages = {};
+      for (const [key, msg] of safeOwnEntries(val)) {
+        if (key.startsWith(WATCHLIST_SHARED_PREFIX)) {
+          filtered[key] = msg;
+        }
+      }
+      if (Object.keys(filtered).length > 0) {
+        out.watchlist = filtered;
+      }
+      continue;
+    }
+
+    if (ns === 'reviews' && isPlainRecord(val)) {
+      const allowedPointKeys = collectAllowedPointCriterionMsgKeys(
+        [safeOptions.reviewCategorySlug, safeOptions.categorySlug],
+        safeOptions.extraPointCriterionKeys
+      );
+      if (allowedPointKeys) {
+        const filtered: Messages = {};
+        for (const [key, msg] of safeOwnEntries(val)) {
+          if (key.startsWith('pointCrit_') && !allowedPointKeys.has(key)) {
+            continue;
+          }
+          filtered[key] = msg;
+        }
+        out.reviews = filtered;
+        continue;
+      }
+    }
+
+    out[ns] = val;
+  }
+
+  return out;
+}
+
+/**
+ * Product-detail scoped `NextIntlClientProvider` wrapper that trims server-only
+ * `productDetail` strings, inactive feature namespaces, and irrelevant category
+ * criterion labels from the serialized RSC flight payload (DOS/Rate#3740).
+ */
+export default async function ProductDetailClientMessages({
+  scope,
+  options,
+  children,
+}: {
+  scope: Extract<
+    ClientMessageScope,
+    'productDetail' | 'chainDetail' | 'bankDetail'
+  >;
+  options?: ProductDetailMessageOptions;
+  children: React.ReactNode;
+}) {
+  const [locale, messages] = await Promise.all([getLocale(), getMessages()]);
+  const picked = pickClientMessages(messages as Record<string, unknown>, scope);
+  const pruned = pruneProductDetailClientMessages(picked, options);
+  return (
+    <NextIntlClientProvider locale={locale} messages={pruned}>
+      {children}
+    </NextIntlClientProvider>
+  );
+}

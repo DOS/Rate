@@ -88,8 +88,15 @@ export function measureLinearTime(
   const small = makeRun(Math.max(1, Math.floor(n / 4)));
   const large = makeRun(n);
   small(); // warm up: regex compilation and JIT must not land in the small run
-  const smallMs = bestMs(small, attempts);
-  const largeMs = bestMs(large, attempts);
+  large();
+  // Alternate small and large runs (matching importer copy, DOS/Rate#3497) so a
+  // parallel CPU spike slows both sides instead of skewing only one block.
+  let smallMs = Number.POSITIVE_INFINITY;
+  let largeMs = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < attempts; i += 1) {
+    smallMs = Math.min(smallMs, bestMs(small, 1));
+    largeMs = Math.min(largeMs, bestMs(large, 1));
+  }
   const ratio = largeMs / Math.max(smallMs, MIN_DENOMINATOR_MS);
   return {
     smallMs,

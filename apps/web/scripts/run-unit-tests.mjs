@@ -4,9 +4,10 @@
 // `test` script of package.json, so every PR that added a test edited the same
 // line and conflicted with the others.
 //
-//   pnpm --filter @repo/web test              run every test
-//   pnpm --filter @repo/web test -- seo plural   only files whose path contains a word
-//   pnpm --filter @repo/web test -- --list    print the discovered files and stop
+//   pnpm --filter @repo/web test                    run every test (auto concurrency)
+//   pnpm --filter @repo/web test -- --concurrency=1 run sequentially
+//   pnpm --filter @repo/web test -- seo plural      only files whose path contains a word
+//   pnpm --filter @repo/web test -- --list          print the discovered files and stop
 //
 // A file that exits 0 must also have run to its end (DOS/Rate#2909, #2911): a
 // script-style file ends by printing its own completion line, e.g.
@@ -15,8 +16,11 @@
 // file without that evidence. Rule and details: scripts/lib/test-completion.mjs.
 //
 // e2e specs live in `e2e/` (Playwright) and are never picked up here.
-import { spawnSync } from 'node:child_process';
+import { constants as bufferConstants } from 'node:buffer';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -28,6 +32,7 @@ import {
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = join(webRoot, 'src');
+const importerRoot = join(webRoot, '..', 'importer');
 const sharedDataRoot = join(webRoot, '..', '..', 'packages', 'shared-data');
 const TEST_FILE_RE = /\.test\.tsx?$/;
 const out = (text) => process.stdout.write(`${text}\n`);
@@ -46,9 +51,19 @@ const MAX_PATH_LENGTH = 4096;
 const MAX_WALK_DEPTH = 32;
 const MAX_ERROR_TEXT_LENGTH = 512;
 const MAX_CONCURRENCY = 32;
+const DEFAULT_MAX_AUTO_CONCURRENCY = 6;
 const MAX_TIMEOUT_MS = 3_600_000;
-const DEFAULT_MAX_BUFFER = 512 * 1024 * 1024;
-const MAX_ALLOWED_BUFFER = 1024 * 1024 * 1024;
+const KILL_GRACE_MS = 5_000;
+const EXIT_DRAIN_GRACE_MS = 250;
+const SHUTDOWN_POLL_MS = 50;
+const OVERFLOW_EXCERPT_BYTES = 64 * 1024;
+const MAX_ITEMS = 100_000;
+const MAX_ALLOWED_BUFFER = bufferConstants.MAX_STRING_LENGTH;
+const DEFAULT_MAX_BUFFER = Math.min(256 * 1024 * 1024, MAX_ALLOWED_BUFFER);
+const IS_POSIX = process.platform !== 'win32';
+const activeChildren = new Set();
+let signalHandlersInstalled = false;
+let shuttingDown = false;
 
 function hasLoneSurrogate(value) {
   for (let i = 0; i < value.length; i += 1) {
@@ -263,7 +278,7 @@ export function parseRunnerArgs(argv) {
   }
 
   let list = false;
-  let concurrency = 1;
+  let concurrency = null;
   let timeoutMs = null;
   let optionsEnded = false;
   const filters = [];
@@ -365,6 +380,108 @@ export function parseRunnerArgs(argv) {
   }
 
   return { ok: true, list, filters, concurrency, timeoutMs };
+}
+
+/**
+ * Resolve effective worker concurrency: honors an explicit `--concurrency`
+ * override, otherwise scales with host CPUs capped to avoid oversubscribing
+ * local machines or destabilizing timing-sensitive unit tests.
+ */
+export function resolveConcurrency(
+  explicit,
+  cpuCount = availableParallelism()
+) {
+  if (explicit !== null && explicit !== undefined) {
+    const bound = parseNumericBound(explicit, {
+      name: 'concurrency',
+      min: 1,
+      max: MAX_CONCURRENCY,
+      fallback: 1,
+    });
+    if (!bound.ok) {
+      throw new RangeError(bound.error);
+    }
+    return bound.value;
+  }
+  const safeCpus = isSafeIntInRange(cpuCount, 1, Number.MAX_SAFE_INTEGER)
+    ? cpuCount
+    : 1;
+  return Math.min(safeCpus, DEFAULT_MAX_AUTO_CONCURRENCY);
+}
+
+/**
+ * Run an async worker across all items with bounded concurrency, preserving
+ * input index order in the returned array. Validates and snapshots `items`
+ * upfront; if a worker rejects unexpectedly, stops pulling new items, waits
+ * for in-flight workers to settle, and rethrows the first error.
+ */
+export async function runWithConcurrency(items, concurrency, worker) {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(items);
+  } catch {
+    throw new TypeError('items must be an array');
+  }
+  if (!isArr || hasForbiddenOwnKey(items)) {
+    throw new TypeError('items must be a clean array');
+  }
+  if (typeof worker !== 'function') {
+    throw new TypeError('worker must be a function');
+  }
+  try {
+    Reflect.ownKeys(worker);
+  } catch {
+    throw new TypeError('worker must be a valid function');
+  }
+  let len;
+  try {
+    len = items.length;
+  } catch {
+    throw new TypeError('items length getter threw');
+  }
+  if (!isSafeIntInRange(len, 0, MAX_ITEMS)) {
+    throw new RangeError(
+      `items length must be a safe integer between 0 and ${MAX_ITEMS}`
+    );
+  }
+  const effective = resolveConcurrency(concurrency);
+  const snapshot = new Array(len);
+  for (let i = 0; i < len; i += 1) {
+    try {
+      snapshot[i] = items[i];
+    } catch {
+      throw new TypeError(`item getter at index ${i} threw`);
+    }
+  }
+  if (len === 0) return [];
+
+  const limit = Math.min(effective, len);
+  const results = new Array(len);
+  let nextIndex = 0;
+  let aborted = false;
+  let hasError = false;
+  let firstError;
+
+  const runWorker = async () => {
+    while (!aborted && nextIndex < len) {
+      const current = nextIndex;
+      nextIndex += 1;
+      try {
+        results[current] = await worker(snapshot[current], current);
+      } catch (err) {
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        aborted = true;
+        return;
+      }
+    }
+  };
+
+  await Promise.allSettled(Array.from({ length: limit }, () => runWorker()));
+  if (hasError) throw firstError;
+  return results;
 }
 
 /** Filter discovered test paths safely against validated substring filters. */
@@ -588,13 +705,295 @@ function runPnpm(args, rawOptions = {}) {
   return spawnSync('sh', ['-c', `pnpm ${quoted}`], options);
 }
 
-function main(argv) {
+/** Resolve the tsx CLI entrypoint installed under apps/importer once per run. */
+function resolveTsxCli() {
+  const importerRequire = createRequire(join(importerRoot, 'package.json'));
+  return importerRequire.resolve('tsx/cli');
+}
+
+function isProcessGroupAlive(pid) {
+  if (!IS_POSIX || !isSafeIntInRange(pid, 1, Number.MAX_SAFE_INTEGER)) {
+    return false;
+  }
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function signalChildTree(child, signal) {
+  if (IS_POSIX && isSafeIntInRange(child.pid, 1, Number.MAX_SAFE_INTEGER)) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // Fall back to direct child signal if the process group already exited.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Ignore if child already exited.
+  }
+}
+
+function hasLiveChildGroups(tracked) {
+  for (const child of tracked) {
+    if (IS_POSIX) {
+      if (isProcessGroupAlive(child.pid)) return true;
+    } else if (child.exitCode === null && child.signalCode === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function installSignalHandlers() {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  for (const [signal, exitCode] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ]) {
+    process.on(signal, () => {
+      const tracked = [...activeChildren];
+      if (shuttingDown) {
+        for (const child of tracked) signalChildTree(child, 'SIGKILL');
+        process.exit(exitCode);
+      }
+      shuttingDown = true;
+      for (const child of tracked) signalChildTree(child, signal);
+      const deadline = Date.now() + KILL_GRACE_MS;
+      const poll = () => {
+        if (!hasLiveChildGroups(tracked)) {
+          process.exit(exitCode);
+        }
+        if (Date.now() >= deadline) {
+          for (const child of tracked) signalChildTree(child, 'SIGKILL');
+          process.exit(exitCode);
+        }
+        setTimeout(poll, SHUTDOWN_POLL_MS);
+      };
+      poll();
+    });
+  }
+}
+
+function decodeChunksSafe(chunks) {
+  if (chunks.length === 0) return '';
+  try {
+    return Buffer.concat(chunks).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function decodeTailExcerpt(chunks, maxBytes = OVERFLOW_EXCERPT_BYTES) {
+  if (chunks.length === 0) return '';
+  const kept = [];
+  let remaining = maxBytes;
+  for (let i = chunks.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const chunk = chunks[i];
+    if (chunk.length <= remaining) {
+      kept.push(chunk);
+      remaining -= chunk.length;
+    } else {
+      kept.push(chunk.subarray(chunk.length - remaining));
+      remaining = 0;
+    }
+  }
+  kept.reverse();
+  return decodeChunksSafe(kept);
+}
+
+/**
+ * Spawn a single test file asynchronously with piped stdio, maxBuffer guard,
+ * and optional timeout. Keeps stdout/stderr piped so Object.prototype
+ * pollution tests never hit Node's file-backed fs.writeSync path (DOS/Rate#2863).
+ */
+function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
+  const opts =
+    isPlainObjectSafe(rawOptions) && !hasForbiddenOwnKey(rawOptions)
+      ? rawOptions
+      : {};
+  const timeoutProp = readOwnPropSafe(opts, 'timeoutMs');
+  const bufferProp = readOwnPropSafe(opts, 'maxBuffer');
+  const timeoutBound = parseNumericBound(
+    timeoutProp.ok ? timeoutProp.value : undefined,
+    {
+      name: 'timeout',
+      min: 1,
+      max: MAX_TIMEOUT_MS,
+      fallback: null,
+    }
+  );
+  const bufferBound = parseNumericBound(
+    bufferProp.ok ? bufferProp.value : undefined,
+    {
+      name: 'maxBuffer',
+      min: 1,
+      max: MAX_ALLOWED_BUFFER,
+      fallback: DEFAULT_MAX_BUFFER,
+    }
+  );
+  const timeoutMs = timeoutBound.ok ? timeoutBound.value : null;
+  const maxBuffer = bufferBound.ok ? bufferBound.value : DEFAULT_MAX_BUFFER;
+
+  return new Promise((resolvePromise) => {
+    const startedAt = performance.now();
+    // tsx lives in @repo/crawlers; its cwd is apps/importer, hence ../web.
+    // detached on POSIX puts tsx and its grandchild node process in their own
+    // process group so timeout/maxBuffer/SIGINT kills the entire tree cleanly.
+    const child = spawn(
+      process.execPath,
+      [
+        tsxCli,
+        '--tsconfig',
+        '../web/tsconfig.test.json',
+        '--import',
+        '../web/scripts/register-css-module-stub.mjs',
+        `../web/${file}`,
+      ],
+      {
+        cwd: importerRoot,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: IS_POSIX,
+      }
+    );
+    activeChildren.add(child);
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdoutOverflowed = false;
+    let stderrOverflowed = false;
+    let settled = false;
+    let timedOut = false;
+    let bufferExceeded = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let exitDrainTimer = null;
+
+    const destroyStreams = () => {
+      try {
+        child.stdout?.destroy();
+      } catch {
+        // Ignore stream cleanup errors.
+      }
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // Ignore stream cleanup errors.
+      }
+    };
+
+    const terminateChild = () => {
+      signalChildTree(child, 'SIGTERM');
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          signalChildTree(child, 'SIGKILL');
+          destroyStreams();
+          activeChildren.delete(child);
+        }, KILL_GRACE_MS);
+        // Keep killTimer ref'd while a timed-out/overflowed POSIX process group
+        // may still have stubborn descendants; cleared early once group is gone.
+      }
+    };
+
+    const finish = (status, signal, error) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      const groupStillAlive =
+        IS_POSIX &&
+        (timedOut || bufferExceeded) &&
+        isProcessGroupAlive(child.pid);
+      if (!groupStillAlive) {
+        activeChildren.delete(child);
+        if (killTimer) clearTimeout(killTimer);
+      }
+      const durationMs = Math.round(performance.now() - startedAt);
+      resolvePromise({
+        status,
+        signal,
+        error,
+        timedOut,
+        bufferExceeded,
+        durationMs,
+        stdout: stdoutOverflowed
+          ? decodeTailExcerpt(stdoutChunks)
+          : decodeChunksSafe(stdoutChunks),
+        stderr: stderrOverflowed
+          ? decodeTailExcerpt(stderrChunks)
+          : decodeChunksSafe(stderrChunks),
+      });
+    };
+
+    if (timeoutMs !== null) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateChild();
+      }, timeoutMs);
+      timeoutTimer.unref();
+    }
+
+    child.stdout.on('data', (chunk) => {
+      if (stdoutOverflowed || bufferExceeded) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        stdoutOverflowed = true;
+        bufferExceeded = true;
+        terminateChild();
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on('data', (chunk) => {
+      if (stderrOverflowed || bufferExceeded) return;
+      stderrBytes += chunk.length;
+      if (stderrBytes > maxBuffer) {
+        stderrOverflowed = true;
+        bufferExceeded = true;
+        terminateChild();
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+
+    child.on('error', (error) => {
+      finish(null, null, error);
+    });
+
+    child.on('exit', (code, signal) => {
+      if ((timedOut || bufferExceeded) && !exitDrainTimer) {
+        // Keep exitDrainTimer ref'd so the event loop cannot exit before
+        // finish() reports the timeout/maxBuffer failure.
+        exitDrainTimer = setTimeout(() => {
+          destroyStreams();
+          finish(code, signal, null);
+        }, EXIT_DRAIN_GRACE_MS);
+      }
+    });
+
+    child.on('close', (code, signal) => {
+      finish(code, signal, null);
+    });
+  });
+}
+
+async function main(argv) {
   const parsed = parseRunnerArgs(argv);
   if (!parsed.ok) {
     console.error(`Invalid arguments: ${sanitizeOutputText(parsed.error)}`);
     return 1;
   }
   const { list, filters, timeoutMs } = parsed;
+  const concurrency = resolveConcurrency(parsed.concurrency);
   const all = discoverUnitTests();
   if (all.length === 0) {
     console.error('No unit tests found under src/**/__tests__.');
@@ -625,45 +1024,91 @@ function main(argv) {
     }
   }
 
-  const failed = [];
-  for (const [index, file] of files.entries()) {
-    out(`\n[${index + 1}/${files.length}] ${file}`);
-    // tsx lives in @repo/crawlers; its cwd is apps/importer, hence ../web.
-    const result = runPnpm(
-      [
-        '--filter',
-        '@repo/crawlers',
-        'exec',
-        'tsx',
-        '--tsconfig',
-        '../web/tsconfig.test.json',
-        '--import',
-        '../web/scripts/register-css-module-stub.mjs',
-        `../web/${file}`,
-      ],
-      { piped: true, timeoutMs: timeoutMs ?? undefined }
+  let tsxCli;
+  try {
+    tsxCli = resolveTsxCli();
+  } catch (err) {
+    console.error(
+      `Could not resolve tsx/cli from apps/importer: ${sanitizeOutputText(err)}`
     );
-    if (result.stdout?.length) process.stdout.write(result.stdout);
-    if (result.stderr?.length) process.stderr.write(result.stderr);
-    if (result.error)
-      console.error(
-        `could not start pnpm: ${sanitizeOutputText(result.error)}`
-      );
-    if (result.status !== 0) {
-      failed.push(file);
-      continue;
-    }
-    const source = readFileSync(join(webRoot, file), 'utf8');
-    const reason = incompleteReason({
-      source,
-      streams: [result.stdout ?? '', result.stderr ?? ''],
-      nodeTest: importsNodeTest(source),
-    });
-    if (reason) {
-      console.error(`${file} ${reason}`);
-      failed.push(file);
-    }
+    return 1;
   }
+
+  installSignalHandlers();
+
+  const effectiveWorkers = Math.min(concurrency, files.length);
+  out(
+    `Running ${files.length} unit test(s) with concurrency=${effectiveWorkers}...`
+  );
+
+  let completed = 0;
+  const outcomes = await runWithConcurrency(
+    files,
+    effectiveWorkers,
+    async (file) => {
+      if (shuttingDown) {
+        return { file, passed: false };
+      }
+      const result = await runTsxFileAsync(tsxCli, file, {
+        timeoutMs: timeoutMs ?? undefined,
+      });
+      completed += 1;
+      out(`\n[${completed}/${files.length}] ${file} (${result.durationMs}ms)`);
+      if (result.stdout.length) process.stdout.write(result.stdout);
+      if (result.stderr.length) process.stderr.write(result.stderr);
+      if (result.error) {
+        console.error(
+          `could not start tsx: ${sanitizeOutputText(result.error)}`
+        );
+      }
+      if (result.timedOut) {
+        console.error(`${file} timed out after ${timeoutMs}ms`);
+      }
+      if (result.bufferExceeded) {
+        console.error(`${file} exceeded maxBuffer`);
+      }
+      if (
+        !result.error &&
+        !result.timedOut &&
+        !result.bufferExceeded &&
+        result.status === null &&
+        result.signal
+      ) {
+        console.error(`${file} terminated by signal ${result.signal}`);
+      }
+      if (
+        result.error ||
+        result.timedOut ||
+        result.bufferExceeded ||
+        result.status !== 0
+      ) {
+        return { file, passed: false };
+      }
+      let source;
+      try {
+        source = readFileSync(join(webRoot, file), 'utf8');
+      } catch (err) {
+        console.error(
+          `${file} could not be read for completion check: ${sanitizeOutputText(err)}`
+        );
+        return { file, passed: false };
+      }
+      const reason = incompleteReason({
+        source,
+        streams: [result.stdout, result.stderr],
+        nodeTest: importsNodeTest(source),
+      });
+      if (reason) {
+        console.error(`${file} ${reason}`);
+        return { file, passed: false };
+      }
+      return { file, passed: true };
+    }
+  );
+
+  const failed = outcomes
+    .filter((entry) => !entry.passed)
+    .map((entry) => entry.file);
 
   if (failed.length > 0) {
     console.error(`\n${failed.length} of ${files.length} unit tests failed:`);
@@ -675,5 +1120,13 @@ function main(argv) {
 }
 
 if (isMainModule()) {
-  process.exit(main(process.argv.slice(2)));
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err) => {
+      console.error(sanitizeOutputText(err));
+      process.exitCode = 1;
+    }
+  );
 }
