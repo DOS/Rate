@@ -88,6 +88,7 @@ import { isReviewFormV2Enabled } from '@/lib/review-form-v2';
 import {
   mapLegacyPointCriterionKey,
   pointCriterionMessageKey,
+  resolvePointCriterionLabel,
   selectProductPoints,
   type StoredProductPointRow,
 } from '@/lib/product-points-display';
@@ -3351,7 +3352,14 @@ export default function JReviewsSection({
                 const msgKey = pointCriterionMessageKey(extraKey);
                 reviewCriterionBadges.push({
                   key: extraKey,
-                  label: msgKey ? t(msgKey) : extraKey,
+                  label:
+                    msgKey && t.has(msgKey)
+                      ? t(msgKey)
+                      : resolvePointCriterionLabel(
+                          extraKey,
+                          effectiveCategorySlug,
+                          locale
+                        ) || extraKey,
                   score: val,
                 });
               }

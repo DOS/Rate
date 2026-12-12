@@ -556,7 +556,10 @@ async function main() {
           ),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
+    if (
+      req === '@/components/providers/ClientMessages' ||
+      req === '@/components/product/ProductDetailClientMessages'
+    ) {
       return {
         __esModule: true,
         default: ({ children }: { children: React.ReactNode }) =>
@@ -609,6 +612,15 @@ async function main() {
         __esModule: true,
         default: () =>
           React.createElement('div', { 'data-testid': 'value-calculator' }),
+      };
+    }
+    if (req === '@/components/product/LazyProductExportActions') {
+      return {
+        __esModule: true,
+        LazyProductSpecsExportToolbar: () =>
+          React.createElement('div', { 'data-testid': 'specs-export' }),
+        LazyProductShareAuditButton: () =>
+          React.createElement('button', { type: 'button' }, 'Share'),
       };
     }
     if (req === '@/components/leaderboard/ProductSpecsExportToolbar') {
