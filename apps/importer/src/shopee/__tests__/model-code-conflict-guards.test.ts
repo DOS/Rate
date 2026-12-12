@@ -509,3 +509,44 @@ test('hardened helpers maintain exact conflict and non-conflict parity', () => {
     null
   );
 });
+
+test('DOS/Rate#3493: numeric-body SKU path survives prototype pollution and adversarial multi-hyphen chains', async () => {
+  await withPollutedPrototypes(
+    {
+      rap: true,
+      rap3001: true,
+      '2': 'ml',
+    },
+    {
+      2: 'ml',
+    },
+    () => {
+      assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001'), ['rap3001']);
+      assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001-W'), ['rap3001']);
+      assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001-WH'), ['rap3001']);
+      assert.deepEqual(
+        detectFuzzyIdentityConflict(
+          { title: 'Máy lọc không khí 2 mặt ROLER RAP-3001' },
+          { name: 'Roler RAP-3002D', key: 'roler:rap-3002d:unknown' }
+        ),
+        {
+          kind: 'model_code',
+          candidateValue: 'rap3001',
+          matchValue: 'rap3002d',
+        }
+      );
+    }
+  );
+
+  assertLinearTime(
+    'multi-hyphen numeric SKU chain at input cut',
+    count => {
+      const chain = 'rap-3001-'.repeat(Math.max(1, Math.floor(count / 9)));
+      return () => {
+        extractModelCodeTokens(chain);
+      };
+    },
+    2_000,
+    REDOS_LINEAR_OPTIONS
+  );
+});

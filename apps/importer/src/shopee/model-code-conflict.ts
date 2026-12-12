@@ -127,9 +127,351 @@ const REGION_SLASH_CODES = new Set([
 ]);
 
 const HYPHEN_MARKETING_RE =
-  /^(?:wi-?fi-?\d+[a-z]?|[24568]k-?(?:uhd|qhd|fhd|tv)?|hdr-?\d+[a-z]?|\d+-in-\d+|usb-?c|type-?c)$/;
+  /^(?:wi-?fi-?\d+[a-z]?|[24568]k-?(?:uhd|qhd|fhd|tv)?|hdr-?\d+[a-z]?|(?:full-?)?hd-?(?:480|720|1080|1440|2160)(?:-?[pi])?|\d+-in-\d+|usb-?c|type-?c)$/;
 
 const SKU_PREFIX_RE = /^(?:[a-z]{1,3}|[24]t)$/;
+const NUMERIC_SKU_PREFIX_RE = /^[a-z]{2,3}$/;
+const NUMERIC_SKU_DIGITS_RE = /^\d{3,6}$/;
+const NUMERIC_SKU_YEAR_RE = /^(?:19\d{2}|20[0-3]\d)$/;
+const NUMERIC_SKU_VARIANT_RE = /^(?:[a-z]{1,3}|[a-z]{2,3}\d)$/;
+const HD_RESOLUTION_DIGITS_RE = /^(?:480|720|1080|1440|2160)$/;
+const ASCII_MODEL_CODE_CHARS_RE = /^[a-z0-9.]+$/;
+
+/**
+ * 2-3 letter prefixes that commonly appear before `-<digits>` in specs, units, tiers,
+ * packaging, or hyphenated model keys (`ram-512`, `ssd-256`, `hdr-400`, `pro-100`,
+ * `spf-100`, `so-300`, `oyo-619`) and must never collapse as numeric-body SKU model codes.
+ */
+const NON_NUMERIC_SKU_PREFIXES = new Set([
+  // Hardware specs, storage, memory, display, connectivity, imaging
+  'ram',
+  'rom',
+  'ssd',
+  'hdd',
+  'ddr',
+  'usb',
+  'cpu',
+  'gpu',
+  'bus',
+  'dpi',
+  'fps',
+  'ips',
+  'led',
+  'lcd',
+  'tft',
+  'rgb',
+  'hdr',
+  'uhd',
+  'fhd',
+  'qhd',
+  'cat',
+  'gen',
+  'ver',
+  'rev',
+  'bit',
+  'iso',
+  'din',
+  'awg',
+  'gan',
+  'nfc',
+  'sim',
+  'lte',
+  'amp',
+  'aux',
+  'cam',
+  'mic',
+  'win',
+  'ios',
+  'app',
+  'web',
+  'doc',
+  'net',
+  'ip',
+  'bt',
+  'dp',
+  'pd',
+  'qc',
+  'ups',
+  'psu',
+  // Measurement units, energy, currency & standards
+  'ghz',
+  'mhz',
+  'khz',
+  'hz',
+  'mah',
+  'wh',
+  'kwh',
+  'kw',
+  'wat',
+  'btu',
+  'rpm',
+  'db',
+  'nit',
+  'pa',
+  'kpa',
+  'bar',
+  'psi',
+  'spf',
+  'uv',
+  'ph',
+  'ppm',
+  'gsm',
+  'ml',
+  'mg',
+  'gr',
+  'oz',
+  'lb',
+  'mm',
+  'ft',
+  'in',
+  'hp',
+  'cc',
+  'va',
+  'ah',
+  'ma',
+  'kv',
+  'nm',
+  'px',
+  'ppi',
+  'lm',
+  'ms',
+  'mp',
+  'gb',
+  'tb',
+  'kb',
+  'vnd',
+  'usd',
+  'eur',
+  // Common product tiers, packaging, and generic English words
+  'pro',
+  'max',
+  'min',
+  'air',
+  'neo',
+  'one',
+  'duo',
+  'tri',
+  'eco',
+  'bio',
+  'raw',
+  'new',
+  'old',
+  'all',
+  'top',
+  'big',
+  'hot',
+  'fit',
+  'set',
+  'box',
+  'bag',
+  'kit',
+  'lot',
+  'mix',
+  'cap',
+  'cup',
+  'can',
+  'jar',
+  'gel',
+  'oil',
+  'tea',
+  'pet',
+  'kid',
+  'men',
+  'man',
+  'boy',
+  'day',
+  'sun',
+  'ice',
+  'dry',
+  'wet',
+  'low',
+  'mid',
+  'red',
+  'sky',
+  'jet',
+  'key',
+  'pin',
+  'pen',
+  'pad',
+  'tab',
+  'tv',
+  'pc',
+  'mac',
+  'car',
+  'van',
+  'bed',
+  'fan',
+  'pan',
+  'pot',
+  'mug',
+  'mat',
+  'rug',
+  'toy',
+  'art',
+  'fun',
+  'run',
+  'gym',
+  'use',
+  'for',
+  'the',
+  'and',
+  'off',
+  'out',
+  'non',
+  'pre',
+  'sub',
+  'via',
+  'per',
+  'num',
+  'no',
+  'vol',
+  'qty',
+  'pcs',
+  'pkg',
+  'ref',
+  'sku',
+  'cod',
+  'age',
+  'exp',
+  'mfg',
+  'std',
+  'ext',
+  'int',
+  'avg',
+  'tot',
+  // Vietnamese packaging/product words (diacritic-stripped as in model keys) & places
+  'so',
+  'bo',
+  'hop',
+  'goi',
+  'tui',
+  'lon',
+  'lo',
+  'hu',
+  'ong',
+  'vi',
+  'cai',
+  'doi',
+  'may',
+  'loc',
+  'khi',
+  'sua',
+  'bot',
+  'dau',
+  'tam',
+  'kem',
+  'son',
+  'noi',
+  'bep',
+  'den',
+  'loa',
+  'sac',
+  'tai',
+  'ban',
+  'cho',
+  'cua',
+  'voi',
+  'nam',
+  'moi',
+  'tra',
+  'gao',
+  'hat',
+  'keo',
+  'bia',
+  'mau',
+  'gia',
+  'hcm',
+  'hn',
+  'dn',
+  'vn',
+  'oyo',
+]);
+
+/**
+ * Multi-letter measurement/packaging/currency suffixes that turn `<prefix>-<digits>-<suffix>`
+ * into a measurement tuple (`abc-500-ml`, `abc-256-gb`, `abc-5000-mah`, `ups-1000-va`) rather
+ * than a variant-suffixed SKU (`rap-3001-w`, `rap-3001-wh`, `rap-3001-bk`, `rap-3001-vn`).
+ */
+const NUMERIC_SKU_UNIT_SUFFIXES = new Set([
+  'gb',
+  'tb',
+  'mb',
+  'kb',
+  'ram',
+  'rom',
+  'hz',
+  'khz',
+  'mhz',
+  'ghz',
+  'kw',
+  'kwh',
+  'mah',
+  'ah',
+  'kv',
+  'ma',
+  'va',
+  'wat',
+  'mm',
+  'cm',
+  'km',
+  'ml',
+  'lit',
+  'kg',
+  'gr',
+  'mg',
+  'mcg',
+  'btu',
+  'hp',
+  'rpm',
+  'db',
+  'nit',
+  'lm',
+  'lux',
+  'ms',
+  'fps',
+  'mp',
+  'px',
+  'ppi',
+  'dpi',
+  'nm',
+  'in',
+  'ft',
+  'lb',
+  'oz',
+  'cc',
+  'bar',
+  'psi',
+  'pa',
+  'kpa',
+  'm2',
+  'm3',
+  'ppm',
+  'gsm',
+  'cal',
+  'iu',
+  'vnd',
+  'usd',
+  'eur',
+  'pcs',
+  'set',
+  'bit',
+  'can',
+  'box',
+  'bag',
+  'jar',
+  'cup',
+  'hop',
+  'goi',
+  'tui',
+  'lon',
+  'lo',
+  'hu',
+  'ong',
+  'vi',
+  'cai',
+  'doi',
+  'bo',
+]);
 
 const NON_MODEL_CODE_PATTERNS: ReadonlyArray<RegExp> = [
   /^\d+(?:gb|tb|mb|kb|ram|rom)$/,
@@ -153,21 +495,13 @@ function isAsciiDigit(ch: string): boolean {
   return code >= 48 && code <= 57;
 }
 
-function isAsciiAlnum(ch: string): boolean {
-  return isAsciiLetter(ch) || isAsciiDigit(ch);
-}
-
-/** Linear-time trim of leading/trailing non-ASCII-alphanumeric punctuation. */
-function trimToAsciiAlnum(raw: string): string {
-  let start = 0;
-  let end = raw.length;
-  while (start < end && !isAsciiAlnum(raw[start]!)) {
-    start += 1;
-  }
-  while (end > start && !isAsciiAlnum(raw[end - 1]!)) {
-    end -= 1;
-  }
-  return raw.slice(start, end);
+/**
+ * Linear-time trim of leading/trailing punctuation/symbols while keeping Unicode letters and
+ * digits intact so Vietnamese words with leading diacritics ("Ống-100", "Đen-300") are not
+ * truncated into bogus ASCII prefixes.
+ */
+function trimEdgePunctuation(raw: string): string {
+  return raw.replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{N}]+$/u, '');
 }
 
 function hasLetterAndDigit(token: string): boolean {
@@ -183,7 +517,7 @@ function hasLetterAndDigit(token: string): boolean {
 }
 
 function isPlausibleModelCodeToken(token: string): boolean {
-  if (!token || !hasLetterAndDigit(token)) return false;
+  if (!token || !ASCII_MODEL_CODE_CHARS_RE.test(token) || !hasLetterAndDigit(token)) return false;
   for (const excluded of NON_MODEL_CODE_PATTERNS) {
     if (excluded.test(token)) return false;
   }
@@ -226,6 +560,26 @@ function processCleanSegment(segment: string, out: string[], seen: Set<string>):
     return;
   }
 
+  // Collapse 2-part and variant-suffixed 3-part numeric-body SKUs such as "rap-3001",
+  // "rap-3001-w", "rap-3001-wh", "rap-3001-vn", "dx-1335", "tn-1010", "hd-3000" (DOS/Rate#3493).
+  // Require a 2-3 letter non-generic prefix and 3-6 non-year digits so specs, units,
+  // versions, resolutions, and calendar years ("pro-14", "gen-2", "spf-50", "ram-512",
+  // "tv-2025", "hd-1080-tv", "abc-500-ml") are never misclassified as model codes.
+  if (
+    NUMERIC_SKU_PREFIX_RE.test(parts[0]!) &&
+    !NON_NUMERIC_SKU_PREFIXES.has(parts[0]!) &&
+    NUMERIC_SKU_DIGITS_RE.test(parts[1]!) &&
+    !NUMERIC_SKU_YEAR_RE.test(parts[1]!) &&
+    !(parts[0] === 'hd' && HD_RESOLUTION_DIGITS_RE.test(parts[1]!)) &&
+    (parts.length === 2 ||
+      (parts.length === 3 &&
+        NUMERIC_SKU_VARIANT_RE.test(parts[2]!) &&
+        !NUMERIC_SKU_UNIT_SUFFIXES.has(parts[2]!)))
+  ) {
+    pushTokenIfModelCode(`${parts[0]}${parts[1]}`, out, seen);
+    return;
+  }
+
   for (const part of parts) {
     pushTokenIfModelCode(part, out, seen);
   }
@@ -253,13 +607,13 @@ export function extractModelCodeTokens(text: string): string[] {
 
   for (const raw of rawTokens) {
     if (typeof raw !== 'string') continue;
-    const clean = trimToAsciiAlnum(raw);
+    const clean = trimEdgePunctuation(raw);
     if (!clean) continue;
     if (clean.includes('/')) {
       if (REGION_SLASH_CODES.has(clean)) continue;
       for (const slashPart of denseArrayElements(clean.split('/'), MAX_SAFE_ARRAY_ITEMS)) {
         if (typeof slashPart !== 'string') continue;
-        const sub = trimToAsciiAlnum(slashPart);
+        const sub = trimEdgePunctuation(slashPart);
         processCleanSegment(sub, out, seen);
       }
       continue;

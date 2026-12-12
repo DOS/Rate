@@ -14,4 +14,5 @@ export * from './shopee/jobs/backfill-specs.js';
 export * from './shopee/paging.js';
 export * from './shopee/item-model-flag.js';
 export * from './shopee/model-code-conflict.js';
+export * from './shopee/brand-mismatch.js';
 export * from './shopee/publish-predicate.js';
