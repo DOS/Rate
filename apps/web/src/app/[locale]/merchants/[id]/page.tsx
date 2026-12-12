@@ -613,12 +613,25 @@ function renderServerAnalyzerReason(
   }
   const clean = sanitizeServerAnalyzerText(copy.text);
   if (locale === 'vi' || !copy.lang) return clean;
+  let originalNotice = '';
+  try {
+    originalNotice = sanitizeServerAnalyzerText(
+      tAnalyzer('originalVietnamese')
+    );
+  } catch {
+    originalNotice = '';
+  }
   return (
     <>
-      <span lang="vi">{clean}</span>{' '}
-      <span className="text-fg-secondary text-[13px]">
-        ({tAnalyzer('originalVietnamese')})
-      </span>
+      <span lang="vi">{clean}</span>
+      {originalNotice ? (
+        <>
+          {' '}
+          <span className="text-fg-secondary text-[13px]">
+            ({originalNotice})
+          </span>
+        </>
+      ) : null}
     </>
   );
 }

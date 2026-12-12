@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NextIntlClientProvider } from 'next-intl';
 import {
   BaitPriceReportDialog,
@@ -45,35 +45,48 @@ export default function BaitPriceReportDialogLoader({
   ...dialogProps
 }: BaitPriceReportDialogLoaderProps) {
   const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
-  const [messages, setMessages] = useState<BaitReportMessages | null>(
-    () => localeCache.get(safeLocale) ?? null
-  );
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const [loaded, setLoaded] = useState<{
+    locale: string;
+    messages: BaitReportMessages;
+  } | null>(() => {
+    const cached = localeCache.get(safeLocale);
+    return cached ? { locale: safeLocale, messages: cached } : null;
+  });
 
   useEffect(() => {
     let cancelled = false;
-    if (localeCache.has(safeLocale)) {
-      setMessages(localeCache.get(safeLocale) ?? null);
+    const cached = localeCache.get(safeLocale);
+    if (cached) {
+      setLoaded({ locale: safeLocale, messages: cached });
       return;
     }
     void loadBaitReportMessages(safeLocale)
-      .then((loaded) => {
-        if (!cancelled) setMessages(loaded);
+      .then((messages) => {
+        if (!cancelled) setLoaded({ locale: safeLocale, messages });
       })
       .catch(() => {
-        if (!cancelled) onClose();
+        if (!cancelled) onCloseRef.current();
       });
     return () => {
       cancelled = true;
     };
-  }, [safeLocale, onClose]);
+  }, [safeLocale]);
 
-  if (!messages) return null;
+  const providerMessages = useMemo(
+    () =>
+      loaded && loaded.locale === safeLocale
+        ? { baitReport: loaded.messages }
+        : null,
+    [loaded, safeLocale]
+  );
+
+  if (!providerMessages) return null;
 
   return (
-    <NextIntlClientProvider
-      locale={safeLocale}
-      messages={{ baitReport: messages }}
-    >
+    <NextIntlClientProvider locale={safeLocale} messages={providerMessages}>
       <BaitPriceReportDialog {...dialogProps} onClose={onClose} />
     </NextIntlClientProvider>
   );

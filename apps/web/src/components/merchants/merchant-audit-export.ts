@@ -41,7 +41,15 @@ function sliceUtf16Safe(value: string, maxLength: number): string {
 }
 
 export function readSafeOwnProp(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object') return undefined;
+  if (
+    obj === null ||
+    typeof obj !== 'object' ||
+    key === '__proto__' ||
+    key === 'constructor' ||
+    key === 'prototype'
+  ) {
+    return undefined;
+  }
   try {
     if (Array.isArray(obj)) return undefined;
     const proto = Object.getPrototypeOf(obj);
@@ -385,10 +393,14 @@ export function resolvePreRenderedMerchantAuditMarkdown(
   template: string,
   runtimeUrl: string
 ): string {
+  if (typeof template !== 'string' || !template) return '';
   const safeUrl = sanitizeMerchantAuditProfileUrl(runtimeUrl);
-  return template.replace(
-    MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
-    () => safeUrl
+  const idx = template.lastIndexOf(MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER);
+  if (idx === -1) return template;
+  return (
+    template.slice(0, idx) +
+    safeUrl +
+    template.slice(idx + MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER.length)
   );
 }
 

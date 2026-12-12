@@ -503,24 +503,6 @@ async function main() {
           React.createElement('main', { id: 'main-content' }, children),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
-      return {
-        __esModule: true,
-        default: ({ children }: { children: React.ReactNode }) =>
-          React.createElement(
-            IntlProvider,
-            {
-              locale: activeLocale,
-              messages: messagesForLocale(activeLocale) as unknown as Record<
-                string,
-                unknown
-              >,
-              timeZone: 'Asia/Ho_Chi_Minh',
-            },
-            children
-          ),
-      };
-    }
     if (req === '@/server/rate') {
       return {
         getCachedMerchantProfileById: async () => activeMerchant,
@@ -700,6 +682,61 @@ async function main() {
             `${locale}: no-data rendered class "${cls}" must not contain legacy Bootstrap pattern: ${patternLabel}`
           );
         }
+      }
+
+      // Server-rendered analyzer reasons (DOS/Rate#3741): templated copy translates
+      // across vi/en/cs, while untranslated Vietnamese free text strips control
+      // chars and carries lang="vi" + originalVietnamese notice in en/cs.
+      const analyzerMerchant = makeRichMerchant();
+      analyzerMerchant.recent_reviews = [
+        {
+          ...analyzerMerchant.recent_reviews[0]!,
+          id: 'rev-template',
+          reason: 'Đánh giá chi tiết, hợp lệ từ người dùng thực tế.',
+        },
+        {
+          ...analyzerMerchant.recent_reviews[1]!,
+          id: 'rev-freetext-vi',
+          reason: 'Khách khen đóng gói\u0007 kỹ và giao hàng nhanh.',
+        },
+      ];
+      const analyzerHtml = await renderPage(
+        locale,
+        analyzerMerchant,
+        makeDealRadar()
+      );
+      assert.ok(
+        analyzerHtml.includes(messages.analyzerCopy.reasonAuthentic),
+        `${locale}: templated analyzer reason must render localized copy`
+      );
+      assert.ok(
+        !analyzerHtml.includes('\u0007'),
+        `${locale}: analyzer reason must strip control characters`
+      );
+      if (locale === 'vi') {
+        assert.ok(
+          analyzerHtml.includes('Khách khen đóng gói kỹ và giao hàng nhanh.'),
+          'vi: free-text Vietnamese analyzer reason renders directly'
+        );
+        assert.ok(
+          !analyzerHtml.includes(
+            '<span lang="vi">Khách khen đóng gói kỹ và giao hàng nhanh.</span>'
+          ),
+          'vi: does not wrap Vietnamese reason in redundant lang="vi"'
+        );
+      } else {
+        assert.ok(
+          analyzerHtml.includes(
+            '<span lang="vi">Khách khen đóng gói kỹ và giao hàng nhanh.</span>'
+          ),
+          `${locale}: free-text Vietnamese analyzer reason must carry lang="vi"`
+        );
+        assert.ok(
+          analyzerHtml.includes(
+            `(${messages.analyzerCopy.originalVietnamese})`
+          ),
+          `${locale}: free-text Vietnamese analyzer reason must include originalVietnamese notice`
+        );
       }
 
       if (locale === 'vi') {

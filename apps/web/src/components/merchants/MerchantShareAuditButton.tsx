@@ -87,13 +87,10 @@ function MerchantShareAuditButtonCore({
     try {
       if (!navigator.clipboard?.writeText) return;
       const runtimeUrl = `${window.location.origin}${window.location.pathname}`;
+      const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
       const md =
-        typeof auditProps.preRenderedMarkdown === 'string' &&
-        auditProps.preRenderedMarkdown.length > 0
-          ? resolvePreRenderedMerchantAuditMarkdown(
-              auditProps.preRenderedMarkdown,
-              runtimeUrl
-            )
+        typeof preRendered === 'string' && preRendered.trim().length > 0
+          ? resolvePreRenderedMerchantAuditMarkdown(preRendered, runtimeUrl)
           : translateMarkdown
             ? buildMerchantAuditMarkdown(
                 auditProps,
@@ -264,15 +261,17 @@ function MerchantShareAuditButtonWithIntl(
 export default function MerchantShareAuditButton(
   props: MerchantShareAuditButtonProps
 ) {
+  const { labels, preRenderedMarkdown } = props;
   if (
-    Array.isArray(props.labels) &&
-    props.labels.length === 6 &&
-    typeof props.preRenderedMarkdown === 'string' &&
-    props.preRenderedMarkdown.length > 0
+    Array.isArray(labels) &&
+    labels.length === 6 &&
+    labels.every(
+      (item) => typeof item === 'string' && item.trim().length > 0
+    ) &&
+    typeof preRenderedMarkdown === 'string' &&
+    preRenderedMarkdown.trim().length > 0
   ) {
-    return (
-      <MerchantShareAuditButtonCore auditProps={props} labels={props.labels} />
-    );
+    return <MerchantShareAuditButtonCore auditProps={props} labels={labels} />;
   }
   return <MerchantShareAuditButtonWithIntl {...props} />;
 }

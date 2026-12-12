@@ -1,20 +1,20 @@
 'use client';
 
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useRef,
   useState,
+  type ComponentType,
 } from 'react';
+import type { BaitPriceReportDialogLoaderProps } from './BaitPriceReportDialogLoader';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const LazyBaitPriceReportDialog = lazy(
-  () => import('./BaitPriceReportDialogLoader')
-);
+type DialogLoaderComponent = ComponentType<BaitPriceReportDialogLoaderProps>;
+
+let cachedDialogLoader: DialogLoaderComponent | null = null;
 
 export interface MerchantBaitReportButtonProps {
   readonly merchantId: string;
@@ -26,8 +26,8 @@ export interface MerchantBaitReportButtonProps {
 /**
  * Lightweight client trigger for `/merchants/[id]` `#mer-reviews`. Renders only
  * the button on initial paint (zero dialog JS and zero `baitReport` i18n payload
- * in SSR HTML) and lazy-loads the modal on click or `?report_bait=1` deep-link
- * (DOS/Rate#3741).
+ * in SSR HTML) and dynamically loads the modal chunk on click or `?report_bait=1`
+ * deep-link with graceful retryable error handling (DOS/Rate#3741).
  */
 export default function MerchantBaitReportButton({
   merchantId,
@@ -40,6 +40,8 @@ export default function MerchantBaitReportButton({
     productId: string | null;
     listedPriceVnd: number | null;
   }>({ open: false, productId: null, listedPriceVnd: null });
+  const [DialogLoader, setDialogLoader] =
+    useState<DialogLoaderComponent | null>(() => cachedDialogLoader);
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -63,11 +65,31 @@ export default function MerchantBaitReportButton({
   }, []);
 
   const handleClose = useCallback(() => {
-    setDialogState((prev) => ({ ...prev, open: false }));
+    setDialogState({ open: false, productId: null, listedPriceVnd: null });
     queueMicrotask(() => {
       triggerButtonRef.current?.focus();
     });
   }, []);
+
+  useEffect(() => {
+    if (!dialogState.open || DialogLoader) return;
+    let cancelled = false;
+    void import('./BaitPriceReportDialogLoader')
+      .then((mod) => {
+        cachedDialogLoader = mod.default;
+        if (!cancelled) {
+          setDialogLoader(() => mod.default);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          handleClose();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dialogState.open, DialogLoader, handleClose]);
 
   return (
     <>
@@ -75,10 +97,11 @@ export default function MerchantBaitReportButton({
         ref={triggerButtonRef}
         type="button"
         onClick={() =>
-          setDialogState((prev) => ({
-            ...prev,
+          setDialogState({
             open: true,
-          }))
+            productId: null,
+            listedPriceVnd: null,
+          })
         }
         data-testid="merchant-report-bait-btn"
         className="inline-flex cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg px-[10px] py-[6px] text-[12px] font-semibold text-status-warn-fg transition-colors hover:border-status-warn-fg"
@@ -86,17 +109,15 @@ export default function MerchantBaitReportButton({
         {buttonLabel}
       </button>
 
-      {dialogState.open && (
-        <Suspense fallback={null}>
-          <LazyBaitPriceReportDialog
-            locale={locale}
-            merchantId={merchantId}
-            merchantName={merchantName}
-            productId={dialogState.productId}
-            listedPriceVnd={dialogState.listedPriceVnd}
-            onClose={handleClose}
-          />
-        </Suspense>
+      {dialogState.open && DialogLoader && (
+        <DialogLoader
+          locale={locale}
+          merchantId={merchantId}
+          merchantName={merchantName}
+          productId={dialogState.productId}
+          listedPriceVnd={dialogState.listedPriceVnd}
+          onClose={handleClose}
+        />
       )}
     </>
   );

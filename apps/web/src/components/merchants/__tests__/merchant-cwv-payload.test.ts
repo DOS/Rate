@@ -8,6 +8,7 @@ import { baitReport as baitReportVi } from '../bait-report-locale-vi';
 import { baitReport as baitReportEn } from '../bait-report-locale-en';
 import { baitReport as baitReportCs } from '../bait-report-locale-cs';
 import MerchantBaitReportButton from '../MerchantBaitReportButton';
+import { readSafeOwnProp } from '../merchant-audit-export';
 import MerchantShareAuditButton, {
   buildMerchantAuditMarkdown,
   MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
@@ -119,6 +120,56 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     );
   });
 
+  it('guards resolvePreRenderedMerchantAuditMarkdown against sentinel collision and non-string input', () => {
+    assert.equal(
+      resolvePreRenderedMerchantAuditMarkdown(
+        null as unknown as string,
+        'https://rate.vn/merchants/alpha-1'
+      ),
+      ''
+    );
+
+    const spoofedTemplate = buildMerchantAuditMarkdown(
+      {
+        merchantName: `Shop ${MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER} Mall`,
+        platform: 'shopee',
+        platformShopId: 'alpha-1',
+        isOfficial: true,
+        trustScore: 80,
+        trustLevelLabel: 'High trust',
+        dosafeRiskScore: 0,
+        reviewSeedingRiskScore: 0,
+        authenticReviews: 10,
+        totalReviews: 10,
+        flaggedReviews: 0,
+        productCount: 5,
+      },
+      (key, values) =>
+        `${key}:${values ? Object.values(values).join('|') : ''}`,
+      MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER
+    );
+
+    const resolved = resolvePreRenderedMerchantAuditMarkdown(
+      spoofedTemplate,
+      'https://rate.vn/merchants/real-id'
+    );
+    const lines = resolved.split('\n');
+    assert.ok(
+      lines[0]?.includes(MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER),
+      'merchant heading must not be rewritten by URL placeholder substitution'
+    );
+    assert.equal(
+      lines[lines.length - 1],
+      'mdUrlLine:https://rate.vn/merchants/real-id',
+      'trailing mdUrlLine must receive the runtime profile URL'
+    );
+
+    assert.equal(readSafeOwnProp({ ok: 1 }, 'ok'), 1);
+    assert.equal(readSafeOwnProp({ constructor: 1 }, 'constructor'), undefined);
+    assert.equal(readSafeOwnProp({ prototype: 1 }, 'prototype'), undefined);
+    assert.equal(readSafeOwnProp({}, '__proto__'), undefined);
+  });
+
   it('renders MerchantBaitReportButton without NextIntlClientProvider and omits dialog markup initially', () => {
     const html = renderToStaticMarkup(
       React.createElement(MerchantBaitReportButton, {
@@ -147,8 +198,9 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       !pageSrc.includes('ClientMessages'),
       'merchants/[id]/page.tsx must not mount a duplicate ClientMessages provider'
     );
-    assert.ok(
-      !pageSrc.includes("from '@/components/elementary/AnalyzerText'"),
+    assert.doesNotMatch(
+      pageSrc,
+      /(?:\bAnalyzerText\b|\/AnalyzerText\b)/,
       'merchants/[id]/page.tsx must render review analyzer reasons on the server'
     );
     assert.ok(
@@ -163,10 +215,9 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       pageSrc.includes('labels={shareAuditLabels}'),
       'merchants/[id]/page.tsx must pass shareAuditLabels to MerchantShareAuditButton'
     );
-    assert.ok(
-      !pageSrc.includes(
-        'fallback={\n                                          <div className={styles.imgFb}>\n                                            <BsBoxSeam'
-      ),
+    assert.doesNotMatch(
+      pageSrc,
+      /className=\{styles\.imgFb\}[^>]*>[\s\S]{0,160}<BsBoxSeam/,
       'listing image fallback must use CSS-only placeholder instead of repeated inline SVG'
     );
   });

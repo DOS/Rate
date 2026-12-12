@@ -164,21 +164,6 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
           React.createElement('main', { id: 'main-content' }, children),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
-      return {
-        __esModule: true,
-        default: ({ children }: { children: React.ReactNode }) =>
-          React.createElement(
-            IntlProvider,
-            {
-              locale: 'vi',
-              messages: viMessages as unknown as Record<string, unknown>,
-              timeZone: 'Asia/Ho_Chi_Minh',
-            },
-            children
-          ),
-      };
-    }
     if (req === '@/server/rate') {
       return {
         getCachedMerchantProfileById: async () => activeMerchant,
