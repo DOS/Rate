@@ -159,6 +159,15 @@ async function assertFiveStarOnlyRatings(page: Page, label: string) {
   }
 }
 
+function extractMultipartField(
+  rawBody: string,
+  fieldName: string
+): string | null {
+  const pattern = new RegExp(`name="${fieldName}"\\r?\\n\\r?\\n([^\\r\\n]+)`);
+  const match = pattern.exec(rawBody);
+  return match?.[1]?.trim() ?? null;
+}
+
 async function assertOpaqueAccessibleDialog(
   dialog: Locator,
   expectedTheme: 'light' | 'dark'
@@ -180,116 +189,81 @@ async function assertOpaqueAccessibleDialog(
   expect(labelInfo.labelledBy).toBeTruthy();
   expect(labelInfo.titleText.length).toBeGreaterThan(0);
 
+  const readMetrics = () =>
+    dialog.evaluate((el) => {
+      function sampleRgba(cssColor: string) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return { r: 0, g: 0, b: 0, a: 0 };
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = cssColor;
+        ctx.fillRect(0, 0, 1, 1);
+        const data = ctx.getImageData(0, 0, 1, 1).data;
+        return {
+          r: data[0] ?? 0,
+          g: data[1] ?? 0,
+          b: data[2] ?? 0,
+          a: data[3] ?? 0,
+        };
+      }
+
+      function relativeLuminance(rgb: { r: number; g: number; b: number }) {
+        const toLinear = (c: number) => {
+          const s = c / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        };
+        return (
+          0.2126 * toLinear(rgb.r) +
+          0.7152 * toLinear(rgb.g) +
+          0.0722 * toLinear(rgb.b)
+        );
+      }
+
+      const style = getComputedStyle(el);
+      const backdropStyle = getComputedStyle(el, '::backdrop');
+      const bg = sampleRgba(style.backgroundColor);
+      const fg = sampleRgba(style.color);
+      const backdrop = sampleRgba(backdropStyle.backgroundColor);
+      const lBg = relativeLuminance(bg);
+      const lFg = relativeLuminance(fg);
+      const contrastRatio =
+        (Math.max(lBg, lFg) + 0.05) / (Math.min(lBg, lFg) + 0.05);
+
+      return {
+        opacity: Number.parseFloat(style.opacity),
+        bgAlpha: bg.a,
+        backdropAlpha: backdrop.a,
+        bgLuminance: lBg,
+        contrastRatio,
+      };
+    });
+
+  let settledMetrics: Awaited<ReturnType<typeof readMetrics>> | null = null;
   await expect
     .poll(async () => {
-      return dialog.evaluate((el) => {
-        function sampleRgba(cssColor: string) {
-          const canvas = document.createElement('canvas');
-          canvas.width = 1;
-          canvas.height = 1;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return { r: 0, g: 0, b: 0, a: 0 };
-          ctx.clearRect(0, 0, 1, 1);
-          ctx.fillStyle = cssColor;
-          ctx.fillRect(0, 0, 1, 1);
-          const data = ctx.getImageData(0, 0, 1, 1).data;
-          return {
-            r: data[0] ?? 0,
-            g: data[1] ?? 0,
-            b: data[2] ?? 0,
-            a: data[3] ?? 0,
-          };
-        }
-
-        function relativeLuminance(rgb: { r: number; g: number; b: number }) {
-          const toLinear = (c: number) => {
-            const s = c / 255;
-            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-          };
-          return (
-            0.2126 * toLinear(rgb.r) +
-            0.7152 * toLinear(rgb.g) +
-            0.0722 * toLinear(rgb.b)
-          );
-        }
-
-        const style = getComputedStyle(el);
-        const backdropStyle = getComputedStyle(el, '::backdrop');
-        const bg = sampleRgba(style.backgroundColor);
-        const fg = sampleRgba(style.color);
-        const backdrop = sampleRgba(backdropStyle.backgroundColor);
-        const lBg = relativeLuminance(bg);
-        const lFg = relativeLuminance(fg);
-        const contrastRatio =
-          (Math.max(lBg, lFg) + 0.05) / (Math.min(lBg, lFg) + 0.05);
-
-        return {
-          opacity: Number.parseFloat(style.opacity),
-          bgAlpha: bg.a,
-          backdropAlpha: backdrop.a,
-          bgLuminance: lBg,
-          contrastRatio,
-        };
-      });
-    })
-    .toEqual(
-      expect.objectContaining({
-        opacity: 1,
-        bgAlpha: 255,
-      })
-    );
-
-  const metrics = await dialog.evaluate((el) => {
-    function sampleRgba(cssColor: string) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 1;
-      canvas.height = 1;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return { r: 0, g: 0, b: 0, a: 0 };
-      ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = cssColor;
-      ctx.fillRect(0, 0, 1, 1);
-      const data = ctx.getImageData(0, 0, 1, 1).data;
+      const current = await readMetrics();
+      settledMetrics = current;
       return {
-        r: data[0] ?? 0,
-        g: data[1] ?? 0,
-        b: data[2] ?? 0,
-        a: data[3] ?? 0,
+        opacity: current.opacity,
+        bgAlpha: current.bgAlpha,
+        backdropReady: current.backdropAlpha > 100,
       };
-    }
+    })
+    .toEqual({
+      opacity: 1,
+      bgAlpha: 255,
+      backdropReady: true,
+    });
 
-    function relativeLuminance(rgb: { r: number; g: number; b: number }) {
-      const toLinear = (c: number) => {
-        const s = c / 255;
-        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-      };
-      return (
-        0.2126 * toLinear(rgb.r) +
-        0.7152 * toLinear(rgb.g) +
-        0.0722 * toLinear(rgb.b)
-      );
-    }
-
-    const style = getComputedStyle(el);
-    const backdropStyle = getComputedStyle(el, '::backdrop');
-    const bg = sampleRgba(style.backgroundColor);
-    const fg = sampleRgba(style.color);
-    const backdrop = sampleRgba(backdropStyle.backgroundColor);
-    const lBg = relativeLuminance(bg);
-    const lFg = relativeLuminance(fg);
-    return {
-      backdropAlpha: backdrop.a,
-      bgLuminance: lBg,
-      contrastRatio: (Math.max(lBg, lFg) + 0.05) / (Math.min(lBg, lFg) + 0.05),
-    };
-  });
-
-  expect(metrics.backdropAlpha).toBeGreaterThan(100);
-  expect(metrics.contrastRatio).toBeGreaterThanOrEqual(4.5);
+  expect(settledMetrics).not.toBeNull();
+  expect(settledMetrics!.backdropAlpha).toBeGreaterThan(100);
+  expect(settledMetrics!.contrastRatio).toBeGreaterThanOrEqual(4.5);
   if (expectedTheme === 'dark') {
-    expect(metrics.bgLuminance).toBeLessThan(0.2);
+    expect(settledMetrics!.bgLuminance).toBeLessThan(0.2);
   } else {
-    expect(metrics.bgLuminance).toBeGreaterThan(0.7);
+    expect(settledMetrics!.bgLuminance).toBeGreaterThan(0.7);
   }
 }
 
@@ -392,8 +366,17 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     // Render the seeded place page in both locales and verify empty gallery + claim trigger.
     for (const locale of ['en', 'vi'] as const) {
       await setLocaleCookie(page, baseURL, locale);
+      const photosRefreshPromise = page.waitForResponse(
+        (response) =>
+          response
+            .url()
+            .endsWith(`/api/v1/rate/places/${SEEDED_PLACE_ID}/photos`) &&
+          response.request().method() === 'GET' &&
+          response.status() === 200
+      );
       const res = await page.goto(SEEDED_PLACE_PATH);
       expect(res?.status(), `${SEEDED_PLACE_PATH} (${locale})`).toBe(200);
+      await photosRefreshPromise;
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
 
       const section = page.getByTestId('place-photos-section');
@@ -615,6 +598,7 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     await expect(section).toContainText('Photo by Thu Ha');
 
     const firstImg = section.locator('figure img').first();
+    await firstImg.scrollIntoViewIfNeeded();
     await expect(firstImg).toBeVisible();
     await expect
       .poll(() =>
@@ -625,37 +609,52 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
       .toBe(true);
 
     // 1. Client-side file validation: unsupported MIME type, 0-byte, >5 MB, >6 files.
-    const fileInput = section.locator('input[type="file"]');
-    const rightsCheckbox = section.locator('input[type="checkbox"]');
+    const uploadForm = section.locator('form').first();
+    const uploadStatus = uploadForm.getByRole('status');
+    const fileInput = section.getByLabel('Choose photos (JPEG, PNG, WebP)');
+    const rightsCheckbox = section.getByLabel(
+      'I confirm that I hold the rights to these photos and grant Rate permission to display them publicly.'
+    );
     const uploadSubmit = section.getByRole('button', { name: 'Upload photos' });
     await expect(uploadSubmit).toBeDisabled();
+
+    const resetWithValidFile = async () => {
+      await fileInput.setInputFiles({
+        name: 'valid-reset.png',
+        mimeType: 'image/png',
+        buffer: ONE_BY_ONE_PNG,
+      });
+      await expect(uploadStatus).toHaveCount(0);
+    };
 
     await fileInput.setInputFiles({
       name: 'brochure.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 fake'),
     });
-    await expect(section.locator('[role="status"]')).toContainText(
+    await expect(uploadStatus).toContainText(
       'Only JPEG, PNG, or WebP images up to 5 MB each are accepted.'
     );
     await expect(uploadSubmit).toBeDisabled();
 
+    await resetWithValidFile();
     await fileInput.setInputFiles({
       name: 'empty.png',
       mimeType: 'image/png',
       buffer: Buffer.alloc(0),
     });
-    await expect(section.locator('[role="status"]')).toContainText(
+    await expect(uploadStatus).toContainText(
       'Only JPEG, PNG, or WebP images up to 5 MB each are accepted.'
     );
     await expect(uploadSubmit).toBeDisabled();
 
+    await resetWithValidFile();
     await fileInput.setInputFiles({
       name: 'oversized.png',
       mimeType: 'image/png',
       buffer: Buffer.alloc(MAX_UPLOAD_BYTES + 1, 1),
     });
-    await expect(section.locator('[role="status"]')).toContainText(
+    await expect(uploadStatus).toContainText(
       'Only JPEG, PNG, or WebP images up to 5 MB each are accepted.'
     );
     await expect(uploadSubmit).toBeDisabled();
@@ -667,7 +666,7 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
         buffer: ONE_BY_ONE_PNG,
       }))
     );
-    await expect(section.locator('[role="status"]')).toContainText(
+    await expect(uploadStatus).toContainText(
       'You can upload at most 6 photos at a time.'
     );
     await expect(section).toContainText('6 files selected');
@@ -689,23 +688,27 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
 
     // First submit returns 401 -> renders sign-in prompt cleanly.
     await uploadSubmit.click();
-    await expect(section.locator('[role="status"]')).toContainText(
+    await expect(uploadStatus).toContainText(
       'Please sign in to upload or report place photos.'
     );
-    await expect(
-      section.locator('[role="status"] a[href*="/login"]')
-    ).toBeVisible();
+    const uploadSignInLink = uploadStatus.getByRole('link', {
+      name: 'Sign in',
+    });
+    await expect(uploadSignInLink).toBeVisible();
+    await expect(uploadSignInLink).toHaveAttribute('href', '/login');
 
     // Second submit succeeds (201) -> resets form and renders pending own upload.
     await uploadSubmit.click();
-    await expect(section.locator('[role="status"]')).toContainText(
+    await expect(uploadStatus).toContainText(
       'Uploaded 1 photo. Reviewer uploads will appear publicly after moderation.'
     );
     await expect(rightsCheckbox).not.toBeChecked();
     await expect(uploadSubmit).toBeDisabled();
-    expect(uploadedMultipartBodies.at(-1)).toContain('name="rights_granted"');
-    expect(uploadedMultipartBodies.at(-1)).toContain('name="source"');
-    expect(uploadedMultipartBodies.at(-1)).toContain('review');
+    const lastReviewUpload = uploadedMultipartBodies.at(-1) ?? '';
+    expect(extractMultipartField(lastReviewUpload, 'rights_granted')).toBe(
+      'true'
+    );
+    expect(extractMultipartField(lastReviewUpload, 'source')).toBe('review');
 
     await expect(section).toContainText('Your pending or rejected uploads');
     await expect(section).toContainText('Pending review');
@@ -748,7 +751,9 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     await firstReportButton.click();
     await assertOpaqueAccessibleDialog(reportDialog, 'light');
     await reportDialog.getByLabel('Copyright infringement').check();
-    const noteField = reportDialog.locator('textarea');
+    const noteField = reportDialog.getByLabel(
+      'Additional note (optional, max 280 characters)'
+    );
     await noteField.fill('x'.repeat(320));
     expect((await noteField.inputValue()).length).toBe(280);
     await noteField.fill(
@@ -756,12 +761,12 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     );
 
     await reportDialog.getByRole('button', { name: 'Submit report' }).click();
-    await expect(reportDialog.locator('[role="status"]')).toContainText(
+    await expect(reportDialog.getByRole('status')).toContainText(
       'You have already reported this photo.'
     );
 
     await reportDialog.getByRole('button', { name: 'Submit report' }).click();
-    await expect(reportDialog.locator('[role="status"]')).toContainText(
+    await expect(reportDialog.getByRole('status')).toContainText(
       'Report submitted. Thank you for helping keep Rate accurate.'
     );
     expect(submittedReports.at(-1)).toEqual({
@@ -939,6 +944,20 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
           const rawBody =
             route.request().postDataBuffer()?.toString('utf8') ?? '';
           ownerUploadBodies.push(rawBody);
+          const sourceField = extractMultipartField(rawBody, 'source');
+          const rightsField = extractMultipartField(rawBody, 'rights_granted');
+          if (sourceField !== 'owner' || rightsField !== 'true') {
+            await route.fulfill({
+              status: 400,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                ok: false,
+                code: 'INVALID_UPLOAD_FIELDS',
+                error: `Expected source=owner and rights_granted=true, got source=${String(sourceField)} rights_granted=${String(rightsField)}`,
+              }),
+            });
+            return;
+          }
           const ownerPhoto: PlacePhotoItem = {
             id: PHOTO_OWNER_NEW_ID,
             place_id: SEEDED_PLACE_ID,
@@ -1032,8 +1051,10 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
       `Use an email address on ${SEEDED_PLACE_HOST}.`
     );
 
-    const emailInput = claimDialog.locator('input[type="email"]');
-    const noteInput = claimDialog.locator('textarea');
+    const emailInput = claimDialog.getByLabel('Business email');
+    const noteInput = claimDialog.getByLabel(
+      'Evidence note (optional, max 500 characters)'
+    );
     const submitButton = page.getByTestId('place-claim-submit');
 
     // Empty or whitespace-only email keeps submit disabled.
@@ -1055,7 +1076,7 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     // Mismatched domain under domain_email triggers mocked 400 validation error.
     await emailInput.fill('owner@gmail.com');
     await submitButton.click();
-    await expect(claimDialog.locator('[role="status"]')).toContainText(
+    await expect(claimDialog.getByRole('status')).toContainText(
       `Business email domain must match ${SEEDED_PLACE_HOST}.`
     );
     expect(claimSubmissions.at(-1)).toEqual({
@@ -1083,7 +1104,7 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     const dnsRecordBox = page.getByTestId('place-claim-dns-record');
     await expect(dnsRecordBox).toBeVisible();
     await expect(dnsRecordBox).toContainText(MOCK_DNS_TXT_RECORD);
-    await expect(claimDialog.locator('[role="status"]')).toContainText(
+    await expect(claimDialog.getByRole('status')).toContainText(
       'Ownership claim submitted. Your request is now pending review.'
     );
     expect(claimSubmissions.at(-1)).toEqual({
@@ -1120,18 +1141,26 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     );
     await expect(ownerSourceRadio).toBeChecked();
 
-    await section.locator('input[type="file"]').setInputFiles({
-      name: 'owner-cover.png',
+    await section.getByLabel('Choose photos (JPEG, PNG, WebP)').setInputFiles({
+      name: 'official-cover.png',
       mimeType: 'image/png',
       buffer: ONE_BY_ONE_PNG,
     });
-    await section.locator('input[type="checkbox"]').check();
+    await section
+      .getByLabel(
+        'I confirm that I hold the rights to these photos and grant Rate permission to display them publicly.'
+      )
+      .check();
     await section.getByRole('button', { name: 'Upload photos' }).click();
 
     await expect(
-      section.locator('form').first().locator('[role="status"]')
+      section.locator('form').first().getByRole('status')
     ).toContainText('Uploaded 1 owner photo and published immediately.');
-    expect(ownerUploadBodies.at(-1)).toContain('owner');
+    const lastOwnerUpload = ownerUploadBodies.at(-1) ?? '';
+    expect(extractMultipartField(lastOwnerUpload, 'rights_granted')).toBe(
+      'true'
+    );
+    expect(extractMultipartField(lastOwnerUpload, 'source')).toBe('owner');
     await expect(section).toHaveAttribute('data-own-photo-count', '3');
     await expect(section).toContainText('Photo by Verified Owner');
 
@@ -1266,10 +1295,13 @@ test.describe('Place Photo Gallery & Owner Claim Onboarding', () => {
     expireClaimAuth = true;
     await page.emulateMedia({ colorScheme: 'dark' });
     expect((await page.goto(SEEDED_PLACE_PATH))?.status()).toBe(200);
-    await expect(page.getByTestId('place-claim-auth-expired')).toBeVisible();
-    await expect(
-      page.getByTestId('place-claim-auth-expired').locator('a[href*="/login"]')
-    ).toBeVisible();
+    const expiredBanner = page.getByTestId('place-claim-auth-expired');
+    await expect(expiredBanner).toBeVisible();
+    const expiredSignInLink = expiredBanner.getByRole('link', {
+      name: 'Sign in',
+    });
+    await expect(expiredSignInLink).toBeVisible();
+    await expect(expiredSignInLink).toHaveAttribute('href', '/login');
     await expect(page.getByTestId('place-claim-trigger')).toHaveCount(0);
 
     errors.assertNoUnexpectedErrors();
