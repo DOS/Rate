@@ -4722,12 +4722,17 @@ async function runTests() {
       'utf8'
     );
     assert.ok(!workerSource.includes("'X-Rate-Extension-Version': '2.0.0'"));
-    assert.equal(
-      (
-        workerSource.match(/'X-Rate-Extension-Version': EXTENSION_VERSION/g) ??
-        []
-      ).length,
-      1
+    const allVersionHeaders =
+      workerSource.match(/'X-Rate-Extension-Version'\s*:/g) ?? [];
+    const unifiedVersionHeaders =
+      workerSource.match(/'X-Rate-Extension-Version': EXTENSION_VERSION/g) ??
+      [];
+    assert.equal(unifiedVersionHeaders.length, 3);
+    assert.equal(allVersionHeaders.length, unifiedVersionHeaders.length);
+    assert.ok(
+      !/getManifest\(\)\?\.version\s*\|\|\s*['"]\d+\.\d+\.\d+['"]/.test(
+        workerSource
+      )
     );
     // The observation client's requests carry it too (DOS/Rate#1606): each
     // of its fetches takes this.headers(...), which sets the version.
