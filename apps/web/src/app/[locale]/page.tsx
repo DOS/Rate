@@ -11,7 +11,11 @@ import {
   formatPlaceLocationBadge,
   resolveCardPricePair,
 } from '@/lib/place-details';
-import { getTranslations, setRequestLocale } from 'next-intl/server';
+import {
+  getMessages,
+  getTranslations,
+  setRequestLocale,
+} from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import ThumbImage from '@/components/elementary/ThumbImage';
@@ -50,50 +54,14 @@ import {
 } from '@/lib/item-directory';
 import { formatStorageLabel } from '@/lib/category-filters';
 import type { MasterProduct } from '@repo/shared-data';
+import { BsShieldCheck } from 'react-icons/bs';
 import {
-  BsArrowLeftRight,
-  BsArrowRight,
-  BsBank,
-  BsBatteryHalf,
-  BsBoxSeam,
-  BsBuilding,
-  BsBuildings,
-  BsCamera,
-  BsCapsule,
-  BsCheckCircleFill,
-  BsClipboardCheck,
-  BsCpu,
-  BsCreditCard2Front,
-  BsCupHot,
-  BsDisplay,
-  BsDroplet,
-  BsForkKnife,
-  BsGraphUpArrow,
-  BsHammer,
-  BsHeadphones,
-  BsHeartPulse,
-  BsHouseHeart,
-  BsHospital,
-  BsMortarboard,
-  BsPersonArmsUp,
-  BsLaptop,
-  BsPhone,
-  BsServer,
-  BsShieldCheck,
-  BsShieldExclamation,
-  BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsStarFill,
-  BsStars,
-  BsTabletLandscape,
-  BsTrophy,
-  BsTv,
-  BsWifi,
-  BsWind,
-  BsGraphDownArrow,
-  BsExclamationTriangle,
-} from 'react-icons/bs';
+  HomeCategoryIcon,
+  HomeIcon,
+  HomeReviewStars,
+} from '@/components/home/HomeIcon';
+import HomeHeroMessages from '@/components/home/HomeHeroMessages';
+import { compactHomeHeroProducts } from '@/components/home/compact-hero-products';
 import HeroSearchInspector from '@/components/home/HeroSearchInspector';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import ProductCard, {
@@ -110,10 +78,7 @@ import {
   HERO_MERCHANT_PRELOAD,
   toHeroMerchantSuggestions,
 } from '@/lib/hero-merchants';
-import {
-  MAX_HERO_PRODUCTS,
-  toHeroProductSuggestions,
-} from '@/lib/hero-products';
+import { toHeroProductSuggestions } from '@/lib/hero-products';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
@@ -122,7 +87,6 @@ import {
 import ContentText from '@/components/elementary/ContentText';
 import { localizeSpecValue } from '@/lib/spec-localizer';
 import { contentLang } from '@/lib/content-lang';
-import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
 import { pageOpenGraph, siteJsonLd } from '@/lib/seo';
 import {
@@ -220,83 +184,6 @@ const HOME_MERCHANT_PREVIEW_COUNT = 6;
 
 const isKnownCategory = (slug: string): slug is KnownCategorySlug =>
   Object.hasOwn(CATEGORY_DESC_KEYS, slug);
-
-function getCategoryIcon(slug: string) {
-  switch (slug) {
-    case 'smartphones':
-      return <BsPhone />;
-    case 'laptops':
-      return <BsLaptop />;
-    case 'tablets':
-      return <BsTabletLandscape />;
-    case 'smartwatches':
-      return <BsSmartwatch />;
-    case 'earbuds':
-      return <BsHeadphones />;
-    case 'tvs':
-      return <BsTv />;
-    case 'air-conditioners':
-      return <BsSnow />;
-    case 'refrigerators':
-      return <BsBoxSeam />;
-    case 'washing-machines':
-      return <BsDroplet />;
-    case 'air-purifiers':
-      return <BsWind />;
-    case 'bank-savings':
-    case 'banks':
-    case 'bank-branches':
-      return <BsBank />;
-    case 'internet-telecom':
-    case 'telecom-providers':
-      return <BsWifi />;
-    case 'supplements':
-      return <BsCapsule />;
-    case 'cosmetics':
-      return <BsStars />;
-    case 'mother-baby':
-      return <BsHeartPulse />;
-    case 'restaurants':
-      return <BsForkKnife />;
-    case 'cafes':
-      return <BsCupHot />;
-    case 'hotels':
-      return <BsBuilding />;
-    case 'homestays':
-      return <BsHouseHeart />;
-    case 'dental-clinics':
-    case 'hospitals-clinics':
-      return <BsHospital />;
-    case 'gyms-fitness':
-      return <BsPersonArmsUp />;
-    case 'spas-aesthetics':
-      return <BsStars />;
-    case 'english-centers':
-    case 'schools':
-      return <BsMortarboard />;
-    case 'credit-cards':
-      return <BsCreditCard2Front />;
-    case 'monitors':
-      return <BsDisplay />;
-    case 'cameras':
-      return <BsCamera />;
-    case 'vps-hosting':
-    case 'hosting-providers':
-      return <BsServer />;
-    case 'real-estate-projects':
-      return <BsBuildings />;
-    case 'real-estate-developers':
-      return <BsBuilding />;
-    case 'real-estate-contractors':
-      return <BsHammer />;
-    case 'property-management':
-      return <BsClipboardCheck />;
-    case 'chains':
-      return <BsShop />;
-    default:
-      return <BsCpu />;
-  }
-}
 
 function parseStrictFiniteNumber(value: unknown): number | null {
   if (typeof value === 'number') {
@@ -655,12 +542,12 @@ export function HomeDealRadarBlock({
         </div>
         <div className="rate-section-links">
           <Link href="/inspect" data-slot="link">
-            <BsShieldCheck aria-hidden="true" />
+            <HomeIcon name="shieldCheck" />
             {tHome('radarHomeInspectBtn')}
           </Link>
           <Link href="/deals" data-slot="link">
             {tHome('radarHomeDealHubBtn')}
-            <BsArrowRight aria-hidden="true" />
+            <HomeIcon name="arrowRight" />
           </Link>
         </div>
       </div>
@@ -670,7 +557,7 @@ export function HomeDealRadarBlock({
           {genuineDeals.length > 0 && (
             <div>
               <h4 className="rate-radar-list-title is-good mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
-                <BsGraphDownArrow aria-hidden="true" />
+                <HomeIcon name="graphDownArrow" />
                 {tHome('radarGenuineTitle', {
                   count: genuineDeals.length,
                 })}
@@ -768,7 +655,7 @@ export function HomeDealRadarBlock({
           {fakeSaleTraps.length > 0 && (
             <div>
               <h4 className="rate-radar-list-title is-bad mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
-                <BsExclamationTriangle aria-hidden="true" />
+                <HomeIcon name="exclamationTriangle" />
                 {tHome('radarFakeTitle', {
                   count: fakeSaleTraps.length,
                 })}
@@ -870,14 +757,14 @@ export function HomeDealRadarBlock({
         >
           <div className="rate-radar-spread-head">
             <h4 className="rate-radar-list-title mt-[0px]! mb-[12px]! text-[15px]! leading-[1.4]! font-bold!">
-              <BsArrowLeftRight aria-hidden="true" />
+              <HomeIcon name="arrowLeftRight" />
               {tHome('spreadLeadersTitle')}
             </h4>
             <Link href="/deals" data-slot="link">
               {tHome('viewAllSpreadBtn', {
                 count: priceSpreadLeaders.length,
               })}
-              <BsArrowRight aria-hidden="true" />
+              <HomeIcon name="arrowRight" />
             </Link>
           </div>
           <div className="grid grid-cols-1 gap-[8px] md:grid-cols-2 lg:grid-cols-3">
@@ -1042,7 +929,7 @@ export function HomeMerchantCard({
             </span>
             {merchant.is_official && (
               <span className="rate-merchant-official">
-                <BsCheckCircleFill aria-hidden="true" />
+                <HomeIcon name="checkCircleFill" />
                 {tHome('officialMallBadge')}
               </span>
             )}
@@ -1156,7 +1043,7 @@ export function HomeMerchantCard({
           aria-label={viewAuditAriaLabel}
         >
           {viewAuditLabel}
-          <BsArrowRight aria-hidden="true" />
+          <HomeIcon name="arrowRight" />
         </Link>
       </div>
     </article>
@@ -1202,15 +1089,10 @@ export function HomeReviewCard({
             <ContentText text={rev.author_name} locale={locale} />
           </div>
           {stars != null && (
-            <div
-              className="rate-review-stars"
-              role="img"
-              aria-label={tHome('starsAria', { count: stars })}
-            >
-              {Array.from({ length: stars }).map((_, idx) => (
-                <BsStarFill key={idx} aria-hidden="true" />
-              ))}
-            </div>
+            <HomeReviewStars
+              count={stars}
+              label={tHome('starsAria', { count: stars })}
+            />
           )}
         </div>
         {isPending ? (
@@ -1219,14 +1101,14 @@ export function HomeReviewCard({
           </span>
         ) : isFlagged ? (
           <span className="rate-radar-tag is-warn">
-            <BsShieldExclamation aria-hidden="true" />
+            <HomeIcon name="shieldExclamation" />
             {rev.flag_category === 'low_value_coin_spam'
               ? tHome('coinSpamBadge')
               : tHome('suspectedSeedingBadge')}
           </span>
         ) : (
           <span className="rate-radar-tag is-good">
-            <BsCheckCircleFill aria-hidden="true" />
+            <HomeIcon name="checkCircleFill" />
             {confidencePct != null
               ? tHome('authenticConfidenceBadge', {
                   pct: formatPlainPercent(confidencePct, locale),
@@ -1243,7 +1125,7 @@ export function HomeReviewCard({
       )}
 
       <div className="rate-review-foot">
-        <BsStarFill aria-hidden="true" className="shrink-0 text-ink-warning" />
+        <HomeIcon name="starFill" className="shrink-0 text-ink-warning" />
         {rev.masterRouteHref ? (
           <Link
             href={rev.masterRouteHref}
@@ -1269,8 +1151,12 @@ export default async function Home({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const tRate = await getTranslations({ locale, namespace: 'rate' });
-  const tHome = await getTranslations({ locale, namespace: 'homePage' });
+  const [tRate, tHome, rawMessages] = await Promise.all([
+    getTranslations({ locale, namespace: 'rate' }),
+    getTranslations({ locale, namespace: 'homePage' }),
+    getMessages(),
+  ]);
+  const allMessages = (rawMessages ?? {}) as Record<string, unknown>;
 
   let masterProducts: MasterProduct[] = [];
   let merchants: MerchantSummary[] = [];
@@ -1309,8 +1195,12 @@ export default async function Home({
   // RATE_ITEM_MODEL on: one grid card and one 1v1 battle slot per Item (DOS/Rate#1155, #1808).
   const { gridProducts, popularHomeBattles } =
     await resolveHomeGroupedCatalog(masterProducts);
-  const homePlaceIds = gridProducts
-    .slice(0, MAX_HERO_PRODUCTS)
+  const quickCompareSlugs = buildHomeQuickCompareSlugs(
+    gridProducts,
+    catSlugById
+  );
+  const featuredGridProducts = selectHomeFeaturedProducts(gridProducts, 6);
+  const homePlaceIds = featuredGridProducts
     .filter(
       (item) =>
         item.entity_type === 'place' ||
@@ -1323,11 +1213,6 @@ export default async function Home({
           () => new Map()
         )
       : new Map();
-  const quickCompareSlugs = buildHomeQuickCompareSlugs(
-    gridProducts,
-    catSlugById
-  );
-  const featuredGridProducts = selectHomeFeaturedProducts(gridProducts, 6);
 
   const populatedExtraCategories = platformStats.categoriesWithCounts
     .filter((cat) => cat.productCount > 0)
@@ -1353,7 +1238,7 @@ export default async function Home({
         <div className="rate-category-card-top">
           <div className="rate-category-card-head">
             <span className="rate-category-card-icon" aria-hidden="true">
-              {getCategoryIcon(cat.slug)}
+              <HomeCategoryIcon slug={cat.slug} />
             </span>
             <h3 className="rate-category-card-title">
               {known ? tRate(`nav.${cat.slug}`) : cat.name}
@@ -1378,7 +1263,7 @@ export default async function Home({
         )}
         <span className="rate-category-card-cta">
           {tRate('home.catViewLink')}
-          <BsArrowRight aria-hidden="true" />
+          <HomeIcon name="arrowRight" />
         </span>
       </Link>
     );
@@ -1392,209 +1277,213 @@ export default async function Home({
   ]);
 
   return (
-    <ClientMessages scope="home">
-      <PageShell
-        locale={locale}
-        populatedCategorySlugs={populatedExtraCategories}
+    <PageShell
+      locale={locale}
+      populatedCategorySlugs={populatedExtraCategories}
+    >
+      <JsonLd data={siteLd} />
+
+      {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
+      <div
+        className="hero-header rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)]"
+        style={{
+          background:
+            'radial-gradient(circle at 20% 20%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 80% 15%, rgba(99, 102, 241, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
+          paddingTop: '4.5rem',
+          paddingBottom: '5rem',
+        }}
       >
-        <JsonLd data={siteLd} />
-
-        {/* Hero Section with Interactive Autocomplete & E-commerce Link Inspector (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
-        <div
-          className="hero-header rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)]"
-          style={{
-            background:
-              'radial-gradient(circle at 20% 20%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 80% 15%, rgba(99, 102, 241, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
-            paddingTop: '4.5rem',
-            paddingBottom: '5rem',
-          }}
-        >
-          <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="relative mx-auto mb-[24px] max-w-[960px] py-[8px] text-center">
-              <div className="mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary">
-                <BsShieldCheck
-                  className="text-ink-success"
-                  aria-hidden="true"
-                />
-                <span>{tRate('home.heroBadge')}</span>
-              </div>
-              <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.2vw,3.25rem)]! leading-[1.15]! font-bold! tracking-[-0.03em]! text-fg-primary!">
-                {tRate('home.heroTitlePrefix')}{' '}
-                <span
-                  className="inline-block rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[12px] py-[4px] text-crimson"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, rgba(216, 48, 48, 0.22), rgba(225, 29, 72, 0.12))',
-                    borderColor: 'rgba(216, 48, 48, 0.45)',
-                  }}
-                >
-                  {tRate('home.heroTitleHighlight')}
-                </span>{' '}
-                {tRate('home.heroTitleSuffix')}
-              </h1>
-              <p className="mx-auto! mb-[0px]! max-w-[760px] text-[20px]! leading-[1.6]! text-fg-secondary!">
-                {tRate('home.heroSubtitle')}
-              </p>
+        <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="relative mx-auto mb-[24px] max-w-[960px] py-[8px] text-center">
+            <div className="mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary">
+              <BsShieldCheck className="text-ink-success" aria-hidden="true" />
+              <span>{tRate('home.heroBadge')}</span>
             </div>
+            <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.2vw,3.25rem)]! leading-[1.15]! font-bold! tracking-[-0.03em]! text-fg-primary!">
+              {tRate('home.heroTitlePrefix')}{' '}
+              <span
+                className="inline-block rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[12px] py-[4px] text-crimson"
+                style={{
+                  background:
+                    'linear-gradient(135deg, rgba(216, 48, 48, 0.22), rgba(225, 29, 72, 0.12))',
+                  borderColor: 'rgba(216, 48, 48, 0.45)',
+                }}
+              >
+                {tRate('home.heroTitleHighlight')}
+              </span>{' '}
+              {tRate('home.heroTitleSuffix')}
+            </h1>
+            <p className="mx-auto! mb-[0px]! max-w-[760px] text-[20px]! leading-[1.6]! text-fg-secondary!">
+              {tRate('home.heroSubtitle')}
+            </p>
+          </div>
 
-            <div className="mx-auto max-w-[960px]">
+          <div className="mx-auto max-w-[960px]">
+            <HomeHeroMessages messages={allMessages}>
               <HeroSearchInspector
-                initialProducts={toHeroProductSuggestions(
-                  // One suggestion per Item (#1155). Its slug stays the
-                  // variant's: compare, watchlist and radar are keyed by it.
-                  gridProducts.map((item) => {
-                    const placeSummary = homePlaceDetailsByMaster.get(item.id);
-                    if (!placeSummary) return item;
-                    const placePrice = resolveCardPricePair({
-                      masterMinPrice: item.min_price,
-                      masterMaxPrice: item.max_price,
-                      placeSummary,
-                    });
-                    return {
-                      ...item,
-                      min_price: placePrice.minPrice,
-                      price_unit: placeSummary.price_unit,
-                    };
-                  })
+                initialProducts={compactHomeHeroProducts(
+                  toHeroProductSuggestions(
+                    // One suggestion per Item (#1155), capped to the 6 featured
+                    // products already shown on the homepage so RSC does not
+                    // ship 24 unshown rows on first paint (DOS/Rate#3742).
+                    featuredGridProducts.map((item) => {
+                      const placeSummary = homePlaceDetailsByMaster.get(
+                        item.id
+                      );
+                      if (!placeSummary) return item;
+                      const placePrice = resolveCardPricePair({
+                        masterMinPrice: item.min_price,
+                        masterMaxPrice: item.max_price,
+                        placeSummary,
+                      });
+                      return {
+                        ...item,
+                        min_price: placePrice.minPrice,
+                        price_unit: placeSummary.price_unit,
+                      };
+                    })
+                  )
                 )}
                 initialMerchants={toHeroMerchantSuggestions(
                   merchants.slice(0, HERO_MERCHANT_PRELOAD)
                 )}
               />
-            </div>
+            </HomeHeroMessages>
+          </div>
 
-            {/* Live Platform Telemetry Strip */}
-            <div className="mx-auto mt-[24px] max-w-[960px] pt-[8px]">
-              <div className="grid grid-cols-2 gap-[16px] text-center md:grid-cols-4">
-                <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                  <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-primary">
-                    {platformStats.masterProductsCount}
-                  </div>
-                  <div className="text-[13px] text-fg-secondary">
-                    {tRate('home.statProducts')}
-                  </div>
+          {/* Live Platform Telemetry Strip */}
+          <div className="mx-auto mt-[24px] max-w-[960px] pt-[8px]">
+            <div className="grid grid-cols-2 gap-[16px] text-center md:grid-cols-4">
+              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
+                <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-primary">
+                  {platformStats.masterProductsCount}
                 </div>
-                <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                  <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-info">
-                    {platformStats.priceObservationsCount}
-                  </div>
-                  <div className="text-[13px] text-fg-secondary">
-                    {tRate('home.statPricePoints')}
-                  </div>
+                <div className="text-[13px] text-fg-secondary">
+                  {tRate('home.statProducts')}
                 </div>
-                <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                  <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-success">
-                    {platformStats.totalReviewsCount}
-                  </div>
-                  <div className="text-[13px] text-fg-secondary">
-                    {tRate('home.statReviews')}
-                  </div>
+              </div>
+              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
+                <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-info">
+                  {platformStats.priceObservationsCount}
                 </div>
-                <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                  <div className="text-[24px] font-bold tracking-[-0.02em] text-fg-primary">
-                    {platformStats.merchantsCount}
-                  </div>
-                  <div className="text-[13px] text-fg-secondary">
-                    {tRate('home.statMerchants')}
-                  </div>
+                <div className="text-[13px] text-fg-secondary">
+                  {tRate('home.statPricePoints')}
+                </div>
+              </div>
+              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
+                <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-success">
+                  {platformStats.totalReviewsCount}
+                </div>
+                <div className="text-[13px] text-fg-secondary">
+                  {tRate('home.statReviews')}
+                </div>
+              </div>
+              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
+                <div className="text-[24px] font-bold tracking-[-0.02em] text-fg-primary">
+                  {platformStats.merchantsCount}
+                </div>
+                <div className="text-[13px] text-fg-secondary">
+                  {tRate('home.statMerchants')}
                 </div>
               </div>
             </div>
           </div>
         </div>
+      </div>
 
-        {/* Section 1: Live Categories from rate.categories */}
-        <section className="rate-home-categories py-[48px]!" id="mains">
+      {/* Section 1: Live Categories from rate.categories */}
+      <section className="rate-home-categories py-[48px]!" id="mains">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="rate-section-head">
+            <div>
+              <span className="rate-eyebrow mb-[8px]">
+                {tRate('home.catBadge')}
+              </span>
+              <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                {tRate('home.catTitlePrefix')}{' '}
+                <span className="text-ink-primary">
+                  {tRate('home.catTitleHighlight')}
+                </span>
+              </h2>
+              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                {tRate('home.catSubtitle')}
+              </p>
+            </div>
+            <div className="rate-section-links">
+              <Link href="/inspect" data-slot="link">
+                <HomeIcon name="shieldCheck" />
+                {tRate('nav.inspect')}
+              </Link>
+              <Link href="/merchants" data-slot="link">
+                <HomeIcon name="shop" />
+                {tRate('nav.merchants')}
+              </Link>
+            </div>
+          </div>
+
+          <div className="rate-category-grid">
+            {featuredCategories.map(renderCategoryCard)}
+          </div>
+          {overflowCategories.length > 0 && (
+            <details
+              className="rate-home-more-cats mt-[16px]"
+              data-testid="home-more-categories"
+            >
+              <summary className="inline-flex min-h-[44px] cursor-pointer items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[14px] py-[8px] text-[13px] font-semibold text-fg-primary hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9">
+                {tHome('moreCategoriesToggle', {
+                  count: overflowCategories.length,
+                })}
+              </summary>
+              <div className="rate-home-more-cats-grid mt-[16px]">
+                {overflowCategories.map(renderCategoryCard)}
+              </div>
+            </details>
+          )}
+        </div>
+      </section>
+
+      {/* Section 2: Featured Master Products from rate.master_products */}
+      {masterProducts.length > 0 && (
+        <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
                 <span className="rate-eyebrow mb-[8px]">
-                  {tRate('home.catBadge')}
+                  {tRate('home.featuredBadge')}
                 </span>
                 <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
-                  {tRate('home.catTitlePrefix')}{' '}
+                  {tRate('home.featuredTitlePrefix')}{' '}
                   <span className="text-ink-primary">
-                    {tRate('home.catTitleHighlight')}
+                    {tRate('home.featuredTitleHighlight')}
                   </span>
                 </h2>
                 <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                  {tRate('home.catSubtitle')}
+                  {tRate('home.featuredSubtitle')}
                 </p>
               </div>
               <div className="rate-section-links">
-                <Link href="/inspect" data-slot="link">
-                  <BsShieldCheck aria-hidden="true" />
-                  {tRate('nav.inspect')}
-                </Link>
-                <Link href="/merchants" data-slot="link">
-                  <BsShop aria-hidden="true" />
-                  {tRate('nav.merchants')}
-                </Link>
-              </div>
-            </div>
-
-            <div className="rate-category-grid">
-              {featuredCategories.map(renderCategoryCard)}
-            </div>
-            {overflowCategories.length > 0 && (
-              <details
-                className="rate-home-more-cats mt-[16px]"
-                data-testid="home-more-categories"
-              >
-                <summary className="inline-flex min-h-[44px] cursor-pointer items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[14px] py-[8px] text-[13px] font-semibold text-fg-primary hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9">
-                  {tHome('moreCategoriesToggle', {
-                    count: overflowCategories.length,
-                  })}
-                </summary>
-                <div className="rate-home-more-cats-grid mt-[16px]">
-                  {overflowCategories.map(renderCategoryCard)}
-                </div>
-              </details>
-            )}
-          </div>
-        </section>
-
-        {/* Section 2: Featured Master Products from rate.master_products */}
-        {masterProducts.length > 0 && (
-          <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
-            <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-              <div className="rate-section-head">
-                <div>
-                  <span className="rate-eyebrow mb-[8px]">
-                    {tRate('home.featuredBadge')}
-                  </span>
-                  <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
-                    {tRate('home.featuredTitlePrefix')}{' '}
-                    <span className="text-ink-primary">
-                      {tRate('home.featuredTitleHighlight')}
-                    </span>
-                  </h2>
-                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                    {tRate('home.featuredSubtitle')}
-                  </p>
-                </div>
-                <div className="rate-section-links">
-                  {quickCompareSlugs.length >= 2 && (
-                    <Link
-                      href={`/compare?cat=smartphones&slugs=${quickCompareSlugs.join(',')}`}
-                      data-slot="link"
-                    >
-                      <BsArrowLeftRight aria-hidden="true" />
-                      {tRate('home.compareSpecsBtn', {
-                        count: quickCompareSlugs.length,
-                      })}
-                    </Link>
-                  )}
-                  <Link href="/smartphones" data-slot="link">
-                    {tRate('home.viewAllCatalog')} (
-                    {platformStats.masterProductsCount})
-                    <BsArrowRight aria-hidden="true" />
+                {quickCompareSlugs.length >= 2 && (
+                  <Link
+                    href={`/compare?cat=smartphones&slugs=${quickCompareSlugs.join(',')}`}
+                    data-slot="link"
+                  >
+                    <HomeIcon name="arrowLeftRight" />
+                    {tRate('home.compareSpecsBtn', {
+                      count: quickCompareSlugs.length,
+                    })}
                   </Link>
-                </div>
+                )}
+                <Link href="/smartphones" data-slot="link">
+                  {tRate('home.viewAllCatalog')} (
+                  {platformStats.masterProductsCount})
+                  <HomeIcon name="arrowRight" />
+                </Link>
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
-                {featuredGridProducts.map((storedItem) => {
+            <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
+              {featuredGridProducts.length > 0 &&
+                featuredGridProducts.map((storedItem) => {
                   // An earbud card carries no RAM, storage or screen chip
                   // (DOS/Rate#1142).
                   const item = applyCategorySpecTemplate(
@@ -1629,28 +1518,31 @@ export default async function Home({
                   if (screenSpecLabel) {
                     specs.push({
                       key: 'screen',
-                      icon:
-                        homeCatSlug === 'tvs' ? (
-                          <BsTv aria-hidden="true" />
-                        ) : homeCatSlug === 'monitors' ? (
-                          <BsDisplay aria-hidden="true" />
-                        ) : (
-                          <BsPhone aria-hidden="true" />
-                        ),
+                      icon: (
+                        <HomeIcon
+                          name={
+                            homeCatSlug === 'tvs'
+                              ? 'tv'
+                              : homeCatSlug === 'monitors'
+                                ? 'display'
+                                : 'phone'
+                          }
+                        />
+                      ),
                       label: screenSpecLabel,
                     });
                   }
                   if (keySpecs.chip) {
                     specs.push({
                       key: 'chip',
-                      icon: <BsCpu />,
+                      icon: <HomeIcon name="cpu" />,
                       label: localizeSpecValue(String(keySpecs.chip), locale),
                     });
                   }
                   if (keySpecs.battery) {
                     specs.push({
                       key: 'battery',
-                      icon: <BsBatteryHalf />,
+                      icon: <HomeIcon name="batteryHalf" />,
                       label: localizeSpecValue(
                         String(keySpecs.battery),
                         locale
@@ -1742,275 +1634,271 @@ export default async function Home({
                     </div>
                   );
                 })}
-              </div>
+            </div>
 
-              {/* Section 2.5: Popular 1v1 Head-to-Head Flagship Showdowns (#58) */}
-              {popularHomeBattles.length > 0 && (
-                <div className="rate-scoreboard-dark rate-surface-dark rate-battles mt-[48px]">
-                  <div className="rate-section-head">
-                    <div>
-                      <span className="rate-eyebrow mb-[8px]">
-                        {tHome('popularBattlesBadge')}
-                      </span>
-                      <h3 className="rate-battles-title mt-[0px]! mb-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                        {tHome('popularBattlesTitle')}
-                      </h3>
-                    </div>
-                    <div className="rate-section-links">
-                      <Link href="/leaderboard" data-slot="link">
-                        <BsTrophy aria-hidden="true" />
-                        {tHome('leaderboard5CatsBtn')}
-                      </Link>
-                      <Link href="/compare" data-slot="link">
-                        <BsArrowLeftRight aria-hidden="true" />
-                        {tHome('compare10GroupsBtn')}
-                      </Link>
-                    </div>
+            {/* Section 2.5: Popular 1v1 Head-to-Head Flagship Showdowns (#58) */}
+            {popularHomeBattles.length > 0 && (
+              <div className="rate-scoreboard-dark rate-surface-dark rate-battles mt-[48px]">
+                <div className="rate-section-head">
+                  <div>
+                    <span className="rate-eyebrow mb-[8px]">
+                      {tHome('popularBattlesBadge')}
+                    </span>
+                    <h3 className="rate-battles-title mt-[0px]! mb-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
+                      {tHome('popularBattlesTitle')}
+                    </h3>
                   </div>
-
-                  <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
-                    {popularHomeBattles.map((battle) => (
-                      <div key={battle.versusSlug}>
-                        <Link
-                          href={battle.versusHref}
-                          data-slot="link"
-                          className="rate-battle-card"
-                        >
-                          <div className="rate-battle-meta">
-                            <span>
-                              #{battle.productA.rank} vs #{battle.productB.rank}
-                            </span>
-                            <span>
-                              {battle.scoreDelta5 > 0.05
-                                ? tHome('scoreDeltaLabel', {
-                                    delta: formatStarsText(
-                                      battle.scoreDelta5,
-                                      locale
-                                    ),
-                                  })
-                                : tHome('scoreTieLabel')}
-                            </span>
-                          </div>
-
-                          <div className="rate-battle-sides">
-                            <div className="rate-battle-side">
-                              <div className="rate-battle-name">
-                                {battle.productA.name}
-                              </div>
-                              <div className="rate-battle-score">
-                                <StarRating
-                                  value={battle.productA.userScore5}
-                                  digits={1}
-                                  size="sm"
-                                />
-                              </div>
-                            </div>
-                            <span className="rate-battle-vs" aria-hidden="true">
-                              VS
-                            </span>
-                            <div className="rate-battle-side text-right">
-                              <div className="rate-battle-name">
-                                {battle.productB.name}
-                              </div>
-                              <div className="rate-battle-score">
-                                <StarRating
-                                  value={battle.productB.userScore5}
-                                  digits={1}
-                                  size="sm"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          <span className="rate-battle-cta">
-                            {tHome('view1v1ScoreBtn')}
-                            <BsArrowRight aria-hidden="true" />
-                          </span>
-                        </Link>
-                      </div>
-                    ))}
+                  <div className="rate-section-links">
+                    <Link href="/leaderboard" data-slot="link">
+                      <HomeIcon name="trophy" />
+                      {tHome('leaderboard5CatsBtn')}
+                    </Link>
+                    <Link href="/compare" data-slot="link">
+                      <HomeIcon name="arrowLeftRight" />
+                      {tHome('compare10GroupsBtn')}
+                    </Link>
                   </div>
                 </div>
-              )}
 
-              {/* Section 2.6: Live Cross-Platform Deal & Fake-Sale Trap Radar (#87) */}
-              {dealRadar && (
-                <HomeDealRadarBlock
-                  dealRadar={dealRadar}
+                <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
+                  {popularHomeBattles.map((battle) => (
+                    <div key={battle.versusSlug}>
+                      <Link
+                        href={battle.versusHref}
+                        data-slot="link"
+                        className="rate-battle-card"
+                      >
+                        <div className="rate-battle-meta">
+                          <span>
+                            #{battle.productA.rank} vs #{battle.productB.rank}
+                          </span>
+                          <span>
+                            {battle.scoreDelta5 > 0.05
+                              ? tHome('scoreDeltaLabel', {
+                                  delta: formatStarsText(
+                                    battle.scoreDelta5,
+                                    locale
+                                  ),
+                                })
+                              : tHome('scoreTieLabel')}
+                          </span>
+                        </div>
+
+                        <div className="rate-battle-sides">
+                          <div className="rate-battle-side">
+                            <div className="rate-battle-name">
+                              {battle.productA.name}
+                            </div>
+                            <div className="rate-battle-score">
+                              <StarRating
+                                value={battle.productA.userScore5}
+                                digits={1}
+                                size="sm"
+                              />
+                            </div>
+                          </div>
+                          <span className="rate-battle-vs" aria-hidden="true">
+                            VS
+                          </span>
+                          <div className="rate-battle-side text-right">
+                            <div className="rate-battle-name">
+                              {battle.productB.name}
+                            </div>
+                            <div className="rate-battle-score">
+                              <StarRating
+                                value={battle.productB.userScore5}
+                                digits={1}
+                                size="sm"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <span className="rate-battle-cta">
+                          {tHome('view1v1ScoreBtn')}
+                          <HomeIcon name="arrowRight" />
+                        </span>
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Section 2.6: Live Cross-Platform Deal & Fake-Sale Trap Radar (#87) */}
+            {dealRadar && (
+              <HomeDealRadarBlock
+                dealRadar={dealRadar}
+                locale={locale}
+                tHome={(key, values) => tHome(key, values)}
+              />
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Section 3: Merchant Trust Directory Preview (Dual Risk Score) */}
+      <section className="bg-elevated py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="rate-section-head">
+            <div>
+              <span className="rate-eyebrow mb-[8px]">
+                {tRate('home.merchantBadge')}
+              </span>
+              <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                {tRate('home.merchantTitlePrefix')}{' '}
+                <span className="text-ink-primary">
+                  {tRate('home.merchantTitleHighlight')}
+                </span>
+              </h2>
+              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                {tRate('home.merchantSubtitle')}
+              </p>
+            </div>
+            <div className="rate-section-links">
+              <Link href="/merchants" data-slot="link">
+                {tRate('home.viewAllMerchants')} ({platformStats.merchantsCount}
+                )
+                <HomeIcon name="arrowRight" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
+            {merchants.slice(0, HOME_MERCHANT_PREVIEW_COUNT).map((merchant) => (
+              <div key={merchant.id}>
+                <HomeMerchantCard
+                  merchant={merchant}
                   locale={locale}
                   tHome={(key, values) => tHome(key, values)}
+                  viewAuditLabel={tRate('home.viewMerchantAuditBtn')}
+                  viewAuditAriaLabel={tRate('home.viewMerchantAuditAria', {
+                    name: merchant.name,
+                  })}
                 />
-              )}
-            </div>
-          </section>
-        )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
-        {/* Section 3: Merchant Trust Directory Preview (Dual Risk Score) */}
-        <section className="bg-elevated py-[48px]!">
+      {/* Section 4: Real Buyer Reviews Audited by AI (Replaces fake ClientOne) */}
+      {platformStats.recentReviewsSample.length > 0 && (
+        <section className="bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
                 <span className="rate-eyebrow mb-[8px]">
-                  {tRate('home.merchantBadge')}
+                  {tRate('home.reviewsBadge')}
                 </span>
                 <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
-                  {tRate('home.merchantTitlePrefix')}{' '}
+                  {tRate('home.reviewsTitlePrefix')}{' '}
                   <span className="text-ink-primary">
-                    {tRate('home.merchantTitleHighlight')}
+                    {tRate('home.reviewsTitleHighlight')}
                   </span>
                 </h2>
                 <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                  {tRate('home.merchantSubtitle')}
+                  {tRate('home.reviewsSubtitle')}
                 </p>
               </div>
-              <div className="rate-section-links">
-                <Link href="/merchants" data-slot="link">
-                  {tRate('home.viewAllMerchants')} (
-                  {platformStats.merchantsCount}
-                  )
-                  <BsArrowRight aria-hidden="true" />
-                </Link>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
-              {merchants
-                .slice(0, HOME_MERCHANT_PREVIEW_COUNT)
-                .map((merchant) => (
-                  <div key={merchant.id}>
-                    <HomeMerchantCard
-                      merchant={merchant}
-                      locale={locale}
-                      tHome={(key, values) => tHome(key, values)}
-                      viewAuditLabel={tRate('home.viewMerchantAuditBtn')}
-                      viewAuditAriaLabel={tRate('home.viewMerchantAuditAria', {
-                        name: merchant.name,
-                      })}
-                    />
-                  </div>
-                ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Section 4: Real Buyer Reviews Audited by AI (Replaces fake ClientOne) */}
-        {platformStats.recentReviewsSample.length > 0 && (
-          <section className="bg-surface py-[48px]!">
-            <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-              <div className="rate-section-head">
-                <div>
-                  <span className="rate-eyebrow mb-[8px]">
-                    {tRate('home.reviewsBadge')}
-                  </span>
-                  <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
-                    {tRate('home.reviewsTitlePrefix')}{' '}
-                    <span className="text-ink-primary">
-                      {tRate('home.reviewsTitleHighlight')}
-                    </span>
-                  </h2>
-                  <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                    {tRate('home.reviewsSubtitle')}
-                  </p>
-                </div>
-                <div className="rate-review-stats">
-                  <span className="rate-radar-tag is-good">
-                    <BsCheckCircleFill aria-hidden="true" />
-                    {tHome('authenticReviewsStatBadge', {
-                      count: platformStats.authenticReviewsCount,
-                      pct: formatPlainPercent(
-                        platformStats.authenticRatioPct,
-                        locale
-                      ),
+              <div className="rate-review-stats">
+                <span className="rate-radar-tag is-good">
+                  <HomeIcon name="checkCircleFill" />
+                  {tHome('authenticReviewsStatBadge', {
+                    count: platformStats.authenticReviewsCount,
+                    pct: formatPlainPercent(
+                      platformStats.authenticRatioPct,
+                      locale
+                    ),
+                  })}
+                </span>
+                {platformStats.filteredSeedingCount > 0 && (
+                  <span className="rate-radar-tag is-warn">
+                    <HomeIcon name="shieldExclamation" />
+                    {tHome('filteredSeedingStatBadge', {
+                      count: platformStats.filteredSeedingCount,
                     })}
                   </span>
-                  {platformStats.filteredSeedingCount > 0 && (
-                    <span className="rate-radar-tag is-warn">
-                      <BsShieldExclamation aria-hidden="true" />
-                      {tHome('filteredSeedingStatBadge', {
-                        count: platformStats.filteredSeedingCount,
-                      })}
-                    </span>
-                  )}
-                </div>
+                )}
               </div>
-
-              <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
-                {platformStats.recentReviewsSample.map((rev) => (
-                  <div key={rev.id}>
-                    <HomeReviewCard
-                      rev={rev}
-                      locale={locale}
-                      tHome={(key, values) => tHome(key, values)}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* Section 5: Core Platform Capabilities (Replaces fake BlogOne) */}
-        <section className="border-t-[1px] border-solid border-border-subtle bg-elevated py-[48px]!">
-          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="mx-auto mb-[24px] max-w-[960px] text-center">
-              <span className="rate-eyebrow mb-[8px]">
-                {tRate('home.whyBadge')}
-              </span>
-              <h2 className="mt-[0px]! mb-[8px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
-                {tRate('home.whyTitlePrefix')}{' '}
-                <span className="text-ink-primary">
-                  {tRate('home.whyTitleHighlight')}
-                </span>
-                ?
-              </h2>
-              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                {tRate('home.whySubtitle')}
-              </p>
             </div>
 
             <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
-              {(
-                [
-                  { n: 1, href: '/compare', icon: <BsCpu /> },
-                  { n: 2, href: '/smartphones', icon: <BsGraphUpArrow /> },
-                  { n: 3, href: '/merchants', icon: <BsShieldCheck /> },
-                ] as const
-              ).map(({ n, href, icon }) => (
-                <div key={n}>
-                  <Link
-                    href={href}
-                    data-slot="link"
-                    className="rate-card rate-card-interactive rate-category-card"
-                  >
-                    <div className="rate-category-card-top">
-                      <div className="rate-category-card-head">
-                        <span
-                          className="rate-category-card-icon"
-                          aria-hidden="true"
-                        >
-                          {icon}
-                        </span>
-                        <h3 className="rate-category-card-title">
-                          {tHome(`whyCard${n}Title`)}
-                        </h3>
-                      </div>
-                    </div>
-                    <p className="rate-category-card-desc">
-                      {tHome(`whyCard${n}Desc`)}
-                    </p>
-                    <span className="rate-category-card-cta">
-                      {tHome(`whyCard${n}Link`)}
-                      <BsArrowRight aria-hidden="true" />
-                    </span>
-                  </Link>
+              {platformStats.recentReviewsSample.map((rev) => (
+                <div key={rev.id}>
+                  <HomeReviewCard
+                    rev={rev}
+                    locale={locale}
+                    tHome={(key, values) => tHome(key, values)}
+                  />
                 </div>
               ))}
             </div>
           </div>
         </section>
+      )}
 
-        <CompareTrayBar />
-      </PageShell>
-    </ClientMessages>
+      {/* Section 5: Core Platform Capabilities (Replaces fake BlogOne) */}
+      <section className="border-t-[1px] border-solid border-border-subtle bg-elevated py-[48px]!">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <div className="mx-auto mb-[24px] max-w-[960px] text-center">
+            <span className="rate-eyebrow mb-[8px]">
+              {tRate('home.whyBadge')}
+            </span>
+            <h2 className="mt-[0px]! mb-[8px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+              {tRate('home.whyTitlePrefix')}{' '}
+              <span className="text-ink-primary">
+                {tRate('home.whyTitleHighlight')}
+              </span>
+              ?
+            </h2>
+            <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+              {tRate('home.whySubtitle')}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
+            {(
+              [
+                { n: 1, href: '/compare', icon: 'cpu' },
+                { n: 2, href: '/smartphones', icon: 'graphUpArrow' },
+                { n: 3, href: '/merchants', icon: 'shieldCheck' },
+              ] as const
+            ).map(({ n, href, icon }) => (
+              <div key={n}>
+                <Link
+                  href={href}
+                  data-slot="link"
+                  className="rate-card rate-card-interactive rate-category-card"
+                >
+                  <div className="rate-category-card-top">
+                    <div className="rate-category-card-head">
+                      <span
+                        className="rate-category-card-icon"
+                        aria-hidden="true"
+                      >
+                        <HomeIcon name={icon} />
+                      </span>
+                      <h3 className="rate-category-card-title">
+                        {tHome(`whyCard${n}Title`)}
+                      </h3>
+                    </div>
+                  </div>
+                  <p className="rate-category-card-desc">
+                    {tHome(`whyCard${n}Desc`)}
+                  </p>
+                  <span className="rate-category-card-cta">
+                    {tHome(`whyCard${n}Link`)}
+                    <HomeIcon name="arrowRight" />
+                  </span>
+                </Link>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <CompareTrayBar />
+    </PageShell>
   );
 }
