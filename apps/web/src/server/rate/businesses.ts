@@ -988,7 +988,7 @@ export async function getPublicBusinessOrganizationRating(
         .range(offset, offset + pageLimit - 1);
 
       if (error || !Array.isArray(data)) {
-        break;
+        return null;
       }
 
       for (const row of data) {

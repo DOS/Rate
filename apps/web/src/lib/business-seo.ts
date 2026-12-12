@@ -396,6 +396,7 @@ export function computeBusinessAggregateRating(
     names: businessNames,
   };
 
+  const matchingEntityKeys = new Set<string>();
   const bestByEntityKey = new Map<
     string,
     { readonly rating: number; readonly count: number }
@@ -423,6 +424,29 @@ export function computeBusinessAggregateRating(
     ) {
       continue;
     }
+
+    const resolvedItemId = safeGetOwn(rawListing, 'resolved_item_id');
+    const itemId = safeGetOwn(rawListing, 'item_id');
+    const masterId = safeGetOwn(rawListing, 'master_product_id');
+    const listingId = safeGetOwn(rawListing, 'id');
+    const dedupeKey =
+      (typeof resolvedItemId === 'string' && resolvedItemId.trim()
+        ? `item:${resolvedItemId.trim()}`
+        : null) ??
+      (typeof itemId === 'string' && itemId.trim()
+        ? `item:${itemId.trim()}`
+        : null) ??
+      (typeof masterId === 'string' && masterId.trim()
+        ? `master:${masterId.trim()}`
+        : null) ??
+      (typeof listingId === 'string' && listingId.trim()
+        ? `listing:${listingId.trim()}`
+        : null);
+
+    if (!dedupeKey) continue;
+    // Track distinct matching canonical entities before rating validation so
+    // an unrated second matching organization still triggers ambiguity.
+    matchingEntityKeys.add(dedupeKey);
 
     const rawWeighted = safeGetOwn(rawListing, 'user_rating_weighted');
     const rawAverage = safeGetOwn(rawListing, 'average_rating');
@@ -464,26 +488,6 @@ export function computeBusinessAggregateRating(
     const effectiveCount = authenticCount > 0 ? authenticCount : totalCount;
     if (effectiveCount <= 0) continue;
 
-    const resolvedItemId = safeGetOwn(rawListing, 'resolved_item_id');
-    const itemId = safeGetOwn(rawListing, 'item_id');
-    const masterId = safeGetOwn(rawListing, 'master_product_id');
-    const listingId = safeGetOwn(rawListing, 'id');
-    const dedupeKey =
-      (typeof resolvedItemId === 'string' && resolvedItemId.trim()
-        ? `item:${resolvedItemId.trim()}`
-        : null) ??
-      (typeof itemId === 'string' && itemId.trim()
-        ? `item:${itemId.trim()}`
-        : null) ??
-      (typeof masterId === 'string' && masterId.trim()
-        ? `master:${masterId.trim()}`
-        : null) ??
-      (typeof listingId === 'string' && listingId.trim()
-        ? `listing:${listingId.trim()}`
-        : null);
-
-    if (!dedupeKey) continue;
-
     const existing = bestByEntityKey.get(dedupeKey);
     if (!existing || effectiveCount > existing.count) {
       bestByEntityKey.set(dedupeKey, {
@@ -494,7 +498,7 @@ export function computeBusinessAggregateRating(
   }
 
   // Only emit when a single unambiguous catalog entity represents the business.
-  if (bestByEntityKey.size !== 1) {
+  if (matchingEntityKeys.size !== 1 || bestByEntityKey.size !== 1) {
     return undefined;
   }
 

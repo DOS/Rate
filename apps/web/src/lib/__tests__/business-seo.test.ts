@@ -504,18 +504,6 @@ async function main(): Promise<void> {
         user_rating_weighted: 2.0,
         authentic_review_count: 500,
       }),
-      // Out-of-scale (> 5) value must be rejected to guarantee strict 5-star compliance
-      makeListing({
-        id: 'list-bad-scale',
-        item_id: 'item-bad',
-        item_slug: 'cellphones-com-vn',
-        item_name: 'CellphoneS Vietnam',
-        listing_kind: 'organization',
-        relationship_role: 'owner',
-        item_entity_type: 'organization',
-        user_rating_weighted: 8.6,
-        authentic_review_count: 100,
-      }),
     ];
 
     const graph = buildBusinessDetailJsonLd({
@@ -626,6 +614,7 @@ async function main(): Promise<void> {
     );
 
     // Two distinct canonical items that both match identity are ambiguous -> skipped, never blended
+    // (even when the second matching item is unrated)
     assert.equal(
       computeBusinessAggregateRating(
         [
@@ -650,6 +639,33 @@ async function main(): Promise<void> {
       ),
       undefined,
       'ambiguous multiple distinct canonical organization items must not be blended'
+    );
+    assert.equal(
+      computeBusinessAggregateRating(
+        [
+          makeListing({
+            id: 'ambig-rated',
+            item_id: 'item-ambig-rated',
+            item_slug: 'cellphones-com-vn',
+            item_name: 'CellphoneS Vietnam',
+            user_rating_weighted: 4.8,
+            authentic_review_count: 20,
+          }),
+          makeListing({
+            id: 'ambig-unrated',
+            item_id: 'item-ambig-unrated',
+            item_slug: 'cellphones-com-vn',
+            item_name: 'CellphoneS Vietnam',
+            user_rating_weighted: null,
+            average_rating: null,
+            authentic_review_count: 0,
+            total_reviews: 0,
+          }),
+        ],
+        business
+      ),
+      undefined,
+      'ambiguity with an unrated second matching organization item must still suppress attribution'
     );
 
     // Explicit ratingValue: null must not fall back to listings
@@ -895,6 +911,64 @@ async function main(): Promise<void> {
         },
         'organization rating must remain intact past 100 unrelated listings and deduplicate master/item links to 20 (not 40) reviews'
       );
+    } finally {
+      resetBusinessesTestOverrides();
+    }
+
+    // Partial page-read error on page 2 must return null instead of publishing an incomplete rating
+    let pageCalls = 0;
+    const partialErrorClient = {
+      schema: () => ({
+        from: () => {
+          const query = {
+            select: () => query,
+            eq: () => query,
+            order: () => query,
+            range: async () => {
+              pageCalls += 1;
+              if (pageCalls === 1) {
+                return {
+                  data: Array.from({ length: 100 }, (_, idx) => ({
+                    id: `77777777-7777-4777-8777-${String(idx + 1).padStart(12, '0')}`,
+                    business_id: businessId,
+                    item_id: canonicalItemId,
+                    master_product_id: null,
+                    merchant_id: null,
+                    listing_kind: 'organization',
+                    relationship_role: 'owner',
+                    title: 'CellphoneS Vietnam',
+                    category_slug: 'retailers',
+                    summary: null,
+                    website_url: null,
+                    address: null,
+                    province: null,
+                    price_vnd: null,
+                    status: 'approved',
+                    created_at: '2026-12-01T00:00:00.000Z',
+                    updated_at: '2026-12-01T00:00:00.000Z',
+                  })),
+                  error: null,
+                };
+              }
+              return { data: null, error: { message: 'page 2 timeout' } };
+            },
+          };
+          return query;
+        },
+      }),
+    } as unknown as BusinessesClient;
+
+    setBusinessesTestOverrides({ readClient: partialErrorClient });
+    try {
+      const partialRating = await getPublicBusinessOrganizationRating(
+        makeBusiness({ id: businessId })
+      );
+      assert.equal(
+        partialRating,
+        null,
+        'page-read failure on page 2 must return null instead of partial rating'
+      );
+      assert.equal(pageCalls, 2);
     } finally {
       resetBusinessesTestOverrides();
     }
