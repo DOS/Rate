@@ -142,6 +142,7 @@ interface DirectoryCopy {
   readonly domainVerifiedBadge: string;
   readonly relatedListingsCount: (n: number) => string;
   readonly viewProfileCta: string;
+  readonly viewProfileCtaAria: (name: string) => string;
   readonly resultsSummary: (shown: number, total: number) => string;
   readonly loadingLabel: string;
   readonly errorLabel: string;
@@ -170,6 +171,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     domainVerifiedBadge: 'Tên miền chính chủ',
     relatedListingsCount: (n) => `${n} mục liên kết`,
     viewProfileCta: 'Xem hồ sơ & mục liên kết',
+    viewProfileCtaAria: (name) => {
+      const trimmed = name.trim();
+      return trimmed
+        ? `Xem hồ sơ & mục liên kết của ${trimmed}`
+        : 'Xem hồ sơ & mục liên kết';
+    },
     resultsSummary: (shown, total) =>
       `Đang hiển thị ${shown} trên ${total} doanh nghiệp đã xác minh`,
     loadingLabel: 'Đang tải danh bạ doanh nghiệp...',
@@ -206,6 +213,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     relatedListingsCount: (n) =>
       n === 1 ? '1 related listing' : `${n} related listings`,
     viewProfileCta: 'View profile & related items',
+    viewProfileCtaAria: (name) => {
+      const trimmed = name.trim();
+      return trimmed
+        ? `View profile & related items for ${trimmed}`
+        : 'View profile & related items';
+    },
     resultsSummary: (shown, total) =>
       `Showing ${shown} of ${total} verified businesses`,
     loadingLabel: 'Loading verified businesses...',
@@ -241,6 +254,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     relatedListingsCount: (n) =>
       n === 1 ? '1 propojená položka' : `${n} propojených položek`,
     viewProfileCta: 'Zobrazit profil a položky',
+    viewProfileCtaAria: (name) => {
+      const trimmed = name.trim();
+      return trimmed
+        ? `Zobrazit profil a položky: ${trimmed}`
+        : 'Zobrazit profil a položky';
+    },
     resultsSummary: (shown, total) =>
       `Zobrazeno ${shown} z ${total} ověřených firem`,
     loadingLabel: 'Načítání ověřených firem...',
@@ -343,7 +362,7 @@ export default function BusinessDirectoryView({
             </p>
           </div>
 
-          <search>
+          <search aria-label={copy.searchLabel}>
             <form
               onSubmit={handleSubmit}
               className="flex flex-col gap-[10px] sm:flex-row sm:items-end"
@@ -577,6 +596,7 @@ export default function BusinessDirectoryView({
                   </span>
                   <Link
                     href={`/businesses/${encodeURIComponent(biz.slug)}`}
+                    aria-label={copy.viewProfileCtaAria(biz.name)}
                     className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                   >
                     <span>{copy.viewProfileCta}</span>
