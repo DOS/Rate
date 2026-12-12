@@ -2,10 +2,12 @@ import { NextResponse } from 'next/server';
 import {
   PUBLIC_API_CORS_HEADERS,
   payloadTooLargeResponse,
+  rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
-import { authenticateRateRequest } from '@/server/rate/request-auth';
 import {
+  authenticateReviewerClaimUser,
+  checkExpertClaimRateLimit,
   initiateExpertClaim,
   isValidReviewerSlug,
 } from '@/server/rate/reviewer-profiles';
@@ -29,13 +31,22 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ slug: string }> }
 ) {
-  const auth = await authenticateRateRequest(
+  const auth = await authenticateReviewerClaimUser(
     request,
     'claim an expert profile',
     CLAIM_ROUTE_HEADERS
   );
   if (!auth.ok) {
     return auth.response;
+  }
+
+  const limit = checkExpertClaimRateLimit(auth.userId);
+  if (!limit.allowed) {
+    return rateLimitExceededResponse(
+      'Too many expert claim attempts. Please wait before submitting again.',
+      CLAIM_ROUTE_HEADERS,
+      limit.retryAfterSeconds
+    );
   }
 
   const { slug } = await context.params;
@@ -55,7 +66,11 @@ export async function POST(
     return payloadTooLargeResponse(CLAIM_ROUTE_HEADERS);
   }
 
-  const result = await initiateExpertClaim(auth, slug, body.value);
+  const result = await initiateExpertClaim(
+    { userId: auth.userId },
+    slug,
+    body.value
+  );
   return NextResponse.json(result, {
     status: result.status,
     headers: CLAIM_ROUTE_HEADERS,

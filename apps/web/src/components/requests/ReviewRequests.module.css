@@ -71,6 +71,16 @@
   margin-bottom: 12px;
 }
 
+.composerUnavailableNotice {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--rate-bg-elevated);
+  border: 1px solid var(--rate-border-subtle);
+  color: var(--rate-fg-secondary);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
 .heading {
   margin: 0 !important;
   font-size: clamp(1.25rem, 2.2vw, 1.5rem) !important;
@@ -364,6 +374,15 @@
 .statusSuccess {
   background: var(--rate-status-good-bg);
   color: var(--rate-status-good-fg);
+}
+
+.watchSyncBanner {
+  margin-top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .filterBar {

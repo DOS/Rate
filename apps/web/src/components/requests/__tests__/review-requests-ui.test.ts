@@ -201,4 +201,56 @@ for (const locale of LOCALES) {
   );
 }
 
+// Guard: writesEnabled=false hides composer form, renders honest notice, and disables +1 buttons
+for (const locale of LOCALES) {
+  const picked = pickClientMessages(
+    messagesForLocale(locale) as Record<string, unknown>,
+    'requests'
+  );
+  const html = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockRouter },
+      React.createElement(
+        IntlProvider,
+        {
+          locale,
+          messages: picked,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(ReviewRequestsClient, {
+          initialRequests: SAMPLE_REQUESTS,
+          initialTotalOpenCount: 142,
+          initialTopRespondents: SAMPLE_RESPONDENTS,
+          initialSort: 'hot',
+          schemaReady: true,
+          writesEnabled: false,
+        })
+      )
+    )
+  );
+
+  assert.ok(
+    html.includes('data-testid="review-requests-writes-unavailable"'),
+    `Locale ${locale} should render writes-unavailable notice when writesEnabled=false`
+  );
+  assert.equal(
+    html.includes('<form'),
+    false,
+    `Locale ${locale} must hide composer form when writesEnabled=false`
+  );
+  assert.match(
+    html,
+    /<button[^>]*disabled=""[^>]*>\+1\s*\(47\)<\/button>/,
+    `Locale ${locale} must disable +1 watch button when writesEnabled=false`
+  );
+  for (const [label, pattern] of FORBIDDEN_PATTERNS) {
+    assert.equal(
+      pattern.test(html),
+      false,
+      `Locale ${locale} writesEnabled=false SSR HTML must not contain ${label}`
+    );
+  }
+}
+
 console.log('✅ review-requests UI SSR suite passed');

@@ -3724,8 +3724,11 @@
     "errorTitleRequired": "Please enter a product, place, or shop title.",
     "errorSignInRequired": "Please sign in to perform this action.",
     "errorMigrationPending": "This feature is rolling out right now. Please try again shortly.",
+    "errorRateLimited": "Too many requests. Please wait a moment and try again.",
+    "composerUnavailableNotice": "Review request submissions are temporarily unavailable and will reopen shortly.",
     "errorSubmitFailed": "Unable to submit your request right now. Please try again.",
-    "errorWatchFailed": "Unable to update watch status right now."
+    "errorWatchFailed": "Unable to update watch status right now.",
+    "retryWatchSync": "Retry loading watch status"
   },
   "reviewers": {
     "metaFallbackTitle": "Reviewer Profile | Rate.vn",
@@ -3795,6 +3798,7 @@
     "verifiedExpertSummary": "Verified domain {domain} · {count} synced citations.",
     "claimTitle": "Represent {name}?",
     "claimBadge": "Claim",
+    "claimSoonBadge": "Rolling out",
     "claimBenefitVerify": "Verify via {domain} email or DNS",
     "claimBenefitMerge": "Merge {count} existing citations to your official account",
     "claimBenefitDirect": "Publish expert reviews directly",
@@ -3810,6 +3814,7 @@
     "claimSuccessDns": "Claim request recorded for {target}. Add TXT record {txtRecord} to complete verification.",
     "claimAuthRequired": "Please sign in to Rate.vn before claiming an expert profile.",
     "claimUnavailable": "Expert profile claiming is rolling out and will be available shortly.",
+    "claimRateLimited": "Too many claim attempts. Please wait a moment and try again.",
     "claimErrorGeneric": "Could not submit claim request. Please check your details and try again."
   },
   "baitReport": {

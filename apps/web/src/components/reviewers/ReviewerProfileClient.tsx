@@ -15,6 +15,7 @@ import styles from './ReviewerProfile.module.css';
 
 export interface ReviewerProfileClientProps {
   readonly profile: PublicReviewerProfile;
+  readonly claimEnabled?: boolean;
 }
 
 const RANK_ICON: Readonly<Record<ReviewerRankTier, string>> = {
@@ -37,6 +38,7 @@ function initialsFromName(name: string): string {
 
 export default function ReviewerProfileClient({
   profile,
+  claimEnabled = false,
 }: ReviewerProfileClientProps) {
   const t = useTranslations('reviewers');
   const locale = useLocale();
@@ -122,10 +124,15 @@ export default function ReviewerProfileClient({
             ? t('claimSuccessDns', { target, txtRecord: txtHint })
             : t('claimSuccessEmail', { target }),
         });
-      } else if (response.status === 401) {
+      } else if (response.status === 401 || response.status === 403) {
         setClaimFeedback({
           ok: false,
           text: t('claimAuthRequired'),
+        });
+      } else if (response.status === 429) {
+        setClaimFeedback({
+          ok: false,
+          text: t('claimRateLimited'),
         });
       } else if (response.status === 503) {
         setClaimFeedback({
@@ -312,7 +319,7 @@ export default function ReviewerProfileClient({
                 <h2 className={styles.sbTitle}>
                   <span>{t('claimTitle', { name: profile.displayName })}</span>
                   <span className={`${styles.pill} ${styles.pillExpert}`}>
-                    {t('claimBadge')}
+                    {claimEnabled ? t('claimBadge') : t('claimSoonBadge')}
                   </span>
                 </h2>
 
@@ -327,110 +334,120 @@ export default function ReviewerProfileClient({
                   <li>✓ {t('claimBenefitDirect')}</li>
                 </ul>
 
-                <form
-                  className={styles.claimForm}
-                  onSubmit={handleClaimSubmit}
-                  noValidate
-                >
-                  <div
-                    className={styles.segTabs}
-                    role="tablist"
-                    aria-label={t('claimMethodAria')}
+                {claimEnabled ? (
+                  <form
+                    className={styles.claimForm}
+                    onSubmit={handleClaimSubmit}
+                    noValidate
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={claimMethod === 'email_domain'}
-                      className={`${styles.segTab} ${
-                        claimMethod === 'email_domain'
-                          ? styles.segTabActive
-                          : ''
-                      }`}
-                      onClick={() => setClaimMethod('email_domain')}
-                    >
-                      {t('claimMethodEmail')}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={claimMethod === 'dns_txt'}
-                      className={`${styles.segTab} ${
-                        claimMethod === 'dns_txt' ? styles.segTabActive : ''
-                      }`}
-                      onClick={() => setClaimMethod('dns_txt')}
-                    >
-                      {t('claimMethodDns')}
-                    </button>
-                  </div>
-
-                  {claimMethod === 'email_domain' ? (
-                    <div>
-                      <label
-                        htmlFor="expert-claim-email"
-                        className={styles.fieldLabel}
-                      >
-                        {t('claimEmailLabel')}
-                      </label>
-                      <input
-                        id="expert-claim-email"
-                        type="email"
-                        className={styles.input}
-                        value={contactEmail}
-                        onChange={(e) => setContactEmail(e.target.value)}
-                        placeholder={`editor@${domain}`}
-                        autoComplete="email"
-                        required
-                      />
-                    </div>
-                  ) : (
-                    <div>
-                      <label
-                        htmlFor="expert-claim-domain"
-                        className={styles.fieldLabel}
-                      >
-                        {t('claimDomainLabel')}
-                      </label>
-                      <input
-                        id="expert-claim-domain"
-                        type="text"
-                        className={styles.input}
-                        value={domainInput}
-                        onChange={(e) => setDomainInput(e.target.value)}
-                        placeholder={domain}
-                        required
-                      />
-                      <div className={styles.statLbl}>
-                        {t('claimDnsHint')}{' '}
-                        <code className={styles.codeInline}>
-                          rate-expert-verify={profile.slug}
-                        </code>
-                      </div>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnFull}`}
-                    disabled={claimSubmitting}
-                  >
-                    {claimSubmitting
-                      ? t('claimSubmitting')
-                      : t('claimSubmitBtn')}
-                  </button>
-
-                  {claimFeedback ? (
                     <div
-                      role="status"
-                      className={`${styles.claimFeedback} ${
-                        claimFeedback.ok
-                          ? styles.claimFeedbackOk
-                          : styles.claimFeedbackErr
-                      }`}
+                      className={styles.segTabs}
+                      role="tablist"
+                      aria-label={t('claimMethodAria')}
                     >
-                      {claimFeedback.text}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={claimMethod === 'email_domain'}
+                        className={`${styles.segTab} ${
+                          claimMethod === 'email_domain'
+                            ? styles.segTabActive
+                            : ''
+                        }`}
+                        onClick={() => setClaimMethod('email_domain')}
+                      >
+                        {t('claimMethodEmail')}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={claimMethod === 'dns_txt'}
+                        className={`${styles.segTab} ${
+                          claimMethod === 'dns_txt' ? styles.segTabActive : ''
+                        }`}
+                        onClick={() => setClaimMethod('dns_txt')}
+                      >
+                        {t('claimMethodDns')}
+                      </button>
                     </div>
-                  ) : null}
-                </form>
+
+                    {claimMethod === 'email_domain' ? (
+                      <div>
+                        <label
+                          htmlFor="expert-claim-email"
+                          className={styles.fieldLabel}
+                        >
+                          {t('claimEmailLabel')}
+                        </label>
+                        <input
+                          id="expert-claim-email"
+                          type="email"
+                          className={styles.input}
+                          value={contactEmail}
+                          onChange={(e) => setContactEmail(e.target.value)}
+                          placeholder={`editor@${domain}`}
+                          autoComplete="email"
+                          required
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label
+                          htmlFor="expert-claim-domain"
+                          className={styles.fieldLabel}
+                        >
+                          {t('claimDomainLabel')}
+                        </label>
+                        <input
+                          id="expert-claim-domain"
+                          type="text"
+                          className={styles.input}
+                          value={domainInput}
+                          onChange={(e) => setDomainInput(e.target.value)}
+                          placeholder={domain}
+                          required
+                        />
+                        <div className={styles.statLbl}>
+                          {t('claimDnsHint')}{' '}
+                          <code className={styles.codeInline}>
+                            rate-expert-verify={profile.slug}
+                          </code>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      className={`${styles.btn} ${styles.btnPrimary} ${styles.btnFull}`}
+                      disabled={claimSubmitting}
+                    >
+                      {claimSubmitting
+                        ? t('claimSubmitting')
+                        : t('claimSubmitBtn')}
+                    </button>
+
+                    {claimFeedback ? (
+                      <div
+                        role="status"
+                        className={`${styles.claimFeedback} ${
+                          claimFeedback.ok
+                            ? styles.claimFeedbackOk
+                            : styles.claimFeedbackErr
+                        }`}
+                      >
+                        {claimFeedback.text}
+                      </div>
+                    ) : null}
+                  </form>
+                ) : (
+                  <div
+                    className={styles.claimRolloutNotice}
+                    data-testid="expert-claim-rollout-notice"
+                    role="note"
+                  >
+                    {t('claimUnavailable')}
+                  </div>
+                )}
               </section>
             )}
           </aside>
