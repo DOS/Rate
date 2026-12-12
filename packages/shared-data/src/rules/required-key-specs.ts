@@ -31,9 +31,10 @@ export interface RequiredKeySpecRule {
 
 const APPLE_NO_RAM = ['apple'] as const;
 
-export const REQUIRED_KEY_SPECS_BY_CATEGORY: Readonly<
-  Record<string, RequiredKeySpecRule>
-> = {
+// The table is a plain const that is exported below: the browser-safety test in
+// shared-data.test.ts scans each exported statement of the compiled file for import specifiers,
+// and a string literal inside an `export const` initializer would read as one.
+const REQUIRED_KEY_SPECS: Record<string, RequiredKeySpecRule> = {
   smartphones: {
     store: 'key_specs',
     keys: [
@@ -128,9 +129,12 @@ export const REQUIRED_KEY_SPECS_BY_CATEGORY: Readonly<
 };
 
 /** Keys that live in `key_specs` for the audit's own bookkeeping, never a buyer-facing spec. */
-export const INTERNAL_KEY_SPEC_KEYS: ReadonlySet<string> = new Set([
-  'price_spread_audit',
-]);
+const INTERNAL_KEYS: ReadonlySet<string> = new Set(['price_spread_audit']);
+export const INTERNAL_KEY_SPEC_KEYS: ReadonlySet<string> = INTERNAL_KEYS;
+
+export const REQUIRED_KEY_SPECS_BY_CATEGORY: Readonly<
+  Record<string, RequiredKeySpecRule>
+> = REQUIRED_KEY_SPECS;
 
 const isFilled = (v: unknown): boolean => {
   if (v === null || v === undefined) return false;
