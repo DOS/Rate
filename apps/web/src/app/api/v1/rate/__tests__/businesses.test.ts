@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  BUSINESS_TYPES,
   buildBusinessSlug,
   defaultRelationshipRoleForBusinessType,
   normalizeBusinessDomain,
@@ -17,6 +18,7 @@ import {
   setBusinessesTestOverrides,
   type BusinessesClient,
 } from '@/server/rate/businesses';
+import { buildRateOpenApiSpec } from '@/server/rate/openapi';
 import type {
   AuthenticatedRateRequest,
   RejectedRateRequest,
@@ -1195,6 +1197,9 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
       'role={brand}',
       'roles=manufacturer;DROP%20TABLE%20rate.businesses',
       'role=brand)',
+      // Exceeds MAX_ROLE_FILTER_TOKENS (32) while staying under 256 chars and 1 param
+      `roles=${'brand,'.repeat(32)}brand`,
+      // Exceeds MAX_ROLE_FILTER_PARAM_LENGTH (256)
       `roles=${'manufacturer,'.repeat(40)}brand`,
     ];
     for (const qs of invalidQueries) {
@@ -1326,6 +1331,25 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
         created_at: now,
         updated_at: now,
       },
+      {
+        id: '10000000-0000-4000-8000-000000000007',
+        slug: 'hybrid-mfg-brand-vn',
+        name: 'Hybrid Manufacturer & Brand Co',
+        legal_name: null,
+        primary_type: 'manufacturer',
+        business_roles: ['manufacturer', 'brand'],
+        country_code: 'VN',
+        website_url: 'https://hybrid-mfg-brand.vn',
+        primary_domain: 'hybrid-mfg-brand.vn',
+        additional_domains: [],
+        logo_url: null,
+        description: null,
+        verification_status: 'verified',
+        domain_verified_at: now,
+        verified_at: '2026-12-12T06:00:00.000Z',
+        created_at: now,
+        updated_at: now,
+      },
     ];
     state.businesses.push(...seedBusinesses);
 
@@ -1349,22 +1373,31 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
       };
     };
 
-    // Repeated role= params return both manufacturer-only and brand-only profiles
+    // Repeated role= params return manufacturer-only, brand-only, and deduplicated hybrid profile
     const repeatedMfgBrand = await fetchSlugs('role=manufacturer&role=brand');
     assert.equal(repeatedMfgBrand.status, 200);
-    assert.equal(repeatedMfgBrand.json.data?.total, 2);
+    assert.equal(repeatedMfgBrand.json.data?.total, 3);
     assert.deepEqual(
       repeatedMfgBrand.json.data?.businesses.map((b) => b.slug).sort(),
-      ['brand-only-vn', 'mfg-only-vn']
+      ['brand-only-vn', 'hybrid-mfg-brand-vn', 'mfg-only-vn']
     );
 
-    // Comma-separated roles= param returns both manufacturer-only and brand-only profiles
+    // Comma-separated roles= param returns the same deduplicated union
     const csvMfgBrand = await fetchSlugs('roles=manufacturer,brand');
     assert.equal(csvMfgBrand.status, 200);
-    assert.equal(csvMfgBrand.json.data?.total, 2);
+    assert.equal(csvMfgBrand.json.data?.total, 3);
     assert.deepEqual(
       csvMfgBrand.json.data?.businesses.map((b) => b.slug).sort(),
-      ['brand-only-vn', 'mfg-only-vn']
+      ['brand-only-vn', 'hybrid-mfg-brand-vn', 'mfg-only-vn']
+    );
+
+    // Combined role= and roles= params work together through the HTTP route
+    const combinedMfgBrand = await fetchSlugs('role=manufacturer&roles=brand');
+    assert.equal(combinedMfgBrand.status, 200);
+    assert.equal(combinedMfgBrand.json.data?.total, 3);
+    assert.deepEqual(
+      combinedMfgBrand.json.data?.businesses.map((b) => b.slug).sort(),
+      ['brand-only-vn', 'hybrid-mfg-brand-vn', 'mfg-only-vn']
     );
 
     // Repeated role= and comma-separated roles= return both seller-only and distributor-only
@@ -1386,8 +1419,8 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     const singleBrand = await fetchSlugs('role=brand');
     assert.equal(singleBrand.status, 200);
     assert.deepEqual(
-      singleBrand.json.data?.businesses.map((b) => b.slug),
-      ['brand-only-vn']
+      singleBrand.json.data?.businesses.map((b) => b.slug).sort(),
+      ['brand-only-vn', 'hybrid-mfg-brand-vn']
     );
 
     const singleDistributor = await fetchSlugs('role=distributor');
@@ -1414,9 +1447,10 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     const directMulti = await listPublicBusinesses({
       roles: ['manufacturer', 'brand'],
     });
-    assert.equal(directMulti.total, 2);
+    assert.equal(directMulti.total, 3);
     assert.deepEqual(directMulti.businesses.map((b) => b.slug).sort(), [
       'brand-only-vn',
+      'hybrid-mfg-brand-vn',
       'mfg-only-vn',
     ]);
 
@@ -1434,6 +1468,7 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     });
     assert.deepEqual(directCombined.businesses.map((b) => b.slug).sort(), [
       'brand-only-vn',
+      'hybrid-mfg-brand-vn',
       'mfg-only-vn',
     ]);
 
@@ -1451,8 +1486,25 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
       roles: ['brand', 'invalid;DROP' as BusinessType],
     });
     assert.deepEqual(
-      directMixedValidAndInvalid.businesses.map((b) => b.slug),
-      ['brand-only-vn']
+      directMixedValidAndInvalid.businesses.map((b) => b.slug).sort(),
+      ['brand-only-vn', 'hybrid-mfg-brand-vn']
     );
+
+    // OpenAPI parity for /api/v1/rate/businesses multi-role query parameters
+    const spec = buildRateOpenApiSpec('https://rate.vn');
+    const bizParams =
+      spec.paths['/api/v1/rate/businesses']?.get?.parameters ?? [];
+    const roleParam = bizParams.find((p) => p.name === 'role');
+    const rolesParam = bizParams.find((p) => p.name === 'roles');
+    assert.ok(roleParam, 'OpenAPI must document role parameter');
+    assert.equal(roleParam.style, 'form');
+    assert.equal(roleParam.explode, true);
+    assert.equal(roleParam.schema.type, 'array');
+    assert.deepEqual(roleParam.schema.items?.enum, [...BUSINESS_TYPES]);
+    assert.ok(rolesParam, 'OpenAPI must document roles parameter');
+    assert.equal(rolesParam.style, 'form');
+    assert.equal(rolesParam.explode, false);
+    assert.equal(rolesParam.schema.type, 'array');
+    assert.deepEqual(rolesParam.schema.items?.enum, [...BUSINESS_TYPES]);
   });
 });

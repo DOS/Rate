@@ -87,6 +87,46 @@ export function buildBusinessDirectoryApiUrl(
   return `/api/v1/rate/businesses?${params.toString()}`;
 }
 
+export type BusinessDirectoryFetchResult =
+  | {
+      readonly ok: true;
+      readonly businesses: readonly PublicBusinessProfile[];
+      readonly total: number;
+    }
+  | { readonly ok: false };
+
+export async function requestBusinessDirectory(
+  query: string,
+  group: RoleFilterGroupKey,
+  limit = 36
+): Promise<BusinessDirectoryFetchResult> {
+  const url = buildBusinessDirectoryApiUrl(query, group, limit);
+  const response = await fetch(url, {
+    method: 'GET',
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  if (!response.ok) {
+    return { ok: false };
+  }
+  const json = (await response.json()) as {
+    ok?: boolean;
+    data?: {
+      businesses?: PublicBusinessProfile[];
+      total?: number;
+    };
+  };
+  if (!json.ok || !json.data) {
+    return { ok: false };
+  }
+  const rows = Array.isArray(json.data.businesses) ? json.data.businesses : [];
+  return {
+    ok: true,
+    businesses: rows,
+    total: typeof json.data.total === 'number' ? json.data.total : rows.length,
+  };
+}
+
 interface DirectoryCopy {
   readonly eyebrow: string;
   readonly title: string;
@@ -245,36 +285,14 @@ export default function BusinessDirectoryView({
       setLoading(true);
       setErrorMessage(null);
       try {
-        const url = buildBusinessDirectoryApiUrl(nextQuery, nextGroup);
-        const response = await fetch(url, {
-          method: 'GET',
-          cache: 'no-store',
-          redirect: 'error',
-        });
+        const result = await requestBusinessDirectory(nextQuery, nextGroup);
         if (requestSeq !== requestSeqRef.current) return;
-        if (!response.ok) {
+        if (!result.ok) {
           setErrorMessage(copy.errorLabel);
           return;
         }
-        const json = (await response.json()) as {
-          ok?: boolean;
-          data?: {
-            businesses?: PublicBusinessProfile[];
-            total?: number;
-          };
-        };
-        if (requestSeq !== requestSeqRef.current) return;
-        if (!json.ok || !json.data) {
-          setErrorMessage(copy.errorLabel);
-          return;
-        }
-        const rows = Array.isArray(json.data.businesses)
-          ? json.data.businesses
-          : [];
-        setBusinesses(rows);
-        setTotal(
-          typeof json.data.total === 'number' ? json.data.total : rows.length
-        );
+        setBusinesses(result.businesses);
+        setTotal(result.total);
       } catch {
         if (requestSeq !== requestSeqRef.current) return;
         setErrorMessage(copy.errorLabel);
