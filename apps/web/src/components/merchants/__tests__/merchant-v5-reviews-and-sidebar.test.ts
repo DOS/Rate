@@ -13,6 +13,7 @@ import {
   computeStarDistribution,
   normalizeReviewStarBucket,
   readLinkedVerifiedBusinessWithClient,
+  readSellerRepliesWithClient,
   selectSimilarMerchants,
 } from '../../../app/[locale]/merchants/[id]/merchant-v5-data';
 import {
@@ -384,6 +385,66 @@ test('readLinkedVerifiedBusinessWithClient selects only public columns, handles 
   );
 });
 
+test('readSellerRepliesWithClient sanitizes replies, selects only id and seller_reply, and fails open on errors', async () => {
+  const revId1 = '77777777-7777-4777-8777-777777777771';
+  const revId2 = '77777777-7777-4777-8777-777777777772';
+  const seenCalls: Array<{
+    table: string;
+    cols: string;
+    ids: readonly string[];
+  }> = [];
+
+  const makeReplyClient = ({
+    rows = [
+      { id: revId1, seller_reply: '  Thank you for ordering!  ' },
+      { id: revId2, seller_reply: '   ' },
+    ] as Array<{ id?: string | null; seller_reply?: unknown }> | null,
+    error = null as unknown,
+  }) => ({
+    from: (table: string) => ({
+      select: (cols: string) => ({
+        in: async (_col: string, ids: readonly string[]) => {
+          seenCalls.push({ table, cols, ids });
+          return { data: rows, error };
+        },
+      }),
+    }),
+  });
+
+  // Non-UUID IDs skip DB call cleanly
+  assert.deepEqual(
+    await readSellerRepliesWithClient(makeReplyClient({}), ['bad-id']),
+    {}
+  );
+  assert.equal(seenCalls.length, 0);
+
+  const replies = await readSellerRepliesWithClient(makeReplyClient({}), [
+    revId1,
+    revId2,
+    'not-a-uuid',
+  ]);
+  assert.deepEqual(replies, { [revId1]: 'Thank you for ordering!' });
+  assert.equal(seenCalls[0]?.table, 'reviews');
+  assert.equal(seenCalls[0]?.cols, 'id, seller_reply');
+  assert.deepEqual(seenCalls[0]?.ids, [revId1, revId2]);
+
+  // Fails open by default, rethrows with throwOnError
+  assert.deepEqual(
+    await readSellerRepliesWithClient(
+      makeReplyClient({ error: { message: 'timeout' } }),
+      [revId1]
+    ),
+    {}
+  );
+  await assert.rejects(() =>
+    readSellerRepliesWithClient(
+      makeReplyClient({ error: new Error('timeout') }),
+      [revId1],
+      { throwOnError: true }
+    )
+  );
+});
+
 test('MerchantStarDistribution and MerchantReviewFilterTabs SSR markup meet a11y and star-only rules', async () => {
   const origLoad = (
     Module as unknown as {
@@ -665,6 +726,9 @@ test('MerchantProfilePage SSR keeps business links separate from ownership claim
       return {
         ...actual,
         getLinkedVerifiedBusinessForMerchant: async () => activeLinkedBusiness,
+        getSellerRepliesForReviewIds: async () => ({
+          'rev-2': 'Hydrated seller reply!',
+        }),
         getSimilarMerchantsForProfile: async () => [
           {
             id: '66666666-6666-4666-8666-666666666666',
@@ -707,7 +771,8 @@ test('MerchantProfilePage SSR keeps business links separate from ownership claim
     assert.ok(html.includes('data-testid="merchant-review-tabpanel"'));
     assert.ok(html.includes('aria-labelledby="mer-rev-list-t-all"'));
     assert.ok(html.includes('data-rs="5" data-rr="1"'));
-    assert.ok(html.includes('data-rs="4"'));
+    assert.ok(html.includes('data-rs="4" data-rr="1"'));
+    assert.ok(html.includes('Hydrated seller reply!'));
     assert.ok(!html.includes('data-rr="0"'));
     assert.ok(html.includes('data-testid="merchant-verified-business-link"'));
     assert.ok(html.includes('/businesses/verified-flagship-vn'));

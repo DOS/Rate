@@ -52,6 +52,7 @@ import { computeReviewTabCounts } from '@/components/merchants/merchant-review-f
 import {
   computeStarDistribution,
   getLinkedVerifiedBusinessForMerchant,
+  getSellerRepliesForReviewIds,
   getSimilarMerchantsForProfile,
   normalizeReviewStarBucket,
 } from './merchant-v5-data';
@@ -64,7 +65,7 @@ import {
   BsShieldCheck,
 } from 'react-icons/bs';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
-import { isPendingReview } from '@/lib/review-display';
+import { isPendingReview, sanitizeSellerReply } from '@/lib/review-display';
 import {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
@@ -623,21 +624,33 @@ export default async function MerchantProfilePage({
     merchantGenuineDeals,
     merchantFakeTraps
   );
-  const [itemSlugBySlug, claimStatus, linkedBusiness, similarMerchants] =
-    await Promise.all([
-      productSlugs.length > 0
-        ? timing.time('itemSlugs', getItemSlugsFor(productSlugs))
-        : Promise.resolve(null),
-      timing.time('businessClaim', getMerchantBusinessClaimStatus(merchant.id)),
-      timing.time(
-        'linkedBusiness',
-        getLinkedVerifiedBusinessForMerchant(merchant.id)
-      ),
-      timing.time(
-        'similarMerchants',
-        getSimilarMerchantsForProfile(merchant, 3)
-      ),
-    ]);
+  const displayedReviews = merchant.recent_reviews.slice(0, 10);
+  const missingReplyReviewIds = displayedReviews
+    .filter((rev) => !sanitizeSellerReply(rev.seller_reply))
+    .map((rev) => rev.id);
+  const [
+    itemSlugBySlug,
+    claimStatus,
+    linkedBusiness,
+    similarMerchants,
+    sellerReplyByReviewId,
+  ] = await Promise.all([
+    productSlugs.length > 0
+      ? timing.time('itemSlugs', getItemSlugsFor(productSlugs))
+      : Promise.resolve(null),
+    timing.time('businessClaim', getMerchantBusinessClaimStatus(merchant.id)),
+    timing.time(
+      'linkedBusiness',
+      getLinkedVerifiedBusinessForMerchant(merchant.id)
+    ),
+    timing.time('similarMerchants', getSimilarMerchantsForProfile(merchant, 3)),
+    missingReplyReviewIds.length > 0
+      ? timing.time(
+          'sellerReplies',
+          getSellerRepliesForReviewIds(merchant.id, missingReplyReviewIds)
+        )
+      : Promise.resolve<Readonly<Record<string, string>>>({}),
+  ]);
   timing.done();
 
   // A store with neither a DOSafe score nor analysed reviews has no trust
@@ -712,13 +725,20 @@ export default async function MerchantProfilePage({
           : 'danger';
 
   const isClaimedBusiness = Boolean(claimStatus?.claimed);
-  const displayedReviews = merchant.recent_reviews.slice(0, 10);
+  const resolveSellerReply = (rev: {
+    readonly id: string;
+    readonly seller_reply?: string | null;
+  }): string | null =>
+    sanitizeSellerReply(rev.seller_reply) ??
+    (Object.hasOwn(sellerReplyByReviewId, rev.id)
+      ? (sellerReplyByReviewId[rev.id] ?? null)
+      : null);
   // Compute distribution over all fetched reviews (matching section heading).
   const starDistribution = computeStarDistribution(merchant.recent_reviews);
   const reviewTabCounts = computeReviewTabCounts(
     displayedReviews.map((rev) => ({
       ratingStar: normalizeReviewStarBucket(rev.rating_star) ?? 0,
-      hasSellerReply: Boolean(rev.seller_reply?.trim()),
+      hasSellerReply: Boolean(resolveSellerReply(rev)),
     }))
   );
   const storeOutbound = merchant.url
@@ -1220,7 +1240,7 @@ export default async function MerchantProfilePage({
                           const cons = Array.isArray(rev.writer_cons)
                             ? rev.writer_cons.filter(Boolean)
                             : [];
-                          const sellerReply = rev.seller_reply?.trim() || null;
+                          const sellerReply = resolveSellerReply(rev);
                           const starBucket =
                             normalizeReviewStarBucket(rev.rating_star) ?? 0;
 

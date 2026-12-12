@@ -1,6 +1,7 @@
 import { cache } from 'react';
 import { isValidPublicBusinessSlug } from '@/lib/business-directory';
 import { getRateClient } from '@/lib/rate-api';
+import { sanitizeSellerReply } from '@/lib/review-display';
 import type { MerchantSummary } from '@/lib/rate-domain-core';
 import { getCachedMerchantsList } from '@/server/rate';
 import {
@@ -399,6 +400,129 @@ export async function getLinkedVerifiedBusinessForMerchant(
     return await _getCachedLinkedVerifiedBusiness(cleanId);
   } catch {
     return null;
+  }
+}
+
+interface ReviewReplyRow {
+  readonly id?: string | null;
+  readonly seller_reply?: unknown;
+}
+
+interface RateReviewReplyReadClient {
+  from: (table: string) => {
+    select: (cols: string) => {
+      in: (
+        col: string,
+        vals: readonly string[]
+      ) => Promise<{
+        data: readonly ReviewReplyRow[] | null;
+        error: unknown;
+      }>;
+    };
+  };
+}
+
+export async function readSellerRepliesWithClient(
+  client: RateReviewReplyReadClient,
+  reviewIds: readonly string[],
+  options?: { readonly throwOnError?: boolean }
+): Promise<Record<string, string>> {
+  const cleanIds = Array.from(
+    new Set(
+      reviewIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => UUID_RE.test(id))
+    )
+  ).slice(0, 20);
+  if (cleanIds.length === 0) return {};
+
+  const throwOnError = options?.throwOnError === true;
+  try {
+    const { data, error } = await client
+      .from('reviews')
+      .select('id, seller_reply')
+      .in('id', cleanIds);
+
+    if (error) {
+      if (throwOnError) throw error;
+      return {};
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      return {};
+    }
+
+    const replies: Record<string, string> = {};
+    for (const row of data) {
+      const id = asNonEmptyString(row?.id);
+      if (!id) continue;
+      const sanitized = sanitizeSellerReply(row?.seller_reply);
+      if (sanitized) {
+        replies[id] = sanitized;
+      }
+    }
+    return replies;
+  } catch (err) {
+    if (throwOnError) throw err;
+    return {};
+  }
+}
+
+async function _readSellerReplies(
+  idsCsv: string
+): Promise<Record<string, string>> {
+  if (
+    (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) ||
+    (!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
+      !process.env.SUPABASE_ANON_KEY)
+  ) {
+    return {};
+  }
+  const ids = idsCsv.split(',').filter(Boolean);
+  if (ids.length === 0) return {};
+  const client = getRateClient() as unknown as RateReviewReplyReadClient;
+  return readSellerRepliesWithClient(client, ids, { throwOnError: true });
+}
+
+const _getCachedSellerReplies = cache(
+  async (cleanMerchantId: string, idsCsv: string) =>
+    withRateDataCache(
+      _readSellerReplies,
+      ['rate-merchant-review-replies', cleanMerchantId, idsCsv],
+      {
+        revalidate: 300,
+        tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanMerchantId)],
+      }
+    )(idsCsv)
+);
+
+/**
+ * Fail-open, ISR-cached lookup hydrating sanitized `seller_reply` text for
+ * displayed merchant reviews (`rate.reviews`) without mutating shared
+ * `rate-api.ts` mappers (DOS/Rate#3725).
+ */
+export async function getSellerRepliesForReviewIds(
+  merchantId: string,
+  reviewIds: readonly string[]
+): Promise<Record<string, string>> {
+  const cleanMerchantId =
+    typeof merchantId === 'string' ? merchantId.trim().toLowerCase() : '';
+  if (!UUID_RE.test(cleanMerchantId)) return {};
+
+  const cleanIds = Array.from(
+    new Set(
+      reviewIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => UUID_RE.test(id))
+    )
+  )
+    .sort()
+    .slice(0, 20);
+  if (cleanIds.length === 0) return {};
+
+  try {
+    return await _getCachedSellerReplies(cleanMerchantId, cleanIds.join(','));
+  } catch {
+    return {};
   }
 }
 
