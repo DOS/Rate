@@ -129,6 +129,9 @@ export async function runVariantMixAudit(
       .order('id')
       .range(from, to)
   );
+  if (args.category !== null && !categories.some(c => str(c, 'slug') === args.category)) {
+    throw new Error(`--category ${args.category}: no such category`);
+  }
   const masters: MixMaster[] = masterRows
     .map(r => ({
       id: str(r, 'id'),
@@ -147,7 +150,7 @@ export async function runVariantMixAudit(
   const listingRows = await readAll('listings', (from, to) =>
     supabase
       .from('products')
-      .select('id, platform, title, cluster_id')
+      .select('id, platform, title, cluster_id, variant_source')
       .not('cluster_id', 'is', null)
       .order('id')
       .range(from, to)
@@ -158,6 +161,7 @@ export async function runVariantMixAudit(
       platform: str(r, 'platform'),
       title: str(r, 'title'),
       masterId: str(r, 'cluster_id'),
+      variantSource: typeof r.variant_source === 'string' ? r.variant_source : null,
     }))
     .filter(l => masterIds.has(l.masterId));
   const mixes = findVariantMixes(listings, masters, keyOf);

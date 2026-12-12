@@ -12,6 +12,8 @@ export interface MixListing {
   readonly platform: string;
   readonly title: string;
   readonly masterId: string;
+  /** `rate.products.variant_source`; `manual` is a human pin: never counted, never moved. */
+  readonly variantSource?: string | null;
 }
 
 export interface MixMaster {
@@ -45,6 +47,8 @@ export interface VariantMix {
   readonly ownKeyEmpty: boolean;
   /** Listings with no stated key (unkeyed, or storage unknown). */
   readonly unstated: number;
+  /** Listings pinned by hand (`variant_source = manual`): left out of the groups and the moves. */
+  readonly pinned: number;
   readonly listingCount: number;
 }
 
@@ -136,7 +140,12 @@ export function findVariantMixes(
     const master = masterById.get(masterId)!;
     const byKey = new Map<string, MixGroup['listings'][number][]>();
     let unstated = 0;
+    let pinned = 0;
     for (const row of rows) {
+      if (row.variantSource === 'manual') {
+        pinned += 1;
+        continue;
+      }
       let key = '';
       try {
         key = row.title ? keyOf(row.title, master.categorySlug) : '';
@@ -183,6 +192,7 @@ export function findVariantMixes(
       moves,
       ownKeyEmpty,
       unstated,
+      pinned,
       listingCount: rows.length,
     });
   }
@@ -235,10 +245,25 @@ const cell = (text: string, max: number) =>
     .trim()
     .slice(0, max);
 
-/** One `split-listings` dry-run command per master, for the listings that disagree. */
+/** `split-listings` takes at most this many `--moves` per run (MAX_MOVES in the job). */
+export const MOVES_PER_COMMAND = 500;
+
+/** The `split-listings` dry-run commands for a master: one per 500 listings that disagree. */
+export function splitCommandsOf(mix: VariantMix): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < mix.moves.length; i += MOVES_PER_COMMAND) {
+    const moves = mix.moves
+      .slice(i, i + MOVES_PER_COMMAND)
+      .map(m => `${m.listingId}=${m.newKey}`)
+      .join(',');
+    out.push(`pnpm run split:listings --from ${mix.master.modelKey} --moves ${moves}`);
+  }
+  return out;
+}
+
+/** The first (usually only) command of {@link splitCommandsOf}. */
 export function splitCommandOf(mix: VariantMix): string {
-  const moves = mix.moves.map(m => `${m.listingId}=${m.newKey}`).join(',');
-  return `split:listings --from ${mix.master.modelKey} --moves ${moves}`;
+  return splitCommandsOf(mix)[0] ?? '';
 }
 
 export function formatVariantMixMarkdown(report: VariantMixReport): string {
@@ -284,20 +309,21 @@ export function formatVariantMixMarkdown(report: VariantMixReport): string {
     lines.push(
       `- \`${mix.master.modelKey}\` (${cell(mix.master.name, 60)}): ${mix.moves.length} of ${mix.listingCount} listing(s) move` +
         `${mix.ownKeyEmpty ? '; **no listing keys as the master itself, consider a rekey of the master instead**' : ''}` +
-        `${mix.unstated > 0 ? `; ${mix.unstated} listing(s) state no variant and stay` : ''}`,
+        `${mix.unstated > 0 ? `; ${mix.unstated} listing(s) state no variant and stay` : ''}` +
+        `${mix.pinned > 0 ? `; ${mix.pinned} listing(s) pinned by hand (variant_source manual) stay` : ''}`,
       '  ```',
-      `  ${splitCommandOf(mix)}`,
+      ...splitCommandsOf(mix).map(c => `  ${c}`),
       '  ```'
     );
   }
   lines.push(
     '',
-    'Titles are keyed alone (no marketplace SKUs), as `split-listings --suggest` does: read each split against the titles before applying.'
+    'Titles are keyed alone (no marketplace SKUs), with the category of the master, as `split-listings --create-targets` does: read each split against the titles before applying. A master whose listings all key to an unknown variant of its own model is never reported.'
   );
   return `${lines.join('\n')}\n`;
 }
 
 /** `<id>=<key>` pairs, one master per line, for a `--moves` list. */
 export function formatVariantMixMoves(report: VariantMixReport): string {
-  return report.mixes.map(splitCommandOf).join('\n');
+  return report.mixes.flatMap(splitCommandsOf).join('\n');
 }

@@ -13,11 +13,14 @@ import {
   formatVariantMixMoves,
   isStatedKey,
   splitCommandOf,
+  splitCommandsOf,
+  MOVES_PER_COMMAND,
   type MixKeyOf,
   type MixListing,
   type MixMaster,
 } from '../variant-mix-audit.js';
 import { normalizerKeyOf, parseArgs, runVariantMixAudit } from '../jobs/audit-variant-mix.js';
+import { parseSplitArgs } from '../jobs/split-listings.js';
 import type { RateSupabaseClient } from '../types.js';
 
 type Row = Record<string, unknown>;
@@ -25,7 +28,7 @@ type Row = Record<string, unknown>;
 const SCHEMA: Record<string, string[]> = {
   categories: ['id', 'slug'],
   master_products: ['id', 'model_key', 'name', 'status', 'category_id'],
-  products: ['id', 'platform', 'title', 'cluster_id'],
+  products: ['id', 'platform', 'title', 'cluster_id', 'variant_source'],
 };
 
 function fakeClient(tables: Record<string, Row[]>, failTable?: string): RateSupabaseClient {
@@ -299,11 +302,11 @@ test('the markdown and moves output carry the counts and a split command per mas
   assert.match(md, /\| `apple:phone:128gb` \| published \| 3 \| 2 \| storage \|/);
   assert.match(
     md,
-    /split:listings --from apple:phone:128gb --moves b=apple:phone:256gb,c=apple:phone:256gb/
+    /pnpm run split:listings --from apple:phone:128gb --moves b=apple:phone:256gb,c=apple:phone:256gb/
   );
   assert.equal(
     formatVariantMixMoves(report),
-    'split:listings --from apple:phone:128gb --moves b=apple:phone:256gb,c=apple:phone:256gb'
+    'pnpm run split:listings --from apple:phone:128gb --moves b=apple:phone:256gb,c=apple:phone:256gb'
   );
   assert.equal(splitCommandOf(mixes[0]!), formatVariantMixMoves(report));
   assert.match(
@@ -441,4 +444,132 @@ test('with the real normalizer: a master whose titles all agree is not reported'
     normalizerKeyOf()
   );
   assert.deepEqual(mixes, []);
+});
+
+test('a listing pinned by hand (variant_source manual) is left out of the groups and the moves', () => {
+  const [mix] = findVariantMixes(
+    [
+      listing('a', 'm1', 'apple:phone:128gb'),
+      listing('b', 'm1', 'apple:phone:256gb'),
+      { ...listing('c', 'm1', 'apple:phone:512gb'), variantSource: 'manual' },
+      { ...listing('d', 'm1', 'apple:phone:256gb'), variantSource: 'title' },
+    ],
+    [master('m1', 'apple:phone:128gb', 'smartphones')],
+    titleIsKey
+  );
+  assert.equal(mix!.pinned, 1);
+  assert.deepEqual(
+    mix!.moves.map(m => m.listingId),
+    ['b', 'd']
+  );
+  // Two listings, one of them pinned: one stated key left, so no mix at all.
+  assert.deepEqual(
+    findVariantMixes(
+      [
+        listing('a', 'm2', 'apple:phone:128gb'),
+        { ...listing('b', 'm2', 'apple:phone:256gb'), variantSource: 'manual' },
+      ],
+      [master('m2', 'apple:phone:128gb', 'smartphones')],
+      titleIsKey
+    ),
+    []
+  );
+  assert.match(
+    formatVariantMixMarkdown(
+      buildVariantMixReport({
+        generatedAt: 'now',
+        mastersChecked: 1,
+        listingsChecked: 4,
+        mixes: [mix!],
+      })
+    ),
+    /1 listing\(s\) pinned by hand/
+  );
+});
+
+test('the printed split command is accepted by split-listings, in runs of at most 500 moves', () => {
+  const listings = Array.from({ length: 1203 }, (_, i) =>
+    listing(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, 'm1', 'apple:phone:256gb')
+  );
+  const [mix] = findVariantMixes(
+    [...listings, listing('own', 'm1', 'apple:phone:128gb')],
+    [master('m1', 'apple:phone:128gb', 'smartphones')],
+    titleIsKey
+  );
+  const commands = splitCommandsOf(mix!);
+  assert.equal(MOVES_PER_COMMAND, 500);
+  assert.equal(commands.length, 3);
+  assert.equal(splitCommandOf(mix!), commands[0]);
+  let moved = 0;
+  for (const command of commands) {
+    assert.ok(command.startsWith('pnpm run split:listings '), command.slice(0, 30));
+    const args = parseSplitArgs(command.replace('pnpm run split:listings ', '').split(' '));
+    assert.equal(args.from, 'apple:phone:128gb');
+    assert.equal(args.apply, false);
+    assert.ok(args.moves!.length <= 500);
+    moved += args.moves!.length;
+  }
+  assert.equal(moved, 1203);
+});
+
+test('ties sort the master own key first, then by key; mixes by moves, category, then key', () => {
+  const [mix] = findVariantMixes(
+    [
+      listing('a', 'm1', 'apple:phone:256gb'),
+      listing('b', 'm1', 'apple:phone:128gb'),
+      listing('c', 'm1', 'apple:phone:512gb'),
+    ],
+    [master('m1', 'apple:phone:128gb', 'smartphones')],
+    titleIsKey
+  );
+  assert.deepEqual(
+    mix!.groups.map(g => g.key),
+    ['apple:phone:128gb', 'apple:phone:256gb', 'apple:phone:512gb']
+  );
+  const mixes = findVariantMixes(
+    [
+      listing('a', 'm1', 'x:b:1gb'),
+      listing('b', 'm1', 'x:b:2gb'),
+      listing('c', 'm2', 'x:a:1gb'),
+      listing('d', 'm2', 'x:a:2gb'),
+      listing('e', 'm3', 'x:c:1gb'),
+      listing('f', 'm3', 'x:c:2gb'),
+    ],
+    [
+      master('m1', 'x:b:1gb', 'tablets'),
+      master('m2', 'x:a:1gb', 'tablets'),
+      master('m3', 'x:c:1gb', 'smartphones'),
+    ],
+    titleIsKey
+  );
+  assert.deepEqual(
+    mixes.map(m => m.master.modelKey),
+    ['x:c:1gb', 'x:a:1gb', 'x:b:1gb']
+  );
+});
+
+test('three groups union their dimensions; an unknown --category fails loudly', async () => {
+  const [mix] = findVariantMixes(
+    [
+      listing('a', 'm1', 'apple:watch-46mm:64gb'),
+      listing('b', 'm1', 'apple:watch-42mm:64gb'),
+      listing('c', 'm1', 'apple:watch-46mm-lte:64gb'),
+    ],
+    [master('m1', 'apple:watch-46mm:64gb', 'smartwatches')],
+    titleIsKey
+  );
+  assert.deepEqual(mix!.dimensions, ['connectivity', 'size']);
+  await assert.rejects(
+    runVariantMixAudit(
+      fakeClient({
+        categories: [{ id: 'c1', slug: 'laptops' }],
+        master_products: [],
+        products: [],
+      }),
+      { status: 'published', category: 'laptop' },
+      new Date(),
+      titleIsKey
+    ),
+    /no such category/
+  );
 });
