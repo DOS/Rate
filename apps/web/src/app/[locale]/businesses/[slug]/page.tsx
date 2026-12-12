@@ -46,6 +46,7 @@ import {
   normalizeBusinessUiLocale,
   type BusinessUiLocale,
 } from '@/components/business/business-labels';
+import BusinessListingCtaLink from '@/components/business/BusinessListingCtaLink';
 import PageShell from '../../components/page-shell';
 
 export const revalidate = 300;
@@ -67,10 +68,6 @@ interface ProfileCopy {
   readonly relatedItemsHeading: string;
   readonly relatedItemsCount: (n: number) => string;
   readonly emptyListings: string;
-  readonly viewItemPage: string;
-  readonly viewItemPageAria: (name: string) => string;
-  readonly externalListingLink: string;
-  readonly externalListingLinkAria: (name: string) => string;
   readonly ownerCtaText: string;
   readonly ownerCtaButton: string;
   readonly legalNameLabel: string;
@@ -93,10 +90,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     relatedItemsCount: (n) => `${n} mục đã duyệt`,
     emptyListings:
       'Doanh nghiệp này chưa có sản phẩm, dịch vụ hoặc địa điểm liên kết công khai.',
-    viewItemPage: 'Xem trang đánh giá trên Rate.vn',
-    viewItemPageAria: (name) => `Xem trang đánh giá trên Rate.vn cho ${name}`,
-    externalListingLink: 'Xem liên kết website',
-    externalListingLinkAria: (name) => `Xem liên kết website của ${name}`,
     ownerCtaText: 'Bạn đại diện cho doanh nghiệp này?',
     ownerCtaButton: 'Mở Bảng điều khiển Doanh nghiệp',
     legalNameLabel: 'Tên pháp lý',
@@ -119,10 +112,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
       n === 1 ? '1 approved listing' : `${n} approved listings`,
     emptyListings:
       'This verified business does not have any public approved listings yet.',
-    viewItemPage: 'View on Rate.vn',
-    viewItemPageAria: (name) => `View on Rate.vn for ${name}`,
-    externalListingLink: 'Visit listing link',
-    externalListingLinkAria: (name) => `Visit listing link for ${name}`,
     ownerCtaText: 'Represent this business?',
     ownerCtaButton: 'Open Business Owner Dashboard',
     legalNameLabel: 'Legal name',
@@ -145,10 +134,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
       n === 1 ? '1 schválená položka' : `${n} schválených položek`,
     emptyListings:
       'Tato ověřená firma zatím nemá žádné veřejně schválené položky.',
-    viewItemPage: 'Zobrazit na Rate.vn',
-    viewItemPageAria: (name) => `Zobrazit na Rate.vn: ${name}`,
-    externalListingLink: 'Otevřít odkaz nabídky',
-    externalListingLinkAria: (name) => `Otevřít odkaz nabídky: ${name}`,
     ownerCtaText: 'Zastupujete tuto firmu?',
     ownerCtaButton: 'Otevřít firemní panel',
     legalNameLabel: 'Právní název',
@@ -442,7 +427,7 @@ export default async function BusinessProfilePage({
                           <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                             <ProductImage
                               src={listing.item_thumbnail}
-                              alt={listing.item_name ?? listing.title}
+                              alt={listingDisplayName}
                               className="max-h-full max-w-full object-contain"
                               fallback={
                                 <BsLayers
@@ -483,10 +468,10 @@ export default async function BusinessProfilePage({
                                 href={listing.public_href}
                                 className="text-fg-primary no-underline hover:underline"
                               >
-                                {listing.item_name ?? listing.title}
+                                {listingDisplayName}
                               </Link>
                             ) : (
-                              listing.title
+                              listingDisplayName
                             )}
                           </h3>
 
@@ -526,31 +511,12 @@ export default async function BusinessProfilePage({
                             : ''}
                         </span>
                         <div className="flex flex-wrap items-center gap-[10px]">
-                          {listing.public_href ? (
-                            <Link
-                              href={listing.public_href}
-                              aria-label={copy.viewItemPageAria(
-                                listingDisplayName
-                              )}
-                              className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
-                            >
-                              <span>{copy.viewItemPage}</span>
-                              <BsArrowUpRight aria-hidden="true" size={12} />
-                            </Link>
-                          ) : listing.website_url ? (
-                            <a
-                              href={listing.website_url}
-                              target="_blank"
-                              rel="noopener noreferrer nofollow"
-                              aria-label={copy.externalListingLinkAria(
-                                listingDisplayName
-                              )}
-                              className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
-                            >
-                              <span>{copy.externalListingLink}</span>
-                              <BsArrowUpRight aria-hidden="true" size={12} />
-                            </a>
-                          ) : null}
+                          <BusinessListingCtaLink
+                            locale={uiLocale}
+                            listingName={listingDisplayName}
+                            publicHref={listing.public_href}
+                            websiteUrl={listing.website_url}
+                          />
                         </div>
                       </div>
                     </CardContent>

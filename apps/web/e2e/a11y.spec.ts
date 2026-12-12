@@ -293,11 +293,15 @@ test('watchlist conditional controls name their item', async ({ page }) => {
 // exact visible label for voice control (WCAG 2.5.3 Label in Name).
 const BUSINESS_CTA_CASES: readonly {
   readonly path: string;
+  readonly cardSelector: string;
+  readonly headingSelector: string;
   readonly expectedName: string;
   readonly visibleByLocale: Record<'vi' | 'en' | 'cs', string>;
 }[] = [
   {
     path: '/businesses',
+    cardSelector: '[data-testid^="business-card-"]',
+    headingSelector: 'h2',
     expectedName: 'E2E Verified Retail Vietnam',
     visibleByLocale: {
       vi: 'Xem hồ sơ & mục liên kết',
@@ -307,6 +311,8 @@ const BUSINESS_CTA_CASES: readonly {
   },
   {
     path: '/businesses/e2e-verified-retail-vn',
+    cardSelector: '[data-testid^="business-listing-card-"]',
+    headingSelector: 'h3',
     expectedName: 'iPhone 16 Pro Max 256GB',
     visibleByLocale: {
       vi: 'Xem trang đánh giá trên Rate.vn',
@@ -317,7 +323,13 @@ const BUSINESS_CTA_CASES: readonly {
 ];
 
 for (const lang of ['vi', 'en', 'cs'] as const) {
-  for (const { path, expectedName, visibleByLocale } of BUSINESS_CTA_CASES) {
+  for (const {
+    path,
+    cardSelector,
+    headingSelector,
+    expectedName,
+    visibleByLocale,
+  } of BUSINESS_CTA_CASES) {
     test(`business card CTA links satisfy WCAG 2.4.4 and 2.5.3 on ${path} (${lang})`, async ({
       page,
       baseURL,
@@ -329,25 +341,54 @@ for (const lang of ['vi', 'en', 'cs'] as const) {
       await page.goto(path);
       await page.waitForLoadState('networkidle');
       const visibleText = visibleByLocale[lang];
-      const matches = await page.evaluate((target) => {
-        const out: { text: string; ariaLabel: string; href: string }[] = [];
-        for (const a of document.querySelectorAll('a[href]')) {
-          const own = (a.textContent ?? '').replace(/\s+/g, ' ').trim();
-          if (own !== target) continue;
-          out.push({
-            text: own,
-            ariaLabel: a.getAttribute('aria-label') ?? '',
-            href: a.getAttribute('href') ?? '',
-          });
+      const matches = await page.evaluate(
+        ({ target, cardSel, headingSel }) => {
+          const out: {
+            text: string;
+            ariaLabel: string;
+            cardName: string;
+            href: string;
+          }[] = [];
+          for (const a of document.querySelectorAll('a[href]')) {
+            const own = (a.textContent ?? '').replace(/\s+/g, ' ').trim();
+            if (own !== target) continue;
+            const card = a.closest(cardSel);
+            const cardName = (
+              card?.querySelector(headingSel)?.textContent ?? ''
+            )
+              .replace(/\s+/g, ' ')
+              .trim();
+            out.push({
+              text: own,
+              ariaLabel: a.getAttribute('aria-label') ?? '',
+              cardName,
+              href: a.getAttribute('href') ?? '',
+            });
+          }
+          return out;
+        },
+        {
+          target: visibleText,
+          cardSel: cardSelector,
+          headingSel: headingSelector,
         }
-        return out;
-      }, visibleText);
+      );
       expect(matches.length).toBeGreaterThan(0);
-      for (const { text, ariaLabel } of matches) {
+      for (const { text, ariaLabel, cardName } of matches) {
         expect(ariaLabel.startsWith(text)).toBe(true);
         expect(ariaLabel.length).toBeGreaterThan(text.length);
-        expect(ariaLabel).toContain(expectedName);
+        expect(cardName.length).toBeGreaterThan(0);
+        expect(ariaLabel).toContain(cardName);
       }
+      expect(
+        matches.some(
+          (m) =>
+            m.cardName === expectedName && m.ariaLabel.includes(expectedName)
+        )
+      ).toBe(true);
+      expect(new Set(matches.map((m) => m.ariaLabel)).size).toBe(
+        matches.length
+      );
     });
   }
 }

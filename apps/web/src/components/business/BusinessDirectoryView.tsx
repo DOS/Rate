@@ -171,7 +171,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     domainVerifiedBadge: 'Tên miền chính chủ',
     relatedListingsCount: (n) => `${n} mục liên kết`,
     viewProfileCta: 'Xem hồ sơ & mục liên kết',
-    viewProfileCtaAria: (name) => `Xem hồ sơ & mục liên kết của ${name}`,
+    viewProfileCtaAria: (name) => {
+      const trimmed = name.trim();
+      return trimmed
+        ? `Xem hồ sơ & mục liên kết của ${trimmed}`
+        : 'Xem hồ sơ & mục liên kết';
+    },
     resultsSummary: (shown, total) =>
       `Đang hiển thị ${shown} trên ${total} doanh nghiệp đã xác minh`,
     loadingLabel: 'Đang tải danh bạ doanh nghiệp...',
@@ -208,7 +213,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     relatedListingsCount: (n) =>
       n === 1 ? '1 related listing' : `${n} related listings`,
     viewProfileCta: 'View profile & related items',
-    viewProfileCtaAria: (name) => `View profile & related items for ${name}`,
+    viewProfileCtaAria: (name) => {
+      const trimmed = name.trim();
+      return trimmed
+        ? `View profile & related items for ${trimmed}`
+        : 'View profile & related items';
+    },
     resultsSummary: (shown, total) =>
       `Showing ${shown} of ${total} verified businesses`,
     loadingLabel: 'Loading verified businesses...',
@@ -244,7 +254,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     relatedListingsCount: (n) =>
       n === 1 ? '1 propojená položka' : `${n} propojených položek`,
     viewProfileCta: 'Zobrazit profil a položky',
-    viewProfileCtaAria: (name) => `Zobrazit profil a položky: ${name}`,
+    viewProfileCtaAria: (name) => {
+      const trimmed = name.trim();
+      return trimmed
+        ? `Zobrazit profil a položky: ${trimmed}`
+        : 'Zobrazit profil a položky';
+    },
     resultsSummary: (shown, total) =>
       `Zobrazeno ${shown} z ${total} ověřených firem`,
     loadingLabel: 'Načítání ověřených firem...',

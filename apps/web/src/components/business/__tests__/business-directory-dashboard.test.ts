@@ -11,6 +11,7 @@ import BusinessDirectoryView, {
   buildBusinessDirectoryApiUrl,
   requestBusinessDirectory,
 } from '../BusinessDirectoryView';
+import BusinessListingCtaLink from '../BusinessListingCtaLink';
 import BusinessOwnerDashboard from '../BusinessOwnerDashboard';
 import {
   generateMetadata as generateDirectoryMetadata,
@@ -240,6 +241,84 @@ async function main() {
       /<search aria-label="[^"]+"/,
       `${locale}: BusinessDirectoryView <search> landmark must carry an aria-label`
     );
+
+    // 1a-ii. Rendered WCAG 2.4.4 + 2.5.3 checks for BOTH internal and external
+    // listing CTA links on /businesses/[slug] across vi, en, and cs (DOS/Rate#3712)
+    const internalListingName = 'iPhone 16 Pro Max 256GB';
+    const externalListingName = 'Express Screen Care Program';
+    const internalCtaHtml = renderWithIntl(
+      locale,
+      React.createElement(BusinessListingCtaLink, {
+        locale,
+        listingName: internalListingName,
+        publicHref: '/smartphones/iphone-16-pro-max-256gb',
+        websiteUrl: 'https://cellphones.com.vn/iphone-16-pro-max',
+      })
+    );
+    const externalCtaHtml = renderWithIntl(
+      locale,
+      React.createElement(BusinessListingCtaLink, {
+        locale,
+        listingName: externalListingName,
+        publicHref: null,
+        websiteUrl: 'https://cellphones.com.vn/care',
+      })
+    );
+    const emptyCtaHtml = renderWithIntl(
+      locale,
+      React.createElement(BusinessListingCtaLink, {
+        locale,
+        listingName: 'No Links Listing',
+        publicHref: null,
+        websiteUrl: null,
+      })
+    );
+    assert.equal(emptyCtaHtml, '');
+
+    const parseRenderedCtaLink = (html: string) => {
+      const m = /<a\b([^>]*)><span>([^<]+)<\/span>/.exec(html);
+      assert.ok(
+        m,
+        `${locale}: expected rendered <a><span>...</span> in ${html}`
+      );
+      const attrs = m[1] ?? '';
+      return {
+        attrs,
+        text: decodeHtmlEntities(m[2] ?? ''),
+        ariaLabel: decodeHtmlEntities(
+          /\baria-label="([^"]+)"/.exec(attrs)?.[1] ?? ''
+        ),
+        href: /\bhref="([^"]+)"/.exec(attrs)?.[1] ?? '',
+      };
+    };
+
+    const internalLink = parseRenderedCtaLink(internalCtaHtml);
+    assert.ok(
+      internalLink.ariaLabel.startsWith(internalLink.text),
+      `${locale}: internal listing CTA aria-label ("${internalLink.ariaLabel}") must start with visible text "${internalLink.text}" (WCAG 2.5.3)`
+    );
+    assert.ok(
+      internalLink.ariaLabel.includes(internalListingName),
+      `${locale}: internal listing CTA aria-label ("${internalLink.ariaLabel}") must include "${internalListingName}" (WCAG 2.4.4)`
+    );
+    assert.ok(internalLink.ariaLabel.length > internalLink.text.length);
+    assert.ok(
+      internalLink.href.includes('/smartphones/iphone-16-pro-max-256gb')
+    );
+
+    const externalLink = parseRenderedCtaLink(externalCtaHtml);
+    assert.ok(
+      externalLink.ariaLabel.startsWith(externalLink.text),
+      `${locale}: external listing CTA aria-label ("${externalLink.ariaLabel}") must start with visible text "${externalLink.text}" (WCAG 2.5.3)`
+    );
+    assert.ok(
+      externalLink.ariaLabel.includes(externalListingName),
+      `${locale}: external listing CTA aria-label ("${externalLink.ariaLabel}") must include "${externalListingName}" (WCAG 2.4.4)`
+    );
+    assert.ok(externalLink.ariaLabel.length > externalLink.text.length);
+    assert.equal(externalLink.href, 'https://cellphones.com.vn/care');
+    assert.match(externalLink.attrs, /\btarget="_blank"/);
+    assert.match(externalLink.attrs, /\brel="noopener noreferrer nofollow"/);
 
     const dashHtml = renderWithIntl(
       locale,
@@ -479,6 +558,10 @@ async function main() {
       join(businessCompDir, 'BusinessDirectoryView.tsx'),
     ],
     [
+      'BusinessListingCtaLink.tsx',
+      join(businessCompDir, 'BusinessListingCtaLink.tsx'),
+    ],
+    [
       'BusinessOwnerDashboard.tsx',
       join(businessCompDir, 'BusinessOwnerDashboard.tsx'),
     ],
@@ -562,38 +645,16 @@ async function main() {
     }
   }
 
-  // 2a. Profile page listing CTA aria-label wiring & WCAG 2.5.3 Label in Name guard (DOS/Rate#3712)
+  // 2a. Profile page listing CTA wiring guard (DOS/Rate#3712)
   const profilePageSrc = readFileSync(
     join(webSrcDir, 'app/[locale]/businesses/[slug]/page.tsx'),
     'utf8'
   );
   assert.match(
     profilePageSrc,
-    /aria-label=\{copy\.viewItemPageAria\(/,
-    'businesses/[slug]/page.tsx must wire copy.viewItemPageAria onto internal listing CTA links'
+    /<BusinessListingCtaLink\b[\s\S]*listingName=\{listingDisplayName\}/,
+    'businesses/[slug]/page.tsx must render BusinessListingCtaLink with listingDisplayName'
   );
-  assert.match(
-    profilePageSrc,
-    /aria-label=\{copy\.externalListingLinkAria\(/,
-    'businesses/[slug]/page.tsx must wire copy.externalListingLinkAria onto external listing CTA links'
-  );
-  for (const [visible, ariaPrefix] of [
-    ['Xem trang đánh giá trên Rate.vn', 'Xem trang đánh giá trên Rate.vn cho '],
-    ['View on Rate.vn', 'View on Rate.vn for '],
-    ['Zobrazit na Rate.vn', 'Zobrazit na Rate.vn: '],
-    ['Xem liên kết website', 'Xem liên kết website của '],
-    ['Visit listing link', 'Visit listing link for '],
-    ['Otevřít odkaz nabídky', 'Otevřít odkaz nabídky: '],
-  ] as const) {
-    assert.ok(
-      ariaPrefix.startsWith(visible),
-      `Expected aria prefix "${ariaPrefix}" to start with visible text "${visible}"`
-    );
-    assert.ok(
-      profilePageSrc.includes(ariaPrefix),
-      `businesses/[slug]/page.tsx must define Label-in-Name aria template starting with "${ariaPrefix}"`
-    );
-  }
 
   console.warn(
     '  ✅ Business Directory & Business Owner Dashboard suite passed'
