@@ -129,7 +129,7 @@ function createFakeSitemapReadClient(
 }
 
 async function main(): Promise<void> {
-  // 1. staticEntries includes /businesses (host-independent) and honors optional latestBusiness date
+  // 1. staticEntries includes /businesses (host-independent) and omits unreliable lastModified
   {
     const noDateEntries = staticEntries(null);
     const bizIndexNoDate = noDateEntries.find(
@@ -139,27 +139,15 @@ async function main(): Promise<void> {
     assert.equal(
       bizIndexNoDate.lastModified,
       undefined,
-      '/businesses must omit lastModified when latestBusiness is absent'
+      '/businesses must omit unreliable lastModified'
     );
     assert.equal(bizIndexNoDate.changeFrequency, 'daily');
     assert.equal(bizIndexNoDate.priority, 0.86);
-
-    const latestBiz = new Date('2026-12-11T08:30:00.000Z');
-    const withDateEntries = staticEntries(null, undefined, latestBiz);
-    const bizIndexWithDate = withDateEntries.find(
-      (entry) => entryPathname(entry.url) === '/businesses'
-    );
-    assert.ok(bizIndexWithDate);
-    assert.equal(
-      (bizIndexWithDate.lastModified as Date).toISOString(),
-      '2026-12-11T08:30:00.000Z'
-    );
 
     const { proxy: revokedDate, revoke } = Proxy.revocable(new Date(), {});
     revoke();
     const invalidDateEntries = staticEntries(
       null,
-      new Date('invalid'),
       revokedDate as unknown as Date
     );
     const bizIndexInvalidDate = invalidDateEntries.find(
@@ -1219,6 +1207,21 @@ async function main(): Promise<void> {
       /[\u2013\u2014]|&[mn]dash;/i.test(helperSrc),
       false,
       'business-seo.ts must contain zero em-dashes or en-dashes'
+    );
+
+    const sitemapSrc = readFileSync(join(webSrcDir, 'app/sitemap.ts'), 'utf8');
+    const capStart = sitemapSrc.lastIndexOf('return capSitemapEntries(');
+    assert.ok(capStart > 0, 'sitemap.ts must call capSitemapEntries');
+    const capTail = sitemapSrc.slice(capStart);
+    assert.ok(
+      capTail.indexOf('...businessEntries') > -1 &&
+        capTail.indexOf('...productEntries') > -1 &&
+        capTail.indexOf('...versusEntries') > -1 &&
+        capTail.indexOf('...businessEntries') <
+          capTail.indexOf('...productEntries') &&
+        capTail.indexOf('...businessEntries') <
+          capTail.indexOf('...versusEntries'),
+      'businessEntries must appear before productEntries and versusEntries so tail capping cannot drop verified business profiles'
     );
   }
 

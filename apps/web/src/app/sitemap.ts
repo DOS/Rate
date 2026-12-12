@@ -262,12 +262,11 @@ const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 
 // Which change time a fixed page carries (DOS/Rate#786): 'catalog' pages show
 // the newest product change, 'merchants' the newest product or store change,
-// 'businesses' the newest verified business change, a category slug the newest
-// change in that category, and null pages (info and tools) a fixed content date
-// from static-page-lastmod.ts (DOS/Rate#3148): Google trusts lastmod only when
-// it is accurate, and the render time is not.
-type StaticDate =
-  'catalog' | 'merchants' | 'businesses' | CanonicalCategorySlug | null;
+// a category slug the newest change in that category, and null pages (info,
+// tools, and directories without a single reliable lastmod) look up a fixed
+// content date from static-page-lastmod.ts (DOS/Rate#3148) or omit lastmod:
+// Google trusts lastmod only when it is accurate, and the render time is not.
+type StaticDate = 'catalog' | 'merchants' | CanonicalCategorySlug | null;
 
 const STATIC_PAGES: Array<{
   path: string;
@@ -328,7 +327,7 @@ const STATIC_PAGES: Array<{
   },
   {
     path: '/businesses',
-    date: 'businesses',
+    date: null,
     changeFrequency: 'daily',
     priority: 0.86,
   },
@@ -364,8 +363,7 @@ const STATIC_PAGES: Array<{
 
 export function staticEntries(
   dates: SitemapLastModified | null,
-  latestMerchant?: Date,
-  latestBusiness?: Date
+  latestMerchant?: Date
 ): MetadataRoute.Sitemap {
   const safeDates = isPlainRecord(dates) ? dates : null;
   const rawByCategory = safeDates ? safeGetOwn(safeDates, 'byCategory') : null;
@@ -375,7 +373,6 @@ export function staticEntries(
   const rawLatest = safeDates ? safeGetOwn(safeDates, 'latest') : undefined;
   const latest = safeValidDate(rawLatest);
   const safeLatestMerchant = safeValidDate(latestMerchant);
-  const safeLatestBusiness = safeValidDate(latestBusiness);
 
   const populatedWavePages = VALID_LEADERBOARD_CATEGORIES.filter(
     (cat) =>
@@ -406,8 +403,6 @@ export function staticEntries(
       } catch {
         lastModified = undefined;
       }
-    } else if (date === 'businesses') {
-      lastModified = safeLatestBusiness;
     } else if (safeDates) {
       if (date === 'catalog') {
         lastModified = latest;
@@ -1384,17 +1379,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       businesses: rawBusinesses,
       baseUrl,
     });
-    const fallbackLatestBusiness = fallbackBusinessEntries.reduce<
-      Date | undefined
-    >(
-      (acc, entry) => newestOf(acc, safeValidDate(entry.lastModified)),
-      undefined
-    );
     return capSitemapEntries(
-      [
-        ...staticEntries(null, undefined, fallbackLatestBusiness),
-        ...fallbackBusinessEntries,
-      ],
+      [...staticEntries(null), ...fallbackBusinessEntries],
       SITEMAP_MAX_TOTAL_URLS
     );
   };
@@ -1614,10 +1600,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       businesses: rawBusinesses,
       baseUrl,
     });
-    const latestBusiness = businessEntries.reduce<Date | undefined>(
-      (acc, entry) => newestOf(acc, safeValidDate(entry.lastModified)),
-      undefined
-    );
 
     // A reduce, not a spread: one argument per merchant could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
@@ -1625,14 +1607,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         newestOf(acc, safeRowLastModified(merchant.updated_at)),
       undefined
     );
-    const staticList = staticEntries(dates, latestMerchant, latestBusiness);
+    const staticList = staticEntries(dates, latestMerchant);
     const remainingCapacity = Math.max(
       0,
       SITEMAP_MAX_TOTAL_URLS -
         staticList.length -
-        productEntries.length -
+        businessEntries.length -
         merchantEntries.length -
-        businessEntries.length
+        productEntries.length
     );
     const versusEntries = buildSitemapVersusEntries({
       products: candidateProducts,
@@ -1644,13 +1626,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       maxTotalVersusUrls: Math.min(SITEMAP_MAX_VERSUS_URLS, remainingCapacity),
     });
 
+    // Place bounded directory entries ahead of large product/versus lists so
+    // protocol tail capping never silently drops verified business profiles.
     return capSitemapEntries(
       [
         ...staticList,
+        ...businessEntries,
+        ...merchantEntries,
         ...productEntries,
         ...versusEntries,
-        ...merchantEntries,
-        ...businessEntries,
       ],
       SITEMAP_MAX_TOTAL_URLS
     );
