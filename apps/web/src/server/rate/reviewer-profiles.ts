@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server';
 import { getCategorySlugMap, getRateClient } from '@/lib/rate-api';
 import {
   EXPERT_CITATIONS_MISSING_SCHEMA_CODES,
@@ -18,7 +19,13 @@ import type {
   ReviewerRankTier,
   ReviewerXpBreakdown,
 } from '@/lib/reviewer-profiles-shared';
-import type { AuthenticatedRateRequest } from './request-auth';
+import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import { getPlacePhotosAdminClient } from './place-photos';
+import {
+  authenticateRateRequest,
+  type AuthenticatedRateRequest,
+  type RejectedRateRequest,
+} from './request-auth';
 
 export type {
   ExpertClaimMethod,
@@ -307,7 +314,218 @@ interface ReviewerQueryClient {
   from: (table: string) => unknown;
 }
 
+export interface ReviewerProfilesTestOverrides {
+  adminClient?: ReviewerQueryClient | null;
+  publicClient?: ReviewerQueryClient | null;
+  claimEnabled?: boolean;
+  authenticate?: (
+    request: Request,
+    action: string,
+    headers?: Record<string, string>
+  ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
+}
+
+const EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS = 60_000;
+
+let reviewerProfilesTestOverrides: ReviewerProfilesTestOverrides | null = null;
+let expertClaimCapabilityCache: {
+  readonly enabled: boolean;
+  readonly expiresAt: number;
+} | null = null;
+
+function createExpertClaimLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 5,
+    maxBuckets: 5_000,
+  });
+}
+
+let expertClaimRateLimiter = createExpertClaimLimiter();
+
+export function setReviewerProfilesTestOverrides(
+  overrides: ReviewerProfilesTestOverrides | null
+): void {
+  reviewerProfilesTestOverrides = overrides;
+  expertClaimCapabilityCache = null;
+}
+
+export function resetReviewerProfilesTestOverrides(): void {
+  reviewerProfilesTestOverrides = null;
+  expertClaimCapabilityCache = null;
+}
+
+export function resetReviewerProfilesRateLimitersForTests(): void {
+  expertClaimRateLimiter = createExpertClaimLimiter();
+}
+
+export function checkExpertClaimRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: expertClaimRateLimiter.allow(`expert-claim:${userId}`),
+    retryAfterSeconds: 600,
+  };
+}
+
+function isAnonymousAuthUser(user: unknown): boolean {
+  if (typeof user !== 'object' || user === null) return false;
+  if (!Object.prototype.hasOwnProperty.call(user, 'is_anonymous')) {
+    return false;
+  }
+  return (user as { is_anonymous?: unknown }).is_anonymous === true;
+}
+
+export async function authenticateReviewerClaimUser(
+  request: Request,
+  action: string,
+  headers?: Record<string, string>
+): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
+  const auth = reviewerProfilesTestOverrides?.authenticate
+    ? await reviewerProfilesTestOverrides.authenticate(request, action, headers)
+    : await authenticateRateRequest(request, action, headers);
+  if (!auth.ok) {
+    return auth;
+  }
+  if (isAnonymousAuthUser(auth.user)) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          ok: false,
+          code: 'ANONYMOUS_NOT_ALLOWED',
+          error: `Sign in with a full Rate account to ${action}.`,
+        },
+        {
+          status: 403,
+          headers: {
+            ...headers,
+            'Cache-Control': 'private, no-store',
+          },
+        }
+      ),
+    };
+  }
+  return auth;
+}
+
+const EXPERT_CLAIM_CONTRACT_COLUMNS =
+  'id, claimant_user_id, profile_slug, expert_source_id, method, verification_target, note, status, created_at';
+
+export function getReviewerProfilesAdminClient(): ReviewerQueryClient | null {
+  if (
+    reviewerProfilesTestOverrides &&
+    'adminClient' in reviewerProfilesTestOverrides
+  ) {
+    return reviewerProfilesTestOverrides.adminClient ?? null;
+  }
+  const baseAdmin = getPlacePhotosAdminClient();
+  if (!baseAdmin) return null;
+  return baseAdmin.schema('rate') as unknown as ReviewerQueryClient;
+}
+
+/**
+ * Checks whether the expert claim write contract (`RATE_EXPERT_CLAIM_ENABLED=1`
+ * AND `rate.expert_claim_requests` with all required columns accessible via the
+ * server admin client) is live. Fails closed (`false`) unless both the rollout
+ * capability flag is enabled and the full column contract probe succeeds, so
+ * SSR never renders a dead claim form during partial or unstarted rollouts.
+ */
+export async function isExpertClaimEnabled(deps?: {
+  client?: ReviewerQueryClient | null;
+  flagEnabled?: boolean;
+  bypassCache?: boolean;
+}): Promise<boolean> {
+  if (
+    deps?.client === undefined &&
+    deps?.flagEnabled === undefined &&
+    reviewerProfilesTestOverrides &&
+    typeof reviewerProfilesTestOverrides.claimEnabled === 'boolean'
+  ) {
+    return reviewerProfilesTestOverrides.claimEnabled;
+  }
+
+  const flagEnabled =
+    typeof deps?.flagEnabled === 'boolean'
+      ? deps.flagEnabled
+      : process.env.RATE_EXPERT_CLAIM_ENABLED === '1';
+
+  const canUseCache =
+    deps?.client === undefined &&
+    deps?.flagEnabled === undefined &&
+    !deps?.bypassCache &&
+    reviewerProfilesTestOverrides === null;
+
+  if (!flagEnabled) {
+    if (canUseCache) {
+      expertClaimCapabilityCache = {
+        enabled: false,
+        expiresAt: Date.now() + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return false;
+  }
+
+  const now = Date.now();
+  if (
+    canUseCache &&
+    expertClaimCapabilityCache &&
+    expertClaimCapabilityCache.expiresAt > now
+  ) {
+    return expertClaimCapabilityCache.enabled;
+  }
+
+  const client =
+    deps?.client !== undefined ? deps.client : getReviewerProfilesAdminClient();
+
+  if (!client) {
+    if (canUseCache) {
+      expertClaimCapabilityCache = {
+        enabled: false,
+        expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return false;
+  }
+
+  try {
+    // Use a bounded GET (not HEAD) over the full write-contract column list
+    // because PostgREST 404 on a missing table has no body for HEAD (masked as
+    // 204 by postgrest-js) and a `select('id')` probe misses partial rollouts
+    // lacking required insert columns.
+    const query = client.from('expert_claim_requests') as {
+      select: (cols: string) => {
+        limit: (n: number) => Promise<{ data?: unknown; error?: unknown }>;
+      };
+    };
+    const res = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
+    const enabled = Boolean(res && !res.error && Array.isArray(res.data));
+    if (canUseCache) {
+      expertClaimCapabilityCache = {
+        enabled,
+        expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return enabled;
+  } catch {
+    if (canUseCache) {
+      expertClaimCapabilityCache = {
+        enabled: false,
+        expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return false;
+  }
+}
+
 function getDefaultClient(): ReviewerQueryClient | null {
+  if (
+    reviewerProfilesTestOverrides &&
+    'publicClient' in reviewerProfilesTestOverrides
+  ) {
+    return reviewerProfilesTestOverrides.publicClient ?? null;
+  }
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
     return null;
   }
@@ -881,10 +1099,16 @@ function domainMatchesSource(candidate: string, sourceDomain: string): boolean {
 }
 
 export async function initiateExpertClaim(
-  caller: Pick<AuthenticatedRateRequest, 'userId' | 'rateClient'>,
+  caller: Pick<AuthenticatedRateRequest, 'userId'> & {
+    readonly rateClient?: unknown;
+  },
   slug: string,
   input: unknown,
-  deps?: { publicClient?: ReviewerQueryClient | null }
+  deps?: {
+    publicClient?: ReviewerQueryClient | null;
+    adminClient?: ReviewerQueryClient | null;
+    flagEnabled?: boolean;
+  }
 ): Promise<InitiateExpertClaimResult> {
   if (!isValidReviewerSlug(slug)) {
     return {
@@ -943,7 +1167,7 @@ export async function initiateExpertClaim(
 
   const profile = await getPublicReviewerProfile(
     slug,
-    deps ? { client: deps.publicClient } : undefined
+    deps && 'publicClient' in deps ? { client: deps.publicClient } : undefined
   );
   if (!profile) {
     return {
@@ -992,9 +1216,39 @@ export async function initiateExpertClaim(
   const txtRecordHint =
     method === 'dns_txt' ? `rate-expert-verify=${slug}` : undefined;
 
+  const flagEnabled =
+    typeof deps?.flagEnabled === 'boolean'
+      ? deps.flagEnabled
+      : reviewerProfilesTestOverrides &&
+          typeof reviewerProfilesTestOverrides.claimEnabled === 'boolean'
+        ? reviewerProfilesTestOverrides.claimEnabled
+        : process.env.RATE_EXPERT_CLAIM_ENABLED === '1';
+
+  if (!flagEnabled) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'CLAIM_SCHEMA_PENDING',
+      error: 'Expert claim service is rolling out and will be live shortly',
+    };
+  }
+
+  const adminClient =
+    deps && 'adminClient' in deps
+      ? (deps.adminClient ?? null)
+      : getReviewerProfilesAdminClient();
+
+  if (!adminClient) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'CLAIM_SCHEMA_PENDING',
+      error: 'Expert claim service is rolling out and will be live shortly',
+    };
+  }
+
   try {
-    const rateClient = caller.rateClient as unknown as ReviewerQueryClient;
-    const insertQuery = rateClient.from('expert_claim_requests') as {
+    const insertQuery = adminClient.from('expert_claim_requests') as {
       insert: (payload: Record<string, unknown>) => {
         select: (cols: string) => {
           single: () => Promise<{
@@ -1007,6 +1261,7 @@ export async function initiateExpertClaim(
 
     const { data, error } = await insertQuery
       .insert({
+        claimant_user_id: caller.userId,
         profile_slug: slug,
         expert_source_id: profile.expertSource?.id ?? null,
         method,
@@ -1018,7 +1273,17 @@ export async function initiateExpertClaim(
       .single();
 
     if (error) {
-      if (isMissingReviewerSchemaError(error)) {
+      const errCode =
+        typeof error === 'object' &&
+        error !== null &&
+        typeof (error as Record<string, unknown>).code === 'string'
+          ? ((error as Record<string, unknown>).code as string).trim()
+          : '';
+      if (isMissingReviewerSchemaError(error) || errCode === '42501') {
+        expertClaimCapabilityCache = {
+          enabled: false,
+          expiresAt: Date.now() + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+        };
         return {
           ok: false,
           status: 503,

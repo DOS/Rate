@@ -3724,8 +3724,11 @@
     "errorTitleRequired": "Vui lòng nhập tên sản phẩm, địa điểm hoặc gian hàng.",
     "errorSignInRequired": "Vui lòng đăng nhập để thực hiện thao tác này.",
     "errorMigrationPending": "Tính năng đang cập nhật dữ liệu, vui lòng thử lại sau ít phút.",
+    "errorRateLimited": "Bạn thao tác quá nhanh. Vui lòng chờ một lát rồi thử lại.",
+    "composerUnavailableNotice": "Tính năng gửi yêu cầu review đang tạm bảo trì và sẽ sớm mở lại.",
     "errorSubmitFailed": "Không thể gửi yêu cầu lúc này. Vui lòng thử lại.",
-    "errorWatchFailed": "Không thể cập nhật lượt hóng lúc này."
+    "errorWatchFailed": "Không thể cập nhật lượt hóng lúc này.",
+    "retryWatchSync": "Tải lại trạng thái theo dõi"
   },
   "reviewers": {
     "metaFallbackTitle": "Hồ sơ người đánh giá | Rate.vn",
@@ -3795,6 +3798,7 @@
     "verifiedExpertSummary": "Đã xác minh tên miền {domain} · Đồng bộ {count} bài đo.",
     "claimTitle": "Đại diện {name}?",
     "claimBadge": "Claim",
+    "claimSoonBadge": "Sắp ra mắt",
     "claimBenefitVerify": "Xác minh qua {domain} hoặc DNS",
     "claimBenefitMerge": "Gộp {count} bài cũ về tài khoản chính chủ",
     "claimBenefitDirect": "Đăng đánh giá chuyên gia trực tiếp",
@@ -3810,6 +3814,7 @@
     "claimSuccessDns": "Đã tạo yêu cầu cho {target}. Thêm bản ghi TXT {txtRecord} để hoàn tất.",
     "claimAuthRequired": "Vui lòng đăng nhập tài khoản Rate.vn trước khi nhận quyền chuyên gia.",
     "claimUnavailable": "Tính năng nhận quyền chuyên gia đang được triển khai và sẽ sớm mở.",
+    "claimRateLimited": "Bạn gửi quá nhiều yêu cầu xác minh. Vui lòng chờ một lát rồi thử lại.",
     "claimErrorGeneric": "Không thể gửi yêu cầu xác minh. Vui lòng kiểm tra thông tin và thử lại."
   },
   "baitReport": {

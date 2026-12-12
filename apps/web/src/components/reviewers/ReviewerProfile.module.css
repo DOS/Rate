@@ -578,6 +578,16 @@
     color: var(--rate-status-bad-fg, #f87171);
   }
 
+  .claimRolloutNotice {
+    font-size: 12.5px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    line-height: 1.5;
+    background: var(--rate-bg-elevated, #1c2026);
+    border: 1px solid var(--rate-border-subtle, #262b33);
+    color: var(--rate-fg-secondary, #94a3b8);
+  }
+
   .expertScoreRow {
     display: flex;
     flex-wrap: wrap;

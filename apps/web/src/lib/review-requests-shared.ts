@@ -253,6 +253,11 @@ export function parseRequestSourceUrl(
   if (isBlockedHost(parsed.hostname)) {
     return null;
   }
+  // Percent-encoding Unicode paths can expand `parsed.href` past the DB
+  // `review_requests_source_url_format` check constraint (2048 chars).
+  if (parsed.href.length > MAX_REQUEST_URL_LENGTH) {
+    return null;
+  }
 
   const cleanHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
   const suggestedTitle = extractFallbackTitleFromUrl(parsed, cleanHost);
@@ -287,7 +292,11 @@ export function sanitizeRequestInput(
 
   const rawSourceUrl = ownProp(body, 'source_url');
   let parsedUrl: ParsedRequestSourceUrl | null = null;
-  if (rawSourceUrl !== undefined && rawSourceUrl !== null && rawSourceUrl !== '') {
+  if (
+    rawSourceUrl !== undefined &&
+    rawSourceUrl !== null &&
+    rawSourceUrl !== ''
+  ) {
     if (typeof rawSourceUrl !== 'string') {
       return { ok: false, error: 'Invalid source URL.' };
     }
@@ -307,7 +316,10 @@ export function sanitizeRequestInput(
       return { ok: false, error: 'Requested title must be a string.' };
     }
     if (HAS_LONE_SURROGATE_RE.test(rawTitle)) {
-      return { ok: false, error: 'Requested title contains invalid characters.' };
+      return {
+        ok: false,
+        error: 'Requested title contains invalid characters.',
+      };
     }
     title = rawTitle
       .replace(CONTROL_CHAR_GLOBAL_RE, ' ')

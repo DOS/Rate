@@ -24,13 +24,17 @@ const Provider = NextIntlClientProvider as unknown as React.ComponentType<{
 
 function render(
   locale: keyof typeof catalogs,
-  profile: PublicReviewerProfile
+  profile: PublicReviewerProfile,
+  options?: { claimEnabled?: boolean }
 ): string {
   return renderToStaticMarkup(
     React.createElement(
       Provider,
       { locale, messages: catalogs[locale], timeZone: 'Asia/Ho_Chi_Minh' },
-      React.createElement(ReviewerProfileClient, { profile })
+      React.createElement(ReviewerProfileClient, {
+        profile,
+        claimEnabled: options?.claimEnabled,
+      })
     )
   );
 }
@@ -223,6 +227,45 @@ test('SSR renders external_expert mode across vi, en, cs using ExpertStarRating 
         `${locale} expert HTML must not contain ${rule.label}`
       );
     }
+  }
+});
+
+test('SSR hides dead expert claim form and shows honest rollout notice when claimEnabled is false (default)', () => {
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    const defaultHtml = render(locale, EXPERT_PROFILE);
+    assert.ok(
+      defaultHtml.includes('data-testid="expert-claim-card"'),
+      `${locale}: claim card rendered`
+    );
+    assert.ok(
+      defaultHtml.includes('data-testid="expert-claim-rollout-notice"'),
+      `${locale}: rollout notice rendered when claimEnabled is omitted/false`
+    );
+    assert.equal(
+      defaultHtml.includes('<form'),
+      false,
+      `${locale}: dead claim form must NOT render when claimEnabled is false`
+    );
+    assert.equal(
+      defaultHtml.includes('type="submit"'),
+      false,
+      `${locale}: dead submit button must NOT render when claimEnabled is false`
+    );
+
+    const enabledHtml = render(locale, EXPERT_PROFILE, { claimEnabled: true });
+    assert.equal(
+      enabledHtml.includes('data-testid="expert-claim-rollout-notice"'),
+      false,
+      `${locale}: rollout notice must NOT render when claimEnabled is true`
+    );
+    assert.ok(
+      enabledHtml.includes('<form'),
+      `${locale}: claim form renders when claimEnabled is true`
+    );
+    assert.ok(
+      enabledHtml.includes('type="submit"'),
+      `${locale}: claim submit button renders when claimEnabled is true`
+    );
   }
 });
 

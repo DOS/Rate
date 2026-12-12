@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'next-intl';
 import { Link } from '@/lib/navigation';
 import StarRating from '@/components/elementary/StarRating';
@@ -22,6 +22,8 @@ export interface ReviewRequestsClientProps {
   readonly initialTopRespondents: readonly PublicReviewerProfileSummary[];
   readonly initialSort?: ReviewRequestSort;
   readonly schemaReady?: boolean;
+  readonly writesEnabled?: boolean;
+  readonly bountyEnabled?: boolean;
 }
 
 function formatCategoryLabel(slug: string | null): string | null {
@@ -54,6 +56,8 @@ export default function ReviewRequestsClient({
   initialTopRespondents,
   initialSort = 'hot',
   schemaReady = true,
+  writesEnabled = schemaReady,
+  bountyEnabled = false,
 }: ReviewRequestsClientProps) {
   const t = useTranslations('requests');
 
@@ -64,13 +68,16 @@ export default function ReviewRequestsClient({
   const [bounty, setBounty] = useState<number>(0);
 
   const [activeSort, setActiveSort] = useState<ReviewRequestSort>(initialSort);
-  const [requests, setRequests] = useState<readonly ReviewRequestItem[]>(
-    initialRequests
-  );
+  const [requests, setRequests] =
+    useState<readonly ReviewRequestItem[]>(initialRequests);
   const [totalOpenCount, setTotalOpenCount] = useState<number>(
     initialTotalOpenCount
   );
   const [watchedIds, setWatchedIds] = useState<Record<string, boolean>>({});
+  const [watchSyncState, setWatchSyncState] = useState<
+    'idle' | 'loading' | 'ready' | 'failed'
+  >('idle');
+  const [watchSyncNonce, setWatchSyncNonce] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingFeed, setIsLoadingFeed] = useState(false);
   const [watchingBusyId, setWatchingBusyId] = useState<string | null>(null);
@@ -78,6 +85,114 @@ export default function ReviewRequestsClient({
     readonly tone: 'error' | 'success';
     readonly text: string;
   } | null>(null);
+
+  const openRequestIdsKey = useMemo(
+    () =>
+      requests
+        .filter((req) => req.status !== 'fulfilled')
+        .map((req) => req.id)
+        .slice(0, 100)
+        .join(','),
+    [requests]
+  );
+
+  useEffect(() => {
+    if (!writesEnabled || !openRequestIdsKey) {
+      setWatchSyncState('idle');
+      return;
+    }
+    const ids = openRequestIdsKey.split(',').filter(Boolean);
+    if (ids.length === 0) {
+      setWatchSyncState('idle');
+      return;
+    }
+
+    const controller = new AbortController();
+    setWatchSyncState('loading');
+
+    fetch('/api/v1/rate/requests/my-watches', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ ids }),
+      redirect: 'error',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return;
+        if (res.status === 401 || res.status === 403) {
+          // Visitor is signed out or anonymous: clear any stale watched map.
+          setWatchedIds({});
+          setWatchSyncState('ready');
+          return;
+        }
+        if (!res.ok) {
+          // Transient 5xx/503/429: keep watch state unknown rather than risking
+          // accidentally toggling off an existing watch.
+          setWatchSyncState('failed');
+          return;
+        }
+        const body = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          watched_ids?: unknown;
+        } | null;
+        if (!body?.ok || !Array.isArray(body.watched_ids)) {
+          setWatchSyncState('failed');
+          return;
+        }
+        const nextWatched = new Set(
+          body.watched_ids.filter((id): id is string => typeof id === 'string')
+        );
+        const fresh: Record<string, boolean> = {};
+        for (const id of ids) {
+          fresh[id] = nextWatched.has(id);
+        }
+        setWatchedIds(fresh);
+        setWatchSyncState('ready');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setWatchSyncState('failed');
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [writesEnabled, openRequestIdsKey, watchSyncNonce]);
+
+  useEffect(() => {
+    if (!writesEnabled) return;
+
+    const handleStorage = (event: StorageEvent) => {
+      // Cross-tab Supabase auth change (sign-in, sign-out, account switch):
+      // immediately drop stale caller watches and re-sync before clicks proceed.
+      if (
+        event.key === null ||
+        event.key.includes('auth-token') ||
+        event.key.startsWith('sb-')
+      ) {
+        setWatchedIds({});
+        setWatchSyncState('loading');
+        setWatchSyncNonce((n) => n + 1);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setWatchSyncNonce((n) => n + 1);
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [writesEnabled]);
 
   const parsedUrlPreview = useMemo(() => {
     const trimmed = urlInput.trim();
@@ -137,6 +252,7 @@ export default function ReviewRequestsClient({
 
     setIsSubmitting(true);
     try {
+      const effectiveBounty = bountyEnabled ? bounty : 0;
       const payload =
         mode === 'url'
           ? {
@@ -144,12 +260,12 @@ export default function ReviewRequestsClient({
               requested_title:
                 titleInput.trim() || parsedUrlPreview!.suggestedTitle,
               question_note: questionInput.trim() || undefined,
-              bounty_rate: bounty,
+              bounty_rate: effectiveBounty,
             }
           : {
               requested_title: titleInput.trim(),
               question_note: questionInput.trim() || undefined,
-              bounty_rate: bounty,
+              bounty_rate: effectiveBounty,
             };
 
       const res = await fetch('/api/v1/rate/requests', {
@@ -167,10 +283,18 @@ export default function ReviewRequestsClient({
         code?: string;
         error?: string;
         request?: ReviewRequestItem;
+        watching?: boolean;
       } | null;
 
-      if (res.status === 401) {
+      if (
+        res.status === 401 ||
+        (res.status === 403 && body?.code === 'ANONYMOUS_NOT_ALLOWED')
+      ) {
         setFeedback({ tone: 'error', text: t('errorSignInRequired') });
+        return;
+      }
+      if (res.status === 429) {
+        setFeedback({ tone: 'error', text: t('errorRateLimited') });
         return;
       }
       if (res.status === 503) {
@@ -186,6 +310,9 @@ export default function ReviewRequestsClient({
       }
 
       setRequests((prev) => [body.request!, ...prev]);
+      if (body.watching === true) {
+        setWatchedIds((prev) => ({ ...prev, [body.request!.id]: true }));
+      }
       setTotalOpenCount((prev) => prev + 1);
       setUrlInput('');
       setTitleInput('');
@@ -201,6 +328,13 @@ export default function ReviewRequestsClient({
 
   async function handleToggleWatch(requestId: string) {
     if (watchingBusyId) return;
+    if (watchSyncState === 'failed') {
+      setWatchSyncNonce((n) => n + 1);
+      return;
+    }
+    if (watchSyncState === 'loading') return;
+
+    const desiredWatch = !watchedIds[requestId];
     setWatchingBusyId(requestId);
     setFeedback(null);
     try {
@@ -208,19 +342,32 @@ export default function ReviewRequestsClient({
         `/api/v1/rate/requests/${encodeURIComponent(requestId)}/watch`,
         {
           method: 'POST',
-          headers: { Accept: 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ watch: desiredWatch }),
           redirect: 'error',
         }
       );
       const body = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         watching?: boolean;
         watcher_count?: number | null;
         error?: string;
       } | null;
 
-      if (res.status === 401) {
+      if (
+        res.status === 401 ||
+        (res.status === 403 && body?.code === 'ANONYMOUS_NOT_ALLOWED')
+      ) {
+        setWatchedIds({});
         setFeedback({ tone: 'error', text: t('errorSignInRequired') });
+        return;
+      }
+      if (res.status === 429) {
+        setFeedback({ tone: 'error', text: t('errorRateLimited') });
         return;
       }
       if (res.status === 503) {
@@ -280,156 +427,176 @@ export default function ReviewRequestsClient({
                 </span>
               </div>
 
-              <div
-                className={styles.segTabs}
-                role="tablist"
-                aria-label={t('modeAriaLabel')}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'url'}
-                  className={`${styles.segTab} ${mode === 'url' ? styles.segTabActive : ''}`}
-                  onClick={() => setMode('url')}
-                >
-                  {t('modeUrl')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'existing'}
-                  className={`${styles.segTab} ${mode === 'existing' ? styles.segTabActive : ''}`}
-                  onClick={() => setMode('existing')}
-                >
-                  {t('modeExisting')}
-                </button>
-              </div>
+              {writesEnabled ? (
+                <>
+                  <div
+                    className={styles.segTabs}
+                    role="tablist"
+                    aria-label={t('modeAriaLabel')}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === 'url'}
+                      className={`${styles.segTab} ${mode === 'url' ? styles.segTabActive : ''}`}
+                      onClick={() => setMode('url')}
+                    >
+                      {t('modeUrl')}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mode === 'existing'}
+                      className={`${styles.segTab} ${mode === 'existing' ? styles.segTabActive : ''}`}
+                      onClick={() => setMode('existing')}
+                    >
+                      {t('modeExisting')}
+                    </button>
+                  </div>
 
-              <form onSubmit={handleSubmit}>
-                {mode === 'url' ? (
-                  <div>
-                    <div className={styles.composerRow}>
-                      <input
-                        type="url"
-                        value={urlInput}
-                        onChange={(e) => setUrlInput(e.target.value)}
-                        className={`${styles.input} ${styles.urlInput}`}
-                        placeholder={t('urlPlaceholder')}
-                        aria-label={t('urlPlaceholder')}
-                      />
+                  <form onSubmit={handleSubmit}>
+                    {mode === 'url' ? (
+                      <div>
+                        <div className={styles.composerRow}>
+                          <input
+                            type="url"
+                            value={urlInput}
+                            onChange={(e) => setUrlInput(e.target.value)}
+                            className={`${styles.input} ${styles.urlInput}`}
+                            placeholder={t('urlPlaceholder')}
+                            aria-label={t('urlPlaceholder')}
+                          />
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnSm}`}
+                            onClick={() => setUrlInput(DEMO_REQUEST_URL)}
+                          >
+                            {t('demoUrlBtn')}
+                          </button>
+                        </div>
+
+                        {parsedUrlPreview && (
+                          <div
+                            className={styles.autoPreview}
+                            data-testid="auto-item-preview"
+                          >
+                            <div
+                              className={styles.autoThumb}
+                              aria-hidden="true"
+                            >
+                              ★
+                            </div>
+                            <div className={styles.autoBody}>
+                              <div className={styles.pillRow}>
+                                <span
+                                  className={`${styles.pill} ${styles.pillGood}`}
+                                >
+                                  {t('autoCreateBadge')}
+                                </span>
+                              </div>
+                              <strong className={styles.autoTitle}>
+                                {parsedUrlPreview.suggestedTitle}
+                              </strong>
+                              <div className={styles.autoDomain}>
+                                {parsedUrlPreview.hostname}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {hasInvalidUrl && (
+                          <div
+                            className={styles.autoPreviewInvalid}
+                            role="alert"
+                          >
+                            {t('errorInvalidUrl')}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className={styles.composerRow}>
+                        <input
+                          type="text"
+                          value={titleInput}
+                          onChange={(e) => setTitleInput(e.target.value)}
+                          maxLength={200}
+                          className={styles.input}
+                          placeholder={t('existingPlaceholder')}
+                          aria-label={t('existingPlaceholder')}
+                        />
+                      </div>
+                    )}
+
+                    <textarea
+                      value={questionInput}
+                      onChange={(e) => setQuestionInput(e.target.value)}
+                      maxLength={1000}
+                      className={styles.textarea}
+                      placeholder={t('questionPlaceholder')}
+                      aria-label={t('questionPlaceholder')}
+                    />
+
+                    <div className={styles.composerFooter}>
+                      {bountyEnabled && (
+                        <div className={styles.bountyGroup}>
+                          <span className={styles.bountyLabel}>
+                            {t('bountyLabel')}
+                          </span>
+                          {BOUNTY_PRESETS.map((amount) => {
+                            const isActive = bounty === amount;
+                            const label =
+                              amount === 0
+                                ? '0'
+                                : amount === 100
+                                  ? '+100 RATE'
+                                  : `+${amount}`;
+                            return (
+                              <button
+                                key={amount}
+                                type="button"
+                                aria-pressed={isActive}
+                                className={`${styles.btn} ${styles.btnSm} ${isActive ? styles.btnGood : ''}`}
+                                onClick={() => setBounty(amount)}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
                       <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnSm}`}
-                        onClick={() => setUrlInput(DEMO_REQUEST_URL)}
+                        type="submit"
+                        disabled={isSubmitting}
+                        className={`${styles.btn} ${styles.btnPrimary}`}
                       >
-                        {t('demoUrlBtn')}
+                        {isSubmitting ? t('submitting') : t('submitBtn')}
                       </button>
                     </div>
 
-                    {parsedUrlPreview && (
+                    {feedback && (
                       <div
-                        className={styles.autoPreview}
-                        data-testid="auto-item-preview"
+                        role="status"
+                        className={`${styles.statusMessage} ${
+                          feedback.tone === 'error'
+                            ? styles.statusError
+                            : styles.statusSuccess
+                        }`}
                       >
-                        <div className={styles.autoThumb} aria-hidden="true">
-                          ★
-                        </div>
-                        <div className={styles.autoBody}>
-                          <div className={styles.pillRow}>
-                            <span
-                              className={`${styles.pill} ${styles.pillGood}`}
-                            >
-                              {t('autoCreateBadge')}
-                            </span>
-                          </div>
-                          <strong className={styles.autoTitle}>
-                            {parsedUrlPreview.suggestedTitle}
-                          </strong>
-                          <div className={styles.autoDomain}>
-                            {parsedUrlPreview.hostname}
-                          </div>
-                        </div>
+                        {feedback.text}
                       </div>
                     )}
-
-                    {hasInvalidUrl && (
-                      <div className={styles.autoPreviewInvalid} role="alert">
-                        {t('errorInvalidUrl')}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className={styles.composerRow}>
-                    <input
-                      type="text"
-                      value={titleInput}
-                      onChange={(e) => setTitleInput(e.target.value)}
-                      maxLength={200}
-                      className={styles.input}
-                      placeholder={t('existingPlaceholder')}
-                      aria-label={t('existingPlaceholder')}
-                    />
-                  </div>
-                )}
-
-                <textarea
-                  value={questionInput}
-                  onChange={(e) => setQuestionInput(e.target.value)}
-                  maxLength={1000}
-                  className={styles.textarea}
-                  placeholder={t('questionPlaceholder')}
-                  aria-label={t('questionPlaceholder')}
-                />
-
-                <div className={styles.composerFooter}>
-                  <div className={styles.bountyGroup}>
-                    <span className={styles.bountyLabel}>
-                      {t('bountyLabel')}
-                    </span>
-                    {BOUNTY_PRESETS.map((amount) => {
-                      const isActive = bounty === amount;
-                      const label =
-                        amount === 0
-                          ? '0'
-                          : amount === 100
-                            ? '+100 RATE'
-                            : `+${amount}`;
-                      return (
-                        <button
-                          key={amount}
-                          type="button"
-                          aria-pressed={isActive}
-                          className={`${styles.btn} ${styles.btnSm} ${isActive ? styles.btnGood : ''}`}
-                          onClick={() => setBounty(amount)}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                  >
-                    {isSubmitting ? t('submitting') : t('submitBtn')}
-                  </button>
+                  </form>
+                </>
+              ) : (
+                <div
+                  className={styles.composerUnavailableNotice}
+                  data-testid="review-requests-writes-unavailable"
+                  role="note"
+                >
+                  {t('composerUnavailableNotice')}
                 </div>
-
-                {feedback && (
-                  <div
-                    role="status"
-                    className={`${styles.statusMessage} ${
-                      feedback.tone === 'error'
-                        ? styles.statusError
-                        : styles.statusSuccess
-                    }`}
-                  >
-                    {feedback.text}
-                  </div>
-                )}
-              </form>
+              )}
             </section>
 
             {/* Filter Bar */}
@@ -465,6 +632,24 @@ export default function ReviewRequestsClient({
             </div>
 
             {/* Request Feed */}
+            {watchSyncState === 'failed' && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`${styles.statusMessage} ${styles.statusError} ${styles.watchSyncBanner}`}
+                data-testid="review-requests-watch-sync-error"
+              >
+                <span>{t('errorWatchFailed')}</span>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnSm}`}
+                  onClick={() => setWatchSyncNonce((n) => n + 1)}
+                >
+                  {t('retryWatchSync')}
+                </button>
+              </div>
+            )}
+
             <div
               className={styles.feed}
               aria-busy={isLoadingFeed}
@@ -595,7 +780,12 @@ export default function ReviewRequestsClient({
                           <>
                             <button
                               type="button"
-                              disabled={watchingBusyId === req.id}
+                              disabled={
+                                !writesEnabled ||
+                                watchSyncState === 'loading' ||
+                                watchSyncState === 'failed' ||
+                                watchingBusyId === req.id
+                              }
                               aria-pressed={isWatching}
                               className={`${styles.btn} ${styles.btnSm} ${isWatching ? styles.btnWatching : ''}`}
                               onClick={() => handleToggleWatch(req.id)}

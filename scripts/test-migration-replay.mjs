@@ -52,14 +52,72 @@ try {
     () => asRole('anon', 'SELECT * FROM rate.business_members'),
     /permission denied for table business_members/
   );
+
+  // Column-level ACL hardening (20270105180000): neither anon nor authenticated
+  // may select sensitive/internal columns (or table-wide *) on rate.businesses
+  // or rate.business_listings; authenticator and rate_worker have zero access.
+  const businessesDeniedCols = [
+    'contact_email',
+    'contact_phone',
+    'tax_id',
+    'dos_organization_id',
+    'verified_by',
+    'created_by',
+    'metadata',
+  ];
+  const businessListingsDeniedCols = [
+    'claim_id',
+    'moderation_note',
+    'reviewed_by',
+    'reviewed_at',
+    'created_by',
+    'metadata',
+  ];
+  for (const role of ['anon', 'authenticated']) {
+    assert.throws(
+      () => asRole(role, 'SELECT * FROM rate.businesses'),
+      /permission denied for table businesses/
+    );
+    assert.throws(
+      () => asRole(role, 'SELECT * FROM rate.business_listings'),
+      /permission denied for table business_listings/
+    );
+    for (const col of businessesDeniedCols) {
+      assert.throws(
+        () => asRole(role, `SELECT ${col} FROM rate.businesses`),
+        /permission denied for table businesses/,
+        `${role} must not select sensitive column rate.businesses.${col}`
+      );
+    }
+    for (const col of businessListingsDeniedCols) {
+      assert.throws(
+        () => asRole(role, `SELECT ${col} FROM rate.business_listings`),
+        /permission denied for table business_listings/,
+        `${role} must not select sensitive column rate.business_listings.${col}`
+      );
+    }
+  }
+  for (const role of ['authenticator', 'rate_worker']) {
+    assert.throws(
+      () => asRole(role, 'SELECT id FROM rate.businesses'),
+      /permission denied/
+    );
+    assert.throws(
+      () => asRole(role, 'SELECT id FROM rate.business_listings'),
+      /permission denied/
+    );
+  }
+
   // Populate verified + pending businesses and approved/draft listings so RLS
-  // row-level visibility is exercised directly as anon without status filters.
+  // row-level visibility and safe column ACLs are exercised directly as anon
+  // and authenticated without status filters.
   sql(`
     INSERT INTO auth.users (id)
     VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa3701');
     INSERT INTO rate.businesses (
       id, slug, name, primary_type, business_roles, country_code,
-      verification_status, created_by
+      contact_email, contact_phone, tax_id, verification_status,
+      verified_by, created_by
     )
     VALUES
       (
@@ -69,7 +127,11 @@ try {
         'seller',
         ARRAY['seller']::text[],
         'VN',
+        'owner@replay-verified.example',
+        '+84901234567',
+        '0312345678',
         'verified',
+        'replay-moderator',
         'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa3701'
       ),
       (
@@ -79,11 +141,16 @@ try {
         'seller',
         ARRAY['seller']::text[],
         'VN',
+        'pending@replay-pending.example',
+        NULL,
+        NULL,
         'pending',
+        NULL,
         'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa3701'
       );
     INSERT INTO rate.business_listings (
-      id, business_id, listing_kind, relationship_role, title, status, created_by
+      id, business_id, listing_kind, relationship_role, title, status,
+      moderation_note, reviewed_by, reviewed_at, created_by
     )
     VALUES
       (
@@ -93,6 +160,9 @@ try {
         'authorized_seller',
         'Approved listing on verified business',
         'approved',
+        'Internal approval note',
+        'replay-moderator',
+        now(),
         'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa3701'
       ),
       (
@@ -102,6 +172,9 @@ try {
         'service_provider',
         'Draft listing on verified business',
         'draft',
+        NULL,
+        NULL,
+        NULL,
         'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa3701'
       ),
       (
@@ -111,24 +184,49 @@ try {
         'authorized_seller',
         'Approved listing on pending business',
         'approved',
+        NULL,
+        NULL,
+        NULL,
         'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa3701'
       );
   `);
+  const safeBusinessCols =
+    'id, slug, name, legal_name, primary_type, business_roles, country_code, website_url, primary_domain, additional_domains, logo_url, description, verification_status, domain_verified_at, verified_at, created_at, updated_at';
+  const safeListingCols =
+    'id, business_id, item_id, master_product_id, merchant_id, listing_kind, relationship_role, title, category_slug, summary, website_url, address, province, price_vnd, status, created_at, updated_at';
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal(
+      asRole(
+        role,
+        `SELECT string_agg(id::text, ',' ORDER BY id) FROM (SELECT ${safeBusinessCols} FROM rate.businesses) b`
+      ),
+      '11111111-1111-4111-8111-111111113701',
+      `${role} RLS exposes only verified businesses via safe public columns`
+    );
+    assert.equal(
+      asRole(
+        role,
+        `SELECT string_agg(id::text, ',' ORDER BY id) FROM (SELECT ${safeListingCols} FROM rate.business_listings) l`
+      ),
+      '44444444-4444-4444-8444-444444443701',
+      `${role} RLS exposes only approved listings belonging to verified businesses via safe public columns`
+    );
+  }
   assert.equal(
     asRole(
-      'anon',
-      `SELECT string_agg(id::text, ',' ORDER BY id) FROM rate.businesses`
+      'service_role',
+      `SELECT contact_email || '|' || tax_id FROM rate.businesses WHERE id = '11111111-1111-4111-8111-111111113701'`
     ),
-    '11111111-1111-4111-8111-111111113701',
-    'anon RLS exposes only verified businesses'
+    'owner@replay-verified.example|0312345678',
+    'service_role retains full access to sensitive rate.businesses columns'
   );
   assert.equal(
     asRole(
-      'anon',
-      `SELECT string_agg(id::text, ',' ORDER BY id) FROM rate.business_listings`
+      'service_role',
+      `SELECT moderation_note || '|' || reviewed_by FROM rate.business_listings WHERE id = '44444444-4444-4444-8444-444444443701'`
     ),
-    '44444444-4444-4444-8444-444444443701',
-    'anon RLS exposes only approved listings belonging to verified businesses'
+    'Internal approval note|replay-moderator',
+    'service_role retains full access to sensitive rate.business_listings columns'
   );
 
   sql(`

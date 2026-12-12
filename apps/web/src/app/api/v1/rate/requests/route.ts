@@ -3,29 +3,36 @@ import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
   payloadTooLargeResponse,
+  rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
-import { authenticateRateRequest } from '@/server/rate/request-auth';
 import {
+  authenticateReviewRequestUser,
+  checkReviewRequestCreateRateLimit,
   createReviewRequest,
   listReviewRequests,
   normalizeRequestSort,
 } from '@/server/rate/review-requests';
 
-const GET_CACHE_HEADERS: Record<string, string> = {
+const REQUESTS_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+};
+
+const GET_CACHE_HEADERS: Record<string, string> = {
+  ...REQUESTS_CORS_HEADERS,
   'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60',
 };
 
 const NO_STORE_HEADERS: Record<string, string> = {
-  ...PUBLIC_API_CORS_HEADERS,
-  'Cache-Control': 'no-store',
+  ...REQUESTS_CORS_HEADERS,
+  'Cache-Control': 'private, no-store',
 };
 
 export function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: REQUESTS_CORS_HEADERS,
   });
 }
 
@@ -56,13 +63,22 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await authenticateRateRequest(
+  const auth = await authenticateReviewRequestUser(
     request,
     'create a review request',
-    PUBLIC_API_CORS_HEADERS
+    NO_STORE_HEADERS
   );
   if (!auth.ok) {
     return auth.response;
+  }
+
+  const limit = checkReviewRequestCreateRateLimit(auth.userId);
+  if (!limit.allowed) {
+    return rateLimitExceededResponse(
+      'Too many review requests. Please wait before submitting again.',
+      NO_STORE_HEADERS,
+      limit.retryAfterSeconds
+    );
   }
 
   const parsedBody = await readBoundedJsonBody(request, 16_384);
@@ -70,11 +86,11 @@ export async function POST(request: NextRequest) {
     return payloadTooLargeResponse(NO_STORE_HEADERS);
   }
   if (parsedBody.value === null) {
-    return jsonApiError(400, 'Invalid JSON body.');
+    return jsonApiError(400, 'Invalid JSON body.', undefined, NO_STORE_HEADERS);
   }
 
   const result = await createReviewRequest(
-    { userId: auth.userId, rateClient: auth.rateClient },
+    { userId: auth.userId, email: auth.email, user: auth.user },
     parsedBody.value
   );
 
@@ -89,6 +105,7 @@ export async function POST(request: NextRequest) {
     {
       ok: true,
       request: result.request,
+      watching: result.watching,
     },
     { status: 201, headers: NO_STORE_HEADERS }
   );

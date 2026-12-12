@@ -3902,7 +3902,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Submit a verification claim for an unclaimed external expert profile',
           description:
-            'Initiates an ownership claim for an unclaimed external expert profile (`rate.reviewer_profiles` / `rate.expert_sources`) via official domain email (`email_domain`) or DNS TXT record (`dns_txt`). Requires a signed-in Rate account; responses are never cached (`Cache-Control: private, no-store`).',
+            'Initiates an ownership claim for an unclaimed external expert profile (`rate.reviewer_profiles` / `rate.expert_sources`) via official domain email (`email_domain`) or DNS TXT record (`dns_txt`). Requires a signed-in Rate account; limited to 5 attempts per 10 minutes per user (counted per server instance); responses are never cached (`Cache-Control: private, no-store`).',
           tags: ['Community Reviews & Voting'],
           security: [{ bearerAuth: [] }],
           parameters: [
@@ -3947,8 +3947,15 @@ function buildBaseRateOpenApiSpec(
               'Invalid slug, verification method, email/domain format, or domain mismatch.'
             ),
             '401': errorResponse('Missing or invalid bearer token or session.'),
+            '403': errorResponse(
+              'Full authenticated Rate account required (anonymous sessions are rejected).'
+            ),
             '404': errorResponse('Expert profile not found.'),
             '409': errorResponse('Expert profile has already been claimed.'),
+            '413': errorResponse('Request payload too large.'),
+            '429': rateLimitedResponse(
+              'More than 5 expert claim attempts per 10 minutes for this user.'
+            ),
             '503': errorResponse(
               'Expert claim service schema is not yet live.'
             ),
@@ -4643,8 +4650,9 @@ function buildBaseRateOpenApiSpec(
           operationId: 'createReviewRequest',
           summary: 'Submit a new community review request',
           description:
-            'Authenticated endpoint to submit a review request for an external http(s) URL or an existing item, with optional question note and RATE bounty.',
+            'Authenticated endpoint to submit a review request for an external http(s) URL or an existing item, with an optional question note. Requires a full authenticated Rate account (anonymous sessions are rejected with `403`). `bounty_rate` must currently be `0` (`400 BOUNTY_NOT_ENABLED` for positive values until RATE escrow is enabled). Auto-provisions a baseline `rate_member` reviewer profile on first write; limited to 10 requests per 10 minutes per user; never cached (`Cache-Control: private, no-store`).',
           tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
           requestBody: {
             required: true,
             content: {
@@ -4660,8 +4668,10 @@ function buildBaseRateOpenApiSpec(
                     bounty_rate: {
                       type: 'integer',
                       minimum: 0,
-                      maximum: 1000,
+                      maximum: 0,
                       default: 0,
+                      description:
+                        'Must be 0 while RATE bounty escrow is not yet enabled (positive values return 400 BOUNTY_NOT_ENABLED).',
                     },
                   },
                 },
@@ -4677,6 +4687,7 @@ function buildBaseRateOpenApiSpec(
                     type: 'object',
                     properties: {
                       ok: { type: 'boolean', example: true },
+                      watching: { type: 'boolean' },
                       request: {
                         type: 'object',
                         properties: {
@@ -4700,12 +4711,80 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': errorResponse('Invalid review request payload.'),
+            '400': errorResponse(
+              'Invalid review request payload, reference, or positive bounty_rate.'
+            ),
             '401': errorResponse('Authentication required.'),
-            '403': errorResponse('Reviewer profile required.'),
+            '403': errorResponse(
+              'Full authenticated Rate account and reviewer profile required (anonymous sessions are rejected).'
+            ),
             '413': errorResponse('Request payload too large.'),
+            '429': rateLimitedResponse(
+              'More than 10 review requests per 10 minutes for this user.'
+            ),
             '503': errorResponse(
               'Review requests temporarily unavailable during rollout.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/requests/my-watches': {
+        post: {
+          operationId: 'getMyWatchedReviewRequestIds',
+          summary:
+            'List which review request IDs among `ids` are watched by the caller',
+          description:
+            'Returns the subset of `ids` (up to 100 UUIDs) currently watched by the signed-in caller without provisioning a reviewer profile if none exists yet. Requires a full authenticated Rate account (anonymous sessions are rejected with `403`); limited to 60 requests per minute per user; private caller-only read; never exposes `profile_id` or `user_id`; never cached (`Cache-Control: private, no-store`).',
+          tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ids'],
+                  properties: {
+                    ids: {
+                      type: 'array',
+                      maxItems: 100,
+                      items: { type: 'string', format: 'uuid' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Watched review request UUIDs among the requested IDs.',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      watched_ids: {
+                        type: 'array',
+                        items: { type: 'string', format: 'uuid' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '400': errorResponse(
+              'Invalid JSON body or `ids` is not an array of up to 100 UUIDs.'
+            ),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Real authenticated account required.'),
+            '413': errorResponse('Request payload too large.'),
+            '429': rateLimitedResponse(
+              'More than 60 watch status lookups per minute for this user.'
+            ),
+            '503': errorResponse(
+              'Review request watch status lookup is temporarily unavailable.'
             ),
           },
         },
@@ -4713,10 +4792,11 @@ function buildBaseRateOpenApiSpec(
       '/api/v1/rate/requests/{id}/watch': {
         post: {
           operationId: 'toggleReviewRequestWatch',
-          summary: 'Toggle +1 watch on a review request',
+          summary: 'Update or toggle +1 watch on a review request',
           description:
-            'Authenticated endpoint to toggle the caller watch status on a specific review request UUID.',
+            'Authenticated endpoint to toggle (with an empty body) or explicitly set (`{ "watch": true|false }`) the caller watch status on a specific review request UUID. Requires a full authenticated Rate account (anonymous sessions are rejected with `403`); non-empty payloads must be valid JSON objects; limited to 30 updates per minute per user; never cached (`Cache-Control: private, no-store`).',
           tags: ['Community Reviews & Voting'],
+          security: [{ bearerAuth: [] }],
           parameters: [
             {
               name: 'id',
@@ -4726,6 +4806,23 @@ function buildBaseRateOpenApiSpec(
               schema: { type: 'string', format: 'uuid' },
             },
           ],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    watch: {
+                      type: 'boolean',
+                      description:
+                        'Optional explicit target watch state (`true` = watch, `false` = unwatch). Omit to toggle current state.',
+                    },
+                  },
+                },
+              },
+            },
+          },
           responses: {
             '200': {
               description: 'Updated watch state.',
@@ -4746,9 +4843,16 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': errorResponse('Invalid review request ID.'),
+            '400': errorResponse('Invalid review request ID or JSON body.'),
             '401': errorResponse('Authentication required.'),
-            '403': errorResponse('Reviewer profile required.'),
+            '403': errorResponse(
+              'Full authenticated Rate account and reviewer profile required (anonymous sessions are rejected).'
+            ),
+            '404': errorResponse('Review request not found.'),
+            '413': errorResponse('Request payload too large.'),
+            '429': rateLimitedResponse(
+              'More than 30 watch updates per minute for this user.'
+            ),
             '503': errorResponse(
               'Review request watching temporarily unavailable during rollout.'
             ),
