@@ -6,7 +6,13 @@
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { PlaceDetailSchema, type Database, type Json } from '@repo/shared-data';
+import {
+  PlaceDetailSchema,
+  UNKNOWN_VARIANT_KEY,
+  isSizedVariantKey,
+  type Database,
+  type Json,
+} from '@repo/shared-data';
 import { minimumListingPriceVnd } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
@@ -1464,7 +1470,31 @@ export class ShopeeIngestionPipeline {
         pageStorageGb !== hintStorageGb &&
         !titleNamesStorage(product.title, hintStorageGb);
       const hintItemId = sanitizeIngestionEntityId(ownProp(hintRow, 'item_id'), 128);
-      if (safeHintId && storageConflict) {
+      // A hint to an Item's `unknown` variant names no size, so no storage can conflict with it: a
+      // page that states one would stay on the placeholder for good (DOS/Rate#3682). Such a page is
+      // matched by its title like a first ingest, which finds the exact sized variant.
+      const unknownHintStatesSize =
+        ownProp(hintRow, 'variant_key') === UNKNOWN_VARIANT_KEY &&
+        // A retired placeholder keeps its own path below (the hint maps to its Item).
+        ownProp(hintRow, 'status') !== 'archived' &&
+        candidate.keyable !== false &&
+        // Only a size the title states: a size the catalog implies (a watch sold in one
+        // storage, `single_size`) is no evidence against the placeholder.
+        candidate.variant_known === true &&
+        candidate.variant_source === 'title' &&
+        isSizedVariantKey(candidate.variant_key);
+      if (safeHintId && unknownHintStatesSize && !storageConflict) {
+        platLogger.info(
+          'ingest.master_hint_unknown_variant',
+          `masterIdHint ${safeHintId} ignored: it is an unknown variant and the page states ${candidate.variant_key}`,
+          { masterId: safeHintId, variantKey: candidate.variant_key }
+        );
+        ignoredHintMasterId = safeHintId;
+        // No Item hint either: the job's Item is the placeholder's, and the title's model may be
+        // another Item (a laptop's RAM is part of its model key: a 24GB MacBook Air is not the
+        // placeholder's 16GB Item), so the Item comes from the title like a first ingest.
+        safeItemIdHint = '';
+      } else if (safeHintId && storageConflict) {
         platLogger.warn(
           'ingest.master_hint_storage_conflict',
           `masterIdHint ${safeHintId} ignored: the page states ${pageStorageGb}GB, the master is ${hintStorageGb}GB`,
