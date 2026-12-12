@@ -4,16 +4,19 @@ import { expect, test } from '@playwright/test';
 // every locale (DOS/Rate#695).
 const COPY = {
   vi: {
-    title: 'Tài liệu REST API v1 cho nhà phát triển | Rate.vn',
-    h1: 'Cổng nhà phát triển & REST API v1',
+    title:
+      'Rate.vn API & Rate.vn MCP Server - Tài liệu REST API v1 cho nhà phát triển | Rate.vn',
+    h1: 'Cổng nhà phát triển & Rate.vn API & Rate.vn MCP Server (REST API v1)',
   },
   en: {
-    title: 'REST API v1 docs for developers | Rate.vn',
-    h1: 'Developer portal & REST API v1',
+    title:
+      'Rate.vn API & Rate.vn MCP Server - REST API v1 docs for developers | Rate.vn',
+    h1: 'Developer portal & Rate.vn API & Rate.vn MCP Server (REST API v1)',
   },
   cs: {
-    title: 'Dokumentace REST API v1 pro vývojáře | Rate.vn',
-    h1: 'Portál pro vývojáře & REST API v1',
+    title:
+      'Rate.vn API & Rate.vn MCP Server - Dokumentace REST API v1 pro vývojáře | Rate.vn',
+    h1: 'Portál pro vývojáře & Rate.vn API & Rate.vn MCP Server (REST API v1)',
   },
 };
 

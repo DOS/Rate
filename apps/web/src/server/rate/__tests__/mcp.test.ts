@@ -6767,8 +6767,11 @@ async function runMcpTestSuite() {
     llmsTxtDoc.includes('## When to Use Rate.vn'),
     '/llms.txt must include explicit ## When to Use Rate.vn section'
   );
+  const llmsUrls = new Set(
+    Array.from(llmsTxtDoc.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0])
+  );
   assert.ok(
-    llmsTxtDoc.includes('https://rate.vn/businesses'),
+    llmsUrls.has('https://rate.vn/businesses'),
     '/llms.txt must link https://rate.vn/businesses'
   );
   assert.ok(

@@ -370,7 +370,7 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          ...buildPublicPolicyRateLimitHeaders(30, 60),
+          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
         },
       }

@@ -1946,13 +1946,12 @@ async function runTests() {
     const negNotFoundBody = await negNotFoundRes.text();
     assertCleanNotFoundMarkdown(negNotFoundBody, 'Negotiated 404 Markdown');
     assert.ok(negNotFoundBody.length > 20);
-    assert.ok(negNotFoundBody.includes('https://rate.vn/llms.txt'));
-    assert.ok(negNotFoundBody.includes('https://rate.vn/sitemap.xml'));
-    assert.ok(negNotFoundBody.includes('https://rate.vn/developers'));
-    assert.ok(
-      negNotFoundBody.includes('https://rate.vn/api/v1/rate/openapi.json')
-    );
-    assert.ok(negNotFoundBody.includes('https://rate.vn/.well-known/mcp.json'));
+    const negNotFoundUrls = extractMarkdownUrls(negNotFoundBody);
+    assert.ok(negNotFoundUrls.has('https://rate.vn/llms.txt'));
+    assert.ok(negNotFoundUrls.has('https://rate.vn/sitemap.xml'));
+    assert.ok(negNotFoundUrls.has('https://rate.vn/developers'));
+    assert.ok(negNotFoundUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
+    assert.ok(negNotFoundUrls.has('https://rate.vn/.well-known/mcp.json'));
 
     // Direct /api/v1/rate/markdown with spoofed '1', wrong-path, or wrong-locale
     // tokens MUST be rejected and still emit X-Robots-Tag: noindex.
@@ -2524,10 +2523,9 @@ async function runTests() {
         total: 1,
       });
       assertCleanMarkdown(bizDirMd, 'Businesses directory Markdown');
-      assert.ok(bizDirMd.includes('https://rate.vn/businesses'));
-      assert.ok(
-        bizDirMd.includes('https://rate.vn/businesses/cellphones-com-vn')
-      );
+      const bizDirUrls = extractMarkdownUrls(bizDirMd);
+      assert.ok(bizDirUrls.has('https://rate.vn/businesses'));
+      assert.ok(bizDirUrls.has('https://rate.vn/businesses/cellphones-com-vn'));
       assert.ok(bizDirMd.includes('CellphoneS Vietnam'));
       assert.equal(
         bizDirMd.includes('private-secret@cellphones.com.vn'),
@@ -2634,8 +2632,59 @@ async function runTests() {
         ),
         '404 path must strip backticks and lone surrogates inside inline code span'
       );
+      const standalone404Urls = extractMarkdownUrls(standalone404Md);
+      assert.ok(standalone404Urls.has('https://rate.vn/.well-known/mcp.json'));
+
+      // Complete filesystem coverage guard: every App Router page under
+      // apps/web/src/app/[locale] must be recognized by either
+      // isMarkdownNegotiablePath or isKnownHtmlOnlyPagePath so Accept: text/markdown
+      // never returns a false 404 for a real HTML route.
+      const { isKnownHtmlOnlyPagePath } = await import('@/lib/markdown-view');
+      const fs = await import('node:fs');
+      const pathMod = await import('node:path');
+      const urlMod = await import('node:url');
+      const effectiveLocaleDir = pathMod.resolve(
+        pathMod.dirname(urlMod.fileURLToPath(import.meta.url)),
+        '../../app/[locale]'
+      );
+      const walkPages = (dir: string, relPrefix = ''): string[] => {
+        const out: string[] = [];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            out.push(
+              ...walkPages(
+                pathMod.join(dir, entry.name),
+                `${relPrefix}/${entry.name}`
+              )
+            );
+          } else if (entry.name === 'page.tsx') {
+            out.push(relPrefix || '/');
+          }
+        }
+        return out;
+      };
+      const discoveredPages = walkPages(effectiveLocaleDir);
       assert.ok(
-        standalone404Md.includes('https://rate.vn/.well-known/mcp.json')
+        discoveredPages.length >= 20,
+        'Expected to discover App Router pages under src/app/[locale]'
+      );
+      for (const routePattern of discoveredPages) {
+        const samplePath = routePattern
+          .replace('[versus]', 'apple-iphone-16-vs-samsung-galaxy-s25')
+          .replace('[slug]', 'sample-slug')
+          .replace('[id]', 'sample-id');
+        assert.ok(
+          isMarkdownNegotiablePath(samplePath) ||
+            isKnownHtmlOnlyPagePath(samplePath),
+          `App Router page ${routePattern} (sample ${samplePath}) must not be misclassified as 404 Markdown`
+        );
+      }
+      assert.equal(isKnownHtmlOnlyPagePath('/chains'), true);
+      assert.equal(isKnownHtmlOnlyPagePath('/chains/fpt-shop'), true);
+      assert.equal(isKnownHtmlOnlyPagePath('/reviewers/tech%20reviewer'), true);
+      assert.equal(
+        isKnownHtmlOnlyPagePath('/__nonexistent-agent-probe'),
+        false
       );
     } finally {
       globalThis.fetch = outerMockFetch;

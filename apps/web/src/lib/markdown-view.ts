@@ -294,6 +294,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
 const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/admin/moderation',
   '/business',
+  '/chains',
   '/forgot-password',
   '/login',
   '/privacy',
@@ -307,6 +308,8 @@ const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/watchlist',
 ]);
 
+const KNOWN_HTML_ONLY_DYNAMIC_PREFIXES = new Set(['reviewers', 'chains']);
+
 /**
  * Returns true for real App Router HTML-only page routes that do not yet have a
  * Markdown Truth Card renderer so `Accept: text/markdown` does not misclassify
@@ -317,23 +320,40 @@ export function isKnownHtmlOnlyPagePath(pathname: string): boolean {
   if (
     pathname.length > 512 ||
     /[\p{Cc}?#\\]/u.test(pathname) ||
-    pathname.includes('..') ||
-    pathname.includes('%')
+    pathname.includes('..')
   ) {
     return false;
   }
   const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   const lower = trimmed.toLowerCase();
-  if (KNOWN_HTML_ONLY_EXACT_PATHS.has(lower)) {
+  if (!lower.includes('%') && KNOWN_HTML_ONLY_EXACT_PATHS.has(lower)) {
     return true;
   }
   const segments = trimmed.slice(1).split('/');
-  if (
-    segments.length === 2 &&
-    segments[0]!.toLowerCase() === 'reviewers' &&
-    isValidMarkdownSlug(segments[1]!, 120)
-  ) {
-    return true;
+  if (segments.length === 2) {
+    const head = segments[0]!.toLowerCase();
+    const rawTail = segments[1]!;
+    if (!KNOWN_HTML_ONLY_DYNAMIC_PREFIXES.has(head) || rawTail.length === 0) {
+      return false;
+    }
+    let decodedTail = rawTail;
+    if (rawTail.includes('%')) {
+      try {
+        decodedTail = decodeURIComponent(rawTail);
+      } catch {
+        return false;
+      }
+      if (
+        decodedTail.length === 0 ||
+        decodedTail.length > 160 ||
+        /[\p{Cc}/?#\\]/u.test(decodedTail) ||
+        decodedTail.includes('..')
+      ) {
+        return false;
+      }
+      return true;
+    }
+    return isValidMarkdownSlug(rawTail, 120);
   }
   return false;
 }
