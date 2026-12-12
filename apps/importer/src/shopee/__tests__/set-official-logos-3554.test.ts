@@ -7,6 +7,7 @@ import test from 'node:test';
 import type { LogoPickResult, PickedLogo } from '../logo-picker.js';
 import {
   EXCLUDED_ORGS,
+  PINNED_LOGOS,
   chainOrgOfPlace,
   buildOrgIndex,
   chainMatchOfPlace,
@@ -504,4 +505,82 @@ test('#3554 matching: only whole leading words match, and a match by leading wor
     'three letters are too few to match on'
   );
   assert.equal(providerMatchOfService(svc('HSBC'), index)?.how, 'leading-words');
+});
+
+test('#3665 pinned logo: an organization with a pin takes the pinned logo, its services and places follow', async () => {
+  const hd = org('banks:hdbank:standard', 'HDBank', 'https://hdbank.com.vn');
+  const svc = master('service', 'hdbank:vnd-savings:12-thang', 'HDBank 12 tháng', 'HDBank');
+  const branch = master('place', 'hdbank:bank-branch-aa11bb22cc33:standard', 'HDBank Q1', 'HDBank');
+  const { store } = fakeStore([hd, svc, branch]);
+  const pin = PINNED_LOGOS['banks:hdbank:standard']!;
+  assert.ok(pin.url.startsWith('https://hdbank.com.vn/'), 'the pin is on the bank own site');
+  const asked: string[] = [];
+  const base = picker({
+    'https://hdbank.com.vn/': picked('https://hdbank.com.vn/asset/images/seoLogo.png', 'og-image'),
+  });
+  const plan = await planLogos(store, {
+    ...base,
+    pickPinned: async url => {
+      asked.push(url);
+      return {
+        logo: picked(url, 'pinned'),
+        candidates: 1,
+        rejected: [],
+      };
+    },
+  });
+  assert.deepEqual(
+    asked,
+    [pin.url],
+    'the picker of the site is not asked for a pinned organization'
+  );
+  assert.equal(plan.writes.length, 3);
+  for (const w of plan.writes) {
+    assert.equal(w.logoUrl, pin.url);
+    assert.equal(w.imageSource.via, 'pinned');
+  }
+  assert.equal(plan.orgs[0]!.siteSource, 'pinned');
+});
+
+test('#3665 pinned logo: a pin that fails judging lists the organization, it does not fall back to the site', async () => {
+  const hd = org('banks:hdbank:standard', 'HDBank', 'https://hdbank.com.vn');
+  const { store } = fakeStore([hd]);
+  const plan = await planLogos(store, {
+    ...picker({
+      'https://hdbank.com.vn/': picked(
+        'https://hdbank.com.vn/asset/images/seoLogo.png',
+        'og-image'
+      ),
+    }),
+    pickPinned: async url => ({
+      logo: null,
+      candidates: 1,
+      rejected: [{ url, source: 'pinned', reason: 'fetch-failed' }],
+    }),
+  });
+  assert.equal(plan.writes.length, 0);
+  assert.equal(plan.orgs[0]!.outcome, 'no-usable-logo');
+});
+
+test('#3665 pinned logo: an organization that already has a picture keeps it, and no pin is used without the dep', async () => {
+  const hdWith = org('banks:hdbank:standard', 'HDBank', 'https://hdbank.com.vn', {
+    images: ['https://img/own.png'],
+    thumbnail: 'https://img/own.png',
+  });
+  let asked = 0;
+  const withPic = await planLogos(fakeStore([hdWith]).store, {
+    ...picker({}),
+    pickPinned: async url => {
+      asked += 1;
+      return { logo: picked(url, 'pinned'), candidates: 1, rejected: [] };
+    },
+  });
+  assert.equal(asked, 0);
+  assert.equal(withPic.writes.length, 0);
+  const hd = org('banks:hdbank:standard', 'HDBank', 'https://hdbank.com.vn');
+  const noDep = await planLogos(
+    fakeStore([hd]).store,
+    picker({ 'https://hdbank.com.vn/': picked('https://hdbank.com.vn/logo.png', 'page-logo') })
+  );
+  assert.equal(noDep.writes[0]?.logoUrl, 'https://hdbank.com.vn/logo.png');
 });
