@@ -12,6 +12,309 @@ export type Json =
 export type Database = {
   rate: {
     Tables: {
+      business_claims: {
+        Row: {
+          business_email: string | null;
+          business_id: string | null;
+          claimant_user_id: string;
+          created_at: string;
+          id: string;
+          item_id: string;
+          merchant_id: string | null;
+          metadata: Json;
+          reviewed_by: string | null;
+          revoked_at: string | null;
+          status: string;
+          updated_at: string;
+          verification_method: string;
+          verification_token_hash: string | null;
+          verified_at: string | null;
+        };
+        Insert: {
+          business_email?: string | null;
+          business_id?: string | null;
+          claimant_user_id: string;
+          created_at?: string;
+          id?: string;
+          item_id: string;
+          merchant_id?: string | null;
+          metadata?: Json;
+          reviewed_by?: string | null;
+          revoked_at?: string | null;
+          status?: string;
+          updated_at?: string;
+          verification_method?: string;
+          verification_token_hash?: string | null;
+          verified_at?: string | null;
+        };
+        Update: {
+          business_email?: string | null;
+          business_id?: string | null;
+          claimant_user_id?: string;
+          created_at?: string;
+          id?: string;
+          item_id?: string;
+          merchant_id?: string | null;
+          metadata?: Json;
+          reviewed_by?: string | null;
+          revoked_at?: string | null;
+          status?: string;
+          updated_at?: string;
+          verification_method?: string;
+          verification_token_hash?: string | null;
+          verified_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'business_claims_business_id_fkey';
+            columns: ['business_id'];
+            referencedRelation: 'businesses';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'business_claims_item_id_fkey';
+            columns: ['item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'business_claims_merchant_id_fkey';
+            columns: ['merchant_id'];
+            referencedRelation: 'merchants';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      business_listings: {
+        Row: {
+          address: string | null;
+          business_id: string;
+          category_slug: string | null;
+          claim_id: string | null;
+          created_at: string;
+          created_by: string;
+          id: string;
+          item_id: string | null;
+          listing_kind: string;
+          master_product_id: string | null;
+          merchant_id: string | null;
+          metadata: Json;
+          moderation_note: string | null;
+          price_vnd: number | null;
+          province: string | null;
+          relationship_role: string;
+          reviewed_at: string | null;
+          reviewed_by: string | null;
+          status: string;
+          summary: string | null;
+          title: string;
+          updated_at: string;
+          website_url: string | null;
+        };
+        Insert: {
+          address?: string | null;
+          business_id: string;
+          category_slug?: string | null;
+          claim_id?: string | null;
+          created_at?: string;
+          created_by: string;
+          id?: string;
+          item_id?: string | null;
+          listing_kind?: string;
+          master_product_id?: string | null;
+          merchant_id?: string | null;
+          metadata?: Json;
+          moderation_note?: string | null;
+          price_vnd?: number | null;
+          province?: string | null;
+          relationship_role?: string;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: string;
+          summary?: string | null;
+          title: string;
+          updated_at?: string;
+          website_url?: string | null;
+        };
+        Update: {
+          address?: string | null;
+          business_id?: string;
+          category_slug?: string | null;
+          claim_id?: string | null;
+          created_at?: string;
+          created_by?: string;
+          id?: string;
+          item_id?: string | null;
+          listing_kind?: string;
+          master_product_id?: string | null;
+          merchant_id?: string | null;
+          metadata?: Json;
+          moderation_note?: string | null;
+          price_vnd?: number | null;
+          province?: string | null;
+          relationship_role?: string;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: string;
+          summary?: string | null;
+          title?: string;
+          updated_at?: string;
+          website_url?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'business_listings_business_id_fkey';
+            columns: ['business_id'];
+            referencedRelation: 'businesses';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'business_listings_claim_id_fkey';
+            columns: ['claim_id'];
+            referencedRelation: 'business_claims';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'business_listings_item_id_fkey';
+            columns: ['item_id'];
+            referencedRelation: 'items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'business_listings_master_product_id_fkey';
+            columns: ['master_product_id'];
+            referencedRelation: 'master_products';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'business_listings_merchant_id_fkey';
+            columns: ['merchant_id'];
+            referencedRelation: 'merchants';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      business_members: {
+        Row: {
+          business_id: string;
+          created_at: string;
+          id: string;
+          invited_by: string | null;
+          role: string;
+          status: string;
+          updated_at: string;
+          user_id: string;
+        };
+        Insert: {
+          business_id: string;
+          created_at?: string;
+          id?: string;
+          invited_by?: string | null;
+          role?: string;
+          status?: string;
+          updated_at?: string;
+          user_id: string;
+        };
+        Update: {
+          business_id?: string;
+          created_at?: string;
+          id?: string;
+          invited_by?: string | null;
+          role?: string;
+          status?: string;
+          updated_at?: string;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'business_members_business_id_fkey';
+            columns: ['business_id'];
+            referencedRelation: 'businesses';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      businesses: {
+        Row: {
+          additional_domains: string[];
+          business_roles: string[];
+          contact_email: string | null;
+          contact_phone: string | null;
+          country_code: string;
+          created_at: string;
+          created_by: string;
+          description: string | null;
+          domain_verified_at: string | null;
+          dos_organization_id: string | null;
+          id: string;
+          legal_name: string | null;
+          logo_url: string | null;
+          metadata: Json;
+          name: string;
+          primary_domain: string | null;
+          primary_type: string;
+          slug: string;
+          tax_id: string | null;
+          updated_at: string;
+          verification_status: string;
+          verified_at: string | null;
+          verified_by: string | null;
+          website_url: string | null;
+        };
+        Insert: {
+          additional_domains?: string[];
+          business_roles?: string[];
+          contact_email?: string | null;
+          contact_phone?: string | null;
+          country_code?: string;
+          created_at?: string;
+          created_by: string;
+          description?: string | null;
+          domain_verified_at?: string | null;
+          dos_organization_id?: string | null;
+          id?: string;
+          legal_name?: string | null;
+          logo_url?: string | null;
+          metadata?: Json;
+          name: string;
+          primary_domain?: string | null;
+          primary_type?: string;
+          slug: string;
+          tax_id?: string | null;
+          updated_at?: string;
+          verification_status?: string;
+          verified_at?: string | null;
+          verified_by?: string | null;
+          website_url?: string | null;
+        };
+        Update: {
+          additional_domains?: string[];
+          business_roles?: string[];
+          contact_email?: string | null;
+          contact_phone?: string | null;
+          country_code?: string;
+          created_at?: string;
+          created_by?: string;
+          description?: string | null;
+          domain_verified_at?: string | null;
+          dos_organization_id?: string | null;
+          id?: string;
+          legal_name?: string | null;
+          logo_url?: string | null;
+          metadata?: Json;
+          name?: string;
+          primary_domain?: string | null;
+          primary_type?: string;
+          slug?: string;
+          tax_id?: string | null;
+          updated_at?: string;
+          verification_status?: string;
+          verified_at?: string | null;
+          verified_by?: string | null;
+          website_url?: string | null;
+        };
+        Relationships: [];
+      };
       categories: {
         Row: {
           created_at: string | null;
