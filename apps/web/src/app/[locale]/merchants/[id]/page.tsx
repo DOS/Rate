@@ -94,10 +94,9 @@ import { localizedDealProductName } from '@/lib/product-display-title';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
-import { Badge, type BadgeProps } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import styles from './merchant-profile.module.css';
+
+type MerchantBadgeVariant = 's' | 'g' | 'w' | 'd' | 'i' | 'b' | 'o';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -215,17 +214,14 @@ export function MerchantProfilePriceBlock({
   return (
     <>
       <div
-        className={
-          unavailable || safeCurrentPrice == null
-            ? styles.priceValMuted
-            : styles.priceVal
-        }
+        className={styles.pv}
+        data-m={unavailable || safeCurrentPrice == null ? '1' : undefined}
         data-testid="merchant-profile-recorded-price"
       >
         {priceDisplay}
       </div>
       {origPriceDisplay && !unavailable && (
-        <div className={styles.priceOrig}>{origPriceDisplay}</div>
+        <div className={styles.po}>{origPriceDisplay}</div>
       )}
     </>
   );
@@ -708,14 +704,14 @@ export default async function MerchantProfilePage({
           ? t('trustModerate')
           : t('trustRisk');
 
-  const trustBadgeVariant: NonNullable<BadgeProps['variant']> =
+  const trustBadgeVariant: MerchantBadgeVariant =
     trustScore == null
-      ? 'secondary'
+      ? 's'
       : trustScore >= 80
-        ? 'success'
+        ? 'g'
         : trustScore > 50
-          ? 'warning'
-          : 'danger';
+          ? 'w'
+          : 'd';
 
   const brk = merchant.review_risk_breakdown;
   const baitSignal = mergeMerchantBaitSignals(
@@ -749,23 +745,23 @@ export default async function MerchantProfilePage({
   const reviewTone: MerchantRiskTone | 'unknown' =
     reviewRiskScore == null ? 'unknown' : merchantRiskTone(reviewRiskScore);
 
-  const scamBadgeVariant: NonNullable<BadgeProps['variant']> =
+  const scamBadgeVariant: MerchantBadgeVariant =
     scamTone === 'unknown'
-      ? 'secondary'
+      ? 's'
       : scamTone === 'good'
-        ? 'success'
+        ? 'g'
         : scamTone === 'warn'
-          ? 'warning'
-          : 'danger';
+          ? 'w'
+          : 'd';
 
-  const reviewBadgeVariant: NonNullable<BadgeProps['variant']> =
+  const reviewBadgeVariant: MerchantBadgeVariant =
     reviewTone === 'unknown'
-      ? 'secondary'
+      ? 's'
       : reviewTone === 'good'
-        ? 'success'
+        ? 'g'
         : reviewTone === 'warn'
-          ? 'warning'
-          : 'danger';
+          ? 'w'
+          : 'd';
 
   const isClaimedBusiness = Boolean(claimStatus?.claimed);
   const resolveSellerReply = (rev: {
@@ -927,28 +923,20 @@ export default async function MerchantProfilePage({
       <section className={styles.sec}>
         <div className={styles.mp}>
           {/* Breadcrumb */}
-          <nav
-            aria-label={t('breadcrumbAriaLabel')}
-            data-testid="breadcrumb"
-            className={styles.crumbNav}
-          >
-            <ol className={`${styles.crumbList} m-[0px]!`}>
+          <nav aria-label={t('breadcrumbAriaLabel')} data-testid="breadcrumb">
+            <ol className="m-[0px]!">
               <li>
                 <IntentLink
                   href="/"
                   data-slot="link"
-                  className={`${styles.crumbLnk} min-h-[24px] lg:min-h-0`}
+                  className="min-h-[24px] lg:min-h-0"
                 >
                   {t('breadcrumbHome')}
                 </IntentLink>
               </li>
               <li aria-hidden="true">/</li>
               <li>
-                <IntentLink
-                  href="/merchants"
-                  data-slot="link"
-                  className={styles.crumbLnk}
-                >
+                <IntentLink href="/merchants" data-slot="link">
                   {t('breadcrumbMerchantsShort')}
                 </IntentLink>
               </li>
@@ -961,15 +949,15 @@ export default async function MerchantProfilePage({
 
           <div className={styles.grid}>
             {/* LEFT COLUMN: Trustpilot Business Item v5.3 */}
-            <div className={styles.main}>
+            <div>
               {/* 1. Business Hero Card */}
               <div
                 className={`rate-scoreboard-dark rate-surface-dark ${styles.hero}`}
               >
-                <div className={styles.heroTop}>
+                <div>
                   <StoreLogoIcon platform={merchant.platform} size="xl" />
-                  <div className={styles.flex1}>
-                    <div className={styles.heroBadges}>
+                  <div>
+                    <div>
                       <StoreBadge
                         platform={merchant.platform}
                         locale={locale}
@@ -977,37 +965,37 @@ export default async function MerchantProfilePage({
                         showSeller={false}
                       />
                       {isClaimedBusiness ? (
-                        <Badge variant="success">
+                        <span data-slot="badge" data-v="g">
                           <SpriteIcon
                             name="patchCheckFill"
                             aria-hidden="true"
                           />
                           {t('verifiedBusinessBadge')}
-                        </Badge>
+                        </span>
                       ) : merchant.is_official ? (
-                        <Badge variant="success">
+                        <span data-slot="badge" data-v="g">
                           <SpriteIcon
                             name="patchCheckFill"
                             aria-hidden="true"
                           />
                           {t('officialMallLabel')}
-                        </Badge>
+                        </span>
                       ) : (
-                        <Badge variant="outline">
+                        <span data-slot="badge" data-v="o">
                           {t('unclaimedBusinessBadge')}
-                        </Badge>
+                        </span>
                       )}
                       {isClaimedBusiness && merchant.is_official && (
-                        <Badge variant="outline">
+                        <span data-slot="badge" data-v="o">
                           {t('officialMallLabel')}
-                        </Badge>
+                        </span>
                       )}
                     </div>
-                    <h1 className={`${styles.heroH1} mt-[0px]!`}>
+                    <h1 className="mt-[0px]!">
                       <ContentText text={merchant.name} locale={locale} />
                     </h1>
-                    <div className={styles.heroMeta}>
-                      <span className={styles.heroStat}>
+                    <div>
+                      <span>
                         <StarRating
                           value={merchant.rating_star}
                           count={
@@ -1020,7 +1008,7 @@ export default async function MerchantProfilePage({
                         />
                       </span>
                       {merchant.follower_count > 0 && (
-                        <span className={styles.heroStat}>
+                        <span>
                           <BsPeopleFill
                             aria-hidden="true"
                             className="text-ink-info"
@@ -1031,8 +1019,8 @@ export default async function MerchantProfilePage({
                           {t('followers')}
                         </span>
                       )}
-                      <span className={styles.heroStat}>
-                        <MerchantIcon name="box" className="text-ink-success" />
+                      <span>
+                        <MerchantIcon name="box" />
                         <strong>
                           {t('modelsCountUnit', {
                             count: merchant.product_count,
@@ -1042,7 +1030,7 @@ export default async function MerchantProfilePage({
                     </div>
                   </div>
                 </div>
-                <nav aria-label={t('jumpNavAria')} className={styles.jump}>
+                <nav aria-label={t('jumpNavAria')}>
                   <a href="#mer-reviews">
                     {merchant.recent_reviews.length > 0
                       ? t('jumpNavReviews', {
@@ -1058,10 +1046,10 @@ export default async function MerchantProfilePage({
               </div>
 
               {/* 2. Business Reviews Section (PRIMARY) */}
-              <Card id="mer-reviews" className={styles.card}>
-                <div className={styles.cardHead}>
+              <div id="mer-reviews" data-slot="card">
+                <header>
                   <div>
-                    <h2 className={`${styles.cardH2} text-fg-primary!`}>
+                    <h2 className="text-fg-primary!">
                       <SpriteIcon
                         name="graphUpArrow"
                         aria-hidden="true"
@@ -1071,25 +1059,25 @@ export default async function MerchantProfilePage({
                         count: merchant.recent_reviews.length,
                       })}
                     </h2>
-                    <p className={`${styles.cardSub} text-fg-secondary!`}>
+                    <p className="text-fg-secondary!">
                       {t('reviewsSectionSubtitle')}
                     </p>
                   </div>
-                  <Badge
-                    variant={reviewBadgeVariant}
-                    className={styles.riskBadge}
+                  <span
+                    data-slot="badge"
+                    data-v={reviewBadgeVariant}
                     data-testid="merchant-review-risk-badge"
                     data-tone={reviewTone}
                   >
                     {reviewRiskScore == null
                       ? t('reviewRiskNoData')
                       : t('reviewRiskBadge', { score: reviewRiskScore })}
-                  </Badge>
-                </div>
+                  </span>
+                </header>
 
                 <div className={styles.revSubRow}>
                   <p
-                    className={`${styles.revSum} text-fg-secondary!`}
+                    className="text-fg-secondary!"
                     data-testid="merchant-review-summary"
                   >
                     {authenticPct == null ? (
@@ -1118,14 +1106,14 @@ export default async function MerchantProfilePage({
                     data-testid="merchant-bait-price-warning"
                     className={styles.baitBox}
                   >
-                    <div className="mb-[4px] flex flex-wrap items-center gap-[6px]">
-                      <Badge variant="warning">
+                    <div>
+                      <span data-slot="badge" data-v="w">
                         {t('baitPriceWarningTitle')}
-                      </Badge>
+                      </span>
                     </div>
                     {(baitSignal.hasSeoBaitOutOfStock ||
                       baitSignal.hasHighBaitPriceRatio) && (
-                      <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!">
+                      <p>
                         {baitSignal.hasSeoBaitOutOfStock &&
                         baitSignal.baitPriceCount > 0
                           ? t('baitPriceWarningBoth', {
@@ -1142,10 +1130,7 @@ export default async function MerchantProfilePage({
                       </p>
                     )}
                     {baitSignal.hasCommunityBaitWarning && (
-                      <p
-                        data-testid="merchant-community-bait-summary"
-                        className="mt-[4px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-primary!"
-                      >
+                      <p data-testid="merchant-community-bait-summary">
                         {t('baitPriceWarningCommunity', {
                           count: baitSignal.communityReporters90d,
                           oosCount: baitSignal.communityMessagedOosCount,
@@ -1176,44 +1161,29 @@ export default async function MerchantProfilePage({
                   <>
                     <div className={styles.authBar} aria-hidden="true">
                       {goodBarPct > 0 && (
-                        <span
-                          className={styles.segGood}
-                          style={{ width: `${goodBarPct}%` }}
-                        />
+                        <span data-t="g" style={{ width: `${goodBarPct}%` }} />
                       )}
                       {warnBarPct > 0 && (
-                        <span
-                          className={styles.segWarn}
-                          style={{ width: `${warnBarPct}%` }}
-                        />
+                        <span data-t="w" style={{ width: `${warnBarPct}%` }} />
                       )}
                       {badBarPct > 0 && (
-                        <span
-                          className={styles.segBad}
-                          style={{ width: `${badBarPct}%` }}
-                        />
+                        <span data-t="b" style={{ width: `${badBarPct}%` }} />
                       )}
                     </div>
                     <div className={styles.authStats}>
                       <span>
-                        <strong className={styles.authGood}>
-                          {brk.authentic_count}
-                        </strong>{' '}
+                        <strong data-t="g">{brk.authentic_count}</strong>{' '}
                         {t('statAuthentic')}
                       </span>
                       {brk.coin_spam_count > 0 && (
                         <span>
-                          <strong className={styles.authWarn}>
-                            {brk.coin_spam_count}
-                          </strong>{' '}
+                          <strong data-t="w">{brk.coin_spam_count}</strong>{' '}
                           {t('statCoinSpam')}
                         </span>
                       )}
                       {brk.seeding_fake_count > 0 && (
                         <span>
-                          <strong className={styles.authBad}>
-                            {brk.seeding_fake_count}
-                          </strong>{' '}
+                          <strong data-t="b">{brk.seeding_fake_count}</strong>{' '}
                           {t('statSeedingFake')}
                         </span>
                       )}
@@ -1265,21 +1235,21 @@ export default async function MerchantProfilePage({
                           : null;
                         const flagBadge: {
                           label: string;
-                          variant: NonNullable<BadgeProps['variant']>;
+                          variant: MerchantBadgeVariant;
                         } = isPendingReview(rev)
                           ? {
                               label: t('flagPendingAnalysis'),
-                              variant: 'info',
+                              variant: 'i',
                             }
                           : rev.flag_category === 'low_value_coin_spam'
                             ? {
                                 label: t('flagCoinSpam'),
-                                variant: 'warning',
+                                variant: 'w',
                               }
                             : rev.flag_category === 'seeding_fake'
                               ? {
                                   label: t('flagSeedingFake'),
-                                  variant: 'danger',
+                                  variant: 'd',
                                 }
                               : {
                                   label: t('flagAuthenticWeight', {
@@ -1289,7 +1259,7 @@ export default async function MerchantProfilePage({
                                       2
                                     ),
                                   }),
-                                  variant: 'success',
+                                  variant: 'g',
                                 };
                         const pros = Array.isArray(rev.writer_pros)
                           ? rev.writer_pros.filter(Boolean)
@@ -1306,31 +1276,25 @@ export default async function MerchantProfilePage({
                             key={rev.id}
                             data-rs={starBucket}
                             data-rr={sellerReply ? '1' : undefined}
-                            className={
-                              isAuthentic ? styles.revCard : styles.revCardMuted
-                            }
+                            data-m={isAuthentic ? undefined : '1'}
                           >
-                            <div className={styles.revHead}>
+                            <header>
                               <div>
-                                <div className={styles.revAuthor}>
+                                <div>
                                   <ContentText
                                     text={rev.author_name}
                                     locale={locale}
                                   />
                                 </div>
                                 {revProductHref ? (
-                                  <a
-                                    href={revProductHref}
-                                    data-slot="link"
-                                    className={styles.revLnk}
-                                  >
+                                  <a href={revProductHref} data-slot="link">
                                     <ContentText
                                       text={revProductTitle}
                                       locale={locale}
                                     />
                                   </a>
                                 ) : (
-                                  <div className={styles.mutedSm}>
+                                  <div>
                                     <ContentText
                                       text={revProductTitle}
                                       locale={locale}
@@ -1339,12 +1303,9 @@ export default async function MerchantProfilePage({
                                 )}
                               </div>
                               <StarRating value={rev.rating_star} size="sm" />
-                            </div>
+                            </header>
 
-                            <p
-                              className={styles.revBody}
-                              lang={contentLang(rev.comment, locale)}
-                            >
+                            <p lang={contentLang(rev.comment, locale)}>
                               {rev.comment || t('noCommentBody')}
                             </p>
 
@@ -1389,29 +1350,26 @@ export default async function MerchantProfilePage({
 
                             {sellerReply && (
                               <div className={styles.bizReply}>
-                                <div
-                                  className={styles.bizReplyHead}
-                                  lang={contentLang(merchant.name, locale)}
-                                >
+                                <div lang={contentLang(merchant.name, locale)}>
                                   {t('sellerReplyTitle', {
                                     name: merchant.name,
                                   })}
                                 </div>
-                                <div
-                                  className={styles.bizReplyBody}
-                                  lang={contentLang(sellerReply, locale)}
-                                >
+                                <div lang={contentLang(sellerReply, locale)}>
                                   {sellerReply}
                                 </div>
                               </div>
                             )}
 
-                            <div className={styles.revFoot}>
-                              <Badge variant={flagBadge.variant}>
+                            <footer>
+                              <span
+                                data-slot="badge"
+                                data-v={flagBadge.variant}
+                              >
                                 {flagBadge.label}
-                              </Badge>
+                              </span>
                               {rev.reason && (
-                                <span className={styles.mutedSm}>
+                                <span>
                                   {renderServerAnalyzerReason(
                                     rev.reason,
                                     locale,
@@ -1419,44 +1377,39 @@ export default async function MerchantProfilePage({
                                   )}
                                 </span>
                               )}
-                            </div>
+                            </footer>
                           </article>
                         );
                       })}
                     </div>
                   </>
                 )}
-              </Card>
+              </div>
 
               {/* 3. Business Info, DOSafe Safety & Deal Radar Section */}
-              <Card id="mer-info" className={styles.card}>
-                <div className={styles.cardHead}>
+              <div id="mer-info" data-slot="card">
+                <header>
                   <div>
-                    <h2 className={`${styles.cardH2} text-fg-primary!`}>
-                      <MerchantIcon
-                        name="shield"
-                        className="text-ink-success"
-                      />
+                    <h2 className="text-fg-primary!">
+                      <MerchantIcon name="shield" />
                       {t('businessInfoTitle')}
                     </h2>
-                    <p className={`${styles.cardSub} text-fg-secondary!`}>
-                      {t('layer1Desc')}
-                    </p>
+                    <p className="text-fg-secondary!">{t('layer1Desc')}</p>
                   </div>
-                  <Badge
-                    variant={scamBadgeVariant}
-                    className={styles.riskBadge}
+                  <span
+                    data-slot="badge"
+                    data-v={scamBadgeVariant}
                     data-testid="merchant-scam-badge"
                     data-tone={scamTone}
                   >
                     {dosafeScore == null
                       ? t('scamRiskBadgeNoData')
                       : t('scamRiskBadge', { score: dosafeScore })}
-                  </Badge>
-                </div>
+                  </span>
+                </header>
 
                 <dl className={styles.infoGrid}>
-                  <div className={styles.infoRow}>
+                  <div>
                     <dt>{t('scamStatusLabel')}</dt>
                     <dd
                       className={
@@ -1479,7 +1432,7 @@ export default async function MerchantProfilePage({
                             : t('scamStatusAlert')}
                     </dd>
                   </div>
-                  <div className={styles.infoRow}>
+                  <div>
                     <dt>{t('entityVerificationLabel')}</dt>
                     <dd>
                       {merchant.is_official
@@ -1487,7 +1440,7 @@ export default async function MerchantProfilePage({
                         : t('standardShopLabel')}
                     </dd>
                   </div>
-                  <div className={styles.infoRow}>
+                  <div>
                     <dt>{t('businessClaimLabel')}</dt>
                     <dd>
                       {isClaimedBusiness
@@ -1495,14 +1448,14 @@ export default async function MerchantProfilePage({
                         : t('unclaimedBusinessBadge')}
                     </dd>
                   </div>
-                  <div className={styles.infoRow}>
+                  <div>
                     <dt>{t('piiProtectionLabel')}</dt>
                     <dd className="text-fg-secondary">
                       {t('piiProtectionValue')}
                     </dd>
                   </div>
                   {cleanShopId && (
-                    <div className={styles.infoRow}>
+                    <div>
                       <dt>{t('shopIdLabel')}</dt>
                       <dd>
                         <code>{cleanShopId}</code>
@@ -1510,7 +1463,7 @@ export default async function MerchantProfilePage({
                     </div>
                   )}
                   {cleanLocation && (
-                    <div className={styles.infoRow}>
+                    <div>
                       <dt>{t('locationLabel')}</dt>
                       <dd>
                         <ContentText text={cleanLocation} locale={locale} />
@@ -1524,36 +1477,36 @@ export default async function MerchantProfilePage({
                   className={styles.radarBox}
                   data-testid="merchant-profile-deal-radar"
                 >
-                  <div className={styles.radarHead}>
-                    <div className={styles.radarBadges}>
-                      <Badge variant="warning">{t('profileRadarBadge')}</Badge>
-                      <Badge variant="success">
+                  <header>
+                    <div>
+                      <span data-slot="badge" data-v="w">
+                        {t('profileRadarBadge')}
+                      </span>
+                      <span data-slot="badge" data-v="g">
                         {t('profileRadarGenuineCount', {
                           count: merchantGenuineDeals.length,
                         })}
-                      </Badge>
-                      <Badge
-                        variant={
-                          merchantFakeTraps.length > 0 ? 'danger' : 'secondary'
-                        }
+                      </span>
+                      <span
+                        data-slot="badge"
+                        data-v={merchantFakeTraps.length > 0 ? 'd' : 's'}
                       >
                         {merchantFakeTraps.length > 0
                           ? t('profileRadarFakeCount', {
                               count: merchantFakeTraps.length,
                             })
                           : t('profileRadarZeroFake')}
-                      </Badge>
+                      </span>
                     </div>
-                    <Button
-                      variant="outline-primary"
-                      size="sm"
-                      wrap
-                      className={`${styles.tblBtn} min-h-[44px]`}
-                      asChild
+                    <a
+                      href="/deals"
+                      data-slot="button"
+                      data-v="op"
+                      className="min-h-[44px]"
                     >
-                      <a href="/deals">{t('openRadar10PlatformsBtn')}</a>
-                    </Button>
-                  </div>
+                      {t('openRadar10PlatformsBtn')}
+                    </a>
+                  </header>
 
                   {merchantGenuineDeals.length > 0 ||
                   merchantFakeTraps.length > 0 ? (
@@ -1567,28 +1520,21 @@ export default async function MerchantProfilePage({
                         );
                         const dealProductHref = resolveRadarProductHref(g);
                         return (
-                          <div
-                            key={g.id}
-                            className={`${styles.radarRow} ${styles.radarGood}`}
-                          >
-                            <div className={styles.radarInfo}>
+                          <div key={g.id} data-t="g">
+                            <div>
                               {dealProductHref ? (
-                                <a
-                                  href={dealProductHref}
-                                  data-slot="link"
-                                  className={styles.radarLnk}
-                                >
+                                <a href={dealProductHref} data-slot="link">
                                   <MerchantIcon name="arrowDown" />
                                   {localizedDealProductName(g, locale)}
                                 </a>
                               ) : (
-                                <span className={styles.radarLnk}>
+                                <span>
                                   <MerchantIcon name="arrowDown" />
                                   {localizedDealProductName(g, locale)}
                                 </span>
                               )}
                               {gMinPrice != null && gMedianPrice != null && (
-                                <div className={styles.mutedXs}>
+                                <div>
                                   {t('low60dAndMedian', {
                                     min: formatNumber(gMinPrice, locale),
                                     median: formatNumber(gMedianPrice, locale),
@@ -1596,24 +1542,21 @@ export default async function MerchantProfilePage({
                                 </div>
                               )}
                             </div>
-                            <div className={styles.radarRight}>
-                              <div className={styles.radarPriceGood}>
+                            <div>
+                              <div>
                                 {formatMerchantPagePriceVnd(
                                   g.priceCurrent,
                                   locale
                                 )}
                               </div>
-                              <Badge
-                                variant="success"
-                                className={styles.nowrap}
-                              >
+                              <span data-slot="badge" data-v="g">
                                 {t('vsMedianBadge', {
                                   pct: formatPlainPercent(
                                     g.savingsVsMedianPct,
                                     locale
                                   ),
                                 })}
-                              </Badge>
+                              </span>
                             </div>
                           </div>
                         );
@@ -1624,70 +1567,61 @@ export default async function MerchantProfilePage({
                         );
                         const trapProductHref = resolveRadarProductHref(tItem);
                         return (
-                          <div
-                            key={tItem.id}
-                            className={`${styles.radarRow} ${styles.radarBad}`}
-                          >
-                            <div className={styles.radarInfo}>
+                          <div key={tItem.id} data-t="b">
+                            <div>
                               {trapProductHref ? (
-                                <a
-                                  href={trapProductHref}
-                                  data-slot="link"
-                                  className={styles.radarLnk}
-                                >
+                                <a href={trapProductHref} data-slot="link">
                                   <MerchantIcon name="alert" />
                                   {localizedDealProductName(tItem, locale)}
                                 </a>
                               ) : (
-                                <span className={styles.radarLnk}>
+                                <span>
                                   <MerchantIcon name="alert" />
                                   {localizedDealProductName(tItem, locale)}
                                 </span>
                               )}
                               {trapOrigPrice != null && (
-                                <div className={styles.mutedXs}>
+                                <div>
                                   {t('inflatedOriginalPrice', {
                                     price: formatNumber(trapOrigPrice, locale),
                                   })}
                                 </div>
                               )}
                             </div>
-                            <div className={styles.radarRight}>
-                              <div className={styles.radarPriceBad}>
+                            <div>
+                              <div>
                                 {formatMerchantPagePriceVnd(
                                   tItem.priceCurrent,
                                   locale
                                 )}
                               </div>
-                              <Badge variant="danger" className={styles.nowrap}>
+                              <span data-slot="badge" data-v="d">
                                 {t('fakeMarkupBadge', {
                                   pct: formatPlainPercent(
                                     tItem.fakeMarkupPct,
                                     locale
                                   ),
                                 })}
-                              </Badge>
+                              </span>
                             </div>
                           </div>
                         );
                       })}
                     </div>
                   ) : (
-                    <div className={styles.radarEmpty}>
-                      {t('profileRadarCleanNote')}
-                    </div>
+                    <p>{t('profileRadarCleanNote')}</p>
                   )}
                 </div>
-              </Card>
+              </div>
 
               {/* 4. Secondary Section: Paginated Products Sold Here */}
-              <Card id="mer-products" className={styles.card}>
-                <div className={styles.cardHead}>
+              <div id="mer-products" data-slot="card">
+                <header>
                   <div>
-                    <h2 className={`${styles.cardH2} text-fg-primary!`}>
+                    <h2 className="text-fg-primary!">
                       {t('listingsSectionTitle', { count: totalListings })}
                     </h2>
-                    <p className={`${styles.cardSub} text-fg-secondary!`}>
+                    <p className="text-fg-secondary!">
                       {t.rich('listingsSectionSubtitle', {
                         name: merchant.name,
                         value: (chunks) => (
@@ -1698,7 +1632,7 @@ export default async function MerchantProfilePage({
                       })}
                     </p>
                   </div>
-                </div>
+                </header>
 
                 {totalListings === 0 ? (
                   <div className={styles.emptyLine}>{t('noListingsYet')}</div>
@@ -1728,16 +1662,14 @@ export default async function MerchantProfilePage({
                               sanitizeMerchantPagePriceVnd(
                                 da?.historical_min_price
                               );
-                            const verdictVariant: NonNullable<
-                              BadgeProps['variant']
-                            > =
+                            const verdictVariant: MerchantBadgeVariant =
                               da?.verdict === 'fake_discount'
-                                ? 'danger'
+                                ? 'd'
                                 : da?.verdict === 'suspicious_discount'
-                                  ? 'warning'
+                                  ? 'w'
                                   : da?.verdict === 'genuine_deal'
-                                    ? 'success'
-                                    : 'secondary';
+                                    ? 'g'
+                                    : 's';
                             const resolvedImg = sizedStoreImageUrl(
                               resolveProductImageUrl(
                                 item.master_product?.slug,
@@ -1822,12 +1754,11 @@ export default async function MerchantProfilePage({
                                     />
                                     <div>
                                       <div
-                                        className={styles.itemTitle}
                                         lang={contentLang(item.title, locale)}
                                       >
                                         {item.title}
                                       </div>
-                                      <div className={styles.mutedXs}>
+                                      <div>
                                         {hasSoldCount(item.historical_sold) && (
                                           <>
                                             {t('soldLabel')}{' '}
@@ -1874,9 +1805,9 @@ export default async function MerchantProfilePage({
                                           />
                                         )}
                                       </div>
-                                      <div className={styles.mutedXs}>
+                                      <div>
                                         {t('lowestMarketPriceLabel')}{' '}
-                                        <strong className={styles.tabStrong}>
+                                        <strong>
                                           {formatMerchantPagePriceVnd(
                                             item.master_product
                                               .market_min_price,
@@ -1892,9 +1823,7 @@ export default async function MerchantProfilePage({
                                       </div>
                                     </div>
                                   ) : (
-                                    <span className={styles.mutedSm}>
-                                      {t('unclusteredLabel')}
-                                    </span>
+                                    <span>{t('unclusteredLabel')}</span>
                                   )}
                                 </td>
                                 <td
@@ -1913,15 +1842,15 @@ export default async function MerchantProfilePage({
                                     locale={locale}
                                   />
                                   {unavailable && (
-                                    <Badge
-                                      variant="secondary"
-                                      className={styles.unavailBadge}
+                                    <span
+                                      data-slot="badge"
+                                      data-v="s"
                                       title={t('listingUnavailableTitle')}
                                     >
                                       {item.availability === 'discontinued'
                                         ? t('listingDiscontinuedBadge')
                                         : t('listingUnavailableBadge')}
-                                    </Badge>
+                                    </span>
                                   )}
                                 </td>
                                 <td
@@ -1929,17 +1858,14 @@ export default async function MerchantProfilePage({
                                   className="overflow-hidden lg:overflow-visible"
                                 >
                                   {unavailable ? (
-                                    <Badge
-                                      variant="secondary"
-                                      className={styles.nowrap}
-                                    >
+                                    <span data-slot="badge" data-v="s">
                                       {t('listingUnavailableAudit')}
-                                    </Badge>
+                                    </span>
                                   ) : da ? (
                                     <div>
-                                      <Badge
-                                        variant={verdictVariant}
-                                        className={styles.nowrap}
+                                      <span
+                                        data-slot="badge"
+                                        data-v={verdictVariant}
                                         title={
                                           discountVerdictCopy(
                                             tVerdict,
@@ -1955,7 +1881,7 @@ export default async function MerchantProfilePage({
                                             locale
                                           ).label
                                         }
-                                      </Badge>
+                                      </span>
                                       {safeHistoricalMinPrice != null && (
                                         <div className={styles.obs}>
                                           {t('historicalLowObs', {
@@ -1969,12 +1895,9 @@ export default async function MerchantProfilePage({
                                       )}
                                     </div>
                                   ) : (
-                                    <Badge
-                                      variant="secondary"
-                                      className={styles.nowrap}
-                                    >
+                                    <span data-slot="badge" data-v="s">
                                       {t('collectingHistoryBadge')}
-                                    </Badge>
+                                    </span>
                                   )}
                                 </td>
                                 <td
@@ -1983,35 +1906,27 @@ export default async function MerchantProfilePage({
                                 >
                                   <div className={styles.acts}>
                                     {masterReviewsHref && (
-                                      <Button
-                                        variant="outline-primary"
-                                        size="sm"
-                                        className={styles.tblBtn}
-                                        asChild
-                                      >
-                                        <a href={masterReviewsHref}>
-                                          {t('viewReviewsAndPricesBtn')}
-                                        </a>
-                                      </Button>
-                                    )}
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      className={styles.tblBtn}
-                                      asChild
-                                    >
                                       <a
-                                        href={listingOutbound.href}
-                                        target="_blank"
-                                        rel={
-                                          listingOutbound.isAffiliate
-                                            ? 'noopener noreferrer sponsored'
-                                            : 'noopener noreferrer'
-                                        }
+                                        href={masterReviewsHref}
+                                        data-slot="button"
+                                        data-v="op"
                                       >
-                                        {t('verifySourceBtn')}
+                                        {t('viewReviewsAndPricesBtn')}
                                       </a>
-                                    </Button>
+                                    )}
+                                    <a
+                                      href={listingOutbound.href}
+                                      target="_blank"
+                                      rel={
+                                        listingOutbound.isAffiliate
+                                          ? 'noopener noreferrer sponsored'
+                                          : 'noopener noreferrer'
+                                      }
+                                      data-slot="button"
+                                      data-v="o"
+                                    >
+                                      {t('verifySourceBtn')}
+                                    </a>
                                   </div>
                                 </td>
                               </tr>
@@ -2040,29 +1955,26 @@ export default async function MerchantProfilePage({
                     )}
                   </>
                 )}
-              </Card>
+              </div>
             </div>
 
             {/* RIGHT PERSISTENT STICKY SIDEBAR */}
-            <aside className={styles.side}>
+            <aside>
               {/* Card 1: DOSafe Trust Shield & Business Scorebox */}
-              <Card
-                className={styles.sCard}
-                data-testid="merchant-sidebar-trust-shield"
-              >
-                <div className={styles.sHead}>
-                  <span className={styles.sHeadTitle} data-tone={scamTone}>
+              <div data-slot="card" data-testid="merchant-sidebar-trust-shield">
+                <header>
+                  <span data-tone={scamTone}>
                     <MerchantIcon name="shield" />
                     {t('sidebarScoreboxTitle')}
                   </span>
-                  <Badge variant={scamBadgeVariant}>
+                  <span data-slot="badge" data-v={scamBadgeVariant}>
                     {scamTone === 'unknown'
                       ? t('trustNoData')
                       : scamTone === 'good'
                         ? t('dosafeZero')
                         : t('dosafeAlert')}
-                  </Badge>
-                </div>
+                  </span>
+                </header>
                 <div className={styles.sScoreRow}>
                   <StarRating
                     value={merchant.rating_star}
@@ -2070,57 +1982,49 @@ export default async function MerchantProfilePage({
                     emptyLabel={t('notUpdatedYet')}
                   />
                   {trustScore != null && (
-                    <div
-                      className={styles.sScoreNum}
-                      data-testid="merchant-trust-score"
-                    >
+                    <div data-testid="merchant-trust-score">
                       {trustScore}
-                      <span className={styles.sScoreDen}>/100</span>
+                      <span>/100</span>
                     </div>
                   )}
                 </div>
-                <div className={styles.sBadgeWrap}>
-                  <Badge
-                    variant={trustBadgeVariant}
+                <div>
+                  <span
+                    data-slot="badge"
+                    data-v={trustBadgeVariant}
                     data-testid="merchant-trust-label"
                   >
                     {trustLevelLabel}
-                  </Badge>
+                  </span>
                 </div>
                 <div className={styles.shieldRow}>
                   {t('sidebarTrustShieldDesc')}
                 </div>
                 {authenticPct != null && (
-                  <div className={styles.sAuthSum}>
+                  <p>
                     {t('sidebarAuthenticSummary', {
                       count: brk.authentic_count,
                       pct: formatPercent(authenticPct, locale),
                     })}
-                  </div>
+                  </p>
                 )}
                 <div className={styles.sBtns}>
                   {storeOutbound && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      wrap
-                      className={styles.btnFull}
-                      asChild
+                    <a
+                      href={storeOutbound.href}
+                      target="_blank"
+                      rel={
+                        storeOutbound.isAffiliate
+                          ? 'noopener noreferrer sponsored'
+                          : 'noopener noreferrer'
+                      }
+                      data-slot="button"
+                      data-v="o"
                     >
-                      <a
-                        href={storeOutbound.href}
-                        target="_blank"
-                        rel={
-                          storeOutbound.isAffiliate
-                            ? 'noopener noreferrer sponsored'
-                            : 'noopener noreferrer'
-                        }
-                      >
-                        {t('verifySourceOnPlatform', {
-                          platform: merchant.platform.toUpperCase(),
-                        })}
-                      </a>
-                    </Button>
+                      {t('verifySourceOnPlatform', {
+                        platform: merchant.platform.toUpperCase(),
+                      })}
+                    </a>
                   )}
                   <MerchantShareAuditButton
                     merchantName={merchant.name}
@@ -2141,14 +2045,14 @@ export default async function MerchantProfilePage({
                     labels={shareAuditLabels}
                   />
                 </div>
-              </Card>
+              </div>
 
               {/* Card 2: Official Store & Contact */}
-              <Card className={styles.sCard}>
-                <div className={styles.sHead}>
+              <div data-slot="card">
+                <header>
                   <span>{t('sidebarOfficialTitle')}</span>
-                </div>
-                <div className={styles.sRow}>
+                </header>
+                <div className={styles.sr}>
                   <span>{t('sidebarPlatformLabel')}</span>
                   <StoreBadge
                     platform={merchant.platform}
@@ -2158,7 +2062,7 @@ export default async function MerchantProfilePage({
                   />
                 </div>
                 {(storeHost || cleanShopId) && (
-                  <div className={styles.sRow}>
+                  <div className={styles.sr}>
                     <span>{t('sidebarStoreUrlLabel')}</span>
                     {storeOutbound && storeHost ? (
                       <a
@@ -2169,7 +2073,6 @@ export default async function MerchantProfilePage({
                             ? 'noopener noreferrer sponsored'
                             : 'noopener noreferrer'
                         }
-                        className={styles.storeHostLnk}
                       >
                         {storeHost} ↗
                       </a>
@@ -2178,140 +2081,112 @@ export default async function MerchantProfilePage({
                     )}
                   </div>
                 )}
-                <div className={styles.sRow}>
+                <div className={styles.sr}>
                   <span>{t('sidebarActiveListingsLabel')}</span>
-                  <strong className={styles.sVal}>
-                    {formatNumber(totalListings, locale)}
-                  </strong>
+                  <strong>{formatNumber(totalListings, locale)}</strong>
                 </div>
                 {merchantGenuineDeals.length > 0 && (
-                  <div className={styles.sRow}>
+                  <div className={styles.sr}>
                     <span>{t('sidebarBestDealsLabel')}</span>
-                    <strong className={styles.dealPrice}>
+                    <strong data-g="1">
                       {formatNumber(merchantGenuineDeals.length, locale)}
                     </strong>
                   </div>
                 )}
                 {merchant.follower_count > 0 && (
-                  <div className={styles.sRow}>
+                  <div className={styles.sr}>
                     <span>{t('followers')}</span>
-                    <strong className={styles.sVal}>
+                    <strong>
                       {formatNumber(merchant.follower_count, locale)}
                     </strong>
                   </div>
                 )}
                 {cleanLocation && (
-                  <div className={styles.sRow}>
+                  <div className={styles.sr}>
                     <span>{t('locationLabel')}</span>
-                    <span className={styles.sLoc}>
+                    <span data-l="1">
                       <ContentText text={cleanLocation} locale={locale} />
                     </span>
                   </div>
                 )}
-              </Card>
+              </div>
 
               {/* Card 3: Verified Business Profile Link & B2B Claim */}
-              <Card
-                className={`${styles.sCard} ${styles.claim}`}
+              <div
+                data-slot="card"
+                className={styles.claim}
                 data-testid="merchant-claim-business-card"
               >
                 {linkedBusiness && (
                   <div className={styles.bizMeta}>
-                    <div className={styles.bizMetaHead}>
-                      <div className={styles.itemTitle}>
+                    <header>
+                      <div>
                         <ContentText
                           text={linkedBusiness.name}
                           locale={locale}
                         />
                       </div>
-                      <Badge variant="success">
+                      <span data-slot="badge" data-v="g">
                         {t('verifiedBusinessBadge')}
-                      </Badge>
-                    </div>
+                      </span>
+                    </header>
                     {linkedBusiness.primaryDomain && (
-                      <div className={styles.mutedXs}>
-                        {linkedBusiness.primaryDomain}
-                      </div>
+                      <div>{linkedBusiness.primaryDomain}</div>
                     )}
-                    <Button
-                      variant="outline-primary"
-                      size="sm"
-                      wrap
-                      className={styles.btnFull}
-                      asChild
+                    <a
+                      href={`/businesses/${linkedBusiness.slug}`}
+                      data-slot="button"
+                      data-v="op"
+                      data-testid="merchant-verified-business-link"
                     >
-                      <a
-                        href={`/businesses/${linkedBusiness.slug}`}
-                        data-testid="merchant-verified-business-link"
-                      >
-                        {t('viewVerifiedBusinessCta')}
-                      </a>
-                    </Button>
+                      {t('viewVerifiedBusinessCta')}
+                    </a>
                   </div>
                 )}
                 {isClaimedBusiness ? (
                   <>
-                    <div className={styles.sHead}>
+                    <header>
                       <span>{t('claimedTitle')}</span>
-                      <Badge variant="success">
+                      <span data-slot="badge" data-v="g">
                         {t('verifiedBusinessBadge')}
-                      </Badge>
-                    </div>
-                    <p className={`${styles.claimP} text-fg-secondary!`}>
-                      {t('claimedDesc')}
-                    </p>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      wrap
-                      className={styles.btnFull}
-                      asChild
-                    >
-                      <a href="/contact-us">{t('claimedCta')}</a>
-                    </Button>
+                      </span>
+                    </header>
+                    <p className="text-fg-secondary!">{t('claimedDesc')}</p>
+                    <a href="/contact-us" data-slot="button" data-v="o">
+                      {t('claimedCta')}
+                    </a>
                   </>
                 ) : (
                   <>
-                    <div className={styles.sHead}>
+                    <header>
                       <span>{t('claimTitle')}</span>
-                      <Badge variant="brand">{t('claimBadgeB2b')}</Badge>
-                    </div>
-                    <p className={`${styles.claimP} text-fg-secondary!`}>
-                      {t('claimDesc')}
-                    </p>
-                    <ul className={styles.claimList}>
+                      <span data-slot="badge" data-v="b">
+                        {t('claimBadgeB2b')}
+                      </span>
+                    </header>
+                    <p className="text-fg-secondary!">{t('claimDesc')}</p>
+                    <ul>
                       <li>✓ {t('claimBenefit1')}</li>
                       <li>✓ {t('claimBenefit2')}</li>
                       <li>✓ {t('claimBenefit3')}</li>
                     </ul>
-                    <Button
-                      variant="outline-primary"
-                      size="sm"
-                      className={styles.btnFull}
-                      asChild
-                    >
-                      <a href="/contact-us">{t('claimCta')}</a>
-                    </Button>
+                    <a href="/contact-us" data-slot="button" data-v="op">
+                      {t('claimCta')}
+                    </a>
                   </>
                 )}
-              </Card>
+              </div>
 
               {/* Card 4: Similar Merchants */}
               {similarMerchants.length > 0 && (
-                <Card
-                  className={styles.sCard}
-                  data-testid="merchant-sidebar-similar"
-                >
-                  <div className={styles.sHead}>
+                <div data-slot="card" data-testid="merchant-sidebar-similar">
+                  <header>
                     <span>{t('sidebarSimilarTitle')}</span>
-                  </div>
+                  </header>
                   {similarMerchants.map((sim) => (
-                    <div key={sim.id} className={styles.sRow}>
-                      <div className={styles.flex1}>
-                        <a
-                          href={`/merchants/${sim.id}`}
-                          className={styles.simLink}
-                        >
+                    <div key={sim.id} className={styles.sr}>
+                      <div>
+                        <a href={`/merchants/${sim.id}`}>
                           <ContentText text={sim.name} locale={locale} />
                         </a>
                         <StarRating
@@ -2323,34 +2198,27 @@ export default async function MerchantProfilePage({
                           size="sm"
                         />
                       </div>
-                      <span className={styles.simPlat}>{sim.platform}</span>
+                      <span data-p="1">{sim.platform}</span>
                     </div>
                   ))}
-                </Card>
+                </div>
               )}
 
               {/* Card 5: Top Deals at This Store */}
               {sidebarTopDeals.length > 0 && (
-                <Card
-                  className={styles.sCard}
-                  data-testid="merchant-sidebar-top-deals"
-                >
-                  <div className={styles.sHead}>
+                <div data-slot="card" data-testid="merchant-sidebar-top-deals">
+                  <header>
                     <span>{t('sidebarTopDealsTitle')}</span>
-                  </div>
+                  </header>
                   {sidebarTopDeals.map((deal) => (
-                    <div key={deal.key} className={styles.sRow}>
-                      <div className={styles.flex1}>
+                    <div key={deal.key} className={styles.sr}>
+                      <div>
                         {deal.href ? (
-                          <a
-                            href={deal.href}
-                            data-slot="link"
-                            className={styles.sideLnk}
-                          >
+                          <a href={deal.href} data-slot="link">
                             <ContentText text={deal.title} locale={locale} />
                           </a>
                         ) : (
-                          <div className={styles.sideLnk}>
+                          <div>
                             <ContentText text={deal.title} locale={locale} />
                           </div>
                         )}
@@ -2362,10 +2230,10 @@ export default async function MerchantProfilePage({
                           />
                         )}
                       </div>
-                      <strong className={styles.dealPrice}>{deal.price}</strong>
+                      <strong data-g="1">{deal.price}</strong>
                     </div>
                   ))}
-                </Card>
+                </div>
               )}
             </aside>
           </div>

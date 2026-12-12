@@ -7,6 +7,7 @@ import {
   BAIT_REPORT_REASONS,
   type BaitReportReason,
 } from '@/lib/merchant-bait-signals';
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogClose,
@@ -392,32 +393,35 @@ function BaitPriceReportDialogCore({
 
       <DialogFooter>
         {existing?.status === 'active' && (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             disabled={submitting}
             onClick={() => void handleSubmit('retract')}
-            className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
           >
             {t('baitReportRetractButton')}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           disabled={submitting}
           onClick={onClose}
-          className="cursor-pointer rounded-[8px] border-[1px] border-solid border-border-default bg-transparent px-[12px] py-[8px] text-[12px] font-medium text-fg-secondary hover:text-fg-primary disabled:opacity-50"
         >
           {t('baitReportClose')}
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
           disabled={submitting || existing?.status === 'dismissed'}
           data-testid="bait-report-submit-btn"
           onClick={() => void handleSubmit('report')}
-          className="cursor-pointer rounded-[8px] border-0 bg-accent-primary px-[14px] py-[8px] text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
         >
           {submitting ? t('baitReportSubmitting') : t('baitReportSubmit')}
-        </button>
+        </Button>
       </DialogFooter>
     </Dialog>
   );

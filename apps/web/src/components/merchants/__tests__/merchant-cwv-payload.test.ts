@@ -142,7 +142,7 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     assert.ok(html.includes(baitReportEn.baitReportSubmit));
   });
 
-  it('renders all MerchantIcon variants with aria-hidden="true"', () => {
+  it('renders all MerchantIcon variants as CSS-masked spans with aria-hidden="true"', () => {
     const names: readonly MerchantIconName[] = [
       'shield',
       'box',
@@ -153,11 +153,19 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       const html = renderToStaticMarkup(
         React.createElement(MerchantIcon, { name })
       );
-      assert.match(html, /^<svg\b/);
+      assert.match(html, /^<span\b/);
       assert.match(html, /\baria-hidden="true"/);
       assert.ok(
-        html.length < 350,
-        `MerchantIcon(${name}) must stay compact (<350 bytes), got ${html.length}`
+        html.includes(`data-i="${name}"`),
+        `MerchantIcon(${name}) must expose data-i="${name}"`
+      );
+      assert.ok(
+        !html.includes('<svg'),
+        `MerchantIcon(${name}) must use CSS mask instead of inline SVG`
+      );
+      assert.ok(
+        html.length < 120,
+        `MerchantIcon(${name}) must stay compact (<120 bytes), got ${html.length}`
       );
     }
   });

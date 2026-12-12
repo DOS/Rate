@@ -68,7 +68,6 @@ export default function MerchantStarDistribution({
         return (
           <div
             key={bucket.star}
-            className={styles.distRow}
             data-testid={`merchant-star-dist-row-${bucket.star}`}
           >
             <span aria-hidden="true">{bucket.star}★</span>

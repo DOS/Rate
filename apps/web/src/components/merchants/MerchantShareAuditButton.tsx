@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Button } from '@/components/ui/button';
+import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
 import {
   buildMerchantAuditCsv,
   buildMerchantAuditJson,
@@ -301,12 +301,11 @@ function MerchantShareAuditButtonCore({
   };
 
   return (
-    <div className="mt-[8px] flex flex-wrap justify-center gap-[8px]">
-      <Button
+    <div className={styles.shareBar}>
+      <button
         type="button"
-        variant="primary"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="p"
         onPointerEnter={preloadMarkdownLocale}
         onTouchStart={preloadMarkdownLocale}
         onFocus={preloadMarkdownLocale}
@@ -314,37 +313,34 @@ function MerchantShareAuditButtonCore({
         title={labels[0]}
       >
         {copiedMd ? labels[2] : labels[1]}
-      </Button>
-      <Button
+      </button>
+      <button
         type="button"
-        variant="outline"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="o"
         onClick={handleDownloadMerchantCsv}
         data-testid="merchant-export-csv-btn"
       >
         CSV
-      </Button>
-      <Button
+      </button>
+      <button
         type="button"
-        variant="outline"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="o"
         onClick={handleDownloadMerchantJson}
         data-testid="merchant-export-json-btn"
       >
         JSON
-      </Button>
-      <Button
+      </button>
+      <button
         type="button"
-        variant="outline"
-        size="sm"
-        wrap
+        data-slot="button"
+        data-v="o"
         onClick={handleCopyMerchantUrl}
         title={labels[3]}
       >
         {copiedUrl ? labels[5] : labels[4]}
-      </Button>
+      </button>
     </div>
   );
 }
