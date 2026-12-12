@@ -1,4 +1,5 @@
 import { isCanonicalCategorySlug } from './rate-domain-core';
+import { trimOuterChars, trimTrailingChars } from './string-trim';
 
 export const BUSINESS_TYPES = [
   'manufacturer',
@@ -381,7 +382,7 @@ export function normalizeBusinessDomain(input: string): string | null {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username !== '' || parsed.password !== '') return null;
 
-  const rawHost = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const rawHost = trimTrailingChars(parsed.hostname.toLowerCase(), '.');
   if (!rawHost || rawHost.includes(':') || rawHost.includes('[')) return null;
 
   const host = rawHost.startsWith('www.') ? rawHost.slice(4) : rawHost;
@@ -443,17 +444,17 @@ export function normalizeBusinessWebsiteUrl(
  */
 export function buildBusinessSlug(name: string, domain: string | null): string {
   const source = domain && domain.trim() ? domain.trim() : name;
-  const slug = source
+  const normalized = source
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .replace(/-{2,}/g, '-')
-    .slice(0, 80)
-    .replace(/-+$/g, '');
+    .replace(/[^a-z0-9]+/g, '-');
+  const slug = trimTrailingChars(
+    trimOuterChars(normalized, '-').slice(0, 80),
+    '-'
+  );
 
   if (slug.length >= 2) return slug;
   return 'business-profile';
