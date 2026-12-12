@@ -1752,7 +1752,18 @@
     "paginationSummary": "Trang {page} trên {totalPages} ({total} sản phẩm)",
     "paginationPrev": "Trang trước",
     "paginationNext": "Trang sau",
-    "paginationNavAria": "Phân trang sản phẩm"
+    "paginationNavAria": "Phân trang sản phẩm",
+    "starDistAriaLabel": "Phân bổ số sao",
+    "starDistEmpty": "Chưa có đánh giá nào (0 đánh giá).",
+    "starDistRowAria": "{star} sao: {count} ({pct}%)",
+    "reviewFilterAria": "Lọc đánh giá",
+    "reviewFilterAll": "Tất cả",
+    "reviewFilterWithReply": "Có phản hồi",
+    "reviewFilterEmpty": "Chưa có đánh giá khớp bộ lọc.",
+    "reviewFilterReset": "Xem tất cả",
+    "sidebarSimilarTitle": "Gian hàng tương tự",
+    "viewVerifiedBusinessCta": "Xem hồ sơ doanh nghiệp →",
+    "sidebarTrustShieldDesc": "Lá chắn an toàn DOSafe"
   },
   "productDetail": {
     "jumpNavAria": "Đi tới mục trên trang",

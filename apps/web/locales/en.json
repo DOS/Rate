@@ -1752,7 +1752,18 @@
     "paginationSummary": "Page {page} of {totalPages} ({total} listings)",
     "paginationPrev": "Previous page",
     "paginationNext": "Next page",
-    "paginationNavAria": "Product listing pagination"
+    "paginationNavAria": "Product listing pagination",
+    "starDistAriaLabel": "Star distribution",
+    "starDistEmpty": "No reviews yet (0 reviews).",
+    "starDistRowAria": "{star, plural, one {# star} other {# stars}}: {count} ({pct}%)",
+    "reviewFilterAria": "Filter reviews",
+    "reviewFilterAll": "All",
+    "reviewFilterWithReply": "Seller reply",
+    "reviewFilterEmpty": "No reviews match this filter.",
+    "reviewFilterReset": "Show all",
+    "sidebarSimilarTitle": "Similar merchants",
+    "viewVerifiedBusinessCta": "View verified business →",
+    "sidebarTrustShieldDesc": "DOSafe trust shield"
   },
   "productDetail": {
     "jumpNavAria": "Jump to a section",
