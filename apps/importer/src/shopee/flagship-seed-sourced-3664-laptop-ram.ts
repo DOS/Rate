@@ -28,13 +28,17 @@ import { SOURCED_SEEDS_WAVE2_LAPTOPS } from './flagship-seed-sourced-wave2-table
  * Left out on purpose, as in the seeds they clone: values no Apple page states (retail price,
  * battery capacity in mAh), template fields, and every listing-side fact.
  *
- * Each seed has one image, the apple.com picture of its product page (the page's og:image),
- * because `publish-masters` seed mode refuses a seed with no image (DOS/Rate#1756).
+ * Each seed has one image, an apple.com picture (the og:image of its product page; the M5 and
+ * M5 Pro seeds use the chip-neutral MacBook Pro line shot, not the M6 hero), because `publish-masters` seed mode refuses a seed with no image (DOS/Rate#1756).
  */
 
 const AIR_IMAGE =
   'https://www.apple.com/v/macbook-air/specs/c/images/meta/macbook_air_mx__b3mret024os2_og.png';
+/** The 14 and 16 inch MacBook Pro line shot of apple.com/macbook-pro: shows no chip name. */
 const PRO_IMAGE =
+  'https://www.apple.com/v/macbook-pro/b/images/meta/mbp_splitter__c9bpyxdvy6eu_og.png';
+/** The apple.com MacBook Pro specs hero, which reads "M6": only the M6 seeds use it. */
+const M6_IMAGE =
   'https://www.apple.com/v/macbook-pro/liquid-retina-xdr-display/specs/e/images/meta/macbook-pro__cbx23ubsuefm_og.png';
 
 function findSeed(seeds: readonly FlagshipDeviceSeed[], modelKey: string): FlagshipDeviceSeed {
@@ -222,7 +226,7 @@ export const SOURCED_SEEDS_3664_LAPTOP_RAM: FlagshipDeviceSeed[] = [
       keyPart: `macbook-pro-m6-14-${ramGb}gb-ram`,
       model: `MacBook Pro M6 14 inch ${ramGb}GB RAM`,
       ramGb,
-      image: PRO_IMAGE,
+      image: M6_IMAGE,
       gpu: M6_GPU,
       descriptionFrom: '16GB unified memory',
       descriptionTo: `${ramGb}GB unified memory`,

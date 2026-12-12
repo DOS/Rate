@@ -26,6 +26,7 @@ import { parsePublishMastersArgs, publishBlockers } from '../jobs/publish-master
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
+  evaluateElectronicsDraftPublish,
   isFullySourcedSeed,
   isSourcedSeedModelKey,
   unsourcedSpecGroups,
@@ -196,6 +197,13 @@ test('each seed has one picture, on an apple.com host, and no price', () => {
   }
 });
 
+test('only the M6 seeds use the M6 hero picture', () => {
+  for (const seed of SEEDS) {
+    const isM6 = seed.model_key.startsWith('apple:macbook-pro-m6-');
+    assert.equal(/macbook-pro__cbx23ubsuefm_og/.test(seed.images[0]!), isM6, seed.model_key);
+  }
+});
+
 test('no template value: no cert code list, Bluetooth is the version only', () => {
   for (const seed of SEEDS) {
     const where = seed.model_key;
@@ -259,6 +267,20 @@ test('a seed differs from the seed it splits from only by RAM and the chip optio
     // Hardware: RAM, and (M5 Pro 18-core, 13 inch 512GB Air, M6) CPU or GPU text only.
     const hw = seed.specifications.hardware as Record<string, unknown>;
     const baseHw = base.specifications.hardware as Record<string, unknown>;
+    // CPU and GPU text change only where Apple ties them to the option (512GB Air GPU options,
+    // M5 Pro 18-core, M6 bandwidth); every other seed keeps its base's text.
+    const CHANGES_CPU_GPU = new Set([
+      'apple:macbook-air-m5-13-24gb-ram:512gb',
+      'apple:macbook-pro-m5-pro-14-18cpu-20gpu:1024gb',
+      'apple:macbook-pro-m5-pro-14-18cpu-20gpu-48gb:1024gb',
+      'apple:macbook-pro-m6-14-32gb-ram:1024gb',
+      'apple:macbook-pro-m6-14-24gb-ram:1024gb',
+    ]);
+    if (!CHANGES_CPU_GPU.has(where)) {
+      assert.equal(hw.cpu, baseHw.cpu, `${where}: hardware.cpu`);
+      assert.equal(hw.gpu, baseHw.gpu, `${where}: hardware.gpu`);
+      assert.equal(seed.key_specs.chip, base.key_specs.chip, `${where}: key_specs.chip`);
+    }
     for (const field of ['chipset', 'os', 'storage_gb']) {
       assert.equal(hw[field], baseHw[field], `${where}: hardware.${field}`);
     }
@@ -453,4 +475,16 @@ test('the #3608 backfill-specs and publish-masters commands parse for the 12 key
   assert.equal('crawled' in publish && publish.crawled === true, false);
   assert.deepEqual([...(publish as { only: readonly string[] }).only].sort(), [...keys].sort());
   assert.equal((publish as { expect?: number }).expect, 12);
+});
+
+test('the publish predicate lets each draft publish once it has a crawled listing', () => {
+  const keys = [...WAVE_KEYS, 'samsung:galaxy-tab-a11-wi-fi:64gb'];
+  for (const key of keys) {
+    const decision = evaluateElectronicsDraftPublish({
+      master: { model_key: key, category_id: 'cat', images: ['https://www.apple.com/x.png'] },
+      publishedCategoryIds: ['cat'],
+      listings: [{ platform: 'fptshop', origin: 'crawl' }],
+    });
+    assert.equal(decision.publishable, true, `${key}: ${JSON.stringify(decision.blockers)}`);
+  }
 });
