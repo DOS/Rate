@@ -64,27 +64,27 @@ function makeListing(
     item_id: '33333333-3333-4333-8333-333333333333',
     master_product_id: null,
     merchant_id: null,
-    listing_kind: 'product',
-    relationship_role: 'authorized_seller',
-    title: 'iPhone 17 Pro',
-    category_slug: 'smartphones',
-    summary: 'Official Vietnam warranty',
-    website_url: 'https://cellphones.com.vn/iphone-17-pro',
+    listing_kind: 'organization',
+    relationship_role: 'owner',
+    title: 'CellphoneS Vietnam',
+    category_slug: 'retailers',
+    summary: 'Official verified business profile',
+    website_url: 'https://cellphones.com.vn',
     address: null,
     province: null,
-    price_vnd: 29_990_000,
+    price_vnd: null,
     status: 'approved',
-    item_slug: 'iphone-17-pro',
-    item_name: 'iPhone 17 Pro',
-    item_entity_type: 'product',
-    item_category_slug: 'smartphones',
+    item_slug: 'cellphones-vietnam',
+    item_name: 'CellphoneS Vietnam',
+    item_entity_type: 'organization',
+    item_category_slug: 'retailers',
     item_thumbnail: null,
     average_rating: 4.5,
     user_rating_weighted: 4.6,
     authentic_review_count: 20,
     total_reviews: 25,
-    min_price: 29_990_000,
-    public_href: '/smartphones/iphone-17-pro',
+    min_price: null,
+    public_href: null,
     created_at: '2026-12-02T00:00:00.000Z',
     updated_at: '2026-12-10T00:00:00.000Z',
     ...overrides,
@@ -93,10 +93,11 @@ function makeListing(
 
 function createFakeSitemapReadClient(
   pages: readonly {
-    readonly data: unknown;
-    readonly error: unknown;
+    readonly data?: unknown;
+    readonly error?: unknown;
+    readonly throwError?: Error;
   }[]
-): BusinessesClient {
+): { readonly client: BusinessesClient; readonly getCalls: () => number } {
   let callIndex = 0;
   const builder = {
     select: () => builder,
@@ -105,14 +106,20 @@ function createFakeSitemapReadClient(
     range: async () => {
       const response = pages[callIndex] ?? { data: [], error: null };
       callIndex += 1;
-      return response;
+      if (response.throwError) {
+        throw response.throwError;
+      }
+      return { data: response.data ?? [], error: response.error ?? null };
     },
   };
   return {
-    schema: () => ({
-      from: () => builder,
-    }),
-  } as unknown as BusinessesClient;
+    client: {
+      schema: () => ({
+        from: () => builder,
+      }),
+    } as unknown as BusinessesClient,
+    getCalls: () => callIndex,
+  };
 }
 
 async function main(): Promise<void> {
@@ -156,7 +163,7 @@ async function main(): Promise<void> {
     assert.equal(bizIndexInvalidDate.lastModified, undefined);
   }
 
-  // 2. listPublicBusinessSitemapRows offline/missing-env fallback, error fallback, and bounded reads
+  // 2. listPublicBusinessSitemapRows offline/missing-env fallback, error fallback, and bounded pagination
   {
     try {
       setBusinessesTestOverrides({ readClient: null });
@@ -170,11 +177,11 @@ async function main(): Promise<void> {
       const errorClient = createFakeSitemapReadClient([
         { data: null, error: { message: 'relation not found' } },
       ]);
-      setBusinessesTestOverrides({ readClient: errorClient });
+      setBusinessesTestOverrides({ readClient: errorClient.client });
       assert.deepEqual(
         await listPublicBusinessSitemapRows(),
         [],
-        'DB error must fall back cleanly to []'
+        'DB error on page 1 must fall back cleanly to []'
       );
 
       const throwingClient = {
@@ -189,7 +196,9 @@ async function main(): Promise<void> {
         'throwing DB client must fall back cleanly to []'
       );
 
-      const populatedClient = createFakeSitemapReadClient([
+      // Page cap & inner row cap guard: full pages of empty slugs stop at maxPages,
+      // and excess rows in a single response are capped at boundedLimit.
+      const excessClient = createFakeSitemapReadClient([
         {
           data: [
             {
@@ -197,17 +206,51 @@ async function main(): Promise<void> {
               updated_at: '2026-12-10T00:00:00.000Z',
             },
             { slug: 'fptshop-com-vn', updated_at: null },
-            { slug: '', updated_at: '2026-12-10T00:00:00.000Z' },
+            { slug: 'thegioididong-com', updated_at: null },
           ],
           error: null,
         },
       ]);
-      setBusinessesTestOverrides({ readClient: populatedClient });
-      const rows = await listPublicBusinessSitemapRows(50);
-      assert.deepEqual(rows, [
+      setBusinessesTestOverrides({ readClient: excessClient.client });
+      const cappedRows = await listPublicBusinessSitemapRows(2);
+      assert.equal(excessClient.getCalls(), 1);
+      assert.deepEqual(cappedRows, [
         { slug: 'cellphones-com-vn', updated_at: '2026-12-10T00:00:00.000Z' },
         { slug: 'fptshop-com-vn', updated_at: null },
       ]);
+
+      // Empty-slug full page still terminates after 1 page when limit <= PAGE_SIZE
+      const emptySlugClient = createFakeSitemapReadClient([
+        {
+          data: [
+            { slug: '', updated_at: null },
+            { slug: '', updated_at: null },
+          ],
+          error: null,
+        },
+        {
+          data: [{ slug: 'should-not-be-queried', updated_at: null }],
+          error: null,
+        },
+      ]);
+      setBusinessesTestOverrides({ readClient: emptySlugClient.client });
+      const emptyResult = await listPublicBusinessSitemapRows(2);
+      assert.equal(emptySlugClient.getCalls(), 1);
+      assert.deepEqual(emptyResult, []);
+
+      // Page 2+ throw preserves page 1 rows consistently with PostgREST error
+      const page1Rows = Array.from({ length: 1_000 }, (_, i) => ({
+        slug: `biz-${i}`,
+        updated_at: null,
+      }));
+      const partialThrowClient = createFakeSitemapReadClient([
+        { data: page1Rows, error: null },
+        { throwError: new Error('page 2 timeout') },
+      ]);
+      setBusinessesTestOverrides({ readClient: partialThrowClient.client });
+      const partialRows = await listPublicBusinessSitemapRows(2_000);
+      assert.equal(partialRows.length, 1_000);
+      assert.equal(partialRows[0]?.slug, 'biz-0');
 
       assert.deepEqual(
         await listPublicBusinessSitemapRows(0),
@@ -224,40 +267,75 @@ async function main(): Promise<void> {
     }
   }
 
-  // 3. sitemap() default export falls back cleanly when DB env is missing
+  // 3. sitemap() default export: offline empty fallback AND preserves business entries when catalog fails
   {
-    const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const prevKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    const prevAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    try {
-      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
-      delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-      delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-      setBusinessesTestOverrides({ readClient: null });
+    const envKeys = [
+      'NEXT_PUBLIC_SUPABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+      'SUPABASE_URL',
+      'SUPABASE_ANON_KEY',
+    ] as const;
+    const savedEnv = new Map<string, string | undefined>();
+    for (const key of envKeys) {
+      savedEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
 
-      const entries = await sitemap();
-      assert.ok(Array.isArray(entries) && entries.length > 0);
+    try {
+      // 3a. Complete offline fallback (DB env missing)
+      setBusinessesTestOverrides({ readClient: null });
+      const offlineEntries = await sitemap();
+      assert.ok(Array.isArray(offlineEntries) && offlineEntries.length > 0);
       assert.ok(
-        entries.some((entry) => entry.url === 'https://rate.vn/businesses'),
+        offlineEntries.some(
+          (entry) => entry.url === 'https://rate.vn/businesses'
+        ),
         'offline sitemap() must still emit /businesses index'
       );
       assert.equal(
-        entries.some((entry) =>
+        offlineEntries.some((entry) =>
           entry.url.startsWith('https://rate.vn/businesses/')
         ),
         false,
         'offline sitemap() must emit zero /businesses/[slug] entries'
       );
+
+      // 3b. Catalog read rejects, but businesses read succeeds -> business entries preserved
+      const liveBizClient = createFakeSitemapReadClient([
+        {
+          data: [
+            {
+              slug: 'cellphones-com-vn',
+              updated_at: '2026-12-11T10:00:00.000Z',
+            },
+          ],
+          error: null,
+        },
+      ]);
+      setBusinessesTestOverrides({ readClient: liveBizClient.client });
+      const partialFallback = await sitemap();
+      const bizIndex = partialFallback.find(
+        (entry) => entry.url === 'https://rate.vn/businesses'
+      );
+      const bizDetail = partialFallback.find(
+        (entry) => entry.url === 'https://rate.vn/businesses/cellphones-com-vn'
+      );
+      assert.ok(bizIndex, 'partial fallback must include /businesses');
+      assert.equal(
+        (bizIndex.lastModified as Date).toISOString(),
+        '2026-12-11T10:00:00.000Z'
+      );
+      assert.ok(
+        bizDetail,
+        'catalog failure must not drop verified business profile entries'
+      );
     } finally {
       resetBusinessesTestOverrides();
-      if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
-      else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
-      if (prevKey === undefined)
-        delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-      else process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = prevKey;
-      if (prevAnon === undefined)
-        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-      else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevAnon;
+      for (const [key, val] of savedEnv.entries()) {
+        if (val === undefined) delete process.env[key];
+        else process.env[key] = val;
+      }
     }
   }
 
@@ -350,35 +428,54 @@ async function main(): Promise<void> {
     );
   }
 
-  // 5. Organization JSON-LD structure, sameAs/logo validation, and 5-star aggregateRating compliance
+  // 5. Organization JSON-LD structure, verified sameAs, no inferred areaServed, and strict 5-star rating
   {
     const business = makeBusiness();
     const listings = [
+      // Approved organization listing owned by this business -> counted
       makeListing({
-        id: 'list-1',
-        item_id: 'item-a',
+        id: 'list-org-1',
+        item_id: 'item-org-a',
+        listing_kind: 'organization',
+        relationship_role: 'owner',
         user_rating_weighted: 4.8,
         authentic_review_count: 30,
       }),
       // Duplicate item_id with fewer reviews must not double-count
       makeListing({
-        id: 'list-1-dup',
-        item_id: 'item-a',
+        id: 'list-org-1-dup',
+        item_id: 'item-org-a',
+        listing_kind: 'organization',
+        relationship_role: 'owner',
         user_rating_weighted: 3.0,
         authentic_review_count: 10,
       }),
+      // user_rating_weighted = 0 falls back to average_rating when total_reviews > 0
       makeListing({
-        id: 'list-2',
-        item_id: 'item-b',
-        user_rating_weighted: null,
+        id: 'list-org-2',
+        item_id: 'item-org-b',
+        listing_kind: 'organization',
+        relationship_role: 'owner',
+        user_rating_weighted: 0,
         average_rating: 4.0,
         authentic_review_count: 0,
         total_reviews: 10,
+      }),
+      // Product sold by this retailer must NOT be attributed to Organization.aggregateRating
+      makeListing({
+        id: 'list-product',
+        item_id: 'item-phone',
+        listing_kind: 'product',
+        relationship_role: 'authorized_seller',
+        user_rating_weighted: 2.0,
+        authentic_review_count: 500,
       }),
       // Out-of-scale (> 5) value must be rejected to guarantee strict 5-star compliance
       makeListing({
         id: 'list-bad-scale',
         item_id: 'item-bad',
+        listing_kind: 'organization',
+        relationship_role: 'owner',
         user_rating_weighted: 8.6,
         authentic_review_count: 100,
       }),
@@ -406,11 +503,15 @@ async function main(): Promise<void> {
     );
     assert.equal(org.url, 'https://rate.vn/businesses/cellphones-com-vn');
     assert.equal(org.logo, 'https://cellphones.com.vn/media/logo.png');
-    assert.equal(org.areaServed, 'VN');
+    assert.equal(
+      'areaServed' in org,
+      false,
+      'must not infer nationwide areaServed from profile country_code'
+    );
+    // Only verified primary domain + same-domain website_url; unverified additional_domains excluded
     assert.deepEqual(org.sameAs, [
       'https://cellphones.com.vn/',
       'https://cellphones.com.vn/cua-hang',
-      'https://dienthoaivui.com.vn/',
     ]);
 
     // Weighted average of (4.8 * 30 + 4.0 * 10) / 40 = 184 / 40 = 4.6
@@ -430,9 +531,57 @@ async function main(): Promise<void> {
     );
   }
 
-  // 6. Unrated business & unsafe logo/sameAs rejection + out-of-range rating rejection
+  // 6. Unverified domain sameAs gating, product-only business omits aggregateRating, and strict 5-star guards
   {
-    const unratedGraph = buildBusinessDetailJsonLd({
+    // Unverified domain (domain_verified_at: null) must NOT emit sameAs
+    const unverifiedDomainGraph = buildBusinessDetailJsonLd({
+      business: makeBusiness({
+        domain_verified_at: null,
+        primary_domain: 'unverified-new-domain.vn',
+        website_url: 'https://unverified-new-domain.vn',
+        additional_domains: ['other.vn'],
+      }),
+      listings: [
+        // Product listing alone must not produce Organization.aggregateRating
+        makeListing({
+          listing_kind: 'product',
+          relationship_role: 'seller',
+          user_rating_weighted: 4.9,
+          authentic_review_count: 150,
+        }),
+      ],
+    });
+    const unverifiedOrg = unverifiedDomainGraph['@graph'].find(
+      (node) => node['@type'] === 'Organization'
+    ) as BusinessOrganizationJsonLdNode;
+    assert.ok(unverifiedOrg);
+    assert.equal(
+      unverifiedOrg.sameAs,
+      undefined,
+      'unverified primary domain must not be emitted in sameAs'
+    );
+    assert.equal(
+      unverifiedOrg.aggregateRating,
+      undefined,
+      'product listing reviews must not be attributed to Organization.aggregateRating'
+    );
+
+    // Off-domain website_url is excluded even when primary_domain is verified
+    const offDomainGraph = buildBusinessDetailJsonLd({
+      business: makeBusiness({
+        domain_verified_at: '2026-12-01T00:00:00.000Z',
+        primary_domain: 'cellphones.com.vn',
+        website_url: 'https://different-unverified.example.com/shop',
+      }),
+      listings: [],
+    });
+    const offDomainOrg = offDomainGraph['@graph'].find(
+      (node) => node['@type'] === 'Organization'
+    ) as BusinessOrganizationJsonLdNode;
+    assert.deepEqual(offDomainOrg.sameAs, ['https://cellphones.com.vn/']);
+
+    // Unsafe logo & control-char breadcrumb labels fallback cleanly
+    const unsafeFieldsGraph = buildBusinessDetailJsonLd({
       business: makeBusiness({
         legal_name: null,
         description: null,
@@ -442,22 +591,26 @@ async function main(): Promise<void> {
         additional_domains: ['localhost', '127.0.0.1'],
       }),
       listings: [],
+      homeLabel: '\u0000\u0007',
+      directoryLabel: '\u001F',
     });
-    const org = unratedGraph['@graph'].find(
+    const breadcrumbNode = unsafeFieldsGraph['@graph'].find(
+      (node) => node['@type'] === 'BreadcrumbList'
+    ) as { itemListElement: Array<{ name: string }> } | undefined;
+    assert.ok(breadcrumbNode);
+    assert.equal(breadcrumbNode.itemListElement[0]?.name, 'Rate.vn');
+    assert.equal(breadcrumbNode.itemListElement[1]?.name, 'Business Directory');
+
+    const unsafeOrg = unsafeFieldsGraph['@graph'].find(
       (node) => node['@type'] === 'Organization'
     ) as BusinessOrganizationJsonLdNode;
-    assert.ok(org);
-    assert.equal(org.legalName, undefined);
-    assert.equal(org.description, undefined);
-    assert.equal(org.logo, undefined, 'non-HTTPS logo must be omitted');
-    assert.equal(org.sameAs, undefined, 'unsafe/local sameAs must be omitted');
-    assert.equal(
-      org.aggregateRating,
-      undefined,
-      'unrated business must omit aggregateRating'
-    );
+    assert.equal(unsafeOrg.legalName, undefined);
+    assert.equal(unsafeOrg.description, undefined);
+    assert.equal(unsafeOrg.logo, undefined, 'non-HTTPS logo must be omitted');
+    assert.equal(unsafeOrg.sameAs, undefined);
+    assert.equal(unsafeOrg.aggregateRating, undefined);
 
-    // Rejects > 5, < 1, 0, NaN, and zero reviewCount
+    // Rejects > 5, < 1, 0, non-approved status, and zero reviewCount
     assert.equal(
       computeBusinessAggregateRating([
         makeListing({ user_rating_weighted: 9.2, authentic_review_count: 50 }),
@@ -465,6 +618,13 @@ async function main(): Promise<void> {
           id: 'low',
           item_id: 'item-low',
           user_rating_weighted: 0.5,
+          authentic_review_count: 10,
+        }),
+        makeListing({
+          id: 'pending-org',
+          item_id: 'item-pending',
+          status: 'pending_review',
+          user_rating_weighted: 4.8,
           authentic_review_count: 10,
         }),
         makeListing({
@@ -503,6 +663,8 @@ async function main(): Promise<void> {
       }),
       listings: [
         makeListing({
+          listing_kind: 'organization',
+          relationship_role: 'owner',
           user_rating_weighted: 4.9,
           authentic_review_count: 12,
         }),

@@ -19,11 +19,10 @@ import { rowLastModified } from './sitemap-lastmod';
 export const BUSINESS_SITEMAP_MAX_ENTRIES = 5_000;
 
 const MAX_SITEMAP_URL_LENGTH = 2_048;
-const MAX_SAME_AS_URLS = 10;
+const MAX_SAME_AS_URLS = 4;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
 const BUSINESS_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const COUNTRY_CODE_RE = /^[A-Z]{2}$/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -270,6 +269,15 @@ function isSafeSitemapUrl(url: string): boolean {
   );
 }
 
+function isVerifiedTimestamp(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 64) return false;
+  if (hasLoneSurrogate(value) || CONTROL_CHAR_RE.test(value)) return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed);
+}
+
 export interface BusinessSitemapRowInput {
   readonly slug: string;
   readonly updated_at: string | null;
@@ -338,9 +346,14 @@ export function buildSitemapBusinessEntries(
 }
 
 /**
- * Aggregates approved business listing ratings strictly on the 5-star scale
- * (`bestRating: 5`, `worstRating: 1`, `ratingValue` in `[1, 5]`), deduplicating
- * by linked item so the same product/service/place is not double-counted.
+ * Aggregates ratings from approved organization-owned listings that directly
+ * represent the business itself (`listing_kind === 'organization'` and
+ * `relationship_role === 'owner'`), strictly on the 5-star scale
+ * (`bestRating: 5`, `worstRating: 1`, `ratingValue` in `[1, 5]`).
+ *
+ * Product, service, place, or third-party seller listings are intentionally
+ * excluded so reviews of a shared product are never attributed to a retailer's
+ * `Organization.aggregateRating`.
  */
 export function computeBusinessAggregateRating(
   listings: readonly PublicBusinessListing[] | null | undefined
@@ -355,14 +368,33 @@ export function computeBusinessAggregateRating(
   for (const rawListing of denseArrayItems<unknown>(listings)) {
     if (!isPlainRecord(rawListing)) continue;
 
+    // Only reviews targeting the organization entity itself belong on
+    // Organization.aggregateRating.
+    const status = safeGetOwn(rawListing, 'status');
+    const listingKind = safeGetOwn(rawListing, 'listing_kind');
+    const relationshipRole = safeGetOwn(rawListing, 'relationship_role');
+    if (
+      status !== 'approved' ||
+      listingKind !== 'organization' ||
+      relationshipRole !== 'owner'
+    ) {
+      continue;
+    }
+
     const rawWeighted = safeGetOwn(rawListing, 'user_rating_weighted');
     const rawAverage = safeGetOwn(rawListing, 'average_rating');
-    const candidateRating =
-      typeof rawWeighted === 'number' && Number.isFinite(rawWeighted)
-        ? rawWeighted
-        : typeof rawAverage === 'number' && Number.isFinite(rawAverage)
-          ? rawAverage
-          : null;
+    // Rate stores user_rating_weighted = 0 when authentic_review_count is 0;
+    // treat 0 as unset so valid average_rating can still be used, while still
+    // rejecting non-zero out-of-range values (e.g. 0.5 or 8.6).
+    const hasWeighted =
+      typeof rawWeighted === 'number' &&
+      Number.isFinite(rawWeighted) &&
+      rawWeighted !== 0;
+    const candidateRating = hasWeighted
+      ? rawWeighted
+      : typeof rawAverage === 'number' && Number.isFinite(rawAverage)
+        ? rawAverage
+        : null;
 
     if (
       candidateRating === null ||
@@ -447,12 +479,29 @@ function safeHttpsLogoUrl(rawLogo: unknown): string | null {
   return safe;
 }
 
-function collectBusinessSameAsUrls(
+/**
+ * Emits `sameAs` identity URLs only when the business's primary domain is
+ * actively verified (`domain_verified_at` is a valid timestamp). Unverified
+ * website changes and unverified `additional_domains` are omitted.
+ */
+function collectVerifiedBusinessSameAsUrls(
   business: Record<string, unknown>
 ): string[] {
+  if (!isVerifiedTimestamp(safeGetOwn(business, 'domain_verified_at'))) {
+    return [];
+  }
+
+  const rawPrimaryDomain = safeGetOwn(business, 'primary_domain');
+  if (typeof rawPrimaryDomain !== 'string') {
+    return [];
+  }
+  const verifiedDomain = normalizeBusinessDomain(rawPrimaryDomain);
+  if (!verifiedDomain) {
+    return [];
+  }
+
   const urls: string[] = [];
   const seen = new Set<string>();
-
   const pushSafeUrl = (candidate: string | null) => {
     if (!candidate || urls.length >= MAX_SAME_AS_URLS) return;
     if (seen.has(candidate)) return;
@@ -460,28 +509,14 @@ function collectBusinessSameAsUrls(
     urls.push(candidate);
   };
 
-  const rawPrimaryDomain = safeGetOwn(business, 'primary_domain');
-  if (typeof rawPrimaryDomain === 'string') {
-    const normalized = normalizeBusinessDomain(rawPrimaryDomain);
-    if (normalized) {
-      pushSafeUrl(safeExternalHttpUrl(`https://${normalized}`));
-    }
-  }
+  pushSafeUrl(safeExternalHttpUrl(`https://${verifiedDomain}`));
 
+  // Include website_url only when it resolves to the same verified primary domain.
   const rawWebsiteUrl = safeGetOwn(business, 'website_url');
   if (typeof rawWebsiteUrl === 'string') {
-    pushSafeUrl(safeExternalHttpUrl(rawWebsiteUrl));
-  }
-
-  const rawAdditionalDomains = safeGetOwn(business, 'additional_domains');
-  if (safeIsArray(rawAdditionalDomains)) {
-    for (const rawDomain of denseArrayItems<unknown>(rawAdditionalDomains)) {
-      if (urls.length >= MAX_SAME_AS_URLS) break;
-      if (typeof rawDomain !== 'string') continue;
-      const normalized = normalizeBusinessDomain(rawDomain);
-      if (normalized) {
-        pushSafeUrl(safeExternalHttpUrl(`https://${normalized}`));
-      }
+    const websiteDomain = normalizeBusinessDomain(rawWebsiteUrl);
+    if (websiteDomain === verifiedDomain) {
+      pushSafeUrl(safeExternalHttpUrl(rawWebsiteUrl));
     }
   }
 
@@ -505,7 +540,6 @@ export interface BusinessOrganizationJsonLdNode {
   readonly description?: string;
   readonly logo?: string;
   readonly sameAs?: readonly string[];
-  readonly areaServed?: string;
   readonly aggregateRating?: AggregateRatingJsonLdNode;
 }
 
@@ -519,7 +553,7 @@ export interface BusinessDetailJsonLdGraph {
 /**
  * Builds Schema.org `@graph` JSON-LD for a verified Business Directory profile
  * page, combining `BreadcrumbList` and hardened `Organization` with strictly
- * 5-star `AggregateRating` when rated.
+ * 5-star `AggregateRating` when the organization itself is rated.
  */
 export function buildBusinessDetailJsonLd(
   input: BusinessDetailJsonLdInput
@@ -549,16 +583,7 @@ export function buildBusinessDetailJsonLd(
   const safeLogo = safeHttpsLogoUrl(
     business ? safeGetOwn(business, 'logo_url') : undefined
   );
-  const sameAs = business ? collectBusinessSameAsUrls(business) : [];
-
-  const rawCountryCode = business
-    ? safeGetOwn(business, 'country_code')
-    : undefined;
-  const areaServed =
-    typeof rawCountryCode === 'string' &&
-    COUNTRY_CODE_RE.test(rawCountryCode.trim().toUpperCase())
-      ? rawCountryCode.trim().toUpperCase()
-      : undefined;
+  const sameAs = business ? collectVerifiedBusinessSameAsUrls(business) : [];
 
   const rawRatingValue = record ? safeGetOwn(record, 'ratingValue') : undefined;
   const rawReviewCount = record ? safeGetOwn(record, 'reviewCount') : undefined;
@@ -577,23 +602,24 @@ export function buildBusinessDetailJsonLd(
       rawListings as readonly PublicBusinessListing[] | null | undefined
     );
 
-  const rawHomeLabel = record ? safeGetOwn(record, 'homeLabel') : undefined;
-  const rawDirectoryLabel = record
-    ? safeGetOwn(record, 'directoryLabel')
-    : undefined;
+  const safeHomeLabel =
+    cleanJsonLdText(
+      record ? safeGetOwn(record, 'homeLabel') : undefined,
+      200
+    ) || 'Rate.vn';
+  const safeDirectoryLabel =
+    cleanJsonLdText(
+      record ? safeGetOwn(record, 'directoryLabel') : undefined,
+      200
+    ) || 'Business Directory';
+
   const breadcrumb = buildBreadcrumbListNode([
     {
-      name:
-        typeof rawHomeLabel === 'string' && rawHomeLabel.trim()
-          ? rawHomeLabel
-          : 'Rate.vn',
+      name: safeHomeLabel,
       item: SITE_URL,
     },
     {
-      name:
-        typeof rawDirectoryLabel === 'string' && rawDirectoryLabel.trim()
-          ? rawDirectoryLabel
-          : 'Business Directory',
+      name: safeDirectoryLabel,
       item: absoluteUrl('/businesses'),
     },
     {
@@ -610,7 +636,6 @@ export function buildBusinessDetailJsonLd(
     ...(safeDescription ? { description: safeDescription } : {}),
     ...(safeLogo ? { logo: safeLogo } : {}),
     ...(sameAs.length > 0 ? { sameAs } : {}),
-    ...(areaServed ? { areaServed } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
   };
 

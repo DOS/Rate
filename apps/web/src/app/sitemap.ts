@@ -1376,6 +1376,29 @@ export function buildSitemapProductEntries(
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const businessesPromise = listPublicBusinessSitemapRows().catch(() => []);
+
+  const buildBusinessFallback = async (): Promise<MetadataRoute.Sitemap> => {
+    const rawBusinesses = await businessesPromise;
+    const fallbackBusinessEntries = buildSitemapBusinessEntries({
+      businesses: rawBusinesses,
+      baseUrl,
+    });
+    const fallbackLatestBusiness = fallbackBusinessEntries.reduce<
+      Date | undefined
+    >(
+      (acc, entry) => newestOf(acc, safeValidDate(entry.lastModified)),
+      undefined
+    );
+    return capSitemapEntries(
+      [
+        ...staticEntries(null, undefined, fallbackLatestBusiness),
+        ...fallbackBusinessEntries,
+      ],
+      SITEMAP_MAX_TOTAL_URLS
+    );
+  };
+
   try {
     // Product and merchant URLs come from the whole catalogue; the curated
     // 1v1 battles seed from the global top batch and backfill any populated
@@ -1383,26 +1406,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     const [rawRows, rawGlobalProducts, rawBusinesses] = await Promise.all([
       getCachedSitemapRows(),
       getCachedMasterProducts({ categorySlug: 'all', limit: 500 }),
-      listPublicBusinessSitemapRows().catch(() => []),
+      businessesPromise,
     ]);
     if (!isPlainRecord(rawRows)) {
-      const fallbackBusinessEntries = buildSitemapBusinessEntries({
-        businesses: rawBusinesses,
-        baseUrl,
-      });
-      const fallbackLatestBusiness = fallbackBusinessEntries.reduce<
-        Date | undefined
-      >(
-        (acc, entry) => newestOf(acc, safeValidDate(entry.lastModified)),
-        undefined
-      );
-      return capSitemapEntries(
-        [
-          ...staticEntries(null, undefined, fallbackLatestBusiness),
-          ...fallbackBusinessEntries,
-        ],
-        SITEMAP_MAX_TOTAL_URLS
-      );
+      return buildBusinessFallback();
     }
 
     const rawRowProducts = denseArrayItems<unknown>(
@@ -1649,6 +1656,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     );
   } catch (err) {
     log.error('sitemap dynamic entries failed', { error: serializeError(err) });
-    return capSitemapEntries(staticEntries(null), SITEMAP_MAX_TOTAL_URLS);
+    return buildBusinessFallback();
   }
 }

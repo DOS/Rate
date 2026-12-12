@@ -794,12 +794,19 @@ export async function listPublicBusinessSitemapRows(
   }
 
   const PAGE_SIZE = 1_000;
+  const maxPages = Math.ceil(boundedLimit / PAGE_SIZE);
   const rows: BusinessSitemapRowInput[] = [];
   let offset = 0;
+  let pagesFetched = 0;
 
   try {
-    while (rows.length < boundedLimit) {
-      const pageLimit = Math.min(PAGE_SIZE, boundedLimit - rows.length);
+    while (
+      rows.length < boundedLimit &&
+      offset < boundedLimit &&
+      pagesFetched < maxPages
+    ) {
+      const pageLimit = Math.min(PAGE_SIZE, boundedLimit - offset);
+      pagesFetched += 1;
       const { data, error } = await readClient
         .schema('rate')
         .from('businesses')
@@ -815,6 +822,7 @@ export async function listPublicBusinessSitemapRows(
       }
 
       for (const raw of data) {
+        if (rows.length >= boundedLimit) break;
         if (!raw || typeof raw !== 'object') continue;
         const rec = raw as Record<string, unknown>;
         const slug = asString(rec.slug);
@@ -833,7 +841,7 @@ export async function listPublicBusinessSitemapRows(
 
     return rows;
   } catch {
-    return [];
+    return offset === 0 ? [] : rows;
   }
 }
 
