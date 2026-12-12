@@ -46,6 +46,7 @@ import {
   hitsBrand,
   isAggregatorHost,
   pickLogo,
+  pickPinnedLogo,
   type LogoPickResult,
   type LogoRejection,
   type LogoSource,
@@ -354,12 +355,28 @@ export const EXCLUDED_ORGS: Readonly<Record<string, string>> = {
   're-dev:van-phu-invest:standard': 'the header logo is white on transparent: invisible on white',
 };
 
+/**
+ * Logos picked by hand for organizations whose site gives the picker nothing right (DOS/Rate#3665):
+ * the key is the organization's model key, the URL an https picture on the organization's own site
+ * that a person looked at. It is judged like any candidate (https, a safe image, no aggregator, no
+ * placeholder; its size is not refused) and recorded with `via: pinned`. An organization that
+ * already has a picture keeps it.
+ */
+export const PINNED_LOGOS: Readonly<
+  Record<string, { readonly url: string; readonly note: string }>
+> = {
+  'banks:hdbank:standard': {
+    url: 'https://hdbank.com.vn/asset/images/logo.svg',
+    note: 'the site header logo (206x72); the page declares only a campaign banner as og:image',
+  },
+};
+
 export interface OrgReport {
   readonly modelKey: string;
   readonly name: string;
   readonly site: string | null;
   /** Where the site came from: the organization's stored `source_url`, or the websites of its own branches. */
-  readonly siteSource?: 'source_url' | 'branch-websites';
+  readonly siteSource?: 'source_url' | 'branch-websites' | 'pinned';
   readonly outcome: OrgOutcome;
   readonly logo?: PickedLogo;
   readonly rejected: LogoPickResult['rejected'];
@@ -402,6 +419,12 @@ export interface PlanDeps {
     /** The page could be read. */
     readonly reachable: boolean;
   }>;
+  /** Judges a hand-pinned logo URL (PINNED_LOGOS); without it the pins are ignored. */
+  readonly pickPinned?: (
+    logoUrl: string,
+    siteUrl: string | null,
+    brandTokens: readonly string[]
+  ) => Promise<LogoPickResult>;
   readonly now?: () => Date;
 }
 
@@ -580,6 +603,30 @@ export async function planLogos(
   }
   // The logo of each organization: its own picture if it has one, else the one found on its site.
   const reports = await mapLimit(neededOrgs, FETCH_CONCURRENCY, async (org): Promise<OrgReport> => {
+    const pin = PINNED_LOGOS[org.model_key];
+    if (pin && deps.pickPinned && !pictureOf(org)?.startsWith('https://')) {
+      const pinTokens = brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '');
+      const result = await deps.pickPinned(pin.url, siteOf(org), pinTokens);
+      if (result.logo) {
+        return {
+          modelKey: org.model_key,
+          name: org.name,
+          site: siteOf(org),
+          siteSource: 'pinned',
+          outcome: 'logo',
+          logo: result.logo,
+          rejected: result.rejected,
+        };
+      }
+      return {
+        modelKey: org.model_key,
+        name: org.name,
+        site: siteOf(org),
+        siteSource: 'pinned',
+        outcome: 'no-usable-logo',
+        rejected: result.rejected,
+      };
+    }
     if (EXCLUDED_ORGS[org.model_key]) {
       return {
         modelKey: org.model_key,
@@ -1273,10 +1320,26 @@ export async function pickForSiteOverNetwork(
   return { result, reachable: true };
 }
 
+/** Judges a hand-pinned logo URL over the real network. */
+export async function pickPinnedOverNetwork(
+  logoUrl: string,
+  siteUrl: string | null,
+  brandTokens: readonly string[] = []
+): Promise<LogoPickResult> {
+  return pickPinnedLogo(logoUrl, siteUrl ?? logoUrl, {
+    brandTokens,
+    fetchImage: async url => {
+      const got = await fetchImageBytes(url);
+      return got ? { url: got.url, contentType: got.contentType, bytes: got.bytes } : null;
+    },
+  });
+}
+
 export async function setOfficialLogos(args: LogoArgs): Promise<LogoResult> {
   const store = createSupabaseLogoStore(await createRateSupabaseClientFromEnv());
   return runLogos(store, args, {
     pickForSite: pickForSiteOverNetwork,
+    pickPinned: pickPinnedOverNetwork,
     writeSnapshot: createLogoSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
     announce: line => process.stdout.write(`${line}\n`),
   });
