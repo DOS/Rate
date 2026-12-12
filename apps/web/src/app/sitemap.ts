@@ -260,13 +260,14 @@ const SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT = 20;
 const SITEMAP_BACKFILL_CONCURRENCY = 6;
 const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 
-// Which change time a fixed page carries (DOS/Rate#786): 'catalog' pages show
+// Which change time a fixed page carries (DOS/Rate#786, #3728): 'catalog' pages show
 // the newest product change, 'merchants' the newest product or store change,
-// a category slug the newest change in that category, and null pages (info,
-// tools, and directories without a single reliable lastmod) look up a fixed
+// 'businesses' the newest verified business update when available, a category slug
+// the newest change in that category, and null pages (info and tools) look up a fixed
 // content date from static-page-lastmod.ts (DOS/Rate#3148) or omit lastmod:
 // Google trusts lastmod only when it is accurate, and the render time is not.
-type StaticDate = 'catalog' | 'merchants' | CanonicalCategorySlug | null;
+type StaticDate =
+  'catalog' | 'merchants' | 'businesses' | CanonicalCategorySlug | null;
 
 const STATIC_PAGES: Array<{
   path: string;
@@ -327,7 +328,7 @@ const STATIC_PAGES: Array<{
   },
   {
     path: '/businesses',
-    date: null,
+    date: 'businesses',
     changeFrequency: 'daily',
     priority: 0.86,
   },
@@ -336,6 +337,12 @@ const STATIC_PAGES: Array<{
     date: 'catalog',
     changeFrequency: 'daily',
     priority: 0.85,
+  },
+  {
+    path: '/requests',
+    date: 'catalog',
+    changeFrequency: 'daily',
+    priority: 0.84,
   },
   { path: '/inspect', date: null, changeFrequency: 'daily', priority: 0.85 },
   { path: '/developers', date: null, changeFrequency: 'weekly', priority: 0.8 },
@@ -363,7 +370,8 @@ const STATIC_PAGES: Array<{
 
 export function staticEntries(
   dates: SitemapLastModified | null,
-  latestMerchant?: Date
+  latestMerchant?: Date,
+  latestBusiness?: Date
 ): MetadataRoute.Sitemap {
   const safeDates = isPlainRecord(dates) ? dates : null;
   const rawByCategory = safeDates ? safeGetOwn(safeDates, 'byCategory') : null;
@@ -373,6 +381,7 @@ export function staticEntries(
   const rawLatest = safeDates ? safeGetOwn(safeDates, 'latest') : undefined;
   const latest = safeValidDate(rawLatest);
   const safeLatestMerchant = safeValidDate(latestMerchant);
+  const safeLatestBusiness = safeValidDate(latestBusiness);
 
   const populatedWavePages = VALID_LEADERBOARD_CATEGORIES.filter(
     (cat) =>
@@ -403,6 +412,8 @@ export function staticEntries(
       } catch {
         lastModified = undefined;
       }
+    } else if (date === 'businesses') {
+      lastModified = safeLatestBusiness;
     } else if (safeDates) {
       if (date === 'catalog') {
         lastModified = latest;
@@ -1379,8 +1390,16 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       businesses: rawBusinesses,
       baseUrl,
     });
+    const latestBusiness = rawBusinesses.reduce<Date | undefined>(
+      (acc, business) =>
+        newestOf(acc, safeRowLastModified(business.updated_at)),
+      undefined
+    );
     return capSitemapEntries(
-      [...staticEntries(null), ...fallbackBusinessEntries],
+      [
+        ...staticEntries(null, undefined, latestBusiness),
+        ...fallbackBusinessEntries,
+      ],
       SITEMAP_MAX_TOTAL_URLS
     );
   };
@@ -1601,13 +1620,18 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       baseUrl,
     });
 
-    // A reduce, not a spread: one argument per merchant could overflow the stack.
+    // A reduce, not a spread: one argument per merchant/business could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
       (acc, merchant) =>
         newestOf(acc, safeRowLastModified(merchant.updated_at)),
       undefined
     );
-    const staticList = staticEntries(dates, latestMerchant);
+    const latestBusiness = rawBusinesses.reduce<Date | undefined>(
+      (acc, business) =>
+        newestOf(acc, safeRowLastModified(business.updated_at)),
+      undefined
+    );
+    const staticList = staticEntries(dates, latestMerchant, latestBusiness);
     const remainingCapacity = Math.max(
       0,
       SITEMAP_MAX_TOTAL_URLS -

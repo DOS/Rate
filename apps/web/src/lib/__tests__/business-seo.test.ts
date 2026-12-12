@@ -190,7 +190,7 @@ async function main(): Promise<void> {
         'throwing DB client must fall back cleanly to []'
       );
 
-      // Page cap & inner row cap guard, and unreliable updated_at omitted (null)
+      // Page cap & inner row cap guard, and real DB updated_at preserved (null when absent)
       const excessClient = createFakeSitemapReadClient([
         {
           data: [
@@ -208,7 +208,10 @@ async function main(): Promise<void> {
       const cappedRows = await listPublicBusinessSitemapRows(2);
       assert.equal(excessClient.getCalls(), 1);
       assert.deepEqual(cappedRows, [
-        { slug: 'cellphones-com-vn', updated_at: null },
+        {
+          slug: 'cellphones-com-vn',
+          updated_at: '2026-12-10T00:00:00.000Z',
+        },
         { slug: 'fptshop-com-vn', updated_at: null },
       ]);
 
@@ -325,6 +328,63 @@ async function main(): Promise<void> {
       assert.ok(
         routableShortSlug,
         'routable lowercase slugs like "na" must be included in sitemap'
+      );
+
+      // 3c. Verified businesses with real DB updated_at emit accurate lastModified
+      // on both /businesses index and /businesses/[slug] without fabricating dates.
+      const datedBizClient = createFakeSitemapReadClient([
+        {
+          data: [
+            {
+              slug: 'cellphones-com-vn',
+              updated_at: '2026-12-10T08:30:00.000Z',
+            },
+            {
+              slug: 'fptshop-com-vn',
+              updated_at: '2026-12-11T14:15:00.000Z',
+            },
+            {
+              slug: 'na',
+              updated_at: null,
+            },
+          ],
+          error: null,
+        },
+      ]);
+      setBusinessesTestOverrides({ readClient: datedBizClient.client });
+      const datedFallback = await sitemap();
+      const datedBizIndex = datedFallback.find(
+        (entry) => entryPathname(entry.url) === '/businesses'
+      );
+      const datedCellphones = datedFallback.find(
+        (entry) => entryPathname(entry.url) === '/businesses/cellphones-com-vn'
+      );
+      const datedFpt = datedFallback.find(
+        (entry) => entryPathname(entry.url) === '/businesses/fptshop-com-vn'
+      );
+      const undatedNa = datedFallback.find(
+        (entry) => entryPathname(entry.url) === '/businesses/na'
+      );
+      assert.ok(datedBizIndex?.lastModified instanceof Date);
+      assert.equal(
+        datedBizIndex.lastModified.toISOString(),
+        '2026-12-11T14:15:00.000Z',
+        '/businesses index must use newest verified business updated_at'
+      );
+      assert.ok(datedCellphones?.lastModified instanceof Date);
+      assert.equal(
+        datedCellphones.lastModified.toISOString(),
+        '2026-12-10T08:30:00.000Z'
+      );
+      assert.ok(datedFpt?.lastModified instanceof Date);
+      assert.equal(
+        datedFpt.lastModified.toISOString(),
+        '2026-12-11T14:15:00.000Z'
+      );
+      assert.equal(
+        undatedNa?.lastModified,
+        undefined,
+        'business row without updated_at must omit lastModified rather than fabricate'
       );
     } finally {
       resetBusinessesTestOverrides();
@@ -1197,6 +1257,29 @@ async function main(): Promise<void> {
       detailPageSrc.includes('dangerouslySetInnerHTML'),
       false,
       'businesses/[slug]/page.tsx must not use raw dangerouslySetInnerHTML'
+    );
+    assert.ok(
+      detailPageSrc.includes('buildHreflangAlternates'),
+      'businesses/[slug]/page.tsx must use buildHreflangAlternates'
+    );
+    assert.equal(
+      /\/(?:en|cs)\/businesses/.test(detailPageSrc),
+      false,
+      'businesses/[slug]/page.tsx must not emit /en/ or /cs/ hreflang URLs'
+    );
+
+    const directoryPageSrc = readFileSync(
+      join(webSrcDir, 'app/[locale]/businesses/page.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      directoryPageSrc.includes('buildHreflangAlternates'),
+      'businesses/page.tsx must use buildHreflangAlternates'
+    );
+    assert.equal(
+      /\/(?:en|cs)\/businesses/.test(directoryPageSrc),
+      false,
+      'businesses/page.tsx must not emit /en/ or /cs/ hreflang URLs'
     );
 
     const helperSrc = readFileSync(

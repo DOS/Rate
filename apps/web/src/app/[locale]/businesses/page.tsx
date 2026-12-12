@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { setRequestLocale } from 'next-intl/server';
 import JsonLd from '@/components/seo/JsonLd';
 import {
-  SITE_URL,
+  buildHreflangAlternates,
   buildRobotsMetadata,
   pageOpenGraph,
   staticPageJsonLd,
@@ -41,22 +41,14 @@ export async function generateMetadata({
   const { locale } = await params;
   const lang = normalizeRateLocale(locale);
   const copy = METADATA_BY_LOCALE[lang];
-  const canonicalUrl = `${SITE_URL}/businesses`;
+  const alternates = buildHreflangAlternates('/businesses');
 
   return {
     title: copy.title,
     description: copy.description,
-    alternates: {
-      canonical: canonicalUrl,
-      languages: {
-        vi: `${SITE_URL}/businesses`,
-        en: `${SITE_URL}/en/businesses`,
-        cs: `${SITE_URL}/cs/businesses`,
-        'x-default': `${SITE_URL}/businesses`,
-      },
-    },
+    alternates,
     robots: buildRobotsMetadata(),
-    openGraph: pageOpenGraph(lang, canonicalUrl),
+    openGraph: pageOpenGraph(lang, alternates.canonical),
   };
 }
 

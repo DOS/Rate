@@ -1,7 +1,11 @@
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
-import { SITE_URL as CANONICAL_SITE_URL, defaultOpenGraph } from '@/lib/seo';
+import {
+  buildHreflangAlternates,
+  buildRobotsMetadata,
+  defaultOpenGraph,
+} from '@/lib/seo';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   isReviewRequestsWriteAvailable,
@@ -17,12 +21,6 @@ interface PageProps {
   readonly params: Promise<{ locale: string }>;
 }
 
-function buildRequestsUrl(locale: SupportedRateLocale): string {
-  return locale === 'vi'
-    ? `${CANONICAL_SITE_URL}/requests`
-    : `${CANONICAL_SITE_URL}/${locale}/requests`;
-}
-
 export async function generateMetadata({
   params,
 }: PageProps): Promise<Metadata> {
@@ -35,24 +33,18 @@ export async function generateMetadata({
 
   const title = t('metaTitle');
   const description = t('metaDescription');
-  const canonical = buildRequestsUrl(resolvedLocale);
+  const alternates = buildHreflangAlternates('/requests');
 
   return {
     title,
     description,
-    alternates: {
-      canonical,
-      languages: {
-        vi: `${CANONICAL_SITE_URL}/requests`,
-        en: `${CANONICAL_SITE_URL}/en/requests`,
-        cs: `${CANONICAL_SITE_URL}/cs/requests`,
-      },
-    },
+    alternates,
+    robots: buildRobotsMetadata(),
     openGraph: {
       ...defaultOpenGraph(resolvedLocale),
       title,
       description,
-      url: canonical,
+      url: alternates.canonical,
     },
   };
 }

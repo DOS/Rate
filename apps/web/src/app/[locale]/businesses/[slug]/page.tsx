@@ -20,9 +20,9 @@ import {
   OG_TRUTH_CARD_HEIGHT,
   OG_TRUTH_CARD_WIDTH,
   SHARE_IMAGE,
-  SITE_URL,
   absoluteUrl,
   buildBusinessOgTruthCardPath,
+  buildHreflangAlternates,
   buildRobotsMetadata,
   cleanJsonLdText,
   defaultTwitterCard,
@@ -174,7 +174,9 @@ export async function generateMetadata({
     business.description ??
       copy.metaDescFallback(business.name, business.primary_domain)
   );
-  const canonicalUrl = `${SITE_URL}/businesses/${encodeURIComponent(business.slug)}`;
+  const alternates = buildHreflangAlternates(
+    `/businesses/${encodeURIComponent(business.slug)}`
+  );
   const ogCardPath = buildBusinessOgTruthCardPath(business.slug, lang);
   const ogImage =
     ogCardPath === SHARE_IMAGE.url
@@ -190,18 +192,10 @@ export async function generateMetadata({
   return {
     title,
     description,
-    alternates: {
-      canonical: canonicalUrl,
-      languages: {
-        vi: `${SITE_URL}/businesses/${encodeURIComponent(business.slug)}`,
-        en: `${SITE_URL}/en/businesses/${encodeURIComponent(business.slug)}`,
-        cs: `${SITE_URL}/cs/businesses/${encodeURIComponent(business.slug)}`,
-        'x-default': `${SITE_URL}/businesses/${encodeURIComponent(business.slug)}`,
-      },
-    },
+    alternates,
     robots: buildRobotsMetadata(),
     openGraph: {
-      ...pageOpenGraph(lang, canonicalUrl),
+      ...pageOpenGraph(lang, alternates.canonical),
       title,
       description,
       images: [ogImage],

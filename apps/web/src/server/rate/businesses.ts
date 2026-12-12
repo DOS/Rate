@@ -846,7 +846,7 @@ export async function listPublicBusinessSitemapRows(
       const { data, error } = await readClient
         .schema('rate')
         .from('businesses')
-        .select('slug')
+        .select('slug, updated_at')
         .eq('verification_status', 'verified')
         .order('verified_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false })
@@ -863,11 +863,11 @@ export async function listPublicBusinessSitemapRows(
         const rec = raw as Record<string, unknown>;
         const slug = asString(rec.slug);
         if (!slug) continue;
-        // Omit lastModified because a public business profile's displayed
-        // content also changes when listings or linked item ratings update.
+        // Preserve real DB updated_at for sitemap <lastmod> (DOS/Rate#3728);
+        // keep null when absent so downstream omits <lastmod> instead of fabricating.
         rows.push({
           slug,
-          updated_at: null,
+          updated_at: asString(rec.updated_at) ?? null,
         });
       }
 

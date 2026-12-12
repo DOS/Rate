@@ -136,6 +136,10 @@ assert.match(page, /isPhysicalProductCategory/);
 assert.match(page, /sanitizeJsonLdOffers/);
 assert.match(page, /buildProductNotesItemList/);
 assert.match(page, /buildVerifiedReviewJsonLdNodes/);
+assert.match(page, /buildProductDetailJsonLd/);
+assert.match(page, /updatedAtCandidates/);
+assert.match(page, /speakableSelectors/);
+assert.match(page, /sameAs:\s*sameAsCandidates/);
 
 function toNullProtoRecord<T extends Record<string, unknown>>(source: T): T {
   const out = Object.create(null) as Record<string, unknown>;

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_RICH_SNIPPET_DIRECTIVES,
@@ -8,6 +11,7 @@ import {
   buildBreadcrumbListNode,
   buildHreflangAlternates,
   buildMerchantDetailJsonLd,
+  buildProductDetailJsonLd,
   buildRobotsMetadata,
   buildVerifiedReviewJsonLdNodes,
   isPhysicalProductCategory,
@@ -155,9 +159,28 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         assert.equal(org!['@id'], `${SITE_URL}/#organization`);
         assert.equal(org!.url, SITE_URL);
         assert.equal(org!.name, 'Rate.vn');
+        assert.equal(org!.description, 'Independent price and review truth');
+        assert.deepEqual(org!.address, {
+          '@type': 'PostalAddress',
+          addressCountry: 'VN',
+        });
+        assert.deepEqual(org!.contactPoint, {
+          '@type': 'ContactPoint',
+          contactType: 'customer support',
+          url: `${SITE_URL}/contact-us`,
+        });
+        assert.ok(
+          Array.isArray(org!.knowsAbout) && org!.knowsAbout.length >= 4,
+          `${locale}: Organization knowsAbout must be populated`
+        );
 
         assert.equal(web!['@type'], 'WebSite');
         assert.equal(web!['@id'], `${SITE_URL}/#website`);
+        assert.notEqual(
+          org!['@id'],
+          web!['@id'],
+          'Organization and WebSite must have distinct @id values'
+        );
         assert.equal(web!.url, SITE_URL);
         assert.equal(web!.name, 'Rate.vn');
         assert.equal(web!.inLanguage, locale);
@@ -173,6 +196,17 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
           'query-input': 'required name=search_term_string',
         });
       }
+
+      const emptyDescSite = siteJsonLd('en', '');
+      const emptyDescOrg = emptyDescSite['@graph'][0] as Record<
+        string,
+        unknown
+      >;
+      assert.ok(
+        typeof emptyDescOrg.description === 'string' &&
+          emptyDescOrg.description.length > 20,
+        'Organization description falls back to truthful non-empty copy when input is blank'
+      );
 
       const fallback = siteJsonLd('fr', 'Fallback locale check');
       assert.equal(fallback['@graph'][1]!.inLanguage, 'vi');
@@ -403,6 +437,248 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
 
       assert.equal(buildHreflangAlternates(undefined).canonical, SITE_URL);
       assert.equal(buildHreflangAlternates(null as never).canonical, SITE_URL);
+    });
+
+    it('guards all app/[locale]/**/page.tsx files against /en/ or /cs/ hreflang redirect leaks (DOS/Rate#3728)', () => {
+      const localeAppDir = fileURLToPath(
+        new URL('../../app/[locale]', import.meta.url)
+      );
+      const pageFiles: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of readdirSync(dir)) {
+          const full = join(dir, entry);
+          const stat = statSync(full);
+          if (stat.isDirectory()) {
+            walk(full);
+          } else if (entry === 'page.tsx') {
+            pageFiles.push(full);
+          }
+        }
+      };
+      walk(localeAppDir);
+      assert.ok(
+        pageFiles.length > 0,
+        'must discover page.tsx files under app/[locale]'
+      );
+
+      const leakedPrefixRe =
+        /(?:SITE_URL|rate\.vn)\}?\/(?:en|cs|\$\{[^}]*locale[^}]*\})\//i;
+      for (const file of pageFiles) {
+        const src = readFileSync(file, 'utf8');
+        assert.equal(
+          leakedPrefixRe.test(src),
+          false,
+          `${file} must not emit /en/, /cs/, or /\${locale}/ URL prefixes (cookie-only locale rule)`
+        );
+      }
+
+      const requestsSrc = readFileSync(
+        join(localeAppDir, 'requests/page.tsx'),
+        'utf8'
+      );
+      assert.ok(
+        requestsSrc.includes('buildHreflangAlternates'),
+        'requests/page.tsx must use buildHreflangAlternates'
+      );
+      assert.ok(
+        requestsSrc.includes('buildRobotsMetadata'),
+        'requests/page.tsx must use buildRobotsMetadata'
+      );
+    });
+  });
+
+  describe('buildProductDetailJsonLd enrichment and 5-star invariants (DOS/Rate#3728)', () => {
+    it('emits WebPage dateModified, SpeakableSpecification, sanitized sameAs, and strict 5-star rating', () => {
+      const doc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/iphone-16-pro-max`,
+        locale: 'vi',
+        name: 'iPhone 16 Pro Max',
+        description: 'Verified prices and reviews for iPhone 16 Pro Max.',
+        breadcrumbs: [
+          { name: 'Home', item: SITE_URL },
+          { name: 'Smartphones', item: `${SITE_URL}/smartphones` },
+          {
+            name: 'iPhone 16 Pro Max',
+            item: `${SITE_URL}/smartphones/iphone-16-pro-max`,
+          },
+        ],
+        updatedAtCandidates: [
+          '1970-01-01T00:00:00.000Z',
+          '2026-11-10T08:00:00.000Z',
+          '2026-12-09T12:30:00.000Z',
+          '2099-01-01T00:00:00.000Z',
+          'not-a-date',
+        ],
+        speakableSelectors: [
+          'h1',
+          '.rate-pdv-hero-score',
+          '.rate-pdv-about',
+          '.rate-pdv-price-line',
+          '<script>alert(1)</script>',
+        ],
+        sameAs: [
+          'https://www.apple.com/iphone-16-pro/',
+          'https://www.apple.com/iphone-16-pro/',
+          'https://en.wikipedia.org/wiki/IPhone_16_Pro',
+          'https://rate.vn/smartphones/iphone-16-pro-max',
+          'https://www.rate.vn/about-us',
+          'http://127.0.0.1/internal',
+          'javascript:alert(1)',
+        ],
+        brand: 'Apple',
+        category: 'Smartphones',
+        ratingValue: 4.82,
+        reviewCount: 42,
+      });
+
+      assert.equal(doc['@context'], 'https://schema.org');
+      const graph = doc['@graph'] as Array<Record<string, unknown>>;
+      const breadcrumb = graph.find((n) => n['@type'] === 'BreadcrumbList');
+      const webPage = graph.find((n) => n['@type'] === 'WebPage');
+      const product = graph.find((n) => n['@type'] === 'Product');
+
+      assert.ok(breadcrumb, 'BreadcrumbList must be included');
+      assert.ok(webPage, 'WebPage node must be included');
+      assert.ok(product, 'Product node must be included');
+
+      assert.equal(
+        webPage['@id'],
+        `${SITE_URL}/smartphones/iphone-16-pro-max#webpage`
+      );
+      assert.equal(webPage.inLanguage, 'vi');
+      assert.equal(webPage.dateModified, '2026-12-09T12:30:00.000Z');
+      assert.deepEqual(webPage.isPartOf, { '@id': `${SITE_URL}/#website` });
+      assert.deepEqual(webPage.publisher, {
+        '@id': `${SITE_URL}/#organization`,
+      });
+      assert.deepEqual(webPage.mainEntity, {
+        '@id': `${SITE_URL}/smartphones/iphone-16-pro-max#product`,
+      });
+      assert.deepEqual(webPage.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: [
+          'h1',
+          '.rate-pdv-hero-score',
+          '.rate-pdv-about',
+          '.rate-pdv-price-line',
+        ],
+      });
+
+      assert.equal(
+        product['@id'],
+        `${SITE_URL}/smartphones/iphone-16-pro-max#product`
+      );
+      assert.deepEqual(product.sameAs, [
+        'https://www.apple.com/iphone-16-pro/',
+        'https://en.wikipedia.org/wiki/IPhone_16_Pro',
+      ]);
+      assert.deepEqual(product.aggregateRating, {
+        '@type': 'AggregateRating',
+        ratingValue: 4.82,
+        reviewCount: 42,
+        bestRating: 5,
+        worstRating: 1,
+      });
+    });
+
+    it('omits aggregateRating for zero reviews and strips non-5-star ratings on passed entityNode', () => {
+      const zeroReviewDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/unreviewed-phone`,
+        name: 'Unreviewed Phone',
+        ratingValue: 4.5,
+        reviewCount: 0,
+      });
+      const zeroGraph = zeroReviewDoc['@graph'] as Array<
+        Record<string, unknown>
+      >;
+      const zeroProduct = zeroGraph.find((n) => n['@type'] === 'Product')!;
+      assert.equal(zeroProduct.aggregateRating, undefined);
+      assert.equal(zeroProduct.sameAs, undefined);
+
+      const zeroWebPage = zeroGraph.find((n) => n['@type'] === 'WebPage')!;
+      assert.equal(zeroWebPage.dateModified, undefined);
+      assert.deepEqual(zeroWebPage.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '.rate-pdv-about', '.rate-pdv-price-line'],
+      });
+
+      const nonFiveStarDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/bad-scale`,
+        name: 'Bad Scale Phone',
+        entityNode: {
+          '@type': 'Product',
+          name: 'Bad Scale Phone',
+          url: `${SITE_URL}/smartphones/bad-scale`,
+          aggregateRating: {
+            '@type': 'AggregateRating',
+            ratingValue: 8.6,
+            reviewCount: 15,
+            bestRating: 10,
+            worstRating: 1,
+          },
+          sameAs: ['https://example.com/official'],
+        },
+        sameAs: ['https://en.wikipedia.org/wiki/Example'],
+      });
+      const nonFiveGraph = nonFiveStarDoc['@graph'] as Array<
+        Record<string, unknown>
+      >;
+      const badScaleProduct = nonFiveGraph.find(
+        (n) => n['@type'] === 'Product'
+      )!;
+      assert.equal(
+        badScaleProduct.aggregateRating,
+        undefined,
+        'must strip any aggregateRating violating the strict 5-star scale'
+      );
+      assert.deepEqual(badScaleProduct.sameAs, [
+        'https://example.com/official',
+        'https://en.wikipedia.org/wiki/Example',
+      ]);
+    });
+
+    it('survives hostile inputs (revoked proxy, sparse arrays, throwing getters, lone surrogates)', () => {
+      const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+      revoke();
+      const sparseSameAs = new Array<string>(5);
+      sparseSameAs[2] = 'https://www.samsung.com/vn/smartphones/';
+
+      const throwingEntity = {
+        '@type': 'Product',
+        name: 'Safe \uD800 Product',
+        get boom() {
+          throw new Error('hostile getter');
+        },
+      };
+
+      const doc = buildProductDetailJsonLd({
+        canonicalUrl: '/smartphones/galaxy-s25',
+        locale: 'en',
+        name: 'Galaxy S25 \uD800',
+        dateModified: revoked as unknown as Date,
+        updatedAtCandidates: [revoked as unknown as string],
+        speakableSelectors: ['<bad>'],
+        sameAs: sparseSameAs,
+        entityNode: throwingEntity as unknown as Record<string, unknown>,
+      });
+
+      const graph = doc['@graph'] as Array<Record<string, unknown>>;
+      const webPage = graph.find((n) => n['@type'] === 'WebPage')!;
+      const product = graph.find((n) => n['@type'] === 'Product')!;
+
+      assert.equal(webPage.dateModified, undefined);
+      assert.deepEqual(webPage.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1'],
+      });
+      assert.deepEqual(product.sameAs, [
+        'https://www.samsung.com/vn/smartphones/',
+      ]);
+      assert.equal(
+        serializeJsonLd(doc).includes('</script>'),
+        false,
+        'serialized JSON-LD must remain XSS-safe'
+      );
     });
   });
 });
