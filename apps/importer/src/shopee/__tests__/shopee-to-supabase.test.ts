@@ -56,7 +56,12 @@ function createBaseProduct(overrides: Partial<ShopeeProduct> = {}): ShopeeProduc
 interface StubPipelineOptions {
   storedAuthorKeys?: Array<{ review_id: string; author_key: string }>;
   categoriesErr?: { message: string } | null;
-  hintRow?: { id: string; storage_gb?: number | null } | null;
+  hintRow?: {
+    id: string;
+    storage_gb?: number | null;
+    variant_key?: string | null;
+    item_id?: string | null;
+  } | null;
   hintErr?: { message: string } | null;
   /** What the master's category and brand read returns (`category_id, brand`). */
   masterRow?: { category_id: string; brand: string } | null;
@@ -869,6 +874,66 @@ async function runTests() {
   // The master it left gets its stats refreshed too.
   assert.ok(conflictEvents.marketStatsRefreshed.includes('master-hint-512'));
   assert.ok(conflictEvents.marketStatsRefreshed.includes('master-exact-1'));
+
+  // A hint to an Item's `unknown` variant names no size, so it cannot hold a page that states one
+  // (DOS/Rate#3682): the listing is matched by its title and lands on the exact sized master.
+  // Before, the placeholder's missing storage let the hint through for good.
+  const { stub: unknownHintStub, events: unknownHintEvents } = createPipelineStubSupabase({
+    hintRow: { id: 'master-unknown-hint', storage_gb: null, variant_key: 'unknown' },
+  });
+  const unknownHintRes = await new ShopeeIngestionPipeline({
+    supabaseClient: unknownHintStub,
+    apiKey: '',
+  }).ingestProduct(
+    createBaseProduct({
+      title: 'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A',
+      models: [{ modelId: 'm-1', name: 'Titan Tự Nhiên - 1TB', price: 28990000, stock: 15 }],
+    }),
+    undefined,
+    { masterIdHint: 'master-unknown-hint' }
+  );
+  assert.equal(unknownHintRes.masterId, 'master-exact-1', 'a 1TB page leaves the unknown hint');
+  assert.equal(unknownHintEvents.productUpserts[0]?.cluster_id, 'master-exact-1');
+  assert.equal(
+    unknownHintEvents.productUpserts[0]?.variant_source,
+    'title',
+    'the listing now records that its title stated the size'
+  );
+  // The placeholder it left gets its stats refreshed too.
+  assert.ok(unknownHintEvents.marketStatsRefreshed.includes('master-unknown-hint'));
+  assert.ok(unknownHintEvents.marketStatsRefreshed.includes('master-exact-1'));
+  // The caller's Item hint is dropped as well: the Item comes from the title.
+  const { stub: unknownItemStub, events: unknownItemEvents } = createPipelineStubSupabase({
+    hintRow: {
+      id: 'master-unknown-hint',
+      storage_gb: null,
+      variant_key: 'unknown',
+      item_id: 'item-placeholder',
+    },
+  });
+  await new ShopeeIngestionPipeline({ supabaseClient: unknownItemStub, apiKey: '' }).ingestProduct(
+    createBaseProduct({ title: 'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A' }),
+    undefined,
+    { masterIdHint: 'master-unknown-hint', itemIdHint: 'item-placeholder' }
+  );
+  assert.notEqual(unknownItemEvents.productUpserts[0]?.item_id, 'item-placeholder');
+  // A page that states no size, or a hint to a sized master, keeps the hint as before.
+  for (const [title, hintRow] of [
+    ['Điện thoại Apple iPhone 16 Pro Max Chính hãng VN/A', { variant_key: 'unknown' }],
+    [
+      'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A',
+      { variant_key: '1024gb', storage_gb: 1024 },
+    ],
+  ] as const) {
+    const { stub: keepStub } = createPipelineStubSupabase({
+      hintRow: { id: 'master-keep-hint', ...hintRow },
+    });
+    const keepRes = await new ShopeeIngestionPipeline({
+      supabaseClient: keepStub,
+      apiKey: '',
+    }).ingestProduct(createBaseProduct({ title }), undefined, { masterIdHint: 'master-keep-hint' });
+    assert.equal(keepRes.masterId, 'master-keep-hint', title);
+  }
 
   // A size the model is not sold in keys as ':unknown' but still conflicts with a hint to
   // a master of another size (DOS/Rate#1739): a "17e 128GB" page never joins the 256GB master.
