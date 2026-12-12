@@ -316,7 +316,7 @@ export const SIZELESS_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new S
 
 /** Panel and size words a monitor title may put between its series and its model code. */
 const MONITOR_SPEC_SKIP_RE =
-  /^(?:inch(?:es)?|ips|va|tn|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms)$/iu;
+  /^(?:inch(?:es)?|ips|va|tn|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu;
 
 export type ProductCondition = 'new' | 'like_new_99' | 'used' | 'refurbished';
 
@@ -9514,7 +9514,9 @@ export class ProductNormalizer {
           return (
             /^(?=[^\s]*\d)(?=[^\s]*\p{L})[\p{L}\d][\p{L}\d-]{4,}$/u.test(bare) &&
             !/^\d+(?:[.,]\d+)?(?:hz|ms|w|bit|gb|mp)$/iu.test(bare) &&
-            !/^\d{3,4}x\d{3,4}/iu.test(bare)
+            !/^\d{3,4}x\d{3,4}/iu.test(bare) &&
+            // Glued spec words (HDR400, 2K165Hz, FHD75Hz, 1440p) are no model code.
+            !/^(?:hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu.test(bare)
           );
         };
         const hasMonitorModelCodeSoon = (startIdx: number): boolean => {
@@ -9600,7 +9602,12 @@ export class ProductNormalizer {
           const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
           // "LS27D300GAEXXV/27inch": the code ends at the slash.
           const slashAt = cleanTok.indexOf('/');
-          if (slashAt > 0 && isMonitorModelCodeTok(cleanTok.slice(0, slashAt))) {
+          // Only a size after the slash ends it: "27E1N1300AE/74" is one Philips code.
+          if (
+            slashAt > 0 &&
+            isMonitorModelCodeTok(cleanTok.slice(0, slashAt)) &&
+            /^\d{2}(?:[.,]\d{1,2})?(?:-?inch(?:es)?|in|"|''|″)$/iu.test(cleanTok.slice(slashAt + 1))
+          ) {
             tokens.push(cleanTok.slice(0, slashAt));
             break;
           }

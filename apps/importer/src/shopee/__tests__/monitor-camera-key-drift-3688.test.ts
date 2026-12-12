@@ -129,3 +129,15 @@ test('#3688 cameras: a colour in parentheses, a no-dash order code and trailing 
     'GoPro Hero13 Black Camera - Máy quay hành động hỗ trợ quay video 5.3K60/4K120',
   ]);
 });
+
+test('#3688 a glued spec word (HDR400, 2K165Hz, 1440p) is no model code; a slash code stays whole', () => {
+  assert.equal(
+    monitor('Màn hình MSI Optix 27 inch HDR400 MAG274QRF-QD'),
+    'msi:optix-mag274qrf-qd:unknown'
+  );
+  assert.equal(
+    monitor('Màn hình LG UltraGear 27 inch 2K165Hz 27GS60QC-B'),
+    'lg:ultragear-27gs60qc-b:unknown'
+  );
+  assert.equal(monitor('Màn hình Philips 27E1N1300AE/74 27 inch'), 'philips:27e1n1300ae74:unknown');
+});
