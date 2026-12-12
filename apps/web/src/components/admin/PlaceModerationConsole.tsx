@@ -1,6 +1,13 @@
 'use client';
 
-import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   BsArrowClockwise,
   BsBuilding,
@@ -139,7 +146,9 @@ export interface BatchModerationSummary {
   readonly total: number;
   readonly succeededIds: readonly string[];
   readonly failed: readonly BatchItemFailure[];
+  readonly unattemptedCount: number;
   readonly abortedByAuth: boolean;
+  readonly abortedByCancel: boolean;
   readonly authErrorMessage: string | null;
 }
 
@@ -267,6 +276,10 @@ interface ModerationCopy {
   readonly selectAllVisibleButton: string;
   readonly clearSelectionButton: string;
   readonly selectedCountLabel: (n: number) => string;
+  readonly selectedCountWithHiddenLabel: (
+    visible: number,
+    total: number
+  ) => string;
   readonly batchApproveButton: (n: number) => string;
   readonly batchRejectButton: (n: number) => string;
   readonly selectItemAria: (label: string) => string;
@@ -288,6 +301,12 @@ interface ModerationCopy {
   readonly batchSummaryPartialFailure: (
     succeeded: number,
     failed: number,
+    total: number
+  ) => string;
+  readonly batchSummaryAuthAborted: (
+    succeeded: number,
+    failed: number,
+    unattempted: number,
     total: number
   ) => string;
   readonly batchMoreItemsLabel: (n: number) => string;
@@ -449,6 +468,8 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     selectAllVisibleButton: 'Chọn tất cả đang hiển thị',
     clearSelectionButton: 'Bỏ chọn',
     selectedCountLabel: (n) => `Đã chọn ${n}`,
+    selectedCountWithHiddenLabel: (visible, total) =>
+      `Đã chọn ${visible} (tổng ${total})`,
     batchApproveButton: (n) => `Duyệt đã chọn (${n})`,
     batchRejectButton: (n) => `Từ chối đã chọn (${n})`,
     selectItemAria: (label) => `Chọn ${label}`,
@@ -457,7 +478,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     batchDialogDescription: (scope, action) => {
       if (scope === 'businesses') {
         return action === 'approve'
-          ? 'Các hồ sơ doanh nghiệp đã chọn sẽ được xác minh (kèm xác thực tên miền chính nếu có).'
+          ? 'Các hồ sơ doanh nghiệp đã chọn sẽ được xác minh hồ sơ (không tự xác thực tên miền; xác thực tên miền thực hiện riêng trên từng dòng).'
           : 'Các hồ sơ doanh nghiệp đã chọn sẽ chuyển sang trạng thái tạm đình chỉ.';
       }
       if (scope === 'claims') {
@@ -485,7 +506,9 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
         ? `Đã duyệt thành công ${count} mục.`
         : `Đã từ chối thành công ${count} mục.`,
     batchSummaryPartialFailure: (succeeded, failed, total) =>
-      `Hoàn tất xử lý hàng loạt (${total} mục): ${succeeded} thành công, ${failed} thất bại. Các mục lỗi vẫn được giữ chọn để kiểm tra lại.`,
+      `Hoàn tất xử lý hàng loạt (${total} mục): ${succeeded} thành công, ${failed} thất bại. Các mục lỗi còn lại trong hàng đợi vẫn được giữ chọn.`,
+    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
+      `Phiên bị khóa giữa đợt xử lý (${total} mục): ${succeeded} đã thành công, ${failed} thất bại, ${unattempted} chưa gửi.`,
     batchMoreItemsLabel: (n) => `... và ${n} mục khác`,
     batchFailedItemsHeading: 'Chi tiết mục thất bại:',
   },
@@ -639,6 +662,8 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     selectAllVisibleButton: 'Select All Visible',
     clearSelectionButton: 'Clear Selection',
     selectedCountLabel: (n) => `${n} selected`,
+    selectedCountWithHiddenLabel: (visible, total) =>
+      `${visible} selected (${total} total)`,
     batchApproveButton: (n) => `Approve Selected (${n})`,
     batchRejectButton: (n) => `Reject Selected (${n})`,
     selectItemAria: (label) => `Select ${label}`,
@@ -649,7 +674,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     batchDialogDescription: (scope, action) => {
       if (scope === 'businesses') {
         return action === 'approve'
-          ? 'Selected business profiles will be verified (including primary domain verification when present).'
+          ? 'Selected business profiles will be verified (profile-only; verify primary domains individually per row).'
           : 'Selected business profiles will be moved to suspended status.';
       }
       if (scope === 'claims') {
@@ -677,7 +702,9 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
         ? `Approved ${count} ${count === 1 ? 'item' : 'items'} successfully.`
         : `Rejected ${count} ${count === 1 ? 'item' : 'items'} successfully.`,
     batchSummaryPartialFailure: (succeeded, failed, total) =>
-      `Batch completed (${total} items): ${succeeded} succeeded, ${failed} failed. Failed items remain selected for review.`,
+      `Batch completed (${total} ${total === 1 ? 'item' : 'items'}): ${succeeded} succeeded, ${failed} failed. Any failed items still in this queue remain selected.`,
+    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
+      `Batch stopped because session locked (${total} ${total === 1 ? 'item' : 'items'}): ${succeeded} succeeded, ${failed} failed, ${unattempted} not attempted.`,
     batchMoreItemsLabel: (n) => `... and ${n} more`,
     batchFailedItemsHeading: 'Failed items:',
   },
@@ -830,6 +857,8 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     selectAllVisibleButton: 'Vybrat vše zobrazené',
     clearSelectionButton: 'Zrušit výběr',
     selectedCountLabel: (n) => `Vybráno: ${n}`,
+    selectedCountWithHiddenLabel: (visible, total) =>
+      `Vybráno: ${visible} (celkem ${total})`,
     batchApproveButton: (n) => `Schválit vybrané (${n})`,
     batchRejectButton: (n) => `Zamítnout vybrané (${n})`,
     selectItemAria: (label) => `Vybrat ${label}`,
@@ -838,7 +867,7 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     batchDialogDescription: (scope, action) => {
       if (scope === 'businesses') {
         return action === 'approve'
-          ? 'Vybrané firemní profily budou ověřeny (včetně hlavní domény, pokud je vyplněna).'
+          ? 'Vybrané firemní profily budou ověřeny (pouze profil; ověření domény provádějte jednotlivě u každé firmy).'
           : 'Vybrané firemní profily budou pozastaveny.';
       }
       if (scope === 'claims') {
@@ -866,7 +895,9 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
         ? `Úspěšně schváleno položek: ${count}.`
         : `Úspěšně zamítnuto položek: ${count}.`,
     batchSummaryPartialFailure: (succeeded, failed, total) =>
-      `Dávka dokončena (${total} položek): ${succeeded} úspěšných, ${failed} selhalo. Neúspěšné položky zůstávají vybrané ke kontrole.`,
+      `Dávka dokončena (${total} položek): ${succeeded} úspěšných, ${failed} selhalo. Neúspěšné položky zbývající v této frontě zůstávají vybrané.`,
+    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
+      `Dávka přerušena uzamčením relace (${total} položek): ${succeeded} úspěšných, ${failed} selhalo, ${unattempted} neodesláno.`,
     batchMoreItemsLabel: (n) => `... a dalších ${n}`,
     batchFailedItemsHeading: 'Neúspěšné položky:',
   },
@@ -938,6 +969,13 @@ const EMPTY_SELECTION_BY_SCOPE: Record<
   claims: [],
   businesses: [],
   listings: [],
+};
+
+const EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE: Record<ModerationQueueScope, boolean> = {
+  photos: false,
+  claims: false,
+  businesses: false,
+  listings: false,
 };
 
 export function normalizeModerationSearchText(value: string): string {
@@ -1164,6 +1202,7 @@ export async function runBatchModeration<TItem>(options: {
   readonly executeItem: (item: TItem) => Promise<BatchItemOutcome>;
   readonly fallbackError: string;
   readonly onProgress?: (completed: number, total: number) => void;
+  readonly shouldContinue?: () => boolean;
 }): Promise<BatchModerationSummary> {
   const {
     scope,
@@ -1174,13 +1213,19 @@ export async function runBatchModeration<TItem>(options: {
     executeItem,
     fallbackError,
     onProgress,
+    shouldContinue,
   } = options;
   const succeededIds: string[] = [];
   const failed: BatchItemFailure[] = [];
   let abortedByAuth = false;
+  let abortedByCancel = false;
   let authErrorMessage: string | null = null;
 
   for (let i = 0; i < items.length; i += 1) {
+    if (shouldContinue && !shouldContinue()) {
+      abortedByCancel = true;
+      break;
+    }
     const item = items[i]!;
     const id = getId(item);
     const label = getLabel(item);
@@ -1211,6 +1256,10 @@ export async function runBatchModeration<TItem>(options: {
         error: fallbackError,
       });
     }
+    if (shouldContinue && !shouldContinue()) {
+      abortedByCancel = true;
+      break;
+    }
     onProgress?.(i + 1, items.length);
   }
 
@@ -1220,7 +1269,12 @@ export async function runBatchModeration<TItem>(options: {
     total: items.length,
     succeededIds,
     failed,
+    unattemptedCount: Math.max(
+      0,
+      items.length - succeededIds.length - failed.length
+    ),
     abortedByAuth,
+    abortedByCancel,
     authErrorMessage,
   };
 }
@@ -1240,6 +1294,21 @@ export default function PlaceModerationConsole({
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
   const businessesTabRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionGenerationRef = useRef(0);
+  const batchRunningRef = useRef(false);
+  const fetchSeqRef = useRef<Record<ModerationQueueScope, number>>({
+    photos: 0,
+    claims: 0,
+    businesses: 0,
+    listings: 0,
+  });
+
+  useEffect(() => {
+    return () => {
+      sessionGenerationRef.current += 1;
+      batchRunningRef.current = false;
+    };
+  }, []);
 
   const [secretInput, setSecretInput] = useState('');
   const [activeSecret, setActiveSecret] = useState<string | null>(null);
@@ -1255,6 +1324,9 @@ export default function PlaceModerationConsole({
   const [selectedIdsByScope, setSelectedIdsByScope] = useState<
     Record<ModerationQueueScope, readonly string[]>
   >(EMPTY_SELECTION_BY_SCOPE);
+  const [queueLoadErrorByScope, setQueueLoadErrorByScope] = useState<
+    Record<ModerationQueueScope, boolean>
+  >(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
   const [pendingBatch, setPendingBatch] = useState<PendingBatchRequest | null>(
     null
   );
@@ -1314,13 +1386,20 @@ export default function PlaceModerationConsole({
   >(null);
 
   const lockWithError = useCallback((message: string | null) => {
+    sessionGenerationRef.current += 1;
+    batchRunningRef.current = false;
     setActiveSecret(null);
     setPhotos([]);
     setClaims([]);
     setAdminBusinesses([]);
     setAdminBusinessListings([]);
+    setLoadingPhotos(false);
+    setLoadingClaims(false);
+    setLoadingBusinesses(false);
+    setLoadingBusinessListings(false);
     setSearchQuery('');
     setSelectedIdsByScope(EMPTY_SELECTION_BY_SCOPE);
+    setQueueLoadErrorByScope(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
     setPendingBatch(null);
     setBatchNoteInput('');
     setBatchRunning(false);
@@ -1341,7 +1420,12 @@ export default function PlaceModerationConsole({
 
   const fetchPhotosQueue = useCallback(
     async (secret: string, filter: PhotoFilter): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.photos += 1);
       setLoadingPhotos(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.photos ? { ...prev, photos: false } : prev
+      );
       try {
         const res = await fetch(
           `/api/v1/rate/admin/place-photos?filter=${encodeURIComponent(filter)}&limit=50`,
@@ -1354,6 +1438,13 @@ export default function PlaceModerationConsole({
             },
           }
         );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.photos !== seq
+        ) {
+          return false;
+        }
 
         if (res.status === 401) {
           lockWithError(copy.unauthorizedError);
@@ -1371,7 +1462,15 @@ export default function PlaceModerationConsole({
             } & ApiErrorPayload)
           | null;
 
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.photos !== seq
+        ) {
+          return false;
+        }
+
         if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
           setStatusNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
@@ -1383,6 +1482,7 @@ export default function PlaceModerationConsole({
           ? (json.data.photos as AdminPlacePhoto[])
           : [];
         setPhotos(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, photos: false }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           photos: pruneSelectionIds(
@@ -1392,10 +1492,22 @@ export default function PlaceModerationConsole({
         }));
         return true;
       } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.photos !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return false;
       } finally {
-        setLoadingPhotos(false);
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.photos === seq
+        ) {
+          setLoadingPhotos(false);
+        }
       }
     },
     [
@@ -1408,7 +1520,12 @@ export default function PlaceModerationConsole({
 
   const fetchClaimsQueue = useCallback(
     async (secret: string, status: ClaimStatusFilter): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.claims += 1);
       setLoadingClaims(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.claims ? { ...prev, claims: false } : prev
+      );
       try {
         const res = await fetch(
           `/api/v1/rate/admin/place-claims?status=${encodeURIComponent(status)}&limit=50`,
@@ -1421,6 +1538,13 @@ export default function PlaceModerationConsole({
             },
           }
         );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.claims !== seq
+        ) {
+          return false;
+        }
 
         if (res.status === 401) {
           lockWithError(copy.unauthorizedError);
@@ -1438,7 +1562,15 @@ export default function PlaceModerationConsole({
             } & ApiErrorPayload)
           | null;
 
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.claims !== seq
+        ) {
+          return false;
+        }
+
         if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
           setStatusNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
@@ -1450,6 +1582,7 @@ export default function PlaceModerationConsole({
           ? (json.data.claims as AdminPlaceClaim[])
           : [];
         setClaims(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, claims: false }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           claims: pruneSelectionIds(
@@ -1459,10 +1592,22 @@ export default function PlaceModerationConsole({
         }));
         return true;
       } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.claims !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return false;
       } finally {
-        setLoadingClaims(false);
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.claims === seq
+        ) {
+          setLoadingClaims(false);
+        }
       }
     },
     [
@@ -1478,7 +1623,12 @@ export default function PlaceModerationConsole({
       secret: string,
       status: BusinessVerificationStatus
     ): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.businesses += 1);
       setLoadingBusinesses(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.businesses ? { ...prev, businesses: false } : prev
+      );
       try {
         const res = await fetch(
           `/api/v1/rate/admin/businesses?entity=businesses&status=${encodeURIComponent(status)}&limit=50`,
@@ -1491,6 +1641,13 @@ export default function PlaceModerationConsole({
             },
           }
         );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.businesses !== seq
+        ) {
+          return false;
+        }
 
         if (res.status === 401) {
           lockWithError(copy.unauthorizedError);
@@ -1508,7 +1665,15 @@ export default function PlaceModerationConsole({
             } & ApiErrorPayload)
           | null;
 
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.businesses !== seq
+        ) {
+          return false;
+        }
+
         if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
           setStatusNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
@@ -1520,6 +1685,7 @@ export default function PlaceModerationConsole({
           ? (json.data.businesses as AdminBusinessRow[])
           : [];
         setAdminBusinesses(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: false }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           businesses: pruneSelectionIds(
@@ -1529,10 +1695,22 @@ export default function PlaceModerationConsole({
         }));
         return true;
       } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.businesses !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return false;
       } finally {
-        setLoadingBusinesses(false);
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.businesses === seq
+        ) {
+          setLoadingBusinesses(false);
+        }
       }
     },
     [
@@ -1545,7 +1723,12 @@ export default function PlaceModerationConsole({
 
   const fetchBusinessListingsQueue = useCallback(
     async (secret: string, status: BusinessListingStatus): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.listings += 1);
       setLoadingBusinessListings(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.listings ? { ...prev, listings: false } : prev
+      );
       try {
         const res = await fetch(
           `/api/v1/rate/admin/businesses?entity=listings&status=${encodeURIComponent(status)}&limit=50`,
@@ -1558,6 +1741,13 @@ export default function PlaceModerationConsole({
             },
           }
         );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.listings !== seq
+        ) {
+          return false;
+        }
 
         if (res.status === 401) {
           lockWithError(copy.unauthorizedError);
@@ -1575,7 +1765,15 @@ export default function PlaceModerationConsole({
             } & ApiErrorPayload)
           | null;
 
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.listings !== seq
+        ) {
+          return false;
+        }
+
         if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
           setStatusNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
@@ -1587,6 +1785,7 @@ export default function PlaceModerationConsole({
           ? (json.data.listings as AdminBusinessListingRow[])
           : [];
         setAdminBusinessListings(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, listings: false }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           listings: pruneSelectionIds(
@@ -1596,10 +1795,22 @@ export default function PlaceModerationConsole({
         }));
         return true;
       } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.listings !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return false;
       } finally {
-        setLoadingBusinessListings(false);
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.listings === seq
+        ) {
+          setLoadingBusinessListings(false);
+        }
       }
     },
     [
@@ -1657,6 +1868,7 @@ export default function PlaceModerationConsole({
 
   const handleSelectPhotoFilter = (nextFilter: PhotoFilter) => {
     setPhotoFilter(nextFilter);
+    setPhotos([]);
     setSelectedIdsByScope((prev) => ({ ...prev, photos: [] }));
     setStatusNotice(null);
     setBatchSummary(null);
@@ -1667,6 +1879,7 @@ export default function PlaceModerationConsole({
 
   const handleSelectClaimFilter = (nextStatus: ClaimStatusFilter) => {
     setClaimFilter(nextStatus);
+    setClaims([]);
     setSelectedIdsByScope((prev) => ({ ...prev, claims: [] }));
     setStatusNotice(null);
     setBatchSummary(null);
@@ -1679,6 +1892,7 @@ export default function PlaceModerationConsole({
     nextStatus: BusinessVerificationStatus
   ) => {
     setBusinessFilter(nextStatus);
+    setAdminBusinesses([]);
     setSelectedIdsByScope((prev) => ({ ...prev, businesses: [] }));
     setStatusNotice(null);
     setBatchSummary(null);
@@ -1691,6 +1905,7 @@ export default function PlaceModerationConsole({
     nextStatus: BusinessListingStatus
   ) => {
     setBusinessListingFilter(nextStatus);
+    setAdminBusinessListings([]);
     setSelectedIdsByScope((prev) => ({ ...prev, listings: [] }));
     setStatusNotice(null);
     setBatchSummary(null);
@@ -2202,6 +2417,9 @@ export default function PlaceModerationConsole({
           ? loadingBusinesses
           : loadingBusinessListings;
 
+  const activeQueueUnavailable =
+    isLoadingActive || queueLoadErrorByScope[activeScope];
+
   const isAnySingleBusy = Boolean(
     photoBusyId || claimBusyId || businessBusyId || businessListingBusyId
   );
@@ -2358,7 +2576,7 @@ export default function PlaceModerationConsole({
   const rejectTargets = getEligibleSelectedTargets(activeScope, 'reject');
 
   const handleToggleSelection = (scope: ModerationQueueScope, id: string) => {
-    if (batchRunning) return;
+    if (batchRunning || activeQueueUnavailable) return;
     setSelectedIdsByScope((prev) => ({
       ...prev,
       [scope]: toggleSelectionId(prev[scope], id),
@@ -2366,7 +2584,13 @@ export default function PlaceModerationConsole({
   };
 
   const handleSelectAllVisible = () => {
-    if (batchRunning || visibleSelectableIds.length === 0) return;
+    if (
+      batchRunning ||
+      activeQueueUnavailable ||
+      visibleSelectableIds.length === 0
+    ) {
+      return;
+    }
     setSelectedIdsByScope((prev) => ({
       ...prev,
       [activeScope]: selectAllVisibleIds(
@@ -2377,7 +2601,13 @@ export default function PlaceModerationConsole({
   };
 
   const handleClearSelection = () => {
-    if (batchRunning || activeScopeSelectedIds.length === 0) return;
+    if (
+      batchRunning ||
+      activeQueueUnavailable ||
+      activeScopeSelectedIds.length === 0
+    ) {
+      return;
+    }
     setSelectedIdsByScope((prev) => ({
       ...prev,
       [activeScope]: [],
@@ -2390,7 +2620,7 @@ export default function PlaceModerationConsole({
   };
 
   const handleOpenBatchConfirm = (action: BatchModerationAction) => {
-    if (batchRunning || isAnySingleBusy) return;
+    if (batchRunning || isAnySingleBusy || activeQueueUnavailable) return;
     const targets = action === 'approve' ? approveTargets : rejectTargets;
     if (targets.ids.length === 0) return;
     setBatchNoteInput('');
@@ -2403,9 +2633,20 @@ export default function PlaceModerationConsole({
   };
 
   const handleConfirmBatch = async () => {
-    if (!activeSecret || !pendingBatch || batchRunning || isAnySingleBusy) {
+    if (
+      !activeSecret ||
+      !pendingBatch ||
+      batchRunning ||
+      batchRunningRef.current ||
+      isAnySingleBusy ||
+      activeQueueUnavailable
+    ) {
       return;
     }
+    batchRunningRef.current = true;
+    const runGeneration = sessionGenerationRef.current;
+    const isStillActiveSession = () =>
+      sessionGenerationRef.current === runGeneration;
     const { scope, action, ids } = pendingBatch;
     const sharedNote = batchNoteInput.trim();
     const idSet = new Set(ids);
@@ -2441,8 +2682,12 @@ export default function PlaceModerationConsole({
             );
           },
           fallbackError: copy.genericError,
-          onProgress: (completed, total) =>
-            setBatchProgress({ completed, total }),
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
         });
       } else if (scope === 'claims') {
         const targetItems = claims.filter((item) => idSet.has(item.id));
@@ -2469,8 +2714,12 @@ export default function PlaceModerationConsole({
             );
           },
           fallbackError: copy.genericError,
-          onProgress: (completed, total) =>
-            setBatchProgress({ completed, total }),
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
         });
       } else if (scope === 'businesses') {
         const targetItems = adminBusinesses.filter((item) =>
@@ -2498,11 +2747,15 @@ export default function PlaceModerationConsole({
               activeSecret,
               item,
               nextStatus,
-              action === 'approve' ? Boolean(item.primary_domain) : false
+              false
             ),
           fallbackError: copy.genericError,
-          onProgress: (completed, total) =>
-            setBatchProgress({ completed, total }),
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
         });
       } else {
         const targetItems = adminBusinessListings.filter((item) =>
@@ -2532,23 +2785,39 @@ export default function PlaceModerationConsole({
             );
           },
           fallbackError: copy.genericError,
-          onProgress: (completed, total) =>
-            setBatchProgress({ completed, total }),
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
         });
+      }
+
+      if (summary.abortedByCancel || !isStillActiveSession()) {
+        return;
       }
 
       if (summary.abortedByAuth) {
         lockWithError(summary.authErrorMessage ?? copy.unauthorizedError);
+        if (summary.succeededIds.length > 0 || summary.failed.length > 0) {
+          setStatusNotice({
+            kind: 'error',
+            message: copy.batchSummaryAuthAborted(
+              summary.succeededIds.length,
+              summary.failed.length,
+              summary.unattemptedCount,
+              summary.total
+            ),
+          });
+        }
         return;
       }
 
-      setPendingBatch(null);
-      setBatchNoteInput('');
       setSelectedIdsByScope((prev) => ({
         ...prev,
         [scope]: removeSelectionIds(prev[scope], summary.succeededIds),
       }));
-      setBatchSummary(summary);
 
       if (scope === 'photos') {
         await fetchPhotosQueue(activeSecret, photoFilter);
@@ -2559,9 +2828,20 @@ export default function PlaceModerationConsole({
       } else {
         await fetchBusinessListingsQueue(activeSecret, businessListingFilter);
       }
+
+      if (!isStillActiveSession()) {
+        return;
+      }
+
+      setPendingBatch(null);
+      setBatchNoteInput('');
+      setBatchSummary(summary);
     } finally {
-      setBatchRunning(false);
-      setBatchProgress(null);
+      batchRunningRef.current = false;
+      if (isStillActiveSession()) {
+        setBatchRunning(false);
+        setBatchProgress(null);
+      }
     }
   };
 
@@ -2813,17 +3093,19 @@ export default function PlaceModerationConsole({
                     <span>{copy.searchClearButton}</span>
                   </Button>
                 )}
-                <Badge
-                  variant="secondary"
-                  data-testid="moderation-search-count"
-                >
-                  {hasSearchQuery
-                    ? copy.searchMatchCount(
-                        activeFilteredCount,
-                        activeTotalCount
-                      )
-                    : copy.countLabel(activeTotalCount)}
-                </Badge>
+                <span role="status" aria-live="polite" aria-atomic="true">
+                  <Badge
+                    variant="secondary"
+                    data-testid="moderation-search-count"
+                  >
+                    {hasSearchQuery
+                      ? copy.searchMatchCount(
+                          activeFilteredCount,
+                          activeTotalCount
+                        )
+                      : copy.countLabel(activeTotalCount)}
+                  </Badge>
+                </span>
               </div>
             </div>
 
@@ -2838,6 +3120,7 @@ export default function PlaceModerationConsole({
                   variant="outline"
                   disabled={
                     batchRunning ||
+                    activeQueueUnavailable ||
                     visibleSelectableIds.length === 0 ||
                     allVisibleSelected
                   }
@@ -2851,17 +3134,28 @@ export default function PlaceModerationConsole({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  disabled={batchRunning || activeScopeSelectedIds.length === 0}
+                  disabled={
+                    batchRunning ||
+                    activeQueueUnavailable ||
+                    activeScopeSelectedIds.length === 0
+                  }
                   onClick={handleClearSelection}
                   data-testid="moderation-clear-selection"
                 >
                   <span>{copy.clearSelectionButton}</span>
                 </Button>
                 <Badge
-                  variant={selectedVisibleCount > 0 ? 'brand' : 'secondary'}
+                  variant={
+                    activeScopeSelectedIds.length > 0 ? 'brand' : 'secondary'
+                  }
                   data-testid="moderation-selected-count"
                 >
-                  {copy.selectedCountLabel(selectedVisibleCount)}
+                  {activeScopeSelectedIds.length > selectedVisibleCount
+                    ? copy.selectedCountWithHiddenLabel(
+                        selectedVisibleCount,
+                        activeScopeSelectedIds.length
+                      )
+                    : copy.selectedCountLabel(selectedVisibleCount)}
                 </Badge>
               </div>
 
@@ -2873,6 +3167,7 @@ export default function PlaceModerationConsole({
                   disabled={
                     batchRunning ||
                     isAnySingleBusy ||
+                    activeQueueUnavailable ||
                     approveTargets.ids.length === 0
                   }
                   onClick={() => handleOpenBatchConfirm('approve')}
@@ -2890,6 +3185,7 @@ export default function PlaceModerationConsole({
                   disabled={
                     batchRunning ||
                     isAnySingleBusy ||
+                    activeQueueUnavailable ||
                     rejectTargets.ids.length === 0
                   }
                   onClick={() => handleOpenBatchConfirm('reject')}
@@ -2904,7 +3200,7 @@ export default function PlaceModerationConsole({
             </div>
           </div>
 
-          {batchSummary && (
+          {batchSummary && batchSummary.scope === activeScope && (
             <div
               role={batchSummary.failed.length > 0 ? 'alert' : 'status'}
               data-testid="moderation-batch-summary"
@@ -2951,7 +3247,10 @@ export default function PlaceModerationConsole({
                       <li key={failure.id}>
                         <strong className="font-semibold">
                           {failure.label}
-                        </strong>
+                        </strong>{' '}
+                        <code className="rate-mono text-[11px] opacity-85">
+                          [{failure.id}]
+                        </code>
                         {': '}
                         {failure.error}
                       </li>

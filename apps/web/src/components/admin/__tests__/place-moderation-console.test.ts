@@ -44,7 +44,7 @@ const sitemapPath = join(webSrcDir, 'app/sitemap.ts');
 
 async function main() {
   console.warn(
-    'Running PlaceModerationConsole & /admin/moderation suite (DOS/Rate#3654)...'
+    'Running PlaceModerationConsole & /admin/moderation suite (DOS/Rate#3654, #3694)...'
   );
 
   // 1. SSR render tests across vi, en, cs: unlock card renders cleanly with full diacritics and zero mojibake.
@@ -228,12 +228,23 @@ async function main() {
     'moderation-batch-confirm-dialog',
     'moderation-batch-summary',
     'moderation-batch-failures',
+    'sessionGenerationRef',
+    'batchRunningRef',
+    'fetchSeqRef',
+    'queueLoadErrorByScope',
+    'role="status"',
+    'aria-live="polite"',
   ]) {
     assert.ok(
       consoleSrc.includes(requiredToken),
       `PlaceModerationConsole.tsx must include ${requiredToken}`
     );
   }
+  assert.match(
+    consoleSrc,
+    /executeBusinessModerationRequest\(\s*activeSecret,\s*item,\s*nextStatus,\s*false\s*\)/,
+    'PlaceModerationConsole.tsx bulk business approval must remain profile-only (verifyDomain = false)'
+  );
 
   // 3. Keyword search normalization and client-side filtering across Photos, Claims, Businesses, and Listings (DOS/Rate#3694).
   assert.equal(
@@ -249,13 +260,14 @@ async function main() {
 
   const samplePhotos: readonly AdminPlacePhoto[] = [
     {
-      id: 'photo-1',
-      place_id: 'place-highlands-q1',
+      id: '11111111-1111-4111-8111-111111111101',
+      place_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
       uploader_display_name: 'Nguyễn Văn An',
       source: 'owner',
       review_id: null,
-      url: 'https://cdn.rate.vn/photos/1.jpg',
-      thumb_url: 'https://cdn.rate.vn/photos/1-thumb.jpg',
+      url: 'https://cdn.rate.vn/place-photos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/1.jpg',
+      thumb_url:
+        'https://cdn.rate.vn/place-photos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01/1-thumb.jpg',
       width: 1200,
       height: 800,
       status: 'pending',
@@ -265,13 +277,14 @@ async function main() {
       created_at: '2026-12-01T10:00:00Z',
     },
     {
-      id: 'photo-2',
-      place_id: 'place-pho-thin-hn',
+      id: '22222222-2222-4222-8222-222222222202',
+      place_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02',
       uploader_display_name: 'Trần Bình',
       source: 'review',
-      review_id: 'rev-889',
-      url: 'https://cdn.rate.vn/photos/2.jpg',
-      thumb_url: 'https://cdn.rate.vn/photos/2-thumb.jpg',
+      review_id: '99999999-9999-4999-8999-999999999889',
+      url: 'https://cdn.rate.vn/place-photos/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02/2.jpg',
+      thumb_url:
+        'https://cdn.rate.vn/place-photos/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02/2-thumb.jpg',
       width: 800,
       height: 600,
       status: 'approved',
@@ -281,13 +294,14 @@ async function main() {
       created_at: '2026-12-02T10:00:00Z',
     },
     {
-      id: 'photo-3',
-      place_id: 'place-highlands-q3',
+      id: '33333333-3333-4333-8333-333333333303',
+      place_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03',
       uploader_display_name: 'Le Minh',
       source: 'review',
-      review_id: 'rev-901',
-      url: 'https://cdn.rate.vn/photos/3.jpg',
-      thumb_url: 'https://cdn.rate.vn/photos/3-thumb.jpg',
+      review_id: '99999999-9999-4999-8999-999999999901',
+      url: 'https://cdn.rate.vn/place-photos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03/3.jpg',
+      thumb_url:
+        'https://cdn.rate.vn/place-photos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03/3-thumb.jpg',
       width: 1000,
       height: 750,
       status: 'rejected',
@@ -305,17 +319,19 @@ async function main() {
   );
   assert.deepEqual(
     filterModerationPhotos(samplePhotos, 'nguyen van an').map((p) => p.id),
-    ['photo-1'],
+    ['11111111-1111-4111-8111-111111111101'],
     'Photo search matches diacritic-folded uploader name'
   );
   assert.deepEqual(
-    filterModerationPhotos(samplePhotos, 'highlands review').map((p) => p.id),
-    ['photo-3'],
-    'Photo search supports multi-token matching across place_id and source'
+    filterModerationPhotos(samplePhotos, 'aaaaaaaaaa03 review').map(
+      (p) => p.id
+    ),
+    ['33333333-3333-4333-8333-333333333303'],
+    'Photo search supports multi-token matching across UUID place_id and source'
   );
   assert.deepEqual(
     filterModerationPhotos(samplePhotos, 'storefront').map((p) => p.id),
-    ['photo-2'],
+    ['22222222-2222-4222-8222-222222222202'],
     'Photo search matches moderation_reason'
   );
   assert.equal(
@@ -326,10 +342,10 @@ async function main() {
 
   const sampleClaims: readonly AdminPlaceClaim[] = [
     {
-      id: 'claim-1',
-      item_id: 'item-cafe-01',
+      id: '44444444-4444-4444-8444-444444444401',
+      item_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccc01',
       merchant_id: null,
-      claimant_user_id: 'user-owner-1',
+      claimant_user_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01',
       business_email: 'owner@acme-coffee.vn',
       verification_method: 'dns_txt',
       status: 'pending',
@@ -338,17 +354,17 @@ async function main() {
       reviewed_by: null,
       metadata: {
         dns_txt_host: 'acme-coffee.vn',
-        slug: 'acme-coffee-saigon',
-        evidence_note: 'Published TXT record',
+        evidence_note: 'Published TXT record for Acme Coffee Saigon',
+        review_note: 'Awaiting propagation',
       },
       created_at: '2026-12-01T10:00:00Z',
       updated_at: '2026-12-01T10:00:00Z',
     },
     {
-      id: 'claim-2',
-      item_id: 'item-tech-02',
-      merchant_id: 'm-2',
-      claimant_user_id: 'user-owner-2',
+      id: '55555555-5555-4555-8555-555555555502',
+      item_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccc02',
+      merchant_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee02',
+      claimant_user_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd02',
       business_email: 'admin@beta-store.com',
       verification_method: 'domain_email',
       status: 'verified',
@@ -357,7 +373,7 @@ async function main() {
       reviewed_by: 'mod-1',
       metadata: {
         website_host: 'beta-store.com',
-        place_name: 'Beta Flagship Store',
+        evidence_note: 'Verified domain email for Beta Flagship Store',
       },
       created_at: '2026-12-02T10:00:00Z',
       updated_at: '2026-12-02T11:00:00Z',
@@ -366,22 +382,22 @@ async function main() {
 
   assert.deepEqual(
     filterModerationClaims(sampleClaims, 'acme-coffee.vn').map((c) => c.id),
-    ['claim-1'],
+    ['44444444-4444-4444-8444-444444444401'],
     'Claim search matches domain / DNS host'
   );
   assert.deepEqual(
-    filterModerationClaims(sampleClaims, 'acme-coffee-saigon').map((c) => c.id),
-    ['claim-1'],
-    'Claim search matches metadata slug'
+    filterModerationClaims(sampleClaims, 'acme coffee saigon').map((c) => c.id),
+    ['44444444-4444-4444-8444-444444444401'],
+    'Claim search matches metadata evidence_note'
   );
   assert.deepEqual(
-    filterModerationClaims(sampleClaims, 'beta flagship').map((c) => c.id),
-    ['claim-2'],
-    'Claim search matches metadata place_name'
+    filterModerationClaims(sampleClaims, 'beta-store.com').map((c) => c.id),
+    ['55555555-5555-4555-8555-555555555502'],
+    'Claim search matches metadata website_host'
   );
   assert.deepEqual(
-    filterModerationClaims(sampleClaims, 'user-owner-2').map((c) => c.id),
-    ['claim-2'],
+    filterModerationClaims(sampleClaims, 'dddddddddd02').map((c) => c.id),
+    ['55555555-5555-4555-8555-555555555502'],
     'Claim search matches claimant_user_id'
   );
 
@@ -629,11 +645,19 @@ async function main() {
   assert.equal(allOkSummary.scope, 'photos');
   assert.equal(allOkSummary.action, 'approve');
   assert.equal(allOkSummary.total, 2);
-  assert.deepEqual(allOkSummary.succeededIds, ['photo-1', 'photo-3']);
+  assert.deepEqual(allOkSummary.succeededIds, [
+    '11111111-1111-4111-8111-111111111101',
+    '33333333-3333-4333-8333-333333333303',
+  ]);
   assert.deepEqual(allOkSummary.failed, []);
+  assert.equal(allOkSummary.unattemptedCount, 0);
   assert.equal(allOkSummary.abortedByAuth, false);
+  assert.equal(allOkSummary.abortedByCancel, false);
   assert.equal(allOkSummary.authErrorMessage, null);
-  assert.deepEqual(executionOrder, ['photo-1', 'photo-3']);
+  assert.deepEqual(executionOrder, [
+    '11111111-1111-4111-8111-111111111101',
+    '33333333-3333-4333-8333-333333333303',
+  ]);
   assert.deepEqual(progressLog, [
     [1, 2],
     [2, 2],
@@ -688,7 +712,9 @@ async function main() {
     code: 'NETWORK_ERROR',
     error: 'Request failed.',
   });
+  assert.equal(partialSummary.unattemptedCount, 0);
   assert.equal(partialSummary.abortedByAuth, false);
+  assert.equal(partialSummary.abortedByCancel, false);
 
   const selectedAfterPartial = removeSelectionIds(
     selectedBeforeBatch,
@@ -729,6 +755,8 @@ async function main() {
   });
 
   assert.equal(authAbortSummary.abortedByAuth, true);
+  assert.equal(authAbortSummary.abortedByCancel, false);
+  assert.equal(authAbortSummary.unattemptedCount, 2);
   assert.equal(
     authAbortSummary.authErrorMessage,
     'Invalid moderation secret (401).'
@@ -739,6 +767,76 @@ async function main() {
     attemptedAfterAuth,
     ['b1', 'b2'],
     'Batch execution must stop immediately on 401/503 without sending remaining items'
+  );
+
+  // 503 service-not-configured auth abort test.
+  const attemptedOn503: string[] = [];
+  const serviceAbortSummary = await runBatchModeration({
+    scope: 'listings',
+    action: 'reject',
+    items: [
+      { id: 'l1', label: 'Listing 1' },
+      { id: 'l2', label: 'Listing 2' },
+    ],
+    getId: (item) => item.id,
+    getLabel: (item) => item.label,
+    executeItem: async (item) => {
+      attemptedOn503.push(item.id);
+      return {
+        ok: false,
+        authLocked: true,
+        status: 503,
+        code: 'MODERATION_NOT_CONFIGURED',
+        error: 'Moderation endpoint is not configured (503).',
+      };
+    },
+    fallbackError: 'Request failed.',
+  });
+
+  assert.equal(serviceAbortSummary.abortedByAuth, true);
+  assert.equal(serviceAbortSummary.abortedByCancel, false);
+  assert.equal(serviceAbortSummary.unattemptedCount, 2);
+  assert.deepEqual(serviceAbortSummary.succeededIds, []);
+  assert.deepEqual(serviceAbortSummary.failed, []);
+  assert.deepEqual(
+    attemptedOn503,
+    ['l1'],
+    'Batch execution must stop immediately on 503 MODERATION_NOT_CONFIGURED'
+  );
+
+  // Mid-batch session lock / unmount cancellation via shouldContinue.
+  const attemptedBeforeCancel: string[] = [];
+  let sessionAlive = true;
+  const cancelSummary = await runBatchModeration({
+    scope: 'photos',
+    action: 'approve',
+    items: [
+      { id: 'p1', label: 'Photo 1' },
+      { id: 'p2', label: 'Photo 2' },
+      { id: 'p3', label: 'Photo 3' },
+    ],
+    getId: (item) => item.id,
+    getLabel: (item) => item.label,
+    shouldContinue: () => sessionAlive,
+    executeItem: async (item) => {
+      attemptedBeforeCancel.push(item.id);
+      if (item.id === 'p1') {
+        sessionAlive = false;
+      }
+      return { ok: true };
+    },
+    fallbackError: 'Request failed.',
+  });
+
+  assert.equal(cancelSummary.abortedByCancel, true);
+  assert.equal(cancelSummary.abortedByAuth, false);
+  assert.deepEqual(cancelSummary.succeededIds, ['p1']);
+  assert.deepEqual(cancelSummary.failed, []);
+  assert.equal(cancelSummary.unattemptedCount, 2);
+  assert.deepEqual(
+    attemptedBeforeCancel,
+    ['p1'],
+    'Batch execution must halt immediately when shouldContinue becomes false (session locked / unmounted)'
   );
 
   assert.ok(
