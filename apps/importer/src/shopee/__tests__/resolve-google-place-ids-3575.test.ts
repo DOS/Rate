@@ -142,6 +142,25 @@ describe('resolve google place ids (DOS/Rate#3575)', () => {
     );
   });
 
+  it('stops at once on a 400 that names an invalid or expired key, not on any other 400', async () => {
+    const invalid = (async () =>
+      new Response(
+        JSON.stringify({
+          error: { status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] },
+        }),
+        { status: 400 }
+      )) as unknown as typeof fetch;
+    await assert.rejects(createGoogleSearch('k', invalid)(place('cafe:a', 'x')), GoogleStopError);
+    const other = (async () =>
+      new Response(JSON.stringify({ error: { status: 'INVALID_ARGUMENT' } }), {
+        status: 400,
+      })) as unknown as typeof fetch;
+    await assert.rejects(createGoogleSearch('k', other)(place('cafe:a', 'x')), error => {
+      assert.ok(!(error instanceof GoogleStopError), 'a plain 400 is a failed place, not a stop');
+      return true;
+    });
+  });
+
   it('--only pins the places and fails on a key that is not there', async () => {
     const places = [place('cafe:a', 'Highlands Coffee'), place('cafe:b', 'Phúc Long')];
     const { store } = fakeStore(places);
