@@ -413,7 +413,9 @@ export default async function BusinessProfilePage({
                     ? listing.authentic_review_count
                     : listing.total_reviews;
                 const effectivePrice = listing.min_price ?? listing.price_vnd;
-                const listingDisplayName = listing.item_name ?? listing.title;
+                const listingDisplayName = listing.public_href
+                  ? (listing.item_name ?? listing.title)
+                  : listing.title;
 
                 return (
                   <Card
