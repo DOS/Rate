@@ -3045,15 +3045,22 @@ export default function CompareWorkspace({
     }
 
     let rafId: number | null = null;
+    const navEl = document.querySelector<HTMLElement>('[data-sticky-element]');
+    let cachedNavbarHeight: number | null = null;
     const resolveNavbarHeight = () => {
-      const navEl = document.querySelector<HTMLElement>(
-        '[data-sticky-element]'
-      );
-      const measured = navEl?.getBoundingClientRect().height ?? 0;
-      if (Number.isFinite(measured) && measured >= 44 && measured <= 120) {
-        return Math.round(measured);
-      }
-      return window.innerWidth >= 992 ? 73 : 64;
+      if (cachedNavbarHeight !== null) return cachedNavbarHeight;
+      const targetNav =
+        navEl && navEl.isConnected
+          ? navEl
+          : document.querySelector<HTMLElement>('[data-sticky-element]');
+      const measured = targetNav?.getBoundingClientRect().height ?? 0;
+      cachedNavbarHeight =
+        Number.isFinite(measured) && measured >= 44 && measured <= 120
+          ? Math.round(measured)
+          : window.innerWidth >= 992
+            ? 73
+            : 64;
+      return cachedNavbarHeight;
     };
 
     const evaluateSticky = () => {
@@ -3081,6 +3088,11 @@ export default function CompareWorkspace({
       });
     };
 
+    const handleResize = () => {
+      cachedNavbarHeight = null;
+      scheduleEvaluate();
+    };
+
     evaluateSticky();
 
     let observer: IntersectionObserver | null = null;
@@ -3094,12 +3106,15 @@ export default function CompareWorkspace({
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(scheduleEvaluate);
+      resizeObserver = new ResizeObserver(handleResize);
       resizeObserver.observe(matrixEl);
+      if (navEl) {
+        resizeObserver.observe(navEl);
+      }
     }
 
     window.addEventListener('scroll', scheduleEvaluate, { passive: true });
-    window.addEventListener('resize', scheduleEvaluate, { passive: true });
+    window.addEventListener('resize', handleResize, { passive: true });
 
     return () => {
       if (rafId !== null) {
@@ -3108,7 +3123,7 @@ export default function CompareWorkspace({
       observer?.disconnect();
       resizeObserver?.disconnect();
       window.removeEventListener('scroll', scheduleEvaluate);
-      window.removeEventListener('resize', scheduleEvaluate);
+      window.removeEventListener('resize', handleResize);
     };
   }, [
     products.length,
