@@ -129,6 +129,19 @@ describe('resolve google place ids (DOS/Rate#3575)', () => {
     ]);
   });
 
+  it('an apply whose every update is refused fails instead of reporting applied: 0', async () => {
+    const places = [place('cafe:a', 'Highlands Coffee')];
+    const search: SearchFn = async () => [cand(ID1, 'Highlands Coffee')];
+    const refusing: PlaceIdStore = {
+      listUnresolved: async () => places,
+      setPlaceId: async () => false,
+    };
+    await assert.rejects(
+      runResolve(refusing, search, parseResolveArgs(['--apply', '--expect', '1'])),
+      /0 of 1 place\(s\) were written/
+    );
+  });
+
   it('--only pins the places and fails on a key that is not there', async () => {
     const places = [place('cafe:a', 'Highlands Coffee'), place('cafe:b', 'Phúc Long')];
     const { store } = fakeStore(places);

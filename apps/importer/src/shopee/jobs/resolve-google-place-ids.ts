@@ -454,6 +454,13 @@ export async function runResolve(
     if (await store.setPlaceId(w.place.masterId, w.googlePlaceId)) written++;
     else skipped.push(`${w.place.modelKey} (changed since the plan)`);
   }
+  // Every write refused (for example row-level security stopping the role) must not end as a green
+  // "applied: 0": the run did not do what --expect promised.
+  if (written === 0 && plan.writes.length > 0) {
+    throw new Error(
+      `0 of ${plan.writes.length} place(s) were written: every update was refused or the rows changed since the plan`
+    );
+  }
   return { dryRun: false, plan, written, skipped };
 }
 
