@@ -1,7 +1,9 @@
 /**
  * DOS/Rate#3690: the 19 published tech masters that missed a required key spec (#3675).
  * Six already have a sourced seed that states it: the pinned `backfill-specs --only` plan fills
- * them. The other 13 are exempt in the rule because the maker's page does not give one value
+ * them. That apply is wider than the missing keys: the seed's own values replace stored ones on
+ * the keys it states, and five of the six seeds (three Honor, two Apple watch) also carry
+ * `retract_spec_fields` that remove unsourced stored paths; Rate-Services reads the dry-run diff. The other 13 are exempt in the rule because the maker's page does not give one value
  * (several RAM sizes for one storage variant) or no value at all (Huawei watch chips); this test
  * keeps the exemption honest: a seed that later states the value removes the need for it.
  */
@@ -31,13 +33,12 @@ const PINNED_MISSING: Record<(typeof PINNED_ONLY)[number], readonly string[]> = 
 };
 
 /**
- * What Production already stores that a seed does not state: the crawler wrote the RAM of the
- * four phones (a backfill never replaces or drops a stored value), so it counts as present.
+ * What Production already stores that a seed does not state: only the Redmi Note 15 seed leaves
+ * RAM out, so its stored crawler RAM stays. The three Honor seeds state their own RAM, which
+ * wins over a stored value in `mergeKeySpecs` (a seed value replaces a stored one on the keys it
+ * states; only an empty seed value never replaces).
  */
 const STORED_ON_PROD: Record<string, Record<string, string>> = {
-  'honor:400:256gb': { ram: 'stored' },
-  'honor:400:512gb': { ram: 'stored' },
-  'honor:magic-v5:512gb': { ram: 'stored' },
   'xiaomi:redmi-note-15:128gb': { ram: 'stored' },
 };
 
