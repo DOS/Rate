@@ -26,6 +26,12 @@ import { AiSpecEnricher, mergeProductSpecifications } from './ai-spec-enricher.j
 import { mergeKeySpecs } from './jobs/backfill-specs.js';
 import { createImporterLogger, errorDetail } from './logger.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
+import {
+  BrandMismatchError,
+  brandsConflict,
+  isUnknownBrand,
+  resolveRowBrand,
+} from './brand-mismatch.js';
 import { detectFuzzyIdentityConflict } from './model-code-conflict.js';
 import {
   conflictingVariantAttributes,
@@ -594,7 +600,12 @@ export interface ItemMatchResult {
   variantSource: VariantSource | null;
 }
 
-type MatchedItem = { id: string; itemKey: string; categoryId?: string | null };
+type MatchedItem = {
+  id: string;
+  itemKey: string;
+  categoryId?: string | null;
+  brand?: string | null;
+};
 
 /**
  * A variant candidate with its Item's specs, description, key specs and images; the
@@ -813,7 +824,7 @@ export class EntityMatcher {
     candidate: NormalizedProductCandidate,
     categoryId?: string,
     rawTitle?: string,
-    options: { itemIdHint?: string | null } = {}
+    options: { itemIdHint?: string | null; offerBrand?: string | null } = {}
   ): Promise<ItemMatchResult> {
     const input = this.sanitizeCandidateInput(candidate, categoryId, rawTitle);
     candidate = input.candidate;
@@ -825,6 +836,16 @@ export class EntityMatcher {
       );
     }
     const candCategorySlug = ownProp(candidate, 'category_slug') as CanonicalCategorySlug;
+    const candBrand =
+      typeof ownProp(candidate, 'brand') === 'string'
+        ? (ownProp(candidate, 'brand') as string)
+        : '';
+    const safeOptions = isPlainRecord(options) ? options : null;
+    const rawOfferBrand = safeOptions ? ownProp(safeOptions, 'offerBrand') : undefined;
+    const effectiveBrand =
+      typeof rawOfferBrand === 'string' && !isUnknownBrand(rawOfferBrand)
+        ? rawOfferBrand
+        : candBrand;
     const rawVariantKnown = ownProp(candidate, 'variant_known');
     const rawVariantSource = ownProp(candidate, 'variant_source');
     const isExplicitServiceKey = ownProp(candidate, 'explicit_service_key') === true;
@@ -851,15 +872,24 @@ export class EntityMatcher {
     // 1. Item: caller hint, exact item_key, then fuzzy on Item names.
     let item: MatchedItem | null = null;
     let ambiguousFuzzy = false;
-    const safeOptions = isPlainRecord(options) ? options : null;
     const rawItemIdHint = safeOptions ? ownProp(safeOptions, 'itemIdHint') : undefined;
     const safeItemIdHint = sanitizeMatcherEntityId(rawItemIdHint, 128);
     if (safeItemIdHint) {
-      item = await this.findItem('id', safeItemIdHint);
-      if (item) {
-        logger.info('entity_match.item_hint', `Item from caller hint: ${item.itemKey}`, {
-          itemId: item.id,
-        });
+      const hintedItem = await this.findItem('id', safeItemIdHint);
+      if (hintedItem) {
+        const hintedBrand = resolveRowBrand(hintedItem.brand, hintedItem.itemKey);
+        if (!isExplicitServiceKey && brandsConflict(effectiveBrand, hintedBrand)) {
+          logger.warn(
+            'entity_match.item_hint_brand_conflict',
+            `itemIdHint ${safeItemIdHint} (${hintedItem.itemKey}) ignored: offer brand "${effectiveBrand}" conflicts with Item brand "${hintedBrand ?? ''}"`,
+            { itemIdHint: safeItemIdHint, offerBrand: effectiveBrand, itemBrand: hintedBrand }
+          );
+        } else {
+          item = hintedItem;
+          logger.info('entity_match.item_hint', `Item from caller hint: ${item.itemKey}`, {
+            itemId: item.id,
+          });
+        }
       } else {
         logger.warn('entity_match.item_hint_missing', `itemIdHint ${safeItemIdHint} not found`, {
           itemIdHint: safeItemIdHint,
@@ -867,8 +897,18 @@ export class EntityMatcher {
       }
     }
     if (!item) {
-      item = await this.findItem('item_key', keys.itemKey);
-      if (item) {
+      const exactItem = await this.findItem('item_key', keys.itemKey);
+      if (exactItem) {
+        const exactBrand = resolveRowBrand(exactItem.brand, exactItem.itemKey);
+        if (!isExplicitServiceKey && brandsConflict(effectiveBrand, exactBrand)) {
+          logger.warn(
+            'entity_match.item_tier1_brand_conflict',
+            `Item Tier 1 match ${exactItem.itemKey} rejected: offer brand "${effectiveBrand}" conflicts with Item brand "${exactBrand ?? ''}"`,
+            { itemId: exactItem.id, offerBrand: effectiveBrand, itemBrand: exactBrand }
+          );
+          throw new BrandMismatchError(effectiveBrand, exactBrand ?? '', exactItem.itemKey);
+        }
+        item = exactItem;
         logger.info('entity_match.item_tier1_exact', `Item Tier 1 exact: ${item.itemKey}`, {
           itemId: item.id,
         });
@@ -888,7 +928,7 @@ export class EntityMatcher {
     }
     let fuzzyItem = false;
     if (!item && !isExplicitServiceKey) {
-      const fuzzy = await this.fuzzyMatchItem(candidate, safeRawTitle);
+      const fuzzy = await this.fuzzyMatchItem(candidate, safeRawTitle, effectiveBrand);
       item = fuzzy.item;
       fuzzyItem = Boolean(fuzzy.item);
       ambiguousFuzzy = fuzzy.ambiguous;
@@ -902,7 +942,9 @@ export class EntityMatcher {
         safeModelKey,
         safeCategoryId,
         safeRawTitle,
-        ambiguousFuzzy
+        ambiguousFuzzy,
+        undefined,
+        effectiveBrand
       );
       const itemId = await this.itemIdOfMaster(seeded.masterId);
       if (!item && seeded.isNew && isExplicitServiceKey) {
@@ -1004,7 +1046,8 @@ export class EntityMatcher {
       safeCategoryId,
       safeRawTitle,
       ambiguousFuzzy,
-      parent
+      parent,
+      effectiveBrand
     );
     logger.info(
       'entity_match.variant_created',
@@ -1016,7 +1059,11 @@ export class EntityMatcher {
 
   private async findItem(column: 'id' | 'item_key', value: string): Promise<MatchedItem | null> {
     const fromBuilder = this.callSupabaseFrom('items');
-    const selectBuilder = this.callChainMethod(fromBuilder, 'select', 'id, item_key, category_id');
+    const selectBuilder = this.callChainMethod(
+      fromBuilder,
+      'select',
+      'id, item_key, category_id, brand'
+    );
     const eqBuilder = this.callChainMethod(selectBuilder, 'eq', column, value);
     const rawRes = await this.callChainMethod(eqBuilder, 'maybeSingle');
     const { data, error } = this.readSupabaseResponse(rawRes);
@@ -1029,11 +1076,13 @@ export class EntityMatcher {
     const id = row ? sanitizeMatcherEntityId(ownProp(row, 'id'), 128) : '';
     const rawItemKey = row ? ownProp(row, 'item_key') : undefined;
     const rawCategoryId = row ? ownProp(row, 'category_id') : undefined;
+    const rawBrand = row ? ownProp(row, 'brand') : undefined;
     return id
       ? {
           id,
           itemKey: typeof rawItemKey === 'string' ? rawItemKey : '',
           categoryId: sanitizeMatcherEntityId(rawCategoryId, 128) || null,
+          brand: typeof rawBrand === 'string' ? rawBrand : null,
         }
       : null;
   }
@@ -1041,13 +1090,18 @@ export class EntityMatcher {
   /** Item Tier 2: pg_trgm on Item names through `rate.match_item` (design doc 4.5). */
   private async fuzzyMatchItem(
     candidate: NormalizedProductCandidate,
-    rawTitle?: string
+    rawTitle?: string,
+    effectiveBrand?: string
   ): Promise<{ item: MatchedItem | null; ambiguous: boolean }> {
     const candItemName = ownProp(candidate, 'item_name');
     const candBrand =
       typeof ownProp(candidate, 'brand') === 'string'
         ? (ownProp(candidate, 'brand') as string)
         : '';
+    const matchBrand =
+      typeof effectiveBrand === 'string' && !isUnknownBrand(effectiveBrand)
+        ? effectiveBrand
+        : candBrand;
     const candModel =
       typeof ownProp(candidate, 'model') === 'string'
         ? (ownProp(candidate, 'model') as string)
@@ -1085,9 +1139,24 @@ export class EntityMatcher {
           : Number.NaN;
       return Number.isFinite(sim) && sim >= ENTITY_MATCH_CANDIDATE_FLOOR && sim <= 1;
     });
+    // Reject any fuzzy Item hit whose concrete brand disagrees with the offer's concrete brand
+    // (DOS/Rate#3676). Unknown/generic offer brands ("Khác", empty, etc.) pass through.
+    const brandCompatible = rows.filter(m => {
+      const mBrand = resolveRowBrand(ownProp(m, 'brand'), ownProp(m, 'item_key'));
+      if (brandsConflict(matchBrand, mBrand)) {
+        const rawName = ownProp(m, 'name');
+        logger.info(
+          'entity_match.item_tier2_brand_conflict',
+          `Item Tier 2 skipped "${typeof rawName === 'string' ? rawName : ''}" for "${searchTitle}": offer brand "${matchBrand}" conflicts with Item brand "${mBrand ?? ''}".`,
+          { modelKey: candModelKey, offerBrand: matchBrand, itemBrand: mBrand }
+        );
+        return false;
+      }
+      return true;
+    });
     // An Item whose name states another pack size, stage, connectivity or case material is
     // another product, however alike the names score (DOS/Rate#2535).
-    const compatible = rows.filter(m => {
+    const compatible = brandCompatible.filter(m => {
       const rawName = ownProp(m, 'name');
       const mName = typeof rawName === 'string' ? rawName : '';
       const mKey = ownProp(m, 'item_key');
@@ -1464,7 +1533,8 @@ export class EntityMatcher {
   public async resolveOrCreateMasterProduct(
     candidate: NormalizedProductCandidate,
     categoryId?: string,
-    rawTitle?: string
+    rawTitle?: string,
+    options: { offerBrand?: string | null } = {}
   ): Promise<{ masterId: string; isNew: boolean }> {
     const input = this.sanitizeCandidateInput(candidate, categoryId, rawTitle);
     candidate = input.candidate;
@@ -1480,6 +1550,12 @@ export class EntityMatcher {
       typeof ownProp(candidate, 'brand') === 'string'
         ? (ownProp(candidate, 'brand') as string)
         : '';
+    const safeOptions = isPlainRecord(options) ? options : null;
+    const rawOfferBrand = safeOptions ? ownProp(safeOptions, 'offerBrand') : undefined;
+    const effectiveBrand =
+      typeof rawOfferBrand === 'string' && !isUnknownBrand(rawOfferBrand)
+        ? rawOfferBrand
+        : candBrand;
     const candModel =
       typeof ownProp(candidate, 'model') === 'string'
         ? (ownProp(candidate, 'model') as string)
@@ -1489,7 +1565,7 @@ export class EntityMatcher {
 
     // Tier 1: Deterministic model_key matching
     const fromBuilder = this.callSupabaseFrom('master_products');
-    const selectBuilder = this.callChainMethod(fromBuilder, 'select', 'id, name, model_key');
+    const selectBuilder = this.callChainMethod(fromBuilder, 'select', 'id, name, model_key, brand');
     const eqBuilder = this.callChainMethod(selectBuilder, 'eq', 'model_key', candModelKey);
     const exactRaw = await this.callChainMethod(eqBuilder, 'maybeSingle');
     const { data: exactMatchRaw, error: exactErr } = this.readSupabaseResponse(exactRaw);
@@ -1509,6 +1585,24 @@ export class EntityMatcher {
       const rawExactKey = ownProp(exactMatch, 'model_key');
       const exactName = typeof rawExactName === 'string' ? rawExactName : '';
       const exactModelKey = typeof rawExactKey === 'string' ? rawExactKey : '';
+      const exactBrand = resolveRowBrand(ownProp(exactMatch, 'brand'), exactModelKey);
+      if (brandsConflict(effectiveBrand, exactBrand)) {
+        logger.warn(
+          'entity_match.tier1_brand_conflict',
+          `Tier 1 Exact Match rejected: offer brand "${effectiveBrand}" conflicts with master brand "${exactBrand ?? ''}" (${exactModelKey})`,
+          {
+            masterId: exactMatchId,
+            modelKey: exactModelKey,
+            offerBrand: effectiveBrand,
+            masterBrand: exactBrand,
+          }
+        );
+        throw new BrandMismatchError(
+          effectiveBrand,
+          exactBrand ?? '',
+          exactModelKey || exactMatchId
+        );
+      }
       logger.info(
         'entity_match.tier1_exact',
         `Tier 1 Exact Match found: ${exactName} (${exactModelKey}) -> ID: ${exactMatchId}`,
@@ -1550,6 +1644,22 @@ export class EntityMatcher {
         return Number.isFinite(sim) && sim >= ENTITY_MATCH_CANDIDATE_FLOOR && sim <= 1;
       }
     );
+    // Reject fuzzy masters whose concrete brand disagrees with the offer's concrete brand
+    // before storage filtering so unrelated-brand rows never inflate storageSkipped /
+    // ambiguousFuzzy (DOS/Rate#3676). Unknown/generic offer brands ("Khác", empty) pass through.
+    const brandFiltered = scoredFuzzyMatches.filter(m => {
+      const mBrand = resolveRowBrand(ownProp(m, 'brand'), ownProp(m, 'model_key'));
+      if (brandsConflict(effectiveBrand, mBrand)) {
+        const rawName = ownProp(m, 'name');
+        logger.info(
+          'entity_match.tier2_brand_conflict',
+          `Tier 2 skipped "${typeof rawName === 'string' ? rawName : ''}" for "${candName}": offer brand "${effectiveBrand}" conflicts with master brand "${mBrand ?? ''}".`,
+          { modelKey: candModelKey, offerBrand: effectiveBrand, masterBrand: mBrand }
+        );
+        return false;
+      }
+      return true;
+    });
     // A title that states no storage never links to a master keyed by a storage: the
     // RPC drops its storage filter for a NULL size, so "Asus Zenbook S 14" would score
     // high against "Asus Zenbook S 14 1TB". Such a hit only makes the seed a draft
@@ -1561,8 +1671,8 @@ export class EntityMatcher {
       candStorageGb == null &&
       !SIZELESS_CATEGORY_SLUGS.has(candCategorySlug) &&
       candCategorySlug !== 'smartwatches'
-        ? scoredFuzzyMatches.filter(m => !isStorageKeyed(ownProp(m, 'model_key')))
-        : scoredFuzzyMatches;
+        ? brandFiltered.filter(m => !isStorageKeyed(ownProp(m, 'model_key')))
+        : brandFiltered;
     // A master whose name states another pack size, stage, connectivity or case material is
     // another product, however alike the names score: it is skipped, and with no other hit the
     // listing seeds its own master (DOS/Rate#2535).
@@ -1584,7 +1694,7 @@ export class EntityMatcher {
       }
       return conflicts.length === 0;
     });
-    const storageSkipped = scoredFuzzyMatches.length - storageFiltered.length;
+    const storageSkipped = brandFiltered.length - storageFiltered.length;
     if (storageSkipped > 0) {
       ambiguousFuzzy = true;
       logger.warn(
@@ -1651,7 +1761,9 @@ export class EntityMatcher {
       safeModelKey,
       safeCategoryId,
       safeRawTitle,
-      ambiguousFuzzy
+      ambiguousFuzzy,
+      undefined,
+      effectiveBrand
     );
   }
 
@@ -1721,7 +1833,8 @@ export class EntityMatcher {
     safeCategoryId: string | undefined,
     safeRawTitle: string | undefined,
     ambiguousFuzzy: boolean,
-    parent?: ParentItem
+    parent?: ParentItem,
+    effectiveBrand?: string
   ): Promise<{ masterId: string; isNew: boolean }> {
     // Tier 3: No existing master product matches -> Enrich with AI Spec Enricher (if not in local benchmark registry)
     // and seed a new Master Product. A variant of a known Item takes the Item's specs
@@ -1935,9 +2048,9 @@ export class EntityMatcher {
     }
 
     // Lost the race: another worker inserted this model_key first. Adopt the
-    // winner as-is (its status/identity decisions stay authoritative).
+    // winner as-is after confirming its brand does not conflict (DOS/Rate#3676).
     const winnerFrom = this.callSupabaseFrom('master_products');
-    const winnerSelect = this.callChainMethod(winnerFrom, 'select', 'id');
+    const winnerSelect = this.callChainMethod(winnerFrom, 'select', 'id, brand, model_key');
     const winnerEq = this.callChainMethod(winnerSelect, 'eq', 'model_key', safeCandidateModelKey);
     const winnerRaw = await this.callChainMethod(winnerEq, 'maybeSingle');
     const { data: winnerRawData, error: winnerErr } = this.readSupabaseResponse(winnerRaw);
@@ -1946,6 +2059,33 @@ export class EntityMatcher {
     if (winnerErr || !winnerId) {
       throw new Error(
         `Master product race lost and winner fetch failed (model_key ${safeCandidateModelKey})${errorDetail(winnerErr)}`
+      );
+    }
+    const checkBrand =
+      typeof effectiveBrand === 'string' && !isUnknownBrand(effectiveBrand)
+        ? effectiveBrand
+        : typeof rawBrand === 'string'
+          ? rawBrand
+          : '';
+    const winnerBrand = resolveRowBrand(
+      ownProp(winner, 'brand'),
+      ownProp(winner, 'model_key') ?? safeCandidateModelKey
+    );
+    if (brandsConflict(checkBrand, winnerBrand)) {
+      logger.warn(
+        'entity_match.tier3_race_brand_conflict',
+        `Master product race winner ${winnerId} rejected: offer brand "${checkBrand}" conflicts with winner brand "${winnerBrand ?? ''}"`,
+        {
+          masterId: winnerId,
+          modelKey: safeCandidateModelKey,
+          offerBrand: checkBrand,
+          masterBrand: winnerBrand,
+        }
+      );
+      throw new BrandMismatchError(
+        checkBrand,
+        winnerBrand ?? '',
+        safeCandidateModelKey || winnerId
       );
     }
     logger.info(
