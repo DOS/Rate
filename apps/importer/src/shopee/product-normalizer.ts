@@ -9726,319 +9726,352 @@ export class ProductNormalizer {
         .replace(/\bGalaxy\s+(?=(?:Fold|Flip)(?:[5-9]|1\d)(?!\d))/gi, 'Galaxy Z ')
         .trim();
       const rawTokens = cleaned.split(/\s+/).filter(Boolean);
-      const modelTokens: string[] = [];
       // Only the lines Titan or Titanium names: Lenovo's ThinkPad X1 Titanium and MSI's
       // GT and Titan laptops. Elsewhere ("Dell Latitude 7440 Titan Xám/") it is a colour.
       const titanIsModelWord =
         (brand === 'Lenovo' && /\bX1\b/i.test(modelTitle)) ||
         (brand === 'MSI' && /\b(?:GT\d{2,3}|Titan\s+\d{2})\b/i.test(modelTitle));
-      let hasProductCode = false;
       // A title that opens with a generic product noun and names no model in its first four
       // words ("Máy Tăm Nước Không Dây Philips HX3806") keeps its words up to the model
       // code, not four: the four-word cut made every such title the same "may-tam-nuoc-khong"
       // key (DOS/Rate#3656). A title with a digit in its first four words, or with the brand
       // right after the noun ("Máy Samsung Galaxy S24", "Bộ Samsung Galaxy Buds2 Pro"), keys
       // as before.
-      const genericNounTitle =
+      const genericShape =
         GENERIC_PRODUCT_NOUN_RE.test((rawTokens[0] ?? '').normalize('NFC')) &&
         !rawTokens.slice(0, 4).some(t => /\d/.test(t)) &&
         (brand === 'Khác' ||
           (rawTokens[1] ?? '').normalize('NFC').toLowerCase() !==
             brand.normalize('NFC').toLowerCase());
-      // A model whose first word only starts with a stop word ("GPSMAP") keeps two
-      // words, as it keyed before (DOS/Rate#1429): "GPSMAP 67", not its description.
-      let maxModelTokens = Infinity;
-      for (let i = 0; i < rawTokens.length; i++) {
-        if (modelTokens.length >= maxModelTokens) break;
-        let tok = rawTokens[i];
-        // "Samsung, Galaxy S25 Ultra": the brand's comma is not the end of the model.
-        if (modelTokens.length === 0 && /^[,;]+$/.test(tok)) continue;
-        // "Samsung -Galaxy S24": a dash glued to the model's first word is no separator.
-        if (modelTokens.length === 0) tok = tok.replace(/^[-–|/]+(?=[\p{L}\d])/u, '');
-        // Nor does a size, RAM, a case size, a network, GPS, a dash or the shop's own
-        // "Chính hãng" / "Mới 100%" before the model has begun: "Samsung 256GB Galaxy
-        // S24 Ultra", "Samsung - Galaxy A55", "Xiaomi 16GB/512GB 15 Ultra" (DOS/Rate#1429).
-        if (modelTokens.length === 0) {
-          // A Garmin "GPS" before a model number is the model's own word: "Garmin GPS 73",
-          // "Garmin GPS 64s" key as "gps-73" and "gps-64s", as before DOS/Rate#1429. Other
-          // brands' "GPS 5G" or "GPS 44 mm" stay options (DOS/Rate#1457). A storage ("GPS
-          // 32 GB", "GPS 64 GB Edge") is no model number, and a number before another
-          // Garmin line is that watch's case size: "GPS 42 Venu 3S" is the Venu 3S
-          // (DOS/Rate#1467).
-          const gpsNumber =
-            brand === 'Garmin' &&
-            /^GPS$/i.test(tok) &&
-            /^\d{2,3}[a-z]{0,3}[,;]?$/i.test(rawTokens[i + 1] ?? '') &&
-            !/\d(?:mm|gb|tb|g)[,;]?$/i.test(rawTokens[i + 1] ?? '') &&
-            !/^(?:mm|GB|TB)\b/i.test(rawTokens[i + 2] ?? '');
+      const collectModelTokens = (genericNounTitle: boolean): string[] => {
+        const modelTokens: string[] = [];
+        let hasProductCode = false;
+        // A model whose first word only starts with a stop word ("GPSMAP") keeps two
+        // words, as it keyed before (DOS/Rate#1429): "GPSMAP 67", not its description.
+        let maxModelTokens = Infinity;
+        for (let i = 0; i < rawTokens.length; i++) {
+          if (modelTokens.length >= maxModelTokens) break;
+          let tok = rawTokens[i];
+          // "Samsung, Galaxy S25 Ultra": the brand's comma is not the end of the model.
+          if (modelTokens.length === 0 && /^[,;]+$/.test(tok)) continue;
+          // "Samsung -Galaxy S24": a dash glued to the model's first word is no separator.
+          if (modelTokens.length === 0) tok = tok.replace(/^[-–|/]+(?=[\p{L}\d])/u, '');
+          // Nor does a size, RAM, a case size, a network, GPS, a dash or the shop's own
+          // "Chính hãng" / "Mới 100%" before the model has begun: "Samsung 256GB Galaxy
+          // S24 Ultra", "Samsung - Galaxy A55", "Xiaomi 16GB/512GB 15 Ultra" (DOS/Rate#1429).
+          if (modelTokens.length === 0) {
+            // A Garmin "GPS" before a model number is the model's own word: "Garmin GPS 73",
+            // "Garmin GPS 64s" key as "gps-73" and "gps-64s", as before DOS/Rate#1429. Other
+            // brands' "GPS 5G" or "GPS 44 mm" stay options (DOS/Rate#1457). A storage ("GPS
+            // 32 GB", "GPS 64 GB Edge") is no model number, and a number before another
+            // Garmin line is that watch's case size: "GPS 42 Venu 3S" is the Venu 3S
+            // (DOS/Rate#1467).
+            const gpsNumber =
+              brand === 'Garmin' &&
+              /^GPS$/i.test(tok) &&
+              /^\d{2,3}[a-z]{0,3}[,;]?$/i.test(rawTokens[i + 1] ?? '') &&
+              !/\d(?:mm|gb|tb|g)[,;]?$/i.test(rawTokens[i + 1] ?? '') &&
+              !/^(?:mm|GB|TB)\b/i.test(rawTokens[i + 2] ?? '');
+            if (
+              gpsNumber &&
+              /^\d{2}$/.test(rawTokens[i + 1] ?? '') &&
+              GARMIN_LINES.test(rawTokens[i + 2] ?? '')
+            ) {
+              i++;
+              continue;
+            }
+            if (gpsNumber) {
+              modelTokens.push(tok);
+              maxModelTokens = 2;
+              continue;
+            }
+            if (
+              /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+(?:GB)?[-/]\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm|[45]G|LTE|GPS|RAM|ROM|Chính|Hãng|Hàng|Mới|New|Fullbox|\d{1,3}%)?[-\u2013|/]*$/iu.test(
+                tok
+              )
+            ) {
+              continue;
+            }
+            if (
+              isSpacedStoragePair(tok, rawTokens[i + 1]) ||
+              isSpacedCaseMmPair(tok, rawTokens[i + 1])
+            ) {
+              i++;
+              continue;
+            }
+          }
+          // A standalone "|" or "/" separator (or leading "|..." / "/...") ends the model once
+          // at least one model token has been collected. Trailing "|" or "/" boundaries are
+          // stripped before token-cap and stop checks while recording termination, so tokens
+          // such as "Max/" or "Bluetooth/" evaluate cleanly and intra-token slashes such as
+          // "8GB/256GB", "5G/Wi-Fi", or "ATH-M50x/BT" stay intact (DOS/Rate#2054).
+          let endsAfterBoundary = false;
+          const pipeIndex = tok.indexOf('|');
+          if (pipeIndex !== -1) {
+            if (pipeIndex === 0) {
+              if (modelTokens.length > 0) break;
+              continue;
+            }
+            tok = tok.slice(0, pipeIndex);
+            endsAfterBoundary = true;
+          }
+          if (modelTokens.length > 0 && /^\//u.test(tok)) {
+            break;
+          }
+          if (tok.endsWith('/')) {
+            const withoutTrailingSlash = tok.replace(/\/+$/u, '');
+            if (!withoutTrailingSlash) {
+              if (modelTokens.length > 0) break;
+              continue;
+            }
+            tok = withoutTrailingSlash;
+            endsAfterBoundary = true;
+          }
+          const startsGeneration =
+            /^gen$/i.test(tok) && /^\d{1,2}[,;]?$/.test(rawTokens[i + 1] ?? '');
+          // A product code already names the generation: "IdeaPad Slim 3 15IAH8 Gen 8" and
+          // "Legion 5 15IRX9 Gen 9" key as their code, like the titles without "Gen".
+          if (hasProductCode && startsGeneration) break;
+          // Otherwise a generation ("Gen 13") is part of the model even past the 4-token
+          // cap, so "ThinkPad X1 Carbon Gen 13" and "Gen 11" key apart (DOS/Rate#762).
+          const generation =
+            startsGeneration ||
+            (/^gen$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
+              /^\d{1,2}[,;]?$/.test(tok));
+          // A trailing "Plus" word is part of the model even past the 4-token cap,
+          // so "Redmi Note 13 Pro Plus" keys like "Redmi Note 13 Pro+" (#597); so is
+          // "Max" after "Pro": "Redmi Note 17 Pro Max" is not the Pro (DOS/Rate#815).
+          // A generic noun title keeps eight words (see genericNounTitle), and a "không" is
+          // never cut from the word that completes it ("không dây", "không chổi than").
+          const tokenCap = genericNounTitle
+            ? GENERIC_PRODUCT_MODEL_CAP
+            : categorySlug === 'earbuds'
+              ? 6
+              : 4;
+          const lastModelToken = (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC');
+          const completesNegation =
+            genericNounTitle &&
+            ((/^kh[oô]ng$/iu.test(lastModelToken) && /^(?:d[aâ]y|ch[oổ]i)[,;]?$/iu.test(tok)) ||
+              (/^ch[oổ]i$/iu.test(lastModelToken) && /^than[,;]?$/iu.test(tok)));
           if (
-            gpsNumber &&
-            /^\d{2}$/.test(rawTokens[i + 1] ?? '') &&
-            GARMIN_LINES.test(rawTokens[i + 2] ?? '')
+            modelTokens.length >= tokenCap &&
+            !completesNegation &&
+            !(modelTokens.length === tokenCap && /^plus(?:[,;]?$|\/)/i.test(tok)) &&
+            // A glued colour past the cap still takes its first word back out
+            // ("S24 Ultra Titan Gray/256GB", DOS/Rate#1481).
+            !isGluedColour(GLUED_HEAD.exec(tok.normalize('NFC'))?.[1]) &&
+            !(
+              /^pro$/i.test(modelTokens[modelTokens.length - 1] ?? '') && /^max[,;]?$/i.test(tok)
+            ) &&
+            !generation
           ) {
-            i++;
-            continue;
+            break;
           }
-          if (gpsNumber) {
-            modelTokens.push(tok);
-            maxModelTokens = 2;
-            continue;
+          // A gift or bundle ends the model: "Xiaomi - 15T tặng ốp lưng" (DOS/Rate#1429).
+          // A "+" before "Plus" is the Plus written twice ("Galaxy S24 + Plus"), no bundle.
+          if (tok === '+' && /^plus[,;]?$/i.test(rawTokens[i + 1] ?? '')) continue;
+          if (/^(?:tặng|kèm|quà|\+)$/iu.test(tok.normalize('NFC'))) break;
+          // A numbered Galaxy Fold or Flip ends after its number and an "Ultra" or "FE": a
+          // colour, RAM, year, size or shop word after it ("Z Fold8 Xanh", "Z Flip8 8 256GB")
+          // is none of the model (DOS/Rate#1491).
+          if (
+            /^(?:fold|flip)\d{1,2}$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
+            /^z$/i.test(modelTokens[modelTokens.length - 2] ?? '') &&
+            // "Ultra/12GB/256GB" glued to its run goes on to the glued-word rule below.
+            !/^(?:ultra|fe)(?:[,;]?$|\/)/i.test(tok)
+          ) {
+            break;
           }
           if (
-            /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+(?:GB)?[-/]\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm|[45]G|LTE|GPS|RAM|ROM|Chính|Hãng|Hàng|Mới|New|Fullbox|\d{1,3}%)?[-\u2013|/]*$/iu.test(
+            /^(?:ultra|fe)$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
+            /^(?:fold|flip)\d{1,2}$/i.test(modelTokens[modelTokens.length - 2] ?? '')
+          ) {
+            break;
+          }
+          // A model number glued to a RAM/ROM pair ("Redmi 13/8GB/256GB", "Redmi 13C/…",
+          // "Honor X9/…") is the model's when the model has none yet; after a numbered model
+          // ("Galaxy Tab S9 11/8GB/128GB") or as a decimal ("15.6/8GB/512GB") it is a screen
+          // size. Either way the chain ends the model. Only a RAM (one or two digits) then a
+          // storage with GB or TB count, so "Redmi 8/256GB/5G" is no "Redmi 8" (DOS/Rate#1448).
+          const chainHead =
+            /^([a-z]?\d{1,2}[a-z]?|\d{1,2}[.,]\d)\/\d{1,2}(?:GB)?\/\d+(?:[.,]\d+)?(?:GB|TB)(?![a-z\d])/i.exec(
               tok
-            )
-          ) {
-            continue;
+            );
+          if (chainHead) {
+            // Right after the brand a lettered head is the model itself ("Honor X9/8GB/256GB");
+            // a bare number there names no model ("Samsung 13/…" stays unkeyable).
+            const head = chainHead[1]!;
+            // A network ("5G/8GB/256GB") is no model number either.
+            if (
+              !/[.,]/.test(head) &&
+              !/^[2-5]G$/i.test(head) &&
+              (modelTokens.length > 0 ? !modelTokens.some(t => /\d/.test(t)) : /[a-z]/i.test(head))
+            ) {
+              modelTokens.push(head);
+            }
+            break;
           }
+          // A word glued to the chain ("Redmi Note 13 Pro/12GB/512GB") is the model's last
+          // word, and the chain ends the model; a stop word there ("RAM/8GB/256GB",
+          // "Mới/…") is not (DOS/Rate#1457).
+          // So is one glued to a storage alone ("Pro Plus/256GB") or to a shop word
+          // ("Plus/Mới 100%"), and "S24+" keeps its plus; a shop word itself
+          // ("ChínhHãng/8GB/256GB") is no model word (DOS/Rate#1467).
+          const wordHead = GLUED_HEAD.exec(tok.normalize('NFC'));
+          if (wordHead && modelTokens.length > 0) {
+            if (
+              !/^(?:(?:LTE|GPS|RAM|ROM|OLED|WiFi)(?:\d\w*|DDR\w*)?|Chính\p{L}*|Hàng\p{L}*|Quốc\p{L}*|Bản|Mới|Fullbox|Likenew|Like|Cũ|VNA)$/iu.test(
+                wordHead[1]!
+              ) &&
+              !isSamsungEarbudSkuToken(wordHead[1]!, categorySlug, brand) &&
+              // Nor is a colour: "Galaxy A55 Đen/256GB" is the A55 (DOS/Rate#1481).
+              // Nor is "Titanium" after a colour word ("Black Titanium/", "Natural Titanium/").
+              (!GLUED_COLOURS.test(wordHead[1]!) ||
+                (titanIsModelWord &&
+                  LAPTOP_TITAN_WORD.test(wordHead[1]!) &&
+                  !/^(?:natural|desert)$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
+                  !GLUED_COLOURS.test(
+                    (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC')
+                  ))) &&
+              !(
+                GLUED_COLOUR_SECOND_WORDS.test(wordHead[1]!) &&
+                GLUED_COLOUR_FIRST_WORDS.test(
+                  (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC')
+                )
+              )
+            ) {
+              modelTokens.push(wordHead[1]!);
+            } else if (
+              isGluedColour(wordHead[1]) &&
+              modelTokens.length > 1 &&
+              (GLUED_COLOUR_FIRST_WORDS.test(
+                modelTokens[modelTokens.length - 1]!.normalize('NFC')
+              ) ||
+                GLUED_COLOUR_PAIRS.test(`${modelTokens[modelTokens.length - 1]} ${wordHead[1]}`) ||
+                isPhantomColour(modelTokens[modelTokens.length - 1]!, wordHead[1]!, brand)) &&
+              // A laptop's "Titanium Bạc/" or "Titan Đen/" keeps its model word, but "Titan
+              // Gray/" is Dell's and Lenovo's colour name: Titan leaves with it.
+              !(
+                titanIsModelWord &&
+                LAPTOP_TITAN_WORD.test(modelTokens[modelTokens.length - 1]!) &&
+                !ENGLISH_GLUED_COLOURS.test(wordHead[1]!)
+              )
+            ) {
+              // "Titan Gray/256GB": the colour's first word leaves the model too.
+              modelTokens.pop();
+            }
+            break;
+          }
+          const stop =
+            /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+\/\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm(?![\p{L}\d])|5G|4G|LTE|GPS|RAM|ROM|OLED|WiFi|Chính|Quốc|Bản|Mới|Fullbox|Likenew|Like|Cũ|99%|98%|VN\/A|VNA|LL\/A|\(|\[|-)/iu.exec(
+              tok
+            ) ??
+            // A bare `512G` or `1T` right after the model name is the storage, not part of the
+            // slug ("Xiaomi 15 512G"); only on a storage axis: "12T" in a savings term and "24g" of
+            // a lipstick are not sizes (DOS/Rate#3574).
+            (BARE_SIZE_MODEL_CATEGORIES.has(categorySlug)
+              ? BARE_SIZE_MODEL_STOP_RE.exec(tok)
+              : null);
+          // As the model's first word, a stop word only counts whole: "Garmin GPSMAP 67"
+          // is the GPSMAP, not a "GPS" option (DOS/Rate#1429).
+          const startsWithStopWord =
+            modelTokens.length === 0 &&
+            stop !== null &&
+            /^[a-z]/i.test(stop[0]) &&
+            /^[\p{L}\d]/u.test(tok.slice(stop[0].length));
+          if (startsWithStopWord) maxModelTokens = 2;
+          const normTok = tok.normalize('NFC');
+          const bareNormTok = normTok.replace(/[,;/]+$/g, '');
+          const nextNormTok = (rawTokens[i + 1] ?? '').normalize('NFC');
+          const bareNextNormTok = nextNormTok.replace(/[,;/]+$/g, '');
+          const hasNumberToken = modelTokens.some(t => /\d/.test(t));
+          const sharedSpecStop =
+            modelTokens.length > 0 &&
+            (categorySlug === 'earbuds' || (categorySlug === 'smartwatches' && hasNumberToken)) &&
+            isSharedAccessoryOrRetailStop(
+              bareNormTok,
+              bareNextNormTok,
+              normTok,
+              nextNormTok,
+              brand
+            );
+          const earbudSpecStop =
+            categorySlug === 'earbuds' &&
+            modelTokens.length > 0 &&
+            (/^(?:bluetooth|tws|\d+(?:h|hrs|giờ|db))$/iu.test(bareNormTok) ||
+              isSamsungEarbudSkuToken(
+                bareNormTok.split('/', 1)[0] ?? bareNormTok,
+                categorySlug,
+                brand
+              ) ||
+              (brand !== 'Sennheiser' &&
+                hasNumberToken &&
+                /^true$/i.test(bareNormTok) &&
+                /^wireless$/i.test(bareNextNormTok)));
+          const smartwatchSpecStop =
+            categorySlug === 'smartwatches' &&
+            modelTokens.length > 0 &&
+            (WATCH_CONNECTIVITY_STOP_RE.test(normTok) ||
+              WATCH_STRAP_STOP_RE.test(bareNormTok) ||
+              (/^day$/iu.test(bareNormTok) &&
+                WATCH_UNACCENTED_STRAP_NEXT_RE.test(bareNextNormTok)) ||
+              (/^kh[oô]ng$/iu.test(bareNormTok) && /^d[aâ]y$/iu.test(bareNextNormTok)) ||
+              (hasNumberToken &&
+                (/^(?:band|viền|vỏ|mặt|khung|nhôm|nhom)[,;]?$/iu.test(bareNormTok) ||
+                  (/^sport$/iu.test(bareNormTok) && /^(?:band|loop)$/iu.test(bareNextNormTok)))));
           if (
+            sharedSpecStop ||
+            earbudSpecStop ||
+            smartwatchSpecStop ||
+            (stop && !startsWithStopWord) ||
+            // A size written apart, "256 GB" or "42.9 mm", ends the model (DOS/Rate#815, #2048).
             isSpacedStoragePair(tok, rawTokens[i + 1]) ||
             isSpacedCaseMmPair(tok, rawTokens[i + 1])
           ) {
-            i++;
-            continue;
+            break;
           }
-        }
-        // A standalone "|" or "/" separator (or leading "|..." / "/...") ends the model once
-        // at least one model token has been collected. Trailing "|" or "/" boundaries are
-        // stripped before token-cap and stop checks while recording termination, so tokens
-        // such as "Max/" or "Bluetooth/" evaluate cleanly and intra-token slashes such as
-        // "8GB/256GB", "5G/Wi-Fi", or "ATH-M50x/BT" stay intact (DOS/Rate#2054).
-        let endsAfterBoundary = false;
-        const pipeIndex = tok.indexOf('|');
-        if (pipeIndex !== -1) {
-          if (pipeIndex === 0) {
-            if (modelTokens.length > 0) break;
-            continue;
+          // A comma or semicolon ends the model: "Garmin Epix Gen 2, Black, Gray Carbon" is
+          // "Epix Gen 2" (DOS/Rate#774: "Redmi Note 13 Pro Plus; 8GB" too).
+          if (/[,;]$/.test(tok)) {
+            if (tok.length > 1) modelTokens.push(tok.slice(0, -1));
+            break;
           }
-          tok = tok.slice(0, pipeIndex);
-          endsAfterBoundary = true;
-        }
-        if (modelTokens.length > 0 && /^\//u.test(tok)) {
-          break;
-        }
-        if (tok.endsWith('/')) {
-          const withoutTrailingSlash = tok.replace(/\/+$/u, '');
-          if (!withoutTrailingSlash) {
-            if (modelTokens.length > 0) break;
-            continue;
-          }
-          tok = withoutTrailingSlash;
-          endsAfterBoundary = true;
-        }
-        const startsGeneration =
-          /^gen$/i.test(tok) && /^\d{1,2}[,;]?$/.test(rawTokens[i + 1] ?? '');
-        // A product code already names the generation: "IdeaPad Slim 3 15IAH8 Gen 8" and
-        // "Legion 5 15IRX9 Gen 9" key as their code, like the titles without "Gen".
-        if (hasProductCode && startsGeneration) break;
-        // Otherwise a generation ("Gen 13") is part of the model even past the 4-token
-        // cap, so "ThinkPad X1 Carbon Gen 13" and "Gen 11" key apart (DOS/Rate#762).
-        const generation =
-          startsGeneration ||
-          (/^gen$/i.test(modelTokens[modelTokens.length - 1] ?? '') && /^\d{1,2}[,;]?$/.test(tok));
-        // A trailing "Plus" word is part of the model even past the 4-token cap,
-        // so "Redmi Note 13 Pro Plus" keys like "Redmi Note 13 Pro+" (#597); so is
-        // "Max" after "Pro": "Redmi Note 17 Pro Max" is not the Pro (DOS/Rate#815).
-        // A generic noun title keeps eight words (see genericNounTitle), and a "không" is
-        // never cut from the word that completes it ("không dây", "không chổi than").
-        const tokenCap = genericNounTitle
-          ? GENERIC_PRODUCT_MODEL_CAP
-          : categorySlug === 'earbuds'
-            ? 6
-            : 4;
-        const lastModelToken = (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC');
-        const completesNegation =
-          genericNounTitle &&
-          ((/^kh[oô]ng$/iu.test(lastModelToken) && /^(?:d[aâ]y|ch[oổ]i)[,;]?$/iu.test(tok)) ||
-            (/^ch[oổ]i$/iu.test(lastModelToken) && /^than[,;]?$/iu.test(tok)));
-        if (
-          modelTokens.length >= tokenCap &&
-          !completesNegation &&
-          !(modelTokens.length === tokenCap && /^plus(?:[,;]?$|\/)/i.test(tok)) &&
-          // A glued colour past the cap still takes its first word back out
-          // ("S24 Ultra Titan Gray/256GB", DOS/Rate#1481).
-          !isGluedColour(GLUED_HEAD.exec(tok.normalize('NFC'))?.[1]) &&
-          !(/^pro$/i.test(modelTokens[modelTokens.length - 1] ?? '') && /^max[,;]?$/i.test(tok)) &&
-          !generation
-        ) {
-          break;
-        }
-        // A gift or bundle ends the model: "Xiaomi - 15T tặng ốp lưng" (DOS/Rate#1429).
-        // A "+" before "Plus" is the Plus written twice ("Galaxy S24 + Plus"), no bundle.
-        if (tok === '+' && /^plus[,;]?$/i.test(rawTokens[i + 1] ?? '')) continue;
-        if (/^(?:tặng|kèm|quà|\+)$/iu.test(tok.normalize('NFC'))) break;
-        // A numbered Galaxy Fold or Flip ends after its number and an "Ultra" or "FE": a
-        // colour, RAM, year, size or shop word after it ("Z Fold8 Xanh", "Z Flip8 8 256GB")
-        // is none of the model (DOS/Rate#1491).
-        if (
-          /^(?:fold|flip)\d{1,2}$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
-          /^z$/i.test(modelTokens[modelTokens.length - 2] ?? '') &&
-          // "Ultra/12GB/256GB" glued to its run goes on to the glued-word rule below.
-          !/^(?:ultra|fe)(?:[,;]?$|\/)/i.test(tok)
-        ) {
-          break;
-        }
-        if (
-          /^(?:ultra|fe)$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
-          /^(?:fold|flip)\d{1,2}$/i.test(modelTokens[modelTokens.length - 2] ?? '')
-        ) {
-          break;
-        }
-        // A model number glued to a RAM/ROM pair ("Redmi 13/8GB/256GB", "Redmi 13C/…",
-        // "Honor X9/…") is the model's when the model has none yet; after a numbered model
-        // ("Galaxy Tab S9 11/8GB/128GB") or as a decimal ("15.6/8GB/512GB") it is a screen
-        // size. Either way the chain ends the model. Only a RAM (one or two digits) then a
-        // storage with GB or TB count, so "Redmi 8/256GB/5G" is no "Redmi 8" (DOS/Rate#1448).
-        const chainHead =
-          /^([a-z]?\d{1,2}[a-z]?|\d{1,2}[.,]\d)\/\d{1,2}(?:GB)?\/\d+(?:[.,]\d+)?(?:GB|TB)(?![a-z\d])/i.exec(
-            tok
-          );
-        if (chainHead) {
-          // Right after the brand a lettered head is the model itself ("Honor X9/8GB/256GB");
-          // a bare number there names no model ("Samsung 13/…" stays unkeyable).
-          const head = chainHead[1]!;
-          // A network ("5G/8GB/256GB") is no model number either.
+          // The brand is the key's own first part: a generic noun title that names it again
+          // ("... Không Dây Philips HX3806") does not repeat it in the model (DOS/Rate#3656).
           if (
-            !/[.,]/.test(head) &&
-            !/^[2-5]G$/i.test(head) &&
-            (modelTokens.length > 0 ? !modelTokens.some(t => /\d/.test(t)) : /[a-z]/i.test(head))
+            genericNounTitle &&
+            modelTokens.length > 0 &&
+            brand !== 'Khác' &&
+            tok.normalize('NFC').toLowerCase() === brand.normalize('NFC').toLowerCase()
           ) {
-            modelTokens.push(head);
+            if (endsAfterBoundary) break;
+            continue;
           }
-          break;
-        }
-        // A word glued to the chain ("Redmi Note 13 Pro/12GB/512GB") is the model's last
-        // word, and the chain ends the model; a stop word there ("RAM/8GB/256GB",
-        // "Mới/…") is not (DOS/Rate#1457).
-        // So is one glued to a storage alone ("Pro Plus/256GB") or to a shop word
-        // ("Plus/Mới 100%"), and "S24+" keeps its plus; a shop word itself
-        // ("ChínhHãng/8GB/256GB") is no model word (DOS/Rate#1467).
-        const wordHead = GLUED_HEAD.exec(tok.normalize('NFC'));
-        if (wordHead && modelTokens.length > 0) {
-          if (
-            !/^(?:(?:LTE|GPS|RAM|ROM|OLED|WiFi)(?:\d\w*|DDR\w*)?|Chính\p{L}*|Hàng\p{L}*|Quốc\p{L}*|Bản|Mới|Fullbox|Likenew|Like|Cũ|VNA)$/iu.test(
-              wordHead[1]!
-            ) &&
-            !isSamsungEarbudSkuToken(wordHead[1]!, categorySlug, brand) &&
-            // Nor is a colour: "Galaxy A55 Đen/256GB" is the A55 (DOS/Rate#1481).
-            // Nor is "Titanium" after a colour word ("Black Titanium/", "Natural Titanium/").
-            (!GLUED_COLOURS.test(wordHead[1]!) ||
-              (titanIsModelWord &&
-                LAPTOP_TITAN_WORD.test(wordHead[1]!) &&
-                !/^(?:natural|desert)$/i.test(modelTokens[modelTokens.length - 1] ?? '') &&
-                !GLUED_COLOURS.test(
-                  (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC')
-                ))) &&
-            !(
-              GLUED_COLOUR_SECOND_WORDS.test(wordHead[1]!) &&
-              GLUED_COLOUR_FIRST_WORDS.test(
-                (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC')
-              )
-            )
-          ) {
-            modelTokens.push(wordHead[1]!);
-          } else if (
-            isGluedColour(wordHead[1]) &&
-            modelTokens.length > 1 &&
-            (GLUED_COLOUR_FIRST_WORDS.test(modelTokens[modelTokens.length - 1]!.normalize('NFC')) ||
-              GLUED_COLOUR_PAIRS.test(`${modelTokens[modelTokens.length - 1]} ${wordHead[1]}`) ||
-              isPhantomColour(modelTokens[modelTokens.length - 1]!, wordHead[1]!, brand)) &&
-            // A laptop's "Titanium Bạc/" or "Titan Đen/" keeps its model word, but "Titan
-            // Gray/" is Dell's and Lenovo's colour name: Titan leaves with it.
-            !(
-              titanIsModelWord &&
-              LAPTOP_TITAN_WORD.test(modelTokens[modelTokens.length - 1]!) &&
-              !ENGLISH_GLUED_COLOURS.test(wordHead[1]!)
-            )
-          ) {
-            // "Titan Gray/256GB": the colour's first word leaves the model too.
-            modelTokens.pop();
-          }
-          break;
-        }
-        const stop =
-          /^(?:\d+(?:[.,]\d+)?(?:GB|TB)|\d+\/\d+(?:GB|TB)?|\d{2}(?:[.,]\d{1,2})?mm(?![\p{L}\d])|5G|4G|LTE|GPS|RAM|ROM|OLED|WiFi|Chính|Quốc|Bản|Mới|Fullbox|Likenew|Like|Cũ|99%|98%|VN\/A|VNA|LL\/A|\(|\[|-)/iu.exec(
-            tok
-          ) ??
-          // A bare `512G` or `1T` right after the model name is the storage, not part of the
-          // slug ("Xiaomi 15 512G"); only on a storage axis: "12T" in a savings term and "24g" of
-          // a lipstick are not sizes (DOS/Rate#3574).
-          (BARE_SIZE_MODEL_CATEGORIES.has(categorySlug) ? BARE_SIZE_MODEL_STOP_RE.exec(tok) : null);
-        // As the model's first word, a stop word only counts whole: "Garmin GPSMAP 67"
-        // is the GPSMAP, not a "GPS" option (DOS/Rate#1429).
-        const startsWithStopWord =
-          modelTokens.length === 0 &&
-          stop !== null &&
-          /^[a-z]/i.test(stop[0]) &&
-          /^[\p{L}\d]/u.test(tok.slice(stop[0].length));
-        if (startsWithStopWord) maxModelTokens = 2;
-        const normTok = tok.normalize('NFC');
-        const bareNormTok = normTok.replace(/[,;/]+$/g, '');
-        const nextNormTok = (rawTokens[i + 1] ?? '').normalize('NFC');
-        const bareNextNormTok = nextNormTok.replace(/[,;/]+$/g, '');
-        const hasNumberToken = modelTokens.some(t => /\d/.test(t));
-        const sharedSpecStop =
-          modelTokens.length > 0 &&
-          (categorySlug === 'earbuds' || (categorySlug === 'smartwatches' && hasNumberToken)) &&
-          isSharedAccessoryOrRetailStop(bareNormTok, bareNextNormTok, normTok, nextNormTok, brand);
-        const earbudSpecStop =
-          categorySlug === 'earbuds' &&
-          modelTokens.length > 0 &&
-          (/^(?:bluetooth|tws|\d+(?:h|hrs|giờ|db))$/iu.test(bareNormTok) ||
-            isSamsungEarbudSkuToken(
-              bareNormTok.split('/', 1)[0] ?? bareNormTok,
-              categorySlug,
-              brand
-            ) ||
-            (brand !== 'Sennheiser' &&
-              hasNumberToken &&
-              /^true$/i.test(bareNormTok) &&
-              /^wireless$/i.test(bareNextNormTok)));
-        const smartwatchSpecStop =
-          categorySlug === 'smartwatches' &&
-          modelTokens.length > 0 &&
-          (WATCH_CONNECTIVITY_STOP_RE.test(normTok) ||
-            WATCH_STRAP_STOP_RE.test(bareNormTok) ||
-            (/^day$/iu.test(bareNormTok) && WATCH_UNACCENTED_STRAP_NEXT_RE.test(bareNextNormTok)) ||
-            (/^kh[oô]ng$/iu.test(bareNormTok) && /^d[aâ]y$/iu.test(bareNextNormTok)) ||
-            (hasNumberToken &&
-              (/^(?:band|viền|vỏ|mặt|khung|nhôm|nhom)[,;]?$/iu.test(bareNormTok) ||
-                (/^sport$/iu.test(bareNormTok) && /^(?:band|loop)$/iu.test(bareNextNormTok)))));
-        if (
-          sharedSpecStop ||
-          earbudSpecStop ||
-          smartwatchSpecStop ||
-          (stop && !startsWithStopWord) ||
-          // A size written apart, "256 GB" or "42.9 mm", ends the model (DOS/Rate#815, #2048).
-          isSpacedStoragePair(tok, rawTokens[i + 1]) ||
-          isSpacedCaseMmPair(tok, rawTokens[i + 1])
-        ) {
-          break;
-        }
-        // A comma or semicolon ends the model: "Garmin Epix Gen 2, Black, Gray Carbon" is
-        // "Epix Gen 2" (DOS/Rate#774: "Redmi Note 13 Pro Plus; 8GB" too).
-        if (/[,;]$/.test(tok)) {
-          if (tok.length > 1) modelTokens.push(tok.slice(0, -1));
-          break;
-        }
-        // The brand is the key's own first part: a generic noun title that names it again
-        // ("... Không Dây Philips HX3806") does not repeat it in the model (DOS/Rate#3656).
-        if (
-          genericNounTitle &&
-          modelTokens.length > 0 &&
-          brand !== 'Khác' &&
-          tok.normalize('NFC').toLowerCase() === brand.normalize('NFC').toLowerCase()
-        ) {
+          modelTokens.push(tok);
+          hasProductCode ||= isProductCodeToken(tok);
           if (endsAfterBoundary) break;
-          continue;
+          // The model code ends a generic noun title ("... Philips HX3806"): what follows it
+          // (colour, packaging, shop words) names no other model (DOS/Rate#3656).
+          if (genericNounTitle && modelTokens.length > 1 && /\d/.test(tok) && /\p{L}/u.test(tok)) {
+            break;
+          }
         }
-        modelTokens.push(tok);
-        hasProductCode ||= isProductCodeToken(tok);
-        if (endsAfterBoundary) break;
-        // The model code ends a generic noun title ("... Philips HX3806"): what follows it
-        // (colour, packaging, shop words) names no other model (DOS/Rate#3656).
-        if (genericNounTitle && modelTokens.length > 1 && /\d/.test(tok) && /\p{L}/u.test(tok)) {
-          break;
+        return modelTokens;
+      };
+      const oldTokens = collectModelTokens(false);
+      let modelTokens = oldTokens;
+      if (genericShape && oldTokens.length > 0) {
+        // The wider key replaces the old one only where the old key was cut before the model:
+        // it holds no digit, and what follows holds one or the cut falls inside a
+        // "không dây" / "không chổi than". A key that already reached its code, or ended
+        // with its title, stays as it was keyed (DOS/Rate#3656).
+        const wider = collectModelTokens(true);
+        const hasDigit = (t: string) => /\d/.test(t);
+        const cutInNegation = /^(?:kh[oô]ng|ch[oổ]i)$/iu.test(
+          (oldTokens[oldTokens.length - 1] ?? '').normalize('NFC')
+        );
+        if (!oldTokens.some(hasDigit) && (wider.some(hasDigit) || cutInNegation)) {
+          modelTokens = wider;
         }
       }
       // No model token is no model: the title is unkeyable (DOS/Rate#1151) rather than

@@ -153,3 +153,32 @@ test('words after the model code are not part of a noun title key', () => {
   );
   assert.equal(keyOf('Máy Tăm Nước Philips HX3806')!.split(':')[1], 'may-tam-nuoc-hx3806');
 });
+
+test('a key that already reached its model, or ended with its title, is not rekeyed', () => {
+  // Keys the normalizer gave before DOS/Rate#3656 (reviewer's P1/P2 drift cases): none moves.
+  const before: Array<[string, string, string]> = [
+    ['Bộ Tai Nghe JBL Tune 230NC', 'earbuds', 'jbl:bo-tai-nghe-jbl-tune-230nc'],
+    ['Bộ Tai Nghe Anker Soundcore P40i', 'earbuds', 'anker:bo-tai-nghe-anker-soundcore-p40i'],
+    ['Quạt Hút Bụi Xiaomi WH-1000XM5', 'unknown', 'xiaomi:quat-hut-bui-xiaomi-wh-1000xm5'],
+    ['Máy Hút Bụi Cuckoo CR-0675F', 'earbuds', 'cuckoo:may-hut-bui-cuckoo-cr-0675f'],
+    ['Quạt Không Dây Xiaomi', 'smartphones', 'xiaomi:quat-khong-day-xiaomi'],
+    ['Bộ Lọc Nước Karofi', 'unknown', 'karofi:bo-loc-nuoc-karofi'],
+    ['Máy Tăm Nước Philips', 'smartphones', 'philips:may-tam-nuoc-philips'],
+    ['Máy Tăm Nước Philips | HX3806', 'smartphones', 'philips:may-tam-nuoc-philips'],
+    ['Loa Marshall Stanmore III Bluetooth', 'unknown', 'khac:loa-marshall-stanmore-iii'],
+  ];
+  for (const [title, category, expected] of before) {
+    assert.equal(keyOf(title, category)!.split(':').slice(0, 2).join(':'), expected, title);
+  }
+});
+
+test('a cut inside "không dây" is completed even when the cap would end it', () => {
+  assert.equal(
+    keyOf('Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator')!.split(':')[1],
+    'may-tam-nuoc-khong-day-cordless-oral-irrigator'
+  );
+  assert.equal(
+    keyOf('Loa Bluetooth Không Dây JBL Charge 5', 'unknown')!.split(':')[1],
+    'loa-bluetooth-khong-day-charge-5'
+  );
+});
